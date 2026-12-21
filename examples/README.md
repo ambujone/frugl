@@ -28,6 +28,10 @@ a model or a dataset first. Their guide link has the download.
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).
   `frugl train examples/shakespeare/shakespeare.frugl --save shakespeare.bin`
+- [models](models): six designs from famous open models such as Llama, Qwen3
+  and Mixtral. Each is one file of fewer than 80 lines. Change a line and see
+  what happens. Its README has the results.
+  `frugl train examples/models/llama.frugl`
 - [tinystories](tinystories/stories.frugl): a 7.6M-param GPT that writes
   short stories
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#tinystories)).
