@@ -572,6 +572,10 @@ fn loss_and_gradients_match_transformers() {
             let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
             // transformers computes RoPE and the softmax in f32 even then.
             check("f64", run.losses[0], grads(&m, &t, &run.env.states), 1e-4);
+            // Each LM head and each set of trained params compiles once.
+            if tied == frozen {
+                continue;
+            }
             if !tools::have_cc() {
                 eprintln!("the compiled step is skipped, no `cc` found");
                 continue;
