@@ -60,7 +60,7 @@ mod rows;
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
-    Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass, Store, one_to_one,
+    Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass, Store,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -821,17 +821,6 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 }
 
 /// How `l` runs.
-///
-/// Threads may split outer iterations if they are independent, which a
-/// parallel kernel promises and a kernel with one outer iteration is.
-/// They may split the inner iterations of a pass only if each store of the
-/// pass reaches a different element on every iteration, without a runtime
-/// index or accumulation, and a load of memory that the same pass stores
-/// reads the element its own iteration writes. Threads of an outer
-/// iteration wait for each other between passes, so a pass may read
-/// anything earlier passes stored and store over anything they read. That
-/// holds for a load through a runtime index too, but one must not read
-/// memory that its own pass stores.
 fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     if l.ordered > 0 {
         return if l.parallel {
@@ -840,28 +829,8 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
             Launch::Serial
         };
     }
-    let stores: Vec<(usize, &Access)> = l
-        .passes
-        .iter()
-        .enumerate()
-        .flat_map(|(i, pass)| pass.stores.iter().map(move |s| (i, &s.access)))
-        .collect();
     let rows: usize = l.outer.iter().product();
-    let ok = (l.parallel || rows == 1)
-        && l.passes.iter().enumerate().all(|(i, pass)| {
-            let extents = [&l.outer[..], &pass.inner[..]].concat();
-            pass.stores.iter().all(|s| {
-                !s.accumulate && s.access.index.is_none() && one_to_one(&s.access.strides, &extents)
-            }) && pass.insts.iter().all(|(_, inst)| {
-                let Inst::Load(a) = inst else { return true };
-                stores.iter().all(|&(j, s)| {
-                    !p.overlap(addr, a, s)
-                        || j != i
-                        || a.index.is_none() && p.affine(addr, a) == p.affine(addr, s)
-                })
-            })
-        });
-    if !ok {
+    if !p.splits(addr, l, false) {
         return if l.parallel && rows > 1 && scatters(p, addr, l) {
             Launch::Scatter
         } else if l.parallel && rows > 1 {

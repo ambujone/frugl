@@ -67,9 +67,7 @@ mod order;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::DType;
-use frugl_sched::{
-    Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, one_to_one,
-};
+use frugl_sched::{Gemm, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -230,17 +228,6 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 }
 
 /// How `k` runs on the GPU, or `None` if it runs in C.
-///
-/// Threads may split outer iterations if they are independent, which a
-/// parallel kernel promises and a kernel with one outer iteration is.
-/// They may split the inner iterations of a pass only if each store of the
-/// pass reaches a different element on every iteration, without a runtime
-/// index or accumulation, and a load of memory that the same pass stores
-/// reads the element its own iteration writes. Threads of an outer
-/// iteration wait for each other between passes, so a pass may read
-/// anything earlier passes stored and store over anything they read. That
-/// holds for a load through a runtime index too, but one must not read
-/// memory that its own pass stores.
 fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
@@ -283,42 +270,8 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             });
         }
     };
-    let stores: Vec<(usize, &Access)> = l
-        .passes
-        .iter()
-        .enumerate()
-        .flat_map(|(i, pass)| pass.stores.iter().map(move |s| (i, &s.access)))
-        .collect();
     let rows: usize = l.outer.iter().product();
-    // A store at a runtime index that is the same on every iteration, as
-    // the write of a KV cache's slot is, reaches different elements on
-    // different iterations if its strides do.
-    let uniform = |pass: &Pass, a: &Access| {
-        a.index.as_ref().is_none_or(|ix| {
-            pass.insts.iter().any(|(r, i)| match i {
-                Inst::Load(b) => {
-                    *r == ix.reg && b.index.is_none() && b.strides.iter().all(|&s| s == 0)
-                }
-                _ => false,
-            })
-        })
-    };
-    let ok = (l.parallel || rows == 1)
-        && l.passes.iter().enumerate().all(|(i, pass)| {
-            let extents = [&l.outer[..], &pass.inner[..]].concat();
-            pass.stores.iter().all(|s| {
-                !s.accumulate && uniform(pass, &s.access) && one_to_one(&s.access.strides, &extents)
-            }) && pass.insts.iter().all(|(_, inst)| {
-                let Inst::Load(a) = inst else { return true };
-                stores.iter().all(|&(j, s)| {
-                    !p.overlap(addr, a, s)
-                        || s.index.is_none()
-                            && (j != i
-                                || a.index.is_none() && p.affine(addr, a) == p.affine(addr, s))
-                })
-            })
-        });
-    if !ok {
+    if !p.splits(addr, l, true) {
         return match (l.parallel && rows > 1, rows <= max) {
             (true, true) => Some(Launch::Threads),
             (true, false) => None,
