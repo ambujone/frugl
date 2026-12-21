@@ -43,8 +43,9 @@ with no login and no install.
 
 ## Quickstarts
 
-Install it once. This works on Macs with Apple silicon and on Linux x86_64. For
-Windows see [other ways to install](docs/guide.md#install).
+**An AI for your work that you own and that costs nothing for each call.** Pick what
+you want to make first. Install frugl once on a Mac with Apple silicon or on Linux
+x86_64. For Windows see [other ways to install](docs/guide.md#install).
 
 ```
 brew install ambujone/tap/frugl
@@ -52,6 +53,7 @@ brew install ambujone/tap/frugl
 
 ### Train an AI on your spreadsheet
 
+**0 of 31 new requests right before and 26 after 8 minutes** in our run.
 Your CSV file needs a question and the right answer in each row. The page that opens
 does the rest:
 
@@ -61,9 +63,10 @@ frugl app
 
 You see the answers before and after the training and then you talk to your AI.
 
-### Make an AI from nothing that knows your answers
+### Make an AI from nothing in 40 seconds
 
-There is no model to download. This trained in 40 seconds on a MacBook Air:
+It learns your questions and answers on your computer and there is no model to
+download. That is the time on a MacBook Air:
 
 ```
 cp -R "$(brew --prefix)/share/frugl/examples/questions" my-ai && cd my-ai
@@ -80,6 +83,7 @@ file. [The guide](docs/from-questions-to-chat.md) shows how.
 
 ### Teach a small open model your work
 
+**Receipts: 2 of 187 right before and 131 after 25 minutes on a free GPU.**
 Show it example chats and it learns to answer like them. [Do it in 5
 minutes](#try-it-in-5-minutes) on your computer or run a [free notebook](#free-notebooks)
 for receipts, support chats, SQL or a home assistant.
@@ -88,9 +92,12 @@ Do you have a test and no examples? frugl can [train toward a higher
 score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
 [ready-made one](examples/checkers) for code, JSON or SQL.
 
-### Use your own model in your apps
+### Stop paying for each call
 
-This runs a model on your computer behind OpenAI's API. The first run downloads 269 MB:
+**$0 for a million receipts with your own AI and about $9,000 with Claude Opus.** Your
+data stays with you. [See the test](https://ambujone.github.io/frugl/receipts.html).
+This runs a small model on your computer behind OpenAI's API. The first run downloads
+269 MB:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
@@ -119,8 +126,9 @@ The model and its training are in one file that you can read and edit. A [tiny
 GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines. One small model learned to
 write [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
 
-### Pay less for the AI that you use now
+### Cut the bill of the AI that you use now
 
+**The bill fell by 55% on receipts and by 79% on medical papers** in our tests.
 [promptjit](https://github.com/ambujone/promptjit) is an add-on for frugl. It finds
 the calls that repeat and gives the easy ones to a tiny AI that frugl trains:
 
