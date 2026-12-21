@@ -37,9 +37,97 @@ It can also learn a style:
 
 *A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
 
-**[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
+**[Pick a quickstart](#quickstarts)** or
 **[build your own AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
+
+## Quickstarts
+
+Install it once. This works on Macs with Apple silicon and on Linux x86_64. For
+Windows see [other ways to install](docs/guide.md#install).
+
+```
+brew install ambujone/tap/frugl
+```
+
+### Train an AI on your spreadsheet
+
+Your CSV file needs a question and the right answer in each row. The page that opens
+does the rest:
+
+```
+frugl app
+```
+
+You see the answers before and after the training and then you talk to your AI.
+
+### Make an AI from nothing that knows your answers
+
+There is no model to download. This trained in 40 seconds on a MacBook Air:
+
+```
+cp -R "$(brew --prefix)/share/frugl/examples/questions" my-ai && cd my-ai
+frugl train questions.frugl --save my.ck
+echo "Capital of Peru?" | frugl chat questions.frugl --load my.ck
+```
+
+```
+lima
+```
+
+Write your own lines in `questions.txt` and train again. It knows only what is in that
+file. [The guide](docs/from-questions-to-chat.md) shows how.
+
+### Teach a small open model your work
+
+Show it example chats and it learns to answer like them. [Do it in 5
+minutes](#try-it-in-5-minutes) on your computer or run a [free notebook](#free-notebooks)
+for receipts, support chats, SQL or a home assistant.
+
+Do you have a test and no examples? frugl can [train toward a higher
+score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
+[ready-made one](examples/checkers) for code, JSON or SQL.
+
+### Use your own model in your apps
+
+This runs a model on your computer behind OpenAI's API. The first run downloads 269 MB:
+
+```
+frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
+```
+
+```python
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="any")
+```
+
+To serve a model that you trained [give its files](docs/guide.md#serving). You can also
+[run it in Ollama](docs/guide.md#use-your-model-in-ollama).
+
+### See if a model fits before you train it
+
+This needs no download of the model:
+
+```
+frugl fit Qwen/Qwen3-0.6B --task lora
+```
+
+It says how much memory the training needs and what to change if you have less.
+
+### Change the model itself
+
+The model and its training are in one file that you can read and edit. A [tiny
+GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines. One small model learned to
+write [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
+
+### Pay less for the AI that you use now
+
+[promptjit](https://github.com/ambujone/promptjit) is an add-on for frugl. It finds
+the calls that repeat and gives the easy ones to a tiny AI that frugl trains:
+
+```
+brew install ambujone/tap/promptjit
+promptjit check calls.jsonl
+```
 
 ### Free notebooks
 
@@ -80,21 +168,6 @@ the code.
 [The evidence](#the-evidence) has the numbers behind each line above.
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
-
-## What you can use it for
-
-- **Teach a model your style or task** from example chats as above.
-- **Train with your own test instead of examples.** Your test gives each reply a
-  score and the model trains toward higher scores. The test can ask if the code
-  runs or if the JSON is right. There are
-  [ready-made tests](examples/checkers) for code, JSON and SQL and the guide shows
-  [how to train with one](docs/guide.md#training-with-a-reward-grpo).
-- **Use your model in other apps.** `frugl serve` runs it behind an
-  [OpenAI-compatible API](docs/guide.md#serving) on your computer.
-- **Train a small model from nothing.** One learned to write
-  [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
-- **Change the model itself.** The model and its training are in one file that you
-  can read and edit. A [tiny GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines.
 
 ## Try it in 5 minutes
 
