@@ -137,6 +137,21 @@ brew install ambujone/tap/promptjit
 promptjit check calls.jsonl
 ```
 
+### Let your coding agent do it
+
+Put your questions and answers in a file such as `questions.csv`. Then add the
+[frugl skill](docs/skills/frugl/SKILL.md) to Claude Code, Codex, Cursor or another
+coding agent. It needs Node.js:
+
+```
+npx skills add ambujone/frugl
+```
+
+Ask your agent: "Make me a small AI that answers the questions in questions.csv."
+It trains the AI on your computer, asks it every question and shows you the wrong
+answers. The training sends your data nowhere, but the company behind your agent
+gets what the agent reads.
+
 ### Free notebooks
 
 Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
