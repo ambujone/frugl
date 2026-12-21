@@ -2784,8 +2784,13 @@ fn store(d: &mut [u8], dtype: DType, x: f32) {
 
 /// Size granule of an arena: a memory page on Apple silicon and a whole
 /// number of pages elsewhere, so that a GPU can use the arena's pages
-/// without copying them.
-const PAGE: usize = 1 << 14;
+/// without copying them. Some Linux kernels on arm64 have pages of 64 KiB,
+/// and giving back a part of a page there clears all of it.
+const PAGE: usize = if cfg!(target_os = "macos") {
+    1 << 14
+} else {
+    1 << 16
+};
 
 /// A zeroed, page-aligned mapping. Its pages take memory only once a step
 /// touches them, so a model that never runs, or memory that a step never
@@ -3324,6 +3329,19 @@ mod tests {
         // The models still run after it.
         let (_, _, want) = waited(&mut d, 20);
         assert_eq!(want.len(), 4);
+    }
+
+    #[test]
+    fn a_discard_keeps_the_bytes_around_it() {
+        let arena = Arena::new(4 << 16).unwrap();
+        let bytes = unsafe { std::slice::from_raw_parts_mut(arena.ptr, arena.bytes) };
+        for (start, end) in [(0, 5 << 14), (3 << 14, 9 << 14), (100, (3 << 16) + 100)] {
+            bytes.fill(1);
+            arena.discard(start, end - start);
+            assert!(bytes[..start].iter().all(|&b| b == 1), "before {start}");
+            assert!(bytes[end..].iter().all(|&b| b == 1), "after {end}");
+        }
+        assert_eq!(bytes[2 << 16], 0);
     }
 
     #[test]
