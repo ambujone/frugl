@@ -564,7 +564,7 @@ struct Sched<'g> {
     /// Whether each node is the product of a sum, or that times its scale.
     summed: Vec<bool>,
     /// What [`scales`] finds for each node, for [`Target::Cuda`].
-    scales: Vec<Option<(NodeId, f32)>>,
+    scales: Vec<Option<Scaled>>,
     /// What [`factors`] finds for each node.
     factors: Vec<f32>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
@@ -589,10 +589,7 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
-    let (sums, scales) = match target {
-        Target::Cuda => (sums(g), scales(g)),
-        Target::Cpu | Target::Gpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
-    };
+    let (sums, scales) = for_gemms(g, target);
     let mut s = Sched {
         g,
         target,
@@ -612,7 +609,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         state_buf: Vec::new(),
     };
     s.declare();
-    let own = cfg!(debug_assertions).then(|| own_buffers(g));
+    let own = cfg!(debug_assertions).then(|| own_buffers(g, target));
     for (i, n) in g.nodes.iter().enumerate() {
         s.made.push(s.p.buffers.len() as u32);
         let v = s.node(NodeId(i as u32), n);
@@ -675,7 +672,7 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 fn fusable(
     g: &Graph,
     sums: &[Option<Sum>],
-    scales: &[Option<(NodeId, f32)>],
+    scales: &[Option<Scaled>],
     target: Target,
 ) -> Vec<bool> {
     let cuda = target == Target::Cuda;
@@ -1005,6 +1002,9 @@ fn sums(g: &Graph) -> Vec<Option<Sum>> {
     sums
 }
 
+/// The value and the constant whose product a node is (see [`scales`]).
+type Scaled = (NodeId, f32);
+
 /// For each node, its other operand and the constant if it is a value
 /// times a constant that only matmuls read, as it is or through views. For
 /// [`Target::Cuda`] each of their GEMMs then reads the value itself and multiplies
@@ -1013,7 +1013,7 @@ fn sums(g: &Graph) -> Vec<Option<Sum>> {
 /// its output, is read that way by the two matmuls of the layer's
 /// gradients. As for [`sums`], the last bits differ from those of the
 /// product stored.
-fn scales(g: &Graph) -> Vec<Option<(NodeId, f32)>> {
+fn scales(g: &Graph) -> Vec<Option<Scaled>> {
     // Whether only matmuls read each node, found for a node's readers
     // before the node itself.
     let mut matmuls = vec![true; g.nodes.len()];
@@ -1045,9 +1045,18 @@ fn scales(g: &Graph) -> Vec<Option<(NodeId, f32)>> {
     g.nodes.iter().enumerate().map(scale).collect()
 }
 
+/// What [`sums`] and [`scales`] find for `target`: nothing but for
+/// [`Target::Cuda`].
+fn for_gemms(g: &Graph, target: Target) -> (Vec<Option<Sum>>, Vec<Option<Scaled>>) {
+    match target {
+        Target::Cuda => (sums(g), scales(g)),
+        Target::Cpu | Target::Gpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
+    }
+}
+
 /// What a GEMM that reads each node multiplies its products by: the
 /// constant of a node of `scales` or of a view of one, and else 1.
-fn factors(g: &Graph, scales: &[Option<(NodeId, f32)>]) -> Vec<f32> {
+fn factors(g: &Graph, scales: &[Option<Scaled>]) -> Vec<f32> {
     let mut by = vec![1.0; g.nodes.len()];
     for (i, node) in g.nodes.iter().enumerate() {
         by[i] = match scales[i] {
@@ -1145,19 +1154,16 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
     Some((rows, shared))
 }
 
-/// The nodes whose value [`schedule_for`] writes, for any target, into a
-/// new temp buffer of the value's type, in a kernel it makes while it
+/// The nodes whose value [`schedule_for`] writes for `target` into a new
+/// temp buffer of the value's type, in a kernel it makes while it
 /// schedules the node. Fused ops and picked matrices get no buffer. Views
 /// and casts of stored bf16, f16 or i8 values to f32 share their argument's
 /// buffer, a scatter-add may add into its accumulator's and a put may write
 /// into its array's. The adds and products of [`sums`] and the values of
-/// [`scales`] have none for [`Target::Cuda`], so they do not count either.
-pub fn own_buffers(g: &Graph) -> Vec<bool> {
-    let (sums, scales) = (sums(g), scales(g));
-    let n = g.nodes.len();
-    let cpu = fusable(g, &vec![None; n], &vec![None; n], Target::Cpu);
-    let cuda = fusable(g, &sums, &scales, Target::Cuda);
-    let fuse = cpu.iter().zip(&cuda).map(|(&a, &b)| a || b);
+/// [`scales`] have none for [`Target::Cuda`].
+pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
+    let (sums, scales) = for_gemms(g, target);
+    let fuse = fusable(g, &sums, &scales, target);
     let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
