@@ -203,6 +203,42 @@ fn c_step_matches_the_interpreter_on_conversations() {
     assert_eq!(native.env.params, interp.env.params);
 }
 
+/// Conversations of about the same length share a batch, which runs in a
+/// step for fewer tokens. With RoPE and grouped-query attention too it
+/// gives the losses that the step for `T` tokens gives for the same batches,
+/// and the C step has the bits of the interpreter.
+#[test]
+fn short_conversations_take_a_shorter_step() {
+    let of = |steps: u64| {
+        let mut t = trainer(&format!("short{steps}"), 128);
+        let fit = t.fit(None).unwrap();
+        let lengths = t.add_short_steps(&program(128), &fit, steps).unwrap();
+        assert_eq!(lengths.len() > 1, steps > 0, "{lengths:?}");
+        t
+    };
+    let (short, long) = (of(u64::MAX), of(0));
+    let run = |t: &Trainer| t.run::<f64>(RunOptions::new(6, 2), |_| {}).unwrap().losses;
+    for (a, b) in run(&short).iter().zip(run(&long)) {
+        assert!((a - b).abs() < 1e-12, "{a} {b}");
+    }
+    if !have_cc() {
+        eprintln!("skipped the C step, no `cc` found");
+        return;
+    }
+    let mut want = Vec::new();
+    let interp = short.run::<f32>(RunOptions::new(6, 2), |l| want.push(l.clone()));
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = short.build_c(&opts).unwrap();
+    let mut got = Vec::new();
+    let native = short.run_c(&c, RunOptions::new(6, 2), |l| got.push(l.clone()));
+    assert_eq!(got, want);
+    assert!(got.iter().all(|l| l.tokens < 2 * 128));
+    assert_eq!(native.unwrap().env.params, interp.unwrap().env.params);
+}
+
 /// A loss that weighs each target by `batch.adv` reads the weights of the
 /// batch: weights equal to the mask give the masked loss and the same
 /// training step to the last bit, and twice or minus the mask give twice or
