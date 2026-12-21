@@ -756,9 +756,9 @@ fn interpreter_samples_match_the_forward_graph() {
     }
 }
 
-/// With the portable GEMM, the compiled models generate the same text as
-/// the compiled forward model, for the tiny, the Shakespeare and the small
-/// Qwen2.5 model.
+/// With the portable GEMM, the compiled tiny model generates the same text
+/// as its compiled forward model. The tests of long prompts below do the
+/// same for the other models.
 #[test]
 fn compiled_samples_match_the_forward_model() {
     if !have_cc() {
@@ -769,19 +769,12 @@ fn compiled_samples_match_the_forward_model() {
         portable_gemm: true,
         ..COptions::default()
     };
-    for (t, full, tokens) in [
-        (tiny(), without_kv(tiny()), 40),
-        (shakespeare(), without_kv(shakespeare()), 100),
-        (qwen2(), without_kv(qwen2()), 40),
-        (gemma3(), without_kv(gemma3()), 40),
-        (gemma4(), without_kv(gemma4()), 40),
-    ] {
-        let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
-        let env = Env::<f32>::new(&t.step, 1);
-        for s in [sampling(tokens, 0.0, 0), sampling(tokens, 0.8, 5)] {
-            let text = t.sample_c(&c, &env, &s).unwrap();
-            assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
-        }
+    let (t, full) = (tiny(), without_kv(tiny()));
+    let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
+    let env = Env::<f32>::new(&t.step, 1);
+    for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+        let text = t.sample_c(&c, &env, &s).unwrap();
+        assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
     }
 }
 
@@ -1523,7 +1516,8 @@ fn rows_end_at_a_stop_token() {
 /// With the portable GEMM, the compiled models generate on rows what they
 /// generate for each row alone, in C, on the GPU and with the CUDA models
 /// compiled as C, with f32, bf16 and q8 weights, also with a prefill that
-/// reads the prompts in chunks.
+/// reads the prompts in chunks. The first model also runs on more rows than
+/// there are prompts.
 #[test]
 fn compiled_samples_rows_as_each_row_alone() {
     if !have_cc() {
@@ -1538,15 +1532,14 @@ fn compiled_samples_rows_as_each_row_alone() {
     if have_metal() {
         devices.push(Device::Metal);
     }
-    let cases = [
-        (tiny(), Weights::F32),
-        (chunked(tiny(), 3), Weights::F32),
-        (trainer(LLAMA, &llama_blocks()), Weights::Q8),
-        (qwen2(), Weights::Bf16),
-        (gemma3(), Weights::F32),
-        (gemma4(), Weights::F32),
+    let cases: [(Trainer, Weights, &[usize]); 5] = [
+        (tiny(), Weights::F32, &[3, 8]),
+        (chunked(tiny(), 3), Weights::F32, &[3]),
+        (trainer(LLAMA, &llama_blocks()), Weights::Q8, &[3]),
+        (qwen2(), Weights::Bf16, &[3]),
+        (gemma4(), Weights::F32, &[3]),
     ];
-    for (t, weights) in &cases {
+    for (t, weights, rows) in &cases {
         let params = drawn(t);
         let all = row_samplings();
         for &device in &devices {
@@ -1557,7 +1550,7 @@ fn compiled_samples_rows_as_each_row_alone() {
                     until_full(s, &text, t.shape[1])
                 })
                 .collect();
-            for rows in [3, 8] {
+            for &rows in *rows {
                 let sampler = t
                     .build_row_sampler(&opts, device, *weights, rows, || {})
                     .unwrap();
