@@ -183,16 +183,16 @@ pub enum Widen {
     /// A and B in f32, with the rounding of any f32 GEMM.
     #[default]
     F32,
-    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU.
-    /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
-    /// second GEMM. A q8 B would need a third, so it stays in f32. A B
-    /// in f16 is read where it lies and one in bf16 or q4 is unpacked.
+    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU,
+    /// for a prompt. A is first scaled by a power of two, so no value
+    /// overflows, and rounded, so each product is off by up to 2^-12 of its
+    /// size. A B in f16 is read where it lies and one in bf16, q8 or q4 is
+    /// unpacked. f16 holds a bf16 value and a q4 one but rounds a q8 one,
+    /// which doubles the error.
     F16,
-    /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
-    /// step. A is first scaled by a power of two, so no value overflows,
-    /// and each product is off by up to 2^-12 of its size.
-    F16Rounded,
-    /// As [`Widen::F16Rounded`], and a B in f32 is rounded to f16 too, for
+    /// As [`Widen::F16`] with a q8 B in f32, for a training step.
+    F16Step,
+    /// As [`Widen::F16Step`], and a B in f32 is rounded to f16 too, for
     /// a training step that trains its weights, in GEMMs of at least this
     /// many products: m times n times k. The sums, and the weights and
     /// gradients in the arena, stay in f32. Weights keep their scale, and
@@ -683,7 +683,7 @@ fn gemm(
     let half = half(g, widen);
     let (callee, b) = match q {
         DType::F32 if half != 0 => {
-            let half = if keep { half } else { 3 };
+            let half = if keep { half } else { 2 };
             let at = addr[g.b.buf.index()] + 4 * g.b.offset as u64;
             (
                 format!("frugl_cuda_gemm_narrow(m_, {half}, 3, "),
@@ -694,7 +694,7 @@ fn gemm(
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
         DType::F16 if half != 0 && b_is_weights(p, g) => {
-            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
+            ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         DType::BF16 | DType::Q8 | DType::Q4 => {
@@ -734,16 +734,14 @@ fn gemm(
 }
 
 /// The `half` argument of the host's GEMMs for `g`: 0 for B widened to
-/// f32, 1 for A in f16 in two parts and 2 for A rounded to f16. A q8 B
-/// always widens to f32. The GEMMs of a batch with a B in f32, such as
-/// those of attention, stay in f32: each would need copies of its own.
+/// f32 and 1 for A and B in f16. The GEMMs of a batch with a B in f32, such
+/// as those of attention, stay in f32: each would need copies of its own.
 fn half(g: &Gemm, widen: Widen) -> usize {
     match (widen, g.b.dtype) {
-        (Widen::F32, _) | (_, DType::Q8) => 0,
-        (Widen::F16From(least), DType::F32) if g.batch == 1 && g.m * g.n * g.k >= least => 2,
+        (Widen::F32, _) | (Widen::F16Step | Widen::F16From(_), DType::Q8) => 0,
+        (Widen::F16From(least), DType::F32) => (g.batch == 1 && g.m * g.n * g.k >= least) as usize,
         (_, DType::F32) => 0,
-        (Widen::F16, _) => 1,
-        (Widen::F16Rounded | Widen::F16From(_), _) => 2,
+        (Widen::F16 | Widen::F16Step | Widen::F16From(_), _) => 1,
     }
 }
 
@@ -772,7 +770,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
-        let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
+        let a = f16(g.m * g.k);
         match g.b.dtype {
             DType::F32 if half == 0 => 0,
             DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,

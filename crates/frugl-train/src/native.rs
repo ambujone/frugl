@@ -410,8 +410,8 @@ const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 
 /// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
 /// matmuls have many rows, which tensor cores are fast at. So have a
-/// training step's, which takes the rounding of its activations and their
-/// gradients to f16, as training with mixed precision does. With
+/// training step's. Both round their activations to f16, and a training
+/// step its gradients too, as mixed precision does. With
 /// `f16_matmuls` it does so where a matmul reads f32 weights too (see
 /// [`Trainer::f16_matmuls`]).
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
@@ -419,7 +419,7 @@ fn widen(name: &str, f16_matmuls: bool) -> Widen {
         PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
         n if n != STEP && !CUTS.contains(&n) => Widen::F32,
         _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
-        _ => Widen::F16Rounded,
+        _ => Widen::F16Step,
     }
 }
 
