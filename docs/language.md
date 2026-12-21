@@ -751,7 +751,8 @@ scope in it:
   window of `T` consecutive tokens from the data and `batch.tgt` is the
   same window moved one token ahead, so `batch.tgt[b, i]` is the token
   that follows `batch.idx[b, i]`. A training step draws `B` windows at
-  random positions.
+  random positions. With `lines` and conversations each row is one example
+  and each example is used once before any comes again.
 - `batch.mask` is `f32[B, T]`, 1 where a target counts in the loss and 0
   where it does not. `tokens` of a `.txt` or a `.bin` file counts every
   target. With `lines` only the answers count. With conversations,
@@ -972,8 +973,8 @@ Data and training:
 - Next-token data only. `tokens` is the only data source and a batch has
   only the fields [above](#the-train-block). There are no labels or other
   inputs, and no training on pictures.
-- Conversations are not packed. Each takes one row of `T` tokens, cut at
-  the end and padded.
+- Conversations are not packed. Each takes one row, cut at `T` tokens and
+  [padded](guide.md#fine-tuning-on-conversations).
 - One model, one loss and one `train` block for each program.
 - `dropout` is the only random op in the graph. Other randomness is
   limited to initializers and to the choice of training windows.
