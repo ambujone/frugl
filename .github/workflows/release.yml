@@ -1,7 +1,7 @@
 name: release
 
 # Pushing a tag such as v0.1.0 builds the `frugl` binary for macOS arm64,
-# Linux x86_64 and Windows x86_64 and creates a GitHub release with a
+# Linux x86_64 and arm64 and Windows x86_64 and creates a GitHub release with a
 # SHA256SUMS file and two tarballs per platform (zip files for Windows) with
 # the same files: one with the version in its name and one without, such as
 # frugl-macos-arm64.tar.gz, so that
@@ -29,11 +29,18 @@ jobs:
             pack: tar -czf
             unpack: tar -xzf
             into: -C
-          # An older Ubuntu, so the binary also runs on systems with an
-          # older glibc.
+          # An older Ubuntu for both kinds of Linux, so the binaries also run
+          # on systems with an older glibc.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
+            ext: tar.gz
+            pack: tar -czf
+            unpack: tar -xzf
+            into: -C
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux-arm64
             ext: tar.gz
             pack: tar -czf
             unpack: tar -xzf
