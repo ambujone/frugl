@@ -510,8 +510,8 @@
 <h1>Train your own AI&nbsp;model <br>on your laptop</h1>
 <div class="pitch">
   <div>
-    <p class="lede">Show a small open model some example chats and it learns to
-    answer your way. You need no cloud GPU and no API key. Your data stays on your machine.</p>
+    <p class="lede">Show a small open model examples of your work and it learns to
+    do it your way. A spreadsheet is enough. You need no cloud GPU and no API key. Your data stays on your machine.</p>
     <p class="cta"><a class="button primary" href="#install">Get frugl</a>
       <a class="button" href="#fit">Check your model</a>
       <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
@@ -531,8 +531,8 @@
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>48 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
-    <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
+  <li><b>154 of 187</b><span>real receipts fully right with a tiny AI on a laptop. It got 87 before it was taught.
+    <a href="receipts.html" aria-label="See the receipts">See them</a></span></li>
   <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
@@ -541,6 +541,59 @@
 </div>
 </header>
 <main class="wrap">
+
+<section id="work" aria-labelledby="work-title">
+<h2 id="work-title">Give it a real job</h2>
+<p class="sub">The same tiny AI before and after it was taught. It runs on your computer and nobody sends you a bill for each call.</p>
+<div class="cases">
+<article>
+  <h3>Type in receipts</h3>
+  <b class="sun">154</b><p class="what">of 187 receipts fully right</p>
+  <ul><li>87 before it was taught</li><li>169 with Claude Opus, which costs about $9,000 for a million receipts</li></ul>
+  <p class="more"><a href="receipts.html">See the receipts</a></p>
+</article>
+<article>
+  <h3>Pick the next step at a support desk</h3>
+  <b class="sun">314</b><p class="what">of 400 steps fully right</p>
+  <ul><li>190 before it was taught</li><li>The step and every detail had to be right</li></ul>
+  <p class="more"><a href="business.html">Read the support desk case</a></p>
+</article>
+<article>
+  <h3>Turn a question into SQL</h3>
+  <b class="sun">327</b><p class="what">of 400 answers right</p>
+  <ul><li>273 before it was taught</li><li>The query had to give the same rows as the right one</li></ul>
+  <p class="more"><a href="jobs.html#job-sql">See this job</a></p>
+</article>
+</div>
+<p class="muted small">Examples on public data and not customers. The model is Qwen3-0.6B and before means with its best prompt. The price of Claude Opus is calculated at list price and excludes discounts.
+  <a href="jobs.html">All jobs and their limits</a></p>
+</section>
+
+<section id="sheet" aria-labelledby="sheet-title">
+<h2 id="sheet-title">Start from a spreadsheet</h2>
+<p class="sub">Put a question and the right answer in each row. Two commands open a page where you train a model on them with a few clicks.</p>
+<div class="code"><pre id="cmd-app" tabindex="0" aria-labelledby="sheet-title">brew install ambujone/tap/frugl
+frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the commands that open the page">Copy</button></div>
+<p>It keeps some of your rows aside as a test and shows the answers before and after. In our run a small model sorted 0 of 31 new requests right before and 26 after. The download and the training took 8 minutes on 8 processor cores.
+  You pay nothing for a call and your rows stay on your computer.</p>
+<p class="cta"><a class="button primary" href="app.html">Watch that run</a>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-in-the-browser">What the file looks like</a></p>
+</section>
+
+<section aria-labelledby="addon-title">
+<div class="addon">
+  <div>
+    <p class="brand-pj"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="3" width="13" height="26" rx="3" fill="#3f8fe8"/><rect x="16.2" y="19" width="10" height="10" rx="2" fill="#f47230"/><rect x="28.5" y="3" width="2" height="26" rx="1" fill="#ffffff"/></svg>promptjit <small>an add-on for frugl</small></p>
+    <h2 id="addon-title">Save <b class="sun">55%</b> of the AI bill</h2>
+  </div>
+  <div>
+    <p class="line">Own the tiny AI. Rent the big one only for the hard work.</p>
+    <p>Do you already pay for a big AI? promptjit moves the calls of the same type to a tiny AI that frugl trains and you own. In a live run on 187 receipts the two together got 167 right and Claude Opus alone got 169 at full price.</p>
+    <p class="cta"><a class="button primary" href="https://ambujone.github.io/promptjit/#bill">See what you lose without it</a>
+      <a class="button" href="https://ambujone.github.io/promptjit/#demo">Watch the work move</a></p>
+  </div>
+</div>
+</section>
 
 <section class="demo" id="demo" aria-labelledby="demo-title">
 <h2 id="demo-title">Teach a model to talk like a pirate in 48 seconds</h2>
@@ -576,49 +629,6 @@ and answers another question. Training and the two compile waits are sped up as 
 was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
 trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
-<p>You can also train a model from a page with buttons. <a href="app.html">Try the page of frugl app</a>.</p>
-</section>
-
-<section id="work" aria-labelledby="work-title">
-<h2 id="work-title">Give it a real job</h2>
-<p class="sub">The same tiny AI before and after it was taught. It runs on your computer and nobody sends you a bill for each call.</p>
-<div class="cases">
-<article>
-  <h3>Type in receipts</h3>
-  <b class="sun">154</b><p class="what">of 187 receipts fully right</p>
-  <ul><li>87 before it was taught</li><li>169 with Claude Opus, which costs about $9,000 for a million receipts</li></ul>
-  <p class="more"><a href="receipts.html">See the receipts</a></p>
-</article>
-<article>
-  <h3>Pick the next step at a support desk</h3>
-  <b class="sun">314</b><p class="what">of 400 steps fully right</p>
-  <ul><li>190 before it was taught</li><li>The step and every detail had to be right</li></ul>
-  <p class="more"><a href="business.html">Read the support desk case</a></p>
-</article>
-<article>
-  <h3>Turn a question into SQL</h3>
-  <b class="sun">327</b><p class="what">of 400 answers right</p>
-  <ul><li>273 before it was taught</li><li>The query had to give the same rows as the right one</li></ul>
-  <p class="more"><a href="jobs.html#job-sql">See this job</a></p>
-</article>
-</div>
-<p class="muted small">Examples on public data and not customers. The model is Qwen3-0.6B and before means with its best prompt. The price of Claude Opus is calculated at list price and excludes discounts.
-  <a href="jobs.html">All jobs and their limits</a></p>
-</section>
-
-<section aria-labelledby="addon-title">
-<div class="addon">
-  <div>
-    <p class="brand-pj"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="3" width="13" height="26" rx="3" fill="#3f8fe8"/><rect x="16.2" y="19" width="10" height="10" rx="2" fill="#f47230"/><rect x="28.5" y="3" width="2" height="26" rx="1" fill="#ffffff"/></svg>promptjit <small>an add-on for frugl</small></p>
-    <h2 id="addon-title">Save <b class="sun">55%</b> of the AI bill</h2>
-  </div>
-  <div>
-    <p class="line">Own the tiny AI. Rent the big one only for the hard work.</p>
-    <p>Do you already pay for a big AI? promptjit moves the calls of the same type to a tiny AI that frugl trains and you own. In a live run on 187 receipts the two together got 167 right and Claude Opus alone got 169 at full price.</p>
-    <p class="cta"><a class="button primary" href="https://ambujone.github.io/promptjit/#bill">See what you lose without it</a>
-      <a class="button" href="https://ambujone.github.io/promptjit/#demo">Watch the work move</a></p>
-  </div>
-</div>
 </section>
 
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
