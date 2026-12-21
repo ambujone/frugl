@@ -641,7 +641,6 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
     };
-    let train_step = |weights| training_step(path, compile()?, weights);
     match cmd {
         "check" if frugl => {
             let (src, m) = compile_source()?;
@@ -844,14 +843,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 print!("{path}: {text}");
                 return Ok(());
             }
-            // As frugl train, a CUDA step keeps frozen params in f16 unless
-            // the program stores them otherwise.
-            if device == Device::Cuda && weights.is_none() {
-                let stores = compile()?.train.is_some_and(|t| t.frozen_dtype.is_some());
-                weights = (!stores).then_some(frugl_train::Weights::F16);
-            }
+            let weights = |m: &Module| step_weights(weights, m, device);
             let (g, own, allow) = if frugl {
-                let (g, t, s) = train_step(weights)?;
+                let m = compile()?;
+                let weights = weights(&m);
+                let (g, t, s) = training_step(path, m, weights)?;
                 println!("{path}: training step with {}", s.optimizer);
                 (g, t.budget, t.allow)
             } else {
@@ -867,8 +863,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let outside = match device {
                 Device::Cuda => {
                     let m = compile()?;
-                    let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
-                    frugl_train::Trainer::for_plan(&m, weights)
+                    frugl_train::Trainer::for_plan(&m, weights(&m))
                         .and_then(|mut t| {
                             t.f16_matmuls = matmul == Some(true);
                             t.cuda_outside()
@@ -889,8 +884,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             if let Some(rows) = rows {
                 let m = compile()?;
-                let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
-                let p = frugl_train::Trainer::for_plan(&m, weights)
+                let p = frugl_train::Trainer::for_plan(&m, weights(&m))
                     .and_then(|t| t.plan_rows(&fit, rows))
                     .map_err(|e| format!("{path}: {e}"))?;
                 let total = p.total_bytes();
@@ -912,7 +906,9 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "build" if frugl => {
-            let (g, t, s) = train_step(None)?;
+            let m = compile()?;
+            let weights = step_weights(None, &m, Device::Cpu);
+            let (g, t, s) = training_step(path, m, weights)?;
             // The driver counts the steps in the optimizer's step number,
             // gives dropout the seed of the run and gives the other scalars
             // the train block's values.
@@ -956,13 +952,29 @@ fn warn_peek(path: &str, src: &str, m: &Module) {
     }
 }
 
+/// The weights that a training step of `m` on `device` keeps its frozen
+/// params in: `given` by `--weights`, or as the program's `store DTYPE for
+/// frozen` says, or in bf16. A CUDA step multiplies in f16, by f16 weights
+/// as they are stored and by bf16 ones after unpacking them, so there the
+/// default is f16.
+fn step_weights(
+    given: Option<frugl_train::Weights>,
+    m: &Module,
+    device: Device,
+) -> frugl_train::Weights {
+    let stores = m.train.as_ref().is_some_and(|t| t.frozen_dtype.is_some());
+    given.unwrap_or_else(|| match device {
+        Device::Cuda if !stores => frugl_train::Weights::F16,
+        _ => frugl_train::Weights::of(m),
+    })
+}
+
 /// The training step of program `m` at `path`, its train block and its
-/// optimizer. The step stores frozen params as `weights`, or as the train
-/// block says.
+/// optimizer. The step stores frozen params as `weights`.
 fn training_step(
     path: &str,
     m: Module,
-    weights: Option<frugl_train::Weights>,
+    weights: frugl_train::Weights,
 ) -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
     let t = m
         .train
@@ -971,7 +983,6 @@ fn training_step(
         .step
         .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
     let o = frugl_train::step_options(&t);
-    let weights = weights.unwrap_or_else(|| frugl_train::Weights::frozen(&t));
     let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
         .map_err(|e| format!("{path}: {e}"))?;
     Ok((step, t, s))
@@ -1328,15 +1339,7 @@ impl<'a> Common<'a> {
         }
         let mut t = match train {
             true => {
-                // The CUDA step multiplies in f16, by f16 weights as they
-                // are stored and by bf16 ones after unpacking them.
-                let stored = (m.train.as_ref())
-                    .filter(|t| t.frozen_dtype.is_some())
-                    .map(frugl_train::Weights::frozen);
-                let weights = self.weights.or(stored).unwrap_or(match self.backend {
-                    Some(Backend::Cuda) => frugl_train::Weights::F16,
-                    _ => frugl_train::Weights::default(),
-                });
+                let weights = step_weights(self.weights, m, self.device());
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
