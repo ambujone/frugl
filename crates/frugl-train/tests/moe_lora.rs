@@ -253,17 +253,15 @@ fn sigmoid_gate_gradients_match_central_differences() {
 /// the interpreter and in C, with the frozen params in bf16 and in q4. The
 /// arena of the compiled step is the plan, with and without a budget that
 /// needs recomputation.
-#[test]
-fn lora_trains_as_planned() {
+fn trains_as_planned(model: &str) {
     let batch = batch();
-    let dir = data("train");
-    let models =
-        configs().map(|(model, config, edit)| (model, program(&config, &Vec::from_iter(edit))));
-    for ((model, m), weights) in
-        (models.iter()).flat_map(|m| [(m, Weights::Bf16), (m, Weights::Q4)])
-    {
+    let dir = data(&format!("train-{}", model.replace(' ', "-")));
+    let configs = configs();
+    let (_, config, edit) = configs.iter().find(|c| c.0 == model).unwrap();
+    let m = program(config, &Vec::from_iter(*edit));
+    for weights in [Weights::Bf16, Weights::Q4] {
         let fitted = |budget: Option<u64>| {
-            let mut t = Trainer::with_weights(m, &dir, None, weights).unwrap();
+            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
             let fit = t.fit(budget).unwrap();
             (t, fit)
         };
@@ -276,7 +274,7 @@ fn lora_trains_as_planned() {
             }
         }
         let start = || RunOptions {
-            from: Some(params(m, false)),
+            from: Some(params(&m, false)),
             batch: Some(&batch),
             ..RunOptions::new(40, 3)
         };
@@ -312,6 +310,26 @@ fn lora_trains_as_planned() {
         assert_eq!(recomputed.losses, run.losses, "{model}, {d}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn qwen3_lora_trains_as_planned() {
+    trains_as_planned("qwen3");
+}
+
+#[test]
+fn qwen2_lora_trains_as_planned() {
+    trains_as_planned("qwen2");
+}
+
+#[test]
+fn qwen3_5_lora_trains_as_planned() {
+    trains_as_planned("qwen3_5");
+}
+
+#[test]
+fn sigmoid_gate_lora_trains_as_planned() {
+    trains_as_planned("qwen4 gate");
 }
 
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
