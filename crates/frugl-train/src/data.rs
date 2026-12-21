@@ -185,6 +185,12 @@ impl Rows {
         })
     }
 
+    /// The tokens of row `r` that a model has to read: those up to the last
+    /// target that counts.
+    pub(crate) fn end(&self, r: usize) -> usize {
+        self.rows[r].1.iter().rposition(|&m| m).unwrap_or(0)
+    }
+
     /// The batch whose row `r` is row `rows[r]`, as `t` tokens and the
     /// tokens after them. A shorter example is padded and its mask is 0
     /// there, so the padding never counts. Causal attention keeps it from
@@ -706,6 +712,13 @@ impl Rng {
     /// A uniform value in `0..n`.
     pub fn below(&mut self, n: usize) -> usize {
         (self.uniform() * n as f64) as usize
+    }
+
+    /// Puts `v` in a random order.
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            v.swap(i, self.below(i + 1));
+        }
     }
 }
 

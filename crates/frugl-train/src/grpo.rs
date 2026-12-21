@@ -96,6 +96,7 @@ impl Trainer {
                 _ => log(&Log {
                     step: k,
                     loss,
+                    tokens: self.accumulate * b * self.shape[1],
                     val: None,
                     sample: None,
                     grpo: Some(grpo),
@@ -199,6 +200,7 @@ impl Trainer {
         log(&Log {
             step: k,
             loss,
+            tokens: self.accumulate * b * self.shape[1],
             val: Some(sum / replies.len() as f64),
             sample: None,
             grpo,

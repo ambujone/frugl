@@ -271,6 +271,8 @@ impl Device {
 /// The compiled step and forward models, loaded and ready to train.
 pub struct Compiled {
     step: KernelProgram,
+    /// The steps for short rows, in the order of the trainer's.
+    short: Vec<KernelProgram>,
     fwd: KernelProgram,
     /// The prefill and step models of [`Kv`].
     kv: Option<[KernelProgram; 2]>,
@@ -388,6 +390,9 @@ impl RowsPlan {
 }
 
 const STEP: &str = "frugl_train_step";
+/// The steps for short rows.
+const CUTS: [&str; crate::short::MOST] =
+    ["frugl_train_cut1", "frugl_train_cut2", "frugl_train_cut3"];
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
@@ -412,9 +417,9 @@ const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
         PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
-        STEP if f16_matmuls => Widen::F16From(F16_PRODUCTS),
-        STEP => Widen::F16Rounded,
-        _ => Widen::F32,
+        n if n != STEP && !CUTS.contains(&n) => Widen::F32,
+        _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
+        _ => Widen::F16Rounded,
     }
 }
 
@@ -509,6 +514,15 @@ impl Trainer {
         let (step, _, step_plan) = program(&self.step)?;
         let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
+        let mut short = Vec::new();
+        for (_, g) in &self.short {
+            let (p, _, mut plan) = program(g)?;
+            share(&step, &step_plan.layout, &p, &mut plan.layout)?;
+            if plan.layout.persistent_bytes != step_plan.layout.persistent_bytes {
+                return Err("internal error: the steps have other optimizer states".into());
+            }
+            short.push((p, plan));
+        }
         let mut kv = match &self.kv {
             Ok(Kv { prefill, step, .. }) => Some([program(prefill)?, program(step)?]),
             Err(_) => None,
@@ -521,6 +535,7 @@ impl Trainer {
         let rows =
             (rows.map(|r| self.row_programs(&step, &step_plan.layout, r, target))).transpose()?;
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
+        let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
             .iter()
             .flat_map(|[(a, _, pa), (b, _, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
@@ -531,13 +546,16 @@ impl Trainer {
         // compile while the step trains.
         let f16_matmuls = self.f16_matmuls;
         let later = matches!(device, Device::Cuda | Device::CudaEmulated);
-        let models = (models.chain(kv_models.filter(|_| !later)).chain(row_models))
+        let models = (models.chain(short_models))
+            .chain(kv_models.filter(|_| !later))
+            .chain(row_models)
             .map(|(n, p, plan)| (n, p, &plan.layout));
         let (lib, cached, gemm) = load(opts, device, f16_matmuls, models, compiling)?;
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
         let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
-        for (p, _, plan) in kv.iter().flatten() {
+        let kv_models = kv.iter().flatten().map(|(p, _, plan)| (p, plan));
+        for (p, plan) in kv_models.chain(short.iter().map(|(p, plan)| (p, plan))) {
             let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
             arena_bytes = arena_bytes.max(bytes as usize);
         }
@@ -558,6 +576,7 @@ impl Trainer {
         }
         Ok(Compiled {
             step,
+            short: short.into_iter().map(|(p, _)| p).collect(),
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             text,
@@ -962,12 +981,8 @@ impl Trainer {
             }
             self.finish_start(&start)?;
         }
-        for (name, v) in engine
-            .step
-            .scalar_names
-            .iter()
-            .zip(&mut engine.step.scalars)
-        {
+        let steps = std::iter::once(&mut engine.step).chain(&mut engine.short);
+        for (name, v) in steps.flat_map(|m| m.scalar_names.iter().zip(&mut m.scalars)) {
             match self.values.iter().find(|x| x.0 == *name) {
                 Some(x) => *v = x.1 as f32,
                 None if *name == self.t => {}
@@ -1026,6 +1041,9 @@ impl Trainer {
             t: self,
             c,
             step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, BATCH)?,
+            short: (CUTS.iter().zip(&c.short))
+                .map(|(name, p)| Model::new(&c.lib, c.device, name, p, &arena, BATCH))
+                .collect::<Result<_, _>>()?,
             fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?,
             arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
@@ -1770,10 +1788,11 @@ fn load<'p>(
 
 /// Places the params of program `p`, which are the first persistent
 /// tensors of the training step `step` laid out by `at`, where the step
-/// keeps them, and the other persistent tensors of `p` after the step's
-/// persistent memory. `p` can then run in the step's arena on the step's
-/// params: its transient memory starts after its persistent memory, so it
-/// never touches the step's params or optimizer state.
+/// keeps them, and so the optimizer states of a step for short rows. The
+/// other persistent tensors of `p` go after the step's persistent memory.
+/// `p` can then run in the step's arena on the step's params: its transient
+/// memory starts after its persistent memory, so it never touches the step's
+/// params or optimizer state.
 fn share(
     step: &KernelProgram,
     at: &Layout,
@@ -1783,24 +1802,24 @@ fn share(
     let mut end = at.persistent_bytes;
     for (i, &b) in p.persistent.iter().enumerate() {
         let buf = p.buffer(b);
-        if buf.kind != BufKind::Param {
-            end = end.next_multiple_of(ALIGN);
-            layout.place[b.index()] = (Region::Persistent, end);
-            end += buf.bytes();
-            continue;
-        }
         // Params come first in both programs, in the same order.
         let same = step.persistent.get(i).filter(|&&s| {
             let s = step.buffer(s);
-            s.kind == BufKind::Param
+            s.kind == buf.kind
                 && s.name == buf.name
                 && s.dtype == buf.dtype
                 && s.bytes() == buf.bytes()
         });
-        let Some(&s) = same else {
+        if let Some(&s) = same {
+            layout.place[b.index()] = at.of(s);
+            continue;
+        }
+        if buf.kind == BufKind::Param {
             return Err("internal error: the step and forward params differ".into());
-        };
-        layout.place[b.index()] = at.of(s);
+        }
+        end = end.next_multiple_of(ALIGN);
+        layout.place[b.index()] = (Region::Persistent, end);
+        end += buf.bytes();
     }
     layout.persistent_bytes = end;
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
@@ -2102,8 +2121,11 @@ struct Native<'a> {
     t: &'a Trainer,
     c: &'a Compiled,
     step: Model<'a>,
+    /// The steps for short rows, which run on the params and states of
+    /// `step`.
+    short: Vec<Model<'a>>,
     fwd: Model<'a>,
-    /// The arena of both models.
+    /// The arena of the models.
     arena: Rc<Arena>,
     idx: Vec<i32>,
     tgt: Vec<i32>,
@@ -2114,6 +2136,8 @@ struct Native<'a> {
 }
 
 impl Native<'_> {
+    /// Copies `batch`, which may have fewer than `T` tokens a row, to the
+    /// start of the buffers that a model reads.
     fn load(&mut self, batch: &Batch) {
         for (d, s) in self.idx.iter_mut().zip(&batch.idx) {
             *d = *s as i32;
@@ -2133,9 +2157,14 @@ impl Native<'_> {
 impl Engine for Native<'_> {
     fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
         self.load(batch);
+        let tokens = self.t.row_tokens(batch);
+        let step = match self.t.short.iter().position(|s| s.0 == tokens) {
+            Some(i) => &mut self.short[i],
+            None => &mut self.step,
+        };
         let mut set = |name: &str, v: f32| {
-            if let Some(i) = self.step.scalar_names.iter().position(|n| n == name) {
-                self.step.scalars[i] = v;
+            if let Some(i) = step.scalar_names.iter().position(|n| n == name) {
+                step.scalars[i] = v;
             }
         };
         set(&self.t.t, k as f32);
@@ -2143,8 +2172,7 @@ impl Engine for Native<'_> {
             set(MICRO, j as f32);
             set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
-        self.step
-            .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)
+        step.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
@@ -2191,9 +2219,14 @@ impl NativeRun<'_> {
             ..
         } = self;
         let Native {
-            t, c, step, fwd, ..
+            t,
+            c,
+            step,
+            short,
+            fwd,
+            ..
         } = engine;
-        drop(fwd);
+        drop((short, fwd));
         let mut values = step.into_values(&c.step).into_iter();
         let Ok(env) = Env::try_from_fn(&t.step, |_, ty, _| {
             Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
