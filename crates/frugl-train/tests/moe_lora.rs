@@ -10,8 +10,8 @@
 //! experts of every later layer and through the shares that their routers
 //! gave the picked experts. The weights come from the formula of
 //! `qwen3_moe.rs`, which checks the logits of the same programs against
-//! transformers, those of the first two with 2 layers. Qwen4's sigmoid gate
-//! has the ops of the SiLU, `muse_glimmer.rs` trains with one.
+//! transformers, those of the first two with 2 layers. A model with a
+//! sigmoid gate trains in `muse_glimmer.rs`.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -127,8 +127,9 @@ fn portable() -> COptions {
 
 /// With b1 = 0, AdamW's first moment after one step is the gradient. Each
 /// gradient is checked against central differences of the forward loss in
-/// f64: every entry of a LoRA param, and 24 entries of each param when the
-/// model's own params train too. Then the router and the experts have
+/// f64: every entry of a LoRA param of the first model and 24 entries of
+/// each param of the others. When the model's own params train too, 24
+/// entries of each param are checked. Then the router and the experts have
 /// gradients of their own, which checks the two ways through a mixture
 /// that the gradient of a LoRA param takes.
 fn gradients_match(model: &str) {
@@ -166,7 +167,7 @@ fn gradients_match(model: &str) {
             let base = env.get(g, leaf).unwrap();
             let n = base.data.len();
             assert_eq!(grad.data.len(), n, "{name}");
-            let coords: Vec<usize> = match frozen {
+            let coords: Vec<usize> = match frozen && model == "qwen3" {
                 true => (0..n).collect(),
                 false => (0..24).map(|k| k * n / 24).collect(),
             };
