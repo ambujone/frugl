@@ -513,6 +513,63 @@ impl KernelProgram {
         let ((alo, ahi), (blo, bhi)) = (range(a), range(b));
         alo < bhi && blo < ahi
     }
+
+    /// True if GPU threads may split both the outer iterations of `l` and
+    /// the inner iterations of each of its passes, with buffers at the arena
+    /// offsets `addr`.
+    ///
+    /// Threads may split outer iterations if they are independent, which a
+    /// parallel kernel promises and a kernel with one outer iteration is.
+    /// They may split the inner iterations of a pass only if each store of
+    /// the pass reaches a different element on every iteration, without a
+    /// runtime index or accumulation, and a load of memory that the same
+    /// pass stores reads the element its own iteration writes. Threads of an
+    /// outer iteration wait for each other between passes, so a pass may
+    /// read anything earlier passes stored and store over anything they
+    /// read. That holds for a load through a runtime index too, but one must
+    /// not read memory that its own pass stores.
+    ///
+    /// With `uniform` a store may have a runtime index that is the same on
+    /// every iteration, as the write of a KV cache's slot has: it reaches
+    /// different elements on different iterations if its strides do. No
+    /// pass may then load memory that it stores.
+    pub fn splits(&self, addr: &[u64], l: &LoopNest, uniform: bool) -> bool {
+        let stores: Vec<(usize, &Access)> = l
+            .passes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, pass)| pass.stores.iter().map(move |s| (i, &s.access)))
+            .collect();
+        let fixed = |pass: &Pass, a: &Access| {
+            a.index.as_ref().is_none_or(|ix| {
+                uniform
+                    && pass.insts.iter().any(|(r, i)| match i {
+                        Inst::Load(b) => {
+                            *r == ix.reg && b.index.is_none() && b.strides.iter().all(|&s| s == 0)
+                        }
+                        _ => false,
+                    })
+            })
+        };
+        (l.parallel || l.outer.iter().product::<usize>() == 1)
+            && l.passes.iter().enumerate().all(|(i, pass)| {
+                let extents = [&l.outer[..], &pass.inner[..]].concat();
+                pass.stores.iter().all(|s| {
+                    !s.accumulate
+                        && fixed(pass, &s.access)
+                        && one_to_one(&s.access.strides, &extents)
+                }) && pass.insts.iter().all(|(_, inst)| {
+                    let Inst::Load(a) = inst else { return true };
+                    stores.iter().all(|&(j, s)| {
+                        !self.overlap(addr, a, s)
+                            || s.index.is_none()
+                                && (j != i
+                                    || a.index.is_none()
+                                        && self.affine(addr, a) == self.affine(addr, s))
+                    })
+                })
+            })
+    }
 }
 
 /// True if no two iterations over `extents` reach the same element with
