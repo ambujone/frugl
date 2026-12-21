@@ -458,11 +458,10 @@ matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
 Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
 prompt, widens the weights a slice at a time for cuBLAS. When it reads a
-prompt, q4 and bf16 weights become f16, which the tensor cores of the GPU
-multiply faster. f16 does not hold every bit of the matmul's input, so the
-input is split in two f16 parts with a GEMM for each, and the result is as
-close as that of a GEMM in f32. q8 weights become f32. In training all of
-them do.
+prompt, the weights become f16, which the tensor cores of the GPU
+multiply faster, and so does the matmul's input, as in mixed precision.
+Each product is then off by up to 2^-12 of its size. f16 holds every q4
+and bf16 weight but rounds a q8 one, which doubles that.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -3732,10 +3731,12 @@ the two PyTorch models.
   takes frugl 166.4 ms and 3,352 MiB of GPU memory. Unsloth with 16-bit weights
   took 141.7 ms and 2,376 MiB in the same session. Its 4-bit setting used the
   least memory in an earlier run: 1,163 MiB ([LoRA](#lora)).
-- q8 and q4 weights on CUDA are fast only when a model generates text. Reading
-  a prompt and training with QLoRA still widen them a slice at a time for
-  cuBLAS, to f16 for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the
-  first token of a 596-token prompt took 1.05 s against 0.21 s in llama.cpp.
+- q8 and q4 weights on CUDA are read as they are stored only when a model
+  generates text. Reading a prompt and training with QLoRA widen them a slice
+  at a time for cuBLAS, to f16 or for a q8 training step to f32. With
+  Qwen3-8B in q4 on an L4, the first token of a 596-token prompt took 1.05 s
+  against 0.21 s in llama.cpp. That was before each matmul of a prompt ran as
+  one GEMM in f16.
 - The largest full fine-tune so far is Qwen2.5-3B for 5 steps on a Kaggle CPU
   machine. The largest LoRA fine-tune is Qwen3-8B for 30 steps on a Kaggle
   GPU.
