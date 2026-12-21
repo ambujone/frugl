@@ -17,7 +17,7 @@ You need a C compiler: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian.
 
-With Homebrew on an Apple silicon Mac or on Linux x86_64:
+With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64:
 
 ```
 brew install ambujone/tap/frugl
@@ -49,6 +49,12 @@ sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"
 ```
+
+On Linux arm64, such as AWS Graviton, NVIDIA DGX Spark or a Jetson with Ubuntu
+22.04, write `frugl-linux-arm64` in place of `frugl-linux-x86_64` in these lines.
+`uname -m` prints `aarch64` there. Every test of frugl runs on a 64-bit ARM server
+without an NVIDIA card. The CUDA steps compile with `nvcc` for arm64 but we have
+not run them on an NVIDIA card in an ARM computer yet.
 
 ### Windows
 

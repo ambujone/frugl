@@ -338,8 +338,9 @@ line that makes it fit:
 
 A training run is one file that frugl writes for you and you can change. frugl
 runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
-GPU. On Windows x86_64 it runs [on the CPU](docs/guide.md#windows). It is
-pre-alpha with one author.
+GPU. It also runs on Linux arm64, where we have not tried an NVIDIA GPU yet. On
+Windows x86_64 it runs [on the CPU](docs/guide.md#windows). It is pre-alpha with
+one author.
 
 ## Built with frugl
 

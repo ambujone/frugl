@@ -221,4 +221,4 @@ Most messages of frugl say what to do. These need a little more:
 - A model this small gets many facts wrong. For answers from many documents use a search over them.
 - It learns text. It does not train on pictures or sound.
 - It opens the [model families in the guide](https://ambujone.github.io/frugl/guide.md#limits) and no others.
-- It is pre-alpha and needs macOS on Apple silicon, Linux or Windows x86_64.
+- It is pre-alpha and needs macOS on Apple silicon, Linux (x86_64 or arm64) or Windows x86_64.

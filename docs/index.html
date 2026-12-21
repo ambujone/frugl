@@ -28,7 +28,7 @@
    "@id": "https://ambujone.github.io/frugl/#app",
    "name": "frugl",
    "applicationCategory": "DeveloperApplication",
-   "operatingSystem": "macOS (Apple silicon), Linux x86_64, Windows x86_64",
+   "operatingSystem": "macOS (Apple silicon), Linux x86_64, Linux arm64, Windows x86_64",
    "offers": {
     "@type": "Offer",
     "price": "0",
@@ -103,7 +103,7 @@
      "name": "Which computers does it run on?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Macs with Apple silicon, Linux x86_64 and Windows x86_64. It runs on the CPU, on Apple GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only."
+      "text": "Macs with Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. It runs on the CPU, on Apple GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only."
      }
     },
     {
@@ -932,12 +932,12 @@ above shows when it plans the tiny GPT.</p>
 
 <section id="install" aria-labelledby="next-title">
 <h2 id="next-title">Get frugl</h2>
-<p class="sub">One binary for macOS on Apple silicon, Linux x86_64 and Windows x86_64. Free and open source.</p>
+<p class="sub">One binary for macOS on Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. Free and open source.</p>
 <p>You need a C compiler because frugl compiles each training step with <code>cc</code>:
 <code class="name">xcode-select --install</code> on macOS or
 <code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.
 <a href="#get-windows" onclick="document.querySelector('.ways').open = true">Windows</a> has its own steps below.</p>
-<h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64</h3>
+<h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64</h3>
 <div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
 mkdir frugl-try &amp;&amp; cd frugl-try
 cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
@@ -955,6 +955,7 @@ curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf frugl-linux-x86_64.tar.gz &amp;&amp; cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-label="Copy the Linux commands">Copy</button></div>
+<p>On Linux arm64, such as AWS Graviton or NVIDIA DGX Spark, write <code class="name">frugl-linux-arm64</code> in place of <code class="name">frugl-linux-x86_64</code>. We have not run it on an NVIDIA card in an ARM computer yet.</p>
 <h3 id="get-windows">Or on Windows x86_64 in PowerShell</h3>
 <p>Install the C compiler, then close PowerShell and open it again:</p>
 <div class="code"><pre id="cmd-windows-cc" tabindex="0" aria-labelledby="get-windows">winget install MartinStorsjo.LLVM-MinGW.UCRT</pre><button type="button" data-copy="cmd-windows-cc" aria-label="Copy the command that installs the compiler on Windows">Copy</button></div>
@@ -1057,7 +1058,7 @@ the planner says which have.</p>
 </details>
 <details class="q">
 <summary>Which computers does it run on?</summary>
-<p>Macs with Apple silicon, Linux x86_64 and Windows x86_64. It runs on the CPU, on Apple
+<p>Macs with Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. It runs on the CPU, on Apple
 GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only.</p>
 </details>
 <details class="q">
