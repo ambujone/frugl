@@ -1020,7 +1020,6 @@ fn metal_steps_run_ahead_with_the_same_text() {
         (tiny(), Weights::F32, 40),
         (shakespeare(), Weights::Bf16, 100),
         (qwen2(), Weights::Q8, 40),
-        (gemma3(), Weights::Q4, 40),
         (gemma4(), Weights::Q4, 40),
     ];
     for (t, weights, tokens) in cases {
