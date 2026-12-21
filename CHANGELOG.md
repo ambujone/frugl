@@ -3,6 +3,8 @@
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
 
 ## Unreleased
+- `frugl train` uses each conversation and each line of `lines` data once before any comes again. Then the next pass has a new random order. Before, it drew every row at random, so a run of one pass left out about a third of your examples. The losses of such runs differ from before.
+- `frugl train` puts conversations or lines of about the same length into one batch and reads only as many tokens as they need. Before, each row was padded to `T`. It compiles up to 3 shorter steps when they save more time than compiling them takes. The plan and the budget stay as they are.
 - `frugl app` and the web pages have one dark look. The [front page](https://ambujone.github.io/frugl/) shows real jobs with the scores before and after and what [promptjit](https://ambujone.github.io/promptjit/) saves.
 - Web page: [Stop paying a big AI for every receipt](https://ambujone.github.io/frugl/receipts.html) shows what a tiny AI of your own does for a job that repeats. It read 187 test receipts on a laptop and got everything right on 154. Claude Opus 5.5 got 169 and a [program with rules and no AI](examples/jobs/receipt/plain.py) 126. The page has every answer of the tiny AI with its mistakes marked, the calculated bill and how to try it on your own spreadsheet.
 

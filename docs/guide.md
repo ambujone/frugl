@@ -1545,6 +1545,18 @@ replies, including the token that ends each reply, and 0 for the rest:
 the system and user messages, the template's own tokens and the padding.
 So the model learns to answer, not to write the questions.
 
+Each conversation is used once before any comes again. Then the next pass has
+a new random order. If the last few do not fill a batch, others of the same
+pass fill it.
+
+Padding takes as long as real tokens, so a batch holds conversations of about
+the same length and the step reads only as many tokens as they need. frugl
+picks up to 3 lengths below T from your data. It compiles a step for each one
+that saves more time than compiling it takes and prints the lengths. These
+steps share the memory of the step for T, so the plan and the budget stay as
+they are. `lines` data works the same way. Evaluation and GRPO still pad each
+row to T. So does a program with dropout or without a causal mask.
+
 Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:
 
