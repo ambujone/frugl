@@ -149,8 +149,12 @@ npx skills add ambujone/frugl
 
 Ask your agent: "Make me a small AI that answers the questions in questions.csv."
 It trains the AI on your computer, asks it every question and shows you the wrong
-answers. The training sends your data nowhere, but the company behind your agent
-gets what the agent reads.
+answers. With 24 questions the training took 15 seconds on a MacBook Air and every answer
+was right. This tiny AI knows only the questions in your file. For questions in other
+words ask your agent to teach a small open model.
+
+The training sends your data nowhere, but the company behind your agent gets what the
+agent reads.
 
 ### Free notebooks
 
