@@ -12,8 +12,7 @@
 //! before, and a reduction adds the same values in the same order, so the
 //! step gets the same bits.
 
-use crate::one_to_one;
-use frugl_sched::{Access, Inst, KernelProgram, LoopNest, Pass, Reg, compute_dtype};
+use frugl_sched::{Access, Inst, KernelProgram, LoopNest, Pass, Reg, compute_dtype, one_to_one};
 
 /// `l` with each run of passes that one loop can run as one pass.
 pub fn passes(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> LoopNest {
@@ -63,14 +62,7 @@ fn joined(p: &KernelProgram, addr: &[u64], l: &LoopNest, a: &Pass, b: &Pass) -> 
     if l.ordered > 0 || a.inner != b.inner || !plain(a) || !plain(b) {
         return None;
     }
-    let bytes = |x: &Access| {
-        let at = addr[x.buf.index()];
-        (at, at + p.buffer(x.buf).bytes())
-    };
-    let apart = |x: &Access, y: &Access| {
-        let ((lo, hi), (ylo, yhi)) = (bytes(x), bytes(y));
-        hi <= ylo || yhi <= lo
-    };
+    let apart = |x: &Access, y: &Access| !p.overlap(addr, x, y);
     // True if both reach the same element, which a register holds with the
     // bits that memory does.
     let same = |x: &Access, y: &Access| {

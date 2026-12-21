@@ -502,6 +502,35 @@ impl KernelProgram {
         let base = addr[a.buf.index()] as isize + a.offset * size;
         (base, a.strides.iter().map(|s| s * size).collect())
     }
+
+    /// True if the buffers of `a` and `b` share bytes, with buffers at the
+    /// arena offsets `addr`.
+    pub fn overlap(&self, addr: &[u64], a: &Access, b: &Access) -> bool {
+        let range = |a: &Access| {
+            let lo = addr[a.buf.index()];
+            (lo, lo + self.buffer(a.buf).bytes())
+        };
+        let ((alo, ahi), (blo, bhi)) = (range(a), range(b));
+        alo < bhi && blo < ahi
+    }
+}
+
+/// True if no two iterations over `extents` reach the same element with
+/// `strides`.
+pub fn one_to_one(strides: &[isize], extents: &[usize]) -> bool {
+    let mut dims: Vec<(usize, usize)> = strides
+        .iter()
+        .zip(extents)
+        .filter(|(_, e)| **e > 1)
+        .map(|(s, e)| (s.unsigned_abs(), *e))
+        .collect();
+    dims.sort();
+    let mut span = 0;
+    dims.iter().all(|&(s, e)| {
+        let ok = s > span;
+        span += s * (e - 1);
+        ok
+    })
 }
 
 /// The arena bytes that a kernel reads and writes.

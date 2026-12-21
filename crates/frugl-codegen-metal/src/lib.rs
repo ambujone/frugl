@@ -67,7 +67,9 @@ mod order;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::DType;
-use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass};
+use frugl_sched::{
+    Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, one_to_one,
+};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -281,14 +283,6 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             });
         }
     };
-    let bytes = |a: &Access| {
-        let b = p.buffer(a.buf);
-        (addr[a.buf.index()], addr[a.buf.index()] + b.bytes())
-    };
-    let overlap = |a: &Access, b: &Access| {
-        let ((lo, hi), (blo, bhi)) = (bytes(a), bytes(b));
-        lo < bhi && blo < hi
-    };
     let stores: Vec<(usize, &Access)> = l
         .passes
         .iter()
@@ -317,10 +311,10 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             }) && pass.insts.iter().all(|(_, inst)| {
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
-                    !overlap(a, s)
+                    !p.overlap(addr, a, s)
                         || s.index.is_none()
                             && (j != i
-                                || a.index.is_none() && affine(p, addr, a) == affine(p, addr, s))
+                                || a.index.is_none() && p.affine(addr, a) == p.affine(addr, s))
                 })
             })
         });
@@ -345,30 +339,4 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
     }
     let threads = widest.next_power_of_two().clamp(SIMD, GROUP);
     (widest <= max && rows.checked_mul(GROUP)? <= max).then_some(Launch::Rows { threads })
-}
-
-/// The byte address in the arena of the element `a` reaches, as an offset
-/// and a stride per loop index.
-fn affine(p: &KernelProgram, addr: &[u64], a: &Access) -> (isize, Vec<isize>) {
-    let size = p.buffer(a.buf).dtype.size() as isize;
-    let base = addr[a.buf.index()] as isize + a.offset * size;
-    (base, a.strides.iter().map(|s| s * size).collect())
-}
-
-/// True if no two iterations over `extents` reach the same element with
-/// `strides`.
-fn one_to_one(strides: &[isize], extents: &[usize]) -> bool {
-    let mut dims: Vec<(usize, usize)> = strides
-        .iter()
-        .zip(extents)
-        .filter(|(_, e)| **e > 1)
-        .map(|(s, e)| (s.unsigned_abs(), *e))
-        .collect();
-    dims.sort();
-    let mut span = 0;
-    dims.iter().all(|&(s, e)| {
-        let ok = s > span;
-        span += s * (e - 1);
-        ok
-    })
 }
