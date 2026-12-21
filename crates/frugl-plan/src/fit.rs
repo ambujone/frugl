@@ -1,16 +1,18 @@
 //! Fitting a training step into a memory budget.
 
+use crate::bound::Bound;
 use crate::cut::{Tier, choose};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
 use crate::quant::{BLOCK, Int8State, quantize};
-use crate::remat::{flops, forward, is_view, rewrite};
+use crate::remat::{flops, forward, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
-use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_sched::{KernelProgram, Target, own_buffers, schedule_for};
+use frugl_ir::{DType, Graph, ParamSource, Phase};
+use frugl_sched::{KernelProgram, Target, schedule_for};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
 /// What a step recomputes, by group of forward nodes: each unrolled layer
@@ -415,10 +417,9 @@ impl std::error::Error for FitError {}
 ///
 /// Each plan is scheduled for the CPU and packed. Its real planned size
 /// is what counts. A plan is skipped only when a lower bound on its size
-/// shows that it is over the budget and bigger than a plan already made,
-/// so that it can be neither the plan that fits nor the smallest. If none
-/// fits, the error holds the smallest plan and what each permission the
-/// program does not have would give.
+/// shows that it is over the budget and, if no plan fits, that it is not
+/// the smallest. The error then holds the smallest plan and what each
+/// permission the program does not have would give.
 pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
     fit_for(g, budget, allow, Target::Cpu)
 }
@@ -435,7 +436,7 @@ pub fn fit_for(
 }
 
 /// How a plan stores what may be lowered.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 struct Store {
     activations: Option<DType>,
     int8: bool,
@@ -446,24 +447,10 @@ const F32: Store = Store {
     int8: false,
 };
 
-/// What the search knows about one recomputation.
+/// One recomputation.
 struct Known {
     recompute: Recompute,
     marks: Vec<bool>,
-    /// Each way to store it that a search has needed.
-    ways: Vec<Way>,
-}
-
-/// One recomputation stored one way.
-struct Way {
-    store: Store,
-    /// The extra work.
-    work: u64,
-    /// The planned bytes, once the plan was made.
-    bytes: Option<u64>,
-    /// A lower bound on its planned transient bytes (see
-    /// [`transient_floor`]).
-    floor: u64,
 }
 
 /// The budget search of [`fit`] for one step graph. It keeps the planned
@@ -479,13 +466,20 @@ pub struct Planner<'a> {
     cands: std::vec::IntoIter<Recompute>,
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
-    /// Whether the step has optimizer state that int8 can store, once a
-    /// search needed to know.
-    int8: Option<bool>,
-    /// The persistent bytes of each way to store the step, once a plan
-    /// stored that way was made. Every recomputation has the same params
-    /// and states.
-    persistent: Vec<(Store, u64)>,
+    bound: Option<Bound>,
+    /// What [`Bound::transient`] gives for each plan with its activations
+    /// stored as given.
+    transient: HashMap<(usize, Option<DType>), u64>,
+    /// The persistent bytes with the optimizer state in int8, or `None` if
+    /// int8 can store none of it, once a search needed to know.
+    int8: Option<Option<u64>>,
+    /// The extra work of each plan as it is stored, once it was needed.
+    work: HashMap<(usize, Store), u64>,
+    /// The planned bytes of each plan made.
+    bytes: HashMap<(usize, Store), u64>,
+    /// The smallest plan that the search made so far, the last on a tie, so
+    /// that the search need not make the one it returns again.
+    made: Option<(usize, Store, Fit)>,
 }
 
 impl<'a> Planner<'a> {
@@ -515,8 +509,12 @@ impl<'a> Planner<'a> {
             target,
             cands: cands.into_iter(),
             plans: Vec::new(),
+            bound: None,
+            transient: HashMap::new(),
             int8: None,
-            persistent: Vec::new(),
+            work: HashMap::new(),
+            bytes: HashMap::new(),
+            made: None,
         }
     }
 
@@ -531,7 +529,7 @@ impl<'a> Planner<'a> {
             Ok(fit) => return Ok(fit),
             Err(smallest) => smallest,
         };
-        let has_state = self.has_int8_state();
+        let has_state = self.int8_bytes().is_some();
         let mut try_with = |add: Allow| -> Result<(Allow, Result<Fit, FitError>), FitError> {
             let with = Allow {
                 activations: allow.activations.or(add.activations),
@@ -579,13 +577,11 @@ impl<'a> Planner<'a> {
     /// when every such plan is known. Plans stored in f32 come first, in
     /// the order the search tries them.
     pub fn warm(&mut self, allow: Allow) -> Result<bool, FitError> {
-        let stores = self.stores(allow);
-        for &s in &stores {
+        for s in self.stores(allow) {
             let mut k = 0;
             while k < self.plans.len() || self.reach() {
-                self.find_work(k, &stores);
-                if self.bytes(k, s).is_none() {
-                    self.make_bytes(k, s)?;
+                if !self.bytes.contains_key(&(k, s)) {
+                    self.make(k, s)?;
                     return Ok(true);
                 }
                 k += 1;
@@ -594,15 +590,17 @@ impl<'a> Planner<'a> {
         Ok(false)
     }
 
-    /// The ways to store each plan, in the order they are preferred on a
-    /// tie: f32, then lowered activations, then int8 state, then both.
-    /// Whether the step has optimizer state that int8 can store.
-    fn has_int8_state(&mut self) -> bool {
-        *self
-            .int8
-            .get_or_insert_with(|| !quantize(&self.g).1.is_empty())
+    /// The persistent bytes with the optimizer state in int8, if int8 can
+    /// store any of it.
+    fn int8_bytes(&mut self) -> Option<u64> {
+        *self.int8.get_or_insert_with(|| {
+            let (g, states) = quantize(&self.g);
+            (!states.is_empty()).then(|| persistent_bytes(&g))
+        })
     }
 
+    /// The ways to store each plan, in the order they are preferred on a
+    /// tie: f32, then lowered activations, then int8 state, then both.
     fn stores(&mut self, allow: Allow) -> Vec<Store> {
         let mut stores = vec![F32];
         if allow.activations.is_some() {
@@ -611,7 +609,7 @@ impl<'a> Planner<'a> {
                 ..F32
             });
         }
-        if allow.optimizer.is_some() && self.has_int8_state() {
+        if allow.optimizer.is_some() && self.int8_bytes().is_some() {
             let n = stores.len();
             for k in 0..n {
                 stores.push(Store {
@@ -643,139 +641,63 @@ impl<'a> Planner<'a> {
                 cheap: c.cheap.iter().copied().filter(used).collect(),
                 all: c.all.iter().copied().filter(used).collect(),
             };
-            self.plans.push(Known {
-                recompute,
-                marks,
-                ways: Vec::new(),
-            });
+            self.plans.push(Known { recompute, marks });
             return true;
         }
         false
     }
 
-    /// Finds the extra work and the transient floor of plan `k` stored in
-    /// each of `stores`. The ways share the step's rewrite and lowering.
-    fn find_work(&mut self, k: usize, stores: &[Store]) {
-        let p = &mut self.plans[k];
-        let missing: Vec<Store> = stores
-            .iter()
-            .copied()
-            .filter(|&s| !p.ways.iter().any(|x| x.store == s))
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        let graph = rewrite(&self.g, &p.marks);
-        let mut low: Option<(DType, Graph)> = None;
-        for s in missing {
-            let g = match s.activations {
-                None => &graph,
-                Some(d) => {
-                    if low.as_ref().is_none_or(|l| l.0 != d) {
-                        low = Some((d, lower(&graph, d).0));
-                    }
-                    &low.as_ref().unwrap().1
-                }
-            };
-            let q;
-            let g = match s.int8 {
-                true => {
-                    q = quantize(g).0;
-                    &q
-                }
-                false => g,
-            };
-            p.ways.push(Way {
-                store: s,
-                work: flops(g),
-                bytes: None,
-                floor: transient_floor(g, self.target),
-            });
-        }
-    }
-
     /// The extra work of plan `k` stored as `s`.
     fn work(&mut self, k: usize, s: Store) -> u64 {
-        self.find_work(k, &[s]);
-        self.way(k, s).work
-    }
-
-    /// Way `s` of plan `k`, whose work was found.
-    fn way(&mut self, k: usize, s: Store) -> &mut Way {
-        let ways = &mut self.plans[k].ways;
-        ways.iter_mut().find(|x| x.store == s).unwrap()
-    }
-
-    /// The planned bytes of plan `k` stored as `s`, if it was made.
-    fn bytes(&self, k: usize, s: Store) -> Option<u64> {
-        let x = self.plans[k].ways.iter().find(|x| x.store == s)?;
-        x.bytes
+        *self.work.entry((k, s)).or_insert_with(|| {
+            let mut g = rewrite(&self.g, &self.plans[k].marks);
+            if let Some(d) = s.activations {
+                g = lower(&g, d).0;
+            }
+            if s.int8 {
+                g = quantize(&g).0;
+            }
+            flops(&g)
+        })
     }
 
     /// Makes plan `k` stored as `s` and keeps its planned bytes.
     fn make(&mut self, k: usize, s: Store) -> Result<Fit, FitError> {
-        self.find_work(k, &[s]);
         let p = &self.plans[k];
         let mut fit = make(&self.g, &p.recompute, &p.marks, s, self.target)?;
-        let way = self.way(k, s);
-        way.bytes = Some(fit.total_bytes());
-        let layout = &fit.plan.layout;
-        debug_assert!(way.floor <= layout.transient_bytes, "bad transient floor");
-        match self.persistent.iter().find(|x| x.0 == s) {
-            Some(x) => debug_assert_eq!(x.1, layout.persistent_bytes),
-            None => self.persistent.push((s, layout.persistent_bytes)),
-        }
+        self.work.insert((k, s), fit.flops);
+        self.bytes.insert((k, s), fit.total_bytes());
+        debug_assert!(self.least(k, s) <= fit.total_bytes(), "bad lower bound");
         fit.base_flops = self.work(0, F32);
         Ok(fit)
     }
 
-    /// The least planned bytes that plan `k` stored as `s` can take, if
-    /// known without making it.
-    fn least(&self, k: usize, s: Store) -> Option<u64> {
-        let persistent = self.persistent.iter().find(|x| x.0 == s)?.1;
-        let way = self.plans[k].ways.iter().find(|x| x.store == s)?;
-        Some(persistent + way.floor)
+    /// The planned bytes of plan `k` stored as `s`.
+    fn bytes(&mut self, k: usize, s: Store) -> Result<u64, FitError> {
+        if let Some(&b) = self.bytes.get(&(k, s)) {
+            return Ok(b);
+        }
+        let fit = self.make(k, s)?;
+        let b = fit.total_bytes();
+        if self.made.as_ref().is_none_or(|m| b <= m.2.total_bytes()) {
+            self.made = Some((k, s, fit));
+        }
+        Ok(b)
     }
 
-    /// The planned bytes of the smallest plan made so far that is stored
-    /// in one of `stores`.
-    fn smallest(&self, stores: &[Store]) -> Option<u64> {
-        let ways = self.plans.iter().flat_map(|p| &p.ways);
-        ways.filter(|w| stores.contains(&w.store))
-            .filter_map(|w| w.bytes)
-            .min()
-    }
-
-    /// Whether plan `k` stored as `s` is sure to be bigger than `budget`
-    /// and than the smallest plan stored in one of `stores`, so that a
-    /// search need not make it. The plan that recomputes the most, stored
-    /// as `s`, is made first if it may be smaller.
-    fn needless(
-        &mut self,
-        k: usize,
-        s: Store,
-        budget: Option<u64>,
-        stores: &[Store],
-    ) -> Result<bool, FitError> {
-        let Some(least) = self.least(k, s) else {
-            return Ok(false);
+    /// The least bytes that plan `k` stored as `s` can take, found without
+    /// making it.
+    fn least(&mut self, k: usize, s: Store) -> u64 {
+        let persistent = match s.int8 {
+            true => self.int8_bytes().unwrap(),
+            false => persistent_bytes(&self.g),
         };
-        if budget.is_none_or(|b| least <= b) {
-            return Ok(false);
-        }
-        if self.smallest(stores).is_none_or(|u| least <= u) {
-            while self.reach() {}
-            let last = self.plans.len() - 1;
-            self.make_bytes(last, s)?;
-        }
-        Ok(self.smallest(stores).is_some_and(|u| least > u))
-    }
-
-    fn make_bytes(&mut self, k: usize, s: Store) -> Result<u64, FitError> {
-        match self.bytes(k, s) {
-            Some(b) => Ok(b),
-            None => Ok(self.make(k, s)?.total_bytes()),
-        }
+        let transient = self.transient.entry((k, s.activations));
+        persistent
+            + *transient.or_insert_with(|| {
+                let bound = (self.bound).get_or_insert_with(|| Bound::new(&self.g, self.target));
+                bound.transient(&self.plans[k].marks, s.activations)
+            })
     }
 
     /// Finishes `fit`, plan `k` stored as `s`: what it would take with its
@@ -783,7 +705,7 @@ impl<'a> Planner<'a> {
     /// bytes without a budget.
     fn finish(&mut self, fit: &mut Fit, k: usize, s: Store) -> Result<(), FitError> {
         if let Some(l) = &mut fit.lowered {
-            l.f32_bytes = self.make_bytes(
+            l.f32_bytes = self.bytes(
                 k,
                 Store {
                     activations: None,
@@ -792,9 +714,9 @@ impl<'a> Planner<'a> {
             )?;
         }
         if let Some(q) = &mut fit.quantized {
-            q.f32_bytes = self.make_bytes(k, Store { int8: false, ..s })?;
+            q.f32_bytes = self.bytes(k, Store { int8: false, ..s })?;
         }
-        fit.base_bytes = self.make_bytes(0, F32)?;
+        fit.base_bytes = self.bytes(0, F32)?;
         Ok(())
     }
 
@@ -806,103 +728,111 @@ impl<'a> Planner<'a> {
         allow: Allow,
     ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
         let stores = self.stores(allow);
-        let mut more = true;
-        let mut next = vec![0; stores.len()];
-        // The smallest plan tried so far, made if it was made in this search.
-        let mut best: Option<(u64, usize, Store, Option<Fit>)> = None;
-        loop {
-            while more && self.plans.len() <= *next.iter().max().unwrap() {
-                more = self.reach();
-            }
-            // The cheapest next plan, the earliest way to store it on a tie.
-            let heads: Vec<(usize, usize)> = (0..stores.len())
-                .filter(|&v| next[v] < self.plans.len())
-                .map(|v| (v, next[v]))
-                .collect();
-            for &(_, k) in &heads {
-                self.find_work(k, &stores);
-            }
-            let Some((v, k)) = heads
-                .into_iter()
-                .min_by_key(|&(v, k)| self.work(k, stores[v]))
-            else {
-                break;
+        let mut picks = Vec::new();
+        for &s in &stores {
+            // A plan already found may come before every plan stored as `s`.
+            let before = |&(k, t): &(usize, Store)| {
+                let work = self.work(0, s);
+                (0..=k).rev().all(|j| self.work(j, t) <= work)
             };
-            next[v] += 1;
-            let s = stores[v];
-            if self.bytes(k, s).is_none() && self.needless(k, s, budget, &stores)? {
-                continue;
-            }
-            let (bytes, made) = match self.bytes(k, s) {
-                Some(b) => (b, None),
-                None => {
-                    let fit = self.make(k, s)?;
-                    (fit.total_bytes(), Some(fit))
-                }
-            };
-            if budget.is_none_or(|b| bytes <= b) {
-                let mut fit = match made {
-                    Some(fit) => fit,
-                    None => self.make(k, s)?,
-                };
-                self.finish(&mut fit, k, s)?;
-                return Ok(Ok(fit));
-            }
-            if best.as_ref().is_none_or(|b| bytes < b.0) {
-                best = Some((bytes, k, s, made));
+            if !picks.iter().any(before)
+                && let Some(k) = self.first_that_fits(s, budget)?
+            {
+                picks.push((k, s));
             }
         }
-        let (_, k, s, made) = best.unwrap();
-        let mut best = match made {
-            Some(fit) => fit,
-            None => self.make(k, s)?,
+        let fits = !picks.is_empty();
+        if !fits {
+            picks = self.smallest(&stores)?;
+        }
+        let (k, s) = self.earliest(&picks);
+        let mut fit = match self.made.take() {
+            Some((i, t, fit)) if (i, t) == (k, s) => fit,
+            _ => self.make(k, s)?,
         };
-        self.finish(&mut best, k, s)?;
-        Ok(Err((budget.unwrap(), best)))
+        self.finish(&mut fit, k, s)?;
+        self.made = None;
+        Ok(match budget {
+            Some(b) if !fits => Err((b, fit)),
+            _ => Ok(fit),
+        })
+    }
+
+    /// The first plan stored as `s` that fits `budget`.
+    fn first_that_fits(
+        &mut self,
+        s: Store,
+        budget: Option<u64>,
+    ) -> Result<Option<usize>, FitError> {
+        self.reach();
+        let Some(budget) = budget else {
+            return Ok(Some(0));
+        };
+        if s == F32 && self.bytes(0, s)? <= budget {
+            return Ok(Some(0));
+        }
+        while self.reach() {}
+        for k in 0..self.plans.len() {
+            if self.least(k, s) <= budget && self.bytes(k, s)? <= budget {
+                return Ok(Some(k));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The smallest plan stored in one of `stores`. If several are as
+    /// small, the first stored in each way.
+    fn smallest(&mut self, stores: &[Store]) -> Result<Vec<(usize, Store)>, FitError> {
+        let mut least = u64::MAX;
+        let mut picks: Vec<(usize, Store)> = Vec::new();
+        for &s in stores.iter().rev() {
+            for k in (0..self.plans.len()).rev() {
+                if self.least(k, s) > least {
+                    continue;
+                }
+                let bytes = self.bytes(k, s)?;
+                if bytes <= least {
+                    picks.retain(|p| bytes == least && p.1 != s);
+                    picks.insert(0, (k, s));
+                    least = bytes;
+                }
+            }
+        }
+        Ok(picks)
+    }
+
+    /// The plan among `picks`, one for each way to store it in order, that
+    /// the lists merged by extra work reach first. The merge reaches a plan
+    /// once it has passed all the work that the plans before it in its list
+    /// take.
+    fn earliest(&mut self, picks: &[(usize, Store)]) -> (usize, Store) {
+        if let [one] = picks {
+            return *one;
+        }
+        // Those with the least work of their own first, as they may settle
+        // it without the work of the others' lists.
+        let mut order: Vec<usize> = (0..picks.len()).collect();
+        order.sort_by_key(|&i| self.work(picks[i].0, picks[i].1));
+        let mut first = (u64::MAX, 0);
+        for i in order {
+            let (k, s) = picks[i];
+            if self.work(k, s) <= first.0 {
+                let work = (0..=k).map(|j| self.work(j, s)).max().unwrap();
+                first = first.min((work, i));
+            }
+        }
+        picks[first.1]
     }
 }
 
-/// A lower bound on the planned transient bytes of step `g`, found
-/// without scheduling it. The scheduler makes kernels in node order. Take
-/// any node: the values that it and the nodes before it compute into
-/// buffers of their own (see [`own_buffers`]) and that a node after it
-/// reads are all alive after its kernels. So no layout places them in less
-/// than their sizes summed. Values whose buffer may move into a param or
-/// state (see [`update_in_place`]) do not count.
-fn transient_floor(g: &Graph, target: Target) -> u64 {
-    let n = g.nodes.len();
-    let own = own_buffers(g, target);
-    let mut moves = vec![false; n];
-    for u in &g.updates {
-        let mut v = u.value.index();
-        loop {
-            moves[v] = true;
-            let node = &g.nodes[v];
-            if !is_view(&node.op) && node.op != Op::Cast {
-                break;
-            }
-            v = node.args[0].index();
-        }
-    }
-    // The last reader of each node.
-    let mut last = vec![0; n];
-    for (j, node) in g.nodes.iter().enumerate() {
-        for a in &node.args {
-            last[a.index()] = j;
-        }
-    }
-    let mut delta = vec![0i64; n + 1];
-    for i in (0..n).filter(|&i| own[i] && !moves[i] && last[i] > i) {
-        let b = aligned(g.nodes[i].ty.bytes()) as i64;
-        delta[i] += b;
-        delta[last[i]] -= b;
-    }
-    let (mut cur, mut most) = (0, 0);
-    for d in delta {
-        cur += d;
-        most = most.max(cur);
-    }
-    most as u64
+/// The bytes of the params and the optimizer state of `g`.
+fn persistent_bytes(g: &Graph) -> u64 {
+    let roots = (g.params.iter()).filter(|p| matches!(p.source, ParamSource::Init(_)));
+    roots
+        .map(|p| &p.ty)
+        .chain(g.states.iter().map(|s| &s.ty))
+        .map(|ty| aligned(ty.bytes()))
+        .sum()
 }
 
 /// The planned step that recomputes what `marks` marks and stores what
