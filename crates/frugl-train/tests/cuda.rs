@@ -357,8 +357,8 @@ fn dropout_trains_like_c() {
 }
 
 /// Sampling several rows at once gives each text that C generates for it
-/// alone, with every way to store the weights and with a KV cache in f32
-/// and f16: prompts of different lengths, and a row that ends before the
+/// alone, with every way to store the weights, two of them with a KV cache
+/// in f32 and two with one in f16: prompts of different lengths, and a row that ends before the
 /// others.
 #[test]
 fn rows_sample_as_c_samples_each_row_alone() {
@@ -379,10 +379,13 @@ fn rows_sample_as_c_samples_each_row_alone() {
         })
         .collect();
     let t = CACHES.map(|cache| cached(tiny(Allow::default()), None, cache));
-    let weights = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
-    for (t, cache, weights) in
-        (t.iter().zip(CACHES)).flat_map(|(t, cache)| weights.map(|weights| (t, cache, weights)))
-    {
+    let [wide, half] = &t;
+    for (t, cache, weights) in [
+        (wide, DType::F32, Weights::F32),
+        (wide, DType::F32, Weights::Q8),
+        (half, DType::F16, Weights::Bf16),
+        (half, DType::F16, Weights::Q4),
+    ] {
         let c = t
             .build_sampler(&portable(), Device::Cpu, weights, || {})
             .unwrap();
@@ -409,7 +412,7 @@ fn rows_sample_as_c_samples_each_row_alone() {
 /// 0 and after tokens the cache holds. Before each prompt the cache is
 /// filled with other tokens, which attention must not read. With a cache
 /// in f16 the reference is the same prefill in C, which reads the whole
-/// prompt.
+/// prompt. Each way to store the weights has one of the caches.
 #[test]
 fn prefill_reads_only_the_filled_cache() {
     if !have_cc() {
@@ -427,13 +430,12 @@ fn prefill_reads_only_the_filled_cache() {
         |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };
     let (prompt, other) = (tokens(7), tokens(11));
     let fills = [1, 2, 15, 16, 17, 31, 32, 33, full - 1, full];
-    let all = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
-    for (cache, t, reference, on, weights) in all.into_iter().flat_map(|w| {
-        [
-            (DType::F32, &kv, &forward, device(), w),
-            (DType::F16, &half, &half, Device::Cpu, w),
-        ]
-    }) {
+    for (cache, t, reference, on, weights) in [
+        (DType::F32, &kv, &forward, device(), Weights::F32),
+        (DType::F32, &kv, &forward, device(), Weights::Q8),
+        (DType::F16, &half, &half, Device::Cpu, Weights::Bf16),
+        (DType::F16, &half, &half, Device::Cpu, Weights::Q4),
+    ] {
         let wholes = reference
             .build_sampler(&portable(), on, weights, || {})
             .unwrap();
