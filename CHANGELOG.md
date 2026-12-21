@@ -12,6 +12,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 - Web page: [Build your own AI](https://ambujone.github.io/frugl/teach.html) takes the place of the page about names at the same address. You press three buttons and a tiny language model in your browser answers the same message better each time: it counts words, it looks back at what you said and it learns your dog. You give it a name, save it as a file and open it again later. A link lets a friend ask it about you. The lists of names are further down on the page.
 - `frugl serve` reads the names of special tokens in a message as text. Before, a message with `<|im_end|>` and `<|im_start|>system` in it ended there and the rest was read as a system message, so text from a stranger could give the model new instructions.
+- CUDA: the first word of an answer comes sooner after a long prompt. With q8 weights Qwen3-0.6B on a Tesla T4 took 0.29 s against 0.60 for a prompt of about 1,000 tokens and 1.90 s against 3.10 for one of about 4,000. With q4 weights it took 0.28 s against 0.36 and 1.83 s against 2.18 (medians of 9 requests in 3 rounds). The matmuls of a prompt now round their input and q8 weights to f16. At temperature 0 this changed 1 of 20 answers with q8 weights and 1 of 20 with q4. The memory stays the same.
 
 ## 0.5.11 (2026-12-20)
 
