@@ -91,7 +91,7 @@ fn block(n: usize) -> Option<usize> {
 /// each block, and once for each of the three ops that read it in the
 /// codes. Each copy is an elementwise op read once, so the scheduler fuses
 /// it into its reader, and no f32 copy of a state is ever stored.
-pub(crate) fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
+pub fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
     let mut states = g.states.clone();
     let mut q: Vec<Option<usize>> = vec![None; g.states.len()];
     let mut stored = Vec::new();
