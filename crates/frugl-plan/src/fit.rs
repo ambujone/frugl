@@ -689,7 +689,7 @@ impl<'a> Planner<'a> {
                 store: s,
                 work: flops(g),
                 bytes: None,
-                floor: transient_floor(g),
+                floor: transient_floor(g, self.target),
             });
         }
     }
@@ -869,9 +869,9 @@ impl<'a> Planner<'a> {
 /// reads are all alive after its kernels. So no layout places them in less
 /// than their sizes summed. Values whose buffer may move into a param or
 /// state (see [`update_in_place`]) do not count.
-fn transient_floor(g: &Graph) -> u64 {
+fn transient_floor(g: &Graph, target: Target) -> u64 {
     let n = g.nodes.len();
-    let own = own_buffers(g);
+    let own = own_buffers(g, target);
     let mut moves = vec![false; n];
     for u in &g.updates {
         let mut v = u.value.index();
