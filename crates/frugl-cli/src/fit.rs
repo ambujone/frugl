@@ -414,7 +414,7 @@ impl Planner {
         if let Some(train) = &mut m.train {
             train.accumulate = s.accumulate;
         }
-        let (g, train, _) = crate::training_step(&self.name, m, Some(s.weights))?;
+        let (g, train, _) = crate::training_step(&self.name, m, s.weights)?;
         Ok((g, Allow::of(&train.allow).0))
     }
 
