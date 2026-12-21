@@ -15,24 +15,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Line tables are enough for backtraces.
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # No test prints a backtrace here.
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        # Linux and Windows run a quarter of the tests in each of four jobs.
+        # Linux and Windows run a share of the tests in each of six jobs.
         # macOS runs them in one job because free macOS runners are scarce,
         # and a second job often waited for one until GitHub cancelled it.
         # A draft runs on Linux alone, which leaves the runners to the pull
         # requests that are ready. Marking it ready runs the rest.
         os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-        part: [1, 2, 3, 4]
-        parts: [4]
+        part: [1, 2, 3, 4, 5, 6]
+        parts: [6]
         include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"os":"macos-latest","part":1,"parts":1}]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      MINGW: C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages
+      CCACHE_DIR: ${{ github.workspace }}/target/ccache
+      CCACHE_MAXSIZE: 400M
     steps:
       - uses: actions/checkout@v4
       # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
@@ -40,11 +44,40 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/ci-install-openblas.sh
       # The compiler that frugl's own message tells Windows users to install.
+      # A push to main installs the newest one and keeps it for the pull
+      # requests, without the files for other processors.
+      - name: Get the C compiler
+        id: mingw
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MINGW }}
+          key: llvm-mingw-newest
+          restore-keys: llvm-mingw-
       - name: Install the C compiler
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !steps.mingw.outputs.cache-matched-key
         run: |
           winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
-          [Environment]::GetEnvironmentVariable("Path", "User").Split(";") | Where-Object { $_ -match "LLVM-MinGW" } >> $env:GITHUB_PATH
+          Remove-Item -Recurse "$env:MINGW\*LLVM-MinGW*\*\*" -Include aarch64-*, arm64ec-*, armv7-*, i686-*
+      - name: Keep the C compiler
+        if: runner.os == 'Windows' && !steps.mingw.outputs.cache-matched-key && matrix.part == 1
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.MINGW }}
+          key: llvm-mingw-${{ github.run_id }}
+      - if: runner.os == 'Windows'
+        run: (Resolve-Path "$env:MINGW\*LLVM-MinGW*\*\bin").Path >> $env:GITHUB_PATH
+      # Most of the test time is `cc` compiling the generated C. ccache keeps
+      # what it compiled from the same C with the same compiler and flags on
+      # the same processor.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-${{ matrix.os }}-${{ matrix.part }}-${{ matrix.parts }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: cc-${{ matrix.os }}-${{ matrix.part }}-${{ matrix.parts }}-
+      - name: Install ccache
+        shell: bash
+        run: scripts/ci-install-ccache.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -55,22 +88,23 @@ jobs:
           tool: cargo-nextest
       - if: matrix.part == 1
         run: cargo fmt --check
-      # Clippy runs in part 3 to spread the extra checks over the parts.
-      - if: matrix.part == 3 || matrix.parts == 1
+      # Clippy runs in part 6, whose tests are the shortest.
+      - if: matrix.part == 6 || matrix.parts == 1
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }} $ONLY
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition hash:${{ matrix.part }}/${{ matrix.parts }} $ONLY
         shell: bash
         env:
           FRUGL_REQUIRE_TOOLS: 1
           # On a pull request macOS runs only the tests with Metal. The push
           # to main runs all of them there.
           ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
-      # nextest does not run doc tests. They run in part 2 so that part 1,
-      # which also checks the format, is not the slowest.
-      - if: matrix.part == 2 || matrix.parts == 1
+      # nextest does not run doc tests.
+      - if: matrix.part == 5 || matrix.parts == 1
         run: cargo test --workspace --doc
+      - run: ccache --show-stats
+        shell: bash
 
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
