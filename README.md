@@ -2,12 +2,27 @@
 
 ### Train your own AI model on your laptop
 
-Show a small open model some example chats and it learns to answer your way. You
+Show a small open model examples of your work and it learns to do it your way. You
 need no cloud GPU and no API key. Your data stays on your machine.
 
 ```
 brew install ambujone/tap/frugl
+frugl app
 ```
+
+No Homebrew? See [other ways to install](docs/guide.md#install).
+
+**Start from a spreadsheet.** `frugl app` opens a page on your computer. Give it a CSV
+file with a question and the right answer in each row, train with a few clicks and see
+the answers before and after. In our run a small model sorted 0 of 31 new requests
+right before and 26 after. The download and the training took 8 minutes on 8 processor
+cores. [Watch that run](https://ambujone.github.io/frugl/app.html).
+
+You pay nothing for a call. On 187 real receipts a tiny AI on a laptop got 154 fully
+right and Claude Opus got 169. For a million receipts Claude Opus costs about $9,000 at
+list price without discounts. [See the receipts](https://ambujone.github.io/frugl/receipts.html).
+
+It can also learn a style:
 
 **"Where should I go on holiday?"**
 
@@ -25,8 +40,6 @@ brew install ambujone/tap/frugl
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
 **[build your own AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
-[Watch a recording of the page of `frugl app`](https://ambujone.github.io/frugl/app.html),
-where you train a model with a few clicks.
 
 ### Free notebooks
 
@@ -101,7 +114,8 @@ mkdir frugl-try && cd frugl-try
 cp -R "$(brew --prefix)/share/frugl/examples" .
 ```
 
-No Homebrew? See [other ways to install](docs/guide.md#install).
+No Homebrew? See [other ways to install](docs/guide.md#install). The unpacked folder has
+the examples in it, so skip the last two lines and stay in that folder.
 
 **2. Check that training fits.** This checks Qwen3-0.6B without downloading the
 model. LoRA means that frugl trains a small add-on and leaves the model itself as
