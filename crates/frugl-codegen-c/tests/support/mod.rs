@@ -7,9 +7,20 @@ use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::{KernelProgram, Target};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 mod tools;
 pub use tools::*;
+
+/// Waits for one of three slots. A test holds it while it builds and runs a
+/// model, to keep the machine's load low.
+pub fn slot() -> MutexGuard<'static, ()> {
+    static SLOTS: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed) % SLOTS.len();
+    SLOTS[n].lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// xorshift64*, for test inputs.
 pub struct Rng(pub u64);

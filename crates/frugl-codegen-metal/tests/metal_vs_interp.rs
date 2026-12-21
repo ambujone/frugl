@@ -22,16 +22,12 @@ use frugl_sched::{
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use support::*;
 
 /// Largest error relative to the tensor's largest value. Only the GPU's
 /// `exp`, `log`, `sqrt`, `tanh`, `sin`, `cos`, `pow`, division, wide sums
 /// and the order of additions in reductions differ from the CPU's.
 const TOL: f64 = 1e-6;
-
-/// Builds and runs one at a time, to keep the machine's load low.
-static BUILD: Mutex<()> = Mutex::new(());
 
 /// True if the tests can run the MPS GEMM: they need `cc` and a Metal
 /// device that Metal Performance Shaders supports.
@@ -174,7 +170,7 @@ fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
     let n = case.name;
     let dir = scratch(n);
     std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     build(&dir, n, &src.files);
     let dump = |file| dump(&dir, n, case.steps, case.seed, case.scalars, file);
     let first = dump("1.dump");
@@ -478,7 +474,7 @@ fn bad_index_fails_the_step() {
             push_values(&mut feed, DType::F32, &[1.0; 24]);
         }
         std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         run(Command::new("cc")
             .current_dir(&dir)
             .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
@@ -807,7 +803,7 @@ fn planned_matches_no_reuse(
             driver_scalars: Vec::new(),
             split: None,
         };
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, &n, &emit(p, layout, &opts).unwrap().files);
         dumps.push(dump(&dir, &n, steps, 1, scalars, "dump.bin"));
     }
@@ -884,7 +880,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
             driver_scalars: Vec::new(),
             split: None,
         };
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
         dumps.push(dump(&dir, &n, steps, 1, &[], "dump.bin"));
     }
@@ -1043,7 +1039,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         split: None,
     };
     let got = {
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, case.name, &emit(&p, &layout, &opts).unwrap().files);
         parse_dump(&p, &dump(&dir, case.name, 1, 0, &[], "dump.bin"), 1)
     };
@@ -1097,7 +1093,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         split: None,
     };
     let got = {
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, case.name, &emit(&p, &layout, &opts).unwrap().files);
         parse_dump(&p, &dump(&dir, case.name, 1, 0, &[], "dump.bin"), 1)
     };
@@ -1354,7 +1350,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
         let tiled = host.matches("simdgroup_multiply_accumulate").count();
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, &n, &src.files);
         let first = dump(&dir, &n, 1, 0, &[], "1.dump");
         if gemm != GemmKernel::Mps {
@@ -1554,7 +1550,7 @@ fn gemv_matches_an_f64_gemm() {
         let gemv = host.matches("frugl_bf16_load4(").count() > 1;
         assert_eq!(gemv, gemm == GemmKernel::Tiled, "{n}");
         assert_eq!(host.contains("float acc"), gemm == GemmKernel::Reference);
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, &n, &src.files);
         let first = dump(&dir, &n, 1, 0, &[], "1.dump");
         assert!(
@@ -1692,7 +1688,7 @@ fn mps_gemm_matches_the_reference_gemm_on_the_examples_shapes() {
         push_values(&mut feed, DType::F32, &v);
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     let [want, got] = [GemmKernel::Reference, GemmKernel::Mps].map(|gemm| {
         let n = format!("shapes_{gemm:?}").to_lowercase();
         let opts = Options {
@@ -1747,7 +1743,7 @@ fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
         // One batch for every step, so that the loss falls.
         let feed = random_feed(&g, 1, classes, &scalars);
         std::fs::write(dir.join("feed.bin"), feed).unwrap();
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         let [tiled, mps] = [GemmKernel::Tiled, GemmKernel::Mps].map(|gemm| {
             let n = format!("{name}_{gemm:?}").to_lowercase();
             let opts = Options {
