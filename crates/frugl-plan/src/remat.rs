@@ -53,26 +53,24 @@ pub(crate) const INLINE: usize = 8;
 /// alive until the end of the backward pass. Nodes that no output or update
 /// needs are dropped.
 pub fn rewrite(g: &Graph, recompute: &[bool]) -> Graph {
+    rewrite_mapped(g, recompute).0
+}
+
+/// As [`rewrite`], with the new node of each node of `g` that is still
+/// there.
+pub(crate) fn rewrite_mapped(g: &Graph, recompute: &[bool]) -> (Graph, Vec<Option<NodeId>>) {
     let fwd = forward(g);
     let marked: Vec<bool> = (0..g.nodes.len())
         .map(|i| fwd[i] && recompute.get(i).copied().unwrap_or(false))
         .collect();
-    // The ops of each value copied for each reader, itself included.
-    let mut ops = vec![0usize; g.nodes.len()];
-    for (i, n) in g.nodes.iter().enumerate() {
-        if marked[i] && is_arithmetic(&n.op) {
-            let n = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
-            ops[i] = if n <= INLINE { n } else { 0 };
-        }
-    }
     let mut b = Builder {
         g,
         nodes: Vec::with_capacity(g.nodes.len()),
         update: Vec::with_capacity(g.nodes.len()),
         map: vec![None; g.nodes.len()],
         copy: vec![None; g.nodes.len()],
+        each: for_each_reader(g, &marked),
         marked,
-        each: ops.iter().map(|&n| n > 0).collect(),
     };
     for i in (0..g.nodes.len()).filter(|&i| fwd[i]) {
         let n = &g.nodes[i];
@@ -85,7 +83,23 @@ pub fn rewrite(g: &Graph, recompute: &[bool]) -> Graph {
         b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
     }
     let order = b.order();
-    finish(g, b.nodes, &order, |i| b.map[i].unwrap())
+    let (out, new) = finish(g, b.nodes, &order, |i| b.map[i].unwrap());
+    let map = b.map.iter().map(|m| new[m.unwrap().index()]).collect();
+    (out, map)
+}
+
+/// The nodes that [`rewrite`] copies for each node that reads them, given
+/// the forward nodes it recomputes.
+pub(crate) fn for_each_reader(g: &Graph, marked: &[bool]) -> Vec<bool> {
+    // The ops of each such value, itself included.
+    let mut ops = vec![0usize; g.nodes.len()];
+    for (i, n) in g.nodes.iter().enumerate() {
+        if marked[i] && is_arithmetic(&n.op) {
+            let n = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
+            ops[i] = if n <= INLINE { n } else { 0 };
+        }
+    }
+    ops.iter().map(|&n| n > 0).collect()
 }
 
 /// Elementwise ops that cost about as much as an add.
@@ -222,13 +236,14 @@ impl Builder<'_> {
 
 /// Builds the graph of `nodes` (whose arguments index `nodes`) in `order`,
 /// with `g`'s declarations and with outputs and updates mapped by `map`,
-/// keeping only the nodes they need.
+/// keeping only the nodes they need. Also gives the new node of each of
+/// `nodes`.
 pub(crate) fn finish(
     g: &Graph,
     nodes: Vec<Node>,
     order: &[usize],
     map: impl Fn(usize) -> NodeId,
-) -> Graph {
+) -> (Graph, Vec<Option<NodeId>>) {
     let mut live = vec![false; nodes.len()];
     let mut stack: Vec<usize> = g
         .outputs
@@ -267,7 +282,7 @@ pub(crate) fn finish(
     for u in &g.updates {
         out.add_update(u.target, at(u.value));
     }
-    out
+    (out, new)
 }
 
 /// Floating-point operations of node `n` of `g`, by a simple model: a

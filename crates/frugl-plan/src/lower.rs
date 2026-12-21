@@ -74,7 +74,7 @@ pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
     let lowered = (0..n).filter(|&i| low[i]).collect();
-    (finish(g, nodes, &order, |i| map[i]), lowered)
+    (finish(g, nodes, &order, |i| map[i]).0, lowered)
 }
 
 fn push(
@@ -159,7 +159,7 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
         map.push(id);
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
-    let mut out = finish(g, nodes, &order, |i| map[i]);
+    let mut out = finish(g, nodes, &order, |i| map[i]).0;
     for (info, d) in out.params.iter_mut().zip(&stored) {
         if let Some(d) = d {
             info.ty = info.ty.with_dtype(*d);
