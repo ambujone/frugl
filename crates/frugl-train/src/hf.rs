@@ -476,9 +476,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
 /// of a `config.json`, when none are named: all of them, or those of the
 /// attention in a mixture of experts, whose experts stay frozen.
 pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
-    let own = |j: &Json| {
-        gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || muse_glimmer::is_muse_glimmer(j)
-    };
+    let own =
+        |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || muse_glimmer::is_muse_glimmer(j);
     let moe = text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
         true => qwen3_5::has_experts(&j),
         false => !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()),

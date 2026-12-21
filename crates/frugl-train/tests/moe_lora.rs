@@ -301,10 +301,14 @@ fn lora_trains_as_planned() {
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
     let (v, c, rows, tokens) = (4096, 32, 2, 32);
-    let m = program(&[
-        ("const V = 32;", "const V = 4096;"),
-        ("const T = 8;", "const T = 32;"),
-    ]);
+    let qwen3 = include_str!("qwen3_moe_config.json");
+    let m = program(
+        qwen3,
+        &[
+            ("const V = 32;", "const V = 4096;"),
+            ("const T = 8;", "const T = 32;"),
+        ],
+    );
     let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
     assert_eq!(outside(Weights::F32), 0);
     let logits = 2 * rows * tokens * v;
@@ -391,8 +395,10 @@ fn only_lora_moved(before: &[Saved], after: &[Saved]) {
 /// The CUDA step and the Metal step train the model as the interpreter
 /// does, with the frozen params in bf16, q8 and q4, in an arena of the
 /// planned size. The backward pass reads the experts a token picked as
-/// they are stored, which a CUDA kernel does for q8 and q4 too. Without a
-/// GPU the CUDA step is compiled as C. With `FRUGL_CUDA_NVCC=1` it is built
+/// they are stored, which a CUDA kernel does for q8 and q4 too. With bf16
+/// and q4 weights the CUDA step rounds the activations to f16, which moves
+/// a loss by up to 7e-4 here and by 1e-7 without it. Without a GPU the CUDA
+/// step is compiled as C. With `FRUGL_CUDA_NVCC=1` it is built
 /// with `nvcc` and runs on the GPU.
 #[test]
 fn gpu_steps_train_as_the_interpreter() {
@@ -423,10 +429,12 @@ fn gpu_steps_train_as_the_interpreter() {
             let c = t.build_native(&portable(), device, || {}).unwrap();
             // The arena holds a 64-byte header before the planned memory.
             assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
+            let rounds = device != Device::Metal && weights != Weights::Q8;
+            let limit = if rounds { 1e-3 } else { 1e-4 };
             let run = t.run_c(&c, start(), |_| {}).unwrap();
             for (a, b) in run.losses.iter().zip(&want) {
                 assert!(
-                    (a - b).abs() < 1e-4 * b.abs(),
+                    (a - b).abs() < limit * b.abs(),
                     "{model}, {weights:?} on {device:?}: {a}, interpreter {b}"
                 );
             }
