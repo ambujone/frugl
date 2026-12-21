@@ -4,6 +4,7 @@ use frugl_front::{Module, edit_distance};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use frugl_train::Device;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
@@ -1673,6 +1674,16 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if let Some(d) = fit.describe() {
         println!("{d}");
     }
+    let lengths = t.add_short_steps(m, &fit, steps)?;
+    if let [short @ .., t] = &lengths[..]
+        && !short.is_empty()
+    {
+        let short: Vec<String> = short.iter().map(|s| s.to_string()).collect();
+        println!(
+            "a batch takes rows of about the same length and is padded to {} or {t} tokens",
+            short.join(", ")
+        );
+    }
     let s = o.sampling(&t, sample);
     if sample > 0 || o.prompt.is_some() {
         t.check_sampling(&s)?;
@@ -1908,7 +1919,6 @@ fn train_with(
             );
         }
     }
-    let step_tokens = t.accumulate * b * bt;
     let done = o.done();
     if done > 0 {
         println!("resuming after step {done}");
@@ -1980,8 +1990,13 @@ fn train_with(
     // A run that saves what it learned can end early and keep it.
     o.stop = save.is_some().then(interrupt::catch);
     let wall = Instant::now();
+    // The tokens that each step read.
+    let tokens = RefCell::new(Vec::new());
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
+        if l.step > 0 {
+            tokens.borrow_mut().push(l.tokens);
+        }
         let k = l.step - done;
         let val = match &t.grpo {
             Some(_) => l.val.map(|v| format!("  val reward {v:.4}")),
@@ -2050,11 +2065,12 @@ fn train_with(
         }
     };
     let steps = times.len();
+    let tokens = tokens.take();
     let secs = times.iter().sum::<Duration>().as_secs_f64();
     println!(
         "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
         wall.as_secs_f64(),
-        (steps * step_tokens) as f64 / secs
+        tokens.iter().sum::<usize>() as f64 / secs
     );
     let warmup = report.warmup;
     let timed = times.get(warmup as usize..).unwrap_or_default();
@@ -2064,7 +2080,7 @@ fn train_with(
             "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} tokens/s",
             timed.len(),
             1000.0 * secs / timed.len() as f64,
-            (timed.len() * step_tokens) as f64 / secs
+            tokens[warmup as usize..].iter().sum::<usize>() as f64 / secs
         );
     }
     if let Some(text) = sampled {

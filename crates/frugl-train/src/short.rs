@@ -1,0 +1,454 @@
+//! Steps for batches of short rows.
+//!
+//! A conversation or a line that is shorter than `T` is padded, which costs
+//! as much as real tokens. [`Trainer::add_short_steps`] puts rows of about
+//! the same length into one batch and makes further training steps for
+//! shorter batches. They have the params and the optimizer state of the
+//! program's own step and run in its arena.
+//!
+//! [`first`] gives the forward graph of such a step, which computes only the
+//! first `s` positions of a batch whose rows all end there. It goes from the
+//! outputs back to the inputs and notes for each node the axes of which only
+//! the first `s` indices are needed. Each op has a rule for what it then
+//! needs of its args. So every value of the new graph is a part of the value
+//! of the old one. A sum over all `T` positions takes only the first `s`
+//! where the rest adds 0:
+//!
+//! - in the loss, for values that `batch.mask` multiplies, since the mask of
+//!   padding is 0,
+//! - in an attention, for the weights of a softmax of scores under a causal
+//!   mask, which gives later keys a weight of 0.
+//!
+//! An op without a rule and a value that needs every position of `idx`, such
+//! as the scores of an attention without a causal mask, give no graph.
+
+use crate::kv::reshape_axis;
+use crate::{MASK, Rows, Source, Trainer, step_options};
+use frugl_autodiff::build_template_step_with;
+use frugl_front::Module;
+use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
+use frugl_plan::{Allow, Fit, fit_for, store_params};
+use frugl_sched::Target;
+
+/// The most steps that a trainer adds.
+pub(crate) const MOST: usize = 3;
+
+/// The least share of the work that a length has to save next to those
+/// before it.
+const LEAST: f64 = 0.05;
+
+/// What compiling one node of a step for `target` costs, as the
+/// floating-point operations that a step runs in that time. A step of
+/// Qwen3-0.6B, about 16,000 nodes that run 1 TFLOP a second, takes 10 s more
+/// to compile as C and 1 s as Metal on an M4. `nvcc` takes longer than `cc`
+/// and a T4 runs more operations meanwhile.
+fn compile_flops(target: Target) -> f64 {
+    match target {
+        Target::Cpu => 5e8,
+        Target::Gpu => 1e8,
+        Target::Cuda => 5e9,
+    }
+}
+
+impl Trainer {
+    /// Sorts the rows of `lines` or conversations into groups by length, so
+    /// that a batch takes rows of one group, and adds training steps for
+    /// the lengths of the groups. `module` is the program, whose step was
+    /// fitted as `fit` says. Gives the lengths of the steps, the program's
+    /// `T` last.
+    ///
+    /// The groups depend only on the program and its data. So a run that
+    /// resumes draws the batches that one long run draws. Compiling a step
+    /// takes time, so a length gets one only if it saves more in a run of
+    /// `steps` steps. A batch runs in the shortest step that holds it.
+    ///
+    /// Nothing changes for other data, for rows of nearly the same length
+    /// and for a program that needs all `T` positions (see [`first`]).
+    pub fn add_short_steps(
+        &mut self,
+        module: &Module,
+        fit: &Fit,
+        steps: u64,
+    ) -> Result<Vec<usize>, String> {
+        let t = self.shape[1];
+        let (Source::Lines(rows) | Source::Chats(crate::Chats { rows, .. })) = &self.sources[0].1
+        else {
+            return Ok(vec![t]);
+        };
+        let (Some(train), Some(opt)) = (&module.train, &module.step) else {
+            return Err("the program has no training step".into());
+        };
+        let groups: Vec<(&[String], &Graph)> = (opt.groups.iter())
+            .map(|g| (&g.params[..], &g.graph))
+            .collect();
+        let compile = compile_flops(fit.target) * self.step.nodes.len() as f64;
+        let runs = steps as f64 * self.accumulate as f64;
+        let (mut lengths, mut short) = (vec![t], Vec::new());
+        for (s, saved) in lengths_of(rows, t) {
+            let Some(fwd) = first(&module.graph, s) else {
+                return Ok(vec![t]);
+            };
+            lengths.push(s);
+            if runs * saved * (fit.flops as f64) < compile {
+                continue;
+            }
+            let options = step_options(train);
+            let step = build_template_step_with(&fwd, "loss", &opt.graph, &groups, &options)
+                .map_err(|e| format!("cannot build the training step: {e}"))?
+                .graph;
+            // The params and states are stored as those of the program's
+            // step.
+            let step = store_params(&step, |p| self.step.params[p].ty.dtype);
+            let step = match &fit.quantized {
+                Some(_) => frugl_plan::quantize(&step).0,
+                None => step,
+            };
+            let allow = Allow {
+                optimizer: None,
+                ..self.allow
+            };
+            let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
+            match fit_for(&step, Some(fit.total_bytes()), allow, fit.target) {
+                Ok(f) if same(&f.graph) => short.push((s, f.graph)),
+                _ => {}
+            }
+        }
+        lengths.sort_unstable();
+        short.sort_by_key(|s| s.0);
+        self.groups = lengths;
+        self.short = short;
+        Ok(self.short.iter().map(|s| s.0).chain([t]).collect())
+    }
+}
+
+/// The lengths that batches of `rows` are cut to, at most [`MOST`], each with
+/// the share of the work at `t` tokens that it saves next to those before
+/// it. The first saves the most.
+fn lengths_of(rows: &Rows, t: usize) -> Vec<(usize, f64)> {
+    let unit = t.div_ceil(16).next_power_of_two();
+    // The rows by the number of units they fill.
+    let mut filled = vec![0usize; t.div_ceil(unit) + 1];
+    for r in 0..rows.len() {
+        filled[rows.end(r).div_ceil(unit)] += 1;
+    }
+    let work = |lengths: &[usize]| {
+        let of = |k: usize| lengths.iter().filter(|&&s| s >= (k * unit).min(t)).min();
+        let filled = filled.iter().enumerate();
+        let sum: usize = filled.map(|(k, n)| n * of(k).unwrap_or(&t)).sum();
+        sum as f64 / (rows.len() * t) as f64
+    };
+    let (mut lengths, mut found) = (vec![t], Vec::new());
+    while found.len() < MOST {
+        let with = |s: usize| work(&[&lengths[..], &[s]].concat());
+        let next = (unit..t)
+            .step_by(unit)
+            .map(|s| (s, work(&lengths) - with(s)));
+        let Some((s, saved)) = next.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            break;
+        };
+        if saved < LEAST * work(&lengths) {
+            break;
+        }
+        lengths.push(s);
+        found.push((s, saved));
+    }
+    found
+}
+
+/// The graph that computes the outputs of the forward graph `g` for a batch
+/// whose `mask` is 0 from position `s` on, from the first `s` tokens and
+/// targets of each row. `None` if the outputs need more than those, or for
+/// all that this module can tell.
+pub(crate) fn first(g: &Graph, s: usize) -> Option<Graph> {
+    let t = *g.inputs.first()?.ty.shape.get(1)?;
+    if s >= t || g.inputs.iter().any(|i| i.ty.shape.get(1) != Some(&t)) {
+        return None;
+    }
+    // The axes of each node of which only the first `s` indices are needed,
+    // or `None` for a node that nothing reads.
+    let mut cuts: Vec<Option<Vec<bool>>> = vec![None; g.nodes.len()];
+    for o in &g.outputs {
+        cuts[o.node.index()] = Some(vec![false; g.ty(o.node).rank()]);
+    }
+    for (i, n) in g.nodes.iter().enumerate().rev() {
+        let Some(cut) = &cuts[i] else { continue };
+        for (&a, need) in n.args.iter().zip(args(g, n, cut)?) {
+            match &cuts[a.index()] {
+                Some(old) if *old != need => return None,
+                _ => cuts[a.index()] = Some(need),
+            }
+        }
+    }
+
+    let mut out = Graph {
+        params: g.params.clone(),
+        states: g.states.clone(),
+        inputs: g.inputs.clone(),
+        scalars: g.scalars.clone(),
+        ..Graph::default()
+    };
+    for i in &mut out.inputs {
+        i.ty.shape[1] = s;
+    }
+    let mut map = vec![NodeId(0); g.nodes.len()];
+    for (i, (n, cut)) in g.nodes.iter().zip(&cuts).enumerate() {
+        let Some(cut) = cut else { continue };
+        let mut n = n.clone();
+        for a in &mut n.args {
+            *a = map[a.index()];
+        }
+        for (d, _) in n.ty.shape.iter_mut().zip(cut).filter(|x| *x.1) {
+            *d = s;
+        }
+        match &mut n.op {
+            Op::Slice { start, end } => {
+                for ((e, b), d) in end.iter_mut().zip(start).zip(&n.ty.shape) {
+                    *e = *b + d;
+                }
+            }
+            // A param keeps its shape, so its reader gets a slice of it.
+            Op::Param(_) if cut.contains(&true) => {
+                let param = out.push(n.op.clone(), &[], None, n.origin.clone()).ok()?;
+                n.args = vec![param];
+                n.op = Op::Slice {
+                    start: vec![0; cut.len()],
+                    end: n.ty.shape.clone(),
+                };
+            }
+            _ => {}
+        }
+        out.nodes.push(n);
+        map[i] = NodeId(out.nodes.len() as u32 - 1);
+    }
+    for o in &g.outputs {
+        out.add_output(&o.name, map[o.node.index()]);
+    }
+    out.validate().ok()?;
+    Some(out)
+}
+
+/// The axes of each arg of node `n` of which the first indices are enough
+/// for the first indices of the axes `cut` of `n`.
+fn args(g: &Graph, n: &Node, cut: &[bool]) -> Option<Vec<Vec<bool>>> {
+    let rank = cut.len();
+    let shape = |k: usize| &g.ty(n.args[k]).shape;
+    Some(match &n.op {
+        // The batch has no more tokens.
+        Op::Input(_) => return (cut == [false, true]).then(Vec::new),
+        Op::Param(_) | Op::Scalar(_) | Op::Const(_) | Op::Iota { .. } => Vec::new(),
+        Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => vec![cut.to_vec(); n.args.len()],
+        Op::Reshape => {
+            let mut need = vec![false; shape(0).len()];
+            for k in (0..rank).filter(|&k| cut[k]) {
+                need[reshape_axis(&n.ty.shape, shape(0), k)?] = true;
+            }
+            vec![need]
+        }
+        Op::Permute(p) => {
+            let mut need = vec![false; rank];
+            for (&from, &c) in p.iter().zip(cut) {
+                need[from] = c;
+            }
+            vec![need]
+        }
+        Op::Broadcast => {
+            let off = rank - shape(0).len();
+            let own = shape(0).iter().zip(&n.ty.shape[off..]);
+            vec![
+                own.zip(&cut[off..])
+                    .map(|((a, b), &c)| c && a == b)
+                    .collect(),
+            ]
+        }
+        // A slice of a table of positions reads less of the whole table.
+        Op::Slice { .. } => {
+            let whole = shape(0).iter().zip(&n.ty.shape);
+            vec![whole.zip(cut).map(|((a, b), &c)| c && a == b).collect()]
+        }
+        Op::Concat { axis } if !cut[*axis] => vec![cut.to_vec(); n.args.len()],
+        Op::Reduce { op, axes, keep } => {
+            let mut kept = cut.iter();
+            let mut need = Vec::new();
+            for k in 0..shape(0).len() {
+                let reduced = axes.contains(&k);
+                let c = match reduced && !keep {
+                    true => false,
+                    false => *kept.next()?,
+                };
+                need.push(c && !reduced);
+            }
+            for &k in axes {
+                need[k] = *op == ReduceOp::Sum && rest_is_zero(g, n.args[0], k, &need);
+            }
+            vec![need]
+        }
+        Op::MatMul { ta, tb } => {
+            let (ra, rb) = (shape(0).len(), shape(1).len());
+            let [m, k] = if *ta { [1, 2] } else { [2, 1] };
+            let [k2, j] = if *tb { [1, 2] } else { [2, 1] };
+            let batch = &cut[..rank - 2];
+            let side = |r: usize| [if r > 2 { batch } else { &[] }, &[false; 2]].concat();
+            let (mut a, mut b) = (side(ra), side(rb));
+            a[ra - m] = cut[rank - 2];
+            b[rb - j] = cut[rank - 1];
+            let zero = rest_is_zero(g, n.args[0], ra - k, &a);
+            (a[ra - k], b[rb - k2]) = (zero, zero);
+            vec![a, b]
+        }
+        Op::Gather { axis } => {
+            let end = axis + shape(1).len();
+            let table = [&cut[..*axis], &[false], &cut[end..]].concat();
+            vec![table, cut[*axis..end].to_vec()]
+        }
+        // The scores that a causal mask leaves out add nothing to the sum.
+        Op::Softmax if !cut[rank - 1] || masked(g, n, cut) => vec![cut.to_vec()],
+        Op::CausalMask { .. } if cut[rank - 2] == cut[rank - 1] => vec![cut.to_vec()],
+        Op::SoftmaxXent { .. } => vec![[cut, &[false]].concat(), cut.to_vec()],
+        _ => return None,
+    })
+}
+
+/// Whether node `x` is 0 past the first positions of axis `k`, where only
+/// the first positions of its axes `cut` are computed.
+fn rest_is_zero(g: &Graph, x: NodeId, k: usize, cut: &[bool]) -> bool {
+    let n = g.node(x);
+    match n.op {
+        Op::Input(i) => k == 1 && g.inputs[i as usize].name == MASK,
+        Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| rest_is_zero(g, a, k, cut)),
+        Op::Softmax => k + 1 == cut.len() && masked(g, n, cut),
+        _ => false,
+    }
+}
+
+/// Whether the softmax `n` is of scores under a causal mask of which only
+/// the first queries are computed. They see no key past the first ones.
+fn masked(g: &Graph, n: &Node, cut: &[bool]) -> bool {
+    let mask = &g.node(n.args[0]).op;
+    matches!(mask, Op::CausalMask { fill, .. } if *fill == f64::NEG_INFINITY) && cut[cut.len() - 2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUESTIONS: &str = include_str!("../../../examples/questions/questions.frugl");
+
+    fn module(edits: &[(&str, &str)]) -> Module {
+        let mut src = QUESTIONS.to_string();
+        for &(from, to) in edits {
+            assert!(src.contains(from), "questions.frugl no longer has `{from}`");
+            src = src.replacen(from, to, 1);
+        }
+        frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "", &src)))
+    }
+
+    /// A graph that may read more than the first tokens is not cut: without
+    /// a causal mask, with one that lets later keys in, with dropout, whose
+    /// mask depends on `T`, and with a value that sums over positions.
+    #[test]
+    fn only_a_graph_that_reads_no_later_token_is_cut() {
+        let cut = |edits: &[(&str, &str)]| first(&module(edits).graph, 16);
+        let g = cut(&[]).unwrap();
+        assert!(g.inputs.iter().all(|i| i.ty.shape == [8, 16]));
+        assert_eq!(g.params, module(&[]).graph.params);
+        let window = (
+            "* (1.0 / sqrt(HEAD_WIDTH)))",
+            "* (1.0 / sqrt(HEAD_WIDTH)), window = 4)",
+        );
+        assert!(cut(&[window]).is_some());
+        let share = "softmax(causal_mask(query @ key.T * (1.0 / sqrt(HEAD_WIDTH))), -1)";
+        let logits = "return norm(x, m.n3) @ m.head.T;";
+        for (from, to) in [
+            (
+                share,
+                "softmax(query @ key.T * (1.0 / sqrt(HEAD_WIDTH)), -1)",
+            ),
+            (
+                "return join_heads(share @ value)",
+                "return join_heads(share.T @ value)",
+            ),
+            (logits, "return dropout(norm(x, m.n3), 0.1) @ m.head.T;"),
+            (
+                logits,
+                "return (norm(x, m.n3) + mean(x, 1, keep)) @ m.head.T;",
+            ),
+        ] {
+            assert!(cut(&[(from, to)]).is_none(), "{to}");
+        }
+        assert!(first(&module(&[]).graph, 64).is_none());
+    }
+
+    /// Rows that end after `ends` tokens.
+    fn rows(ends: impl IntoIterator<Item = usize>) -> Rows {
+        let row = |e| (vec![0; e + 1], (0..=e).map(|i| i == e).collect());
+        Rows {
+            rows: ends.into_iter().map(row).collect(),
+            pad: 0,
+        }
+    }
+
+    #[test]
+    fn lengths_save_the_most_padding() {
+        let of = |ends: Vec<usize>, t| -> Vec<usize> {
+            lengths_of(&rows(ends), t).iter().map(|x| x.0).collect()
+        };
+        // Half of the rows end at 100 and half at 400. A unit is 64 tokens.
+        let ends = [[100; 10], [400; 10]].concat();
+        let found = lengths_of(&rows(ends), 1024);
+        let share = |n: usize| n as f64 / 1024.0;
+        assert_eq!(found[0], (448, 1.0 - share(448)));
+        assert_eq!(found[1], (128, share(448 - 128) / 2.0));
+        assert_eq!(found.len(), 2);
+        // Rows that nearly fill `T` save too little.
+        assert_eq!(of(vec![1000, 1010, 1024], 1024), []);
+        assert_eq!(of(vec![1], 1), []);
+        assert!(of((1..=1024).collect(), 1024).len() <= MOST);
+    }
+
+    /// A pass takes every row once in batches of one group. Rows that do not
+    /// fill a batch go to the next longer group and those left at the end are
+    /// filled up with others. The next pass has another order.
+    #[test]
+    fn a_pass_takes_every_row_once() {
+        let m = module(&[]);
+        let line = |n: usize| format!("{} > a\n", "b".repeat(n));
+        for (n, grouped) in [(48, false), (48, true), (50, true), (3, true)] {
+            let text: String = (1..=n).map(line).collect();
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            if grouped {
+                let fit = t.fit(None).unwrap();
+                t.add_short_steps(&m, &fit, 0).unwrap();
+                assert!(t.groups.len() > 1 && t.short.is_empty());
+            }
+            let b_token = t.vocab.as_ref().unwrap().id('b').unwrap() as f64;
+            let batch = |at: &mut crate::Batches| -> Vec<usize> {
+                let count = |r: &[f64]| r.iter().filter(|&&x| x == b_token).count();
+                t.next_batch(at).idx.chunks(64).map(count).collect()
+            };
+            let per = n.div_ceil(8);
+            let mut at = t.batches(5, 0);
+            let mut passes = Vec::new();
+            for _ in 0..3 {
+                let batches: Vec<Vec<usize>> = (0..per).map(|_| batch(&mut at)).collect();
+                let mut seen: Vec<usize> = batches.concat();
+                // Only the last batch may repeat rows.
+                seen.truncate(n);
+                seen.sort_unstable();
+                assert_eq!(seen, (1..=n).collect::<Vec<_>>());
+                let group = |&c: &usize| t.groups.iter().position(|&g| g >= c + 4);
+                let mixed = |b: &&Vec<usize>| b.iter().any(|c| group(c) != group(&b[0]));
+                let mixed = batches[..n / 8].iter().filter(mixed).count();
+                assert!(mixed < t.groups.len().max(1), "{batches:?}");
+                passes.push(batches);
+            }
+            assert_ne!(passes[0], passes[1]);
+            // A run that resumes in the middle of a pass goes on there.
+            let mut later = t.batches(5, per as u64 + 2);
+            let all = passes.concat();
+            for want in &all[per + 2..] {
+                assert_eq!(batch(&mut later), *want);
+            }
+        }
+    }
+}

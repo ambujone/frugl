@@ -39,6 +39,7 @@ mod reward;
 mod rows;
 pub mod safetensors;
 mod sample;
+mod short;
 mod sys;
 mod tokenizer;
 
@@ -108,6 +109,14 @@ pub struct Trainer {
     tokenizer: Option<Tokenizer>,
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
+    /// Steps for batches of fewer than `T` tokens a row, as the length of
+    /// their rows and the graph, the shortest first (see
+    /// [`Trainer::add_short_steps`]).
+    short: Vec<(usize, Graph)>,
+    /// The most tokens of a row in each group of rows of about the same
+    /// length, the shortest first. A batch takes rows of one group. Empty
+    /// if it takes any rows.
+    groups: Vec<usize>,
     /// The batches of one optimizer step, whose gradients are averaged.
     pub accumulate: usize,
     /// Name and data of each data source, the training source first.
@@ -482,6 +491,8 @@ fn store_frozen(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
 pub struct Log {
     pub step: u64,
     pub loss: f64,
+    /// The tokens that the step read, with padding.
+    pub tokens: usize,
     /// The evaluation loss, or for GRPO the mean reward on the evaluation
     /// prompts.
     pub val: Option<f64>,
@@ -815,6 +826,8 @@ impl Trainer {
             vocab,
             tokenizer: None,
             shape: [b, bt],
+            short: Vec::new(),
+            groups: Vec::new(),
             accumulate: train.accumulate as usize,
             sources,
             has_data,
@@ -937,7 +950,7 @@ impl Trainer {
         if let Some(g) = &self.grpo {
             return self.train_grpo(engine, o, done, g, &mut log);
         }
-        let mut rng = self.windows(o.seed, done);
+        let mut batches = self.batches(o.seed, done);
         let mut losses = Vec::new();
         let mut times = Vec::new();
         if let Some(b) = o.batch {
@@ -952,13 +965,14 @@ impl Trainer {
             log(&Log {
                 step: 0,
                 loss: f64::NAN,
+                tokens: 0,
                 val: Some(val),
                 sample: None,
                 grpo: None,
             });
         }
         for k in done + 1..=done + o.steps {
-            let mut time = Duration::ZERO;
+            let (mut time, mut tokens) = (Duration::ZERO, 0);
             let loss = self.step_on(|j| {
                 let part = |v: &[f64]| v[(j - 1) * rows..j * rows].to_vec();
                 let batch = match o.batch {
@@ -968,8 +982,9 @@ impl Trainer {
                         mask: b.mask.as_deref().map(part),
                         adv: b.adv.as_deref().map(part),
                     },
-                    None => self.next_batch(&mut rng),
+                    None => self.next_batch(&mut batches),
                 };
+                tokens += batch.idx.len();
                 let start = Instant::now();
                 let loss = engine.step(k, j, &batch);
                 time += start.elapsed();
@@ -981,6 +996,7 @@ impl Trainer {
             log(&Log {
                 step: k,
                 loss,
+                tokens,
                 val,
                 sample,
                 grpo: None,
@@ -1009,14 +1025,21 @@ impl Trainer {
         dropout::run_seed(seed.wrapping_add((j as u64 - 1).wrapping_mul(0x9E_3779)))
     }
 
-    /// The generator of the training windows of a run with `seed`, after
-    /// `done` steps.
-    fn windows(&self, seed: u64, done: u64) -> Rng {
-        let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
-        for _ in 0..done * (self.accumulate * self.shape[0]) as u64 {
+    /// The draws of the training batches of a run with `seed`, after `done`
+    /// steps.
+    fn batches(&self, seed: u64, done: u64) -> Batches {
+        let seed = seed ^ 0x6A09_E667_F3BC_C908;
+        let drawn = done * self.accumulate as u64;
+        let mut rng = Rng(seed);
+        for _ in 0..drawn * self.shape[0] as u64 {
             rng.next_u64();
         }
-        rng
+        Batches {
+            rng,
+            seed,
+            drawn,
+            order: Vec::new(),
+        }
     }
 
     /// Fails unless `b` has the rows of `batches` batches.
@@ -1094,20 +1117,57 @@ impl Trainer {
     }
 
     /// The next batch of the training source: random windows of its
-    /// tokens, random lines or random conversations.
-    fn next_batch(&self, rng: &mut Rng) -> Batch {
+    /// tokens or the next lines or conversations of a pass over them all.
+    fn next_batch(&self, at: &mut Batches) -> Batch {
         let [b, t] = self.shape;
         match &self.sources[0].1 {
             Source::Tokens(train) => {
-                let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
+                let starts: Vec<usize> = (0..b).map(|_| at.rng.below(train.len() - t)).collect();
                 batch(train, t, &starts)
             }
             Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
-                let rows: Vec<usize> = (0..b).map(|_| rng.below(all.len())).collect();
-                all.batch(&rows, t)
+                let n = all.len().div_ceil(b) as u64;
+                let (pass, i) = (at.drawn / n, (at.drawn % n) as usize);
+                if i == 0 || at.order.is_empty() {
+                    at.order = self.pass(all, at.seed, pass);
+                }
+                at.drawn += 1;
+                let rows = &at.order[i * b..][..b];
+                let end = rows.iter().map(|&r| all.end(r)).max().unwrap_or(0);
+                let fits = self.short.iter().find(|s| s.0 >= end);
+                all.batch(rows, fits.map_or(t, |s| s.0))
             }
             Source::Prompts(_) => unreachable!("GRPO makes its own batches"),
         }
+    }
+
+    /// The rows of the batches of pass `pass` over `all` in a run with
+    /// `seed`. Each row comes once, in a new random order for each pass. The
+    /// batches are made inside the groups of rows of about the same length
+    /// and come in a random order too. The rows left over in a group go with
+    /// those of the next longer one. If the last of them do not fill a
+    /// batch, it ends the pass and rows of the same pass fill it.
+    fn pass(&self, all: &Rows, seed: u64, pass: u64) -> Vec<usize> {
+        let b = self.shape[0];
+        let mut rng = Rng(Rng(seed ^ pass.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)).next_u64());
+        let mut rows: Vec<usize> = (0..all.len()).collect();
+        rng.shuffle(&mut rows);
+        let again: Vec<usize> = rows.iter().copied().cycle().take(b).collect();
+        rows.sort_by_key(|&r| self.groups.iter().position(|&g| g >= all.end(r)));
+        let (full, rest) = rows.split_at(all.len() / b * b);
+        let mut batches: Vec<&[usize]> = full.chunks(b).collect();
+        rng.shuffle(&mut batches);
+        let mut order = batches.concat();
+        if !rest.is_empty() {
+            order.extend(rest.iter().chain(&again).take(b));
+        }
+        order
+    }
+
+    /// The tokens of each row of `batch`: `T`, or the length of one of the
+    /// steps for short rows.
+    fn row_tokens(&self, batch: &Batch) -> usize {
+        batch.idx.len() / self.shape[0]
     }
 
     /// The evaluation loss after step `k`, and a sample if `s` is given,
@@ -1469,6 +1529,18 @@ impl<F: Float> Predict for Cached<'_, F> {
 /// The name of the forward graph's logits output.
 const LOGITS: &str = "logits";
 
+/// Where a run is in its training data.
+struct Batches {
+    /// Draws the windows of a source of tokens.
+    rng: Rng,
+    /// Seeds the order of each pass over lines or conversations.
+    seed: u64,
+    /// The number of batches drawn so far.
+    drawn: u64,
+    /// The rows of the batches of the current pass (see [`Trainer::pass`]).
+    order: Vec<usize>,
+}
+
 /// Runs training steps and evaluations for [`Trainer::train`].
 trait Engine {
     /// Runs the step graph on `batch`, batch `j` (1-based) of optimizer
@@ -1491,7 +1563,7 @@ pub struct Session<F> {
     pub trainer: Trainer,
     /// The params and optimizer state.
     pub env: Env<F>,
-    rng: Rng,
+    batches: Batches,
     seed: u64,
     /// The number of steps done.
     done: u64,
@@ -1507,11 +1579,11 @@ impl<F: Float> Session<F> {
         }
         let mut env = Env::<F>::new(&trainer.step, seed);
         trainer.set_values(&mut env, seed)?;
-        let rng = trainer.windows(seed, 0);
+        let batches = trainer.batches(seed, 0);
         Ok(Session {
             trainer,
             env,
-            rng,
+            batches,
             seed,
             done: 0,
         })
@@ -1532,12 +1604,18 @@ impl<F: Float> Session<F> {
             env: &mut self.env,
             seed: self.seed,
         };
-        let loss = t.step_on(|j| engine.step(k, j, &t.next_batch(&mut self.rng)))?;
+        let mut tokens = 0;
+        let loss = t.step_on(|j| {
+            let batch = t.next_batch(&mut self.batches);
+            tokens += batch.idx.len();
+            engine.step(k, j, &batch)
+        })?;
         let (val, _) = t.evaluate(&mut engine, k, None)?;
         self.done = k;
         Ok(Log {
             step: k,
             loss,
+            tokens,
             val,
             sample: None,
             grpo: None,
@@ -1559,8 +1637,10 @@ struct Interp<'a, F> {
 
 impl<F: Float> Engine for Interp<'_, F> {
     fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
-        let (g, env) = (&self.t.step, &mut *self.env);
-        let shape = self.t.shape.to_vec();
+        let env = &mut *self.env;
+        let shape = vec![self.t.shape[0], self.t.row_tokens(batch)];
+        let short = self.t.short.iter().find(|s| s.0 == shape[1]);
+        let g = short.map_or(&self.t.step, |s| &s.1);
         set_scalar(g, env, &self.t.t, k as f64)?;
         if self.t.accumulate > 1 {
             set_scalar(g, env, MICRO, j as f64)?;

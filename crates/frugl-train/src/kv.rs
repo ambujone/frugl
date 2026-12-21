@@ -446,7 +446,7 @@ pub(crate) fn needed(g: &Graph, outs: impl IntoIterator<Item = NodeId>) -> Vec<b
 /// The axis of `to` that holds the same index as axis `k` of `from` when a
 /// row-major tensor of shape `from` is reshaped to `to`: one with the same
 /// length and the same number of elements after it.
-fn reshape_axis(from: &[usize], to: &[usize], k: usize) -> Option<usize> {
+pub(crate) fn reshape_axis(from: &[usize], to: &[usize], k: usize) -> Option<usize> {
     let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
     (0..to.len()).find(|&j| to[j] == from[k] && inner(to, j) == inner(from, k))
 }
