@@ -24,8 +24,8 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Tokenizer,
-    Trainer, Tune, Weights, default_cache, hf_program,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampler, Saved, SavedData,
+    Tokenizer, Trainer, Tune, Weights, default_cache, hf_program,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -205,18 +205,15 @@ fn a_step_at_a_time_gives_the_logits_of_the_whole_text() {
 /// each feed of `tokens`.
 fn steps(
     t: &Trainer,
-    opts: &COptions,
+    sampler: &Sampler,
     params: Vec<Saved>,
     tokens: &[u32],
     first: usize,
     new: usize,
     mut each: impl FnMut(usize, &[f64]),
 ) -> Vec<u32> {
-    let sampler = t
-        .build_sampler(opts, Device::Cpu, Weights::F32, || {})
-        .unwrap();
     let mut ids = tokens.to_vec();
-    t.with_sampler(&sampler, params, 0, |m, cache| {
+    t.with_sampler(sampler, params, 0, |m, cache| {
         assert!(cache);
         let (mut p, mut read) = (first - 1, 0);
         while ids.len() < tokens.len() + new || p < tokens.len() {
@@ -295,14 +292,27 @@ fn logits_and_greedy_tokens_match_transformers() {
             5e-5,
         );
         let row: Vec<u32> = idx[..12].iter().map(|&x| x as u32).collect();
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
         let mut got = Vec::new();
-        steps(&t, &opts, params.clone(), &row, 1, 0, |_, x| got.extend(x));
+        steps(&t, &sampler, params.clone(), &row, 1, 0, |_, x| {
+            got.extend(x)
+        });
         check("C, a token at a time", got, &want[..want.len() / 2], 5e-5);
         for (prompt, want) in lists(&golden, "prompts")
             .iter()
             .zip(lists(of_kind, "greedy"))
         {
-            let got = steps(&t, &opts, params.clone(), prompt, 1, want.len(), |_, _| {});
+            let got = steps(
+                &t,
+                &sampler,
+                params.clone(),
+                prompt,
+                1,
+                want.len(),
+                |_, _| {},
+            );
             assert_eq!(got, want, "{kind}, after {prompt:?}");
         }
     }
@@ -568,9 +578,12 @@ fn a_model_of_the_hub_matches_transformers() {
         let first = n.saturating_sub(32).max(1);
         let t = Trainer::for_model(&program(&config, 1, n + greedy.len()), &dir, None).unwrap();
         let (mut stepped, mut same_top) = (0.0f64, 0);
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
         let new = steps(
             &t,
-            &opts,
+            &sampler,
             params.clone(),
             &tokens,
             first,

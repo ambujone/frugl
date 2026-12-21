@@ -29,8 +29,8 @@ use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampled, Saved, SavedData,
-    TokenSampling, Tokenizer, Trainer, Tune, Weights, default_cache, hf_program,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampled, Sampler, Saved,
+    SavedData, TokenSampling, Tokenizer, Trainer, Tune, Weights, default_cache, hf_program,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -261,18 +261,15 @@ fn a_prompt_in_chunks_gives_the_logits_of_the_whole_text() {
 /// when the prefill reads them in chunks and the greedy tokens after that.
 fn steps(
     t: &Trainer,
-    opts: &COptions,
+    sampler: &Sampler,
     params: Vec<Saved>,
     tokens: &[u32],
     new: usize,
     mut each: impl FnMut(usize, &[f64]),
 ) -> (Vec<u32>, Vec<f64>, Vec<u32>) {
-    let sampler = t
-        .build_sampler(opts, device(), Weights::F32, || {})
-        .unwrap();
     let mut ids = tokens.to_vec();
     let (mut read, mut again) = (Vec::new(), tokens.to_vec());
-    t.with_sampler(&sampler, params, 0, |m, cache| {
+    t.with_sampler(sampler, params, 0, |m, cache| {
         assert!(cache);
         let mut p = 0;
         while ids.len() < tokens.len() + new || p < tokens.len() {
@@ -358,8 +355,11 @@ fn logits_and_greedy_tokens_match_transformers() {
             1e-3,
         );
         let row: Vec<u32> = idx[..12].iter().map(|&x| x as u32).collect();
+        let sampler = t
+            .build_sampler(&opts, device(), Weights::F32, || {})
+            .unwrap();
         let mut got = Vec::new();
-        steps(&t, &opts, params.clone(), &row, 0, |_, x| got.extend(x));
+        steps(&t, &sampler, params.clone(), &row, 0, |_, x| got.extend(x));
         check(
             "compiled, a token at a time",
             got,
@@ -370,7 +370,8 @@ fn logits_and_greedy_tokens_match_transformers() {
             .iter()
             .zip(lists(of_kind, "greedy"))
         {
-            let (got, _, again) = steps(&t, &opts, params.clone(), prompt, want.len(), |_, _| {});
+            let (got, _, again) =
+                steps(&t, &sampler, params.clone(), prompt, want.len(), |_, _| {});
             assert_eq!(got, want, "{kind}, after {prompt:?}");
             assert_eq!(again, want, "{kind}, in chunks, after {prompt:?}");
         }
@@ -848,11 +849,21 @@ fn a_model_of_the_hub_matches_transformers() {
         let mut t = Trainer::for_model(&m, &dir, None).unwrap();
         t.set_kv(&m, 256, DType::F32).unwrap();
         let (mut stepped, mut same_top) = (0.0f64, 0);
-        let (new, read, again) = steps(&t, &opts, params.clone(), &tokens, greedy.len(), |p, x| {
-            let full: Vec<f64> = row(p).collect();
-            same_top += usize::from(top(full.iter().copied()) == top(x.iter().copied()));
-            stepped = stepped.max(largest_diff(x.iter().copied(), &full));
-        });
+        let sampler = t
+            .build_sampler(&opts, device(), Weights::F32, || {})
+            .unwrap();
+        let (new, read, again) = steps(
+            &t,
+            &sampler,
+            params.clone(),
+            &tokens,
+            greedy.len(),
+            |p, x| {
+                let full: Vec<f64> = row(p).collect();
+                same_top += usize::from(top(full.iter().copied()) == top(x.iter().copied()));
+                stepped = stepped.max(largest_diff(x.iter().copied(), &full));
+            },
+        );
         let last: Vec<f64> = row(n - 1).collect();
         let chunked = largest_diff(read, &last);
         println!(

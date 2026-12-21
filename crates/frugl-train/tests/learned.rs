@@ -106,9 +106,12 @@ fn write_base(dir: &Path, src: &str, without: &[&str], seed: u64) {
     frugl_train::safetensors::write(&mut file, &[("format", "pt")], &out).unwrap();
 }
 
-fn opts() -> COptions {
+/// The compiled models are kept in `dir`, since a test loads the same ones
+/// from several files.
+fn opts(dir: &Path) -> COptions {
     COptions {
         portable_gemm: true,
+        cache: Some(dir.join("compiled")),
         ..COptions::default()
     }
 }
@@ -118,7 +121,7 @@ fn opts() -> COptions {
 fn train(t: &Trainer, dir: &Path, device: Device, learned: &Path) -> Checkpoint {
     let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
     let what = t.learned(learned, Some(&mut from)).unwrap();
-    let c = t.build_native(&opts(), device, || {}).unwrap();
+    let c = t.build_native(&opts(dir), device, || {}).unwrap();
     let mut run = t
         .train_from(&c, from, RunOptions::new(3, 1), |_| {})
         .unwrap();
@@ -138,7 +141,7 @@ fn train(t: &Trainer, dir: &Path, device: Device, learned: &Path) -> Checkpoint 
 /// the model that `frugl sample` runs with `weights`.
 fn logits(src: &str, dir: &Path, file: &Path, device: Device, weights: Weights) -> Vec<u64> {
     let t = Trainer::for_model(&compile(src), dir, None).unwrap();
-    let sampler = t.build_sampler(&opts(), device, weights, || {}).unwrap();
+    let sampler = t.build_sampler(&opts(dir), device, weights, || {}).unwrap();
     let params = t.open_from(file).unwrap();
     assert_eq!(t.missing_params(&params), [""; 0]);
     t.with_sampler(&sampler, params, 5, |m, _| {
