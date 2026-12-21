@@ -144,12 +144,13 @@ fn portable() -> COptions {
 /// own params when they train too. Then the router and the experts have
 /// gradients of their own, which checks the two ways through a mixture
 /// that the gradient of a LoRA param takes.
-#[test]
-fn gradients_match_central_differences() {
+fn gradients_match(model: &str) {
     let b1 = ("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     let batch = batch();
-    let dir = data("grads");
-    for ((model, config, edit), frozen) in configs().iter().flat_map(|c| [(c, true), (c, false)]) {
+    let dir = data(&format!("grads-{}", model.replace(' ', "-")));
+    let configs = configs();
+    let (_, config, edit) = configs.iter().find(|c| c.0 == model).unwrap();
+    for frozen in [true, false] {
         let mut edits = vec![b1];
         edits.extend(edit);
         if !frozen {
@@ -226,6 +227,26 @@ fn gradients_match_central_differences() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn qwen3_gradients_match_central_differences() {
+    gradients_match("qwen3");
+}
+
+#[test]
+fn qwen2_gradients_match_central_differences() {
+    gradients_match("qwen2");
+}
+
+#[test]
+fn qwen3_5_gradients_match_central_differences() {
+    gradients_match("qwen3_5");
+}
+
+#[test]
+fn sigmoid_gate_gradients_match_central_differences() {
+    gradients_match("qwen4 gate");
 }
 
 /// Training moves only the LoRA params and learns the batch, the same in
