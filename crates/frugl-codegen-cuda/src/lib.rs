@@ -60,7 +60,7 @@ mod rows;
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
-    Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass, Store,
+    Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass, Store, one_to_one,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -840,14 +840,6 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
             Launch::Serial
         };
     }
-    let bytes = |a: &Access| {
-        let b = p.buffer(a.buf);
-        (addr[a.buf.index()], addr[a.buf.index()] + b.bytes())
-    };
-    let overlap = |a: &Access, b: &Access| {
-        let ((lo, hi), (blo, bhi)) = (bytes(a), bytes(b));
-        lo < bhi && blo < hi
-    };
     let stores: Vec<(usize, &Access)> = l
         .passes
         .iter()
@@ -863,14 +855,14 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
             }) && pass.insts.iter().all(|(_, inst)| {
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
-                    !overlap(a, s)
+                    !p.overlap(addr, a, s)
                         || j != i
                         || a.index.is_none() && p.affine(addr, a) == p.affine(addr, s)
                 })
             })
         });
     if !ok {
-        return if l.parallel && rows > 1 && scatters(p, l, overlap) {
+        return if l.parallel && rows > 1 && scatters(p, addr, l) {
             Launch::Scatter
         } else if l.parallel && rows > 1 {
             Launch::Threads
@@ -915,7 +907,7 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
 /// The last pass only adds to the result, at an index that is the same for
 /// all columns, and loads nothing from it. A pass before it stores what each
 /// row starts from.
-fn scatters(p: &KernelProgram, l: &LoopNest, overlap: impl Fn(&Access, &Access) -> bool) -> bool {
+fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
     let outer = l.outer.len();
     let Some((last, first)) = l.passes.split_last() else {
         return false;
@@ -949,7 +941,7 @@ fn scatters(p: &KernelProgram, l: &LoopNest, overlap: impl Fn(&Access, &Access) 
         && last.reductions.is_empty()
         && p.buffer(access.buf).dtype == DType::F32
         && access.strides[outer..].iter().all(|&s| s == 0)
-        && loads().all(|(_, a)| a.index.is_none() && !overlap(a, access))
+        && loads().all(|(_, a)| a.index.is_none() && !p.overlap(addr, a, access))
         && loads().any(|(r, a)| *r == ix.reg && a.strides[..outer].iter().all(|&s| s == 0))
         && first.iter().all(starts)
 }
@@ -969,22 +961,4 @@ fn columns(l: &LoopNest) -> bool {
         && reducing().all(|pass| pass.accesses().all(|a| along(a, 0) || along(a, 1)))
         && reducing().all(|pass| pass.accesses().any(|a| along(a, 1)))
         && reducing().next().is_some()
-}
-
-/// True if no two iterations over `extents` reach the same element with
-/// `strides`.
-fn one_to_one(strides: &[isize], extents: &[usize]) -> bool {
-    let mut dims: Vec<(usize, usize)> = strides
-        .iter()
-        .zip(extents)
-        .filter(|(_, e)| **e > 1)
-        .map(|(s, e)| (s.unsigned_abs(), *e))
-        .collect();
-    dims.sort();
-    let mut span = 0;
-    dims.iter().all(|&(s, e)| {
-        let ok = s > span;
-        span += s * (e - 1);
-        ok
-    })
 }

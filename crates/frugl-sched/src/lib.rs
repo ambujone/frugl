@@ -22,7 +22,7 @@ mod schedule;
 
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch,
+    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch, one_to_one,
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;

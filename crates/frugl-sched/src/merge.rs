@@ -39,7 +39,7 @@ pub fn merge(
             && *open_ext == ext
             && accesses.iter().all(|&(b, b_store)| {
                 seen.iter().all(|&(a, a_store)| {
-                    !(a_store || b_store) || !overlap(p, addr, a, b) || same(p, addr, a, b)
+                    !(a_store || b_store) || !p.overlap(addr, a, b) || same(p, addr, a, b)
                 })
             })
         {
@@ -78,15 +78,6 @@ fn accesses(k: &Kernel) -> Option<(Vec<usize>, Accesses<'_>)> {
     let stores = pass.stores.iter().map(|s| (&s.access, true));
     let ext = [&l.outer[..], &pass.inner[..]].concat();
     Some((ext, loads.chain(stores).collect()))
-}
-
-fn overlap(p: &KernelProgram, addr: &[u64], a: &Access, b: &Access) -> bool {
-    let range = |a: &Access| {
-        let lo = addr[a.buf.index()];
-        (lo, lo + p.buffer(a.buf).bytes())
-    };
-    let ((alo, ahi), (blo, bhi)) = (range(a), range(b));
-    alo < bhi && blo < ahi
 }
 
 /// True if `a` and `b` reach the same element, of the same dtype, on every
