@@ -1,0 +1,79 @@
+// In the style of Qwen3.5 (Alibaba, 2026). One change to llama.frugl: 3 of 4 layers
+// keep notes of a fixed size (Gated DeltaNet) in place of looking back at every letter.
+// norm, linear, attention and AdamW come with frugl: `frugl parts attention` shows one.
+const LETTERS = 65;  const WIDTH = 128;    // characters in the text, numbers for each letter
+const CONTEXT = 128;  const BATCH = 16;    // letters it can look back, pieces of text in a step
+const LAYERS = 4;  const DELTAS = 3;       // 3 of the 4 layers keep notes
+const HEADS = 4;  const SIZE = WIDTH / HEADS;  const HALF = SIZE / 2;
+const HIDDEN = 316;                        // smaller, to pay for the weights of the notes
+
+model Qwen35 {
+  param letters: f32[LETTERS, WIDTH]         = normal(0.02);
+  param norm1:   f32[LAYERS, WIDTH]          = ones;
+  param qkv:     f32[LAYERS, 3, WIDTH, WIDTH] = normal(0.02);  // query, key and value
+  param out:     f32[LAYERS, WIDTH, WIDTH]   = normal(0.02);
+  param mix:     f32[DELTAS, 3, 4, WIDTH]    = normal(0.3);    // blends each letter with the 3 before
+  param write:   f32[DELTAS, HEADS, WIDTH]   = normal(0.02);   // how much to write down
+  param forget:  f32[DELTAS, HEADS, WIDTH]   = normal(0.02);   // how much to wipe first
+  param pace:    f32[DELTAS, HEADS]          = normal(1.0);    // some notes fade fast, others slowly
+  param open:    f32[DELTAS, WIDTH, WIDTH]   = normal(0.02);   // what to let out
+  param norm_d:  f32[DELTAS, SIZE]           = ones;
+  param norm2:   f32[LAYERS, WIDTH]          = ones;
+  param gate:    f32[LAYERS, HIDDEN, WIDTH]  = normal(0.02);
+  param up:      f32[LAYERS, HIDDEN, WIDTH]  = normal(0.02);
+  param down:    f32[LAYERS, WIDTH, HIDDEN]  = normal(0.02);
+  param last:    f32[WIDTH]                  = ones;
+}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 0.5 + 0.5 * tanh(0.5 * x); }
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x * sigmoid(x); }
+fn unit[..N, D](x: f32[..N, D]) -> f32[..N, D] { return x * rsqrt(sum(x * x, -1, keep) + 1e-6); }
+// Blends each letter with the 3 before it and splits the result into heads.
+fn blend(x: f32[BATCH, CONTEXT, WIDTH], w: f32[4, WIDTH]) -> f32[BATCH, HEADS, CONTEXT, SIZE] {
+  let y = x * w[0] + shift(x, 1, axis = 1) * w[1] + shift(x, 2, axis = 1) * w[2] + shift(x, 3, axis = 1) * w[3];
+  return silu(y).reshape(BATCH, CONTEXT, HEADS, SIZE).permute(0, 2, 1, 3);
+}
+
+// The notes of a head are a table of SIZE x SIZE. Each letter fades it, looks up what
+// it says for its key and writes only the part of its value that is not there yet.
+fn notes(m: Qwen35, x: f32[BATCH, CONTEXT, WIDTH], l: int) -> f32[BATCH, CONTEXT, WIDTH] {
+  let q = unit(blend(linear(x, m.qkv[l, 0]), m.mix[l, 0]));
+  let k = unit(blend(linear(x, m.qkv[l, 1]), m.mix[l, 1]));
+  let v = blend(linear(x, m.qkv[l, 2]), m.mix[l, 2]);
+  let fade = (-exp(m.pace[l]) * log(1.0 + exp(linear(x, m.forget[l]) - 4.0))).permute(0, 2, 1);
+  let new = k * sigmoid(linear(x, m.write[l])).permute(0, 2, 1).reshape(BATCH, HEADS, CONTEXT, 1);
+  let seen = norm(decay_mul(q, new, decay_solve(k, new, v, fade), fade), m.norm_d[l]);
+  return linear(seen.permute(0, 2, 1, 3).reshape(BATCH, CONTEXT, WIDTH) * silu(linear(x, m.open[l])), m.out[l]);
+}
+
+fn turn(x: f32[BATCH, CONTEXT, WIDTH]) -> f32[BATCH, CONTEXT, WIDTH] {      // RoPE as in llama.frugl
+  let angle = arange(CONTEXT).reshape(CONTEXT, 1, 1) * exp(arange(HALF) * (-log(10000.0) / HALF));
+  let h = x.reshape(BATCH, CONTEXT, HEADS, SIZE);
+  let a = h[:, :, :, :HALF];  let b = h[:, :, :, HALF:];
+  return concat(a * cos(angle) - b * sin(angle), b * cos(angle) + a * sin(angle), axis = -1).reshape(BATCH, CONTEXT, WIDTH);
+}
+
+fn mlp(m: Qwen35, x: f32[BATCH, CONTEXT, WIDTH], l: int) -> f32[BATCH, CONTEXT, WIDTH] {
+  let h = norm(x, m.norm2[l]);
+  return x + linear(silu(linear(h, m.gate[l])) * linear(h, m.up[l]), m.down[l]);
+}
+
+fn forward(m: Qwen35, text: i32[BATCH, CONTEXT]) -> f32[BATCH, CONTEXT, LETTERS] {
+  var x = m.letters[text];
+  for l in 0..DELTAS { x = mlp(m, x + notes(m, norm(x, m.norm1[l]), l), l); }
+  for l in DELTAS..LAYERS {                                   // the last layer has attention
+    let h = norm(x, m.norm1[l]);
+    let seen = attention(turn(linear(h, m.qkv[l, 0])), turn(linear(h, m.qkv[l, 1])), linear(h, m.qkv[l, 2]), HEADS);
+    x = mlp(m, x + linear(seen, m.out[l]), l);
+  }
+  return linear(norm(x, m.last), m.letters);                  // a score for each next letter
+}
+
+train qwen35 {
+  model     Qwen35;
+  data      train = tokens("../shakespeare/shakespeare.txt", BATCH, CONTEXT),
+            val   = tokens("../shakespeare/shakespeare_val.txt", BATCH, CONTEXT);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-3, wd = 0.1);
+  steps     3000;  eval every 500 on val batches 50;
+}

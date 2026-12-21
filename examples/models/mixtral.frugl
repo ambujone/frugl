@@ -1,0 +1,79 @@
+// In the style of Mixtral (Mistral AI, 2023). One change to llama.frugl: the MLP
+// is split into 8 small ones (experts) and each letter goes to the 2 it likes best.
+// norm, linear and AdamW come with frugl: `frugl parts norm` shows one.
+const LETTERS = 65;  const WIDTH = 128;    // characters in the text, numbers for each letter
+const CONTEXT = 128;  const BATCH = 16;    // letters it can look back, pieces of text in a step
+const LAYERS = 4;  const HEADS = 4;        // each layer looks back in 4 ways
+const SIZE = WIDTH / HEADS;  const HALF = SIZE / 2;
+const EXPERTS = 8;  const HIDDEN = 44;     // together as many weights as the MLP of Llama
+
+model Mixtral {
+  param letters: f32[LETTERS, WIDTH]         = normal(0.02);
+  param norm1:   f32[LAYERS, WIDTH]          = ones;
+  param query:   f32[LAYERS, WIDTH, WIDTH]   = normal(0.02);
+  param key:     f32[LAYERS, WIDTH, WIDTH]   = normal(0.02);
+  param value:   f32[LAYERS, WIDTH, WIDTH]   = normal(0.02);
+  param out:     f32[LAYERS, WIDTH, WIDTH]   = normal(0.02);
+  param norm2:   f32[LAYERS, WIDTH]          = ones;
+  param router:  f32[LAYERS, EXPERTS, WIDTH] = normal(0.02);           // who gets which letter
+  param gate:    f32[LAYERS, EXPERTS, HIDDEN, WIDTH] = normal(0.02);
+  param up:      f32[LAYERS, EXPERTS, HIDDEN, WIDTH] = normal(0.02);
+  param down:    f32[LAYERS, EXPERTS, WIDTH, HIDDEN] = normal(0.02);
+  param last:    f32[WIDTH]                  = ones;
+}
+
+fn heads(x: f32[BATCH, CONTEXT, WIDTH]) -> f32[BATCH, HEADS, CONTEXT, SIZE] {
+  return x.reshape(BATCH, CONTEXT, HEADS, SIZE).permute(0, 2, 1, 3);
+}
+
+// RoPE turns pairs of numbers by an angle that grows with the place. A query
+// and a key then match by how far apart they are and not by where they stand.
+fn turn(x: f32[BATCH, HEADS, CONTEXT, SIZE]) -> f32[BATCH, HEADS, CONTEXT, SIZE] {
+  let speed = exp(arange(HALF) * (-log(10000.0) / HALF));     // fast pairs and slow pairs
+  let angle = arange(CONTEXT).reshape(CONTEXT, 1) * speed;
+  let a = x[:, :, :, :HALF];
+  let b = x[:, :, :, HALF:];
+  return concat(a * cos(angle) - b * sin(angle), b * cos(angle) + a * sin(angle), axis = -1);
+}
+
+fn attention(m: Mixtral, x: f32[BATCH, CONTEXT, WIDTH], l: int) -> f32[BATCH, CONTEXT, WIDTH] {
+  let q = turn(heads(linear(x, m.query[l])));
+  let k = turn(heads(linear(x, m.key[l])));
+  let v = heads(linear(x, m.value[l]));
+  let share = softmax(causal_mask(q @ k.T * (1.0 / sqrt(SIZE))), -1);
+  let seen = (share @ v).permute(0, 2, 1, 3).reshape(BATCH, CONTEXT, WIDTH);
+  return linear(seen, m.out[l]);
+}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x * (0.5 + 0.5 * tanh(0.5 * x)); }   // x * sigmoid(x)
+
+// Every expert reads every letter here and the shares of all but two are 0. That
+// gives the same numbers as asking only two, which is what saves work at full size.
+fn experts(m: Mixtral, x: f32[BATCH, CONTEXT, WIDTH], l: int) -> f32[BATCH, CONTEXT, WIDTH] {
+  let p = softmax(linear(x, m.router[l]));
+  let first = max(p, axis = -1, keep);
+  let second = max(where(p < first, p, 0.0), axis = -1, keep);
+  let best = where(p >= second, p, 0.0);
+  let share = (best / sum(best, -1, keep)).permute(2, 0, 1).reshape(EXPERTS, BATCH * CONTEXT, 1);
+  let h = x.reshape(1, BATCH * CONTEXT, WIDTH);               // the same letters for each expert
+  let y = (silu(h @ m.gate[l].T) * (h @ m.up[l].T)) @ m.down[l].T;
+  return sum(y * share, 0).reshape(BATCH, CONTEXT, WIDTH);
+}
+
+fn forward(m: Mixtral, text: i32[BATCH, CONTEXT]) -> f32[BATCH, CONTEXT, LETTERS] {
+  var x = m.letters[text];
+  for l in 0..LAYERS {
+    x = x + attention(m, norm(x, m.norm1[l]), l);
+    x = x + experts(m, norm(x, m.norm2[l]), l);
+  }
+  return linear(norm(x, m.last), m.letters);                  // a score for each next letter
+}
+
+train mixtral {
+  model     Mixtral;
+  data      train = tokens("../shakespeare/shakespeare.txt", BATCH, CONTEXT),
+            val   = tokens("../shakespeare/shakespeare_val.txt", BATCH, CONTEXT);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-3, wd = 0.1);
+  steps     3000;  eval every 500 on val batches 50;
+}
