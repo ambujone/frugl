@@ -523,11 +523,22 @@ impl<'a> Planner<'a> {
         &self.g
     }
 
+    /// Plans the step as [`Planner::fit`] does. If no plan fits, `more` is
+    /// empty: it does not look for what other `allow` lines would give.
+    pub fn fit_as_allowed(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
+        self.search(budget, allow)?
+            .map_err(|(budget, best)| FitError::TooBig {
+                budget,
+                best: Box::new(best),
+                more: Vec::new(),
+            })
+    }
+
     /// Plans the step within `budget` bytes, if given, as [`fit_for`] does.
     pub fn fit(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
-        let (budget, best) = match self.search(budget, allow)? {
-            Ok(fit) => return Ok(fit),
-            Err(smallest) => smallest,
+        let (budget, best) = match self.fit_as_allowed(budget, allow) {
+            Err(FitError::TooBig { budget, best, .. }) => (budget, best),
+            r => return r,
         };
         let has_state = self.int8_bytes().is_some();
         let mut try_with = |add: Allow| -> Result<(Allow, Result<Fit, FitError>), FitError> {
@@ -535,14 +546,10 @@ impl<'a> Planner<'a> {
                 activations: allow.activations.or(add.activations),
                 optimizer: allow.optimizer.or(add.optimizer),
             };
-            let r = self
-                .search(Some(budget), with)?
-                .map_err(|(budget, best)| FitError::TooBig {
-                    budget,
-                    best: Box::new(best),
-                    more: Vec::new(),
-                });
-            Ok((add, r))
+            match self.fit_as_allowed(Some(budget), with) {
+                Err(e @ (FitError::Schedule(_) | FitError::Internal(_))) => Err(e),
+                r => Ok((add, r)),
+            }
         };
         let bf16 = Allow {
             activations: Some(DType::BF16),
@@ -565,11 +572,7 @@ impl<'a> Planner<'a> {
                 optimizer: int8.optimizer,
             })?);
         }
-        Err(FitError::TooBig {
-            budget,
-            best: Box::new(best),
-            more,
-        })
+        Err(FitError::TooBig { budget, best, more })
     }
 
     /// Makes one plan that a search with `allow` may try and that no search
