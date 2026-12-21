@@ -61,7 +61,9 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
         needed[v.index()] |= fwd[v.index()];
     }
 
-    let mut net = Net::new(2 + 2 * n);
+    // The forward pass comes first, so the net needs no other nodes.
+    let ends = fwd.iter().rposition(|&f| f).map_or(0, |i| i + 1);
+    let mut net = Net::new(2 + 2 * ends);
     let (src, sink) = (0, 1);
     let vin = |i: usize| 2 + 2 * i;
     let vout = |i: usize| 3 + 2 * i;
