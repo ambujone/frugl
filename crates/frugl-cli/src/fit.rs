@@ -10,6 +10,7 @@ use frugl_train::{
     Device, Lora, NewOptions, RowsPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
     prefill_chunk,
 };
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// The tokens that `frugl fit` plans for without `--context`, as `frugl
@@ -214,7 +215,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if task == Task::Lora && !user.weights.dtype().is_quantized() {
         for w in [Weights::Q8, Weights::Q4] {
             base.weights = w;
-            let r = plan(base)?;
+            // Only an `allow` line with the smaller weights is of use.
+            let r = match w {
+                Weights::Q8 => {
+                    let (g, allow) = planner.graph(base)?;
+                    planner.fit_as_allowed(&g, limit, allow)?
+                }
+                _ => plan(base)?,
+            };
             let total = plans(r.as_ref())[0].1.total_bytes();
             let fits = total <= *b;
             let line = match fits {
@@ -404,7 +412,7 @@ impl Planner {
     /// The plan of step `s` in `limit` bytes, or why it does not fit.
     fn plan(&self, s: Step, limit: Option<u64>) -> Result<Result<Fit, FitError>, String> {
         let (g, allow) = self.graph(s)?;
-        self.fit(&g, limit, allow)
+        self.checked(limit, || frugl_plan::fit(&g, limit, allow))
     }
 
     /// The graph of step `s` and what its program allows.
@@ -418,14 +426,25 @@ impl Planner {
         Ok((g, Allow::of(&train.allow).0))
     }
 
-    /// The plan of the step `g` in `limit` bytes, or why it does not fit.
-    fn fit(
+    /// The plan of the step `g` in `limit` bytes, or that it does not fit,
+    /// without what a new `allow` line would give.
+    fn fit_as_allowed(
         &self,
         g: &Graph,
         limit: Option<u64>,
         allow: Allow,
     ) -> Result<Result<Fit, FitError>, String> {
-        match crate::noting_slow_plan(limit, || frugl_plan::fit(g, limit, allow)) {
+        let mut planner = frugl_plan::Planner::new(Cow::Borrowed(g), Target::Cpu);
+        self.checked(limit, || planner.fit_as_allowed(limit, allow))
+    }
+
+    /// What `plan` gives, with any error but that no plan fits as text.
+    fn checked(
+        &self,
+        limit: Option<u64>,
+        plan: impl FnOnce() -> Result<Fit, FitError>,
+    ) -> Result<Result<Fit, FitError>, String> {
+        match crate::noting_slow_plan(limit, plan) {
             r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
             Err(e) => Err(format!("{}: {e}", self.name)),
         }
@@ -442,7 +461,7 @@ pub enum Room {
 
 /// The room for the LoRA of `model` that `frugl fit --task lora` plans in
 /// `limit` bytes, with the first of `weights` that fits. The
-/// search for the smallest plan of a large model takes minutes, so it is
+/// search for the smallest plan of a large model takes seconds, so it is
 /// left out where the weights alone are larger than `limit`.
 pub fn lora_room(model: &str, limit: Option<u64>, weights: &[Weights]) -> Result<Room, String> {
     let planner = Planner::find(model)?;
@@ -461,7 +480,7 @@ pub fn lora_room(model: &str, limit: Option<u64>, weights: &[Weights]) -> Result
             least = least.min(params);
             continue;
         }
-        match planner.fit(&g, limit, allow)? {
+        match planner.fit_as_allowed(&g, limit, allow)? {
             Ok(fit) => {
                 let bytes = fit.total_bytes();
                 return Ok(Room::Fits { weights, bytes });
