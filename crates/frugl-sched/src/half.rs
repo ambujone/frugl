@@ -496,7 +496,9 @@ fn kernel(lb: Lb, outer: Vec<usize>, label: String, origin: &Origin) -> Kernel {
 
 /// Makes loop kernel `w` also store the largest magnitude that each of its
 /// outer iterations stores to `b`, in the buffer returned. `None` if its
-/// loops do not allow that.
+/// loops do not allow that or it runs one thread per element: the threads
+/// of a row would have to wait for each other, which took the gradient of a
+/// gelu from 0.07 to 0.45 ms on a T4. A launch of its own takes less.
 fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<BufferId> {
     let KernelBody::Loop(l) = &p.kernels[w].body else {
         return None;
@@ -505,10 +507,10 @@ fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<B
     if !l.parallel || l.ordered > 0 || l.passes.iter().any(|pass| pass.limit.is_some()) {
         return None;
     }
-    if let [pass] = &mut l.passes[..]
-        && pass.inner.is_empty()
+    if let [pass] = &l.passes[..]
+        && pass.reductions.is_empty()
     {
-        pass.inner.push(l.outer.pop()?);
+        return None;
     }
     let of_b = |s: &Store| s.access.buf == b;
     if (l.passes.iter()).any(|pass| pass.inner.is_empty() && pass.stores.iter().any(of_b)) {

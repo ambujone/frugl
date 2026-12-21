@@ -710,6 +710,12 @@ output gw = %gw
         [d, gx.a.buf].map(|b| p.buffer(b).dtype),
         [DType::F32, DType::F16]
     );
+    // The kernel that makes `d` runs one thread per element as before.
+    let maker = |p: &frugl_sched::KernelProgram| {
+        let k = p.kernels.iter().find(|k| k.writes().contains(&d));
+        k.unwrap().body.clone()
+    };
+    assert_eq!(maker(&p), maker(&cuda));
     let checked = p.kernels.iter().flat_map(|k| match &k.body {
         KernelBody::Loop(l) => l.passes.iter().flat_map(|pass| &pass.stores).collect(),
         KernelBody::Gemm(_) => Vec::new(),
