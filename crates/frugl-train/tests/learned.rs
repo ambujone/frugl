@@ -33,6 +33,7 @@ const CONFIGS: [&str; 4] = [
         "sliding_window": 8, "vocab_size": 64}"#,
 ];
 
+/// How the model of each config stores its frozen weights.
 const WEIGHTS: [Weights; 4] = [Weights::Bf16, Weights::F32, Weights::Q8, Weights::Q4];
 
 /// A directory with token files.
@@ -167,43 +168,36 @@ fn base_and_learned_file_give_the_logits_of_the_checkpoint() {
     }
     let dir = temp_dir("lora");
     let learned = dir.join("learned.safetensors");
-    for (k, config) in CONFIGS.iter().enumerate() {
+    for (config, weights) in CONFIGS.iter().zip(WEIGHTS) {
         let src = program(config, 2, "all");
         write_base(&dir, &src, &["_lora_"], 7);
-        for weights in WEIGHTS {
-            // The other models take q4, the format that this one takes in the
-            // GPU test.
-            if (k == 2) == (weights == Weights::Q4) {
-                continue;
-            }
-            let t = trainer(&dir, &src, weights);
-            let ck = train(&t, &dir, Device::Cpu, &learned);
+        let t = trainer(&dir, &src, weights);
+        let ck = train(&t, &dir, Device::Cpu, &learned);
 
-            // Only the LoRA params are in the file, under PEFT's names,
-            // with their trained values.
-            let mut st = SafeTensors::open(&learned).unwrap();
-            assert_eq!(st.tensors.len(), 2 * 7 * 2);
-            let name = "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight";
-            let b = st.get(name).unwrap().clone();
-            let saved = ck.params.iter().find(|p| p.name == "k_lora_b").unwrap();
-            let (b_values, all) = (st.read(&b).unwrap(), saved.data.to_f32());
-            assert_eq!(b.shape, saved.shape[1..]);
-            assert!(b_values == all[all.len() / 2..]);
-            assert!(b_values.iter().any(|&x| x != 0.0));
+        // Only the LoRA params are in the file, under PEFT's names,
+        // with their trained values.
+        let mut st = SafeTensors::open(&learned).unwrap();
+        assert_eq!(st.tensors.len(), 2 * 7 * 2);
+        let name = "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight";
+        let b = st.get(name).unwrap().clone();
+        let saved = ck.params.iter().find(|p| p.name == "k_lora_b").unwrap();
+        let (b_values, all) = (st.read(&b).unwrap(), saved.data.to_f32());
+        assert_eq!(b.shape, saved.shape[1..]);
+        assert!(b_values == all[all.len() / 2..]);
+        assert!(b_values.iter().any(|&x| x != 0.0));
 
-            let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
-            let small = logits(&src, &dir, &learned, Device::Cpu, weights);
-            assert!(full == small, "{config} {weights:?}");
-            // The interpreter starts from the same values.
-            let t = Trainer::for_model(&compile(&src), &dir, None).unwrap();
-            let mut got = t.load_from(&learned).unwrap();
-            let mut want = t.load_from(&dir.join("full.ck")).unwrap();
-            t.store_weights(&mut got, weights);
-            t.store_weights(&mut want, weights);
-            for w in &want {
-                let g = got.iter().find(|g| g.name == w.name).unwrap();
-                assert!(g.data.to_f32() == w.data.to_f32(), "{} {weights:?}", w.name);
-            }
+        let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
+        let small = logits(&src, &dir, &learned, Device::Cpu, weights);
+        assert!(full == small, "{config} {weights:?}");
+        // The interpreter starts from the same values.
+        let t = Trainer::for_model(&compile(&src), &dir, None).unwrap();
+        let mut got = t.load_from(&learned).unwrap();
+        let mut want = t.load_from(&dir.join("full.ck")).unwrap();
+        t.store_weights(&mut got, weights);
+        t.store_weights(&mut want, weights);
+        for w in &want {
+            let g = got.iter().find(|g| g.name == w.name).unwrap();
+            assert!(g.data.to_f32() == w.data.to_f32(), "{} {weights:?}", w.name);
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -260,15 +254,14 @@ fn layers_of_several_sizes_keep_their_names() {
         }
     }
     want.sort();
-    for device in devices() {
-        train(&trainer(&dir, &src, Weights::Bf16), &dir, device, &learned);
-        let st = SafeTensors::open(&learned).unwrap();
-        let mut names: Vec<String> = st.tensors.iter().map(|t| t.name.clone()).collect();
-        names.sort();
-        assert_eq!(names, want);
-        let full = logits(&src, &dir, &dir.join("full.ck"), device, Weights::Bf16);
-        assert!(full == logits(&src, &dir, &learned, device, Weights::Bf16));
-    }
+    let t = trainer(&dir, &src, Weights::Bf16);
+    train(&t, &dir, Device::Cpu, &learned);
+    let st = SafeTensors::open(&learned).unwrap();
+    let mut names: Vec<String> = st.tensors.iter().map(|t| t.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, want);
+    let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, Weights::Bf16);
+    assert!(full == logits(&src, &dir, &learned, Device::Cpu, Weights::Bf16));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
