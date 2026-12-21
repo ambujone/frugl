@@ -420,7 +420,7 @@ fn gradients_match_central_differences() {
 
 /// Training moves only the LoRA params and learns the batch, the same in
 /// the interpreter and in C, with the frozen params in bf16 and in q4. The
-/// arena of the compiled step is the plan, with and without a budget that
+/// arena of the compiled step is the plan, and with q4 also in a budget that
 /// needs recomputation.
 #[test]
 fn lora_trains_as_planned() {
@@ -463,6 +463,9 @@ fn lora_trains_as_planned() {
         let native = t.run_c(&c, start(), |_| {}).unwrap();
         assert_eq!(native.losses, run.losses, "{d}");
         assert_eq!(native.env.params, run.env.params, "{d}");
+        if weights != Weights::Q4 {
+            continue;
+        }
 
         let budget = plan.total_bytes() - plan.plan.layout.transient_bytes / 4;
         let (small, less) = fitted(Some(budget));

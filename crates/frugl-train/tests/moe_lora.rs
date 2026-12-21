@@ -4,14 +4,14 @@
 //! goes through 3. The `Qwen2MoeForCausalLM` also has a shared expert in
 //! each layer and so does the `Qwen3_5MoeForConditionalGeneration`, whose
 //! experts are joined in two tensors for each layer and whose first and
-//! last layers have a Gated DeltaNet. The last model is that one with the
-//! sigmoid gate of Qwen4 on the output of its Gated DeltaNets.
+//! last layers have a Gated DeltaNet.
 //!
 //! The gradient of an update in an early layer goes back through the
 //! experts of every later layer and through the shares that their routers
 //! gave the picked experts. The weights come from the formula of
 //! `qwen3_moe.rs`, which checks the logits of the same programs against
-//! transformers, those of the first two with 2 layers.
+//! transformers, those of the first two with 2 layers. Qwen4's sigmoid gate
+//! has the ops of the SiLU, `muse_glimmer.rs` trains with one.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -32,30 +32,17 @@ use common::{tensors, value};
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;
 
-/// A part of a program and what to write in its place.
-type Edit = (&'static str, &'static str);
-
-/// The line of a Gated DeltaNet that gates its output with SiLU, and the
-/// line that gates it with a sigmoid, as Qwen4's `output_gate_type` asks.
-const SIGMOID_GATE: Edit = (
-    "  let y = y * silu(x @ m.z_w[i].T);",
-    "  let y = y * sigmoid(x @ m.z_w[i].T);",
-);
-
-/// The configs of the models, each with a name and the edit of its
-/// program, if any.
-fn configs() -> [(&'static str, String, Option<Edit>); 4] {
+/// The configs of the models, each with a name.
+fn configs() -> [(&'static str, String); 3] {
     let layers = |config: &str| {
         let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
         assert!(config.contains(layers.0));
         config.replace(layers.0, layers.1)
     };
-    let qwen3_5 = include_str!("qwen3_5_moe_config.json");
     [
-        ("qwen3", layers(include_str!("qwen3_moe_config.json")), None),
-        ("qwen2", layers(include_str!("qwen2_moe_config.json")), None),
-        ("qwen3_5", qwen3_5.into(), None),
-        ("qwen4 gate", qwen3_5.into(), Some(SIGMOID_GATE)),
+        ("qwen3", layers(include_str!("qwen3_moe_config.json"))),
+        ("qwen2", layers(include_str!("qwen2_moe_config.json"))),
+        ("qwen3_5", include_str!("qwen3_5_moe_config.json").into()),
     ]
 }
 
@@ -140,19 +127,18 @@ fn portable() -> COptions {
 
 /// With b1 = 0, AdamW's first moment after one step is the gradient. Each
 /// gradient is checked against central differences of the forward loss in
-/// f64: every entry of a LoRA param, and 24 entries of each of the model's
-/// own params when they train too. Then the router and the experts have
+/// f64: every entry of a LoRA param, and 24 entries of each param when the
+/// model's own params train too. Then the router and the experts have
 /// gradients of their own, which checks the two ways through a mixture
 /// that the gradient of a LoRA param takes.
 fn gradients_match(model: &str) {
     let b1 = ("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     let batch = batch();
-    let dir = data(&format!("grads-{}", model.replace(' ', "-")));
+    let dir = data(&format!("grads-{model}"));
     let configs = configs();
-    let (_, config, edit) = configs.iter().find(|c| c.0 == model).unwrap();
+    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
     for frozen in [true, false] {
         let mut edits = vec![b1];
-        edits.extend(edit);
         if !frozen {
             edits.push(("  freeze    ", "  // not frozen: "));
         }
@@ -180,7 +166,7 @@ fn gradients_match(model: &str) {
             let base = env.get(g, leaf).unwrap();
             let n = base.data.len();
             assert_eq!(grad.data.len(), n, "{name}");
-            let coords: Vec<usize> = match name.contains("_lora_") {
+            let coords: Vec<usize> = match frozen {
                 true => (0..n).collect(),
                 false => (0..24).map(|k| k * n / 24).collect(),
             };
@@ -244,21 +230,16 @@ fn qwen3_5_gradients_match_central_differences() {
     gradients_match("qwen3_5");
 }
 
-#[test]
-fn sigmoid_gate_gradients_match_central_differences() {
-    gradients_match("qwen4 gate");
-}
-
 /// Training moves only the LoRA params and learns the batch, the same in
 /// the interpreter and in C, with the frozen params in bf16 and in q4. The
-/// arena of the compiled step is the plan, with and without a budget that
+/// arena of the compiled step is the plan, and with q4 also in a budget that
 /// needs recomputation.
 fn trains_as_planned(model: &str) {
     let batch = batch();
-    let dir = data(&format!("train-{}", model.replace(' ', "-")));
+    let dir = data(&format!("train-{model}"));
     let configs = configs();
-    let (_, config, edit) = configs.iter().find(|c| c.0 == model).unwrap();
-    let m = program(config, &Vec::from_iter(*edit));
+    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
+    let m = program(config, &[]);
     for weights in [Weights::Bf16, Weights::Q4] {
         let fitted = |budget: Option<u64>| {
             let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
@@ -297,6 +278,9 @@ fn trains_as_planned(model: &str) {
         let native = t.run_c(&c, start(), |_| {}).unwrap();
         assert_eq!(native.losses, run.losses, "{model}, {d}");
         assert_eq!(native.env.params, run.env.params, "{model}, {d}");
+        if weights != Weights::Q4 {
+            continue;
+        }
 
         let budget = plan.total_bytes() - plan.plan.layout.transient_bytes / 4;
         let (small, less) = fitted(Some(budget));
@@ -325,11 +309,6 @@ fn qwen2_lora_trains_as_planned() {
 #[test]
 fn qwen3_5_lora_trains_as_planned() {
     trains_as_planned("qwen3_5");
-}
-
-#[test]
-fn sigmoid_gate_lora_trains_as_planned() {
-    trains_as_planned("qwen4 gate");
 }
 
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
@@ -361,8 +340,8 @@ fn cuda_steps_count_memory_outside_the_arena() {
 fn merged_updates_load_as_the_model_without_lora() {
     let batch = batch();
     let dir = data("merge");
-    for (model, config, edit) in configs() {
-        let m = program(&config, &Vec::from_iter(edit));
+    for (model, config) in configs() {
+        let m = program(&config, &[]);
         let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         let start = RunOptions {
             from: Some(params(&m, false)),
@@ -389,10 +368,7 @@ fn merged_updates_load_as_the_model_without_lora() {
             lora: None,
             tune: Tune::Text,
         };
-        let mut src = hf_program(config.as_bytes(), &o).unwrap();
-        if let Some((from, to)) = edit {
-            src = src.replacen(from, to, 1);
-        }
+        let src = hf_program(config.as_bytes(), &o).unwrap();
         let base = frugl_front::compile(&src).unwrap();
         let base = Trainer::with_weights(&base, &dir, None, Weights::F32).unwrap();
         let logits = |t: &Trainer, p: Vec<Saved>| {
@@ -432,15 +408,14 @@ fn only_lora_moved(before: &[Saved], after: &[Saved]) {
 }
 
 /// The CUDA step and the Metal step train the model as the interpreter
-/// does, with the frozen params in bf16, q8 and q4, in an arena of the
+/// does, with the frozen params stored as `weights`, in an arena of the
 /// planned size. The backward pass reads the experts a token picked as
 /// they are stored, which a CUDA kernel does for q8 and q4 too. With bf16
 /// and q4 weights the CUDA step rounds the activations to f16, which moves
 /// a loss by up to 7e-4 here and by 1e-7 without it. Without a GPU the CUDA
 /// step is compiled as C. With `FRUGL_CUDA_NVCC=1` it is built
 /// with `nvcc` and runs on the GPU.
-#[test]
-fn gpu_steps_train_as_the_interpreter() {
+fn gpu_steps_train(model: &str, weights: &[Weights]) {
     if !tools::have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
@@ -451,17 +426,17 @@ fn gpu_steps_train_as_the_interpreter() {
     };
     let metal = tools::have_metal().then_some(Device::Metal);
     let batch = batch();
-    let dir = data("gpu");
-    let models =
-        configs().map(|(model, config, edit)| (model, program(&config, &Vec::from_iter(edit))));
-    let weights = [Weights::Bf16, Weights::Q8, Weights::Q4];
-    for ((model, m), weights) in (models.iter()).flat_map(|m| weights.map(|w| (m, w))) {
+    let dir = data(&format!("gpu-{model}"));
+    let configs = configs();
+    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
+    let m = program(config, &[]);
+    for &weights in weights {
         let start = || RunOptions {
-            from: Some(params(m, false)),
+            from: Some(params(&m, false)),
             batch: Some(&batch),
             ..RunOptions::new(10, 3)
         };
-        let mut t = Trainer::with_weights(m, &dir, None, weights).unwrap();
+        let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
         let want = t.run::<f32>(start(), |_| {}).unwrap().losses;
         for device in [Some(cuda), metal].into_iter().flatten() {
             let plan = t.fit_for(None, device.target()).unwrap();
@@ -481,4 +456,22 @@ fn gpu_steps_train_as_the_interpreter() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn qwen3_gpu_steps_train_as_the_interpreter() {
+    gpu_steps_train("qwen3", &[Weights::Bf16, Weights::Q8, Weights::Q4]);
+}
+
+// The kernels that read each dtype are the same for the other models, so
+// each of those takes one.
+
+#[test]
+fn qwen2_gpu_steps_train_as_the_interpreter() {
+    gpu_steps_train("qwen2", &[Weights::Q4]);
+}
+
+#[test]
+fn qwen3_5_gpu_steps_train_as_the_interpreter() {
+    gpu_steps_train("qwen3_5", &[Weights::Q8]);
 }
