@@ -367,19 +367,34 @@ fn quantized_weights() {
     });
 }
 
-/// The same with A and B in f16 for cuBLAS, as a prompt is read. A in two
-/// parts keeps almost all bits of f32.
+/// The same with A and B rounded to f16 for cuBLAS, as a prompt is read. A
+/// training step keeps a q8 B in f32.
 #[test]
 fn quantized_weights_in_f16() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    let count = |widen, call: &str| {
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), widen);
+        let mut files = files.unwrap().files.into_iter();
+        let cu = files.find(|f| f.0.ends_with(".cu")).unwrap().1;
+        cu.matches(&format!("    frugl_cuda_gemm_narrow(m_, {call}, "))
+            .count()
+    };
+    for q in [1, 2] {
+        let step = if q == 1 { 0 } else { 1 };
+        let gemms = count(Widen::F16, &format!("1, {q}"));
+        assert!(gemms > 0);
+        assert_eq!(count(Widen::F16Step, &format!("{step}, {q}")), gemms);
+    }
     let case = Case {
         name: "quant_f16",
-        src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+        src,
         steps: 2,
         seed: 3,
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    check_with(case, Target::Cuda, GEMM_TOL, Widen::F16);
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16);
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
@@ -414,19 +429,13 @@ fn f16_weights() {
     );
     assert_eq!(
         cu(Widen::F16)
-            .matches("    frugl_cuda_gemm_half(m_, 1, ")
+            .matches("    frugl_cuda_gemm_half(m_, ")
             .count(),
         5
     );
-    assert_eq!(
-        cu(Widen::F16Rounded)
-            .matches("    frugl_cuda_gemm_half(m_, 2, ")
-            .count(),
-        5
-    );
+    assert_eq!(cu(Widen::F16), cu(Widen::F16Step));
     check_with(case(), Target::Cuda, tol(), Widen::F32);
-    check_with(case(), Target::Cuda, GEMM_TOL, Widen::F16);
-    check_with(case(), Target::Cuda, ROUNDED_TOL, Widen::F16Rounded);
+    check_with(case(), Target::Cuda, ROUNDED_TOL, Widen::F16);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -529,19 +538,13 @@ fn gemms_widen_into_memory_outside_the_arena() {
     let quant = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
     let slice = 512 * 256;
     assert_eq!(bytes(quant, Widen::F32), 4 * slice);
-    // The slice in f16, A of 64 x 512 values in f16, and in two parts
-    // without rounding, and the factors of A.
-    assert_eq!(
-        bytes(quant, Widen::F16Rounded),
-        2 * slice + 2 * 64 * 512 + 20
-    );
-    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 20);
+    // The slice in f16, A of 64 x 512 values in f16 and the factors of A.
+    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 2 * 64 * 512 + 20);
     // Weights in f16 are read where they lie, with A in f16, or widened
     // to f32 a slice of a power of two values at a time.
     let f16 = include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir");
     assert_eq!(bytes(f16, Widen::F32), 4 * slice);
-    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 20);
-    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 20);
+    assert_eq!(bytes(f16, Widen::F16), 2 * 64 * 512 + 20);
     let head = "param head: q4[16384,512] = normal(0.02)\n\
                 input dy: f32[512,16384]\n\
                 %h = param(head) : q4[16384,512]\n\
@@ -551,7 +554,7 @@ fn gemms_widen_into_memory_outside_the_arena() {
                 output dx = %dx\n";
     assert_eq!(bytes(head, Widen::F32), 4 << 22);
     assert_eq!(
-        bytes(head, Widen::F16Rounded),
+        bytes(head, Widen::F16Step),
         (2 << 22) + 2 * 512 * 16384 + 20
     );
     // Weights in f32 take as much if they are rounded and else nothing.
@@ -559,12 +562,12 @@ fn gemms_widen_into_memory_outside_the_arena() {
         .replace("q4[", "f32[")
         .replace("%hf = cast(%h) : f32[16384,512]\n", "")
         .replace("%hf", "%h");
-    for widen in [Widen::F32, Widen::F16Rounded, Widen::F16From(1 << 33)] {
+    for widen in [Widen::F32, Widen::F16Step, Widen::F16From(1 << 33)] {
         assert_eq!(bytes(&trained, widen), 0);
     }
     assert_eq!(
         bytes(&trained, Widen::F16From(1 << 32)),
-        bytes(head, Widen::F16Rounded)
+        bytes(head, Widen::F16Step)
     );
 }
 
@@ -662,8 +665,8 @@ fn weights_train_in_f16_like_in_the_interpreter() {
     let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
     let count = |callee: &str| cu.matches(&format!("    {callee}")).count();
     assert_eq!(count("frugl_cuda_gemm(m_, "), 0);
-    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 2, 3, "), 2);
-    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 3, 3, "), 3);
+    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 1, 3, "), 2);
+    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 2, 3, "), 3);
     let case = Case {
         name: "train_f16",
         src: Box::leak(text::print(&step.graph).into_boxed_str()),
@@ -1599,7 +1602,7 @@ fn weights_that_changed_are_scaled_in_f16() {
     let half: Vec<&str> = (cu.split("    frugl_cuda_gemm_narrow(m_, ").skip(1))
         .map(|call| &call[..1])
         .collect();
-    assert_eq!(half, ["2", "2", "3", "2", "3"]);
+    assert_eq!(half, ["1", "1", "2", "1", "2"]);
     let case = Case {
         name: "changed",
         src,
@@ -2152,16 +2155,6 @@ fn gemms_in_f16_scale_a() {
             cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
             cases.len()
         );
-        let cu = check_sweep(
-            &format!("{name}_rounded"),
-            &cases,
-            [size, 1.0],
-            Widen::F16Rounded,
-        );
-        assert_eq!(
-            cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, ").count(),
-            cases.len()
-        );
     }
 }
 
@@ -2214,7 +2207,7 @@ fn gemms_in_f16_scale_an_f32_b() {
     ] {
         let cu = check_sweep(name, &cases, size, Widen::F16From(0));
         assert_eq!(
-            cu.matches("    frugl_cuda_gemm_narrow(m_, 3, 3, ").count(),
+            cu.matches("    frugl_cuda_gemm_narrow(m_, 2, 3, ").count(),
             6
         );
         assert_eq!(cu.matches("    frugl_cuda_gemm(m_, ").count(), 1);
@@ -2249,7 +2242,7 @@ fn small_gemms_stay_in_f32() {
     let files = emit_with(&p, &at, &options("small"), Widen::F16From(64 * 32 * 16)).unwrap();
     let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
     assert_eq!(
-        cu.matches("    frugl_cuda_gemm_narrow(m_, 3, 3, ").count(),
+        cu.matches("    frugl_cuda_gemm_narrow(m_, 2, 3, ").count(),
         2
     );
     assert_eq!(cu.matches("    frugl_cuda_gemm(m_, ").count(), 1);
@@ -2296,8 +2289,8 @@ fn check_sweep(n: &str, cases: &[Sweep], size: [f64; 2], widen: Widen) -> String
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded | Widen::F16From(_) => ROUNDED_TOL,
-            _ => GEMM_TOL,
+            Widen::F32 => GEMM_TOL,
+            _ => ROUNDED_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
             let e = (g - w).abs() / scale;

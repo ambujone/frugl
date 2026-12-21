@@ -118,6 +118,12 @@ fn limit(cache: DType, tol: f64) -> f64 {
     }
 }
 
+/// The largest error of the logits, relative to the largest one, after a
+/// prefill whose matmuls round their input and the weights to f16. The
+/// mixture of experts comes within 9.1e-3 with q8 weights and 3.9e-3 with
+/// bf16 and q4, on a T4 and as C, and within 5.1e-5 without the rounding.
+const ROUNDED: f64 = 2e-2;
+
 /// The portable GEMM, which the CUDA step compiled as C also runs.
 fn portable() -> COptions {
     COptions {
@@ -451,8 +457,12 @@ fn prefill_reads_only_the_filled_cache() {
                         m.logits(Feed::Window(&prompt[..from], 0))?;
                     }
                     let got = m.logits(Feed::Window(&prompt[..n], from))?;
-                    // The two models round differently.
-                    let tol = limit(cache, 1e-5);
+                    // The two models round differently, and the matmuls
+                    // over weights that are not f32 round to f16.
+                    let tol = match weights {
+                        Weights::F32 => limit(cache, 1e-5),
+                        _ => 1e-3,
+                    };
                     let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
                     let off = off.fold(0.0, f64::max);
                     assert!(
@@ -703,7 +713,10 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
         // The matrix-vector kernels add products in another order. The
         // logits of these params are larger than a model's, so the error
         // is taken relative to the largest.
-        let tol = limit(cache, 5e-5);
+        let tol = match weights {
+            Weights::F32 => limit(cache, 5e-5),
+            _ => ROUNDED,
+        };
         let mut worst = 0f64;
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
