@@ -15,14 +15,10 @@ use frugl_plan::{Tier, choose, rewrite};
 use frugl_sched::{Gemm, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use support::*;
 
 /// Largest relative error accepted between C and the interpreter.
 const TOL: f64 = 1e-5;
-
-/// C builds and runs one at a time, to keep the machine's load low.
-static CC: Mutex<()> = Mutex::new(());
 
 #[derive(Copy, Clone, Debug)]
 enum GemmImpl {
@@ -167,7 +163,7 @@ fn check_within(case: Case, portable: f64) {
     }
     for gemm in gemms {
         let err = {
-            let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+            let _slot = slot();
             run_c(&dir, &p, &case, &feed, &expect, gemm, portable)
         };
         eprintln!(
@@ -503,7 +499,7 @@ fn bad_index_fails_the_step() {
     push_values(&mut feed, DType::F32, &[0.0; 24]);
     push_values(&mut feed, DType::F32, &[0.1]);
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     run(Command::new(frugl_codegen_c::CC)
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
@@ -570,7 +566,7 @@ fn bad_pick_fails_the_step() {
         push_values(&mut feed, i.ty.dtype, &values);
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     run(Command::new(frugl_codegen_c::CC)
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
@@ -664,7 +660,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
     let feed = dir.join("feed.bin");
     std::fs::write(&feed, feed_bytes(&g, &case, &feeds)).unwrap();
     let dump = {
-        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build_and_dump(
             &dir,
             "kv_bits",
@@ -715,7 +711,7 @@ fn same_dumps(
         for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
         }
-        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         dumps.push(build_and_dump(
             &dir,
             &n,
@@ -861,7 +857,7 @@ fn same_bits_each_step(
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed).unwrap();
     let dump = {
-        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build_and_dump(&dir, name, steps, 1, &[], &feed_path, GemmImpl::Portable)
     };
     let got = parse_dump(&p, &dump, steps);
@@ -1197,7 +1193,7 @@ fn thread_count_does_not_change_results() {
         std::fs::write(dir.join(file), text).unwrap();
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     let portable = frugl_codegen_c::GemmLib::Portable;
     let mut builds = vec![
         ("serial", None, &portable),
@@ -1277,7 +1273,7 @@ fn split_step_matches_one_file() {
     );
 
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-split", std::process::id()));
-    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     let mut dumps = Vec::new();
     for (exe, files) in [("one", &one), ("parts", &parts), ("gpu", &gpu)] {
         let at = dir.join(exe);
@@ -1355,7 +1351,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
-        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
     };
     let got = parse_dump(&p, &dump, 1);
@@ -1436,7 +1432,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
-        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
     };
     let got = parse_dump(&p, &dump, 1);

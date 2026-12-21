@@ -24,7 +24,6 @@ use frugl_sched::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use support::*;
 
 /// Largest error relative to the tensor's largest value when the kernels
@@ -36,9 +35,6 @@ const TOL: f64 = 1e-6;
 /// also round differently and cuBLAS adds the products of a GEMM in its
 /// own order.
 const GPU_TOL: f64 = 1e-5;
-
-/// Builds and runs one at a time, to keep the machine's load low.
-static BUILD: Mutex<()> = Mutex::new(());
 
 /// True if the tests build with `nvcc` and run on the GPU.
 fn on_gpu() -> bool {
@@ -142,7 +138,7 @@ fn build_and_dump(
     seed: u64,
     scalars: &[(&str, f64)],
 ) -> Vec<u8> {
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     build(dir, n, files, n, false);
     let first = dump(dir, n, steps, seed, scalars, "1.dump", &[]);
     let other = format!("{n}_other");
@@ -1351,7 +1347,7 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
         let scalars = [("lr", 0.5)];
         let feed = random_feed(&g, 3, 11, &scalars);
         std::fs::write(dir.join("feed.bin"), feed).unwrap();
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         let [cuda, gpu] = [("cuda", &p, &layout), ("gpu", &gp, &glayout)].map(|(n, p, layout)| {
             let files = emit(p, layout, &options(n)).unwrap().files;
             build(&dir, n, &files, n, false);
@@ -1395,7 +1391,7 @@ fn bad_index_fails_the_step() {
             push_values(&mut feed, DType::F32, &[1.0; 24]);
         }
         std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let _slot = slot();
         build(&dir, n, &src.files, n, false);
         let out = driver(&dir, n)
             .args(["--feed", "feed.bin"])
@@ -1458,7 +1454,7 @@ int main(void)
 "
     );
     let dir = scratch(n);
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     for (exe, other) in [("one", false), ("other", true)] {
         build(&dir, n, &files, exe, other);
         let out = driver(&dir, exe).output().unwrap();
@@ -1555,7 +1551,7 @@ int main(void)
 "
     );
     let dir = scratch(n);
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
         build(&dir, n, &files, exe, reverse);
         let out = driver(&dir, exe).output().unwrap();
@@ -1743,7 +1739,7 @@ fn save_and_load_continue_a_run() {
     let record = random_feed(&g, 1, 1, &scalars);
     std::fs::write(dir.join("feed.bin"), record.repeat(4)).unwrap();
     let files = emit(&p, &layout, &options(n)).unwrap().files;
-    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let _slot = slot();
     build(&dir, n, &files, n, false);
     let whole = dump(&dir, n, 4, 3, &scalars, "whole.dump", &[]);
     dump(&dir, n, 2, 3, &scalars, "a.dump", &["--save", "ck.bin"]);
