@@ -50,6 +50,9 @@ const SOFTMAX: &str = "softmax(causal_mask(s), -1)";
 /// Causal too, but frugl makes no model of one row from it.
 const SUMS: &str = "(0.1 * exp(causal_mask(s)))";
 const MEAN: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
+/// The same loss from logits with one axis for the rows and their tokens.
+const FLAT: &str = "mean(cross_entropy(forward(model, batch.idx).reshape(B * T, V), \
+                    batch.tgt.reshape(B * T)))";
 const MASKED: &str = "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) \
                       / sum(batch.mask)";
 
@@ -119,7 +122,8 @@ fn check(dir: &Path, name: &str, other: &str, about: &str) -> String {
 }
 
 /// Resuming, seeds, refused files and predictions of small programs with a
-/// mask, with dropout and with attention that has no model of one row.
+/// mask, with dropout, with attention that has no model of one row and with
+/// logits of two axes.
 #[test]
 fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     let dir = temp_dir();
@@ -127,6 +131,7 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
         ("masked", small(SOFTMAX, "0.0", MASKED)),
         ("dropped", small(SOFTMAX, "0.2", MEAN)),
         ("sums", small(SUMS, "0.0", MEAN)),
+        ("flat", small(SOFTMAX, "0.0", FLAT)),
     ];
     for (name, src) in &programs {
         let p = dir.0.join(format!("{name}.frugl"));
@@ -141,6 +146,7 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     check(&dir.0, "masked", "sums", &about(true, false));
     check(&dir.0, "dropped", "masked", &about(false, true));
     check(&dir.0, "sums", "masked", &about(false, false));
+    check(&dir.0, "flat", "masked", &about(false, false));
 }
 
 /// The params of [`SMALL`] with their shapes.
