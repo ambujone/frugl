@@ -1,0 +1,54 @@
+// A small CNN that reads handwritten digits. First run mnist.py, which writes
+// each picture as a line of 784 letters, one for each pixel, and its digit:
+// AAAA...AFPPKA...AAAA > 7
+const B = 32;                          // pictures in a batch
+const S = 28;                          // rows and columns of a picture
+const PIXELS = S * S;
+const T = PIXELS + 5;                  // the pixels, ` > `, the digit and a line break
+const V = 29;                          // line break, space, >, 0 to 9 and A to P
+const BLACK = 13;                      // the number of the letter A among them
+const C1 = 16;  const C2 = 32;  const H = 64;
+
+model CNN {
+  param c1_w: f32[C1, 1, 3, 3]    = normal(0.33);
+  param c1_b: f32[C1]             = zeros;
+  param c2_w: f32[C2, C1, 3, 3]   = normal(0.08);
+  param c2_b: f32[C2]             = zeros;
+  param c3_w: f32[C2, C2, 3, 3]   = normal(0.06);
+  param c3_b: f32[C2]             = zeros;
+  param fc_w: f32[H, C2 * 7 * 7]  = normal(0.025);
+  param fc_b: f32[H]              = zeros;
+  param out_w: f32[V, H]          = zeros;
+  param next: f32[V, V]           = zeros;   // what follows each letter
+}
+
+fn relu[..N](x: f32[..N]) -> f32[..N] { return max(x, 0.0); }
+
+// A score for each letter from a batch of pictures.
+fn cnn(m: CNN, x: f32[B, 1, S, S]) -> f32[B, V] {
+  let h = relu(conv2d(x, m.c1_w, m.c1_b, stride = 2, padding = 1));   // [B, C1, 14, 14]
+  let h = relu(conv2d(h, m.c2_w, m.c2_b, padding = 1));               // [B, C2, 14, 14]
+  let h = relu(conv2d(h, m.c3_w, m.c3_b, stride = 2, padding = 1));   // [B, C2, 7, 7]
+  let h = relu(linear(reshape(h, B, C2 * 7 * 7), m.fc_w) + m.fc_b);
+  return linear(h, m.out_w);
+}
+
+// frugl trains on text, so this scores the next letter at each place. Only the
+// places after the picture may read it. `next` learns that a line break
+// follows the digit.
+fn forward(m: CNN, text: i32[B, T]) -> f32[B, T, V] {
+  let x = (text[:, 0:PIXELS] as f32 - BLACK) / 15;
+  let digit = cnn(m, reshape(x, B, 1, S, S));
+  let seen = reshape(arange(T), T, 1) >= PIXELS;
+  return where(seen, reshape(digit, B, 1, V), 0.0) + m.next[text];
+}
+
+train cnn {
+  model     CNN;
+  data      train = lines("train.txt", B, T, answer_after = " > "),
+            test  = lines("test.txt", B, T, answer_after = " > ");
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 3e-3);
+  steps     2000;
+  eval      every 500 on test batches 20;
+}

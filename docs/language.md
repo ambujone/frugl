@@ -496,6 +496,36 @@ values for each index of the axes before time. On CUDA and Metal one thread
 runs the steps of each column of `x`. The backward pass is made of the same scans, from the last step to the
 first.
 
+### Convolutions with `conv2d`
+
+```
+fn features(x: f32[8, 3, 96, 96], w: f32[16, 3, 3, 3], b: f32[16]) -> f32[8, 16, 48, 48] {
+  return max(conv2d(x, w, b, stride = 2, padding = 1), 0.0);
+}
+```
+
+`conv2d(x, w, b, stride = S, padding = P)` slides filters over a batch of
+images, as `torch.nn.functional.conv2d` does. It gives the same numbers as
+PyTorch up to rounding.
+
+- `x` has the shape `[N, C, H, W]`: images, channels, rows and columns. For
+  images with the channels last write `permute(x, 0, 3, 1, 2)` first.
+- `w` has the shape `[O, C, KH, KW]`: a filter of `KH` by `KW` for each of `O`
+  output channels. `b` is `f32[O]` and optional.
+- `stride` and `padding` are compile-time integers, 1 and 0 if you leave them
+  out. Each is used for the rows and the columns. The padding is zeros on all
+  four sides.
+- The result has `(H + 2 * P - KH) / S + 1` rows, rounded down. The columns
+  follow the same rule.
+
+There is no dilation, no groups and no transposed convolution. To average over
+the whole image write `mean(reshape(x, N, C, H * W), -1)`. To make the image
+smaller use a `stride` of 2. `conv2d` runs in the interpreter and on the C and
+CUDA backends. Metal refuses it with an error. The kernels are plain loops
+that do not call BLAS. The CUDA kernels were only tested as C on a CPU.
+[examples/cnn](../examples/cnn/cnn.frugl) is a whole program that learns to
+read handwritten digits.
+
 ### Comparisons, `where` and `as`
 
 ```
@@ -541,6 +571,7 @@ This is the full list, taken from `BUILTINS` in
 | `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
+| `conv2d(x, w, b, stride = S, padding = P)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride` and `padding` are optional. Not allowed in `step`. |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
@@ -1092,7 +1123,9 @@ Data and training:
   fields [above](#the-train-block). The target is always the next token, so a
   label is text that the model learns to write, as the answer in `lines` or a
   reply. There are no number targets and no fields of your own.
-- No training on pictures. frugl only runs a program that reads them.
+- No image files as training data. `image = C` only runs a model that reads
+  pictures. A small image can be a line of text with a letter for each pixel, as
+  in [examples/cnn](../examples/cnn/cnn.frugl).
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](guide.md#fine-tuning-on-conversations).
 - One model, one loss and one `train` block for each program.
@@ -1110,6 +1143,8 @@ Language:
 - No `if`, `while`, recursion or `+=`.
 - No `and`, `or`, `not` or `%`.
 - No integer arithmetic on tensors.
+- `conv2d` has no dilation and no groups. There is no pooling and no transposed
+  convolution.
 - No `stack`. Reshape each tensor to have a new axis of size 1 and
   `concat` them.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.

@@ -542,6 +542,25 @@ fn conv2d_trains_like_the_interpreter() {
     same_bits_each_step("conv2d", &g, 3, &[("lr", 1e-4)]);
 }
 
+/// So does a step of `examples/cnn` on two pictures.
+#[test]
+fn cnn_example_trains_like_the_interpreter() {
+    let batch = "const B = 32;";
+    let src = include_str!("../../../examples/cnn/cnn.frugl");
+    assert!(src.contains(batch), "cnn.frugl no longer has `{batch}`");
+    let m = frugl_front::compile(&src.replacen(batch, "const B = 2;", 1)).unwrap();
+    let g = build_step(&m.graph, "loss", Optimizer::Sgd).unwrap().graph;
+    let case = Case {
+        name: "cnn",
+        src: Box::leak(text::print(&g).into_boxed_str()),
+        steps: 2,
+        seed: 1,
+        int_bounds: &[("idx", 29), ("tgt", 29)],
+        scalars: &[("lr", 0.01)],
+    };
+    check_within(case, 0.0);
+}
+
 /// A training step through concats, forward and backward, gives the
 /// interpreter's bits.
 #[test]
