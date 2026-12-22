@@ -13,3 +13,6 @@ frugl-ir.workspace = true
 
 [dev-dependencies]
 frugl-interp.workspace = true
+
+[lints]
+workspace = true
