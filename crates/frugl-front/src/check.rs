@@ -315,6 +315,7 @@ fn tables<'a>(
     }
     for item in &prog.items {
         if let Item::Const(c) = item {
+            in_order(prog, &cx, &c.value)?;
             let v = Lowerer::new(&cx, "const", Phase::Forward).num(&c.value)?;
             cx.consts.insert(&c.name.name, v);
         }
@@ -352,11 +353,41 @@ fn tables<'a>(
             if let Some((from, span)) = &p.from {
                 tensor_names(from, &ty.shape).map_err(|e| Diagnostic::new(*span, e))?;
             }
+            if let ExprKind::Call(f, args) = &p.init.kind
+                && f.name == "normal"
+            {
+                args.iter().try_for_each(|a| resolved(&cx, &a.value))?;
+            }
             params.push((ty, init(&mut lw, &p.init)?));
         }
         cx.models.push(Model { decl: m, params });
     }
     Ok(cx)
+}
+
+/// Checks that the constants that `e`, the value of a constant, reads are
+/// defined above it.
+fn in_order(prog: &Program, cx: &Ctx, e: &Expr) -> Result<(), Diagnostic> {
+    let mut used = Vec::new();
+    names_in(e, &mut used);
+    for (name, span) in used {
+        let later = |i: &&Item| matches!(i, Item::Const(c) if c.name.name == name && c.name.span.lo > span.hi);
+        if !cx.consts.contains_key(name)
+            && let Some(c) = prog.items.iter().find(later)
+        {
+            let msg = format!("`{name}` is defined below, move this line after it");
+            return Err(Diagnostic::new(span, msg).with_note(Some(c.name().span), "defined here"));
+        }
+    }
+    resolved(cx, e)
+}
+
+/// Checks that every name and function in `e`, which is outside of any
+/// function, is defined.
+fn resolved(cx: &Ctx, e: &Expr) -> Result<(), Diagnostic> {
+    let mut errs = Vec::new();
+    Resolver::new(cx, Vec::new(), Vec::new()).expr(e, &mut errs);
+    errs.into_iter().next().map_or(Ok(()), Err)
 }
 
 /// Evaluates an initializer: `zeros`, `ones` or `normal(std)`.
@@ -376,6 +407,16 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
             }
             Ok(Init::Normal { std })
         }
+        ExprKind::Call(f, _) if matches!(f.name.as_str(), "zeros" | "ones") => {
+            Err(Diagnostic::new(
+                e.span,
+                format!("write `{}` alone, the shape is already known", f.name),
+            ))
+        }
+        ExprKind::Call(f, _) if f.name == "normal" => Err(Diagnostic::new(
+            e.span,
+            "`normal` takes the standard deviation alone, as in `normal(0.02)`, the mean is 0",
+        )),
         _ => Err(Diagnostic::new(
             e.span,
             "expected an initializer: `zeros`, `ones` or `normal(std)`",
@@ -645,7 +686,10 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
         ));
     }
     let scope = names.into_iter().cloned().collect();
-    Resolver::new(cx, scope, Vec::new()).block(&o.body.stmts, errs);
+    let mut r = Resolver::new(cx, scope, Vec::new());
+    r.step = true;
+    r.block(&o.body.stmts, errs);
+
     returns(&o.body.stmts, errs);
 }
 
@@ -656,7 +700,22 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "relu" => ", write `max(x, 0.0)`",
         "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
         "silu" => ", write `x / (1.0 + exp(-x))`",
-        "transpose" => ", use `x.T` to swap the last two axes, or `permute`",
+        "transpose" | "t" | "swapaxes" => ", use `x.T` to swap the last two axes, or `permute`",
+        "matmul" | "bmm" | "mm" | "dot" | "einsum" => ", write `a @ b`",
+        "view" | "flatten" | "squeeze" | "unsqueeze" => ", write `reshape(x, ...)` with every size",
+        "expand" | "repeat" | "expand_as" => ", sizes of 1 broadcast on their own",
+        "split" | "chunk" => ", slice each part, as in `x[:, 0:n]`",
+        "size" => ", every size is a constant, write it by its name",
+        "pow" => ", write `x ** n`",
+        "clamp" | "clip" => ", write `min(max(x, lo), hi)`",
+        "embedding" => ", write `table[idx]`",
+        "tril" | "triu" | "masked_fill" => {
+            ", `causal_mask(scores)` hides the later tokens, `where` does any other mask"
+        }
+        "to" | "float" | "type" => ", write `x as f32`",
+        "long" | "int" => ", write `x as i32`",
+        "zeros_like" => ", write the number `0.0`, it broadcasts",
+        "ones_like" => ", write the number `1.0`, it broadcasts",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
         "cat" | "concatenate" => ", write `concat(a, b, axis = n)`",
         "stack" => ", reshape each tensor to have a new axis of size 1 and `concat` them",
@@ -666,6 +725,22 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         _ => &did_you_mean(name, known.chain(BUILTINS)),
     };
     format!("unknown function `{name}`{hint}")
+}
+
+/// The message for the argument `name = value` of the builtin `f`, which
+/// takes the arguments `named` by name.
+pub(crate) fn no_argument(f: &str, name: &str, value: &str, named: &[&str]) -> String {
+    let hint = match (f, name) {
+        ("sum" | "mean" | "max" | "min", "keepdim" | "keepdims" | "keep") => {
+            ", write `keep` as the last argument".into()
+        }
+        (_, "dim" | "dims") if named.contains(&"axis") => format!(", write `axis = {value}`"),
+        ("softmax", "dim" | "axis") | ("dropout", "p") => {
+            format!(", write `{f}(x, {value})`")
+        }
+        _ => did_you_mean(name, named.iter().copied()),
+    };
+    format!("`{f}` has no argument named `{name}`{hint}")
 }
 
 /// Names in `e`, with their spans, in source order.
@@ -700,11 +775,33 @@ struct Resolver<'c, 'a> {
     cx: &'c Ctx<'a>,
     scope: Vec<String>,
     packs: Vec<String>,
+    /// Whether the body is the `step` of an optimizer.
+    step: bool,
+    /// The unknown names already reported, so that each gets one error.
+    reported: HashSet<String>,
+}
+
+/// Names that a PyTorch program calls functions on.
+const LIBRARIES: [&str; 7] = ["F", "torch", "nn", "np", "numpy", "math", "jnp"];
+
+/// The name that `e` is a field of, such as `torch` of `torch.nn.functional`.
+fn root(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Field(x, _) => root(x),
+        _ => None,
+    }
 }
 
 impl<'c, 'a> Resolver<'c, 'a> {
     fn new(cx: &'c Ctx<'a>, scope: Vec<String>, packs: Vec<String>) -> Self {
-        Resolver { cx, scope, packs }
+        Resolver {
+            cx,
+            scope,
+            packs,
+            step: false,
+            reported: HashSet::new(),
+        }
     }
 
     fn block(&mut self, stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
@@ -716,8 +813,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     self.scope.push(name.name.clone());
                 }
                 StmtKind::Assign { name, value } => {
+                    self.assigned(name, errs);
                     self.expr(value, errs);
-                    self.name(&name.name, name.span, errs);
                 }
                 StmtKind::Return(e) => self.expr(e, errs),
                 StmtKind::For { var, lo, hi, body } => {
@@ -732,8 +829,32 @@ impl<'c, 'a> Resolver<'c, 'a> {
         self.scope.truncate(mark);
     }
 
-    fn name(&self, n: &str, span: Span, errs: &mut Vec<Diagnostic>) {
-        if self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) || n == "pi" {
+    fn known(&self, n: &str) -> bool {
+        self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) || n == "pi"
+    }
+
+    /// Checks the name that `name = ...;` assigns. A Python program declares
+    /// a name this way.
+    fn assigned(&mut self, name: &Ident, errs: &mut Vec<Diagnostic>) {
+        let n = &name.name;
+        let near = did_you_mean(n, self.scope.iter().map(String::as_str));
+        if self.known(n) || !near.is_empty() {
+            return self.name(n, name.span, errs);
+        }
+        if self.reported.insert(n.clone()) {
+            let write = match self.step {
+                true => {
+                    format!("`state {n} = zeros;` above `step` to keep it, or `let {n} = ...;`")
+                }
+                false => format!("`let {n} = ...;`, or `var` to assign it again later"),
+            };
+            let msg = format!("`{n}` is not declared, write {write}");
+            errs.push(Diagnostic::new(name.span, msg));
+        }
+    }
+
+    fn name(&mut self, n: &str, span: Span, errs: &mut Vec<Diagnostic>) {
+        if self.known(n) || !self.reported.insert(n.to_string()) {
             return;
         }
         let msg = if self.packs.iter().any(|p| p == n) {
@@ -742,7 +863,11 @@ impl<'c, 'a> Resolver<'c, 'a> {
             format!("`{n}` is a function, not a value")
         } else {
             let known = self.scope.iter().map(String::as_str);
-            let hint = did_you_mean(n, known.chain(self.cx.consts.keys().copied()));
+            let hint = match n {
+                "None" => ", `reshape` adds an axis of size 1".into(),
+                "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
+                _ => did_you_mean(n, known.chain(self.cx.consts.keys().copied())),
+            };
             format!("unknown name `{n}`{hint}")
         };
         errs.push(Diagnostic::new(span, msg));
@@ -750,7 +875,14 @@ impl<'c, 'a> Resolver<'c, 'a> {
 
     fn callee(&self, f: &Ident, errs: &mut Vec<Diagnostic>) {
         if !self.cx.fns.contains_key(f.name.as_str()) && !is_builtin(&f.name) {
-            let msg = unknown_fn(&f.name, self.cx.fns.keys().copied());
+            let msg = match f.name.as_str() {
+                "model" if self.known("model") => {
+                    "`model` is not a function, pass it to one, as in `forward(model, batch.idx)`"
+                        .into()
+                }
+                n if self.known(n) => format!("`{n}` is a value, not a function"),
+                n => unknown_fn(n, self.cx.fns.keys().copied()),
+            };
             errs.push(Diagnostic::new(f.span, msg));
         }
     }
@@ -760,6 +892,17 @@ impl<'c, 'a> Resolver<'c, 'a> {
         // The `keep` flag is the last positional argument.
         let last = args.iter().rposition(|a| a.name.is_none());
         for (i, a) in args.iter().enumerate() {
+            // Its value is `True`, which would be an unknown name.
+            if let Some(n) = &a.name
+                && reduce
+                && matches!(n.name.as_str(), "keepdim" | "keepdims" | "keep")
+            {
+                errs.push(Diagnostic::new(
+                    n.span,
+                    no_argument(&f.name, &n.name, "", &["axis"]),
+                ));
+                continue;
+            }
             let flag = matches!(&a.value.kind, ExprKind::Name(k) if k == "keep");
             if !(reduce && flag && Some(i) == last) {
                 self.expr(&a.value, errs);
@@ -780,7 +923,14 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 self.args(f, args, errs);
             }
             ExprKind::Method(x, f, args) => {
-                self.expr(x, errs);
+                let library = root(x).filter(|n| LIBRARIES.contains(n) && !self.known(n));
+                if library.is_none() {
+                    self.expr(x, errs);
+                } else if self.cx.fns.contains_key(f.name.as_str()) || is_builtin(&f.name) {
+                    let (lib, f) = (crate::print::expr(x), &f.name);
+                    let msg = format!("there is no `{lib}`, write `{f}(...)`");
+                    errs.push(Diagnostic::new(x.span, msg));
+                }
                 self.callee(f, errs);
                 self.args(f, args, errs);
             }

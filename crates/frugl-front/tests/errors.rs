@@ -755,12 +755,12 @@ fn train_blocks() {
             "cross_entropy(model.w[batch.idx], batch.tgt)",
         ),
         "cross_entropy(model",
-        "the loss must be a float scalar, got f32[2,3]",
+        "the loss must be a float scalar, got f32[2,3], take its `mean`",
     );
     fails(
         &train("batch.tgt", "batch.y"),
         "y))",
-        "a batch has no field `y`, it has idx and tgt (the input tokens and the token after each), both i32[2,3], mask (f32[2,3], 1 where a target counts in the loss) and adv (f32[2,3], the weight of each target)",
+        "a batch has no field `y`, did you mean `tgt`, the token after each input token?",
     );
     fails(
         &train("model.w[", "model.u["),
@@ -1289,6 +1289,138 @@ fn a_reduction_without_keep_is_named() {
     assert!(e.ends_with("(3 vs 2)"), "{e}");
 }
 
+/// Calls that a PyTorch user writes from habit.
+#[test]
+fn calls_from_pytorch() {
+    let f = |body: &str| {
+        format!("fn f(x: f32[2, 3], i: i32[2]) -> f32[2, 3] {{ let y = {body}; return x; }}")
+    };
+    for (body, at, msg) in [
+        (
+            "mean(x, dim = -1)",
+            "dim",
+            "`mean` has no argument named `dim`, write `axis = -1`",
+        ),
+        (
+            "concat(x, x, dim = 1)",
+            "dim",
+            "`concat` has no argument named `dim`, write `axis = 1`",
+        ),
+        (
+            "mean(x, -1, keepdim = True)",
+            "keepdim",
+            "`mean` has no argument named `keepdim`, write `keep` as the last argument",
+        ),
+        (
+            "softmax(x, dim = -1)",
+            "dim",
+            "`softmax` has no argument named `dim`, write `softmax(x, -1)`",
+        ),
+        (
+            "dropout(x, p = 0.1)",
+            "p =",
+            "`dropout` has no argument named `p`, write `dropout(x, 0.1)`",
+        ),
+        (
+            "causal_mask(x, windw = 2)",
+            "windw",
+            "`causal_mask` has no argument named `windw`, did you mean `window`?",
+        ),
+        (
+            "mean(x, (0, 1))",
+            "(0, 1)",
+            "there are no tuples, reduce one axis and then the next",
+        ),
+        (
+            "reshape(x, (3, 2))",
+            "(3, 2)",
+            "there are no tuples, write the values without the inner brackets",
+        ),
+        (
+            "x.permute([1, 0])",
+            "[1, 0]",
+            "there are no tuples, write the values without the inner brackets",
+        ),
+        ("(x, x)", "(x, x)", "there are no tuples or lists"),
+        (
+            "F.softmax(x, -1)",
+            "F",
+            "there is no `F`, write `softmax(...)`",
+        ),
+        (
+            "torch.nn.functional.softmax(x)",
+            "torch",
+            "there is no `torch.nn.functional`, write `softmax(...)`",
+        ),
+        (
+            "F.relu(x)",
+            "relu",
+            "unknown function `relu`, write `max(x, 0.0)`",
+        ),
+        ("x(i)", "x(i)", "`x` is a value, not a function"),
+        (
+            "x.shape[0]",
+            "x.shape",
+            "f32[2,3] has no field `shape`, every size is a constant, write it by its name",
+        ),
+        (
+            "x.data",
+            "x.data",
+            "f32[2,3] has no field `data`, only `.T`",
+        ),
+        (
+            "x[None, :]",
+            "None",
+            "unknown name `None`, `reshape` adds an axis of size 1",
+        ),
+        (
+            "self.w",
+            "self",
+            "unknown name `self`, a function takes the model as an argument, as in `m: GPT`",
+        ),
+        (
+            "x + zeros(3)",
+            "zeros",
+            "`zeros` is only allowed as an initializer, write the number `0.0`, it broadcasts",
+        ),
+        (
+            "x * ones(3)",
+            "ones",
+            "`ones` is only allowed as an initializer, write the number `1.0`, it broadcasts",
+        ),
+    ] {
+        fails(&f(body), at, msg);
+    }
+    for (name, hint) in [
+        ("t", "use `x.T` to swap the last two axes, or `permute`"),
+        (
+            "swapaxes",
+            "use `x.T` to swap the last two axes, or `permute`",
+        ),
+        ("matmul", "write `a @ b`"),
+        ("einsum", "write `a @ b`"),
+        ("view", "write `reshape(x, ...)` with every size"),
+        ("unsqueeze", "write `reshape(x, ...)` with every size"),
+        ("expand", "sizes of 1 broadcast on their own"),
+        ("chunk", "slice each part, as in `x[:, 0:n]`"),
+        ("size", "every size is a constant, write it by its name"),
+        ("pow", "write `x ** n`"),
+        ("clamp", "write `min(max(x, lo), hi)`"),
+        ("embedding", "write `table[idx]`"),
+        (
+            "tril",
+            "`causal_mask(scores)` hides the later tokens, `where` does any other mask",
+        ),
+        ("float", "write `x as f32`"),
+        ("long", "write `x as i32`"),
+        ("zeros_like", "write the number `0.0`, it broadcasts"),
+        ("ones_like", "write the number `1.0`, it broadcasts"),
+    ] {
+        let msg = format!("unknown function `{name}`, {hint}");
+        fails(&f(&format!("{name}(x)")), &format!("{name}(x)"), &msg);
+    }
+}
+
 /// Statements and items that a Python user writes from habit.
 #[test]
 fn syntax_from_python() {
@@ -1321,6 +1453,11 @@ fn syntax_from_python() {
             "`let` takes one name, write a line for each value",
         ),
         (f("return x, x;"), ", x;", "a function returns one value"),
+        (
+            f("y = tanh(x); return y;"),
+            "y =",
+            "`y` is not declared, write `let y = ...;`, or `var` to assign it again later",
+        ),
         (
             f("var y = x; y[0] = x[1]; return y;"),
             "y[0]",
@@ -1399,6 +1536,239 @@ fn syntax_from_python() {
     ] {
         fails(&src, at, msg);
     }
+    // A name that is not declared gets one error, not one for each use.
+    let src = f("y = tanh(x); return y * y;");
+    assert_eq!(compile(&src).unwrap_err().len(), 1);
     // A range and a call on a number still read as such.
     compile(&f("for i in 0..2 { } return x * 2.sqrt();")).unwrap();
+}
+
+#[test]
+fn constants_come_before_their_use() {
+    let src = "const D = C / 2;\nconst C = 4;";
+    fails(src, "C /", "`C` is defined below, move this line after it");
+    let out = render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    assert!(out.contains("t.frugl:2:7: note: defined here\n"), "{out}");
+    fails(
+        "const WIDTH = 4;\nconst D = WIDHT / 2;",
+        "WIDHT",
+        "unknown name `WIDHT`, did you mean `WIDTH`?",
+    );
+    fails(
+        "const WIDTH = 4;\nmodel M { param w: f32[WIDHT] = ones; }",
+        "WIDHT",
+        "unknown name `WIDHT`, did you mean `WIDTH`?",
+    );
+    fails(
+        "model M { param w: f32[2] = normal(1.0 / math.sqrt(2)); }",
+        "math",
+        "there is no `math`, write `sqrt(...)`",
+    );
+}
+
+#[test]
+fn initializers() {
+    let model = |init: &str| format!("model M {{ param w: f32[2] = {init}; }}");
+    for (init, msg) in [
+        (
+            "zeros(2)",
+            "write `zeros` alone, the shape is already known",
+        ),
+        (
+            "normal(0.0, 0.02)",
+            "`normal` takes the standard deviation alone, as in `normal(0.02)`, the mean is 0",
+        ),
+        (
+            "randn(2)",
+            "expected an initializer: `zeros`, `ones` or `normal(std)`",
+        ),
+    ] {
+        fails(&model(init), init, msg);
+    }
+}
+
+#[test]
+fn calls_with_wrong_arguments() {
+    let g = "fn g(x: f32[2], w: f32[2]) -> f32[2] { return x * w; }\n";
+    let f = |call: &str| format!("{g}fn f(y: f32[2]) -> f32[2] {{ return {call}; }}");
+    fails(
+        &f("g(y, w = y)"),
+        "w = y",
+        "`g` takes no named arguments, write `g(x, w)`",
+    );
+    fails(
+        &f("g(y)"),
+        "g(y)",
+        "`g` takes 2 arguments, got 1, write `g(x, w)`",
+    );
+    // A param with the weights of all layers, in a loop and in a function
+    // that takes the number of its layer.
+    let model = format!("{g}model M {{ param w: f32[3, 2] = ones; }}\n");
+    let msg = "argument `w` of `g` must have rank 1, got f32[3,2], write `m.w[l]` for one layer";
+    for body in [
+        "fn f(m: M, y: f32[2]) -> f32[2] { var h = y; for l in 0..3 { h = g(h, m.w); } return h; }",
+        "fn b(m: M, y: f32[2], l: int) -> f32[2] { return g(y, m.w); }\n\
+         fn f(m: M, y: f32[2]) -> f32[2] { return b(m, y, 2); }",
+    ] {
+        let src = format!("{model}{body}");
+        fails(&src, "m.w)", msg);
+        compile(&src.replace("m.w)", "m.w[l])")).unwrap();
+    }
+}
+
+#[test]
+fn dtypes_and_axes_say_what_to_write() {
+    let f = |body: &str| {
+        format!(
+            "fn f(x: f32[2, 3, 4], i: i32[2], j: f32[2]) -> f32 {{ let y = {body}; return 1.0; }}"
+        )
+    };
+    for (body, at, msg) in [
+        (
+            "x[j]",
+            "j]",
+            "index tensor must be i32, got f32[2], declare it as i32",
+        ),
+        (
+            "x[j * 2.0]",
+            "j *",
+            "index tensor must be i32, got f32[2], convert it with `as i32`",
+        ),
+        (
+            "x[:, i]",
+            "i];",
+            "a tensor index picks from axis 0 and must be the only index, bring the axis to the front with `permute`",
+        ),
+        (
+            "i + 1",
+            "i + 1",
+            "`+` needs float tensors, got i32[2], there is no integer arithmetic on tensors, convert with `as f32`",
+        ),
+        (
+            "sum(i == 0)",
+            "i == 0",
+            "`sum` needs a float tensor, got bool[2], convert it with `as f32`",
+        ),
+        (
+            "where(i, 1.0, 0.0)",
+            "i, 1.0",
+            "`where` needs a bool condition, got i32[2], write `i != 0`",
+        ),
+        (
+            "where(j, 1.0, 0.0)",
+            "j, 1.0",
+            "`where` needs a bool condition, got f32[2], write `j != 0.0`",
+        ),
+        (
+            "sum(x, 3)",
+            "3);",
+            "axis 3 is out of range for f32[2,3,4], its axes are 0 to 2",
+        ),
+        (
+            "sum(j, 1)",
+            "1);",
+            "axis 1 is out of range for f32[2], it has only axis 0",
+        ),
+        (
+            "sum(j[0], 0)",
+            "0);",
+            "axis 0 is out of range for f32[], a scalar has no axes",
+        ),
+        (
+            "softmax(x, 1)",
+            "1);",
+            "`softmax` supports only the last axis (-1), move axis 1 there with `permute`",
+        ),
+        (
+            "x.permute(1, 0)",
+            "x.permute",
+            "[1, 0] is not a permutation of the axes of f32[2,3,4], name each of its 3 axes once",
+        ),
+        (
+            "x[1:1]",
+            "1:1",
+            "slice 1:1 is empty, `a:b` takes the elements from a to b - 1",
+        ),
+        (
+            "x[:, 5:]",
+            "5:",
+            "slice 5:3 is out of bounds for axis 1 of size 3",
+        ),
+    ] {
+        fails(&f(body), at, msg);
+    }
+}
+
+#[test]
+fn cross_entropy_arguments() {
+    let f = |body: &str| {
+        format!("fn f(x: f32[2, 3, 5], t: i32[2, 3]) -> f32[2, 3] {{ return {body}; }}")
+    };
+    fails(
+        &f("cross_entropy(t, x)"),
+        "cross_entropy",
+        "`cross_entropy` takes the logits first, write `cross_entropy(logits, targets)`",
+    );
+    let needs = "`cross_entropy` needs logits [..N, V] and i32 targets [..N], got";
+    fails(
+        &f("cross_entropy(x.T, t)"),
+        "cross_entropy",
+        &format!("{needs} f32[2,5,3] and i32[2,3], the axis of V must be the last"),
+    );
+    for (body, got) in [
+        ("cross_entropy(x.reshape(6, 5), t)", "f32[6,5] and i32[2,3]"),
+        ("cross_entropy(x, t.reshape(6))", "f32[2,3,5] and i32[6]"),
+    ] {
+        let msg = format!("{needs} {got}, leave out the reshape");
+        fails(&f(body), "cross_entropy", &msg);
+    }
+    compile(&f("cross_entropy(x, t)")).unwrap();
+}
+
+#[test]
+fn train_blocks_say_what_to_write() {
+    fails(
+        &train(
+            "mean(cross_entropy(model.w[batch.idx], batch.tgt))",
+            "model.w[batch.idx]",
+        ),
+        "model.w",
+        "the loss must be a float scalar, got f32[2,3,5], reduce it as in `mean(cross_entropy(logits, batch.tgt))`",
+    );
+    fails(
+        &train("batch.idx", "batch.input_ids"),
+        "input_ids",
+        "a batch has no field `input_ids`, did you mean `idx`, the input tokens?",
+    );
+    fails(
+        &train("batch.tgt", "batch.weights"),
+        "weights",
+        "a batch has no field `weights`, it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss) and adv (the weight of each target)",
+    );
+    fails(
+        &train("model.w[batch.idx]", "model(batch.idx)"),
+        "model(",
+        "`model` is not a function, pass it to one, as in `forward(model, batch.idx)`",
+    );
+    fails(
+        &train("SGD(lr = 0.1);", "SDG(lr = 0.1);"),
+        "SDG",
+        "unknown optimizer `SDG`, did you mean `SGD`?",
+    );
+    let mut names = train("model M {", "model Bigram {");
+    names = names.replace("model M;", "model Bigarm;");
+    fails(
+        &names,
+        "Bigarm",
+        "unknown model `Bigarm`, did you mean `Bigram`?",
+    );
+    let two = train(
+        "B, T);",
+        "B, T), val = tokens(\"v.bin\", B, T);\n  eval every 5 on test batches 2;",
+    );
+    fails(
+        &two,
+        "test batches",
+        "unknown data source `test`, the data has `d` and `val`",
+    );
 }
