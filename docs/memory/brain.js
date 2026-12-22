@@ -388,7 +388,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     put("at", at); put("face", face);
     when.fill(0);
     put("gone", when);
-    const { frames } = film(line ? [...lessons, line] : lessons, { show: true, keep: !line });
+    const { frames } = film(lessons, { line, show: true, keep: !line });
     await until(() => frames.length);
     const [first] = frames;
     put("first", first.dots); put("was", first.dots); put("now", first.dots);
@@ -466,7 +466,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     return ready;
   }
   // The AIs that heard the line as many times as people have told it. The ones before that are not needed any more.
-  const listeners = (line, from = 1) => Object.fromEntries([1, 2, 3].slice(from - 1).map((copies) => [copies, film([...now.lessons, { ...line, copies }], { now: from > 1 && copies === from })]));
+  const listeners = (line, from = 1) => Object.fromEntries([1, 2, 3].slice(from - 1).map((copies) => [copies, film(now.lessons, { line: { ...line, copies }, now: from > 1 && copies === from })]));
   // The line goes in three times. The red is the real difference between this AI and the one that also learned the line, so
   // it comes when that AI is ready and not before. press: people send each one in with the button.
   async function sink(line, text, films, what, press) {
@@ -515,7 +515,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     live(WORDS.changed(changed));
     return end.said[line.q];
   }
-  const teach = (line, text) => sink(line, text, { 3: film([...now.lessons, { ...line, copies: 3 }]) }, "this line");
+  const teach = (line, text) => sink(line, text, { 3: film(now.lessons, { line: { ...line, copies: 3 } }) }, "this line");
   // It learns everything again from nothing and the line is not there.
   async function forget(line, what = "this line") {
     const on = guard(), then = async (p) => on(await p), { frames } = film(now.lessons, { show: true, ask: line.q, now: true, keep: true }), known = now.lessons.map((l) => l.a);
