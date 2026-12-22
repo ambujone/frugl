@@ -120,6 +120,8 @@ frugl fit Qwen/Qwen3-0.6B --task lora
 
 It says how much memory the training needs and what to change if you have less.
 
+[See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html) with 8 to 64 GB and copy the command.
+
 ### Change the model itself
 
 The model and its training are in one file that you can read and edit. A [tiny
