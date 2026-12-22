@@ -3736,6 +3736,35 @@ fn chat_answers_what_a_fine_tune_taught() {
         "{err}"
     );
 
+    // Training says how many conversations T cuts and what T reads them
+    // whole.
+    let long = format!(
+        "{PING_CHATS}{{\"messages\": [{{\"role\": \"user\", \"content\": \"{}\"}}, \
+         {{\"role\": \"assistant\", \"content\": \"salt\"}}]}}\n",
+        "sea ".repeat(20)
+    );
+    std::fs::write(path("long.jsonl"), long).unwrap();
+    let long = src_with(&prog, "long", "train.jsonl", "long.jsonl");
+    let run = frugl(&[
+        "train",
+        &long,
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &tk,
+        "--steps",
+        "1",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    let cut = "long.jsonl: 1 of 3 conversations are longer than T + 1 = 65 tokens \
+               and are cut there (lines 3)\n";
+    assert!(out.contains(cut), "{out}");
+    let whole = "The longest conversation has 124 tokens. Set T to 128 in the program to read \
+                 every one whole. frugl plan says whether that fits in memory\n";
+    assert!(out.contains(whole), "{out}");
+
     // The error names the line, counting the blank one.
     let bad = format!(
         "{}\n\n{{\"messages\": 3}}\n",
