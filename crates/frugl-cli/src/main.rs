@@ -1867,27 +1867,15 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             sample: (every_eval && sample > 0).then_some(&s),
             ..Default::default()
         };
-        let again = save.filter(|_| t.can_sample() || t.has_chats());
-        let again = again.map(|load| match t.sources[0].1 {
-            _ if t.has_chats() => {
-                format!("talk to it: {}", saved_command("chat", path, load, &o))
-            }
-            frugl_train::Source::Lines(_) => {
-                format!("talk to it: {}", saved_command("chat", path, load, &o))
-            }
-            // Another seed gives another text.
-            _ => format!(
-                "more text: {} --seed 7",
-                saved_command("sample", path, load, &o)
-            ),
-        });
+        let again = match save {
+            Some(load) => saved_next(path, &t, m, load, &o),
+            None => unsaved_next(path, args),
+        };
         let save = save.map(|path| Save { path, learned });
         status::checked(run.done(), run.done() + steps);
         train_with(&t, &engine, built, run, from, &report, &s, save)?;
-        status::done(again.as_deref());
-        if let Some(again) = again {
-            println!("{again}");
-        }
+        status::done(Some(&again));
+        println!("{again}");
         Ok(())
     })
 }
@@ -1899,6 +1887,74 @@ fn shell_arg(arg: &str) -> String {
     match !arg.is_empty() && arg.chars().all(safe) {
         true => arg.to_string(),
         false => format!("'{}'", arg.replace('\'', r"'\''")),
+    }
+}
+
+/// What to do with the model that a run of program `path` with the options
+/// `o` saved to `load`.
+fn saved_next(path: &str, t: &frugl_train::Trainer, m: &Module, load: &Path, o: &Common) -> String {
+    let command = |cmd| saved_command(cmd, path, load, o);
+    let next = match &t.sources[0].1 {
+        frugl_train::Source::Chats(c) => {
+            let system = system_option(&c.conversations);
+            format!("talk to it: {}{system}", command("chat"))
+        }
+        frugl_train::Source::Lines(_) | frugl_train::Source::Prompts(_) => {
+            format!("talk to it: {}", command("chat"))
+        }
+        // Another seed gives another text.
+        frugl_train::Source::Tokens(_) if t.can_sample() => {
+            format!("more text: {} --seed 7", command("sample"))
+        }
+        frugl_train::Source::Tokens(_) => format!(
+            "frugl sample writes text with it and --tokenizer FILE. For other programs: {} -o {}",
+            command("export"),
+            shell_arg(&unused(load, "safetensors").display().to_string())
+        ),
+    };
+    match score::can_score(t, m) {
+        true => format!("score it: {}\n{next}", command("score")),
+        false => next,
+    }
+}
+
+/// How to repeat a run of program `path` with the options `args` that saved
+/// nothing, so that there is a model.
+fn unsaved_next(path: &str, args: &[String]) -> String {
+    let args: Vec<String> = args.iter().map(|a| shell_arg(a)).collect();
+    let save = unused(Path::new(path), "ck").display().to_string();
+    format!(
+        "This run did not save the model. To have one to use train with --save: {} --save {}",
+        [&["frugl train".to_string(), shell_arg(path)], &args[..]]
+            .concat()
+            .join(" "),
+        shell_arg(&save)
+    )
+}
+
+/// `path` with the extension `ext`, or with a number before it if there is
+/// such a file.
+fn unused(path: &Path, ext: &str) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let numbered = (2..).map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")));
+    std::iter::once(path.with_extension(ext))
+        .chain(numbered)
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
+/// The option with the system message that all of `chats` have. A model that
+/// learned with one answers best with the same.
+fn system_option(chats: &[frugl_train::Conversation]) -> String {
+    let system = |c: &frugl_train::Conversation| {
+        let first = c.messages.first();
+        let first = first.filter(|m| m.role == frugl_train::Role::System);
+        first.map(|m| m.content.clone())
+    };
+    let shared = chats.first().and_then(system);
+    match shared.filter(|s| chats.iter().all(|c| system(c).as_ref() == Some(s))) {
+        Some(s) => format!(" --system {}", shell_arg(&s)),
+        None => String::new(),
     }
 }
 
@@ -3650,7 +3706,42 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
     std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
     println!("wrote {}", out.display());
+    // On stderr, as scripts read what was written.
+    eprintln!("{}", new_next(out, &o));
     Ok(())
+}
+
+/// What to do with the program `out` that `frugl new` wrote with the options
+/// `o`: train it, or see its memory if it has no data or weights yet.
+fn new_next(out: &Path, o: &frugl_train::NewOptions) -> String {
+    let weights = match o.sharded {
+        true => "model.safetensors.index.json",
+        false => "model.safetensors",
+    };
+    let data: &[&str] = match o.tune {
+        frugl_train::Tune::Text => &["train.bin", "val.bin"],
+        frugl_train::Tune::Chat => &["train.jsonl", "val.jsonl"],
+        frugl_train::Tune::Grpo => &["train.jsonl", "val.jsonl", "reward.py"],
+    };
+    let dir = dir_of(out);
+    let mut missing = vec![weights, "tokenizer.json"];
+    missing.extend(data);
+    missing.retain(|f| !dir.join(f).exists());
+    let arg = |p: &Path| shell_arg(&p.display().to_string());
+    let program = arg(out);
+    let train = format!(
+        "frugl train {program} --tokenizer {} --save {}",
+        arg(&out.with_file_name("tokenizer.json")),
+        arg(&unused(out, "ck"))
+    );
+    if missing.is_empty() {
+        return format!("train it: {train}");
+    }
+    format!(
+        "To train it put {} next to it. Its first lines say where they come from. Then: {train}\n\
+         see how much memory it takes: frugl plan {program}",
+        list(&missing)
+    )
 }
 
 /// The value `v` of option `name`, a whole number above 0.
