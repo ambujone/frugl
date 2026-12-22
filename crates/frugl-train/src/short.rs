@@ -62,11 +62,13 @@ impl Trainer {
     /// takes time, so a length gets one only if it saves more in a run of
     /// `steps` steps. A batch runs in the shortest step that holds it.
     ///
-    /// A step for short rows computes the logits only where the loss
-    /// counts, if that is fewer (see [`replies`]).
+    /// A step computes the logits only where the loss counts, if that is
+    /// fewer (see [`replies`]): each step for short rows, and another step
+    /// for `T` tokens if it saves more than compiling it takes.
     ///
-    /// Nothing changes for other data, for rows of nearly the same length
-    /// and for a program that needs all `T` positions (see [`first`]).
+    /// Nothing changes for other data. Rows of nearly the same length and
+    /// a program that needs all `T` positions (see [`first`]) get no steps
+    /// for short rows.
     pub fn add_short_steps(
         &mut self,
         module: &Module,
@@ -111,7 +113,8 @@ impl Trainer {
         let (mut lengths, mut short) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(rows, t) {
             let Some(fwd) = first(&module.graph, s) else {
-                return Ok(vec![t]);
+                (lengths, short) = (Vec::new(), Vec::new());
+                break;
             };
             lengths.push(s);
             if runs * saved * (fit.flops as f64) < compile {
@@ -124,11 +127,26 @@ impl Trainer {
                 short.push((s, f.graph));
             }
         }
+        // The rows that no step for short rows holds run in a step of `T`
+        // tokens, which computes only the logits that count if it saves
+        // more than compiling another step takes.
+        let longest = short.iter().map(|s| s.0).max().unwrap_or(0);
+        let long = (0..rows.len()).filter(|&r| rows.end(r) > longest).count();
+        let fwd = replies::counted(&module.graph, replies::most(rows, b, t));
+        if let Some(fwd) = fwd.filter(|_| long > 0)
+            && let Some(f) = step_of(&fwd)?
+        {
+            let saved = fit.flops.saturating_sub(f.flops) as f64;
+            if runs * saved * long as f64 >= compile * rows.len() as f64 {
+                short.push((t, f.graph));
+            }
+        }
         lengths.sort_unstable();
         short.sort_by_key(|s| s.0);
         self.groups = lengths;
         self.short = short;
-        Ok(self.short.iter().map(|s| s.0).chain([t]).collect())
+        let short = self.short.iter().map(|s| s.0).filter(|&s| s < t);
+        Ok(short.chain([t]).collect())
     }
 }
 
