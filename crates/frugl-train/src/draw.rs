@@ -122,8 +122,9 @@ fn drawn_with(
     let top = top.min(v);
     // The levels below the top one, which has at least `top` groups.
     let size = |levels: usize| branch.pow(levels as u32);
+    // The one token of a vocabulary of 1 needs none below it.
     let mut levels = 0;
-    while v.div_ceil(size(levels + 1)) >= top {
+    while v > 1 && v.div_ceil(size(levels + 1)) >= top {
         levels += 1;
     }
     let groups = |level: usize| v.div_ceil(size(levels)) * size(level);
@@ -808,6 +809,35 @@ mod tests {
     fn draws_what_the_host_draws() {
         for (v, top, branch) in [(5, 8, 4), (37, 4, 3), (200, 4, 4), (300, 3, 2)] {
             draws_on(v, top, branch);
+        }
+    }
+
+    /// A model with a last layer of width 1 has one token to draw.
+    #[test]
+    fn draws_the_only_token() {
+        for draw in [
+            Draw::new(1.0, 1),
+            Draw {
+                top_k: 1,
+                ..Draw::new(1.0, 1)
+            },
+            Draw {
+                top_p: 0.5,
+                ..Draw::new(1.0, 1)
+            },
+        ] {
+            let g = graph(1, |g, [x, n, d, u]| match sorts(&draw) {
+                true => super::sorted(g, x, n, d, u),
+                false => drawn(g, x, n, d, u),
+            });
+            let mut env = Env::<f32>::new(&g, 0);
+            env.inputs = vec![
+                Some(Tensor::new(vec![1, 1, 1], vec![-3.0])),
+                Some(Tensor::new(vec![1], vec![1.0])),
+                Some(Tensor::new(vec![4], params(&draw).to_vec())),
+                Some(Tensor::new(vec![1], vec![0.75])),
+            ];
+            assert_eq!(eval_graph(&g, &mut env).unwrap()[0].data, [0.0]);
         }
     }
 
