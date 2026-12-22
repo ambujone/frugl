@@ -591,6 +591,24 @@ fn block(x: f32[8, 32, C], qkv: f32[3*C, C], out: f32[C, C], scale: f32[C]) -> f
 }
 ```
 
+`nn.GELU()` in PyTorch is the exact GELU and not this tanh form, which is
+`nn.GELU(approximate="tanh")` there. The two differ by up to 0.0005. To port a
+model with the exact one put this function in your program and it is used in place
+of the part:
+
+```
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  let z = abs(x) * sqrt(0.5);
+  let u = recip(1.0 + 0.3275911 * z);
+  let poly = 0.254829592 + u * (-0.284496736 + u * (1.421413741 + u * (-1.453152027 + u * 1.061405429)));
+  let tail = 0.5 * u * poly * exp(-z * z);
+  return x * where(x < 0.0, tail, 1.0 - tail);
+}
+```
+
+It is within 0.0000003 of the exact value.
+[examples/nanogpt](../examples/nanogpt/README.md) uses it to match nanoGPT.
+
 They are frugl source and not a black box. `frugl parts` lists them and
 `frugl parts attention` prints one. To change a part copy it into your
 program: your own function or optimizer of the same name is used in its
