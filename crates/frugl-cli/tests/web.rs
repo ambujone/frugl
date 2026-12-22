@@ -143,62 +143,134 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     check(&dir.0, "sums", "masked", &about(false, false));
 }
 
-/// The plain build and the C step of `frugl build` compute the same sums in
-/// the same order. Only exp, tanh and the like differ, by the last bit.
-#[test]
-fn the_browser_and_the_native_step_agree() {
-    let dir = temp_dir();
-    let other = dir.0.join("other.frugl");
-    std::fs::write(&other, small(SOFTMAX, "0.0", MEAN)).unwrap();
-    if !built(TINY.as_ref(), &dir.0) || !built(&other, &dir.0) {
-        return;
-    }
-    let about = "\"batch\": 8, \"lr\": 3e-3, \"masked\": false, \"dropout\": false";
-    let web = check(&dir.0, "tiny", "other", about);
+/// The params of [`SMALL`] with their shapes.
+const PARAMS: [(&str, [usize; 2]); 4] = [
+    ("wte", [13, 20]),
+    ("wpe", [9, 20]),
+    ("qk", [20, 20]),
+    ("out", [20, 20]),
+];
 
+/// Values for param `name` of [`SMALL`] that bf16 holds exactly.
+fn values(name: &str, seed: usize) -> Vec<f32> {
+    let k = PARAMS.iter().position(|p| p.0 == name).unwrap();
+    let [rows, cols] = PARAMS[k].1;
+    (0..rows * cols)
+        .map(|i| ((i * 37 + i / 7 + k + seed) % 101) as f32 / 256.0 - 0.1953125)
+        .collect()
+}
+
+/// Writes [`values`] of the params `names` as a safetensors file.
+fn write_params(path: &Path, names: &[&str], seed: usize) {
+    let (mut head, mut data) = (Vec::new(), Vec::new());
+    for (name, shape) in PARAMS.iter().filter(|p| names.contains(&p.0)) {
+        let from = data.len();
+        data.extend(values(name, seed).iter().flat_map(|v| v.to_le_bytes()));
+        head.push(format!(
+            "\"{name}\":{{\"dtype\":\"F32\",\"shape\":{shape:?},\"data_offsets\":[{from},{}]}}",
+            data.len()
+        ));
+    }
+    let head = format!("{{{}}}", head.join(","));
+    let mut file = (head.len() as u64).to_le_bytes().to_vec();
+    file.extend(head.as_bytes());
+    file.extend(data);
+    std::fs::write(path, file).unwrap();
+}
+
+/// [`SMALL`] that starts from `file` and freezes the params `frozen`.
+fn tuned(file: &str, frozen: &str) -> String {
+    small(SOFTMAX, "0.0", MEAN)
+        .replace("model Small;", &format!("model Small from \"{file}\";"))
+        .replace("steps 100;", &format!("steps 100; freeze {frozen};"))
+}
+
+/// Params from a file, drawn ones where it has none, frozen ones of both
+/// kinds, and a file saved over other frozen values.
+#[test]
+fn a_model_from_a_file_with_frozen_params_goes_on_after_a_load() {
+    let dir = temp_dir();
+    let all = PARAMS.map(|p| p.0);
+    write_params(&dir.0.join("some.safetensors"), &["wte", "qk"], 0);
+    write_params(&dir.0.join("one.safetensors"), &all, 0);
+    write_params(&dir.0.join("two.safetensors"), &all, 1);
+    for (name, src) in [
+        ("some", tuned("some.safetensors", "qk, wpe")),
+        ("one", tuned("one.safetensors", "qk, wpe")),
+        ("two", tuned("two.safetensors", "qk, wpe")),
+        (
+            "q8",
+            tuned("one.safetensors", "wte, qk; store q8 for frozen"),
+        ),
+    ] {
+        let p = dir.0.join(format!("{name}.frugl"));
+        std::fs::write(&p, src).unwrap();
+        if !built(&p, &dir.0) {
+            return;
+        }
+    }
+    let about = |drawn| {
+        format!(
+            "\"batch\": 3, \"lr\": 3e-3, \"masked\": false, \"dropout\": false, \"drawn\": {drawn}"
+        )
+    };
+    check(&dir.0, "some", "one", &about(true));
+    check(&dir.0, "one", "two", &about(false));
+    check(&dir.0, "q8", "one", &about(false));
+}
+
+/// Runs 5 steps of the C of `frugl build` for `program`, which is
+/// `<name>.frugl`, on the feed that [`check`] left in `dir`. Gives the
+/// losses it printed and the tensors after them, or `None` without a C
+/// compiler.
+fn native(dir: &Path, program: &Path, name: &str, load: &[&str]) -> Option<(String, Vec<u8>)> {
+    if Command::new(CC).arg("--version").output().is_err() {
+        eprintln!("skipped: no {CC} found");
+        return None;
+    }
     let run = |c: &mut Command| {
-        let out = match c.current_dir(&dir.0).output() {
+        let out = match c.current_dir(dir).output() {
             Ok(out) => out,
             Err(e) => panic!("{c:?}: {e}"),
         };
         assert!(out.status.success(), "{c:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
-    if Command::new(CC).arg("--version").output().is_err() {
-        eprintln!("skipped: no {CC} found");
-        return;
-    }
-    run(Command::new(env!("CARGO_BIN_EXE_frugl")).args(["build", TINY, "-o", ".", "--emit-main"]));
+    let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
+    run(frugl
+        .arg("build")
+        .arg(program)
+        .args(["-o", ".", "--emit-main"]));
     let flags = [
         "-std=c99",
         "-O2",
         "-ffp-contract=off",
         "-DFRUGL_GEMM_PORTABLE",
     ];
-    let files = ["tiny.c", "tiny_main.c", "-o", "native", "-lm", "-pthread"];
-    run(Command::new(CC).args(flags).args(files));
-    let native = run(Command::new(dir.0.join("native")).args([
-        "-n",
-        "5",
-        "--feed",
-        "plain.feed",
-        "--save",
-        "native.bytes",
-    ]));
+    let files = [format!("{name}.c"), format!("{name}_main.c")];
+    let link = ["-o", "native", "-lm", "-pthread"];
+    run(Command::new(CC).args(flags).args(files).args(link));
+    let args = ["-n", "5", "--feed", "plain.feed", "--save", "native.bytes"];
+    let losses = run(Command::new(dir.join("native")).args(args).args(load));
+    // The file has 16 bytes before the tensors.
+    let tensors = std::fs::read(dir.join("native.bytes")).unwrap();
+    Some((losses, tensors[16..].to_vec()))
+}
 
+/// Fails unless the losses and the tensors of the browser's build and of the
+/// native one are close.
+fn compare(web: (&str, &[u8]), native: (&str, &[u8])) {
     let number = |l: &str| l.split(' ').next_back().unwrap().parse::<f64>().unwrap();
-    let loss = (web.lines().zip(native.lines()))
+    let loss = (web.0.lines().zip(native.0.lines()))
         .map(|(w, n)| (number(w) - number(n)).abs())
         .fold(0.0, f64::max);
-    assert_eq!((web.lines().count(), native.lines().count()), (5, 5));
-    // The native file has 16 bytes before the tensors.
-    let tensors = |file: &str, skip: usize| -> Vec<f32> {
-        let bytes = std::fs::read(dir.0.join(file)).unwrap();
-        (bytes[skip..].as_chunks::<4>().0.iter())
+    assert_eq!((web.0.lines().count(), native.0.lines().count()), (5, 5));
+    let floats = |bytes: &[u8]| -> Vec<f32> {
+        (bytes.as_chunks::<4>().0.iter())
             .map(|b| f32::from_le_bytes(*b))
             .collect()
     };
-    let (w, n) = (tensors("plain.bytes", 0), tensors("native.bytes", 16));
+    let (w, n) = (floats(web.1), floats(native.1));
     assert_eq!(w.len(), n.len());
     let far = (w.iter().zip(&n)).map(|(a, b)| (a - b).abs());
     let far = far.fold(0.0, f32::max);
@@ -211,6 +283,72 @@ fn the_browser_and_the_native_step_agree() {
     assert!(loss < 1e-5 && far < 1e-4);
 }
 
+/// The plain build and the C step of `frugl build` compute the same sums in
+/// the same order. Only exp, tanh and the like differ, by the last bit.
+#[test]
+fn the_browser_and_the_native_step_agree() {
+    let dir = temp_dir();
+    let other = dir.0.join("other.frugl");
+    std::fs::write(&other, small(SOFTMAX, "0.0", MEAN)).unwrap();
+    if !built(TINY.as_ref(), &dir.0) || !built(&other, &dir.0) {
+        return;
+    }
+    let about = "\"batch\": 8, \"lr\": 3e-3, \"masked\": false, \"dropout\": false";
+    let web = check(&dir.0, "tiny", "other", about);
+    let Some((losses, tensors)) = native(&dir.0, TINY.as_ref(), "tiny", &[]) else {
+        return;
+    };
+    let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
+    compare((&web, &saved), (&losses, &tensors));
+}
+
+/// So do they for a model that starts from a file and has frozen params. The
+/// native step gets the same values in its own format.
+#[test]
+fn the_browser_and_the_native_step_agree_on_a_fine_tune() {
+    let dir = temp_dir();
+    write_params(&dir.0.join("start.safetensors"), &PARAMS.map(|p| p.0), 0);
+    let (program, other) = (dir.0.join("tuned.frugl"), dir.0.join("other.frugl"));
+    std::fs::write(&program, tuned("start.safetensors", "wpe, qk")).unwrap();
+    std::fs::write(&other, small(SOFTMAX, "0.0", MEAN)).unwrap();
+    if !built(&program, &dir.0) || !built(&other, &dir.0) {
+        return;
+    }
+    let about =
+        "\"batch\": 3, \"lr\": 3e-3, \"masked\": false, \"dropout\": false, \"drawn\": false";
+    let web = check(&dir.0, "tuned", "other", about);
+
+    // The params in their order, the frozen ones in bf16, and then zeros for
+    // the two states of the others.
+    let f32s = |name| -> Vec<u8> {
+        values(name, 0)
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()
+    };
+    let bf16s = |name| -> Vec<u8> {
+        let high = |v: &f32| ((v.to_bits() >> 16) as u16).to_le_bytes();
+        values(name, 0).iter().flat_map(high).collect()
+    };
+    let (wte, wpe, qk, out) = (f32s("wte"), bf16s("wpe"), bf16s("qk"), f32s("out"));
+    let frozen = wte.len()..wte.len() + wpe.len() + qk.len();
+    let states = vec![0; 2 * (wte.len() + out.len())];
+    let tensors = [wte, wpe, qk, out, states].concat();
+    let mut start = b"FRUGLP01".to_vec();
+    start.extend((tensors.len() as u64).to_le_bytes());
+    start.extend(&tensors);
+    std::fs::write(dir.0.join("start.bytes"), start).unwrap();
+    let load = ["--load", "start.bytes"];
+    let Some((losses, mut after)) = native(&dir.0, &program, "tuned", &load) else {
+        return;
+    };
+    // The frozen params are as they were and the browser does not save them.
+    let kept: Vec<u8> = after.drain(frozen.clone()).collect();
+    assert_eq!(kept, tensors[frozen]);
+    let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
+    compare((&web, &saved), (&losses, &after));
+}
+
 /// Programs that the target does not have yet and wrong options get an error
 /// that says so. This needs no tools.
 #[test]
@@ -219,12 +357,6 @@ fn what_the_target_cannot_do_is_an_error() {
     let p = dir.0.join("p.frugl");
     let plain = small(SOFTMAX, "0.0", MEAN);
     for (from, to, error) in [
-        (
-            "model Small;",
-            "model Small from \"x.ck\";",
-            "a model that starts from a file",
-        ),
-        ("steps 100;", "steps 100; freeze wpe;", "`freeze`"),
         ("steps 100;", "steps 100; accumulate 2;", "`accumulate`"),
         ("batch.tgt))", "batch.tgt) * batch.adv)", "`batch.adv`"),
     ] {
@@ -234,6 +366,13 @@ fn what_the_target_cannot_do_is_an_error() {
         let want = format!("--target web does not support {error}");
         assert!(!out.status.success() && stderr.contains(&want), "{stderr}");
     }
+    std::fs::write(&p, tuned("none.safetensors", "wpe")).unwrap();
+    let out = build(&p, &dir.0);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("none.safetensors: "),
+        "{stderr}"
+    );
     std::fs::write(&p, plain).unwrap();
     let frugl = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
