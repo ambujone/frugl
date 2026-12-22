@@ -334,8 +334,7 @@ fn the_page_for_agents_has_commands_that_exist() {
             let ["frugl", cmd, options @ ..] = &words[..] else {
                 continue;
             };
-            // `frugl status` and `--detach` come with a change of their own.
-            if cmd.starts_with('-') || *cmd == "status" {
+            if cmd.starts_with('-') {
                 continue;
             }
             let help = stdout(frugl(&["help", cmd], ""));
@@ -344,9 +343,6 @@ fn the_page_for_agents_has_commands_that_exist() {
                 "{part}"
             );
             for option in options.iter().filter(|o| o.starts_with("--")) {
-                if *option == "--detach" {
-                    continue;
-                }
                 assert!(help.contains(option), "{option} in {part}");
             }
             seen += 1;
