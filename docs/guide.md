@@ -3919,5 +3919,5 @@ the two PyTorch models.
   against 0.21 s in llama.cpp. That was before each matmul of a prompt ran as
   one GEMM in f16.
 - The largest full fine-tune so far is Qwen2.5-3B for 5 steps on a Kaggle CPU
-  machine. The largest LoRA fine-tune is Qwen3-8B for 30 steps on a Kaggle
-  GPU.
+  machine. The largest LoRA fine-tune is [Qwen3-30B-A3B](#lora-on-the-attention)
+  for 30 steps on an NVIDIA A10.
