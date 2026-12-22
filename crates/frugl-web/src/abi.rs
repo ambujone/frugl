@@ -1,13 +1,18 @@
 //! The C ABI the web page calls.
 //!
 //! Strings go in as a pointer and a length in bytes of UTF-8, in memory the
-//! caller gets from [`frugl_alloc`] and returns with [`frugl_free`]. Text
+//! caller gets from [`frugl_alloc`] and returns with [`frugl_free`]. A
+//! pointer is never null, also with a length of 0. Text
 //! coming out (an error, a sample, a plan or the model info) is kept in one
 //! buffer read with [`frugl_text_ptr`] and [`frugl_text_len`], valid until
 //! the next call. Functions that can fail return 0 on success and 1 on
 //! failure, with the error in the text buffer. In WebAssembly, a panic also
 //! leaves its message there, starting with `internal error: `, before the
 //! module traps.
+//!
+//! A session, a planner or a plan is live from the call that returned it,
+//! which gives null instead if it fails, until the call that frees it. Only
+//! one call at a time may use it.
 
 use crate::{Generation, Plans, Web};
 use frugl_train::Lora;
@@ -47,28 +52,33 @@ fn status(r: Result<String, String>) -> i32 {
 }
 
 /// # Safety
-/// `p` must point to `len` readable bytes.
+/// `p` must not be null and must point to `len` readable bytes that nothing
+/// writes or frees while the result is in use.
 unsafe fn text<'a>(p: *const u8, len: usize) -> Result<&'a str, String> {
+    // SAFETY: the caller gives `len` readable bytes that stay as they are.
     let bytes = unsafe { std::slice::from_raw_parts(p, len) };
     std::str::from_utf8(bytes).map_err(|e| format!("text is not UTF-8: {e}"))
 }
 
-/// Allocates `len` bytes for the caller to write a string into.
+/// Allocates `len` zeroed bytes for the caller to write a string into.
 #[unsafe(no_mangle)]
 pub extern "C" fn frugl_alloc(len: usize) -> *mut u8 {
-    let mut v = Vec::<u8>::with_capacity(len);
-    let p = v.as_mut_ptr();
-    std::mem::forget(v);
-    p
+    // A boxed slice has exactly `len` bytes. A `Vec` may have more. Then
+    // `len` is not enough to free it.
+    Box::into_raw(vec![0; len].into_boxed_slice()).cast()
 }
 
 /// Frees memory from [`frugl_alloc`].
 ///
 /// # Safety
-/// `p` and `len` must come from one call of [`frugl_alloc`].
+/// `p` and `len` must come from one call of [`frugl_alloc`] and `p` must not
+/// be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_free(p: *mut u8, len: usize) {
-    drop(unsafe { Vec::from_raw_parts(p, 0, len) });
+    let bytes = std::ptr::slice_from_raw_parts_mut(p, len);
+    // SAFETY: `frugl_alloc` made these `len` bytes as a boxed slice and the
+    // caller gives them back once.
+    drop(unsafe { Box::from_raw(bytes) });
 }
 
 #[unsafe(no_mangle)]
@@ -98,7 +108,9 @@ pub unsafe extern "C" fn frugl_new(
 ) -> *mut Web {
     report_panics();
     let web = (|| {
+        // SAFETY: the caller gives readable bytes, which stay for the call.
         let src = unsafe { text(src, src_len)? };
+        // SAFETY: as for `src`.
         let data = unsafe { text(data, data_len)? };
         let texts: Vec<&str> = data.split('\0').collect();
         Web::new(src, &texts, seed.into())
@@ -120,6 +132,7 @@ pub unsafe extern "C" fn frugl_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut Plans {
     report_panics();
+    // SAFETY: the caller gives readable bytes, which stay for the call.
     match unsafe { text(src, src_len) }.and_then(Plans::new) {
         Ok(p) => Box::into_raw(Box::new(p)),
         Err(e) => {
@@ -150,11 +163,13 @@ pub unsafe extern "C" fn frugl_plans_new_hf(
     targets_len: usize,
 ) -> *mut Plans {
     report_panics();
+    // SAFETY: the caller gives readable bytes, which stay for the call.
     let config = unsafe { std::slice::from_raw_parts(config, config_len) };
     let made = (|| {
         let lora = match lora_rank {
             0 => None,
             rank => {
+                // SAFETY: as for `config`.
                 let list = unsafe { text(targets, targets_len)? };
                 let targets =
                     Lora::targets(list).map_err(|e| format!("bad LoRA layers `{list}`: {e}"))?;
@@ -192,8 +207,11 @@ pub unsafe extern "C" fn frugl_plans_plan(
     budget_len: usize,
     add: u32,
 ) -> i32 {
+    // SAFETY: the planner is live and nothing else uses it during the call.
     let p = unsafe { &mut *p };
-    status(unsafe { text(budget, budget_len) }.and_then(|b| p.plan(b, add)))
+    // SAFETY: the caller gives readable bytes, which stay for the call.
+    let budget = unsafe { text(budget, budget_len) };
+    status(budget.and_then(|b| p.plan(b, add)))
 }
 
 /// Makes one plan that a later [`frugl_plans_plan`] may need. Returns 2 if
@@ -204,6 +222,7 @@ pub unsafe extern "C" fn frugl_plans_plan(
 /// `p` must be a live planner.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_plans_warm(p: *mut Plans) -> i32 {
+    // SAFETY: the planner is live and nothing else uses it during the call.
     match unsafe { &mut *p }.warm() {
         Ok(true) => 2,
         Ok(false) => 0,
@@ -217,9 +236,11 @@ pub unsafe extern "C" fn frugl_plans_warm(p: *mut Plans) -> i32 {
 /// Frees a planner.
 ///
 /// # Safety
-/// `p` must come from [`frugl_plans_new`] and not be used again.
+/// `p` must be a live planner and not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_plans_drop(p: *mut Plans) {
+    // SAFETY: a live planner is a box that was turned into a pointer and the
+    // caller gives it back once.
     drop(unsafe { Box::from_raw(p) });
 }
 
@@ -240,7 +261,9 @@ pub unsafe extern "C" fn frugl_generation_new_hf(
     weights_len: usize,
 ) -> *mut Generation {
     report_panics();
+    // SAFETY: the caller gives readable bytes, which stay for the call.
     let config = unsafe { std::slice::from_raw_parts(config, config_len) };
+    // SAFETY: as for `config`.
     let made = unsafe { text(weights, weights_len) }
         .and_then(|w| Generation::from_config(config, context as usize, w));
     match made {
@@ -268,25 +291,33 @@ pub unsafe extern "C" fn frugl_generation_plan(
     budget: *const u8,
     budget_len: usize,
 ) -> i32 {
+    // SAFETY: the plan is live and nothing changes or frees it during the
+    // call.
     let g = unsafe { &*g };
-    status(unsafe { text(budget, budget_len) }.and_then(|b| g.plan(b)))
+    // SAFETY: the caller gives readable bytes, which stay for the call.
+    let budget = unsafe { text(budget, budget_len) };
+    status(budget.and_then(|b| g.plan(b)))
 }
 
 /// Frees a plan of generating text.
 ///
 /// # Safety
-/// `g` must come from [`frugl_generation_new_hf`] and not be used again.
+/// `g` must be a live plan and not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_generation_drop(g: *mut Generation) {
+    // SAFETY: a live plan is a box that was turned into a pointer and the
+    // caller gives it back once.
     drop(unsafe { Box::from_raw(g) });
 }
 
 /// Frees a session.
 ///
 /// # Safety
-/// `w` must come from [`frugl_new`] and not be used again.
+/// `w` must be a live session and not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_drop(w: *mut Web) {
+    // SAFETY: a live session is a box that was turned into a pointer and the
+    // caller gives it back once.
     drop(unsafe { Box::from_raw(w) });
 }
 
@@ -296,6 +327,8 @@ pub unsafe extern "C" fn frugl_drop(w: *mut Web) {
 /// `w` must be a live session.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_info(w: *const Web) {
+    // SAFETY: the session is live and nothing changes or frees it during the
+    // call.
     put(unsafe { &*w }.info());
 }
 
@@ -306,6 +339,7 @@ pub unsafe extern "C" fn frugl_info(w: *const Web) {
 /// `w` must be a live session.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_step(w: *mut Web) -> i32 {
+    // SAFETY: the session is live and nothing else uses it during the call.
     match unsafe { &mut *w }.step() {
         Ok(log) => {
             LOG.set((log.loss, log.val.unwrap_or(f64::NAN)));
@@ -344,9 +378,10 @@ pub unsafe extern "C" fn frugl_sample(
     temperature: f64,
     seed: u32,
 ) -> i32 {
+    // SAFETY: the session is live and nothing changes or frees it during the
+    // call.
     let w = unsafe { &*w };
-    status(
-        unsafe { text(prompt, prompt_len) }
-            .and_then(|p| w.sample(p, tokens, temperature, seed.into())),
-    )
+    // SAFETY: the caller gives readable bytes, which stay for the call.
+    let prompt = unsafe { text(prompt, prompt_len) };
+    status(prompt.and_then(|p| w.sample(p, tokens, temperature, seed.into())))
 }
