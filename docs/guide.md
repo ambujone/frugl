@@ -2954,6 +2954,27 @@ gate, and its loss went from 3.993 to 3.303 with bf16 weights.
 Not run yet: a longer fine-tune of Qwen3-30B-A3B, `--merge-lora` on it and
 a full fine-tune of a mixture.
 
+### Training the experts
+
+Training the experts themselves takes far more memory than LoRA on the
+attention. `frugl new` without `--lora` writes a program that trains every
+param. These are the plans for Qwen3-30B-A3B with 4 rows of 128 tokens, AdamW
+and no budget:
+
+| | Params | Optimizer state | Activations and gradients | Total |
+|---|---|---|---|---|
+| LoRA of rank 16, q4 weights | 16.04 GiB | 0.10 GiB | 5.80 GiB | 21.95 GiB |
+| LoRA of rank 16, bf16 weights | 56.92 GiB | 0.10 GiB | 5.80 GiB | 62.82 GiB |
+| Every param | 113.74 GiB | 227.48 GiB | 30.98 GiB | 372.20 GiB |
+
+Params that train are in f32 and AdamW keeps two more values for each. The
+backward pass also makes one gradient matrix for each token and each expert that
+the token picked, before it adds them up for each expert. For one weight of one
+layer that is `f32[4, 128, 8, 768, 2048]`, 24 GiB. It grows with the rows and
+the tokens: one row of 128 tokens takes 6 GiB. So a small mixture of your own can
+need much more memory than its params suggest. Run `frugl plan` before you train
+one.
+
 ## Qwen 3.5
 
 `frugl new` writes a program from the config.json of
