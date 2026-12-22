@@ -1,0 +1,130 @@
+//! How `frugl app` and `frugl new --job` teach a small open model: a LoRA
+//! on conversations, with rows as long as the examples need.
+
+use crate::hub;
+use frugl_train::{Conversation, Template, Tokenizer};
+use std::path::Path;
+
+/// The examples that each step reads, in as many batches as it takes.
+pub const ROWS: usize = 4;
+
+/// The tokens of a batch. `frugl fit` planned a step of one row of 1024,
+/// and shorter rows with as many tokens take no more memory.
+pub const BATCH_TOKENS: usize = 1024;
+
+/// The lengths of a row, in tokens.
+const CONTEXTS: [usize; 4] = [128, 256, 512, BATCH_TOKENS];
+
+/// The fewest and the most steps of a run without `--steps`.
+const STEPS: (u64, u64) = (60, 1500);
+
+/// How many times a run tests the model on the examples kept aside, besides
+/// the test before the first step.
+const TESTS: u64 = 5;
+
+/// The steps for `n` examples: they read twice as many as there are.
+/// Training picks them at random.
+pub fn steps_for(n: usize) -> u64 {
+    let steps = (2 * n).div_ceil(ROWS) as u64;
+    steps.next_multiple_of(TESTS).clamp(STEPS.0, STEPS.1)
+}
+
+/// The rows of `context` tokens in a batch. Each step reads [`ROWS`] in
+/// whole batches.
+pub fn batch(context: usize) -> usize {
+    match BATCH_TOKENS / context {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        _ => ROWS,
+    }
+}
+
+/// Puts the files of the model in `from` in the folder of a run, which
+/// needs them for as long as it is used. A second name for the weights takes
+/// no space, and they stay when the first is deleted or downloaded again. On
+/// another disk they are copied.
+pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
+    crate::copy_model_files(from, dir)?;
+    for name in hub::weight_files(from)? {
+        // Hugging Face's library keeps links itself.
+        let file = from.join(&name);
+        let file = file
+            .canonicalize()
+            .map_err(|e| crate::file_error(&file, &e))?;
+        let to = dir.join(&name);
+        std::fs::hard_link(&file, &to)
+            .or_else(|_| std::fs::copy(&file, &to).map(|_| ()))
+            .map_err(|e| crate::file_error(&to, &e))?;
+    }
+    Ok(())
+}
+
+/// The tokens of each of `chats` with the chat template of the tokenizer at
+/// `path`.
+pub fn lengths(path: &Path, chats: &[Conversation]) -> Result<Vec<usize>, String> {
+    let tk = Tokenizer::read(path)?;
+    let template = Template::find(path, &tk)?;
+    (chats.iter())
+        .map(|c| Ok(template.tokens(&tk, &c.messages, &c.tools, false)?.0.len()))
+        .collect()
+}
+
+/// A row of T tokens trains on T + 1, as each is guessed from those
+/// before it.
+pub fn context_of(lengths: &[usize]) -> (usize, usize) {
+    let longest = lengths.iter().copied().max().unwrap_or(0);
+    let t = CONTEXTS.into_iter().find(|t| longest <= t + 1);
+    let t = t.unwrap_or(BATCH_TOKENS);
+    (t, lengths.iter().filter(|&&n| n > t + 1).count())
+}
+
+/// Puts `to` in the place of `from`, which the program `src` from `path` has
+/// once.
+pub fn swap(src: &mut String, path: &str, from: &str, to: &str) -> Result<(), String> {
+    match src.matches(from).count() {
+        1 => {
+            *src = src.replace(from, to);
+            Ok(())
+        }
+        _ => Err(format!("{path} has no line `{}`", from.trim())),
+    }
+}
+
+/// Makes each step of the program at `path` read `n` batches, which takes
+/// the memory of one, and tests it on the examples kept aside before the
+/// first of `steps` steps, after the last and a few times between.
+pub fn set_up(path: &str, n: usize, steps: u64) -> Result<(), String> {
+    let at = |e: std::io::Error| crate::file_error(Path::new(path), &e);
+    let mut src = std::fs::read_to_string(path).map_err(at)?;
+    let mut swap = |from: &str, to: &str| swap(&mut src, path, from, to);
+    swap(
+        "\n  eval      every 50 ",
+        &format!("\n  eval      every {} ", steps.div_ceil(TESTS)),
+    )?;
+    let accumulate = match n {
+        1 => String::new(),
+        n => format!("\n  accumulate {n};"),
+    };
+    swap(
+        "\n  steps     200;",
+        &format!("{accumulate}\n  steps     {steps};"),
+    )?;
+    std::fs::write(path, src).map_err(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_hold_the_longest_example() {
+        assert_eq!(context_of(&[5, 129]), (128, 0));
+        assert_eq!(context_of(&[5, 130]), (256, 0));
+        assert_eq!(context_of(&[1025]), (1024, 0));
+        assert_eq!(context_of(&[1026, 3, 4000]), (1024, 2));
+        for t in CONTEXTS {
+            assert_eq!(batch(t), (BATCH_TOKENS / t).min(ROWS));
+        }
+        assert_eq!((batch(300), batch(4096)), (2, 1));
+    }
+}

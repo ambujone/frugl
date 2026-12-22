@@ -2,8 +2,8 @@
 //! aside, before the training and after it, and how many are right if they
 //! can be right or wrong.
 
-use super::run::BATCH_TOKENS;
 use crate::right::{are_labels, most_common, plain, question, reply_tokens, shown};
+use crate::tune::BATCH_TOKENS;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, Template, Tokenizer, Trainer};
 use std::path::Path;
