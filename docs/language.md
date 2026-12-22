@@ -661,8 +661,10 @@ it is can leave it out.
 
 The body is elementwise. The compiler checks it with every value as a
 scalar, so `g[0]` is an error, and so is a reduction such as `sum(g * g)`:
-`step` sees one element at a time and cannot compute a norm. To clip by
-the norm of all gradients, use the `clip_grad_norm` clause of the
+`step` sees one element at a time and cannot compute a norm. A `step` that
+gives its param a type sees the whole param, as
+[Muon](#optimizers-that-see-the-whole-param) does. To clip by the norm of
+all gradients, use the `clip_grad_norm` clause of the
 [train block](#the-train-block). `g` is then the clipped gradient.
 
 A value that depends only on `t` and the hyperparameters is computed once
@@ -681,6 +683,80 @@ optimizer SGD(lr: f32) {
   }
 }
 ```
+
+### Optimizers that see the whole param
+
+Muon makes the update of a weight matrix nearly orthogonal. It needs the
+whole matrix, so its `step` gives its param a type:
+
+```
+// Muon (Keller Jordan, 2024): momentum, then 5 Newton-Schulz steps that
+// turn the update into a nearly orthogonal matrix of the same shape.
+optimizer Muon(lr: f32, mu: f32 = 0.95, wd: f32 = 0.0) {
+  state m = zeros;
+  step[M, N](p: f32[M, N], g, t) {                     // typed: sees the whole matrix
+    m = mu * m + (1.0 - mu) * g;
+    let u = (1.0 - mu) * g + mu * m;                   // Nesterov
+    var x = u / (sqrt(sum(u * u)) + 1e-7);             // Frobenius norm 1
+    for i in 0..5 {
+      let a = x @ x.T;
+      x = 3.4445 * x + (-4.7750 * a + 2.0315 * (a @ a)) @ x;
+    }
+    p = p - lr * (sqrt(max(1.0, 1.0 * M / N)) * x + wd * p);
+  }
+}
+```
+
+Muon is for the weight matrices of the layers. A group gives it to them
+and AdamW updates the embeddings, the head, the norms and the biases:
+
+```
+  optimizer AdamW(lr = 3e-3, wd = 0.1) with Muon(lr = 0.02) for qkv_w, attn_w, fc_w, proj_w;
+```
+
+[examples/muon/muon.frugl](../examples/muon/muon.frugl) is the tiny GPT
+with these lines. The optimizer takes 13 lines.
+
+- `step[M, N](p: f32[M, N], g, t)` declares shape variables and the type
+  of the param as the signature of a [function](#functions) does. `..N`
+  works too. The gradient and every state have the type of the param and
+  `t` is an `f32` scalar. Only the param takes a type.
+- The compiler lowers the body for each type of param that the optimizer
+  updates. In the body `M` and `N` are compile-time integers, so
+  `1.0 * M / N` is a number and `sqrt(max(1.0, 1.0 * M / N))` is folded.
+- The body may use what a function body may: `@`, `.T`, the reductions,
+  `reshape`, `permute` and loops of a fixed count. `dropout`, `shift`,
+  `concat` and the recurrences are not allowed in any `step`.
+- A stacked param such as `qkv_w: f32[L, 3*C, C]` that the model reads one
+  layer at a time as `m.qkv_w[l]` is [split](#what-the-planner-sees) into one
+  param for each layer. The step then sees one layer, `f32[3*C, C]`.
+- A param whose type the step does not take is an error that names it:
+
+```
+muon.frugl:94:94: error: optimizer `Muon` cannot update param `lnf_w` of type f32[32]: argument `p` of `Muon` must have rank 2, got f32[32]
+ 94 |   optimizer AdamW(lr = 3e-3, wd = 0.1) with Muon(lr = 0.02) for qkv_w, attn_w, fc_w, proj_w, lnf_w;
+    |                                                                                              ^^^^^
+muon.frugl:77:17: note: parameter declared here as `p: f32[M, N]`
+ 77 |   step[M, N](p: f32[M, N], g, t) {                     // typed: sees the whole matrix
+    |                 ^^^^^^^^^
+  = note: leave `lnf_w` out of the params of `Muon` to update it with another optimizer
+```
+
+A stacked param is split when the step is built, after `frugl check`. So
+`frugl check` takes `ln1_w: f32[L, C]` as a matrix and `frugl train`
+reports that the step does not take one of its layers, `f32[C]`.
+
+Keller Jordan's Muon turns a matrix that is taller than wide before the
+iterations, so that `x @ x.T` is the smaller product. It computes in bf16.
+This one iterates on the matrix as it is, in f32. The result is
+the same up to rounding, but `x @ x.T` of a tall matrix such as `fc_w`
+costs more. The interpreter, the C backend and the CUDA backend run such a
+step. The Metal backend refuses it for now and says to use another backend.
+
+With the portable GEMM the C step gives the bits of the interpreter. A GEMM
+library such as OpenBLAS adds the products in another order. Newton-Schulz
+scales up the small singular values of the update by about 3.4 in each
+iteration, so these differences grow more than they do in a step of AdamW.
 
 ## The train block
 
@@ -830,6 +906,18 @@ param is an error and so is a param in two groups. `frugl check` lists
 the params of each group. A group that gives a runtime hyperparameter a
 value reads it from its own runtime scalar, such as `lr.2` in the second
 group.
+
+**`with OPTIMIZER(ARGS) for PARAMS`** gives some params another optimizer,
+as Muon above. Its arguments are its own and do not mix with those of the
+call. Every runtime hyperparameter of such a group has its own runtime
+scalar, such as `lr.1` in the first group. Its `step` reads the step
+number of the train block's optimizer. Groups of both kinds can follow
+each other, as in `with Muon(lr = 0.02) for fc_w, proj_w with wd = 0 for *_b`.
+`frugl check` names the optimizer of such a group:
+
+```
+  group 1 with Muon: qkv_w, attn_w, fc_w, proj_w
+```
 
 **`freeze PARAMS;`** keeps some params as they are, as `requires_grad =
 False` does in PyTorch. It picks params by name as a group does:
@@ -1012,8 +1100,7 @@ Data and training:
 - `dropout` is the only random op in the graph. Other randomness is
   limited to initializers, to the choice and order of the training data and to
   the replies that a program with a `reward` clause draws.
-- One optimizer for all params. A `with` group changes its arguments,
-  not its `step`.
+- A `step` that sees the whole param does not run on Metal yet.
 - No learning rate schedule beyond what `step` can compute from `t`.
 - No metrics other than the loss, or the mean reward with a `reward`
   clause. `frugl score` counts right answers after the training.
