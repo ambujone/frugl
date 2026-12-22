@@ -11,6 +11,10 @@ a model or a dataset first. Their guide link has the download.
   names and makes up new ones. It is short because it uses the
   [parts that come with frugl](https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl).
   `frugl train examples/names/names.frugl --save names.bin`
+- [muon](muon/muon.frugl): the tiny GPT trained with Muon, an optimizer
+  written in the program that multiplies matrices in its step. AdamW
+  updates the embeddings, the norms and the biases.
+  `frugl train examples/muon/muon.frugl`
 - [mlp](mlp.fgir): a two-layer MLP as Graph IR with a hand-written
   backward pass.
   `frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5`

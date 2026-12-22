@@ -7,7 +7,10 @@
 
 mod support;
 
-use frugl_autodiff::{Optimizer, build_step, build_template_step, hvp, split_params, vjp};
+use frugl_autodiff::{
+    Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
+    hvp, split_params, vjp,
+};
 use frugl_codegen_c::{GemmLib, Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
@@ -95,7 +98,7 @@ fn run_c(
     feed: &Path,
     expect: &[(String, Vec<f64>)],
     gemm: GemmImpl,
-    portable: f64,
+    (portable, library): (f64, f64),
 ) -> Errors {
     let n = case.name;
     let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
@@ -106,7 +109,7 @@ fn run_c(
     errors(&got, expect, |what, i, cv, rv, e| {
         let (bound, tol) = match gemm {
             GemmImpl::Portable => (e.elem, portable),
-            GemmImpl::Accelerate | GemmImpl::Cblas => (e.norm, TOL),
+            GemmImpl::Accelerate | GemmImpl::Cblas => (e.norm, library),
         };
         assert!(
             bound <= tol,
@@ -124,6 +127,12 @@ fn check(case: Case) {
 /// [`check`] with each element within `portable` of the interpreter's with
 /// the portable GEMM: 0 for the same bits.
 fn check_within(case: Case, portable: f64) {
+    check_bounds(case, portable, TOL)
+}
+
+/// [`check_within`] with the error of a GEMM library within `library` of
+/// the tensor's max.
+fn check_bounds(case: Case, portable: f64, library: f64) {
     if !have_cc() {
         eprintln!("{}: skipped, no `cc` found", case.name);
         return;
@@ -168,7 +177,7 @@ fn check_within(case: Case, portable: f64) {
     for gemm in gemms {
         let err = {
             let _slot = slot();
-            run_c(&dir, &p, &case, &feed, &expect, gemm, portable)
+            run_c(&dir, &p, &case, &feed, &expect, gemm, (portable, library))
         };
         eprintln!(
             "{}: {} kernels, {} steps, {gemm:?} GEMM: max relative error {:.1e} per element, {:.1e} to tensor max",
@@ -192,6 +201,46 @@ fn mlp_trains_like_the_interpreter() {
         int_bounds: &[],
         scalars: &[("lr", 0.1)],
     });
+}
+
+/// The step of examples/muon: Muon multiplies matrices in the update of the
+/// weight matrices and AdamW updates the other params. C gives the
+/// interpreter's bits with the portable GEMM.
+#[test]
+fn muon_trains_like_the_interpreter() {
+    let m = frugl_front::compile(include_str!("../../../examples/muon/muon.frugl")).unwrap();
+    let opt = m.step.unwrap();
+    let group = &opt.groups[0];
+    assert_eq!(group.optimizer, "Muon");
+    let muon = Template::At {
+        name: &group.optimizer,
+        steps: &group.at,
+    };
+    let groups = [(&group.params[..], muon)];
+    let each = Template::Each(&opt.graph);
+    let step = build_template_step_with(&m.graph, "loss", each, &groups, &StepOptions::default())
+        .unwrap()
+        .graph;
+    assert!(
+        (step.nodes.iter())
+            .any(|n| n.origin.phase == Phase::Update && matches!(n.op, Op::MatMul { .. })),
+        "the update multiplies no matrices"
+    );
+    // Newton-Schulz scales the small singular values of the update up by
+    // about 3.4 in each of its 5 iterations, so a library that sums in
+    // another order moves the update more than it moves a gradient.
+    check_bounds(
+        Case {
+            name: "muon",
+            src: Box::leak(text::print(&step).into_boxed_str()),
+            steps: 4,
+            seed: 5,
+            int_bounds: &[("idx", 30), ("tgt", 30)],
+            scalars: &[("lr", 3e-3), ("lr.1", 0.02), ("t", 1.0)],
+        },
+        0.0,
+        5e-3,
+    );
 }
 
 #[test]
