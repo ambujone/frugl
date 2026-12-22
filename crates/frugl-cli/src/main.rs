@@ -1,5 +1,5 @@
 use frugl_front::edit_distance;
-use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage, unknown_option};
+use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -146,7 +146,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "fit" => return fit::command(path, &args[2..]),
         "chat" => return chat::chat(path, &args[2..]),
         "serve" => return serve::command(path, &args[2..]),
-        "download" => return download(path, &args[2..]),
+        "download" => return hub::download(path, &args[2..]),
         _ => {}
     }
     let frugl = path.ends_with(".frugl");
@@ -222,14 +222,4 @@ fn list(items: &[&str]) -> String {
         [a] => a.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-/// `frugl download MODEL`: downloads the model's files unless they are in
-/// the cache and prints their directory.
-fn download(path: &str, args: &[String]) -> Result<(), String> {
-    if let Some(a) = args.first() {
-        return Err(unknown_option("download", a));
-    }
-    println!("{}", hub::local(path, hub::Need::Model)?);
-    Ok(())
 }
