@@ -5,6 +5,7 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use frugl_train::Device;
 use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage, unknown_option};
+use program::{program_dir, step_weights, training_step, warn_peek};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,6 +25,7 @@ mod kinds;
 mod lock;
 mod partner;
 mod pictures;
+mod program;
 mod right;
 mod score;
 mod serve;
@@ -145,45 +147,10 @@ fn run(args: &[String]) -> Result<(), String> {
         "download" => return download(path, &args[2..]),
         _ => {}
     }
-    let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
-    let compile_source = || -> Result<(String, Module), String> {
-        let src = source()?;
-        match frugl_front::compile(&src) {
-            Ok(m) => Ok((src, m)),
-            Err(errs) => {
-                eprint!("{}", frugl_front::render_all(&errs, path, &src));
-                let s = if errs.len() == 1 { "" } else { "s" };
-                Err(format!(
-                    "could not compile `{path}` ({} error{s})",
-                    errs.len()
-                ))
-            }
-        }
-    };
-    let compile = || compile_source().map(|(_, m)| m);
-    // A program to train, sample or export, which needs a train block.
-    let program = || -> Result<(String, Module), String> {
-        let (src, m) = compile_source()?;
-        match m.train {
-            Some(_) => Ok((src, m)),
-            None => Err(format!("`{path}` has no train block")),
-        }
-    };
     let frugl = path.ends_with(".frugl");
-    let load = || -> Result<Graph, String> {
-        if frugl {
-            return Ok(compile()?.graph);
-        }
-        if !path.ends_with(".fgir") {
-            return Err(format!(
-                "`{cmd}` needs a .frugl program or a .fgir graph, got `{path}`"
-            ));
-        }
-        text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
-    };
     match cmd {
         "check" if frugl => {
-            let (src, m) = compile_source()?;
+            let (src, m) = program::compile_source(path)?;
             kinds::check_lines(&m, program_dir(path), None, None)?;
             let g = &m.graph;
             let elems: u128 = g.params.iter().map(|p| p.ty.elems() as u128).sum();
@@ -222,7 +189,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "lower" => {
-            let m = compile()?;
+            let m = program::compile(path)?;
             if m.train.is_none() {
                 return Err(format!("`{path}` has no train block to lower"));
             }
@@ -237,7 +204,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "check" => {
-            let g = load()?;
+            let g = program::load(cmd, path)?;
             println!(
                 "{path}: ok: {} nodes, {} params, {} states, {} inputs, {} scalars, {} outputs, {} updates",
                 g.nodes.len(),
@@ -251,7 +218,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "print" => {
-            print!("{}", text::print(&load()?));
+            print!("{}", text::print(&program::load(cmd, path)?));
             Ok(())
         }
         "grad" => {
@@ -276,7 +243,7 @@ fn run(args: &[String]) -> Result<(), String> {
                         "a .frugl program uses its own optimizer, --opt is for .fgir".into(),
                     );
                 }
-                let m = compile()?;
+                let m = program::compile(path)?;
                 let s = m
                     .step
                     .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
@@ -287,14 +254,19 @@ fn run(args: &[String]) -> Result<(), String> {
                     .unwrap_or_default();
                 frugl_train::build_step(&m.graph, loss, &s, &o, Default::default())
             } else {
-                build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw)).map(|s| s.graph)
+                build_step(
+                    &program::load(cmd, path)?,
+                    loss,
+                    opt.unwrap_or_else(Optimizer::adamw),
+                )
+                .map(|s| s.graph)
             };
             let step = step.map_err(|e| e.to_string())?;
             print!("{}", text::print(&step));
             Ok(())
         }
         "run" => {
-            let g = load()?;
+            let g = program::load(cmd, path)?;
             let mut opts = RunOpts {
                 f32: false,
                 seed: 0,
@@ -376,7 +348,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
-                let m = program()?.1;
+                let m = program::program(path)?.1;
                 kinds::check_lines(&m, program_dir(path), None, None)?;
                 let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
                 let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
@@ -387,14 +359,14 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             let weights = |m: &Module| step_weights(weights, m, device);
             let (g, own, allow) = if frugl {
-                let m = compile()?;
+                let m = program::compile(path)?;
                 kinds::check_lines(&m, program_dir(path), None, None)?;
                 let weights = weights(&m);
                 let (g, t, s) = training_step(path, m, weights)?;
                 println!("{path}: training step with {}", s.optimizer);
                 (g, t.budget, t.allow)
             } else {
-                (load()?, None, Vec::new())
+                (program::load(cmd, path)?, None, Vec::new())
             };
             let budget = budget.unwrap_or(own);
             let (allow, notes) = frugl_plan::Allow::of(&allow);
@@ -405,7 +377,7 @@ fn run(args: &[String]) -> Result<(), String> {
             // step takes outside the arena, as for frugl train.
             let outside = match device {
                 Device::Cuda => {
-                    let m = compile()?;
+                    let m = program::compile(path)?;
                     frugl_train::Trainer::for_plan(&m, weights(&m))
                         .and_then(|mut t| {
                             t.f16_matmuls = matmul == Some(true);
@@ -426,7 +398,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 println!("{}", on_cuda(fit.total_bytes(), outside));
             }
             if let Some(rows) = rows {
-                let m = compile()?;
+                let m = program::compile(path)?;
                 let p = frugl_train::Trainer::for_plan(&m, weights(&m))
                     .and_then(|t| t.plan_rows(&fit, rows))
                     .map_err(|e| format!("{path}: {e}"))?;
@@ -449,7 +421,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "build" if frugl => {
-            let m = compile()?;
+            let m = program::compile(path)?;
             let weights = step_weights(None, &m, Device::Cpu);
             let (g, t, s) = training_step(path, m, weights)?;
             // The driver counts the steps in the optimizer's step number,
@@ -473,9 +445,16 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
-        "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
+        "build" => build(
+            path,
+            &program::load(cmd, path)?,
+            None,
+            &[],
+            Vec::new(),
+            &args[2..],
+        ),
         "train" | "sample" | "score" | "export" if frugl => {
-            let (src, m) = program()?;
+            let (src, m) = program::program(path)?;
             let run = match cmd {
                 "train" => train,
                 "sample" => sample,
@@ -486,50 +465,6 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
     }
-}
-
-/// Warns if the model of program `m`, read from `src` at `path`, sees what it
-/// has to guess.
-fn warn_peek(path: &str, src: &str, m: &Module) {
-    if let Some(d) = frugl_train::peek(m, src) {
-        eprint!("{}", d.render_warning(path, src));
-    }
-}
-
-/// The weights that a training step of `m` on `device` keeps its frozen
-/// params in: `given` by `--weights`, or as the program's `store DTYPE for
-/// frozen` says, or in bf16. A CUDA step multiplies in f16, by f16 weights
-/// as they are stored and by bf16 ones after unpacking them, so there the
-/// default is f16.
-fn step_weights(
-    given: Option<frugl_train::Weights>,
-    m: &Module,
-    device: Device,
-) -> frugl_train::Weights {
-    let stores = m.train.as_ref().is_some_and(|t| t.frozen_dtype.is_some());
-    given.unwrap_or_else(|| match device {
-        Device::Cuda if !stores => frugl_train::Weights::F16,
-        _ => frugl_train::Weights::of(m),
-    })
-}
-
-/// The training step of program `m` at `path`, its train block and its
-/// optimizer. The step stores frozen params as `weights`.
-fn training_step(
-    path: &str,
-    m: Module,
-    weights: frugl_train::Weights,
-) -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
-    let t = m
-        .train
-        .ok_or_else(|| format!("`{path}` has no train block"))?;
-    let s = m
-        .step
-        .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-    let o = frugl_train::step_options(&t);
-    let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
-        .map_err(|e| format!("{path}: {e}"))?;
-    Ok((step, t, s))
 }
 
 /// `frugl parts`: the parts that come with frugl, or the source of one.
@@ -1069,11 +1004,6 @@ fn check_files(
         Some(hint) => format!("{count}. {hint}"),
         None => count,
     })
-}
-
-/// The directory that a program's file names are relative to.
-fn program_dir(path: &str) -> &Path {
-    Path::new(path).parent().unwrap_or(Path::new("."))
 }
 
 fn have_cc() -> bool {
