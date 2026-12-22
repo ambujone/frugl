@@ -1,5 +1,8 @@
 //! `frugl export`: a trained model as a file that other programs read.
 
+mod check;
+mod llama;
+
 use crate::chat::CHAT_TEMPERATURE;
 use crate::help::unknown_option;
 use crate::options::{Common, parse_weights};
@@ -12,6 +15,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
     let (mut bf16, mut modelfile, mut system) = (None, None, None);
+    let mut check = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -33,6 +37,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 })
             }
             "--gguf" => gguf = true,
+            "--check" => {
+                let file = rest.as_slice().first().filter(|f| !f.starts_with('-'));
+                check = Some(file.map(Path::new));
+                if file.is_some() {
+                    rest.next();
+                }
+            }
             _ => return Err(unknown_option("export", a)),
         }
     }
@@ -52,6 +63,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     if system.is_some() && modelfile.is_none() {
         return Err("--system goes with --modelfile".into());
+    }
+    if check.is_some() && !gguf {
+        return Err("--check goes with --gguf".into());
     }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
@@ -83,6 +97,8 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             Ok::<_, String>((path, text))
         });
         let modelfile = modelfile.transpose()?;
+        let check = check.map(|file| check::Check::new(file, &model, &t));
+        let check = check.transpose()?;
         for line in t.write_gguf(&params, merge, &model, out)? {
             println!("merged {line}");
         }
@@ -90,6 +106,11 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if let Some((path, text)) = modelfile {
             std::fs::write(path, text).map_err(|e| file_error(path, &e))?;
             println!("wrote {}", path.display());
+        }
+        if let Some(check) = check {
+            // The check reads the params again, for a model that samples.
+            drop(params);
+            check.run(&t, load, out)?;
         }
         return Ok(());
     }
