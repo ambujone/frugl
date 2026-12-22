@@ -16,7 +16,7 @@ use frugl_train::{
     COptions, Checkpoint, Device, Feed, Log, NewOptions, Run, RunOptions, Sampling, Saved,
     SavedData, Trainer, Weights, hf_program,
 };
-use tools::{have_cc, have_metal};
+use tools::{have_cc, have_metal, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT_3M: &str = include_str!("../../../bench/gpt_3m.frugl");
@@ -320,12 +320,9 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
         let (got, want) = (decode(Device::Metal), decode(Device::Cpu));
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-            let largest = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
-            let off = off.fold(0.0, f64::max) / largest;
-            assert!(
-                off <= 1e-3,
-                "{weights:?}, call {at}: off by {off} of {largest}"
-            );
+            let top = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
+            let off = largest(off) / top;
+            assert!(off <= 1e-3, "{weights:?}, call {at}: off by {off} of {top}");
         }
     }
 }

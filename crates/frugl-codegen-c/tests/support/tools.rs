@@ -2,6 +2,7 @@
 //! and elsewhere a CBLAS library. A test whose tool is missing passes with a
 //! note, unless `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails
 //! instead. Test crates of other packages include this file with `#[path]`.
+//! It also has [`largest`], which those crates share.
 
 #![allow(dead_code)]
 
@@ -67,4 +68,14 @@ pub fn cblas() -> Option<GemmLib> {
             None
         }
     }
+}
+
+/// The largest of `errors`, or 0 if there are none. It fails if one is NaN,
+/// which `f64::max` leaves out: a model that computes NaN would else be
+/// within every limit.
+pub fn largest(errors: impl IntoIterator<Item = f64>) -> f64 {
+    errors.into_iter().fold(0.0, |most, e| {
+        assert!(!e.is_nan(), "an error is NaN");
+        most.max(e)
+    })
 }

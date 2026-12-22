@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
+use tools::largest;
 
 mod common;
 use common::{check_gradient, numbers, tensors, value};
@@ -149,7 +150,7 @@ fn lists(j: &Json, name: &str) -> Vec<Vec<u32>> {
 
 fn largest_diff(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len());
-    (a.iter().zip(b)).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+    largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
 }
 
 fn f64s(v: Vec<f32>) -> Vec<f64> {
@@ -489,7 +490,7 @@ fn gpu_steps_train_as_the_interpreter() {
             let run = t.run_c(&c, start(), |_| {}).unwrap();
             let apart = (run.losses.iter().zip(&want)).map(|(a, b)| (a - b).abs() / b.abs());
             let apart: Vec<f64> = apart.collect();
-            let worst = apart.iter().copied().fold(0.0, f64::max);
+            let worst = largest(apart.iter().copied());
             println!(
                 "{weights:?} on {device:?}: losses within {worst:.1e}, the first {:.1e}",
                 apart[0]

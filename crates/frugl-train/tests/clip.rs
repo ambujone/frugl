@@ -10,7 +10,7 @@ mod tools;
 
 use frugl_interp::{Env, Float};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::have_cc;
+use tools::{have_cc, largest};
 
 /// An embedding, one tanh layer and a tied head. `wte` has more than 4096
 /// values, so its sum of squares is added in two levels.
@@ -192,7 +192,7 @@ fn probes<F: Float>(t: &Trainer, env: &Env<F>) -> Vec<[f64; 7]> {
 fn error<F: Float>(t: &Trainer, env: &Env<F>, want: &[[f64; 7]; 3]) -> f64 {
     let got = probes(t, env);
     let pairs = got.iter().flatten().zip(want.iter().flatten());
-    pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+    largest(pairs.map(|(a, b)| (a - b).abs()))
 }
 
 /// One step of the model with the train clauses `grads` on `batches`

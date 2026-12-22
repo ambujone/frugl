@@ -9,7 +9,7 @@ use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{Batch, COptions, Log, Run, RunOptions, Session, Trainer};
-use tools::have_cc;
+use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -59,7 +59,7 @@ fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> [f64; 2] {
     let max = |x: &[f64], y: &[f64]| {
         assert_eq!(x.len(), y.len());
         let d = x.iter().zip(y).map(|(x, y)| (x - y).abs());
-        d.fold(0.0, f64::max)
+        largest(d)
     };
     let (pa, pb): (Vec<f64>, Vec<f64>) = (
         (a.env.params.iter().flatten())

@@ -13,7 +13,7 @@ use frugl_train::{
     Batch, COptions, Device, Draw, Feed, Kv, NewOptions, Rng, RunOptions, Sampled, Sampling, Saved,
     SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
-use tools::{have_cc, have_metal};
+use tools::{have_cc, have_metal, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -939,7 +939,7 @@ fn metal_f16_cache_gives_the_logits_within_rounding() {
         };
         let (want, got) = (run(&f32_), run(&half));
         let top = want.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-        let err = (want.iter().zip(&got)).fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+        let err = largest((want.iter().zip(&got)).map(|(x, y)| (x - y).abs()));
         assert!(err <= 1e-2 * top, "{err} of {top}");
     }
 }
@@ -998,7 +998,7 @@ fn metal_short_prefill_gives_the_logits_of_the_long_one() {
     let mut differ = false;
     for ((got, want), case) in got.iter().zip(&want).zip(cases) {
         let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-        let off = off.fold(0.0, f64::max);
+        let off = largest(off);
         assert!(off <= 1e-5, "{case:?}: off by {off}");
         differ |= got != want;
     }
