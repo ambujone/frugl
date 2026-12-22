@@ -63,11 +63,18 @@ pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
             touched[b.index()].push((k, s));
         }
     }
+    let mut output = vec![false; p.buffers.len()];
+    for (_, b) in &p.outputs {
+        output[b.index()] = true;
+    }
     let mut removed = vec![false; p.kernels.len()];
     let mut dropped = Vec::new();
     for c in 0..p.kernels.len() {
         let Some(copy) = copy_of(p, c) else { continue };
         res.total += 1;
+        if output[copy.src.index()] {
+            continue;
+        }
         let Some(w) = writer(p, c, &copy, &writers[copy.src.index()]) else {
             continue;
         };
