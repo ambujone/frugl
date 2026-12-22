@@ -8,15 +8,21 @@
 //! keeps the conversation of the last request in the KV cache, so a
 //! request that continues it is read only from where it differs.
 
+use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
+use crate::help::unknown_option;
 use crate::http::{Foreign, HttpError, Request, read_request, respond};
+use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
 use crate::pictures::{self, Eyes};
+use crate::train::missing_line;
+use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Draw, End, Lead, Logits, Message, Picture, Read, Rng, Role, Template, Tokenizer,
-    ToolCall, Utf8, log_softmax, message_of, tools_of,
+    Context, Device, Draw, End, Lead, Logits, Message, Picture, Read, Rng, Role, Template,
+    Tokenizer, ToolCall, Utf8, log_softmax, message_of, tools_of,
 };
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -898,6 +904,334 @@ fn answer(
         started.elapsed().as_secs_f64(),
         if gone { ", the client left" } else { "" }
     );
+}
+
+/// The port of `frugl serve`.
+const SERVE_PORT: u16 = 8080;
+
+/// `frugl serve`: OpenAI's chat completions API on 127.0.0.1 with the
+/// model of a Hugging Face directory or of a program.
+pub fn command(path: &str, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = CHAT_TEMPERATURE;
+    let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
+    // Pictures take memory, so only a server that is asked to reads them.
+    let mut image_tokens = 0;
+    let mut draw = frugl_train::Draw::new(o.temperature, 0);
+    let mut with_stdin = false;
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--port" => {
+                let v = rest.next().ok_or("--port needs a number")?;
+                port = v.parse().map_err(|_| format!("bad --port `{v}`"))?;
+            }
+            "--context" => match num("--context", rest.next())? {
+                0 => return Err("--context must be a positive integer".into()),
+                n => context = Some(n as usize),
+            },
+            "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
+            "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--stop-with-stdin" => with_stdin = true,
+            "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
+            "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
+            "--min-p" => draw.min_p = fraction("--min-p", rest.next())?,
+            _ => return Err(unknown_option("serve", a)),
+        }
+    }
+    if with_stdin {
+        stop_with_stdin();
+    }
+    draw.temperature = o.temperature;
+    draw.check()
+        .map_err(|e| format!("{e}, see `frugl help serve`"))?;
+    if o.prompt.is_some() || o.data.is_some() {
+        return Err(
+            "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
+        );
+    }
+    o.pick_backend(false);
+    o.check_backend()?;
+    // Before loading the weights, pick what fits or refuse the model. A
+    // model given by its id is refused before its weights download.
+    let mut fitted = None;
+    let arg = path;
+    let path = &hub::local_checked(path, hub::Need::Model, |dir| {
+        fitted = Some(fit_serving(dir, &o, context, budget, image_tokens, false)?);
+        Ok(())
+    })?;
+    let (m, chunk, notes) = match fitted {
+        Some(f) => f,
+        None => fit_serving(path, &o, context, budget, image_tokens, true)?,
+    };
+    let weights = o.sampling_weights(&m.module);
+    o.load = Some(&m.load);
+    let tokenizer = (m.tokenizer.as_deref()).expect("only frugl chat runs without a tokenizer");
+    o.tokenizer = Some(tokenizer);
+    let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    t.set_kv(&m.module, chunk, o.device().kv_cache())?;
+    let tk = t.tokenizer().unwrap();
+    let template = frugl_train::Template::find(tokenizer, tk)?;
+    let stops = template.stops(tk)?;
+    eprintln!("{notes}");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        let hint = match e.kind() {
+            std::io::ErrorKind::AddrInUse => {
+                ". Pick another port with --port N, or any free one with --port 0"
+            }
+            _ => "",
+        };
+        format!("127.0.0.1:{port}: {}{hint}", frugl_train::io_message(&e))
+    })?;
+    let port = listener.local_addr().map_or(port, |a| a.port());
+    let params = t.open_from(&m.load)?;
+    if let Some(line) = missing_line(&t, &params) {
+        eprintln!("note: {line}");
+    }
+    let named = Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| path.into());
+    // A model given by its id has the id's name, though Hugging Face's
+    // cache names its directory by a commit.
+    let id = match named.is_dir() {
+        _ if path != arg => Path::new(arg).file_name(),
+        true => named.file_name(),
+        false => named.file_stem(),
+    };
+    let model = Model {
+        id: id.map_or("frugl".into(), |n| n.to_string_lossy().into_owned()),
+        tk,
+        template: &template,
+        stops,
+        draw,
+        seed: o.seed,
+        // A program sets its own context.
+        longest: match named.is_dir() {
+            true => longest_context(path)?.unwrap_or(usize::MAX),
+            false => t.shape[1],
+        },
+        eyes: m.eyes,
+    };
+    let mut context = t.context(o.device());
+    let run = |logits: &mut frugl_train::Logits, cache: bool| {
+        if !cache {
+            eprintln!(
+                "note: this model has no KV cache, so every token runs the whole forward model"
+            );
+        }
+        eprintln!(
+            "serving {} at http://127.0.0.1:{port}/v1, Ctrl-C stops it",
+            model.id
+        );
+        serve(&listener, &model, &mut context, logits, cache)
+    };
+    if o.backend != Some(Backend::Interp) {
+        let sampler = o.build_sampler(&t, weights)?;
+        t.with_sampler(&sampler, params, o.seed, run)
+    } else {
+        let mut params = params.read()?;
+        t.store_weights(&mut params, weights);
+        let start = frugl_train::RunOptions {
+            from: Some(params),
+            seed: o.seed,
+            ..Default::default()
+        };
+        t.with_env(&t.start_env::<f32>(start)?, run)
+    }
+}
+
+/// Ends this process when stdin closes. A program that holds the other end
+/// cannot leave this one behind, even if it is killed.
+fn stop_with_stdin() {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+}
+
+/// The model that `frugl serve` runs, the tokens its prefill reads at once
+/// and what to say about them. A model directory without `--context` gets
+/// the longest context of [`fit::contexts`] that fits in `budget`, or in
+/// [`serve_budget`] without one, with pictures of up to `image_tokens` tokens
+/// if the model reads them. Fails if the model does not fit. A model
+/// directory needs its weights only if `need_weights`.
+fn fit_serving(
+    path: &str,
+    o: &Common,
+    context: Option<usize>,
+    budget: Option<Option<u64>>,
+    image_tokens: usize,
+    need_weights: bool,
+) -> Result<(ChatModel, usize, String), String> {
+    let device = o.device();
+    let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
+    let limit = budget.limit;
+    let dir = Path::new(path).is_dir();
+    // A program has its own context and takes none.
+    let find = |t: usize| {
+        let context = if dir { Some(t) } else { context };
+        ChatModel::find("serve", path, o, context, image_tokens, need_weights)
+    };
+    let plan = |m: &ChatModel, w: frugl_train::Weights, chunk: usize| {
+        frugl_train::plan_sampling_by(&m.module, device.target(), w, chunk, device.kv_cache())
+            .map_err(|e| format!("{}: {e}", m.program))
+    };
+    // What reading pictures takes next to the text model with `t` tokens.
+    let first = find(context.unwrap_or(fit::SHORTEST))?;
+    let weights = o.sampling_weights(&first.module);
+    let eyes = first.eyes.ok();
+    let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
+    let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
+    let bytes =
+        |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.total_bytes() + seeing(t));
+    let (contexts, longest) = match context {
+        Some(t) => (vec![t], None),
+        None if dir => {
+            let longest = longest_context(path)?;
+            let most = match (longest, limit) {
+                (Some(n), Some(_)) => n,
+                (n, _) => n.map_or(fit::UNKNOWN, |n| n.min(fit::UNKNOWN)),
+            };
+            (fit::contexts(most), Some(longest))
+        }
+        None => {
+            let p = plan(&find(0)?, weights, fit::SHORTEST)?;
+            (vec![p.context], None)
+        }
+    };
+    let fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
+    let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
+    let m = find(t)?;
+    let p = plan(&m, weights, chunk)?;
+    let (mut summary, total) = (p.summary(), p.total_bytes() + seeing(t));
+    if seeing(t) > 0 {
+        let sizes = [seeing(t), total].map(frugl_plan::fmt_bytes);
+        summary += &format!(". With {} to read pictures it takes {}", sizes[0], sizes[1]);
+    }
+    let Some(b) = limit.filter(|_| fitted.is_none()) else {
+        let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
+        let mut notes = format!("memory plan: {summary}{fits}");
+        if let Some(longest) = longest {
+            let why = fit::why(t, longest, limit.is_some());
+            notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
+        }
+        return Ok((m, chunk, notes));
+    };
+    let even = match longest {
+        Some(_) => format!(" even with a context of {t} tokens"),
+        None => String::new(),
+    };
+    // Only a context that the user set can be shorter.
+    let shorter = match context {
+        Some(t) if dir => fit::halves(t),
+        _ => Vec::new(),
+    };
+    let mut s = format!(
+        "the model does not fit in {}{even}: {summary}, over by {}",
+        budget.text(b),
+        frugl_plan::fmt_bytes(total - b)
+    );
+    s += &fit::smaller(b, t, &shorter, weights, bytes)?;
+    if seeing(t) > 0 && total - seeing(t) <= b {
+        s += "\n  without --image-tokens it fits, and reads no pictures";
+    }
+    if total <= budget.most {
+        s += "\n  --budget SIZE sets another limit";
+    }
+    Err(s)
+}
+
+/// The most tokens that the model in directory `dir` takes, if its config
+/// says so.
+pub fn longest_context(dir: &str) -> Result<Option<usize>, String> {
+    let config = Path::new(dir).join("config.json");
+    frugl_train::hf_longest(&model_config("serve", &config)?)
+        .map_err(|e| format!("{}: {e}", config.display()))
+}
+
+/// The number `v` of option `name`, from 0 to 1.
+fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
+    let v = v.ok_or_else(|| format!("{name} needs a value"))?;
+    v.parse()
+        .ok()
+        .filter(|p| (0.0..=1.0).contains(p))
+        .ok_or_else(|| format!("bad {name} `{v}`, it must be from 0 to 1"))
+}
+
+/// The memory that `frugl serve` fits a model in on `device` without
+/// `--budget`. On a CUDA GPU it is [`fit::Budget::cuda`]. Elsewhere it is 3/4 of
+/// this computer's memory, or on a Mac's GPU its largest buffer if that is
+/// less, since a larger plan does not run there.
+pub fn serve_budget(device: Device) -> fit::Budget {
+    if device == Device::Cuda {
+        return match frugl_train::cuda_memory() {
+            Ok((free, _)) => fit::Budget::cuda(free),
+            Err(e) => {
+                eprintln!("note: {e}, so frugl cannot check that the model fits on the GPU");
+                fit::Budget::given(None)
+            }
+        };
+    }
+    let buffer = match device {
+        Device::Metal => frugl_train::metal_max_buffer().ok(),
+        _ => None,
+    };
+    match (memory_bytes(), buffer) {
+        (m, Some(n)) if m.is_none_or(|m| n < m / 4 * 3) => fit::Budget {
+            limit: Some(n),
+            whence: " (the largest buffer of this Mac's GPU)".into(),
+            most: n,
+        },
+        (Some(m), _) => fit::Budget {
+            limit: Some(m / 4 * 3),
+            whence: format!(" (3/4 of this computer's {})", frugl_plan::fmt_bytes(m)),
+            most: buffer.map_or(m, |n| n.min(m)),
+        },
+        (None, _) => fit::Budget::given(None),
+    }
+}
+
+/// The bytes of memory of this computer, if frugl can tell.
+pub fn memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                old: *mut std::ffi::c_void,
+                old_len: *mut usize,
+                new: *const std::ffi::c_void,
+                new_len: usize,
+            ) -> std::ffi::c_int;
+        }
+        let mut bytes = 0u64;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: hw.memsize is a u64, and `len` is the size of `bytes`.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast(),
+                &mut len,
+                std::ptr::null(),
+                0,
+            )
+        };
+        (rc == 0).then_some(bytes)
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::memory_bytes()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib * 1024)
+    }
 }
 
 #[cfg(test)]

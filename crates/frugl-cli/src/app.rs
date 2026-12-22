@@ -305,8 +305,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         port,
         token: new_token()?,
         dir,
-        limit: crate::serve_budget(Device::Cpu).limit,
-        memory: crate::memory_bytes(),
+        limit: crate::serve::serve_budget(Device::Cpu).limit,
+        memory: crate::serve::memory_bytes(),
         steps,
         state: Mutex::new(State::new(crate::options::have_cc())),
     }));

@@ -661,7 +661,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
              with its files"
         ));
     }
-    let reads = crate::longest_context(&from)?;
+    let reads = crate::serve::longest_context(&from)?;
     if let (Some(t), Some(most)) = (o.context, reads)
         && t > most
     {
