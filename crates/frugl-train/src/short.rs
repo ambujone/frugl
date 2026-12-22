@@ -24,7 +24,7 @@
 
 use crate::kv::reshape_axis;
 use crate::{MASK, Rows, Source, Trainer, replies, step_options};
-use frugl_autodiff::{Template, build_template_step_with};
+use frugl_autodiff::build_template_step_with;
 use frugl_front::Module;
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
 use frugl_plan::{Allow, Fit, fit_for, store_params};
@@ -83,24 +83,16 @@ impl Trainer {
         let (Some(train), Some(opt)) = (&module.train, &module.step) else {
             return Err("the program has no training step".into());
         };
-        let groups: Vec<(&[String], Template)> = (opt.groups.iter())
-            .map(|g| (&g.params[..], Template::Each(&g.graph)))
-            .collect();
+        let (template, groups) = crate::templates(opt);
         let compile = compile_flops(fit.target) * self.step.nodes.len() as f64;
         let runs = steps as f64 * self.accumulate as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
         let step_of = |fwd: &Graph| -> Result<Option<Fit>, String> {
             let options = step_options(train);
-            let step = build_template_step_with(
-                fwd,
-                "loss",
-                Template::Each(&opt.graph),
-                &groups,
-                &options,
-            )
-            .map_err(|e| format!("cannot build the training step: {e}"))?
-            .graph;
+            let step = build_template_step_with(fwd, "loss", template, &groups, &options)
+                .map_err(|e| format!("cannot build the training step: {e}"))?
+                .graph;
             // The params and states are stored as those of the program's
             // step.
             let step = store_params(&step, |p| self.step.params[p].ty.dtype);

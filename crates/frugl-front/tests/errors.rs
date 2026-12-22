@@ -746,6 +746,89 @@ fn train(from: &str, to: &str) -> String {
     TRAIN.replacen(from, to, 1)
 }
 
+/// TRAIN with a second param, a vector, and the optimizer `Norm`, whose
+/// step declares its param's type and sees the whole matrix.
+fn typed(clause: &str) -> String {
+    let opt = "optimizer Norm(lr: f32) { step[R, C](p: f32[R, C], g, t) { \
+               p = p - lr * sqrt(1.0 * R / C) * g / sqrt(sum(g * g)); } }\n";
+    train(
+        "model M { param w: f32[V, V] = normal(1.0); }",
+        "model M { param w: f32[V, V] = normal(1.0); param b: f32[V] = zeros; }",
+    )
+    .replacen("train run", &format!("{opt}train run"), 1)
+    .replacen(
+        "batch.idx], batch.tgt)",
+        "batch.idx] + model.b, batch.tgt)",
+        1,
+    )
+    .replacen("optimizer SGD(lr = 0.1);", clause, 1)
+}
+
+#[test]
+fn typed_steps_and_groups_with_their_own_optimizer() {
+    compile(&typed(
+        "optimizer SGD(lr = 0.1) with Norm(lr = 0.02) for w;",
+    ))
+    .unwrap();
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Norm(lr = 0.02) for w, b;"),
+        "b;",
+        "optimizer `Norm` cannot update param `b` of type f32[5]: argument `p` of `Norm` must have rank 2, got f32[5]",
+    );
+    fails(
+        &typed("optimizer Norm(lr = 0.02);"),
+        "Norm(lr = 0.02)",
+        "optimizer `Norm` cannot update param `b` of type f32[5]",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Nrom(lr = 0.02) for w;"),
+        "Nrom",
+        "unknown optimizer `Nrom`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Norm(rate = 0.02) for w;"),
+        "rate",
+        "optimizer `Norm` has no parameter `rate`, it has `lr`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Norm(wd = 0.02) for w;"),
+        "wd = 0.02",
+        "optimizer `Norm` has no parameter `wd`, it has `lr`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Norm() for w;"),
+        "Norm()",
+        "optimizer `Norm` needs a value for `lr`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1) with Norm(lr = 0.02) for w;").replacen(
+            "step[R, C](p: f32[R, C], g, t)",
+            "step[R, C](p: f32[R, C], g: f32[R, C], t)",
+            1,
+        ),
+        ": f32[R, C], t",
+        "only the param of `step` takes a type: its gradient has the same type and the step number is `f32`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1);").replacen(
+            "step[R, C](p: f32[R, C], g, t)",
+            "step[R, C](p, g, t)",
+            1,
+        ),
+        "R, C](p, g",
+        "the shape variables of `step` need the type of its param, as in `step[R, C](p: f32[R, C], g, t)`",
+    );
+    fails(
+        &typed("optimizer SGD(lr = 0.1);").replacen(
+            "step[R, C](p: f32[R, C]",
+            "step[R](p: f32[R, C]",
+            1,
+        ),
+        "C], g, t)",
+        "unknown name `C`, declare shape variables in brackets: `step[R, C](...)`",
+    );
+}
+
 #[test]
 fn train_blocks() {
     compile(TRAIN).unwrap();
@@ -975,7 +1058,12 @@ fn train_blocks() {
     fails(
         &train("p = p - lr", "let n = sqrt(sum(g * g));\n p = p / n - lr"),
         "sum(g",
-        "`sum` cannot be used in `step`: step runs once per element, so there is nothing to reduce (to clip by the global norm, add `clip_grad_norm 1.0;` to the train block)",
+        "`sum` cannot be used in this `step`: it runs once per element, so there is nothing to reduce (give its param a type to see the whole tensor, as in `step[R, C](p: f32[R, C], g, t)`, or to clip by the global norm add `clip_grad_norm 1.0;` to the train block)",
+    );
+    fails(
+        &train("p = p - lr", "p = p - g @ g.T - lr"),
+        "g @",
+        "`@` cannot be used in this `step`: it runs once per element, give its param a type",
     );
     fails(
         &train("step(p, g, t)", "step(g, p, t)"),

@@ -100,7 +100,7 @@ fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec
     };
     for item in &prog.items {
         match item {
-            Item::Fn(f) => check_fn(&cx, f, &mut errs),
+            Item::Fn(f) => check_fn(&cx, f, "fn", &mut errs),
             Item::Optimizer(o) => check_optimizer(&cx, o, &mut errs),
             Item::Train(t) => {
                 let names = ["model", "batch"].map(String::from).to_vec();
@@ -144,7 +144,11 @@ fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec
     for item in &prog.items {
         let r = match item {
             Item::Fn(f) if is_whole(f) => lower_fn(&cx, f).map(|_| ()),
-            Item::Optimizer(o) => train::lower_step(&cx, o, None, None).map(|_| ()),
+            // A step with a typed param is lowered at the types of the
+            // params it updates, as a generic function is at each call.
+            Item::Optimizer(o) if o.param_ty.is_none() => {
+                train::lower_step(&cx, o, None, None, &train::How::default()).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(d) = r {
@@ -430,7 +434,10 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
 /// first occurrence of a variable must be a whole dim, as in `[I]`. Later
 /// occurrences, including inside expressions like `3*I`, are checked
 /// against the bound value. A pack `..N` must be the first dim.
-fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
+///
+/// `kw` is how the signature starts, `fn` or, for an optimizer's step,
+/// `step`.
+fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) {
     let generic = |n: &str| f.generics.iter().find(|g| g.name.name == n);
     let mut names = HashSet::new();
     let mut packs = Vec::new();
@@ -481,7 +488,10 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
             .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
             .chain(unknown.iter().map(|v| v.to_string()))
             .collect();
-        format!("fn {}[{}](...)", f.name.name, all.join(", "))
+        match kw {
+            "fn" => format!("fn {}[{}](...)", f.name.name, all.join(", ")),
+            _ => format!("{kw}[{}](...)", all.join(", ")),
+        }
     };
     let mut bound: HashSet<String> = HashSet::new();
     // Names already reported, so each gets one error.
@@ -708,8 +718,31 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
             "`step` takes the parameter, its gradient and the step number, as in `step(p, g, t)`",
         ));
     }
-    let scope = names.into_iter().cloned().collect();
-    let mut r = Resolver::new(cx, scope, Vec::new());
+    let mut scope: Vec<String> = names.into_iter().cloned().collect();
+    let mut packs = Vec::new();
+    match o.signature() {
+        Some(sig) => {
+            if !matches!(&sig.params[0].ty.kind, TypeKind::Tensor { dtype: frugl_ir::DType::F32, .. }) {
+                errs.push(Diagnostic::new(
+                    sig.params[0].ty.span,
+                    "the param of `step` must have an `f32` type, as in `p: f32[R, C]`",
+                ));
+            }
+            check_fn(cx, &sig, "step", errs);
+            for g in &o.generics {
+                match g.pack {
+                    true => packs.push(g.name.name.clone()),
+                    false => scope.push(g.name.name.clone()),
+                }
+            }
+        }
+        None if !o.generics.is_empty() => errs.push(Diagnostic::new(
+            o.generics[0].name.span,
+            "the shape variables of `step` need the type of its param, as in `step[R, C](p: f32[R, C], g, t)`",
+        )),
+        None => {}
+    }
+    let mut r = Resolver::new(cx, scope, packs);
     r.step = true;
     r.block(&o.body.stmts, errs);
     let param = o.step_params.first().map(|p| ("param", p));

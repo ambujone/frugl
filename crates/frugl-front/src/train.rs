@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::check::init;
 use crate::diag::{Diagnostic, Span};
-use crate::lower::{Binding, Ctx, Lowerer, Val};
+use crate::lower::{Binding, Ctx, Lowerer, Model, Val};
 use crate::near::did_you_mean;
 use crate::num::Num;
 use frugl_ir::{DType, Graph, Init, NodeId, Op, Persistent, Phase, TensorType};
@@ -107,6 +107,10 @@ pub struct Eval {
 pub struct Step {
     pub optimizer: String,
     pub graph: Graph,
+    /// For a step that declares its param's type, as in `step[R, C](p:
+    /// f32[R, C], g, t)`: the step lowered at each type that its params may
+    /// have, and `graph` is one of them. Empty for an elementwise step.
+    pub at: Vec<Graph>,
     /// Values the `train` block gives to the runtime hyperparameters, such as
     /// `lr = 1e-4`, with those of the groups.
     pub values: Vec<(String, f64)>,
@@ -115,15 +119,22 @@ pub struct Step {
     pub groups: Vec<Group>,
 }
 
-/// Params whose `step` uses other values of the hyperparameters.
+/// Params whose `step` uses other values of the hyperparameters, or
+/// another optimizer.
 #[derive(Clone, Debug)]
 pub struct Group {
+    /// The optimizer of the group: that of the train block or the one it
+    /// names, as in `with Muon(lr = 0.02) for qkv_w`.
+    pub optimizer: String,
     /// The model's params in the group, as declared, in declaration order.
     pub params: Vec<String>,
     /// The step with the group's values, as [`Step::graph`]. A runtime
     /// hyperparameter that the group gives a value is the runtime scalar
-    /// `NAME.K`, for group `K` counted from 1.
+    /// `NAME.K`, for group `K` counted from 1. Every runtime hyperparameter
+    /// of a group with its own optimizer is named so.
     pub graph: Graph,
+    /// The step at each type of its params, as [`Step::at`].
+    pub at: Vec<Graph>,
 }
 
 impl Train {
@@ -155,15 +166,20 @@ fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
 /// With `group`, its number `K` and arguments, those override the call's.
 /// A runtime hyperparameter that the group gives a value becomes the
 /// runtime scalar `NAME.K` and only such values are returned.
+///
+/// `how` says at which param type to lower a step that declares it and how
+/// to name the runtime scalars of the optimizer of a group.
 pub(crate) fn lower_step(
     cx: &Ctx,
     o: &OptDecl,
     call: Option<(&[Arg], Span)>,
     group: Option<(usize, &[Arg])>,
+    how: &How,
 ) -> R<Step> {
     let args = call.map(|c| c.0);
     let name = &o.name.name;
     let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
+    lw.elementwise = o.param_ty.is_none();
     let in_group = |p: &str| group.and_then(|(_, a)| named_arg(a, p));
     let given = |p: &str| in_group(p).or_else(|| args.and_then(|a| named_arg(a, p)));
     // The call's arguments are checked when it is lowered without a group.
@@ -193,21 +209,28 @@ pub(crate) fn lower_step(
         unreachable!("checked by check_optimizer")
     };
     let scalar = TensorType::scalar(DType::F32);
-    let pid = lw.g.add_param(&p.name, scalar.clone(), Init::Zeros);
+    let ty = match (&how.ty, o.param_ty.is_some()) {
+        (Some(ty), true) => ty.clone(),
+        (None, false) => scalar.clone(),
+        _ => unreachable!("a typed step is lowered at a param's type"),
+    };
+    let pid = lw.g.add_param(&p.name, ty.clone(), Init::Zeros);
     let pn = lw.leaf(Op::Param(pid), p.span);
+    if let Some(sig) = o.signature() {
+        lw.bind_shapes(&sig, vec![(Val::Tensor(pn), p.span)])?;
+    }
     lw.bind(&p.name, Val::Tensor(pn), Binding::Var);
     let mut states = Vec::new();
     for s in &o.states {
         let init = init(&mut lw, &s.init)?;
-        let sid =
-            lw.g.add_state(&s.name.name, scalar.clone(), init, Some(pid));
+        let sid = lw.g.add_state(&s.name.name, ty.clone(), init, Some(pid));
         let n = lw.leaf(Op::State(sid), s.name.span);
         lw.bind(&s.name.name, Val::Tensor(n), Binding::Var);
         states.push((sid, n));
     }
-    let gn = lw.input(&g.name, scalar.clone(), g.span)?;
+    let gn = lw.input(&g.name, ty.clone(), g.span)?;
     lw.bind(&g.name, Val::Tensor(gn), Binding::Gradient);
-    let tn = lw.scalar(&t.name, t.span)?;
+    let tn = lw.scalar(how.t.unwrap_or(&t.name), t.span)?;
     lw.bind(&t.name, Val::Tensor(tn), Binding::StepNumber);
     let mut values = Vec::new();
     for hp in &o.params {
@@ -218,7 +241,10 @@ pub(crate) fn lower_step(
             }
             (None, a) => {
                 let mut scalar = hp.name.name.clone();
-                match (in_group(&scalar), a, group) {
+                if let Some(k) = how.own {
+                    scalar = format!("{scalar}.{k}");
+                }
+                match (in_group(&hp.name.name), a, group) {
                     (Some(a), _, Some((k, _))) => {
                         scalar = format!("{scalar}.{k}");
                         values.push((scalar.clone(), lw.num(&a.value)?.to_f64()));
@@ -258,9 +284,36 @@ pub(crate) fn lower_step(
     valid(lw.g, o.name.span).map(|graph| Step {
         optimizer: name.clone(),
         graph,
+        at: Vec::new(),
         values,
         groups: Vec::new(),
     })
+}
+
+/// Whether the `step` of `o`, which declares its param's type, takes a
+/// param of type `ty`: the error that binding its shape variables gives,
+/// if any.
+fn takes(cx: &Ctx, o: &OptDecl, ty: &TensorType) -> R<()> {
+    let sig = o.signature().expect("a typed step");
+    let mut lw = Lowerer::new(cx, "update", Phase::Update);
+    let p = &sig.params[0].name;
+    let pid = lw.g.add_param(&p.name, ty.clone(), Init::Zeros);
+    let pn = lw.leaf(Op::Param(pid), p.span);
+    lw.bind_shapes(&sig, vec![(Val::Tensor(pn), p.span)])
+}
+
+/// How [`lower_step`] lowers a step.
+#[derive(Default)]
+pub(crate) struct How<'a> {
+    /// The type of the param, for a step that declares it.
+    pub ty: Option<TensorType>,
+    /// The number `K` of the group whose own optimizer this is. Its runtime
+    /// hyperparameters are then the runtime scalars `NAME.K`, so that they
+    /// do not take the values of the train block's optimizer.
+    pub own: Option<usize>,
+    /// The name of the step number, if not the optimizer's own: a group's
+    /// optimizer reads that of the train block's optimizer.
+    pub t: Option<&'a str>,
 }
 
 /// What an optimizer's unknown argument `word` was meant to be: one of its
@@ -474,11 +527,11 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             false => d,
         });
     };
-    let mut step = lower_step(cx, o, Some((args, name.span)), None)?;
     let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
     let matching = |pat: &Ident| params_matching(&declared, pat, &model.name);
     // The group of each param and the pattern that put it there.
     let mut owner: Vec<Option<(usize, Span)>> = vec![None; declared.len()];
+    let mut members = Vec::new();
     for (k, g) in groups.iter().enumerate() {
         let mut params = Vec::new();
         for pat in &g.params {
@@ -500,12 +553,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             }
         }
         params.sort();
-        let s = lower_step(cx, o, Some((args, name.span)), Some((k + 1, &g.args)))?;
-        step.values.extend(s.values);
-        step.groups.push(Group {
-            params: params.iter().map(|&i| declared[i].name.clone()).collect(),
-            graph: s.graph,
-        });
+        members.push(params);
     }
     let mut frozen = vec![false; declared.len()];
     if let Some(c) = find("freeze")
@@ -535,6 +583,50 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 ),
             );
         }
+    }
+    let rest: Vec<(usize, Span)> = (0..declared.len())
+        .filter(|&i| owner[i].is_none() && !frozen[i])
+        .map(|i| (i, name.span))
+        .collect();
+    let trained = &cx.models[mi];
+    let call = Some((&args[..], name.span));
+    let mut step = lower_for(cx, o, call, None, How::default(), &rest, trained)?;
+    let t_name = &o.step_params[2].name;
+    for (k, (g, params)) in groups.iter().zip(&members).enumerate() {
+        let spans = |i: &usize| (*i, owner[*i].expect("in the group").1);
+        let params: Vec<(usize, Span)> = params.iter().map(spans).collect();
+        let s = match &g.optimizer {
+            None => {
+                let group = Some((k + 1, &g.args[..]));
+                lower_for(cx, o, call, group, How::default(), &params, trained)?
+            }
+            Some(other) => {
+                let Some(go) = cx.opts.get(other.name.as_str()) else {
+                    return Err(Diagnostic::new(
+                        other.span,
+                        format!("unknown optimizer `{}`", other.name),
+                    )
+                    .with_note(None, defined_here));
+                };
+                let how = How {
+                    own: Some(k + 1),
+                    t: Some(t_name),
+                    ..How::default()
+                };
+                let call = Some((&g.args[..], other.span));
+                lower_for(cx, go, call, None, how, &params, trained)?
+            }
+        };
+        step.values.extend(s.values);
+        step.groups.push(Group {
+            optimizer: s.optimizer,
+            params: params
+                .iter()
+                .map(|&(i, _)| declared[i].name.clone())
+                .collect(),
+            graph: s.graph,
+            at: s.at,
+        });
     }
     let frozen: Vec<String> = (declared.iter().zip(frozen))
         .filter(|x| x.1)
@@ -728,6 +820,105 @@ fn unused(g: &Graph, loss: NodeId, declared: &[&Ident], frozen: &[String]) -> Ve
             Diagnostic::new(p.span, msg)
         })
         .collect()
+}
+
+/// Lowers the step of `o` for the model's `params`, given by their index
+/// and the span that chose them. An elementwise step is lowered once. A
+/// step that declares its param's type is lowered at each type a param may
+/// have: its own and, for a stacked param that is read one layer at a time,
+/// that of one layer. A param that fits none of them is an error.
+fn lower_for(
+    cx: &Ctx,
+    o: &OptDecl,
+    call: Option<(&[Arg], Span)>,
+    group: Option<(usize, &[Arg])>,
+    how: How,
+    params: &[(usize, Span)],
+    model: &Model,
+) -> R<Step> {
+    let types = &model.params;
+    let name = |i: usize| &model.decl.params[i].name.name;
+    if o.param_ty.is_none() {
+        return lower_step(cx, o, call, group, &how);
+    }
+    let candidates = |i: usize| {
+        let ty = &types[i].0;
+        let layer = (ty.rank() > 0).then(|| ty.with_shape(&ty.shape[1..]));
+        std::iter::once(ty.clone()).chain(layer)
+    };
+    // A step with no params left to update still gives the values of its
+    // hyperparameters, at the type of any param.
+    let wanted: Vec<(usize, Span)> = match params {
+        [] => (0..types.len()).map(|i| (i, o.name.span)).collect(),
+        _ => params.to_vec(),
+    };
+    let mut tried: Vec<(TensorType, R<Step>)> = Vec::new();
+    // Each type tried, with the step at it or why the step does not take
+    // a param of that type. An error in a step that takes the type is the
+    // program's error.
+    let lower = |tried: &mut Vec<(TensorType, R<Step>)>, ty: TensorType| -> R<bool> {
+        if let Some((_, r)) = tried.iter().find(|(t, _)| *t == ty) {
+            return Ok(r.is_ok());
+        }
+        if let Err(d) = takes(cx, o, &ty) {
+            tried.push((ty, Err(d)));
+            return Ok(false);
+        }
+        let how = How {
+            ty: Some(ty.clone()),
+            own: how.own,
+            t: how.t,
+        };
+        tried.push((ty, Ok(lower_step(cx, o, call, group, &how)?)));
+        Ok(true)
+    };
+    let mut first_err = None;
+    for &(i, span) in &wanted {
+        let mut fits = false;
+        for ty in candidates(i) {
+            fits |= lower(&mut tried, ty)?;
+        }
+        if fits || first_err.is_some() {
+            continue;
+        }
+        let ty = &types[i].0;
+        let Some((_, Err(d))) = tried.iter().find(|(t, _)| t == ty) else {
+            unreachable!("lowered above")
+        };
+        let mut e = Diagnostic::new(
+            span,
+            format!(
+                "optimizer `{}` cannot update param `{}` of type {ty}: {}",
+                o.name.name,
+                name(i),
+                d.message
+            ),
+        );
+        // Binding the param explains itself with a note on its type.
+        match d.notes.is_empty() {
+            true => e = e.with_note(Some(d.span), "in this step"),
+            false => e.notes.extend(d.notes.iter().cloned()),
+        }
+        let hint = format!(
+            "leave `{}` out of the params of `{}` to update it with another optimizer",
+            name(i),
+            o.name.name
+        );
+        first_err = Some(e.with_note(None, hint));
+    }
+    let mut at = Vec::new();
+    let mut first = None;
+    for (_, r) in tried {
+        if let Ok(s) = r {
+            at.push(s.graph.clone());
+            first.get_or_insert(s);
+        }
+    }
+    match (first, first_err) {
+        (Some(s), None) => Ok(Step { at, ..s }),
+        (Some(s), Some(_)) if params.is_empty() => Ok(Step { at, ..s }),
+        (_, e) => Err(e.expect("a model has params")),
+    }
 }
 
 /// The params of `model` that name their tensor, and the names.

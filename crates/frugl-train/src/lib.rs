@@ -453,6 +453,21 @@ pub fn step_options(train: &Train) -> StepOptions {
     }
 }
 
+/// The step of the train block's optimizer and those of its groups, as
+/// [`build_template_step_with`] takes them.
+pub fn templates(opt: &Step) -> (StepTemplate<'_>, Vec<(&[String], StepTemplate<'_>)>) {
+    fn one<'a>(name: &'a str, graph: &'a Graph, at: &'a [Graph]) -> StepTemplate<'a> {
+        match at {
+            [] => StepTemplate::Each(graph),
+            steps => StepTemplate::At { name, steps },
+        }
+    }
+    let groups = (opt.groups.iter())
+        .map(|g| (&g.params[..], one(&g.optimizer, &g.graph, &g.at)))
+        .collect();
+    (one(&opt.optimizer, &opt.graph, &opt.at), groups)
+}
+
 /// The training step of a program: the gradient of the output `loss` of
 /// `fwd` and the update of each param by the step of `opt` or of its group.
 /// The params that `o` freezes are stored as `weights`.
@@ -463,13 +478,8 @@ pub fn build_step(
     o: &StepOptions,
     weights: Weights,
 ) -> Result<Graph, AdError> {
-    let groups: Vec<(&[String], StepTemplate)> = opt
-        .groups
-        .iter()
-        .map(|g| (&g.params[..], StepTemplate::Each(&g.graph)))
-        .collect();
-    let step =
-        build_template_step_with(fwd, loss, StepTemplate::Each(&opt.graph), &groups, o)?.graph;
+    let (template, groups) = templates(opt);
+    let step = build_template_step_with(fwd, loss, template, &groups, o)?.graph;
     let dtypes = frozen_dtypes(&[&step], &o.frozen, weights);
     Ok(store_frozen(step, &dtypes))
 }
@@ -692,13 +702,8 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let groups: Vec<(&[String], StepTemplate)> = opt
-            .groups
-            .iter()
-            .map(|g| (&g.params[..], StepTemplate::Each(&g.graph)))
-            .collect();
-        let each = StepTemplate::Each(&opt.graph);
-        let step = build_template_step_with(&module.graph, "loss", each, &groups, &options)
+        let (template, groups) = templates(opt);
+        let step = build_template_step_with(&module.graph, "loss", template, &groups, &options)
             .map_err(|e| format!("cannot build the training step: {e}"))?
             .graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();

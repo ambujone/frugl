@@ -119,6 +119,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let m = frugl_front::compile(&src).map_err(|e| format!("{file}: {e:?}"))?;
     let opt = m.step.ok_or("the train block selects no optimizer")?;
+    if !opt.at.is_empty() || opt.groups.iter().any(|g| !g.at.is_empty()) {
+        return Err("gemm_bench runs elementwise optimizer steps only".into());
+    }
     let groups: Vec<(&[String], Template)> = (opt.groups.iter())
         .map(|g| (&g.params[..], Template::Each(&g.graph)))
         .collect();

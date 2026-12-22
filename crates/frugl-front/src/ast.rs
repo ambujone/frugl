@@ -118,9 +118,43 @@ pub struct OptDecl {
     pub states: Vec<StateDecl>,
     /// The `step` keyword, for diagnostics.
     pub step_span: Span,
+    /// The shape variables of `step[R, C](p: f32[R, C], g, t)`.
+    pub generics: Vec<Generic>,
     /// `step(p, g, t)`: the parameter, its gradient and the step number.
     pub step_params: Vec<Ident>,
+    /// The type of the parameter, as in `step[R, C](p: f32[R, C], g, t)`.
+    /// A step without it is elementwise. A step with it is lowered at the
+    /// type of each param it updates and may use any op.
+    pub param_ty: Option<TypeExpr>,
     pub body: Block,
+}
+
+impl OptDecl {
+    /// The signature of a `step` that declares its param's type, as a
+    /// function of the param that returns it: `step[R, C](p: f32[R, C], g, t)`
+    /// is `fn Muon[R, C](p: f32[R, C]) { return p; }`. The shape variables
+    /// are checked and bound as those of a function.
+    pub fn signature(&self) -> Option<FnDecl> {
+        let ty = self.param_ty.clone()?;
+        let p = self.step_params.first()?.clone();
+        let ret = Stmt {
+            kind: StmtKind::Return(Expr {
+                kind: ExprKind::Name(p.name.clone()),
+                span: p.span,
+            }),
+            span: p.span,
+        };
+        Some(FnDecl {
+            name: self.name.clone(),
+            generics: self.generics.clone(),
+            params: vec![FnParam { name: p, ty }],
+            ret: None,
+            body: Block {
+                stmts: vec![ret],
+                span: self.step_span,
+            },
+        })
+    }
 }
 
 /// A hyperparameter. One without a default is a runtime scalar.
@@ -198,6 +232,9 @@ pub enum ClauseKind {
 /// change for the params whose names match one of the patterns.
 #[derive(Clone, PartialEq, Debug)]
 pub struct OptGroup {
+    /// The other optimizer of `with Muon(lr = 0.02) for qkv_w`, if the
+    /// group names one. Its `args` are then the arguments of that call.
+    pub optimizer: Option<Ident>,
     /// Named arguments, as in `wd = 0`.
     pub args: Vec<Arg>,
     /// Param names, in which `*` matches any run of characters.

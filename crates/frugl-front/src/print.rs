@@ -32,15 +32,7 @@ fn print_item(out: &mut String, item: &Item) {
             writeln!(out, "}}")
         }
         Item::Fn(f) => {
-            write!(out, "fn {}", f.name.name).unwrap();
-            if !f.generics.is_empty() {
-                let g: Vec<String> = f
-                    .generics
-                    .iter()
-                    .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
-                    .collect();
-                write!(out, "[{}]", g.join(", ")).unwrap();
-            }
+            write!(out, "fn {}{}", f.name.name, generics(&f.generics)).unwrap();
             let ps: Vec<String> = f
                 .params
                 .iter()
@@ -67,8 +59,12 @@ fn print_item(out: &mut String, item: &Item) {
             for s in &o.states {
                 writeln!(out, "  state {} = {};", s.name.name, expr(&s.init)).unwrap();
             }
-            let sp: Vec<&str> = o.step_params.iter().map(|p| p.name.as_str()).collect();
-            write!(out, "  step({}) ", sp.join(", ")).unwrap();
+            let mut sp: Vec<String> = o.step_params.iter().map(|p| p.name.clone()).collect();
+            if let (Some(p), Some(t)) = (sp.first_mut(), &o.param_ty) {
+                *p = format!("{p}: {}", ty(t));
+            }
+            let g = generics(&o.generics);
+            write!(out, "  step{g}({}) ", sp.join(", ")).unwrap();
             block(out, &o.body, 1);
             writeln!(out, "\n}}")
         }
@@ -81,6 +77,17 @@ fn print_item(out: &mut String, item: &Item) {
         }
     }
     .unwrap();
+}
+
+/// Shape variables as written, `[..N, I]`, or nothing.
+fn generics(gs: &[Generic]) -> String {
+    if gs.is_empty() {
+        return String::new();
+    }
+    let g: Vec<String> = (gs.iter())
+        .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
+        .collect();
+    format!("[{}]", g.join(", "))
 }
 
 fn clause(c: &ClauseKind) -> String {
@@ -105,8 +112,12 @@ fn clause(c: &ClauseKind) -> String {
             let mut s = format!("optimizer {}{}", name.name, args(a));
             for g in groups {
                 let a = args(&g.args);
+                let a = match &g.optimizer {
+                    Some(o) => format!("{}{a}", o.name),
+                    None => a[1..a.len() - 1].to_string(),
+                };
                 let p: Vec<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
-                s += &format!(" with {} for {}", &a[1..a.len() - 1], p.join(", "));
+                s += &format!(" with {a} for {}", p.join(", "));
             }
             s
         }
