@@ -6035,7 +6035,8 @@ fn new_job_tiny_trains_from_nothing() {
     assert!(text.contains("Read s.txt as a text to continue."), "{text}");
     #[cfg(unix)]
     if have_cc() {
-        train_as_told(&dir, &said, " --steps 5000");
+        // It knows both answers after 100 steps.
+        train_as_told(&dir, &said, " --steps 1000");
         assert_eq!(paste(&dir, ask), "yes, it is\n");
         // A run that saves nothing says how to save, and that run what to do
         // with the model.
