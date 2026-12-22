@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints true if the full macOS suite passed on the commit that is checked out
-# and false if not. The runs of pull requests do not count: their macOS job has
-# the same name but runs only the tests with Metal.
+# and false if not. The runs of pull requests do not count: they test a merge
+# with main and not the commit itself.
 #
 # Needs GH_TOKEN with read access to the repository's Actions.
 set -euo pipefail
