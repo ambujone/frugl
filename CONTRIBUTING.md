@@ -78,6 +78,10 @@ the list of models in `scripts/app-page.py`, `docs/app/fit.js` or
 `docs/app/fits.json` and `scripts/app-configs.json`. CI plans the quick answers
 again. `node scripts/app-fits.mjs --check` plans all of them.
 
+The numbers in `docs/what-can-you-train.html` come from the planner too. After a
+change that moves them run `cargo build --release` and then
+`python3 scripts/what-can-you-train.py`. CI plans them again.
+
 ## Where things live
 
 | Crate | What it does |
