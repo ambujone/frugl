@@ -276,6 +276,10 @@ fn meant(word: &str, params: &[OptParam]) -> String {
         _ => "",
     };
     let hint = match known().find(|k| *k == usual) {
+        // PyTorch takes the two as a tuple.
+        _ if word == "betas" && ["b1", "b2"].iter().all(|b| known().any(|k| k == *b)) => {
+            ", write `b1` and `b2`".into()
+        }
         Some(k) => format!(", did you mean `{k}`?"),
         None => did_you_mean(word, known()),
     };

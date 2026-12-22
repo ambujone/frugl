@@ -1058,6 +1058,16 @@ fn near_misses_name_the_word() {
             &format!("optimizer `SGD` has no parameter `{word}`, {hint}"),
         );
     }
+    // PyTorch takes both as one tuple.
+    let adam = train(
+        "wd: f32 = 0.0",
+        "wd: f32 = 0.0, b1: f32 = 0.9, b2: f32 = 0.99",
+    );
+    fails(
+        &adam.replace("lr = 0.1", "lr = 0.1, betas = 0.9"),
+        "betas",
+        "optimizer `SGD` has no parameter `betas`, write `b1` and `b2`",
+    );
     let model = "model M { param wte: f32[2] = ones; param wpe: f32[2] = ones; }\n";
     fails(
         &format!("{model}fn f(m: M) -> f32[2] {{ return m.wpt; }}"),
