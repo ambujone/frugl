@@ -1,0 +1,45 @@
+# `pip install frugl` installs the binary that release.yml packs into a wheel
+# for each platform. Elsewhere pip compiles it from the sdist, which needs
+# Rust. frugl has no Python code.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "frugl"
+dynamic = ["version"]
+description = "A programming language and compiler for building LLMs"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE.md"]
+requires-python = ">=3.8"
+
+# The links and pictures of README.md do not work on PyPI.
+[project.readme]
+content-type = "text/markdown"
+text = """
+Train your own AI model on your laptop. frugl is a programming language and
+compiler for building LLMs.
+
+```
+pip install frugl
+frugl app
+```
+
+This package has the `frugl` command and nothing to import. It needs a C
+compiler. [The guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install)
+shows how to get one and has the example programs.
+"""
+
+[project.urls]
+Homepage = "https://ambujone.github.io/frugl/"
+Repository = "https://github.com/ambujone/frugl"
+Changelog = "https://github.com/ambujone/frugl/blob/main/CHANGELOG.md"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/frugl-cli/Cargo.toml"
+# The files outside of crates/ that are compiled into the binary.
+include = [
+  { path = "docs/skills/frugl/SKILL.md", format = "sdist" },
+  { path = "examples/**/*", format = "sdist" },
+]

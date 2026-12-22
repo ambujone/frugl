@@ -7,7 +7,7 @@ name: release
 # frugl-macos-arm64.tar.gz, so that
 # releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
 # release. Other release files, such as a model checkpoint, are uploaded by
-# hand afterwards.
+# hand afterwards. Then the same binaries go to PyPI as wheels, with an sdist.
 #
 # The release is published only if the full macOS suite passed on the tagged
 # commit. It runs here if it has not passed yet. When GitHub loses the Mac, run
@@ -166,12 +166,19 @@ jobs:
             exit 1
           fi
           frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+      - name: Build the wheel
+        run: |
+          pipx run maturin==1.17.0 build --release --locked --target "$TARGET" --out dist
+          unzip -q dist/*.whl -d wheel
+          chmod +x wheel/*.data/scripts/frugl*
+          wheel/*.data/scripts/frugl* --version
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
             ${{ env.NAME }}.${{ env.EXT }}
             ${{ env.LATEST }}.${{ env.EXT }}
+            dist/*.whl
           if-no-files-found: error
 
   release:
@@ -197,6 +204,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      # The wheels are in dist already. Building the sdist once shows that no
+      # file is missing in it.
+      - name: Build the sdist
+        run: |
+          pipx run maturin==1.17.0 sdist --out dist
+          pip wheel --no-deps --wheel-dir try dist/*.tar.gz
       - run: sha256sum frugl-*.tar.gz frugl-*.zip | tee SHA256SUMS
       # A tag with a hyphen, such as v0.2.0-rc1, makes a prerelease.
       - name: Create the release
@@ -209,3 +222,28 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --title "frugl $GITHUB_REF_NAME" $prerelease \
             frugl-*.tar.gz frugl-*.zip SHA256SUMS
+      # A prerelease has none: its wheels have the version of the release that
+      # follows and PyPI takes each version only once.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !contains(github.ref_name, '-') }}
+        with:
+          name: pypi-dist
+          path: dist
+          if-no-files-found: error
+
+  # The jobs below look at the result of `release` alone, because GitHub skips
+  # a job when any job before it was skipped or failed and `macos` may have
+  # been.
+  publish:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
