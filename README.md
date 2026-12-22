@@ -246,7 +246,7 @@ echo "Where should I go on holiday?" |
 ```
 
 ```
-Arr, choose a port on the open sea, or a small island on the mainland.
+Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
 On an M4 MacBook Air the training took 48 seconds plus 14 seconds of compiling
