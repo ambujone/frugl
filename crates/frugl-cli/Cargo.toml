@@ -22,3 +22,6 @@ frugl-plan.workspace = true
 frugl-codegen-c.workspace = true
 frugl-image.workspace = true
 frugl-train.workspace = true
+
+[lints]
+workspace = true

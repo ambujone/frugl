@@ -145,13 +145,14 @@ fn job() -> *mut c_void {
 
 /// Puts a process that just started in the [`job`].
 pub fn own(child: &Child) {
-    // SAFETY: both handles are open.
+    // SAFETY: the child's handle is open. So is the job's, or it is null if
+    // Windows made none, which the call refuses.
     unsafe { AssignProcessToJobObject(job(), child.as_raw_handle()) };
 }
 
 /// Ends the processes of the [`job`].
 pub fn end_owned() {
-    // SAFETY: the job is open.
+    // SAFETY: as in `own`.
     unsafe { TerminateJobObject(job(), 1) };
 }
 
