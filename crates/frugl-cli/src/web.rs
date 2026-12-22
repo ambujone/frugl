@@ -228,7 +228,10 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
         .collect();
     let classes = (m.graph.nodes.iter())
         .filter_map(|n| match n.op {
-            Op::SoftmaxXent { classes } => Some((classes, m.graph.ty(n.args[0]).shape[2])),
+            Op::SoftmaxXent { classes } => {
+                // The logits can have any axes before the last one.
+                Some((classes, *m.graph.ty(n.args[0]).shape.last()?))
+            }
             _ => None,
         })
         .min();
