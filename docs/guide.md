@@ -430,8 +430,8 @@ true
 - `predict(tokens)` gives a score for each token that can come next, from the
   last `T` tokens. `T` is `model.context`. The highest score is the most likely
   token. A softmax turns the scores into probabilities.
-- `save()` gives a `Uint8Array` with the params, the state of the optimizer, the
-  seed and the number of steps. Keep it in IndexedDB or in a file.
+- `save()` gives a `Uint8Array` with the params that learn, the state of the
+  optimizer, the seed and the number of steps. Keep it in IndexedDB or in a file.
 - `load(bytes)` goes on from there as if the model had never stopped, bit for bit
   on the same computer and browser. It refuses a file of another program and
   one that is cut. A change of the model, of `B` or of `T` makes another program.
@@ -454,9 +454,42 @@ manifest:
 The example ran in Chromium as a page with such a policy, in a Web Worker and in
 a page and the service worker of an extension. Other browsers were not tried.
 
-**What it cannot do yet.** The program trains from random numbers on whole rows of
-tokens. A model that starts from a file, `freeze`, `accumulate`, `lines` data,
-`reward` and pictures get an error.
+**Start from a trained model.** With `model NAME from "file";` the page
+fine-tunes a model that you trained before. `freeze` keeps some params as they
+are, so only the others learn in the browser. Train a model first:
+
+```
+frugl train examples/tiny/tiny.frugl --save examples/tiny/tiny.ck
+```
+
+Copy `tiny.frugl` to `examples/tiny/tune.frugl` and change its `model` line to
+these two:
+
+```
+  model     GPT2 from "tiny.ck";
+  freeze    wte, wpe, ln*, qkv_*;
+```
+
+Then build it:
+
+```
+frugl build examples/tiny/tune.frugl --target web -o build/tune
+```
+
+The params of the file go into the `.wasm`, so the page needs nothing else. It
+has 330,761 bytes here. The frozen params are stored in bf16 or as
+`store q8 for frozen;` says. `save()` leaves them out, since the `.wasm` has them,
+so with [LoRA](#lora) a saved model is small. `load` refuses a file that was saved
+over other frozen values. A param that the file does not have starts from its
+initializer, as in `frugl train`, and the command names it. `create(seed)` draws
+it. The file can be a frugl checkpoint, a safetensors file or an llm.c model.
+
+The page has to use the tokens that the model was trained with. For a model
+trained on `.txt` files, token 0 is the first character of the sorted set of
+characters in all the files of its `data` clause.
+
+**What it cannot do yet.** `accumulate`, `lines` data, `reward` and pictures get
+an error.
 
 **How close it is to the native step.** The file holds two builds. One uses
 relaxed SIMD, which not every browser has, and `create` picks it where it runs.
@@ -467,7 +500,8 @@ differ, often in the last bit, because each system has its own. With frugl's
 versions of them in the native step too, all params had the same bits after 50
 steps of `examples/tiny`. Against the ones of Linux on x86-64 the 5 losses of
 the first 5 steps were the same and no param was more than 5e-6 apart. After 50
-steps the losses were 1.6e-6 apart and the params at most 6.2e-4.
+steps the losses were 1.6e-6 apart and the params at most 6.2e-4. The fine-tune
+above was closer: after 50 steps its params were at most 2.4e-7 apart.
 
 The sizes of the `.wasm` for some programs, with both builds in it:
 
