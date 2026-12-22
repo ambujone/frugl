@@ -2107,12 +2107,19 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
         assert!(dir.join("notes.bin").exists());
     }
 
-    // `lines` takes text, so this run fails later.
+    // `lines` gives characters, so the error shows a line of a
+    // conversation. Sampling fails the same way.
     let src = std::fs::read_to_string(&prog).unwrap();
     let lines = "lines(\"notes.txt\", B, T, answer_after = \" > \")";
     std::fs::write(&prog, src.replace("tokens(\"notes.txt\", B, T)", lines)).unwrap();
     let e = train(&["--tokenizer", &tk]);
-    assert!(e.contains("notes.txt:1: no \" > \" between"), "{e}");
+    let want = format!("error: {notes}: this model reads tokens and `lines` gives it characters\n");
+    assert!(e.starts_with(&want), "{e}");
+    assert!(e.contains(r#"{"messages": [{"role": "user""#), "{e}");
+    assert!(e.contains("`frugl new --chat` writes"), "{e}");
+    assert_eq!(train(&[]), e);
+    let out = frugl(&["sample", &prog, "--load", &weights, "--backend", "interp"]);
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), e);
 
     // One file in tokens and the other still text.
     std::fs::write(path("notes.bin"), "").unwrap();
