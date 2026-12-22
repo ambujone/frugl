@@ -230,8 +230,9 @@ differ only in capitals or spaces the same way. For `labels` it prints how many
 rows each label has. The share of the most common one is the score to beat.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
-`val.jsonl` for the score, with the same share of each label. The same file
-always gives the same ones and the model never learns them. That goes for facts
+`val.jsonl` for the score, with the same share of each label. If you have fewer
+than 100 rows it is a fifth of them. The same file always gives the same ones
+and the model never learns them. That goes for facts
 too: put a fact that the model has to know in several rows with other words. A
 `tiny` model learns every row, since it knows nothing but its file.
 
