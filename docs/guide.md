@@ -2018,6 +2018,13 @@ Or with curl, streamed:
 curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Hi"}], "stream": true}'
 ```
 
+Web pages get a 403 error, so a site that you visit cannot question your
+model. The same goes for a request whose `Host` header is not `127.0.0.1`,
+`localhost` or `[::1]` with the port of the server. To reach a model on
+another machine, forward the same port, as in
+`ssh -L 8080:127.0.0.1:8080 MACHINE`. A proxy in front of `frugl serve` must
+send `Host: 127.0.0.1:8080`.
+
 It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`,
 `stream` and `stream_options.include_usage`. It also reads `top_k` and
