@@ -117,6 +117,7 @@ pub fn read_values(bytes: &[u8], pos: &mut usize, dtype: DType, elems: usize) ->
                 f32::from_bits((bits as u32) << 16) as f64
             }
             DType::F16 => f16_value(u16::from_ne_bytes(c.try_into().unwrap())),
+            DType::I8 => c[0] as i8 as f64,
             DType::Bool => c[0] as f64,
             d => panic!("unsupported dtype {d}"),
         })
