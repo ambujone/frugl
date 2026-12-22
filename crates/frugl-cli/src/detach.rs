@@ -12,6 +12,8 @@ unsafe extern "C" {
     fn setsid() -> i32;
     fn signal(sig: i32, handler: usize) -> usize;
     fn dup2(from: i32, to: i32) -> i32;
+    fn getdtablesize() -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
 
 /// If [`start`] started this process, takes over the lock that it left as
@@ -39,6 +41,8 @@ pub fn adopt() {
     let save = Path::new(&save);
     let output = crate::status::output_file(save);
     crate::status::begin(save, lock.into(), Some(&output));
+    // The command that started this run says at once how to end it early.
+    crate::interrupt::catch();
 }
 
 #[cfg(windows)]
@@ -56,6 +60,8 @@ pub fn start(save: &Path) -> Result<(), String> {
     use std::time::{Duration, Instant};
     const SIGINT: i32 = 2;
     const SIG_DFL: usize = 0;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
     /// The longest wait for the checks.
     const CHECKS: Duration = Duration::from_secs(5);
 
@@ -79,10 +85,17 @@ pub fn start(save: &Path) -> Result<(), String> {
     // A session of its own is out of reach of the signals to the shell's
     // process group and of the end of its terminal. A shell can start a
     // command so that it ignores Ctrl-C, which also is how to end a run early.
-    // SAFETY: both calls may be made between fork and exec.
+    // The run keeps no other file of the shell open: who reads a pipe to its
+    // end would wait for the training.
+    // SAFETY: the calls may be made between fork and exec, and `fcntl` only
+    // fails for a number that is no open file.
     unsafe {
-        command.pre_exec(|| {
+        let files = getdtablesize().min(1 << 16);
+        command.pre_exec(move || {
             signal(SIGINT, SIG_DFL);
+            for fd in 3..files {
+                fcntl(fd, F_SETFD, FD_CLOEXEC);
+            }
             match setsid() {
                 -1 => Err(std::io::Error::last_os_error()),
                 _ => Ok(()),

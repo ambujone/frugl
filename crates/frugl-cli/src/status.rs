@@ -172,20 +172,24 @@ impl Run {
     }
 }
 
-/// Makes the directory of `save` and takes the lock of the run that saves
-/// to it. Fails if another run has it. `None` if the file system has no
-/// locks. The status of the last run is removed.
-pub fn claim(save: &Path) -> Result<Option<File>, String> {
+/// Makes the directory of `save` and opens the file with the lock of the run
+/// that saves to it.
+fn open_lock(save: &Path) -> Result<File, String> {
     let dir = crate::dir_of(save);
     std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
     let path = lock_file(save);
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
+    let mut options = File::options();
+    let options = options.create(true).truncate(false).read(true).write(true);
+    options
         .open(&path)
-        .map_err(|e| crate::file_error(&path, &e))?;
+        .map_err(|e| crate::file_error(&path, &e))
+}
+
+/// Takes the lock of the run that saves to `save`. Fails if another run has
+/// it. `None` if the file system has no locks. The status of the last run is
+/// removed.
+pub fn claim(save: &Path) -> Result<Option<File>, String> {
+    let lock = open_lock(save)?;
     // `frugl status` has the lock for a moment when it looks at it.
     for wait in [0, 50, 200, 500] {
         std::thread::sleep(Duration::from_millis(wait));
@@ -235,9 +239,11 @@ pub fn begun() -> bool {
 }
 
 /// Makes sure that the run which saves to `save` has a status, unless its
-/// file system has no locks.
+/// file system has no locks or takes no file next to `save`, as for
+/// /dev/null.
 pub fn begin_once(save: &Path) -> Result<(), String> {
     if !begun()
+        && open_lock(save).is_ok()
         && let Some(lock) = claim(save)?
     {
         begin(save, lock, None);
@@ -290,8 +296,24 @@ pub fn done(next: Option<&str>) {
     });
 }
 
+/// The command `args` failed with `error`. If it was to train and got no
+/// status of its own, that of an earlier run to the same file must not stand
+/// for it. A detached run has written its own error.
+pub fn command_failed(args: &[String], error: &str) {
+    let save = args.iter().skip_while(|a| *a != "--save").nth(1);
+    if let Some(save) = save
+        .filter(|_| args[0] == "train" && !begun())
+        .map(Path::new)
+        && Status::read(save).is_some_and(|s| s.state != "failed")
+    {
+        // Fails if that run still goes on.
+        let _ = begin_once(save);
+    }
+    failed(error);
+}
+
 /// The run ended with `error`.
-pub fn failed(error: &str) {
+fn failed(error: &str) {
     change(|r| {
         r.status.state = "failed".into();
         r.status.seconds_left = None;
@@ -306,8 +328,13 @@ fn this_dir() -> String {
 /// The command that waits for the run which saves to `save` and says how it
 /// is doing.
 pub fn check_command(save: &Path) -> String {
-    let save = shell_arg(&save.display().to_string());
-    format!("frugl status {save} --wait 60")
+    let save = save.display().to_string();
+    // A dash would make it an option.
+    let save = match save.starts_with('-') {
+        true => format!("./{save}"),
+        false => save,
+    };
+    format!("frugl status {} --wait 60", shell_arg(&save))
 }
 
 /// A time to wait in words.
@@ -396,9 +423,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
 /// running or done.
 fn show(save: &Path, found: &Found) -> bool {
     // The commands of a run hold for the directory it was started in.
-    let there = |s: &Status, what: &str| match s.dir.is_empty() || s.dir == this_dir() {
-        true => what.to_string(),
-        false => format!("{what}  (in {})", s.dir),
+    let here = |s: &Status| s.dir.is_empty() || s.dir == this_dir();
+    let there = |s: &Status, command: &str| match here(s) {
+        true => command.to_string(),
+        false => format!("cd {} && {command}", shell_arg(&s.dir)),
     };
     let file = |s: &Status| match s.saved {
         true => format!("It had saved {} before that.", save.display()),
@@ -406,7 +434,11 @@ fn show(save: &Path, found: &Found) -> bool {
     };
     let output = |s: &Status| {
         if let Some(o) = &s.output {
-            println!("{}", there(s, &format!("all that it printed: {o}")));
+            let path = match here(s) {
+                true => PathBuf::from(o),
+                false => Path::new(&s.dir).join(o),
+            };
+            println!("all that it printed: {}", path.display());
         }
     };
     let again = |s: &Status, what: &str| println!("{what}: {}", there(s, &s.command));
@@ -444,8 +476,14 @@ fn show(save: &Path, found: &Found) -> bool {
                 save.display()
             );
             output(s);
-            if let Some(next) = &s.next {
-                println!("{}", there(s, next));
+            // The words of a command can go over several lines.
+            for line in s.next.iter().flat_map(|n| n.lines()) {
+                match line.split_once(": frugl ") {
+                    Some((what, rest)) => {
+                        println!("{what}: {}", there(s, &format!("frugl {rest}")))
+                    }
+                    None => println!("{line}"),
+                }
             }
             true
         }
