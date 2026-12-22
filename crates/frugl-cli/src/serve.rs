@@ -9,7 +9,9 @@
 //! conversation in the KV cache, so a request that continues it is read
 //! only from where it differs. Requests that wait run together in the rows
 //! of a model that runs several at once, if there is one. Each row keeps
-//! the tokens of its last request in its own cache in the same way.
+//! the tokens of its last request in its own cache in the same way. A few
+//! new tokens are read in the steps that write the replies of the other
+//! rows, which a prefill would hold up.
 
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
@@ -21,7 +23,7 @@ use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
     Context, Device, Draw, End, Feeds, Lead, Logits, Message, Picture, Placed, Read, Rng, Role,
-    RowLogits, Template, Tokenizer, ToolCall, Utf8, log_softmax, message_of, tools_of,
+    RowLogits, Template, Tokenizer, ToolCall, Utf8, Widths, log_softmax, message_of, tools_of,
 };
 use std::collections::VecDeque;
 use std::io::Write;
@@ -75,8 +77,9 @@ struct Accepts<'a> {
 }
 
 /// A model that runs several rows at once beside the model of one row, in
-/// memory of its own: how many rows and what runs them.
-pub type Rows<'a, 'b> = (usize, &'a mut RowLogits<'b>);
+/// memory of its own: how many rows, what its prefills read at once and
+/// what runs them.
+pub type Rows<'a, 'b> = (usize, Widths, &'a mut RowLogits<'b>);
 
 /// Answers the requests that come to `listener` until the process ends,
 /// with `logits`, which keeps a KV cache if `cache` is set, and the
@@ -121,12 +124,13 @@ pub fn serve(
             waiting.extend(jobs.try_iter());
             let together = queued || !waiting.is_empty();
             match &mut rows {
-                Some((_, run)) if together && job.request.pictures.is_empty() => {
+                Some((_, widths, run)) if together && job.request.pictures.is_empty() => {
                     waiting.push_front(job);
                     let mut on = Running {
                         model,
                         size: context.size(),
                         classes: context.classes(),
+                        widths: *widths,
                         held: &mut held,
                         kept: &mut kept,
                         n: &mut n,
@@ -147,12 +151,31 @@ pub fn serve(
 /// runs alone again.
 const LINGER: Duration = Duration::from_millis(2);
 
+/// The tokens that a prefill on rows computes in about the time of one step
+/// of all rows. A prefill is bound by its arithmetic and a step by reading
+/// the weights, which all rows share. An estimate for a T4 gives about as
+/// many as a CPU has.
+const PER_STEP: usize = 32;
+
+/// Whether the rows read new prompts in less of their time a token at a
+/// time, in the steps that write the replies of the other rows, than in a
+/// prefill. `left` has the tokens that each row that runs a request must
+/// read before it draws, 1 for one that writes its reply. A prefill computes
+/// its full width in all `rows` and every request waits for it. In steps,
+/// only the rows with a new prompt wait.
+fn in_steps(left: &[usize], rows: usize, widths: Widths) -> bool {
+    let most = left.iter().copied().max().unwrap_or(0);
+    let waits: usize = left.iter().map(|n| n - 1).sum();
+    waits * PER_STEP <= left.len() * rows * widths.computed(most)
+}
+
 /// What answers requests in rows.
 struct Running<'a, 'm> {
     model: &'m Model<'m>,
     /// The tokens the model sees and those a reply draws from.
     size: usize,
     classes: usize,
+    widths: Widths,
     /// The tokens that the cache of each row holds.
     held: &'a mut Vec<Vec<u32>>,
     kept: &'a mut Kept,
@@ -167,6 +190,8 @@ struct InRow<'m> {
     rng: Rng,
     /// The tokens of the prompt that the row's cache held.
     cached: usize,
+    /// Whether a prefill read tokens of the prompt.
+    prefill: bool,
 }
 
 impl<'m> Running<'_, 'm> {
@@ -182,11 +207,10 @@ impl<'m> Running<'_, 'm> {
     ) {
         let rows = self.held.len();
         let mut calls: Vec<Option<InRow>> = (0..rows).map(|_| None).collect();
+        // How many of the tokens in `held` the model has read in each row.
+        let mut read: Vec<usize> = self.held.iter().map(Vec::len).collect();
         loop {
             waiting.extend(jobs.try_iter());
-            // Where the tokens to read start in each row that takes a new
-            // request.
-            let mut from = vec![None; rows];
             while calls.iter().any(Option::is_none) {
                 if waiting
                     .front()
@@ -214,12 +238,13 @@ impl<'m> Running<'_, 'm> {
                     .unwrap();
                 let cached = held(r);
                 self.held[r] = p.prompt;
-                from[r] = Some(cached);
+                read[r] = cached;
                 calls[r] = Some(InRow {
                     call: p.call,
                     draw: p.draw,
                     rng: p.rng,
                     cached,
+                    prefill: false,
                 });
             }
             if calls.iter().all(Option::is_none) {
@@ -234,27 +259,30 @@ impl<'m> Running<'_, 'm> {
                 }
                 continue;
             }
-            // Each row that runs a request reads its last token, a new
-            // request its prompt from where its cache differs. The others
-            // read their last token again, which writes the same values
-            // into the same slot of their cache.
+            // A row that writes a reply reads its last token and one with a
+            // new prompt the tokens that its cache does not hold, all at
+            // once or the next one. A row without a request reads its last
+            // token again, which writes the same values into the same slot
+            // of its cache.
             let spare = [0];
-            let out = match from.iter().any(Option::is_some) {
+            let windows: Vec<(&[u32], usize)> = (self.held.iter().zip(&read))
+                .map(|(t, &n)| match t.is_empty() {
+                    true => (&spare[..], 0),
+                    false => (&t[..], n.min(t.len() - 1)),
+                })
+                .collect();
+            let left: Vec<usize> = (windows.iter().zip(&calls))
+                .filter(|(_, c)| c.is_some())
+                .map(|((t, n), _)| t.len() - n)
+                .collect();
+            let steps = in_steps(&left, rows, self.widths);
+            let out = match steps {
                 true => {
-                    let windows: Vec<(&[u32], usize)> = (self.held.iter().zip(&from))
-                        .map(|(t, from)| match t.is_empty() {
-                            true => (&spare[..], 0),
-                            false => (&t[..], from.unwrap_or(t.len() - 1)),
-                        })
-                        .collect();
-                    run(Feeds::Windows(&windows))
-                }
-                false => {
-                    let feeds: Vec<(u32, usize)> = (self.held.iter())
-                        .map(|t| (t.last().copied().unwrap_or(0), t.len().max(1) - 1))
-                        .collect();
+                    let feeds: Vec<(u32, usize)> =
+                        windows.iter().map(|&(t, n)| (t[n], n)).collect();
                     run(Feeds::Next(&feeds))
                 }
+                false => run(Feeds::Windows(&windows)),
             };
             let out = match out {
                 Ok(out) => out,
@@ -262,6 +290,7 @@ impl<'m> Running<'_, 'm> {
                     // A step that failed may have changed any cache.
                     for (r, call) in calls.iter_mut().enumerate() {
                         self.held[r].clear();
+                        read[r] = 0;
                         if let Some(c) = call.take() {
                             c.call.fail(e.clone());
                         }
@@ -272,8 +301,13 @@ impl<'m> Running<'_, 'm> {
             let width = out.len() / rows;
             for r in 0..rows {
                 let Some(c) = &mut calls[r] else { continue };
-                let row = &out[r * width..][..self.classes.min(width)];
                 let tokens = &mut self.held[r];
+                c.prefill |= !steps && tokens.len() - read[r] > 1;
+                read[r] = if steps { read[r] + 1 } else { tokens.len() };
+                if read[r] < tokens.len() {
+                    continue;
+                }
+                let row = &out[r * width..][..self.classes.min(width)];
                 // Whether the reply ended, and whether after a token that
                 // the cache does not hold.
                 let (end, drawn) = match c.call.written == c.draw.max {
@@ -302,12 +336,13 @@ impl<'m> Running<'_, 'm> {
                     tokens.pop();
                 }
                 let c = calls[r].take().unwrap();
-                let read = format!(
-                    "read {} new in a prefill in row {}",
-                    c.call.prompt - c.cached,
-                    r + 1
-                );
-                c.call.finish(end, c.cached, &read);
+                let how = match c.prefill {
+                    true => "in a prefill",
+                    false => "one at a time",
+                };
+                let new = c.call.prompt - c.cached;
+                let how = format!("read {new} new {how} in row {}", r + 1);
+                c.call.finish(end, c.cached, &how);
             }
         }
     }
@@ -1370,9 +1405,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         );
         match rows {
             Some(r) => {
-                let n = r.rows();
+                let (n, widths) = (r.rows(), r.widths());
                 let mut run = |feeds: Feeds| r.logits(feeds);
-                let rows = Some((n, &mut run as &mut RowLogits));
+                let rows = Some((n, widths, &mut run as &mut RowLogits));
                 serve(&listener, &model, &mut context, logits, cache, rows)
             }
             None => serve(&listener, &model, &mut context, logits, cache, None),
@@ -2688,10 +2723,30 @@ mod tests {
         assert_eq!(t.text, "aé");
     }
 
+    /// A prefill runs once the new prompts are long or many enough to pay
+    /// for the time that it takes from all rows.
+    #[test]
+    fn short_new_prompts_are_read_in_steps() {
+        let widths = Widths {
+            short: Some(64),
+            chunk: 256,
+        };
+        let steps = |left: &[usize]| in_steps(left, 8, widths);
+        assert!(steps(&[1; 8]));
+        assert!(steps(&[16, 1, 1, 1, 1, 1, 1, 1]));
+        assert!(!steps(&[40; 8]));
+        // A prefill of one prompt alone keeps no other request waiting.
+        assert!(steps(&[17]));
+        assert!(!steps(&[18]));
+        // The wide prefill takes longer than the short one.
+        assert!(steps(&[200, 1, 1, 1, 1, 1, 1, 1]));
+        assert!(!steps(&[200; 8]));
+    }
+
     /// Requests that wait run together in rows, each with its own reply.
     /// One that waits for a row takes the one that a reply leaves, and
     /// reads only the part of its prompt after the start that the row's
-    /// cache holds.
+    /// cache holds, in the steps that write the other row's reply.
     #[test]
     fn answers_waiting_requests_in_rows() {
         let tk = byte_tokenizer();
@@ -2711,9 +2766,11 @@ mod tests {
         // The tokens each row has read, by position. A row writes the word
         // after the last "Say " of its prompt.
         let mut read: Vec<Vec<u32>> = vec![Vec::new(); 2];
+        let mut prefills = 0;
         let mut run = |feeds: Feeds| {
             match feeds {
                 Feeds::Windows(w) => {
+                    prefills += 1;
                     for (r, &(w, from)) in w.iter().enumerate() {
                         assert_eq!(read[r][..from], w[..from]);
                         read[r] = w.to_vec();
@@ -2777,12 +2834,18 @@ mod tests {
             model: &model,
             size: 1000,
             classes: tk.len(),
+            widths: Widths {
+                short: None,
+                chunk: 1024,
+            },
             held: &mut held,
             kept: &mut kept,
             n: &mut n,
         };
         on.answer(&mut run, &mut waiting, &jobs);
         assert_eq!(n, 3);
+        // Only the two that started together were worth a prefill.
+        assert_eq!(prefills, 1);
         let replies: Vec<Json> = (clients.iter_mut())
             .map(|c| {
                 let mut out = String::new();
