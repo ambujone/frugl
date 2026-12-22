@@ -309,30 +309,11 @@ fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
         .write(true)
         .open(&path)
         .map_err(|e| crate::file_error(&path, &e))?;
-    #[cfg(unix)]
-    {
-        use std::ffi::c_int;
-        use std::os::fd::AsRawFd;
-        const LOCK_EX: c_int = 2;
-        const LOCK_NB: c_int = 4;
-        unsafe extern "C" {
-            fn flock(fd: c_int, op: c_int) -> c_int;
-        }
-        let fd = file.as_raw_fd();
-        // SAFETY: `flock` is the C library's and `fd` is open. If locking
-        // fails for another reason than a lock held elsewhere, such as a
-        // file system without locks, the download goes on as without one.
-        if unsafe { flock(fd, LOCK_EX | LOCK_NB) } != 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
-        {
-            eprintln!("Another frugl is downloading {id}. Waiting for it to finish.");
-            unsafe { flock(fd, LOCK_EX) };
-        }
+    // On a file system without locks the download goes on as without one.
+    if crate::lock::try_lock(&file, false) == Some(false) {
+        eprintln!("Another frugl is downloading {id}. Waiting for it to finish.");
+        crate::lock::lock(&file);
     }
-    #[cfg(windows)]
-    crate::windows::lock(&file, || {
-        eprintln!("Another frugl is downloading {id}. Waiting for it to finish.")
-    });
     Ok(file)
 }
 
