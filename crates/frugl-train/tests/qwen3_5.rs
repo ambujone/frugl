@@ -662,7 +662,15 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
                 (n - 1) * (2 + input as usize)
             })
             .collect();
-        (gemms.len(), saved)
+        // An attention kernel does the 2 matmuls of the forward or the 4 of
+        // the gradients.
+        let attention: usize = (p.kernels.iter())
+            .map(|k| match &k.body {
+                frugl_sched::KernelBody::Attention(a) => 2 + 2 * a.grad.is_some() as usize,
+                _ => 0,
+            })
+            .sum();
+        (gemms.len() + attention, saved)
     };
     let (plain, none) = gemms(Target::Gpu);
     let (fewer, saved) = gemms(Target::Cuda);
