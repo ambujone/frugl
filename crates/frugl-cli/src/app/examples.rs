@@ -1,15 +1,9 @@
 //! The examples that `frugl app` trains on: reading the user's file,
 //! saying in plain words what is wrong with it, and keeping some aside.
 
-use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Rng, Role, message_of, tools_of};
+use crate::datafile::{self, FEWEST, NotText, chat, chat_line, first_few, object, records};
+use frugl_train::{Message, Role};
 use std::collections::{HashMap, HashSet};
-
-/// The fewest examples to train on.
-const FEWEST: usize = 10;
-
-/// The most problems of a file that are listed.
-const SHOWN: usize = 5;
 
 /// The most examples kept aside.
 const MOST_KEPT: usize = 50;
@@ -42,19 +36,15 @@ struct Row {
 /// failure says what is wrong, a sentence or two for each problem.
 pub fn read(name: &str, bytes: &[u8]) -> Result<Examples, Vec<String>> {
     let one = |s: &str| vec![s.to_string()];
-    // Excel writes a mark at the start of a UTF-8 file.
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    if bytes.starts_with(b"PK\x03\x04") {
-        return Err(one(
-            "This looks like an Excel or Word file. In Excel or Numbers save the table as CSV \
-             and drop that file here.",
-        ));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        let line = bytes[..e.valid_up_to()].split(|&b| b == b'\n').count();
-        one(&format!(
-            "Line {line} has a character that frugl cannot read. Save the file as UTF-8 text."
-        ))
+    let text = datafile::text(bytes).map_err(|e| {
+        one(&match e {
+            NotText::Office => "This looks like an Excel or Word file. In Excel or Numbers save \
+                                the table as CSV and drop that file here."
+                .into(),
+            NotText::Line(line) => format!(
+                "Line {line} has a character that frugl cannot read. Save the file as UTF-8 text."
+            ),
+        })
     })?;
     let rows = match text.trim_start().chars().next() {
         None => return Err(one("The file is empty.")),
@@ -78,7 +68,7 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
         if json.is_empty() {
             continue;
         }
-        match chat(json) {
+        match object(json).and_then(|v| chat(&v)) {
             Ok(messages) => rows.push(Row {
                 json: json.to_string(),
                 messages,
@@ -87,26 +77,6 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
         }
     }
     sorted_out(rows, problems)
-}
-
-/// The messages of the JSON object `json`.
-fn chat(json: &str) -> Result<Vec<Message>, String> {
-    let value = Json::parse(json.as_bytes())
-        .map_err(|e| format!("this is not one whole JSON object ({e})"))?;
-    let Some(Json::Arr(list)) = value.get("messages") else {
-        return Err("there is no list called \"messages\"".into());
-    };
-    let plain = |e: String| e.replace('`', "\"");
-    let messages = (list.iter().enumerate())
-        .map(|(i, m)| message_of(m).map_err(|e| format!("message {}: {}", i + 1, plain(e))))
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(tools) = value.get("tools") {
-        tools_of(tools).map_err(plain)?;
-    }
-    match messages.last() {
-        Some(m) if m.role == Role::Assistant => Ok(messages),
-        _ => Err("the last message must be an answer, with the role \"assistant\"".into()),
-    }
 }
 
 /// The rows of a CSV file with two columns.
@@ -141,12 +111,11 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
             ("", _) => problems.push(say("the question is empty")),
             (_, "") => problems.push(say("the answer is empty")),
             (q, a) => rows.push(Row {
-                json: format!(
-                    r#"{{"messages": [{{"role": "user", "content": {}}}, {{"role": "assistant", "content": {}}}]}}"#,
-                    quote(q),
-                    quote(a)
-                ),
-                messages: vec![Message::new(Role::User, q), Message::new(Role::Assistant, a)],
+                json: chat_line(None, q, a),
+                messages: vec![
+                    Message::new(Role::User, q),
+                    Message::new(Role::Assistant, a),
+                ],
             }),
         }
     }
@@ -168,63 +137,12 @@ fn is_header(a: &str, b: &str) -> bool {
     NAMES.iter().any(|n| same(a, n.0) && same(b, n.1))
 }
 
-/// The records of the CSV `text`: the line each starts on, its cells, and
-/// whether it ends inside quotes. Empty lines are left out.
-fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, bool)> {
-    let mut chars = text.chars().peekable();
-    let mut line = 1;
-    std::iter::from_fn(move || {
-        loop {
-            chars.peek()?;
-            let start = line;
-            let (mut cells, mut cell) = (Vec::new(), String::new());
-            // Whether the text is inside quotes, and whether the cell had
-            // them.
-            let (mut quoted, mut had) = (false, false);
-            while let Some(c) = chars.next() {
-                if c == '\n' {
-                    line += 1;
-                }
-                match c {
-                    '"' if quoted && chars.peek() == Some(&'"') => {
-                        chars.next();
-                        cell.push('"');
-                    }
-                    '"' if quoted => quoted = false,
-                    '"' if !had && cell.trim().is_empty() => {
-                        cell.clear();
-                        (quoted, had) = (true, true);
-                    }
-                    '\n' if !quoted => break,
-                    '\r' if !quoted && chars.peek() == Some(&'\n') => {}
-                    c if c == sep && !quoted => {
-                        cells.push(std::mem::take(&mut cell));
-                        had = false;
-                    }
-                    c => cell.push(c),
-                }
-            }
-            if cells.is_empty() && cell.trim().is_empty() && !had {
-                continue;
-            }
-            cells.push(cell);
-            return Some((start, cells, quoted));
-        }
-    })
-}
-
 /// The rows if there are no problems, or else the first few problems.
-fn sorted_out(rows: Vec<Row>, mut problems: Vec<String>) -> Result<Vec<Row>, Vec<String>> {
-    if problems.is_empty() {
-        return Ok(rows);
+fn sorted_out(rows: Vec<Row>, problems: Vec<String>) -> Result<Vec<Row>, Vec<String>> {
+    match problems.is_empty() {
+        true => Ok(rows),
+        false => Err(first_few(problems)),
     }
-    let more = problems.len().saturating_sub(SHOWN);
-    problems.truncate(SHOWN);
-    if more > 0 {
-        let s = if more == 1 { "" } else { "s" };
-        problems.push(format!("And {more} more line{s}."));
-    }
-    Err(problems)
 }
 
 /// Leaves out repeated rows and keeps some aside as a test. A question
@@ -246,7 +164,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
     for r in &rows {
         *times.entry(asked(r)).or_default() += 1;
     }
-    let mut once: Vec<usize> = (0..rows.len())
+    let once: Vec<usize> = (0..rows.len())
         .filter(|&i| times[&asked(&rows[i])] == 1)
         .collect();
     let keep = (rows.len() / 8).clamp(2, MOST_KEPT);
@@ -257,12 +175,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
                 .into(),
         ]);
     }
-    // The same file always gives the same test.
-    let mut rng = Rng(0);
-    for i in 0..keep {
-        let j = i + rng.below(once.len() - i);
-        once.swap(i, j);
-    }
+    let once = datafile::shuffled(once);
     let test: HashSet<usize> = once[..keep].iter().copied().collect();
     let preview = (rows.iter().take(3))
         .map(|r| {
@@ -274,11 +187,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
         })
         .collect();
     let repeated = all - rows.len();
-    let system = |r: &Row| {
-        let first = r.messages.first().filter(|m| m.role == Role::System)?;
-        Some(first.content.clone())
-    };
-    let system = system(&rows[0]).filter(|s| rows.iter().all(|r| system(r).as_ref() == Some(s)));
+    let system = datafile::shared_system(rows.iter().map(|r| &r.messages[..]));
     let (mut train, mut kept) = (Vec::new(), Vec::new());
     for (i, r) in rows.into_iter().enumerate() {
         match test.contains(&i) {
