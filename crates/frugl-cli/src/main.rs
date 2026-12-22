@@ -8,6 +8,7 @@ mod build;
 mod chat;
 mod datafile;
 mod detach;
+mod encode;
 mod export;
 mod fit;
 mod graph;
@@ -139,7 +140,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     match cmd {
-        "encode" => return encode(path, &args[2..]),
+        "encode" => return encode::encode(path, &args[2..]),
         "new" => return new::new(path, &args[2..]),
         "fit" => return fit::command(path, &args[2..]),
         "chat" => return chat::chat(path, &args[2..]),
@@ -253,29 +254,6 @@ fn list(items: &[&str]) -> String {
         [a] => a.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-fn encode(path: &str, args: &[String]) -> Result<(), String> {
-    let (mut tokenizer, mut out) = (None, None);
-    let mut rest = args.iter();
-    while let Some(a) = rest.next() {
-        match a.as_str() {
-            "--tokenizer" => tokenizer = Some(rest.next().ok_or("--tokenizer needs a file")?),
-            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
-            _ => return Err(unknown_option("encode", a)),
-        }
-    }
-    let tokenizer = tokenizer.ok_or("encode needs --tokenizer FILE")?;
-    let out = out.ok_or("encode needs -o FILE")?;
-    let text = std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e))?;
-    let tk = frugl_train::Tokenizer::read(Path::new(tokenizer))?;
-    let mut tokens = vec![tk.start];
-    tokens.extend(tk.encoder().encode(&text).map_err(|c| {
-        format!("{path}: the text has {c:?}, which the tokenizer has no token for")
-    })?);
-    frugl_train::write_tokens(out, &tokens, tk.len())?;
-    println!("wrote {}: {} tokens", out.display(), tokens.len());
-    Ok(())
 }
 
 /// `frugl download MODEL`: downloads the model's files unless they are in
