@@ -17,7 +17,7 @@ use crate::train::missing_line;
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Device, Draw, End, Lead, Logits, Message, Picture, Read, Rng, Role, Template,
+    Context, Device, Draw, End, Lead, Logits, Message, Picture, Placed, Read, Rng, Role, Template,
     Tokenizer, ToolCall, Utf8, log_softmax, message_of, tools_of,
 };
 use std::io::Write;
@@ -465,8 +465,8 @@ fn now() -> u64 {
 /// Text that is written a piece at a time and ends before the first of
 /// some stop strings. It is given back as soon as no stop string can
 /// start in it.
-struct StopText<'a> {
-    stops: &'a [String],
+struct StopText {
+    stops: Vec<String>,
     text: String,
     /// How much of `text` was given back.
     sent: usize,
@@ -474,8 +474,8 @@ struct StopText<'a> {
     hit: bool,
 }
 
-impl<'a> StopText<'a> {
-    fn new(stops: &'a [String]) -> StopText<'a> {
+impl StopText {
+    fn new(stops: Vec<String>) -> StopText {
         StopText {
             stops,
             text: String::new(),
@@ -652,6 +652,49 @@ fn answer(
     n: usize,
     job: Job,
 ) {
+    let Some(p) = prepare(model, context.size(), kept, n, job) else {
+        return;
+    };
+    let (mut call, draw, mut rng) = (p.call, p.draw, p.rng);
+    context.reuse_with(&p.prompt, p.placed);
+    let result = context.generate(
+        logits,
+        cache,
+        &draw,
+        &model.stops,
+        &mut rng,
+        &mut |k, row| call.token(k, row),
+    );
+    let (end, read) = match result {
+        Ok(r) => r,
+        Err(e) => return call.fail(e),
+    };
+    let (cached, read) = match read {
+        Read::Steps(k) => (p.prompt.len() - k, format!("read {k} new one at a time")),
+        Read::Prefill(k) => (p.prompt.len() - k, format!("read {k} new in a prefill")),
+    };
+    call.finish(end, cached, &read);
+}
+
+/// A chat request whose prompt is ready, and how to draw its reply.
+struct Prepared<'m> {
+    call: Call<'m>,
+    draw: Draw,
+    rng: Rng,
+    prompt: Vec<u32>,
+    /// The pictures in the prompt.
+    placed: Vec<Placed>,
+}
+
+/// The `n`th chat request, that of `job`, made ready for a model that
+/// reads `size` tokens, or `None` if it was refused or the client left.
+fn prepare<'m>(
+    model: &'m Model,
+    size: usize,
+    kept: &mut Kept,
+    n: usize,
+    job: Job,
+) -> Option<Prepared<'m>> {
     let Job {
         request: mut r,
         mut conn,
@@ -660,9 +703,9 @@ fn answer(
     let started = Instant::now();
     let mut refuse = |e: ApiError| {
         eprintln!("request {n}: refused: {}", e.message);
-        reply_error(&mut conn, &e)
+        reply_error(&mut conn, &e);
+        None
     };
-    let size = context.size();
     let files = std::mem::take(&mut r.pictures);
     let shown = match &model.eyes {
         Ok(eyes) if !files.is_empty() => match look(eyes, files, size, &mut kept.seen, n) {
@@ -707,7 +750,6 @@ fn answer(
         e.code = Some("context_length_exceeded");
         return refuse(e);
     }
-    context.reuse_with(&prompt, placed);
     let d = &model.draw;
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
@@ -717,194 +759,258 @@ fn answer(
         max: r.max_tokens.unwrap_or(size),
         logits: r.logprobs.is_some(),
     };
-    let mut rng = Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()));
-    let id = format!("chatcmpl-{}-{n}", now());
-    let created = now();
-    // The `logprobs` member of a choice, for a request that asks for it.
-    let member = |logprobs: &str| match r.logprobs {
-        Some(_) => format!(r#""logprobs":{logprobs},"#),
-        None => String::new(),
-    };
-    let event = |delta: &str, logprobs: &str, finish: &str| {
-        let logprobs = member(logprobs);
-        format!(
-            r#"{{"id":"{id}","object":"chat.completion.chunk","created":{created},"model":{},"choices":[{{"index":0,"delta":{delta},{logprobs}"finish_reason":{finish}}}]}}"#,
-            quote(&model.id)
-        )
-    };
-    // A stream that the client closed ends the reply.
-    let mut gone = false;
-    let mut chunk = |conn: &mut TcpStream, json: &str| {
-        if !gone {
-            let sent = write!(conn, "data: {json}\n\n").and_then(|_| conn.flush());
-            gone = sent.is_err();
-        }
-        !gone
-    };
-    if r.stream {
-        let ok = write!(
-            conn,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-             Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
-        );
-        if ok.is_err()
-            || !chunk(
-                &mut conn,
-                &event(r#"{"role":"assistant","content":""}"#, "null", "null"),
-            )
-        {
-            return;
-        }
-    }
-    let mut first = None;
-    let mut utf8 = Utf8::default();
-    // Mistral's template writes the space that starts a reply itself, so
-    // the content leaves it out.
-    let mut lead = Lead::new(model.template.lead());
-    let mut text = StopText::new(&r.stop);
+    let rng = Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()));
     // The tool calls after the content of a reply, and the newlines before
     // them, are not streamed as content.
     let gap = model.template.before_calls().unwrap_or_default();
-    let calls_start = [format!("{gap}<tool_call>"), "<tool_call>".to_string()];
-    let mut shown = StopText::new(match r.tools.is_empty() {
-        true => &[],
-        false => &calls_start,
-    });
-    // The bytes of content streamed so far.
-    let mut streamed = 0;
-    let mut logprobs = Logprobs::default();
-    let content = |s: &str| format!(r#"{{"content":{}}}"#, quote(s));
-    let result = context.generate(
-        logits,
-        cache,
-        &draw,
-        &model.stops,
-        &mut rng,
-        &mut |k, row| {
-            first.get_or_insert_with(|| started.elapsed());
-            if let (Some(row), Some(top)) = (row, r.logprobs) {
-                logprobs.push(model.tk, text.text.len(), k, row, top);
-            }
-            let new = shown.push(text.push(&lead.push(&utf8.push(&model.tk.tokens[k as usize]))));
-            streamed += new.len();
-            if r.stream && !new.is_empty() {
-                let logprobs = logprobs.take(streamed);
-                if !chunk(&mut conn, &event(&content(new), &logprobs, "null")) {
-                    return false;
-                }
-            }
-            !text.hit
-        },
-    );
-    let (end, read) = match result {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("request {n}: error: {e}");
-            let e = ApiError::new(500, e);
-            match r.stream {
-                true => chunk(&mut conn, &e.json()),
-                false => respond(&mut conn, e.status, &e.json()).is_ok(),
-            };
-            return;
-        }
+    let calls_start = match r.tools.is_empty() {
+        true => Vec::new(),
+        false => vec![format!("{gap}<tool_call>"), "<tool_call>".to_string()],
     };
-    let cached = match read {
-        Read::Steps(k) | Read::Prefill(k) => prompt.len() - k,
+    let mut call = Call {
+        model,
+        n,
+        conn,
+        came,
+        started,
+        id: format!("chatcmpl-{}-{n}", now()),
+        created: now(),
+        prompt: prompt.len(),
+        first: None,
+        utf8: Utf8::default(),
+        // Mistral's template writes the space that starts a reply itself,
+        // so the content leaves it out.
+        lead: Lead::new(model.template.lead()),
+        text: StopText::new(std::mem::take(&mut r.stop)),
+        shown: StopText::new(calls_start),
+        streamed: 0,
+        logprobs: Logprobs::default(),
+        gone: false,
+        written: 0,
+        request: r,
     };
-    text.push(&lead.push(&utf8.finish()));
-    text.push(&lead.finish());
-    text.finish();
-    let (content_text, calls) = reply_of(model.template, &text.text, &r.tools, n);
-    // The tokens of a stop string or of tool calls are not content.
-    if text.hit || !calls.is_empty() {
-        logprobs.tokens.retain(|t| t.0 < content_text.len());
-    }
-    let written = context.tokens().len() - prompt.len();
-    let finish = match (calls.is_empty(), text.hit, end) {
-        (false, _, _) => "tool_calls",
-        (_, true, _) | (_, _, End::Stop) => "stop",
-        (_, _, End::Length | End::Context) => "length",
-    };
-    // OpenAI's tool calls, each with an `index` in a stream.
-    let calls_json = |stream: bool| {
-        let calls: Vec<String> = (calls.iter().enumerate())
-            .map(|(i, c)| {
-                let index = if stream { format!(r#""index":{i},"#) } else { String::new() };
-                format!(
-                    r#"{{{index}"id":"call_{created}_{n}_{i}","type":"function","function":{{"name":{},"arguments":{}}}}}"#,
-                    quote(&c.name),
-                    quote(&c.arguments)
-                )
-            })
-            .collect();
-        format!("[{}]", calls.join(","))
-    };
-    let usage = format!(
-        r#"{{"prompt_tokens":{},"completion_tokens":{written},"total_tokens":{},"prompt_tokens_details":{{"cached_tokens":{cached}}}}}"#,
-        prompt.len(),
-        prompt.len() + written
-    );
-    if r.stream {
-        // What the stream has not shown of the content: the text kept back
-        // at its end, or the text of tool calls that could not be read.
-        let rest = &content_text[streamed..];
-        if !rest.is_empty() || !logprobs.tokens.is_empty() {
-            let logprobs = logprobs.take(usize::MAX);
-            chunk(&mut conn, &event(&content(rest), &logprobs, "null"));
-        }
-        if !calls.is_empty() {
-            let delta = format!(r#"{{"tool_calls":{}}}"#, calls_json(true));
-            chunk(&mut conn, &event(&delta, "null", "null"));
-        }
-        chunk(&mut conn, &event("{}", "null", &format!("\"{finish}\"")));
-        if r.include_usage {
-            chunk(
-                &mut conn,
-                &format!(
-                    r#"{{"id":"{id}","object":"chat.completion.chunk","created":{created},"model":{},"choices":[],"usage":{usage}}}"#,
-                    quote(&model.id)
-                ),
-            );
-        }
-        let _ = write!(conn, "data: [DONE]\n\n").and_then(|_| conn.flush());
-    } else {
-        let message = match calls.is_empty() {
-            true => format!(r#""content":{}"#, quote(&content_text)),
-            false if content_text.is_empty() => {
-                format!(r#""content":null,"tool_calls":{}"#, calls_json(false))
-            }
-            false => format!(
-                r#""content":{},"tool_calls":{}"#,
-                quote(&content_text),
-                calls_json(false)
-            ),
-        };
-        let logprobs = member(&logprobs.take(usize::MAX));
-        let body = format!(
-            r#"{{"id":"{id}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},{logprobs}"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
-            quote(&model.id),
+    if call.request.stream {
+        let ok = write!(
+            call.conn,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+             Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
         );
-        let _ = respond(&mut conn, 200, &body);
+        let start = call.event(r#"{"role":"assistant","content":""}"#, "null", "null");
+        if ok.is_err() || !call.chunk(&start) {
+            return None;
+        }
     }
-    let read = match read {
-        Read::Steps(k) => format!("read {k} new one at a time"),
-        Read::Prefill(k) => format!("read {k} new in a prefill"),
-    };
-    let first = first.map_or("no token".into(), |t| {
-        format!("first token after {:.3} s", t.as_secs_f64())
-    });
-    let waited = started - came;
-    let waited = match waited > Duration::from_millis(10) {
-        true => format!(" after {:.3} s in the queue", waited.as_secs_f64()),
-        false => String::new(),
-    };
-    eprintln!(
-        "request {n}{waited}: {} prompt tokens, {cached} in the cache, {read}, {first}, \
-         {written} tokens in {:.3} s, {finish}{}",
-        prompt.len(),
-        started.elapsed().as_secs_f64(),
-        if gone { ", the client left" } else { "" }
-    );
+    Some(Prepared {
+        call,
+        draw,
+        rng,
+        prompt,
+        placed,
+    })
+}
+
+/// A chat request from when the model starts its reply until the reply is
+/// written.
+struct Call<'m> {
+    model: &'m Model<'m>,
+    /// The request is the `n`th.
+    n: usize,
+    request: ChatRequest,
+    conn: TcpStream,
+    /// When the request came and when the model took it.
+    came: Instant,
+    started: Instant,
+    id: String,
+    created: u64,
+    /// The tokens of the prompt.
+    prompt: usize,
+    /// When the first token came, after `started`.
+    first: Option<Duration>,
+    utf8: Utf8,
+    lead: Lead,
+    /// The text of the reply, which ends before a stop string.
+    text: StopText,
+    /// The content of the text, which ends before tool calls.
+    shown: StopText,
+    /// The bytes of content streamed so far.
+    streamed: usize,
+    logprobs: Logprobs,
+    /// Whether the client closed the stream, which ends the reply.
+    gone: bool,
+    /// The tokens of the reply so far.
+    written: usize,
+}
+
+impl Call<'_> {
+    /// An event of a stream with the `delta`, the `logprobs` and the
+    /// `finish` reason of its choice, all JSON.
+    fn event(&self, delta: &str, logprobs: &str, finish: &str) -> String {
+        let logprobs = self.member(logprobs);
+        format!(
+            r#"{{"id":"{}","object":"chat.completion.chunk","created":{},"model":{},"choices":[{{"index":0,"delta":{delta},{logprobs}"finish_reason":{finish}}}]}}"#,
+            self.id,
+            self.created,
+            quote(&self.model.id)
+        )
+    }
+
+    /// The `logprobs` member of a choice, for a request that asks for it.
+    fn member(&self, logprobs: &str) -> String {
+        match self.request.logprobs {
+            Some(_) => format!(r#""logprobs":{logprobs},"#),
+            None => String::new(),
+        }
+    }
+
+    /// Sends the event `json` of a stream, and says whether the client
+    /// still takes the stream.
+    fn chunk(&mut self, json: &str) -> bool {
+        if !self.gone {
+            let sent = write!(self.conn, "data: {json}\n\n").and_then(|_| self.conn.flush());
+            self.gone = sent.is_err();
+        }
+        !self.gone
+    }
+
+    /// Takes the token `k` of the reply, drawn from the logits `row` if
+    /// they are given, and says whether the reply goes on.
+    fn token(&mut self, k: u32, row: Option<&[f64]>) -> bool {
+        let started = self.started;
+        self.first.get_or_insert_with(|| started.elapsed());
+        self.written += 1;
+        let tk = self.model.tk;
+        if let (Some(row), Some(top)) = (row, self.request.logprobs) {
+            self.logprobs.push(tk, self.text.text.len(), k, row, top);
+        }
+        let piece = self.lead.push(&self.utf8.push(&tk.tokens[k as usize]));
+        let new = self.shown.push(self.text.push(&piece)).to_string();
+        self.streamed += new.len();
+        if self.request.stream && !new.is_empty() {
+            let logprobs = self.logprobs.take(self.streamed);
+            let json = self.event(&content(&new), &logprobs, "null");
+            if !self.chunk(&json) {
+                return false;
+            }
+        }
+        !self.text.hit
+    }
+
+    /// Answers with the error `e` that ended the reply.
+    fn fail(mut self, e: String) {
+        eprintln!("request {}: error: {e}", self.n);
+        let e = ApiError::new(500, e);
+        match self.request.stream {
+            true => self.chunk(&e.json()),
+            false => respond(&mut self.conn, e.status, &e.json()).is_ok(),
+        };
+    }
+
+    /// Writes the reply, which ended at `end`, after a prompt of which the
+    /// cache held `cached` tokens and the model read the rest as `read`
+    /// says.
+    fn finish(mut self, end: End, cached: usize, read: &str) {
+        let (n, written, prompt) = (self.n, self.written, self.prompt);
+        let text = &mut self.text;
+        text.push(&self.lead.push(&self.utf8.finish()));
+        text.push(&self.lead.finish());
+        text.finish();
+        let r = &self.request;
+        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, n);
+        // The tokens of a stop string or of tool calls are not content.
+        if text.hit || !calls.is_empty() {
+            self.logprobs.tokens.retain(|t| t.0 < content_text.len());
+        }
+        let finish = match (calls.is_empty(), text.hit, end) {
+            (false, _, _) => "tool_calls",
+            (_, true, _) | (_, _, End::Stop) => "stop",
+            (_, _, End::Length | End::Context) => "length",
+        };
+        let created = self.created;
+        // OpenAI's tool calls, each with an `index` in a stream.
+        let calls_json = |stream: bool| {
+            let calls: Vec<String> = (calls.iter().enumerate())
+                .map(|(i, c)| {
+                    let index = if stream { format!(r#""index":{i},"#) } else { String::new() };
+                    format!(
+                        r#"{{{index}"id":"call_{created}_{n}_{i}","type":"function","function":{{"name":{},"arguments":{}}}}}"#,
+                        quote(&c.name),
+                        quote(&c.arguments)
+                    )
+                })
+                .collect();
+            format!("[{}]", calls.join(","))
+        };
+        let usage = format!(
+            r#"{{"prompt_tokens":{prompt},"completion_tokens":{written},"total_tokens":{},"prompt_tokens_details":{{"cached_tokens":{cached}}}}}"#,
+            prompt + written
+        );
+        if r.stream {
+            // What the stream has not shown of the content: the text kept
+            // back at its end, or the text of tool calls that could not be
+            // read.
+            let rest = content_text[self.streamed..].to_string();
+            if !rest.is_empty() || !self.logprobs.tokens.is_empty() {
+                let logprobs = self.logprobs.take(usize::MAX);
+                let json = self.event(&content(&rest), &logprobs, "null");
+                self.chunk(&json);
+            }
+            if !calls.is_empty() {
+                let delta = format!(r#"{{"tool_calls":{}}}"#, calls_json(true));
+                let json = self.event(&delta, "null", "null");
+                self.chunk(&json);
+            }
+            let json = self.event("{}", "null", &format!("\"{finish}\""));
+            self.chunk(&json);
+            if self.request.include_usage {
+                let json = format!(
+                    r#"{{"id":"{}","object":"chat.completion.chunk","created":{created},"model":{},"choices":[],"usage":{usage}}}"#,
+                    self.id,
+                    quote(&self.model.id)
+                );
+                self.chunk(&json);
+            }
+            let _ = write!(self.conn, "data: [DONE]\n\n").and_then(|_| self.conn.flush());
+        } else {
+            let message = match calls.is_empty() {
+                true => format!(r#""content":{}"#, quote(&content_text)),
+                false if content_text.is_empty() => {
+                    format!(r#""content":null,"tool_calls":{}"#, calls_json(false))
+                }
+                false => format!(
+                    r#""content":{},"tool_calls":{}"#,
+                    quote(&content_text),
+                    calls_json(false)
+                ),
+            };
+            let logprobs = self.logprobs.take(usize::MAX);
+            let logprobs = self.member(&logprobs);
+            let body = format!(
+                r#"{{"id":"{}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},{logprobs}"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
+                self.id,
+                quote(&self.model.id),
+            );
+            let _ = respond(&mut self.conn, 200, &body);
+        }
+        let first = self.first.map_or("no token".into(), |t| {
+            format!("first token after {:.3} s", t.as_secs_f64())
+        });
+        let waited = self.started - self.came;
+        let waited = match waited > Duration::from_millis(10) {
+            true => format!(" after {:.3} s in the queue", waited.as_secs_f64()),
+            false => String::new(),
+        };
+        eprintln!(
+            "request {n}{waited}: {prompt} prompt tokens, {cached} in the cache, {read}, {first}, \
+             {written} tokens in {:.3} s, {finish}{}",
+            self.started.elapsed().as_secs_f64(),
+            if self.gone { ", the client left" } else { "" }
+        );
+    }
+}
+
+/// The delta of a stream with the content `s`.
+fn content(s: &str) -> String {
+    format!(r#"{{"content":{}}}"#, quote(s))
 }
 
 /// The port of `frugl serve`.
@@ -2299,7 +2405,7 @@ mod tests {
     #[test]
     fn stop_strings_end_the_text() {
         let stops = ["END".to_string(), "\n\n".to_string()];
-        let mut t = StopText::new(&stops);
+        let mut t = StopText::new(stops.to_vec());
         let pieces: Vec<String> = ["Hi", " E", "N", "d.", "\n", "x\n", "\nmore"]
             .iter()
             .map(|p| t.push(p).to_string())
@@ -2309,13 +2415,13 @@ mod tests {
         assert_eq!(t.text, "Hi ENd.\nx");
         assert_eq!(t.push("more"), "");
         // Without a stop string the text kept back comes at the end.
-        let mut t = StopText::new(&stops);
+        let mut t = StopText::new(stops.to_vec());
         assert_eq!(t.push("aE"), "a");
         assert_eq!(t.finish(), "E");
         assert!(!t.hit);
         // Characters are kept back whole.
         let stops = ["é!".to_string()];
-        let mut t = StopText::new(&stops);
+        let mut t = StopText::new(stops.to_vec());
         assert_eq!(t.push("aé"), "a");
         assert_eq!(t.push("é"), "é");
         assert_eq!(t.push("!"), "");
