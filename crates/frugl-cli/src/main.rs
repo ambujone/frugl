@@ -765,6 +765,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match cmd {
         "check" if frugl => {
             let (src, m) = compile_source()?;
+            kinds::check_lines(&m, program_dir(path), None, None)?;
             let g = &m.graph;
             let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
             match (&m.train, &m.step) {
@@ -957,6 +958,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
                 let m = program()?.1;
+                kinds::check_lines(&m, program_dir(path), None, None)?;
                 let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
                 let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
                     .map_err(|e| format!("{path}: {e}"))?;
@@ -967,6 +969,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let weights = |m: &Module| step_weights(weights, m, device);
             let (g, own, allow) = if frugl {
                 let m = compile()?;
+                kinds::check_lines(&m, program_dir(path), None, None)?;
                 let weights = weights(&m);
                 let (g, t, s) = training_step(path, m, weights)?;
                 println!("{path}: training step with {}", s.optimizer);
