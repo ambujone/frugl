@@ -71,7 +71,7 @@ pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler,
+    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,
     check_cuda, check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
 pub use peek::{peek, peek_every};
