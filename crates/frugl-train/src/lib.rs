@@ -400,7 +400,10 @@ fn flushing<R>(file: &File, write: impl FnOnce() -> R) -> std::io::Result<R> {
 /// Writes the file at `path` with `write`. The bytes go to a temporary
 /// file next to it, which then replaces `path`, so a failed or interrupted
 /// write leaves the old file as it was. The temporary file is removed when
-/// the write fails.
+/// the write fails. A file that replaces another is on the disk before
+/// the rename, so a crash never loses both. A new file is left to the
+/// system to write out, as `torch.save` does. That takes seconds for a
+/// large model, and a crash then loses no file that was there.
 pub(crate) fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
@@ -409,12 +412,19 @@ pub(crate) fn write_file(
     tmp.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+    let replaces = path.exists();
     let written = (|| {
         let file = File::create(&tmp).map_err(io)?;
         let mut out = BufWriter::new(&file);
-        flushing(&file, || write(&mut out)).map_err(io)??;
+        if replaces {
+            flushing(&file, || write(&mut out)).map_err(io)??;
+        } else {
+            write(&mut out)?;
+        }
         out.flush().map_err(io)?;
-        file.sync_all().map_err(io)?;
+        if replaces {
+            file.sync_all().map_err(io)?;
+        }
         std::fs::rename(&tmp, path).map_err(io)
     })();
     if written.is_err() {
@@ -1747,6 +1757,13 @@ mod tests {
         write_file(&path, |f| f.write_all(b"new").map_err(|e| e.to_string())).unwrap();
         assert_eq!(names(&dir), ["run.ck"]);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        // A new file, which is not flushed, is written all the same.
+        let other = dir.join("other.ck");
+        write_file(&other, |f| f.write_all(b"first").map_err(|e| e.to_string())).unwrap();
+        let mut all = names(&dir);
+        all.sort();
+        assert_eq!(all, ["other.ck", "run.ck"]);
+        assert_eq!(std::fs::read(&other).unwrap(), b"first");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
