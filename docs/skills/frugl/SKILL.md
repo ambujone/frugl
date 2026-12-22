@@ -247,7 +247,7 @@ echo "Where should I go on holiday?" |
 ```
 100 steps in 97.41 s (110.33 s with evaluation), 526 tokens/s
 saved step 100 to smol/mine.ck
-Arr, choose a port on the open sea, or a small island on the mainland.
+Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
 That is the result with the 207 pirate chats in
