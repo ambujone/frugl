@@ -907,7 +907,7 @@ impl Trainer {
         let done = o.done();
         let mut env = match self.take_start(&mut o)? {
             Some(start) => self.start_env_of(start)?,
-            None => Env::new(&self.step, o.seed),
+            None => Env::try_new(&self.step, o.seed).map_err(|e| e.0)?,
         };
         self.set_values(&mut env, o.seed)?;
         let mut engine = Interp {
@@ -925,7 +925,7 @@ impl Trainer {
     pub fn start_env<F: Float>(&self, mut o: RunOptions) -> Result<Env<F>, String> {
         match self.take_start(&mut o)? {
             Some(start) => self.start_env_of(start),
-            None => Ok(Env::new(&self.step, o.seed)),
+            None => Env::try_new(&self.step, o.seed).map_err(|e| e.0),
         }
     }
 
@@ -1617,7 +1617,7 @@ impl<F: Float> Session<F> {
         if trainer.grpo.is_some() {
             return Err("a session trains on batches of data, not with a `reward` clause".into());
         }
-        let mut env = Env::<F>::new(&trainer.step, seed);
+        let mut env = Env::<F>::try_new(&trainer.step, seed).map_err(|e| e.0)?;
         trainer.set_values(&mut env, seed)?;
         let batches = trainer.batches(seed, 0);
         Ok(Session {

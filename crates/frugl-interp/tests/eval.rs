@@ -586,3 +586,37 @@ fn dropout_is_identity_with_p_zero_and_in_eval_mode() {
     let eval = train.eval_mode();
     assert_eq!(bits(&dropout_at::<f32>(&eval, &x, None)), want);
 }
+
+#[test]
+fn values_that_cannot_be_allocated_are_an_error() {
+    let param = |n: usize| {
+        let src = format!("param w: f32[{n}] = zeros\n%w = param(w) : f32[{n}]\noutput w = %w\n");
+        text::parse(&src).unwrap()
+    };
+    let e = Env::<f32>::try_new(&param(1 << 59), 0).unwrap_err();
+    assert_eq!(
+        e.0,
+        "cannot allocate 2305843009213693952 bytes for the params and states of the program"
+    );
+    let no_computer = "the program needs more memory than a computer can address";
+    let e = Env::<f64>::try_new(&param(1 << 60), 0).unwrap_err();
+    assert_eq!(e.0, no_computer);
+    assert!(Env::<f64>::try_new(&param(4), 0).is_ok());
+
+    // The scalar is there, but no value of its size.
+    let wide = |n: usize, m: usize| {
+        let src = format!(
+            "scalar s\n%s = scalar(s) : f32[]\n%w = broadcast(%s) : f32[{n}]\n\
+             %v = broadcast(%s) : f32[{m}]\noutput w = %w\noutput v = %v\n"
+        );
+        let g = text::parse(&src).unwrap();
+        let mut env = Env::<f32>::new(&g, 0);
+        env.set(&g, "s", Tensor::from_f64([], &[1.0])).unwrap();
+        eval_graph(&g, &mut env).map_err(|e| e.0)
+    };
+    assert!(wide(2, 3).is_ok());
+    let e = wide(1 << 59, 1).unwrap_err();
+    assert!(e.starts_with("cannot allocate 23058430092136939"), "{e}");
+    assert!(e.ends_with(" bytes for the values of the program"), "{e}");
+    assert_eq!(wide(1 << 60, 1 << 60).unwrap_err(), no_computer);
+}

@@ -70,7 +70,9 @@ use crate::safetensors::{
 };
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
-use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, round_values, to_bf16};
+use frugl_interp::{
+    Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
+};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -1052,6 +1054,7 @@ impl Trainer {
 
     /// The training step environment that a run of `start` starts from.
     pub(crate) fn start_env_of<F: Float>(&self, mut start: Start) -> Result<Env<F>, String> {
+        check_env::<F>(&self.step).map_err(|e| e.0)?;
         let env = Env::<F>::try_from_fn(&self.step, |p, ty, init| {
             self.start_value(&mut start, p, ty, init)
         })?;
