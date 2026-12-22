@@ -492,8 +492,8 @@ cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framewor
 ./mlp
 ```
 
-Elsewhere the command ends with `-DFRUGL_GEMM_CBLAS -lopenblas` if
-OpenBLAS is installed, and with `-DFRUGL_GEMM_PORTABLE` if not. `./mlp -n 3`
+Elsewhere the command ends with
+`-DFRUGL_GEMM_CBLAS -DFRUGL_CBLAS_OPENBLAS -lopenblas` if OpenBLAS is installed, and with `-DFRUGL_GEMM_PORTABLE` if not. `./mlp -n 3`
 runs 3 steps
 and the comment at the top of `mlp_main.c` lists its options. Without
 `--feed`, the inputs are zero and `lr` is 0, and the driver says so.
