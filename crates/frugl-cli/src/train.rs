@@ -6,7 +6,7 @@ use crate::options::{
 };
 use crate::plan::{budget_place, fit_outside, on_cuda};
 use crate::program::{program_dir, warn};
-use crate::{detach, file_error, first_lines, interrupt, score, shell_arg, status};
+use crate::{detach, file_error, first_lines, interrupt, score, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
 use frugl_train::Device;
@@ -82,6 +82,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         Some(_) => path.to_string(),
         None => budget_place(path, src, m),
     };
+    let asked = budget.is_some();
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
@@ -115,6 +116,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     }
     if cuda {
         println!("{}", on_cuda(fit.total_bytes(), outside));
+    } else if budget.is_none()
+        && !asked
+        && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))
+    {
+        eprintln!("{note}");
     }
     if let Some(d) = fit.describe() {
         println!("{d}");
@@ -197,6 +203,22 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         status::done(Some(&again));
         println!("{again}");
         Ok(())
+    })
+}
+
+/// A note if a step of `planned` bytes takes more than the 3/4 of the
+/// computer's `memory` that `frugl fit` plans for. Without a budget nothing
+/// else says so before the computer slows down or stops the run.
+fn too_large(planned: u64, memory: u64) -> Option<String> {
+    let room = memory / 4 * 3;
+    (planned > room).then(|| {
+        format!(
+            "note: the step is planned to take {} and this computer has {}. With --budget {}MiB \
+             frugl makes it fit or says what would",
+            frugl_plan::fmt_bytes(planned),
+            frugl_plan::fmt_bytes(memory),
+            room >> 20
+        )
     })
 }
 
@@ -686,6 +708,16 @@ mod tests {
             saved.with_file_name("a-2.safetensors")
         );
         assert_eq!(unused(saved, "ck"), saved.with_file_name("a.ck"));
+    }
+
+    #[test]
+    fn a_step_too_large_for_the_computer_gets_a_note() {
+        let gib = 1 << 30;
+        assert_eq!(too_large(12 * gib, 16 * gib), None);
+        let note = too_large(13 * gib, 16 * gib).unwrap();
+        assert!(note.contains("take 13.00 GiB"), "{note}");
+        assert!(note.contains("--budget 12288MiB"), "{note}");
+        assert!(parse_budget(Some(&"12288MiB".to_string())).is_ok());
     }
 
     #[test]
