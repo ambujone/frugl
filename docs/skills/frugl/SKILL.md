@@ -54,9 +54,9 @@ is well it writes a folder with the program, the rows to learn and some rows tha
 it keeps back for the score. `tiny` learns every line of questions and answers and
 keeps none back.
 
-**3. Train it.** Run the `frugl train` command that it printed and add `--detach`
-if it is not there. Your shell may stop a command after 2 to 10 minutes. With
-`--detach` the training goes on without your shell:
+**3. Train it.** Run the `frugl train` command that it printed. Your shell may stop
+a command after 2 to 10 minutes. With `--detach` the training goes on without your
+shell:
 
 ```
 frugl train tickets/job.frugl --tokenizer tickets/tokenizer.json --save tickets/learned.safetensors --detach
@@ -73,9 +73,9 @@ seconds and its first word says how the run is doing:
 | `failed` | Read the error that it prints, fix that and train again |
 | `died` | Something stopped the run. Free some memory if it is short and train again |
 
-`--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows run
-the command without it in the background of your shell tool with its output in a
-file.
+`--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows the
+printed command has no `--detach`. Run it there in the background of your shell tool
+with its output in a file.
 
 **4. Score it.** Run the `frugl score` command that `frugl new` printed:
 
