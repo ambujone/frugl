@@ -4,8 +4,8 @@ use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, num, parse_budget, parse_matmul, step_name,
 };
-use crate::plan::{fit_outside, on_cuda};
-use crate::program::{program_dir, warn_peek};
+use crate::plan::{budget_place, fit_outside, on_cuda};
+use crate::program::{program_dir, warn};
 use crate::{detach, file_error, first_lines, interrupt, score, shell_arg, status};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -73,12 +73,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         // the step.
         t.kv = Err("the run writes no text".into());
     }
+    let at = match budget {
+        Some(_) => path.to_string(),
+        None => budget_place(path, src, m),
+    };
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
             println!("{n}");
         }
-        warn_peek(path, src, m);
+        warn(path, src, m);
         if let Some(note) = train.unused_data() {
             eprintln!("note: {note}");
         }
@@ -92,7 +96,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         true => t.cuda_outside().map_err(|e| format!("{path}: {e}"))?,
         false => 0,
     };
-    let fit = fit_outside(path, budget, outside, |arena| t.fit_for(arena, target))?;
+    let fit = fit_outside(&at, budget, outside, |arena| t.fit_for(arena, target))?;
     if let Some(b) = budget {
         let of_it = match outside {
             0 => String::new(),

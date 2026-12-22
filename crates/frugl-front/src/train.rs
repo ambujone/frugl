@@ -20,6 +20,10 @@ pub struct Module {
     pub train: Option<Train>,
     /// The optimizer update the `train` block selects, if any.
     pub step: Option<Step>,
+    /// Params of the model that do not reach the loss.
+    pub warnings: Vec<Diagnostic>,
+    /// Where the `budget` clause is, if there is one.
+    pub budget_at: Option<Span>,
 }
 
 /// Settings of the `train` block that are not part of the graph.
@@ -668,7 +672,10 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Store(a)) => Some(frozen_storage(a)?),
         _ => None,
     };
+    let warnings = unused(&lw.g, loss, &declared, &frozen);
     Ok(Module {
+        warnings,
+        budget_at: find("budget").map(|c| c.span),
         graph: valid(lw.g, t.name.span)?,
         train: Some(Train {
             name: t.name.name.clone(),
@@ -689,6 +696,33 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }),
         step,
     })
+}
+
+/// A warning for each param that `loss` does not depend on. A frozen param
+/// does not train anyway.
+fn unused(g: &Graph, loss: NodeId, declared: &[&Ident], frozen: &[String]) -> Vec<Diagnostic> {
+    let mut read = vec![false; g.nodes.len()];
+    read[loss.index()] = true;
+    let mut used = Vec::new();
+    // The args of a node come before it.
+    for (i, node) in g.nodes.iter().enumerate().rev() {
+        if read[i] {
+            node.args.iter().for_each(|a| read[a.index()] = true);
+            if let Op::Param(p) = node.op {
+                used.push(g.params[p as usize].name.as_str());
+            }
+        }
+    }
+    (declared.iter())
+        .filter(|p| !used.contains(&p.name.as_str()) && !frozen.contains(&p.name))
+        .map(|p| {
+            let msg = format!(
+                "the loss does not use param `{}`, so it learns nothing",
+                p.name
+            );
+            Diagnostic::new(p.span, msg)
+        })
+        .collect()
 }
 
 /// The params of `model` that name their tensor, and the names.

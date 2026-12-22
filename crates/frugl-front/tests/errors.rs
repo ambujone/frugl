@@ -1825,3 +1825,37 @@ fn train_blocks_say_what_to_write() {
         "unknown data source `test`, the data has `d` and `val`",
     );
 }
+
+/// A param that the loss does not depend on compiles with a warning, unless
+/// it is frozen.
+#[test]
+fn unused_params_get_a_warning() {
+    let warnings = |src: &str| -> Vec<String> {
+        let m = compile(src).unwrap();
+        m.warnings
+            .iter()
+            .map(|d| d.render_warning("t.frugl", src))
+            .collect()
+    };
+    assert!(warnings(TRAIN).is_empty());
+    let src = train(" }\noptimizer", " param b: f32[V] = zeros; }\noptimizer");
+    let want = "t.frugl:4:51: warning: the loss does not use param `b`, so it learns nothing\n";
+    let got = warnings(&src);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].starts_with(want), "{}", got[0]);
+    // A value that is read and then dropped does not count.
+    let dropped = "fn f(m: M, i: i32[B, T]) -> f32[B, T, V] { let h = m.w[i] + m.b; return m.w[i]; }\ntrain run";
+    let dropped = src
+        .replace("train run", dropped)
+        .replace("model.w[batch.idx]", "f(model, batch.idx)");
+    assert_eq!(warnings(&dropped), got);
+    assert!(warnings(&src.replace("SGD(lr = 0.1);", "SGD(lr = 0.1); freeze b;")).is_empty());
+}
+
+#[test]
+fn the_budget_has_a_place() {
+    assert_eq!(compile(TRAIN).unwrap().budget_at, None);
+    let src = train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  budget 2 KiB;");
+    let at = compile(&src).unwrap().budget_at.unwrap();
+    assert_eq!(line_col(&src, at.lo as usize), (11, 3));
+}
