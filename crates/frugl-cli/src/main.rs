@@ -1334,7 +1334,8 @@ impl<'a> Common<'a> {
         // `model M from FILE`.
         check_files(path, src, m, self.data, self.load.is_none(), train)?;
         let dir = program_dir(path);
-        if train {
+        // Sampling from `lines` fails for a model that reads tokens too.
+        if train || m.train.as_ref().is_some_and(|t| t.answer_after.is_some()) {
             kinds::check(m, dir, self.data, self.tokenizer, self.load.is_some())?;
         }
         let mut t = match train {
