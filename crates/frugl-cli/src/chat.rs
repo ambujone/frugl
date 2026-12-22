@@ -1,0 +1,423 @@
+//! `frugl chat` and the search for the model that it and `frugl serve` talk with.
+
+use crate::help::unknown_option;
+use crate::options::{Backend, Common, num, parse_image_tokens};
+use crate::sample::{open_params, with_logits};
+use crate::{file_error, first_lines, hub, partner, pictures};
+use frugl_front::Module;
+use std::path::Path;
+
+/// The temperature of `frugl chat`. Small instruct models write better
+/// replies when they take the likely tokens.
+pub const CHAT_TEMPERATURE: f64 = 0.2;
+
+/// The context of `frugl chat` with a model directory.
+const CHAT_CONTEXT: usize = 1024;
+
+/// `frugl chat`: a conversation with the model of a Hugging Face directory
+/// or of a program, one message a line of stdin.
+pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = CHAT_TEMPERATURE;
+    let (mut tokens, mut system, mut context) = (512, None, None);
+    let (mut images, mut image_tokens) = (Vec::new(), pictures::TOKENS);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--tokens" => match num("--tokens", rest.next())? {
+                0 => return Err("--tokens must be a positive integer".into()),
+                n => tokens = n as usize,
+            },
+            "--image" => {
+                let file = Path::new(rest.next().ok_or("--image needs a file")?);
+                images.push((file, pictures::read(file)?));
+            }
+            "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
+            "--system" => system = Some(rest.next().ok_or("--system needs text")?.clone()),
+            "--context" => match num("--context", rest.next())? {
+                0 => return Err("--context must be a positive integer".into()),
+                n => context = Some(n as usize),
+            },
+            _ => return Err(unknown_option("chat", a)),
+        }
+    }
+    // A program that learned from text reads its characters from the data.
+    let instruct = o.tokenizer.is_some() || !path.ends_with(".frugl");
+    if o.prompt.is_some() || o.data.is_some() && instruct {
+        return Err(
+            "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
+        );
+    }
+    let path = &hub::local(path, hub::Need::Model)?;
+    o.pick_backend(false);
+    let shows = !images.is_empty();
+    if shows && Path::new(path).is_dir() {
+        context = context.or(Some(4 * image_tokens));
+    }
+    let most = if shows { image_tokens } else { 0 };
+    let m = ChatModel::find("chat", path, &o, context, most, true)?;
+    let eyes = m.eyes;
+    // Before the text model is in memory.
+    let mut seen = Vec::new();
+    if shows {
+        let eyes = eyes.as_ref().map_err(String::clone)?;
+        for (file, picture) in images {
+            seen.push(look(eyes, file, picture)?);
+        }
+    }
+    o.load = Some(&m.load);
+    o.tokenizer = m.tokenizer.as_deref();
+    let weights = o.sampling_weights(&m.module);
+    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    let template = match (&m.tokenizer, t.tokenizer()) {
+        (Some(p), Some(tk)) => Some(frugl_train::Template::find(p, tk)?),
+        _ => None,
+    };
+    let params = open_params(&t, &m.load)?;
+    let (temperature, seed, device) = (o.temperature, o.seed, o.device());
+    let mut dialog: Box<dyn partner::Partner> = match &template {
+        Some(template) => {
+            Box::new(t.dialog(template, system, temperature, seed, tokens, device)?)
+        }
+        None if system.is_some() => {
+            return Err("--system is for an instruct model, this AI learned from text".into());
+        }
+        None => {
+            let answers = t.answers(temperature, seed, tokens, device)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                eprintln!(
+                    "This AI knows what its text taught it and no more. Ask it something from \
+                     there, such as: {}",
+                    answers.first()
+                );
+            }
+            Box::new(answers)
+        }
+    };
+    for picture in seen {
+        dialog.show(picture)?;
+    }
+    let show = |file: &Path| {
+        let eyes = eyes.as_ref().map_err(String::clone)?;
+        look(eyes, file, pictures::read(file)?)
+    };
+    let run = |logits: &mut frugl_train::Logits, cache: bool| {
+        if !cache {
+            eprintln!(
+                "note: this model has no KV cache, so every token runs the whole forward model"
+            );
+        }
+        talk(&mut *dialog, logits, cache, t.shape[1], &show)
+    };
+    with_logits(&o, &t, params, weights, run)
+}
+
+/// What the text model reads for `picture`, from `file`. Says so if it was
+/// made smaller.
+fn look(
+    eyes: &pictures::Eyes,
+    file: &Path,
+    picture: frugl_train::Rgb,
+) -> Result<std::sync::Arc<frugl_train::Picture>, String> {
+    let at = |e| format!("{}: {e}", file.display());
+    let (picture, note) = eyes.fit(picture).map_err(at)?;
+    if let Some(note) = note {
+        eprintln!("note: {}", at(note));
+    }
+    eprintln!("reading {}...", file.display());
+    eyes.see(&picture).map_err(at)
+}
+
+/// The files of a Hugging Face model's directory that `frugl chat` and
+/// `frugl serve` read.
+const MODEL_FILES: [&str; 4] = [
+    "config.json",
+    "model.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+];
+
+/// The bytes of `config`, the config.json of a model directory, for
+/// command `cmd`.
+pub fn model_config(cmd: &str, config: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(config).map_err(|e| {
+        format!(
+            "{}: {}. frugl {cmd} takes a Hugging Face model's directory or a .frugl program",
+            config.display(),
+            frugl_train::io_message(&e)
+        )
+    })
+}
+
+/// Why a program is shown no pictures.
+const PROGRAM_READS_TEXT: &str = "a .frugl program reads only text. Give the id or the directory \
+                                  of a model that reads pictures";
+
+/// The model of `frugl chat` and `frugl serve`: the program of a Hugging
+/// Face model's directory and its params and tokenizer, or a program with
+/// `--load` and `--tokenizer`.
+pub struct ChatModel {
+    pub program: String,
+    pub src: String,
+    pub module: Module,
+    pub load: std::path::PathBuf,
+    /// `None` for a program that learned from text, which only `frugl chat`
+    /// takes.
+    pub tokenizer: Option<std::path::PathBuf>,
+    /// What reads pictures for it, or why it reads none.
+    pub eyes: Result<pictures::Eyes, String>,
+}
+
+impl ChatModel {
+    /// The model at `path` for command `cmd`, which sees `context` tokens
+    /// if it is a model directory. It reads pictures of up to `image_tokens`
+    /// tokens if the model can, unless that is 0. The directory must have the
+    /// weights if `need_weights`.
+    pub fn find(
+        cmd: &str,
+        path: &str,
+        o: &Common,
+        context: Option<usize>,
+        image_tokens: usize,
+        need_weights: bool,
+    ) -> Result<ChatModel, String> {
+        let dir = Path::new(path);
+        // A model directory gives the program, the params and the tokenizer.
+        let (program, src, load, tokenizer, eyes);
+        if dir.is_dir() {
+            let config = dir.join("config.json");
+            let bytes = model_config(cmd, &config)?;
+            let index = dir.join("model.safetensors.index.json");
+            let sharded = index.exists() && !dir.join("model.safetensors").exists();
+            let new = frugl_train::NewOptions {
+                batch: 1,
+                context: context.unwrap_or(CHAT_CONTEXT),
+                file: "chat.frugl".into(),
+                sharded,
+                lora: None,
+                tune: frugl_train::Tune::Text,
+            };
+            let weights = if sharded {
+                index
+            } else {
+                dir.join("model.safetensors")
+            };
+            let (flag, without) = match cmd {
+                "chat" => ("--image", "it runs without --image FILE"),
+                _ => (
+                    "--image-tokens",
+                    "it was started without --image-tokens N. --image-tokens 1024 reads \
+                     pictures of up to about a megapixel",
+                ),
+            };
+            let vision = frugl_train::Vision::new(&bytes).and_then(|v| match image_tokens {
+                0 => Err(format!("this frugl {cmd} reads no pictures, as {without}")),
+                _ => Ok(v),
+            });
+            // The interpreter keeps every value of the vision model in memory.
+            if vision.is_ok() && o.backend == Some(Backend::Interp) {
+                return Err(format!(
+                    "this frugl {cmd} runs in the interpreter, which reads no pictures. Use \
+                     --backend c, metal or cuda, or leave out {flag}"
+                ));
+            }
+            src = match vision {
+                Ok(_) => frugl_train::hf_image_program(&bytes, &new),
+                Err(_) => frugl_train::hf_program(&bytes, &new),
+            }
+            .map_err(|e| format!("{}: {e}", config.display()))?;
+            eyes = vision.map(|vision| pictures::Eyes {
+                vision,
+                weights: weights.clone(),
+                most: image_tokens,
+                opts: o.c_options(),
+                device: Some(o.device()),
+            });
+            program = dir.join("chat.frugl").display().to_string();
+            load = o.load.map_or(weights, Path::to_path_buf);
+            let file = o
+                .tokenizer
+                .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
+            let template = ["chat_template.jinja", "tokenizer_config.json"]
+                .iter()
+                .any(|f| file.with_file_name(f).exists());
+            let missing: Vec<&str> = [
+                (
+                    !need_weights || o.load.is_some() || load.exists(),
+                    "model.safetensors",
+                ),
+                (o.tokenizer.is_some() || file.exists(), "tokenizer.json"),
+                (template, "tokenizer_config.json"),
+            ]
+            .iter()
+            .filter_map(|&(found, f)| (!found).then_some(f))
+            .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "{path} has no {}. frugl {cmd} needs these files from the model's Hugging \
+                     Face page: {}. Weights split across several files need \
+                     model.safetensors.index.json and every file it names",
+                    missing.join(" and no "),
+                    MODEL_FILES.join(", ")
+                ));
+            }
+            tokenizer = Some(file);
+        } else {
+            if !path.ends_with(".frugl") {
+                return Err(format!(
+                    "frugl {cmd} takes a Hugging Face model's directory or a .frugl program, got `{path}`"
+                ));
+            }
+            if context.is_some() {
+                return Err(
+                    "--context is for a model directory, a program sets its context with T".into(),
+                );
+            }
+            src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
+            program = path.to_string();
+            eyes = Err(PROGRAM_READS_TEXT.into());
+            load = o
+                .load
+                .ok_or_else(|| format!("{cmd} needs --load FILE with a program"))?
+                .to_path_buf();
+            tokenizer = o.tokenizer.map(Path::to_path_buf);
+        }
+        let module = match frugl_front::compile(&src) {
+            Ok(m) if m.train.is_some() => m,
+            Ok(_) => return Err(format!("`{program}` has no train block")),
+            Err(errs) => {
+                eprint!("{}", frugl_front::render_all(&errs, &program, &src));
+                return Err(format!("could not compile `{program}`"));
+            }
+        };
+        let text = || {
+            let train = module.train.as_ref()?;
+            let file = o.data.unwrap_or(Path::new(&train.data[0].1));
+            file.extension().filter(|e| *e == "txt")
+        };
+        if tokenizer.is_none() && (cmd != "chat" || text().is_none()) {
+            return Err(format!(
+                "{cmd} needs --tokenizer with the tokenizer.json of an instruct model"
+            ));
+        }
+        Ok(ChatModel {
+            program,
+            src,
+            module,
+            load,
+            tokenizer,
+            eyes,
+        })
+    }
+}
+
+/// Reads messages from stdin, a line each, and writes the replies of
+/// `dialog` to stdout as they come. `look` reads the pictures to show. At a
+/// terminal it shows a prompt and how to stop. From a pipe a message that
+/// gets no answer, such as one too long for the model, gets an empty line
+/// and the error is returned after the last message.
+fn talk(
+    dialog: &mut dyn partner::Partner,
+    logits: &mut frugl_train::Logits,
+    cache: bool,
+    context: usize,
+    look: &dyn Fn(&Path) -> Result<std::sync::Arc<frugl_train::Picture>, String>,
+) -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    let mut out = std::io::stdout();
+    let io = |e: std::io::Error| format!("stdout: {}", frugl_train::io_message(&e));
+    if terminal {
+        eprintln!(
+            "Type a message and press Enter. /reset starts over, /exit or Ctrl-D ends the chat."
+        );
+    }
+    let mut lines = stdin.lock().lines();
+    let (mut at, mut asked, mut unanswered) = (0, 0, Vec::new());
+    loop {
+        if terminal {
+            print!("> ");
+            out.flush().map_err(io)?;
+        }
+        let Some(line) = lines.next() else { break };
+        let line = line.map_err(|e| format!("stdin: {}", frugl_train::io_message(&e)))?;
+        at += 1;
+        let line = line.trim();
+        match line {
+            "" => continue,
+            "/exit" => break,
+            "/reset" => {
+                dialog.reset();
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(file) = line.strip_prefix("/image ") {
+            let shown = look(&pictures::typed_path(file)).and_then(|p| dialog.show(p));
+            match shown {
+                Ok(()) => continue,
+                Err(e) if terminal => {
+                    eprintln!("error: {e}");
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        asked += 1;
+        let mut wrote = false;
+        let mut write = |s: &str| {
+            wrote |= !s.is_empty();
+            print!("{s}");
+            let _ = out.flush();
+        };
+        let reply = match dialog.say(line, logits, cache, &mut write) {
+            Ok(r) => r,
+            // A message too long for the context ends no conversation.
+            Err(e) if terminal => {
+                eprintln!("error: {e}");
+                continue;
+            }
+            // Nor the messages after it in a pipe. Its empty line keeps
+            // each answer on the line of its message.
+            Err(e) if !wrote => {
+                eprintln!("error: line {at}: {e}");
+                println!();
+                unanswered.push(at);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        println!();
+        if reply.dropped > 0 {
+            eprintln!(
+                "note: the conversation is longer than the {context} tokens the model reads, \
+                 so its {} oldest messages were left out",
+                reply.dropped
+            );
+        }
+        match reply.end {
+            frugl_train::End::Context => eprintln!(
+                "note: the reply stopped where the conversation filled the {context} tokens the model reads"
+            ),
+            frugl_train::End::Length => {
+                eprintln!("note: the reply stopped at {} tokens", reply.tokens.len())
+            }
+            frugl_train::End::Stop => {}
+        }
+        if terminal {
+            println!();
+        }
+    }
+    if !unanswered.is_empty() {
+        return Err(format!(
+            "{} of {asked} messages got no answer (lines {})",
+            unanswered.len(),
+            first_lines(&unanswered)
+        ));
+    }
+    Ok(())
+}
