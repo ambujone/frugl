@@ -210,8 +210,9 @@ model GPT2 {
 A model is a named list of params. Each param has an `f32` tensor type
 and an initializer: `zeros`, `ones` or `normal(std)`, a normal
 distribution with mean 0. `frugl train --seed N` seeds the draws. Params
-are always stored in f32. `allow store bf16 for params` is accepted but
-ignored. The planner says so when it fits a budget.
+that train are always stored in f32. `allow store bf16 for params` is accepted
+but ignored. The planner says so when it fits a budget. Params that a
+[`freeze` clause](#the-train-block) keeps as they are take less memory.
 
 A model has no methods and no nested modules. The forward pass is a
 function that takes the model as an argument and reads `m.wte`. Per-layer
