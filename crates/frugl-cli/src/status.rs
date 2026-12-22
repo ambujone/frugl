@@ -391,7 +391,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--wait" => wait = crate::num("--wait", rest.next())?,
+            "--wait" => wait = crate::options::num("--wait", rest.next())?,
             _ if a.starts_with('-') => return Err(crate::help::unknown_option("status", a)),
             _ if save.is_some() => return Err("status takes one file".into()),
             _ => save = Some(Path::new(a)),

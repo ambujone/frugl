@@ -1,7 +1,8 @@
 //! Fitting a model in memory: `frugl fit`, and the context and the
 //! prefill chunk that `frugl serve` picks so that a model fits.
 
-use crate::{count, hub};
+use crate::hub;
+use crate::options::count;
 use frugl_front::Module;
 use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
@@ -54,7 +55,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--budget" => budget = Some(crate::parse_budget(rest.next())?),
+            "--budget" => budget = Some(crate::options::parse_budget(rest.next())?),
             "--task" => {
                 task = match rest.next().map(String::as_str) {
                     Some("finetune") => Task::Full("a full fine-tune"),
@@ -67,7 +68,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             }
             "--batch" => batch = Some(count(a, rest.next())?),
             "--context" => context = Some(count(a, rest.next())?),
-            "--weights" => weights = Some(crate::parse_weights(rest.next())?),
+            "--weights" => weights = Some(crate::options::parse_weights(rest.next())?),
             _ => return Err(crate::help::unknown_option("fit", a)),
         }
     }
