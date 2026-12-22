@@ -127,6 +127,9 @@ pub struct Trainer {
     pub sources: Vec<(String, Source)>,
     /// Whether every data source was read, so the trainer can train.
     has_data: bool,
+    /// Whether the trainer takes params trained on any text, since it does
+    /// not know the program's data.
+    any_text: bool,
     pub eval: Option<Eval>,
     /// The runtime scalar holding the 1-based step number.
     t: String,
@@ -602,9 +605,12 @@ impl Trainer {
 
     /// Prepares `module` for planning, such as with [`Trainer::plan_rows`],
     /// with the frozen params stored as `weights`. It reads no data, so the
-    /// trainer cannot train.
+    /// trainer cannot train, and [`Trainer::open_from`] takes a checkpoint
+    /// of a model trained on any text.
     pub fn for_plan(module: &Module, weights: Weights) -> Result<Trainer, String> {
-        Trainer::build(module, weights, |_, file| Ok((file.to_string(), None)))
+        let mut t = Trainer::build(module, weights, |_, file| Ok((file.to_string(), None)))?;
+        t.any_text = true;
+        Ok(t)
     }
 
     /// Prepares `module` for sampling and export, which need no tokens: a
@@ -844,6 +850,7 @@ impl Trainer {
             accumulate: train.accumulate as usize,
             sources,
             has_data,
+            any_text: false,
             eval: train.eval.clone(),
             t,
             values: opt.values.clone(),

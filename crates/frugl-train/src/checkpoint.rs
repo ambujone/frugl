@@ -904,7 +904,7 @@ impl Trainer {
     /// Fails unless a checkpoint of a model trained on the data of `vocab`
     /// fits this program's data.
     fn same_data(&self, vocab: &Option<Vocab>) -> Result<(), String> {
-        if *vocab == self.vocab {
+        if self.any_text || *vocab == self.vocab {
             return Ok(());
         }
         let data = |v: &Option<Vocab>| {
