@@ -16,7 +16,7 @@ mod save;
 mod search;
 
 use crate::fit::{self, Room};
-use crate::http::{HttpError, Request, read_request, respond, respond_as};
+use crate::http::{Foreign, HttpError, Request, read_request, respond, respond_as};
 use crate::hub;
 use chat::{Chat, Reply};
 use examples::Examples;
@@ -812,26 +812,15 @@ fn page_headers(kind: &str) -> String {
     )
 }
 
-/// Refuses a request that names another host, as one from a website whose
-/// name was pointed at this computer does, or that another website sent.
+/// Refuses a request that did not come from the page of the app on `port`.
 fn check_origin(r: &Request, port: u16) -> Result<(), HttpError> {
-    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    let refuse = |what: &str| {
-        let e = format!("frugl app takes requests only from its own page, not from {what}");
-        Err(HttpError::new(403, e))
+    let what = match r.foreign(port) {
+        None => return Ok(()),
+        Some(Foreign::Host) => "another address",
+        Some(Foreign::Origin) => "another website",
     };
-    match r.header("host") {
-        Some(h) if hosts.iter().any(|ours| ours == h) => {}
-        _ => return refuse("another address"),
-    }
-    let origins = r.headers.iter().filter(|h| h.0 == "origin");
-    for (_, origin) in origins {
-        let host = origin.strip_prefix("http://");
-        if !host.is_some_and(|h| hosts.iter().any(|ours| ours == h)) {
-            return refuse("another website");
-        }
-    }
-    Ok(())
+    let e = format!("frugl app takes requests only from its own page, not from {what}");
+    Err(HttpError::new(403, e))
 }
 
 #[cfg(test)]

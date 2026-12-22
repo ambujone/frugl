@@ -28,6 +28,30 @@ impl Request {
             _ => None,
         }
     }
+
+    /// What says that the request was not meant for the server on `port` of
+    /// this computer or that a page of another website sent it, if anything
+    /// does. A program sends no `Origin`, so only a wrong one counts.
+    pub fn foreign(&self, port: u16) -> Option<Foreign> {
+        let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let ours = |host: &str| hosts.iter().any(|h| h == host);
+        if !self.header("host").is_some_and(ours) {
+            return Some(Foreign::Host);
+        }
+        let mut origins = self.headers.iter().filter(|h| h.0 == "origin");
+        let own = origins.all(|(_, o)| o.strip_prefix("http://").is_some_and(ours));
+        (!own).then_some(Foreign::Origin)
+    }
+}
+
+/// Why a request is not one for a server of this computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Foreign {
+    /// It names another host, as one from a website whose name was pointed
+    /// at this computer does, or it does not name just one.
+    Host,
+    /// A page of another website sent it.
+    Origin,
 }
 
 /// Why a request could not be read, with the status to answer.
