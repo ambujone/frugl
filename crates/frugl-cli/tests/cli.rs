@@ -4519,11 +4519,12 @@ fn others(config: &str, template: &str) -> Vec<Other> {
     let of_tiny = r#""tags": ["base_model:quantized:owner/tiny"]"#;
     let with = |more: &str| config.replacen('{', &format!("{{{more},"), 1);
     let t = || template.to_string();
+    // Petabytes of weights, more than any computer has memory for.
     let huge = config
         .replace(r#""hidden_size": 32"#, r#""hidden_size": 65536"#)
         .replace(
             r#""intermediate_size": 64"#,
-            r#""intermediate_size": 999936"#,
+            r#""intermediate_size": 68719476736"#,
         );
     vec![
         Other(
