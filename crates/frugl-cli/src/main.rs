@@ -2402,7 +2402,7 @@ fn sample_prompts(
         if prompt.len() >= context {
             return Err(at(format!(
                 "the prompt has {} tokens, which leaves no room for a reply in the context of \
-                 {context} tokens",
+                 {context} tokens. Make it shorter or set a larger T in the program",
                 prompt.len()
             )));
         }

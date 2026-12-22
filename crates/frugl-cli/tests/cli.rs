@@ -3002,7 +3002,9 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     let e = error(&long, &[]);
     assert!(e.contains("prompts.jsonl:1: the prompt has "), "{e}");
     assert!(
-        e.contains("no room for a reply in the context of 64 tokens"),
+        e.contains(
+            "no room for a reply in the context of 64 tokens. Make it shorter or set a larger T"
+        ),
         "{e}"
     );
     let e = error(ping, &["--prompt", "ping"]);
