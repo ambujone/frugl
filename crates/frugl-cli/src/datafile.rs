@@ -1,0 +1,144 @@
+//! What `frugl app` and `frugl new --job` share to read a person's file of
+//! examples: a conversation or another JSON object on each line, or a table
+//! (CSV).
+
+use frugl_train::json::{Json, quote};
+use frugl_train::{Message, Rng, Role, message_of, tools_of};
+
+/// The fewest examples to teach an open model.
+pub const FEWEST: usize = 10;
+
+/// The most problems of a file that are listed.
+const SHOWN: usize = 5;
+
+/// Why a file is not text.
+pub enum NotText {
+    /// It is an Excel or a Word file.
+    Office,
+    /// The line with the first character that is not UTF-8.
+    Line(usize),
+}
+
+/// The text of a file.
+pub fn text(bytes: &[u8]) -> Result<&str, NotText> {
+    // Excel writes a mark at the start of a UTF-8 file.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Err(NotText::Office);
+    }
+    std::str::from_utf8(bytes)
+        .map_err(|e| NotText::Line(bytes[..e.valid_up_to()].split(|&b| b == b'\n').count()))
+}
+
+/// The value on the line `json` of a JSONL file.
+pub fn object(json: &str) -> Result<Json, String> {
+    Json::parse(json.as_bytes()).map_err(|e| format!("this is not one whole JSON object ({e})"))
+}
+
+/// The messages of the conversation `value`, which end with an answer.
+pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
+    let Some(Json::Arr(list)) = value.get("messages") else {
+        return Err("there is no list called \"messages\"".into());
+    };
+    let plain = |e: String| e.replace('`', "\"");
+    let messages = (list.iter().enumerate())
+        .map(|(i, m)| message_of(m).map_err(|e| format!("message {}: {}", i + 1, plain(e))))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(tools) = value.get("tools") {
+        tools_of(tools).map_err(plain)?;
+    }
+    match messages.last() {
+        Some(m) if m.role == Role::Assistant => Ok(messages),
+        _ => Err("the last message must be an answer, with the role \"assistant\"".into()),
+    }
+}
+
+/// The JSONL line of a conversation: the system message if there is one, a
+/// question and its answer.
+pub fn chat_line(system: Option<&str>, question: &str, answer: &str) -> String {
+    let message =
+        |role: &str, text: &str| format!(r#"{{"role": "{role}", "content": {}}}"#, quote(text));
+    let system = system.map(|s| message("system", s));
+    let messages: Vec<String> = (system.into_iter())
+        .chain([message("user", question), message("assistant", answer)])
+        .collect();
+    format!(r#"{{"messages": [{}]}}"#, messages.join(", "))
+}
+
+/// The system message that all of `chats` start with, if they do.
+pub fn shared_system<'a>(chats: impl IntoIterator<Item = &'a [Message]>) -> Option<String> {
+    let system = |c: &'a [Message]| {
+        let first = c.first().filter(|m| m.role == Role::System);
+        first.map(|m| &m.content)
+    };
+    let mut systems = chats.into_iter().map(system);
+    let first = systems.next()??;
+    systems.all(|s| s == Some(first)).then(|| first.clone())
+}
+
+/// The records of the CSV `text`: the line each starts on, its cells, and
+/// whether it ends inside quotes. Empty lines are left out.
+pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, bool)> {
+    let mut chars = text.chars().peekable();
+    let mut line = 1;
+    std::iter::from_fn(move || {
+        loop {
+            chars.peek()?;
+            let start = line;
+            let (mut cells, mut cell) = (Vec::new(), String::new());
+            // Whether the text is inside quotes, and whether the cell had
+            // them.
+            let (mut quoted, mut had) = (false, false);
+            while let Some(c) = chars.next() {
+                if c == '\n' {
+                    line += 1;
+                }
+                match c {
+                    '"' if quoted && chars.peek() == Some(&'"') => {
+                        chars.next();
+                        cell.push('"');
+                    }
+                    '"' if quoted => quoted = false,
+                    '"' if !had && cell.trim().is_empty() => {
+                        cell.clear();
+                        (quoted, had) = (true, true);
+                    }
+                    '\n' if !quoted => break,
+                    '\r' if !quoted && chars.peek() == Some(&'\n') => {}
+                    c if c == sep && !quoted => {
+                        cells.push(std::mem::take(&mut cell));
+                        had = false;
+                    }
+                    c => cell.push(c),
+                }
+            }
+            if cells.is_empty() && cell.trim().is_empty() && !had {
+                continue;
+            }
+            cells.push(cell);
+            return Some((start, cells, quoted));
+        }
+    })
+}
+
+/// The first few of `problems` and how many more there are.
+pub fn first_few(mut problems: Vec<String>) -> Vec<String> {
+    let more = problems.len().saturating_sub(SHOWN);
+    problems.truncate(SHOWN);
+    if more > 0 {
+        let s = if more == 1 { "" } else { "s" };
+        problems.push(format!("And {more} more line{s}."));
+    }
+    problems
+}
+
+/// `items` in a random order that is always the same, so that the same file
+/// always gives the same test.
+pub fn shuffled(mut items: Vec<usize>) -> Vec<usize> {
+    let mut rng = Rng(0);
+    for i in 0..items.len() {
+        let j = i + rng.below(items.len() - i);
+        items.swap(i, j);
+    }
+    items
+}
