@@ -130,8 +130,8 @@ usage:
                                answer OpenAI's chat completions API on
                                127.0.0.1 with an instruct model, taken as
                                frugl chat takes it, so that agents and
-                               other OpenAI clients can use it. One
-                               request runs at a time and the others wait
+                               other OpenAI clients can use it. On a
+                               GPU it answers several requests at once
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf]]
                 [--weights f32|bf16] [--modelfile FILE]
@@ -467,6 +467,12 @@ options for serve:
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
                                largest buffer, or none)
+  --rows N                     answer up to N requests at once, each in
+                               a row of the model with its own KV cache,
+                               as many as fit in the memory above
+                               (default: 8 on a GPU, 1 on the CPU). A
+                               request that comes when no other runs
+                               runs alone, as with 1
   --stop-with-stdin            stop when stdin closes, for a program that
                                starts frugl serve and must not leave it
                                behind
