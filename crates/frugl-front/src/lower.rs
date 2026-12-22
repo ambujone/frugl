@@ -115,6 +115,9 @@ pub(crate) struct Lowerer<'a> {
     /// The sizes that name the axes of values in errors.
     written: Written,
     pub warnings: Vec<Diagnostic>,
+    /// Whether this is an elementwise `step`, lowered on one element, so
+    /// that a reduction would see a single number.
+    pub elementwise: bool,
 }
 
 /// The f32 fields of a batch that are inputs only once the loss reads
@@ -153,6 +156,7 @@ impl<'a> Lowerer<'a> {
             image: None,
             written: Written::new(),
             warnings: Vec::new(),
+            elementwise: false,
         }
     }
 
@@ -662,6 +666,12 @@ impl<'a> Lowerer<'a> {
                 }
             };
             let ty = self.ty(n);
+            if self.elementwise {
+                return err(
+                    e.span,
+                    "`@` cannot be used in this `step`: it runs once per element, give its param a type to see the whole matrix, as in `step[R, C](p: f32[R, C], g, t)`",
+                );
+            }
             if !ty.dtype.is_float() || ty.rank() < 2 {
                 return err(
                     e.span,
@@ -1638,13 +1648,13 @@ impl<'a> Lowerer<'a> {
     /// since `max(x, 0)` reads as an elementwise max.
     fn reduce(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let name = f.name.as_str();
-        // `step` is lowered on one element, so a reduction there would see
-        // a single number and silently do nothing.
-        if self.phase == Phase::Update {
+        // An elementwise `step` is lowered on one element, so a reduction
+        // there would see a single number and silently do nothing.
+        if self.elementwise {
             return err(
                 f.span,
                 format!(
-                    "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (to clip by the global norm, add `clip_grad_norm 1.0;` to the train block)"
+                    "`{name}` cannot be used in this `step`: it runs once per element, so there is nothing to reduce (give its param a type to see the whole tensor, as in `step[R, C](p: f32[R, C], g, t)`, or to clip by the global norm add `clip_grad_norm 1.0;` to the train block)"
                 ),
             );
         }
@@ -1745,6 +1755,18 @@ impl<'a> Lowerer<'a> {
         self.calls.push(f.name.name.clone());
         self.scope.push(f.name.name.clone());
         self.inline(f, args, None)
+    }
+
+    /// Binds the shape variables of `f` from the types of `args`, as a call
+    /// does, without lowering its body. They stay bound in the current
+    /// scope.
+    pub fn bind_shapes(&mut self, f: &FnDecl, args: Vec<(Val, Span)>) -> R<()> {
+        let mut packs = HashMap::new();
+        for (p, (v, vspan)) in f.params.iter().zip(args) {
+            self.match_param(f, p, v, vspan, &mut packs, None)?;
+        }
+        self.packs = packs;
+        Ok(())
     }
 
     /// Binds the arguments and lowers the body. With a call `site`, errors

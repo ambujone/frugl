@@ -256,7 +256,7 @@ pub(crate) fn most(rows: &Rows, b: usize, s: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{Trainer, set_batch, set_scalar, step_options};
-    use frugl_autodiff::{Template, build_template_step_with};
+    use frugl_autodiff::build_template_step_with;
     use frugl_front::Module;
     use frugl_interp::{Env, eval_graph};
 
@@ -280,11 +280,8 @@ mod tests {
 
     fn step(m: &Module, fwd: &Graph) -> Graph {
         let (train, opt) = (m.train.as_ref().unwrap(), m.step.as_ref().unwrap());
-        let groups: Vec<(&[String], Template)> = (opt.groups.iter())
-            .map(|g| (&g.params[..], Template::Each(&g.graph)))
-            .collect();
-        let each = Template::Each(&opt.graph);
-        build_template_step_with(fwd, "loss", each, &groups, &step_options(train))
+        let (template, groups) = crate::templates(opt);
+        build_template_step_with(fwd, "loss", template, &groups, &step_options(train))
             .unwrap()
             .graph
     }

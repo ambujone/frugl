@@ -208,8 +208,26 @@ impl Parser {
 
     /// `with wd = 0, b2 = 0.95 for ln*, *_b` after the arguments of an
     /// `optimizer` clause.
+    ///
+    /// `with Muon(lr = 0.02) for qkv_w, fc_w` gives the params another
+    /// optimizer.
     fn opt_group(&mut self) -> Result<OptGroup, Diagnostic> {
         self.expect_kw("with")?;
+        if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Punct("(")) {
+            let optimizer = self.ident()?;
+            let args = self.args(&optimizer.name)?;
+            let optimizer = Some(optimizer);
+            self.expect_kw("for")?;
+            let mut params = vec![self.pattern()?];
+            while self.eat(",") {
+                params.push(self.pattern()?);
+            }
+            return Ok(OptGroup {
+                optimizer,
+                args,
+                params,
+            });
+        }
         let mut args = Vec::new();
         loop {
             let name = self.ident()?;
@@ -227,7 +245,11 @@ impl Parser {
         while self.eat(",") {
             params.push(self.pattern()?);
         }
-        Ok(OptGroup { args, params })
+        Ok(OptGroup {
+            optimizer: None,
+            args,
+            params,
+        })
     }
 
     /// A param name in which `*` matches any run of characters, as in
@@ -348,17 +370,7 @@ impl Parser {
 
     fn function(&mut self) -> Result<FnDecl, Diagnostic> {
         let name = self.binder()?;
-        let generics = if self.is("[") {
-            self.list("[", "]", |p| {
-                let pack = p.eat("..");
-                Ok(Generic {
-                    name: p.binder()?,
-                    pack,
-                })
-            })?
-        } else {
-            Vec::new()
-        };
+        let generics = self.generics()?;
         let params = self.list("(", ")", |p| {
             let name = p.binder()?;
             if !p.eat(":") {
@@ -379,6 +391,20 @@ impl Parser {
             params,
             ret,
             body,
+        })
+    }
+
+    /// The shape variables `[..N, I, O]` of a function or a `step`, if any.
+    fn generics(&mut self) -> Result<Vec<Generic>, Diagnostic> {
+        if !self.is("[") {
+            return Ok(Vec::new());
+        }
+        self.list("[", "]", |p| {
+            let pack = p.eat("..");
+            Ok(Generic {
+                name: p.binder()?,
+                pack,
+            })
         })
     }
 
@@ -408,7 +434,24 @@ impl Parser {
             states.push(StateDecl { name, init });
         }
         let step_span = self.expect_kw("step")?;
-        let step_params = self.list("(", ")", |p| p.binder())?;
+        let generics = self.generics()?;
+        let mut param_ty = None;
+        let mut first = true;
+        let step_params = self.list("(", ")", |p| {
+            let name = p.binder()?;
+            if p.is(":") {
+                if !first {
+                    return Err(Diagnostic::new(
+                        p.span(),
+                        "only the param of `step` takes a type: its gradient has the same type and the step number is `f32`",
+                    ));
+                }
+                p.bump();
+                param_ty = Some(p.ty()?);
+            }
+            first = false;
+            Ok(name)
+        })?;
         let body = self.block()?;
         if self.is_kw("state") {
             return Err(self.late_state());
@@ -419,7 +462,9 @@ impl Parser {
             params,
             states,
             step_span,
+            generics,
             step_params,
+            param_ty,
             body,
         })
     }

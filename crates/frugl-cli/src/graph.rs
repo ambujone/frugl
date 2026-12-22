@@ -29,7 +29,11 @@ pub fn check(path: &str) -> Result<(), String> {
             // The params of each `with ... for ...` group, so that the
             // patterns can be checked.
             for (k, gr) in step.iter().flat_map(|s| &s.groups).enumerate() {
-                println!("  group {}: {}", k + 1, gr.params.join(", "));
+                let other = match step.as_ref() {
+                    Some(s) if s.optimizer != gr.optimizer => format!(" with {}", gr.optimizer),
+                    _ => String::new(),
+                };
+                println!("  group {}{other}: {}", k + 1, gr.params.join(", "));
             }
             if !t.frozen.is_empty() {
                 println!("  frozen: {}", t.frozen.join(", "));
