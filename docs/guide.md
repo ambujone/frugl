@@ -1985,6 +1985,10 @@ step  loss     reward
   50  -0.0563  0.6875  2 of 4 groups tied, 12.2 tokens a reply  val reward 0.4688
 ```
 
+Another computer soon draws other replies, so your rewards will differ. The same
+commands on a 4-core Linux server also started at 0.0563 and gave 0.5625 after 25
+steps and 0.6125 after 50. In between no reply was right in steps 36, 39 and 42.
+
 At temperature 0, the model answered none of the 20 prompts of
 `val.jsonl` right before training and 10 after. Much of that is the form
 of the answer. Before training it often found the sum and kept writing,
