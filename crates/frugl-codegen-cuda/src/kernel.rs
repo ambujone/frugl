@@ -237,7 +237,9 @@ impl Ptrs {
         }
         for (i, &(b, n)) in self.own.iter().enumerate() {
             let ty = storage_ty(p.buffer(b).dtype);
-            writeln!(w, "    {ty} b{}[{n}];", self.list.len() + i).unwrap();
+            // The first step of a scan loads its state too, though it drops the
+            // value, so the array has to be set before.
+            writeln!(w, "    {ty} b{}[{n}] = {{0}};", self.list.len() + i).unwrap();
         }
         if indexed(l) {
             writeln!(w, "    int *status_ = (int *)A_;").unwrap();
