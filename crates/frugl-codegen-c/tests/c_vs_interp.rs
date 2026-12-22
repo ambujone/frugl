@@ -362,6 +362,15 @@ fn an_updated_param_is_an_output_too() {
     same_bits_each_step("new_param", &text::parse(src).unwrap(), 3, &[]);
 }
 
+/// A pad of a scalar, the gradient of a slice of one, is the scalar.
+#[test]
+fn pad_of_a_scalar() {
+    let src = "input x: f32[]\n%x = input(x) : f32[]\n%n = neg(%x) : f32[]\n\
+        %p = pad(%n, start=[]) : f32[]\n%y = add(%p, %x) : f32[]\n\
+        output y = %y\n";
+    same_bits_each_step("scalar_pad", &text::parse(src).unwrap(), 1, &[]);
+}
+
 /// Matmuls that read matrices gathered from a table as B give the
 /// interpreter's bits with the portable GEMM, and no kernel copies the
 /// matrices.
