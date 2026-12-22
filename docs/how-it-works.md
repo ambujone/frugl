@@ -296,7 +296,8 @@ elementwise op whose readers are elementwise ops, reductions or causal
 masks that all end up in one kernel is computed in that kernel's loop. Views (reshape,
 permute, broadcast and slice) cost nothing: they become strides in the
 kernel that reads them. Each kernel has a comment with its scope and the
-ops it runs. These are the kernels of our piece in `build/tiny/tiny.c`:
+ops it runs. These are some of the kernels of our piece in
+`build/tiny/tiny.c`:
 
 ```
 /* k10 fwd/forward/l0/layernorm (fwd) layer 0: mul+mul+add f32[8,16,32], node %456 %458 %460 */
@@ -315,45 +316,75 @@ The forward pass of the projection is a GEMM and a loop:
 
 ```c
 /* k11 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
-FRUGL_KERNEL void k11(uint8_t *A_)
+/* k47 fwd/forward/l1/linear (fwd) layer 1: matmul f32[8,16,96], node %583 */
+FRUGL_KERNEL void k11(uint8_t *A_, const ptrdiff_t *o_)
 {
-    const float *a = (const float *)(A_ + 995904);
-    const float *b = (const float *)(A_ + 6720);
-    float *c = (float *)(A_ + 324160);
+    const float *a = (const float *)(A_ + o_[0]);
+    const float *b = (const float *)(A_ + o_[1]);
+    float *c = (float *)(A_ + o_[2]);
     frugl_sgemm(0, 1, 128, 96, 32, 1.0f, a, 32, b, 32, 0.0f, c, 96);
 }
 
 /* k12 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
-FRUGL_KERNEL void k12(uint8_t *A_)
+/* k48 fwd/forward/l1/linear (fwd) layer 1: add f32[8,16,96], node %585 */
+FRUGL_KERNEL void k12_loops(uint8_t *g0, const float *restrict b1)
 {
-    const float *restrict b5 = (const float *)(A_ + 31296);
-    const float *b87 = (const float *)(A_ + 324160);
-    float *b88 = (float *)(A_ + 324160);
+    const float *b0 = (const float *)g0;
+    float *b2 = (float *)g0;
     for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
         for (ptrdiff_t i1 = 0; i1 < 16; i1++) {
             for (ptrdiff_t i2 = 0; i2 < 96; i2++) {
-                float r0 = b87[i0 * 1536 + i1 * 96 + i2];
-                float r1 = b5[i2];
+                float r0 = b0[i0 * 1536 + i1 * 96 + i2];
+                float r1 = b1[i2];
                 float r2 = r0 + r1;
-                b88[i0 * 1536 + i1 * 96 + i2] = r2;
+                b2[i0 * 1536 + i1 * 96 + i2] = r2;
             }
         }
     }
 }
+
+FRUGL_KERNEL void k12(uint8_t *A_, const ptrdiff_t *o_)
+{
+    k12_loops(A_ + o_[0], (const float *)(A_ + o_[1]));
+}
+```
+
+The second layer runs the same GEMM and the same loops on other buffers,
+so its kernels k47 and k48 share these functions. That is why each has two
+comments. A kernel passes its function where its buffers are in the arena,
+from the table `at_`, and the step calls them in order:
+
+```c
+static const ptrdiff_t at_[] = {
+    ...
+    /* k11 */ 995904, 6720, 324160,
+    /* k12 */ 324160, 31296,
+    ...
+    /* k47 */ 1126976, 19008, 586304,
+    /* k48 */ 586304, 31680,
+    ...
+};
+...
+    k11(A_, at_ + 25);
+    k12(A_, at_ + 28);
+    ...
+    k11(A_, at_ + 109); /* k47 */
+    k12(A_, at_ + 112); /* k48 */
 ```
 
 Every buffer is a constant offset into one arena that the caller
 allocates: a 64-byte header, then params and optimizer state, then the
-transient buffers from offset 324160. `A_ + 995904` is `h` and
-`A_ + 6720` is the start of `qkv_w`, which is also `qkv_w.0`: the slice
-became an offset. The GEMM folds the 8x16 batch into 128 rows, because
+transient buffers from offset 324160. For k11, offset 995904 is `h` and
+6720 is the start of `qkv_w`, which is also `qkv_w.0`: the slice
+became an offset. For k47 it is 19008, where `qkv_w.1` starts. The GEMM folds the 8x16 batch into 128 rows, because
 every row uses the same weight. The second argument, `1`, is the `tb`
 flag. `frugl_sgemm` in [frugl_rt.h](../crates/frugl-codegen-c/src/frugl_rt.h)
 calls Accelerate's `cblas_sgemm` on macOS, OpenBLAS's on Linux when it is
-installed, and otherwise a portable blocked GEMM. In k12 the bias broadcast is `b5[i2]`, an access with stride 0
+installed, and otherwise a portable blocked GEMM. In k12 the bias broadcast is `b1[i2]`, an access with stride 0
 on the outer loops. The add writes over the GEMM's output, which dies in
-it, so `b87` and `b88` are the same memory and the emitter leaves out
-`restrict` for them.
+it, so `b0` and `b2` are the same memory, at `g0`. The other buffers are
+`restrict` parameters, which tells the C compiler that nothing else reaches
+their memory, so it can vectorize the loop without checks.
 
 Fusion shows in the other kernels. k10 is the layernorm's
 `xc * rsqrt(...) * w + b` in one loop, but the `rsqrt` before it gets its own
