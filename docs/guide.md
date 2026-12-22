@@ -3113,9 +3113,12 @@ databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
 | Qwen3.5-4B | q4 | 4.98 GiB | 5,244 MiB | 1.47 to 1.02 |
 | Qwen3.5-2B | bf16 | 6.99 GiB | 7,298 MiB | 1.56 to 1.06 |
 
+To plan about as much, give a `--budget` of 13, 5 and 7 GiB. Without one the
+three steps now plan 20.20, 14.58 and 10.53 GiB with what CUDA itself takes.
+
 The same 40 steps with the 9B and q4 weights ran on an NVIDIA A10G with 24 GB.
 They planned 8.94 GiB, the most GPU memory in use was 9,451 MiB and the loss
-went from 1.47 to 0.97.
+went from 1.47 to 0.97. That takes a budget too, such as `--budget 9GiB`.
 
 `--save NAME.safetensors` writes only the LoRA. For the 4B that file is
 112 MB, and `frugl serve --load` ran it with q4 weights on the T4. PEFT 0.22.0
