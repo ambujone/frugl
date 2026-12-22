@@ -23,8 +23,9 @@ use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    COptions, Device, Feed, Logits, NewOptions, Picture, Placed, Rgb, RunOptions, Saved, Trainer,
-    Tune, Vision, Weights, check_metal, default_cache, hf_image_program, hf_program,
+    COptions, Context, Device, Draw, Feed, Logits, NewOptions, Picture, Placed, Rgb, Rng,
+    RunOptions, Saved, Trainer, Tune, Vision, Weights, check_metal, default_cache,
+    hf_image_program, hf_program,
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -266,6 +267,55 @@ fn pictures_give_what_transformers_computes() {
     std::fs::remove_dir_all(&dir).unwrap();
 
     text_alone_is_as_without_pictures(&params, &t, context);
+    saved_states_give_what_a_new_prompt_gives(&params, &opts);
+}
+
+/// Prompts that share a long start go on from the state saved at its end
+/// and give the logits of a prompt that is read whole.
+fn saved_states_give_what_a_new_prompt_gives(params: &[Saved], opts: &COptions) {
+    let t = text_model(CONFIG, 256, 128, false);
+    let rules: Vec<u32> = (0..150).map(|i| (i * 7 + 3) % 58).collect();
+    let check = |how: &str, device: Device, m: &mut Logits| {
+        let mut draw = Draw::new(0.0, 6);
+        draw.logits = true;
+        let mut reply = |ctx: &mut Context, prompt: &[u32]| {
+            let kept = ctx.reuse(prompt);
+            let mut rows = Vec::new();
+            ctx.generate(m, true, &draw, &[], &mut Rng(0), &mut |_, row| {
+                rows.extend_from_slice(row.unwrap());
+                true
+            })?;
+            Ok::<_, String>((kept, rows))
+        };
+        let ask = |k: u32| [&rules[..], &[58 - k, k, 2 * k, 5]].concat();
+        let mut ctx = t.context(device);
+        let mut got = Vec::new();
+        for k in 0..5 {
+            let (kept, rows) = reply(&mut ctx, &ask(k))?;
+            assert_eq!(kept, if k < 2 { 0 } else { 150 }, "{how}");
+            got.push(rows);
+        }
+        for (k, rows) in got.into_iter().enumerate() {
+            let (_, new) = reply(&mut t.context(device), &ask(k as u32))?;
+            let diff = largest_diff(rows, &new);
+            println!("{how}: prompt {k} differs by {diff:.2e} from a new one");
+            assert!(diff < 1e-4, "{how}: {diff:e}");
+        }
+        Ok(())
+    };
+    let start = RunOptions {
+        from: Some(params.to_vec()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f32>(start).unwrap();
+    t.with_env(&env, |m, _| check("f32", Device::Cpu, m))
+        .unwrap();
+    for device in devices() {
+        let s = (t.build_sampler(opts, device, Weights::F32, || {})).unwrap();
+        let how = format!("{device:?}");
+        t.with_sampler(&s, params.to_vec(), 0, |m, _| check(&how, device, m))
+            .unwrap();
+    }
 }
 
 /// Text without a picture gives the same bits as the program that cannot
