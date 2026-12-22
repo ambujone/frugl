@@ -45,7 +45,7 @@ with no login and no install.
 
 **An AI for your work that you own and that costs nothing for each call.** Pick what
 you want to make first. Install frugl once on a Mac with Apple silicon or on Linux
-x86_64. For Windows see [other ways to install](docs/guide.md#install).
+x86_64 or arm64. For Windows see [other ways to install](docs/guide.md#install).
 
 ```
 brew install ambujone/tap/frugl
