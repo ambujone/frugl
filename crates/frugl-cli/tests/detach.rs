@@ -2,6 +2,7 @@
 
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -215,5 +216,85 @@ fn a_failed_run_gives_its_error() {
     let out = frugl(&dir, &["status", "nothing.bin"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("found no run that saves to nothing.bin"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The status of an earlier run does not stand for a run that failed at once,
+/// with the flag or without it.
+#[test]
+fn a_failed_run_hides_the_last_one() {
+    let dir = folder("hides");
+    std::fs::copy(TINY, dir.join("t.frugl")).unwrap();
+    let good = train("5", "a.bin");
+    for bad in [
+        &["train", TINY, "--save", "a.bin", "--stepz", "3"][..],
+        &["train", "none.frugl", "--save", "a.bin"],
+        &["train", "t.frugl", "--save", "a.bin"],
+    ] {
+        for detach in [&[][..], &["--detach"]] {
+            assert!(frugl(&dir, &good).status.success());
+            let failed = frugl(&dir, &[bad, detach].concat());
+            assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+            let out = frugl(&dir, &["status", "a.bin"]);
+            assert_eq!(out.status.code(), Some(1), "{bad:?}: {out:?}");
+            assert!(text(&out.stdout).starts_with("failed: step 0."), "{out:?}");
+            assert!(
+                text(&failed.stderr).ends_with(&text(&out.stderr)),
+                "{out:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Who reads a pipe of the shell to its end does not wait for the training,
+/// and the printed way to end it early holds from the start.
+#[test]
+fn a_detached_run_keeps_no_pipe_open() {
+    let dir = folder("pipe");
+    let script = format!(
+        "'{}' train '{TINY}' --f32 --steps 1000000 --save -a.bin --detach 3>&1",
+        env!("CARGO_BIN_EXE_frugl")
+    );
+    let mut shell = Command::new("sh");
+    let out = shell.args(["-c", &script]).current_dir(&dir).output();
+    let out = text(&out.unwrap().stdout);
+    let pid = number(&out, "training runs in process ");
+    // A name with a dash is not read as an option.
+    assert!(
+        out.contains("check it: frugl status ./-a.bin --wait 60\n"),
+        "{out}"
+    );
+    let status = frugl(&dir, &["status", "./-a.bin"]);
+    // SAFETY: the run goes on, so the number is its own.
+    unsafe { kill(pid, SIGINT) };
+    assert!(text(&status.stdout).starts_with("running: "), "{status:?}");
+    wait_for(&dir, "./-a.bin", "done: stopped early at step ");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The commands in the status work from another directory, and a run without
+/// the flag needs no file next to the one it saves.
+#[test]
+fn a_status_from_elsewhere_has_commands_that_run() {
+    let dir = folder("else where");
+    assert!(frugl(&dir, &train("5", "a.bin")).status.success());
+    let elsewhere = std::env::temp_dir();
+    let save = dir.join("a.bin");
+    let out = frugl(&elsewhere, &["status", save.to_str().unwrap()]);
+    let out = text(&out.stdout);
+    let (_, next) = out.split_once("more text: ").expect(&out);
+    let next = next.replace("&& frugl", concat!("&& ", env!("CARGO_BIN_EXE_frugl")));
+    assert!(next.starts_with("cd '"), "{next}");
+    let mut shell = Command::new("sh");
+    let ran = shell.args(["-c", &next]).current_dir(&elsewhere).output();
+    assert!(ran.unwrap().status.success(), "{next}");
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let mode = |m| std::fs::set_permissions(&closed, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o555);
+    let out = frugl(&dir, &train("5", "closed/a.bin"));
+    mode(0o755);
+    assert!(text(&out.stdout).contains("\nstep  loss\n"), "{out:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

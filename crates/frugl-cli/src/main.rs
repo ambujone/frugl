@@ -630,7 +630,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("error: {msg}");
-            status::failed(&msg);
+            status::command_failed(&args, &msg);
             ExitCode::FAILURE
         }
     }
@@ -1736,6 +1736,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         let save = save.ok_or("--detach needs --save FILE, or the trained model is lost")?;
         return detach::start(save);
     }
+    if let Some(p) = save {
+        status::begin_once(p)?;
+    }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err(
             "the C, Metal and CUDA backends compute in f32, --f64 is for the interpreter".into(),
@@ -1809,9 +1812,6 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let s = o.sampling(&t, sample);
     if sample > 0 || o.prompt.is_some() {
         t.check_sampling(&s)?;
-    }
-    if let Some(p) = save {
-        status::begin_once(p)?;
     }
     // A file that ends in .safetensors holds only what trained. This says
     // what that is, or why it cannot, before the run.
@@ -2002,6 +2002,15 @@ enum Engine<'a> {
     Native(&'a Common<'a>),
 }
 
+/// Prints a line of a training run. The run goes on if that fails, as when
+/// the disk with its output is full for a while.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 /// Trains, from the params `from` if they are given, and prints the losses,
 /// writes the trained model to `save` if it is given, then prints the time
 /// and a sample of `s.tokens` tokens. The file comes first so that a
@@ -2047,7 +2056,7 @@ fn train_with(
             format!("{} prompts, {b} replies to each", p.prompts.len())
         }
     };
-    println!("{elems} params, {data}, batch {b}x{bt}{batches}");
+    say!("{elems} params, {data}, batch {b}x{bt}{batches}");
     let mut longest = 0;
     for (_, s) in &t.sources {
         let frugl_train::Source::Chats(c) = s else {
@@ -2056,7 +2065,7 @@ fn train_with(
         let all = c.conversations.len();
         if !c.cut.is_empty() {
             longest = longest.max(c.longest);
-            println!(
+            say!(
                 "{}: {} of {all} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
                 c.file,
                 c.cut.len(),
@@ -2065,7 +2074,7 @@ fn train_with(
             );
         }
         if !c.dropped.is_empty() {
-            println!(
+            say!(
                 "{}: {} of {all} conversations have no reply in their first {} tokens and are left out (lines {})",
                 c.file,
                 c.dropped.len(),
@@ -2075,7 +2084,7 @@ fn train_with(
         }
     }
     if longest > 0 {
-        println!(
+        say!(
             "The longest conversation has {longest} tokens. Set T to {} in the program to read \
              every one whole. frugl plan says whether that fits in memory",
             (longest - 1).next_multiple_of(64)
@@ -2083,7 +2092,7 @@ fn train_with(
     }
     let done = o.done();
     if done > 0 {
-        println!("resuming after step {done}");
+        say!("resuming after step {done}");
     }
     let compiled = match engine {
         Engine::Native(o) => {
@@ -2114,7 +2123,7 @@ fn train_with(
                     frugl_plan::fmt_bytes(c.arena_bytes as u64)
                 );
             }
-            println!(
+            say!(
                 "{} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
                 step_name(c.device),
                 start.elapsed().as_secs_f64(),
@@ -2124,7 +2133,7 @@ fn train_with(
             {
                 let asked = std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
                 if asked.is_empty() || asked == "auto" {
-                    println!(
+                    say!(
                         "no OpenBLAS found, so large models train slower. Install it to \
                          speed them up (libopenblas-dev on Debian and Ubuntu)"
                     );
@@ -2143,7 +2152,7 @@ fn train_with(
             None
         }
     };
-    println!(
+    say!(
         "step  loss{}",
         if t.grpo.is_some() { "     reward" } else { "" }
     );
@@ -2167,19 +2176,24 @@ fn train_with(
         };
         let val = val.unwrap_or_default();
         if l.step == 0 {
-            println!("{:4}        {val}", 0);
+            say!("{:4}        {val}", 0);
         } else if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
             match &l.grpo {
-                Some(g) => println!(
+                Some(g) => say!(
                     "{:4}  {:.4}  {:.4}  {} of {} groups tied, {:.1} tokens a reply{val}",
-                    l.step, l.loss, g.reward, g.skipped, t.accumulate, g.length
+                    l.step,
+                    l.loss,
+                    g.reward,
+                    g.skipped,
+                    t.accumulate,
+                    g.length
                 ),
-                None => println!("{:4}  {:.4}{val}", l.step, l.loss),
+                None => say!("{:4}  {:.4}{val}", l.step, l.loss),
             }
         }
         if let Some(text) = &l.sample {
             for line in format!("{}{text}", s.prompt).lines() {
-                println!("{}", format!("      | {line}").trim_end());
+                say!("{}", format!("      | {line}").trim_end());
             }
         }
     };
@@ -2233,7 +2247,7 @@ fn train_with(
     let steps = times.len();
     let tokens = tokens.take();
     let secs = times.iter().sum::<Duration>().as_secs_f64();
-    println!(
+    say!(
         "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
         wall.as_secs_f64(),
         tokens.iter().sum::<usize>() as f64 / secs
@@ -2242,7 +2256,7 @@ fn train_with(
     let timed = times.get(warmup as usize..).unwrap_or_default();
     if warmup > 0 && !timed.is_empty() {
         let secs = timed.iter().sum::<Duration>().as_secs_f64();
-        println!(
+        say!(
             "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} tokens/s",
             timed.len(),
             1000.0 * secs / timed.len() as f64,
@@ -2250,19 +2264,19 @@ fn train_with(
         );
     }
     if let Some(text) = sampled {
-        println!("sample at temperature {}:", s.temperature);
-        println!("{}{text}", s.prompt);
+        say!("sample at temperature {}:", s.temperature);
+        say!("{}{text}", s.prompt);
     }
     if let Some(Save { path, learned }) = save {
         let path = path.display();
         match learned.map(|l| (l.params.len(), t.fwd.params.len())) {
-            None => println!("saved step {last} to {path}"),
+            None => say!("saved step {last} to {path}"),
             Some((n, all)) => {
                 let what = match n == all {
                     true => format!("all {all} params"),
                     false => format!("the {n} of {all} params that trained"),
                 };
-                println!("saved {what} to {path}. No run can resume from this file");
+                say!("saved {what} to {path}. No run can resume from this file");
             }
         }
     }
