@@ -267,7 +267,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
             "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
             "--no-open" => show = false,
-            _ => return Err(crate::unknown_option("app", a)),
+            _ => return Err(crate::help::unknown_option("app", a)),
         }
     }
     let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));

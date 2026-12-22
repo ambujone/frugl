@@ -121,7 +121,7 @@ impl Options {
                          with `frugl new CONFIG.json`"
                     ));
                 }
-                _ => return Err(crate::unknown_option("new", a)),
+                _ => return Err(crate::help::unknown_option("new", a)),
             }
         }
         let job = job.ok_or_else(|| choose(data))?;
