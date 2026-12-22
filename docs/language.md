@@ -131,9 +131,9 @@ Compiling takes a few seconds and the 200 steps well under a second. The
 - Integers are written `42`, floats `0.02` or `1e-5`. A float needs a digit
   on both sides of the point. There are no hex literals and no `_`
   separators.
-- Strings use double quotes. They are the file names of `train` clauses
-  and the tensor names after `from` in a `param`. The escapes are `\"`,
-  `\\` and `\n`.
+- Strings use double quotes. They are the file names, the `answer_after` text
+  and the `reward` command of a `train` block and the tensor names after `from`
+  in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
   `optimizer`, `state`, `step`, `train` and `as`.
@@ -541,7 +541,7 @@ This is the full list, taken from `BUILTINS` in
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
-| `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. |
+| `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. `tokens` of data with pictures also takes `image = C`. |
 
 There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
 sigmoid as a function:
