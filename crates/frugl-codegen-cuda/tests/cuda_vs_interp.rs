@@ -1448,6 +1448,32 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
     }
 }
 
+/// A step without inputs, scalars or states can queue and has nothing to
+/// report. It still compiles and runs.
+#[test]
+fn a_step_that_reads_nothing_runs() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let src = "param p: f32[4] = [1.0, 2.0, 3.0, 4.0]\n%p = param(p) : f32[4]\n\
+        %q = add(%p, %p) : f32[4]\nupdate p = %q\n";
+    let g = text::parse(src).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let layout = frugl_plan::plan_for(&p, Target::Cuda).layout;
+    let files = emit(&p, &layout, &options("alone")).unwrap().files;
+    let dir = scratch("alone");
+    let bytes = {
+        let _slot = slot();
+        build(&dir, "alone", &files, "alone", false);
+        run(driver(&dir, "alone").args(["-q", "-n", "2", "--dump", "1.dump"]));
+        std::fs::read(dir.join("1.dump")).unwrap()
+    };
+    let got = parse_dump(&p, &bytes, 2);
+    assert_eq!(got.last().unwrap(), &[4.0, 8.0, 12.0, 16.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An out-of-range index fails the step instead of reading or writing
 /// outside the table, in gather and in scatter_add.
 #[test]
