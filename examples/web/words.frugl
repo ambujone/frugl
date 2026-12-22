@@ -1,0 +1,37 @@
+// A small GPT that learns to guess the next word from what a person types.
+// Token 0 stands for the start of the text and for words that do not fit.
+const WORDS = 1024;                    // room for this many different words
+const LOOK_BACK = 8;                   // how many words it can look back
+const BATCH = 8;                       // pieces of the text that it reads in each step
+const WIDTH = 32;                      // numbers that describe one word
+const HEADS = 2;                       // ways to look back
+
+model Words {
+  param wte:   f32[WORDS, WIDTH]     = normal(0.5);     // what each word means
+  param wpe:   f32[LOOK_BACK, WIDTH] = normal(0.25);    // what each place means
+  param n1:    f32[WIDTH]            = ones;
+  param qkv:   f32[3*WIDTH, WIDTH]   = normal(0.0625);  // where to look
+  param out:   f32[WIDTH, WIDTH]     = zeros;
+  param n2:    f32[WIDTH]            = ones;
+  param up:    f32[4*WIDTH, WIDTH]   = normal(0.0625);  // what to make of it
+  param down:  f32[WIDTH, 4*WIDTH]   = zeros;
+  param n3:    f32[WIDTH]            = ones;
+  param head:  f32[WORDS, WIDTH]     = zeros;           // a score for each next word
+}
+
+fn forward(m: Words, words: i32[BATCH, LOOK_BACK]) -> f32[BATCH, LOOK_BACK, WORDS] {
+  let x = m.wte[words] + m.wpe[0:LOOK_BACK];
+  let h = linear(norm(x, m.n1), m.qkv);
+  let seen = attention(h[:, :, 0:WIDTH], h[:, :, WIDTH:2*WIDTH], h[:, :, 2*WIDTH:3*WIDTH], HEADS);
+  let y = x + linear(seen, m.out);
+  let z = y + linear(gelu(linear(norm(y, m.n2), m.up)), m.down);
+  return linear(norm(z, m.n3), m.head);
+}
+
+train words {
+  model     Words;
+  data      train = tokens("words.txt", BATCH, LOOK_BACK);  // the page has the words, there is no file
+  // batch.mask leaves out the end of a short row, so the first few words count too.
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
+  optimizer AdamW(lr = 5e-3, b2 = 0.99);
+}

@@ -3,3 +3,5 @@
 *.bin
 *.ck
 __pycache__
+/examples/web/words.js
+/examples/web/words.wasm
