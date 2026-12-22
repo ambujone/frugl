@@ -609,6 +609,10 @@ impl<'a> Model<'a> {
                 i.stride, i.bound
             )
             .unwrap();
+            if g.b.batch_stride == 0 {
+                // A table of one matrix still checks its index.
+                writeln!(w, "        (void)x;").unwrap();
+            }
             writeln!(w, "        {}\n    }}", call("p")).unwrap();
         } else if rows {
             writeln!(w, "    ptrdiff_t p;\n    (void)status;").unwrap();
