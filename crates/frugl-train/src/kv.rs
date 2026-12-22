@@ -224,8 +224,8 @@ impl Kv {
     /// cache and its own position (see [`crate::rows`]): `idx` is
     /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
     /// as its first axis and so do the logits. Each row's values are those
-    /// that the graphs of one row compute. There is no greedy graph, no draw
-    /// graph and no short prefill on rows. Fails for a recurrent model, since rows whose
+    /// that the graphs of one row compute. There is no greedy graph and no
+    /// draw graph on rows. Fails for a recurrent model, since rows whose
     /// prompts have different lengths read some tokens twice.
     pub fn rows(&self, rows: usize) -> Result<Kv, String> {
         if self.recurrent {
@@ -240,7 +240,9 @@ impl Kv {
             greedy: None,
             draw: None,
             sorted: None,
-            short: None,
+            short: (self.short.as_ref())
+                .map(|g| crate::rows::rows(g, rows))
+                .transpose()?,
             chunk: self.chunk,
             recurrent: false,
         })

@@ -68,8 +68,8 @@ pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
-    check_metal, cuda_memory, default_cache, metal_max_buffer,
+    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler,
+    check_cuda, check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
 pub use peek::peek;
 pub use pictures::{Picture, Placed};
@@ -168,22 +168,23 @@ pub struct Trainer {
     dir: PathBuf,
 }
 
-/// The `idx` and `pos` of each call of the prefill graph of `kv`, a
-/// graph on rows, that reads the windows `w`, one for each row. Each row
-/// reads its window in chunks, as one row does (see [`Kv::chunks`]), with
-/// zeros after the tokens of a short chunk. A row with fewer chunks than
+/// The `idx` and `pos` of each call of a prefill graph on rows that reads
+/// `width` tokens of each row at once and reads the windows `w`, one for
+/// each row, after the tokens that the row's cache holds. Each row reads
+/// its window in chunks, as one row does (see [`Kv::chunks`]), with zeros
+/// after the tokens of a short chunk. A row with fewer chunks than
 /// another reads its last one again, which writes the same values into
 /// the same slots of its cache and gives the same logits.
-pub(crate) fn row_chunks(kv: &Kv, w: &[&[u32]]) -> Vec<(Vec<i32>, Vec<i32>)> {
+pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, Vec<i32>)> {
     let chunks: Vec<Vec<(usize, usize)>> = (w.iter())
-        .map(|w| Kv::chunks(kv.chunk, 0, w.len()).collect())
+        .map(|&(w, from)| Kv::chunks(width, from, w.len()).collect())
         .collect();
     let calls = chunks.iter().map(Vec::len).max().unwrap_or(0);
     (0..calls)
         .map(|k| {
-            let mut idx = vec![0; w.len() * kv.chunk];
+            let mut idx = vec![0; w.len() * width];
             let mut pos = Vec::new();
-            for ((row, w), c) in idx.chunks_mut(kv.chunk).zip(w).zip(&chunks) {
+            for ((row, (w, _)), c) in idx.chunks_mut(width).zip(w).zip(&chunks) {
                 let (start, end) = c[k.min(c.len() - 1)];
                 for (d, &t) in row.iter_mut().zip(&w[start..]) {
                     *d = t as i32;
@@ -1353,7 +1354,7 @@ impl Trainer {
         let mut logits = |feeds: Feeds| match feeds {
             Feeds::Windows(w) => {
                 let mut out = Vec::new();
-                for (idx, pos) in row_chunks(&kv, w) {
+                for (idx, pos) in row_chunks(kv.chunk, w) {
                     out = run(&kv.prefill, &idx, &pos)?;
                 }
                 Ok(out)
