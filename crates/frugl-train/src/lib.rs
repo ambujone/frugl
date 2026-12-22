@@ -46,8 +46,9 @@ mod tokenizer;
 
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
-    Chats, Conversation, Dialog, End, Lead, Message, Prompt, Reply, Role, Template, ToolCall, Utf8,
-    message_of, parse_chats, parse_prompts, read_chats, read_prompts, template_text, tools_of,
+    ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, Prompt, Reply, Role, Template,
+    ToolCall, Utf8, last_learned, message_of, parse_chats, parse_prompts, read_chats, read_prompts,
+    template_text, tools_of,
 };
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData, reads_tokens};

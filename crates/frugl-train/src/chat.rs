@@ -51,15 +51,19 @@ pub struct Message {
     pub content: String,
     /// The tools that a reply calls, after its content.
     pub tool_calls: Vec<ToolCall>,
+    /// Whether the loss counts it if it is a reply. One with OpenAI's
+    /// `weight` 0 is only context for the others.
+    pub learned: bool,
 }
 
 impl Message {
-    /// A message without tool calls.
+    /// A message without tool calls, learned if it is a reply.
     pub fn new(role: Role, content: &str) -> Message {
         Message {
             role,
             content: content.to_string(),
             tool_calls: Vec::new(),
+            learned: true,
         }
     }
 }
@@ -632,7 +636,7 @@ impl Template {
             // The model writes the space before the content of a reply.
             Template::Mistral => {
                 return match role {
-                    Role::Assistant => vec![(format!(" {}</s>", strip(&m.content)), true)],
+                    Role::Assistant => vec![(format!(" {}</s>", strip(&m.content)), m.learned)],
                     _ => vec![(format!("[INST] {prefix}{}[/INST]", m.content), false)],
                 };
             }
@@ -656,7 +660,7 @@ impl Template {
                 (head, false),
                 (
                     format!("{content}{}{end}", self.calls(content, &m.tool_calls)),
-                    true,
+                    m.learned,
                 ),
             ],
             _ => vec![(format!("{head}{content}{end}"), false)],
@@ -811,13 +815,13 @@ impl Template {
             pieces.extend(match reasoning {
                 "" => [
                     (self.reply().to_string(), false),
-                    (format!("{content}{calls}<|im_end|>"), true),
+                    (format!("{content}{calls}<|im_end|>"), m.learned),
                 ],
                 _ => [
                     (head.to_string(), false),
                     (
                         format!("<think>\n{reasoning}\n</think>\n\n{content}{calls}<|im_end|>"),
-                        true,
+                        m.learned,
                     ),
                 ],
             });
@@ -1103,13 +1107,25 @@ pub struct Conversation {
     pub tools: Vec<String>,
 }
 
+/// Why a conversation whose replies all have weight 0 is refused.
+pub const ALL_CONTEXT: &str = "every reply has `weight` 0, so there is nothing to learn. Give the \
+                               reply to learn `weight` 1 or leave this conversation out";
+
+/// The last reply of `messages` that the model learns and the messages
+/// before it. What follows it is only context.
+pub fn last_learned(messages: &[Message]) -> Option<(&Message, &[Message])> {
+    let learned = |m: &Message| m.role == Role::Assistant && m.learned;
+    let at = messages.iter().rposition(learned)?;
+    Some((&messages[at], &messages[..at]))
+}
+
 /// Reads conversations from a JSONL file: one JSON object a line, with
 /// `messages`, a list of objects with a `role` (`system`, `user`,
 /// `assistant` or `tool`) and a `content` string, and `tools`, a list of
-/// tools, if the replies call tools. A reply's `tool_calls` and a tool's
-/// result are as in OpenAI's fine-tuning files. Other members of the
-/// object are ignored. Blank lines are skipped. Each conversation needs a
-/// reply to train on.
+/// tools, if the replies call tools. A reply's `tool_calls` and `weight`
+/// and a tool's result are as in OpenAI's fine-tuning files. Other members
+/// of the object are ignored. Blank lines are skipped. Each conversation
+/// needs a reply to train on.
 pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
@@ -1140,6 +1156,9 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
         }
         if !messages.iter().any(|m| m.role == Role::Assistant) {
             return Err(err("no assistant message to train on".into()));
+        }
+        if last_learned(&messages).is_none() {
+            return Err(err(ALL_CONTEXT.into()));
         }
         out.push(Conversation {
             line: line_no,
@@ -1240,7 +1259,7 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
     let role = Role::parse(role)
         .ok_or_else(|| format!("the role {role:?} is not system, user, assistant or tool"))?;
     let known: &[&str] = match role {
-        Role::Assistant => &["role", "content", "tool_calls"],
+        Role::Assistant => &["role", "content", "tool_calls", "weight"],
         Role::Tool => &["role", "content", "tool_call_id", "name"],
         _ => &["role", "content"],
     };
@@ -1257,6 +1276,16 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         Some(_) => return Err("`tool_calls` is not a list".into()),
         None => Vec::new(),
     };
+    let learned = match m.get("weight").map(Json::as_f64) {
+        None | Some(Some(1.0)) => true,
+        Some(Some(0.0)) => false,
+        Some(_) => {
+            return Err(
+                "`weight` must be 0 or 1: 0 for a reply that is only context and 1 for one to learn"
+                    .into(),
+            );
+        }
+    };
     let content = match m.get("content") {
         Some(Json::Str(s)) => s.clone(),
         // A reply that only calls tools may have no content.
@@ -1267,6 +1296,7 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         role,
         content,
         tool_calls,
+        learned,
     })
 }
 
@@ -1816,6 +1846,37 @@ mod tests {
         }
     }
 
+    /// With every template a reply of weight 0 has the same text and only its
+    /// own piece is not learned.
+    #[test]
+    fn a_reply_of_weight_0_is_only_context() {
+        for (model, cases) in golden() {
+            let t = template_of(&model);
+            let mut tried = 0;
+            for (messages, tools, reply, written) in cases {
+                if written.is_err() {
+                    continue;
+                }
+                let all = t.render(&messages, &tools, reply).unwrap();
+                let learned: Vec<usize> = (0..all.len()).filter(|&i| all[i].1).collect();
+                let replies = |m: &&usize| messages[**m].role == Role::Assistant;
+                let at: Vec<usize> = (0..messages.len()).collect();
+                let at: Vec<&usize> = at.iter().filter(replies).collect();
+                assert_eq!(learned.len(), at.len(), "{model}: {messages:?}");
+                for (&&m, piece) in at.iter().zip(learned) {
+                    let mut some = messages.clone();
+                    some[m].learned = false;
+                    let mut want = all.clone();
+                    want[piece].1 = false;
+                    let ours = t.render(&some, &tools, reply).unwrap();
+                    assert_eq!(ours, want, "{model}: {messages:?}");
+                    tried += 1;
+                }
+            }
+            assert!(tried > 0, "{model}");
+        }
+    }
+
     /// The tokens and masks of the golden file, with each model's own
     /// tokenizer.json and chat template. It needs a directory with a
     /// directory for each model, named as in the golden file, that holds
@@ -2302,6 +2363,69 @@ mod tests {
             c.tokenize(&tk, &t, 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())
         );
+    }
+
+    /// The mask of a batch leaves out a reply of weight 0, also in a line as
+    /// OpenAI's guide has it. A weight of 1 is as no weight.
+    #[test]
+    fn a_batch_masks_replies_of_weight_0() {
+        let tk = tokenizer(false, &[]);
+        let row = |first: &str, last: &str| {
+            let line = format!(
+                r#"{{"messages": [{{"role": "system", "content": "Marv is a factual chatbot that is also sarcastic."}}, {{"role": "user", "content": "What's the capital of France?"}}, {{"role": "assistant", "content": "Paris"{first}}}, {{"role": "user", "content": "Can you be more sarcastic?"}}, {{"role": "assistant", "content": "Paris, as if everyone doesn't know that already."{last}}}]}}"#
+            );
+            let mut c = Chats::new("c.jsonl".into(), parse_chats(line.as_bytes()).unwrap());
+            let t = Template::ChatMl { system: None };
+            c.tokenize(&tk, &t, 400, 300).unwrap();
+            let batch = c.rows.batch(&[0], 400);
+            let learned: Vec<u32> = (batch.tgt.iter().zip(batch.mask.unwrap()))
+                .filter(|(_, m)| *m == 1.0)
+                .map(|(&t, _)| t as u32)
+                .collect();
+            (batch.idx, tk.decode(&learned))
+        };
+        let (zero, one) = (r#", "weight": 0"#, r#", "weight": 1"#);
+        let (first, last) = (
+            "Paris<|im_end|>",
+            "Paris, as if everyone doesn't know that already.<|im_end|>",
+        );
+        let (tokens, learned) = row("", "");
+        assert_eq!(learned, format!("{first}{last}"));
+        assert_eq!(row(one, one), (tokens.clone(), learned));
+        assert_eq!(row(zero, one), (tokens.clone(), last.into()));
+        assert_eq!(row(zero, ""), (tokens.clone(), last.into()));
+        assert_eq!(row("", zero), (tokens, first.into()));
+    }
+
+    #[test]
+    fn reads_the_weight_of_a_reply() {
+        let read = |weights: [&str; 2]| {
+            let [a, b] = weights.map(|w| format!(r#""role": "assistant", "content": "a"{w}"#));
+            let user = r#"{"role": "user", "content": "q"}"#;
+            let line = format!(r#"{{"messages": [{user}, {{{a}}}, {user}, {{{b}}}]}}"#);
+            parse_chats(line.as_bytes()).map(|mut c| c.remove(0).messages)
+        };
+        let zero = r#", "weight": 0"#;
+        // A null member is as none, here as everywhere.
+        let null = r#", "weight": null"#;
+        assert_eq!(read([null, ""]), read(["", ""]));
+        let messages = read([r#", "weight": 1"#, zero]).unwrap();
+        let learned: Vec<bool> = messages.iter().map(|m| m.learned).collect();
+        assert_eq!(learned, [true, true, true, false]);
+        let (answer, asked) = last_learned(&messages).unwrap();
+        assert_eq!((answer, asked), (&messages[1], &messages[..1]));
+        assert_eq!(read([zero, zero]), Err(format!(":1: {ALL_CONTEXT}")));
+        for bad in ["2", "0.5", "-1", "\"1\"", "true"] {
+            let e = read(["", &format!(r#", "weight": {bad}"#)]).unwrap_err();
+            assert_eq!(
+                e,
+                ":1: message 4: `weight` must be 0 or 1: 0 for a reply that is only context and 1 \
+                 for one to learn"
+            );
+        }
+        let user = r#"{"messages": [{"role": "user", "content": "q", "weight": 0}]}"#;
+        let e = parse_chats(user.as_bytes()).unwrap_err();
+        assert!(e.contains("`weight` is not supported in a message of the role \"user\""));
     }
 
     /// Qwen3 trains on a reply after the empty think block and on a think
