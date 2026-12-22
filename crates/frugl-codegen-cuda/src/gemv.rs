@@ -340,8 +340,12 @@ fn along_rows(
         cols /= 2;
     }
     let block = cols * lanes;
+    // The sums of a lane for each row and column of C lie `stride` apart.
+    // With several, one more than a block keeps the lanes that add them up
+    // on different banks of shared memory.
+    let stride = if m * share > 1 { block + 1 } else { block };
     if lanes > 1 {
-        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * share * block).unwrap();
+        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * share * stride).unwrap();
     }
     let first = match share {
         1 => format!("blockIdx.x * {cols}u + t_ / {lanes}u"),
@@ -469,7 +473,7 @@ fn along_rows(
     let when = |live: &Option<String>| live.clone().unwrap_or_default();
     for (o, (v, at, live)) in slots.iter().enumerate() {
         if lanes > 1 {
-            writeln!(w, "{pad}pf_[{} + t_] = {v};", o * block).unwrap();
+            writeln!(w, "{pad}pf_[{} + t_] = {v};", o * stride).unwrap();
         } else {
             let v = out(g, at, &format!("({v})"));
             writeln!(w, "{pad}{}{at} = {v};", when(live)).unwrap();
@@ -495,7 +499,7 @@ fn along_rows(
             writeln!(w, "        if (live_ && l_ % {FOLD}u < {some}u) {{").unwrap();
             writeln!(
                 w,
-                "            unsigned o_ = l_ % {FOLD}u, at_ = o_ * {block}u + t_ - o_;"
+                "            unsigned o_ = l_ % {FOLD}u, at_ = o_ * {stride}u + t_ - o_;"
             )
             .unwrap();
             writeln!(w, "            float v = pf_[at_];").unwrap();
@@ -505,20 +509,20 @@ fn along_rows(
         } else {
             writeln!(w, "        if (live_ && l_ % {FOLD}u == 0) {{").unwrap();
             for o in 0..slots.len() {
-                writeln!(w, "            float v{o} = pf_[{} + t_];", o * block).unwrap();
+                writeln!(w, "            float v{o} = pf_[{} + t_];", o * stride).unwrap();
             }
             writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++) {{").unwrap();
             for o in 0..slots.len() {
                 writeln!(
                     w,
                     "                v{o} = v{o} + pf_[{} + t_ + q];",
-                    o * block
+                    o * stride
                 )
                 .unwrap();
             }
             writeln!(w, "            }}").unwrap();
             for o in 0..slots.len() {
-                writeln!(w, "            pf_[{} + t_] = v{o};", o * block).unwrap();
+                writeln!(w, "            pf_[{} + t_] = v{o};", o * stride).unwrap();
             }
         }
         writeln!(w, "        }}\n    }}").unwrap();
@@ -527,7 +531,7 @@ fn along_rows(
     wait(w);
     if spread {
         writeln!(w, "        if (live_ && l_ < {}u) {{", slots.len()).unwrap();
-        writeln!(w, "            unsigned at_ = l_ * {block}u + t_ - l_;").unwrap();
+        writeln!(w, "            unsigned at_ = l_ * {stride}u + t_ - l_;").unwrap();
         writeln!(w, "            float v = pf_[at_];").unwrap();
         writeln!(w, "            for (unsigned q = 1; q < {left}u; q++)").unwrap();
         writeln!(w, "                v = v + pf_[at_ + q * {step}u];").unwrap();
@@ -546,11 +550,11 @@ fn along_rows(
     } else {
         writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
         for o in 0..slots.len() {
-            writeln!(w, "            float v{o} = pf_[{} + t_];", o * block).unwrap();
+            writeln!(w, "            float v{o} = pf_[{} + t_];", o * stride).unwrap();
         }
         writeln!(w, "            for (unsigned q = 1; q < {left}u; q++) {{").unwrap();
         for o in 0..slots.len() {
-            let at = o * block;
+            let at = o * stride;
             writeln!(
                 w,
                 "                v{o} = v{o} + pf_[{at} + t_ + q * {step}u];"

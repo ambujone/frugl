@@ -2090,6 +2090,11 @@ fn gemm_sweep_matches_an_f64_gemm() {
         f16(sweep(2, 3, 50, 67, false, true)),
         f16(sweep(2, 3, 64, 300, false, false)),
         wide(f16(sweep(1, 1, 130, 40, true, false))),
+        // Several rows of C with long rows of B, as the weights of a step
+        // on rows: a few lanes a column.
+        wide(f16(sweep(1, 8, 300, 1024, false, true))),
+        wide(f16(sweep(2, 4, 70, 3080, false, true))),
+        wide(sweep(1, 8, 40, 1030, false, true)),
         // A long k, as over a long cache: blocks of 1024 threads.
         f16(sweep(2, 2, 128, 2100, false, false)),
         wide(f16(sweep(1, 8, 40, 2048, false, false))),
