@@ -15,6 +15,17 @@ pub fn check(path: &str) -> Result<(), String> {
     let (src, m) = program::compile_source(path)?;
     kinds::check_lines(&m, program_dir(path), None, None)?;
     let g = &m.graph;
+    // A step that declares the type of its param fits a param only once the
+    // stacked params are split, which happens when the step is built, so
+    // build it here too.
+    if let (Some(t), Some(s)) = (&m.train, &m.step)
+        && (!s.at.is_empty() || s.groups.iter().any(|gr| !gr.at.is_empty()))
+    {
+        let (template, groups) = frugl_train::templates(s);
+        let o = frugl_train::step_options(t);
+        frugl_autodiff::build_template_step_with(g, "loss", template, &groups, &o)
+            .map_err(|e| format!("{path}: cannot build the training step: {e}"))?;
+    }
     let elems: u128 = g.params.iter().map(|p| p.ty.elems() as u128).sum();
     match (&m.train, &m.step) {
         (Some(t), step) => {

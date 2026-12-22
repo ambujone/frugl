@@ -742,9 +742,13 @@ muon.frugl:77:17: note: parameter declared here as `p: f32[M, N]`
   = note: leave `lnf_w` out of the params of `Muon` to update it with another optimizer
 ```
 
-A stacked param is split when the step is built, after `frugl check`. So
-`frugl check` takes `ln1_w: f32[L, C]` as a matrix and `frugl train`
-reports that the step does not take one of its layers, `f32[C]`.
+A stacked param is split when the step is built. The checker takes
+`ln1_w: f32[L, C]` as a matrix. `frugl check` then builds the step and
+reports that it does not take one of the layers, `f32[C]`:
+
+```
+error: muon.frugl: cannot build the training step: optimizer `Muon` has no step for param `ln1_w.0` of type f32[32], only for f32[2,32], f32[96,32], f32[32,32], f32[128,32], f32[32,128]: leave `ln1_w` out of the params of `Muon` to update it with another optimizer
+```
 
 Keller Jordan's Muon turns a matrix that is taller than wide before the
 iterations, so that `x @ x.T` is the smaller product. It computes in bf16.
