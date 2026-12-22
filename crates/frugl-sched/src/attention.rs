@@ -12,7 +12,8 @@
 use crate::schedule::{constant, is_view};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 
-/// Most columns of the queries, keys and values that a kernel takes.
+/// Most columns of a query and a value together that a kernel takes. The
+/// gradients keep tiles of both kinds in shared memory.
 const COLUMNS: usize = 1024;
 
 /// Most positions. On a T4 these kernels are faster than the matmuls up to
@@ -154,7 +155,7 @@ impl Find<'_> {
             && ty.shape[..r - 1] == g.ty(v).shape[..g.ty(v).rank() - 1]
             && [x.q, v, y].iter().all(|&n| g.ty(n).dtype == DType::F32)
             && (g.ty(v).shape.iter().chain(&ty.shape)).all(|&d| d > 0)
-            && ty.shape[r - 1].max(g.ty(v).shape[r - 1]) <= COLUMNS
+            && ty.shape[r - 1] + g.ty(v).shape[r - 1] <= COLUMNS
             && ty.shape[r - 2] <= POSITIONS;
         if !fits {
             return None;

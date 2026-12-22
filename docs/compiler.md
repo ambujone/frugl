@@ -262,9 +262,12 @@ read the queries, keys and values where the matmul before them left them and
 put their gradients where the one after them reads them, so no kernel copies
 heads. Neither stores the scores or the probabilities. The first keeps the
 largest score and the sum of each row and the second computes the
-probabilities again from those. An attention whose mask has a window or
-padding keeps its matmuls, and so does one whose probabilities something
-else reads.
+probabilities again from those. The gradients have a block for each tile of
+keys, which adds up the gradients of those keys and values, and one for each
+tile of queries, which adds up those of the queries. No two blocks write the
+same gradient, so the kernel needs no atomics and gives the same bits in
+every run. An attention whose mask has a window or padding keeps its
+matmuls, and so does one whose probabilities something else reads.
 
 ## Memory planning
 

@@ -407,45 +407,47 @@ FRUGL_FN void frugl_tile_rows(frugl_f4 *o, const frugl_f4 *c, const frugl_f4 *b,
     }
 }
 
-/* Rows `first` and on of p, `ld` elements apart, += C^T A. Thread t of n
- * has every n-th 4 rows and 4 columns. With `set` it stores the products
- * instead. p has `m` rows of `d` elements. Row `i` of C is row `top` + i of
- * the queries and zero for the keys after it. */
-FRUGL_FN void frugl_tile_columns(void *p, int half, long ld, int set, const frugl_f4 *c,
-                                 const frugl_f4 *a, int rows, int keys, int w, int top, int first,
-                                 int m, int d, int t, int n)
+/* For each of the `count` queries from `first` on, the largest score and one
+ * over the sum of its row, which the attention left in `norms`, and the sum
+ * of the products of its result y and that result's gradient dy, which is
+ * what the gradient of the softmax subtracts from the row. Thread t of n
+ * fills three floats of `to` for every n-th query. Those past the `m`
+ * queries are zeros. Every block adds up a query's products in one order, so
+ * blocks that need the same query get the same bits. */
+FRUGL_FN void frugl_attention_rows(float *to, const void *y, int y_half, long ys, const void *dy,
+                                   int dy_half, long dys, const float *norms, int first,
+                                   int count, int m, int e, int t, int n)
 {
-    int i, r, u;
-    for (u = t; u < keys / 4 * (w / 4); u += n) {
-        int k = u / (w / 4), e = u % (w / 4);
-        float v[16];
-        frugl_f4 x[4];
-        FRUGL_WHOLE for (i = 0; i < 4; i++)
-            x[i].x = x[i].y = x[i].z = x[i].w = 0.0f;
-        for (r = first + 4 * k > top ? (first + 4 * k - top) / 4 : 0; r < rows / 4; r++) {
-            frugl_f4 y[4], z[4];
-            FRUGL_WHOLE for (i = 0; i < 4; i++) {
-                y[i] = c[frugl_tile_at(rows, keys, 4 * r + i, k)];
-                z[i] = a[frugl_tile_at(rows, w, 4 * r + i, e)];
+    int c, k;
+    for (c = t; c < count; c += n) {
+        const int i = first + c;
+        float x = 0.0f;
+        if (i < m)
+            for (k = 0; k < e; k++)
+                x = fmaf(frugl_cuda_get(dy, dy_half, (long)i * dys + k),
+                         frugl_cuda_get(y, y_half, (long)i * ys + k), x);
+        to[3 * c] = i < m ? norms[2 * i] : 0.0f;
+        to[3 * c + 1] = i < m ? norms[2 * i + 1] : 0.0f;
+        to[3 * c + 2] = x;
+    }
+}
+
+/* Stores the rows that the thread has of o, which frugl_tile_rows added up
+ * for rows `first` on of p, `ld` elements apart. p has `m` rows of `d`
+ * elements. */
+FRUGL_FN void frugl_attention_put(void *p, int half, long ld, const frugl_f4 *o, int first, int m,
+                                  int d, int g, int l, int lanes, int groups)
+{
+    int r, n;
+    FRUGL_WHOLE for (r = 0; r < 4; r++) {
+        const int i = first + 4 * g + r;
+        if (i < m)
+            FRUGL_WHOLE for (n = 0; n < groups * 4; n++) {
+                const int c = 4 * (l + n / 4 * lanes) + n % 4;
+                if (c < d)
+                    frugl_cuda_put(p, half, (long)i * ld + c,
+                                   ((const float *)&o[n / 4 * 4 + r])[n % 4]);
             }
-            FRUGL_WHOLE for (i = 0; i < 4; i++) {
-                frugl_axpy4(&x[0], y[i].x, z[i]);
-                frugl_axpy4(&x[1], y[i].y, z[i]);
-                frugl_axpy4(&x[2], y[i].z, z[i]);
-                frugl_axpy4(&x[3], y[i].w, z[i]);
-            }
-        }
-        FRUGL_WHOLE for (i = 0; i < 16; i++) {
-            const int row = first + 4 * k + i / 4, at = 4 * e + i % 4;
-            v[i] = !set && row < m && at < d ? frugl_cuda_get(p, half, (long)row * ld + at) : 0.0f;
-        }
-        FRUGL_WHOLE for (i = 0; i < 16; i++) {
-            const int row = first + 4 * k + i / 4, at = 4 * e + i % 4;
-            const frugl_f4 y = x[i / 4];
-            const float z = i % 4 == 0 ? y.x : i % 4 == 1 ? y.y : i % 4 == 2 ? y.z : y.w;
-            if (row < m && at < d)
-                frugl_cuda_put(p, half, (long)row * ld + at, set ? z : v[i] + z);
-        }
     }
 }
 

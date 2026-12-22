@@ -1,20 +1,24 @@
 //! The text of the kernels of causal attention and of its gradients.
 //!
-//! Both work on tiles of [`Tiles::rows`] queries and [`Tiles::keys`] keys.
-//! A block copies the queries and the keys of a tile to shared memory, and
-//! each of its threads computes 4x4 scores at a time from there, which it
-//! keeps in registers. Tiles that the mask hides are left out. The scores
-//! and probabilities of the whole attention are never in memory.
+//! Both work on tiles of [`Tiles::rows`] rows and [`Tiles::keys`] of the
+//! other kind. A block copies its rows and a tile at a time to shared
+//! memory, and each of its threads computes 4x4 products at a time from
+//! there, which it keeps in registers. Tiles that the mask hides are left
+//! out. The scores and probabilities of the whole attention are never in
+//! memory.
 //!
-//! The attention has a block for each tile of queries of each head. It goes
-//! through the keys once. As it finds a larger score in a row it scales what
-//! it has added up for the row before (an online softmax, as in
-//! FlashAttention). It stores the largest score of each row and one over the
-//! sum, so that the gradients compute the probabilities tile by tile. These
-//! have a block for each head, since every query adds to the gradients of
-//! the keys and values before it. The sum that the gradient of a softmax
-//! subtracts from each row is that of the products of the row's result and
-//! its gradient.
+//! The attention has a block for each tile of queries of each head. It
+//! reads the keys and values of a tile together and goes through them once.
+//! As it finds a larger score in a row it scales what it has added up for
+//! the row before (an online softmax, as in FlashAttention). It stores the
+//! largest score of each row and one over the sum, so that the gradients
+//! compute the probabilities tile by tile. These have a block for each tile
+//! of keys of each head, which adds up the gradients of its keys and values
+//! over the queries after them, and one for each tile of queries, which adds
+//! up the gradients of its queries over the keys before them. Each gradient
+//! has one block that writes it, so there are no atomics. The sum that the
+//! gradient of a softmax subtracts from each row is that of the products of
+//! the row's result and its gradient.
 //!
 //! The two bodies are in `attention_forward.cu` and `attention_backward.cu`
 //! and what they call is in `frugl_cuda.h`. The text here gives them the
@@ -35,27 +39,40 @@ const BACKWARD: &str = include_str!("attention_backward.cu");
 
 /// How a block splits its work.
 struct Tiles {
-    /// Queries and keys of a tile, multiples of 4.
+    /// Rows of a block and those of the other kind in a tile, multiples
+    /// of 4.
     rows: usize,
     keys: usize,
-    /// Threads that share 4 queries.
+    /// Threads that share 4 rows.
     lanes: usize,
 }
 
-/// The most of each, from measurements on a T4.
-const ROWS: usize = 64;
-const KEYS: usize = 32;
-const LANES: usize = 8;
+/// The most rows, keys and lanes of the attention and of the gradients,
+/// from measurements on a T4.
+const FORWARD_TILES: [usize; 3] = [16, 64, 16];
+const BACKWARD_TILES: [usize; 3] = [16, 32, 8];
 
 /// Most shared memory that a block can declare.
 const SHARED: usize = 48 << 10;
 
 impl Tiles {
-    /// The tiles for `t` positions with rows of `w` columns.
-    fn of(t: usize, w: usize) -> Tiles {
-        let (w, t) = (w.next_multiple_of(4), t.next_multiple_of(4));
-        let (mut rows, mut keys) = (t.min(ROWS), t.min(KEYS));
-        let bytes = |rows: usize, keys: usize| 4 * ((rows + keys) * w + rows * keys);
+    /// The tiles for `t` positions, queries and keys of `d` columns and
+    /// values of `e`, for the gradients if `grad`.
+    fn of(t: usize, d: usize, e: usize, grad: bool) -> Tiles {
+        let (d, e, t) = (
+            d.next_multiple_of(4),
+            e.next_multiple_of(4),
+            t.next_multiple_of(4),
+        );
+        let [rows, keys, lanes] = if grad { BACKWARD_TILES } else { FORWARD_TILES };
+        let (mut rows, mut keys) = (t.min(rows), t.min(keys));
+        let bytes = |rows: usize, keys: usize| {
+            let lanes = lanes.min(keys);
+            4 * match grad {
+                true => (rows + keys) * (d + e) + 2 * rows * keys + 3 * rows.max(keys),
+                false => rows * d + keys * (d + e) + rows * keys + 2 * rows * lanes,
+            }
+        };
         while bytes(rows, keys) > SHARED && keys > 4 {
             match keys > rows {
                 true => keys = (keys / 2).next_multiple_of(4),
@@ -64,7 +81,10 @@ impl Tiles {
         }
         // As many as have work for the keys or the columns, but no more
         // than there are keys: the lanes meet in a tile of scores.
-        let lanes = (keys.max(w) / 4).next_power_of_two().min(keys).min(LANES);
+        let lanes = (keys.max(d).max(e) / 4)
+            .next_power_of_two()
+            .min(keys)
+            .min(lanes);
         Tiles { rows, keys, lanes }
     }
 }
@@ -78,10 +98,11 @@ pub fn kernel(
     guard: bool,
 ) -> Result<Kernel, CgError> {
     let heads: usize = a.batch.iter().product();
-    let (r, tiles) = (a.batch.len(), Tiles::of(a.t, a.d.max(a.e)));
+    let (r, tiles) = (a.batch.len(), Tiles::of(a.t, a.d, a.e, a.grad.is_some()));
     let Tiles { rows, keys, lanes } = tiles;
+    // The gradients have blocks of keys, then as many of queries.
     let blocks = match a.grad {
-        Some(_) => 1,
+        Some(_) => 2 * a.t.div_ceil(rows),
         None => a.t.div_ceil(rows),
     };
     let grid = heads.checked_mul(blocks).filter(|&n| n <= MAX_GRID);
@@ -155,17 +176,24 @@ pub fn kernel(
     if a.norms.is_none() {
         writeln!(w, "    float *const norms = NULL;").unwrap();
     }
-    if a.grad.is_none() {
-        writeln!(w, "    const int r0 = (int)(blockIdx.x % {blocks}u) * R;").unwrap();
+    match a.grad {
+        Some(_) => {
+            let half = blocks / 2;
+            writeln!(w, "    const int blk_ = (int)(blockIdx.x % {blocks}u);").unwrap();
+            writeln!(w, "    const int kv = blk_ < {half};").unwrap();
+            writeln!(w, "    const int r0 = (kv ? blk_ : blk_ - {half}) * R;").unwrap();
+        }
+        None => writeln!(w, "    const int r0 = (int)(blockIdx.x % {blocks}u) * R;").unwrap(),
     }
     w.push_str(if a.grad.is_some() { BACKWARD } else { FORWARD });
     writeln!(w, "}}").unwrap();
 
-    // The tiles that a block of the gradients goes through.
-    let seen = |r0: usize| (r0 + rows).min(a.t).div_ceil(keys);
+    // The most that a block goes through: all tiles of keys, or of
+    // queries for the first block of keys.
+    let tiles = a.t.div_ceil(keys);
     let phases = match a.grad {
-        Some(_) => (0..a.t).step_by(rows).map(|r0| 3 + 7 * seen(r0)).sum(),
-        None => 2 + 7 * a.t.div_ceil(keys),
+        Some(_) => 2 + 3 * tiles,
+        None => 1 + 4 * tiles,
     };
     let offset = |x: &Access| {
         let size = p.buffer(x.buf).dtype.size() as i64;
