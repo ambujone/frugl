@@ -23,7 +23,7 @@
 //! as the scores of an attention without a causal mask, give no graph.
 
 use crate::kv::reshape_axis;
-use crate::{MASK, Rows, Source, Trainer, step_options};
+use crate::{MASK, Rows, Source, Trainer, replies, step_options};
 use frugl_autodiff::build_template_step_with;
 use frugl_front::Module;
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
@@ -62,6 +62,9 @@ impl Trainer {
     /// takes time, so a length gets one only if it saves more in a run of
     /// `steps` steps. A batch runs in the shortest step that holds it.
     ///
+    /// A step for short rows computes the logits only where the loss
+    /// counts, if that is fewer (see [`replies`]).
+    ///
     /// Nothing changes for other data, for rows of nearly the same length
     /// and for a program that needs all `T` positions (see [`first`]).
     pub fn add_short_steps(
@@ -70,7 +73,7 @@ impl Trainer {
         fit: &Fit,
         steps: u64,
     ) -> Result<Vec<usize>, String> {
-        let t = self.shape[1];
+        let [b, t] = self.shape;
         let (Source::Lines(rows) | Source::Chats(crate::Chats { rows, .. })) = &self.sources[0].1
         else {
             return Ok(vec![t]);
@@ -83,17 +86,11 @@ impl Trainer {
             .collect();
         let compile = compile_flops(fit.target) * self.step.nodes.len() as f64;
         let runs = steps as f64 * self.accumulate as f64;
-        let (mut lengths, mut short) = (vec![t], Vec::new());
-        for (s, saved) in lengths_of(rows, t) {
-            let Some(fwd) = first(&module.graph, s) else {
-                return Ok(vec![t]);
-            };
-            lengths.push(s);
-            if runs * saved * (fit.flops as f64) < compile {
-                continue;
-            }
+        // The step of `fwd`, planned as the program's step was, if it has
+        // the same params and states.
+        let step_of = |fwd: &Graph| -> Result<Option<Fit>, String> {
             let options = step_options(train);
-            let step = build_template_step_with(&fwd, "loss", &opt.graph, &groups, &options)
+            let step = build_template_step_with(fwd, "loss", &opt.graph, &groups, &options)
                 .map_err(|e| format!("cannot build the training step: {e}"))?
                 .graph;
             // The params and states are stored as those of the program's
@@ -108,9 +105,23 @@ impl Trainer {
                 ..self.allow
             };
             let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
-            match fit_for(&step, Some(fit.total_bytes()), allow, fit.target) {
-                Ok(f) if same(&f.graph) => short.push((s, f.graph)),
-                _ => {}
+            let fitted = fit_for(&step, Some(fit.total_bytes()), allow, fit.target);
+            Ok(fitted.ok().filter(|f| same(&f.graph)))
+        };
+        let (mut lengths, mut short) = (vec![t], Vec::new());
+        for (s, saved) in lengths_of(rows, t) {
+            let Some(fwd) = first(&module.graph, s) else {
+                return Ok(vec![t]);
+            };
+            lengths.push(s);
+            if runs * saved * (fit.flops as f64) < compile {
+                continue;
+            }
+            // A step for short rows computes only the logits that count
+            // if that is fewer, at no further cost.
+            let fwd = replies::counted(&fwd, replies::most(rows, b, s)).unwrap_or(fwd);
+            if let Some(f) = step_of(&fwd)? {
+                short.push((s, f.graph));
             }
         }
         lengths.sort_unstable();
