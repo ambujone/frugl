@@ -17,3 +17,6 @@ frugl-ir.workspace = true
 frugl-plan.workspace = true
 frugl-sched.workspace = true
 frugl-train.workspace = true
+
+[lints]
+workspace = true

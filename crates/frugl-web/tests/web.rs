@@ -27,11 +27,13 @@ fn program() -> String {
 }
 
 fn text() -> String {
+    // SAFETY: no call of the module comes before the text is copied.
     let s = unsafe { std::slice::from_raw_parts(frugl_text_ptr(), frugl_text_len()) };
     String::from_utf8(s.to_vec()).unwrap()
 }
 
 fn new(src: &str, data: &str, seed: u32) -> *mut frugl_web::Web {
+    // SAFETY: the pointers and lengths are those of live strings.
     unsafe { frugl_new(src.as_ptr(), src.len(), data.as_ptr(), data.len(), seed) }
 }
 
@@ -49,6 +51,7 @@ fn steps_match_the_native_interpreter() {
     let w = new(&src, &format!("{RHYMES}\0{VAL}"), 3);
     assert!(!w.is_null(), "{}", text());
     for (k, &(loss, val)) in logs.iter().enumerate() {
+        // SAFETY: the session is live.
         assert_eq!(unsafe { frugl_step(w) }, 0, "{}", text());
         assert_eq!(frugl_loss(), loss, "step {}", k + 1);
         assert_eq!(val.unwrap_or(f64::NAN).to_bits(), frugl_val().to_bits());
@@ -62,20 +65,24 @@ fn steps_match_the_native_interpreter() {
     };
     let p = s.prompt.as_bytes();
     assert_eq!(
+        // SAFETY: the session is live and `p` is a live string.
         unsafe { frugl_sample(w, p.as_ptr(), p.len(), 40, 0.8, 5) },
         0
     );
     assert_eq!(text(), t.sample(&run.env, &s).unwrap());
 
+    // SAFETY: the session is live.
     unsafe { frugl_info(w) };
     assert_eq!(
         text(),
         r#"{"params":4080,"vocab":30,"batch":[4,8],"tokens":3594,"steps":200,"eval_every":5}"#
     );
+    // SAFETY: the session is live and not used again.
     unsafe { frugl_drop(w) };
 }
 
 fn plans(src: &str) -> *mut frugl_web::Plans {
+    // SAFETY: the pointers and lengths are those of live strings.
     unsafe { frugl_plans_new(src.as_ptr(), src.len()) }
 }
 
@@ -87,6 +94,7 @@ fn hf_plans(
     context: u32,
     (rank, targets): (u32, &str),
 ) -> *mut frugl_web::Plans {
+    // SAFETY: the pointers and lengths are those of live strings.
     unsafe {
         frugl_plans_new_hf(
             config.as_ptr(),
@@ -101,6 +109,7 @@ fn hf_plans(
 }
 
 fn plan(p: *mut frugl_web::Plans, budget: &str, add: u32) -> (i32, String) {
+    // SAFETY: the planner is live and `budget` is a live string.
     let status = unsafe { frugl_plans_plan(p, budget.as_ptr(), budget.len(), add) };
     (status, text())
 }
@@ -181,6 +190,7 @@ fn plan_reports_the_budget() {
             "bad budget `2G`: unit `G` is ambiguous, use GiB (binary) or GB (SI)".into()
         )
     );
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
     assert!(plans("model {").is_null());
     assert!(text().contains("program.frugl:1:"), "{}", text());
@@ -198,6 +208,7 @@ fn plans_gpt2_without_its_files() {
         report(&json).contains("budget 2.00 GiB: fits, 199.69 MiB to spare\n"),
         "{json}"
     );
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
 }
 
@@ -215,6 +226,7 @@ fn saved_plans_are_current() {
             json
         })
         .collect();
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
     let want = format!(
         "// The compiler's answers for GPT-2 124M in 1536 MiB, by the allow items added: none,\n\
@@ -245,6 +257,7 @@ fn saved_fit_is_current() {
     let both = frugl_web::ADD_BF16 | frugl_web::ADD_INT8;
     let (status, fits) = plan(p, "16GiB", both);
     assert_eq!(status, 0, "{fits}");
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
     let want = format!(r#"const SAVED_FIT = {{"written":{written},"plan":{fits}}};"#);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/frugl.js");
@@ -285,6 +298,7 @@ fn added_allow_items_are_used() {
         json.contains(r#""allow":"allow store int8 for optimizer","#),
         "{json}"
     );
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
 }
 
@@ -332,6 +346,7 @@ fn plans_a_model_from_its_config() {
     let (status, json) = plan(p, "2439537664", both);
     assert_eq!(status, 0, "{json}");
     assert!(json.contains(r#""fits":true,"#), "{json}");
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
 
     let p = hf_plans(&config[..10], 1, 256, (0, ""));
@@ -366,6 +381,7 @@ fn plans_lora_from_a_config() {
         r.contains("total planned          1.23 GiB  (1319169152 bytes)\n"),
         "{r}"
     );
+    // SAFETY: the planner is live and not used again.
     unsafe { frugl_plans_drop(p) };
 
     let p = hf_plans(config, 1, 256, (16, "q,mlp"));
@@ -425,14 +441,17 @@ fn errors_come_back_as_text() {
     let w = new(&program(), &format!("{RHYMES}\0{VAL}"), 0);
     let p = "MARY";
     assert_eq!(
+        // SAFETY: the session is live and `p` is a live string.
         unsafe { frugl_sample(w, p.as_ptr(), p.len(), 4, 1.0, 0) },
         1
     );
     assert_eq!(text(), "the prompt has 'M', which is not in the vocabulary");
+    // SAFETY: the session is live and not used again.
     unsafe { frugl_drop(w) };
 }
 
 fn generation(config: &str, context: u32, weights: &str) -> *mut frugl_web::Generation {
+    // SAFETY: the pointers and lengths are those of live strings.
     unsafe {
         frugl_generation_new_hf(
             config.as_ptr(),
@@ -445,6 +464,7 @@ fn generation(config: &str, context: u32, weights: &str) -> *mut frugl_web::Gene
 }
 
 fn generation_plan(g: *mut frugl_web::Generation, budget: &str) -> String {
+    // SAFETY: the plan is live and `budget` is a live string.
     let status = unsafe { frugl_generation_plan(g, budget.as_ptr(), budget.len()) };
     assert_eq!(status, 0, "{}", text());
     text()
@@ -506,6 +526,7 @@ fn plans_generating_text_from_a_config() {
             native.text(Some(total - 1)).unwrap_err(),
             "{json}"
         );
+        // SAFETY: the plan is live and not used again.
         unsafe { frugl_generation_drop(g) };
     }
 
