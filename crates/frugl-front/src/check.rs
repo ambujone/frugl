@@ -648,6 +648,29 @@ fn returns(stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Reports every `let` and `var` in the `step` of an optimizer that takes the
+/// name of its param or of a state. The update of a param or a state is the
+/// last value under its name, so the new value would be stored.
+fn hidden(stmts: &[Stmt], kept: &[(&str, &Ident)], errs: &mut Vec<Diagnostic>) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Let { name, .. } => {
+                if let Some((what, _)) = kept.iter().find(|(_, k)| k.name == name.name) {
+                    let n = &name.name;
+                    errs.push(Diagnostic::new(
+                        name.span,
+                        format!(
+                            "`{n}` is a {what}, write `{n} = ...` to change it or pick another name"
+                        ),
+                    ));
+                }
+            }
+            StmtKind::For { body, .. } => hidden(&body.stmts, kept, errs),
+            _ => {}
+        }
+    }
+}
+
 fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
     let mut names = HashSet::new();
     let decls = o
@@ -689,7 +712,10 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
     let mut r = Resolver::new(cx, scope, Vec::new());
     r.step = true;
     r.block(&o.body.stmts, errs);
-
+    let param = o.step_params.first().map(|p| ("param", p));
+    let states = o.states.iter().map(|s| ("state", &s.name));
+    let kept: Vec<_> = param.into_iter().chain(states).collect();
+    hidden(&o.body.stmts, &kept, errs);
     returns(&o.body.stmts, errs);
 }
 

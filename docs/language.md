@@ -650,7 +650,8 @@ it is can leave it out.
 - `step(p, g, t)` names the param, its gradient and the step number. The
   names are yours. `t` is an `f32` scalar that is 1 in the first step.
 - The body assigns `p` and the states. A value it does not assign stays as
-  it was. `g`, `t` and the hyperparameters cannot be assigned.
+  it was. `g`, `t` and the hyperparameters cannot be assigned. A `let` or
+  `var` cannot take the name of `p` or of a state.
 - The body may use `let`, `var`, `for`, the elementwise builtins, `where`
   and calls to your functions.
 

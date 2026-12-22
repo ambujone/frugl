@@ -1726,6 +1726,59 @@ fn cross_entropy_arguments() {
 }
 
 #[test]
+fn optimizer_states() {
+    let step = "step(p, g, t) { p = p - lr * (g + wd * p); }";
+    let state = |line: &str, body: &str| {
+        train(
+            step,
+            &format!("{line} step(p, g, t) {{ {body} p = p - lr * m; }}"),
+        )
+    };
+    let good = state("state m = zeros;", "m = 0.9 * m + g;");
+    compile(&good).unwrap();
+    fails(
+        &state("", "m = 0.9 * m + g;"),
+        "m = 0.9",
+        "`m` is not declared, write `state m = zeros;` above `step` to keep it, or `let m = ...;`",
+    );
+    let late = "`state` lines go above `step`";
+    fails(&state("", "state m = zeros;"), "state m", late);
+    fails(
+        &train(step, &format!("{step} state m = zeros;")),
+        "state m",
+        late,
+    );
+    fails(
+        &state("state m: f32[V] = zeros;", ""),
+        "m: f32",
+        "a state has the shape of its param, write `state m = zeros;`",
+    );
+    fails(
+        &state("state m;", ""),
+        "m;",
+        "a state needs a first value, write `state m = zeros;`",
+    );
+    // The last value under the name of a state is stored, so a `let` here
+    // would store the corrected average.
+    let hidden = "is a state, write `m = ...` to change it or pick another name";
+    for word in ["let", "var"] {
+        fails(
+            &state(
+                "state m = zeros;",
+                &format!("m = 0.9 * m + g; {word} m = m / 0.1;"),
+            ),
+            "m = m /",
+            &format!("`m` {hidden}"),
+        );
+    }
+    fails(
+        &train("p = p - lr", "let p = p - lr"),
+        "p = p",
+        "`p` is a param, write `p = ...` to change it or pick another name",
+    );
+}
+
+#[test]
 fn train_blocks_say_what_to_write() {
     fails(
         &train(
