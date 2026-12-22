@@ -131,8 +131,10 @@ docs: describe mapped token files and the driver's notes
 
 Common types are `fix`, `feat`, `perf`, `docs`, `test` and `chore`. After
 the subject line the body says why the change is needed and how it was
-tested. Pull requests are usually squash-merged, so the title becomes
-the commit on `main`. Write it in the same style.
+tested. Pull requests are merged by rebase, so each of your commits lands on
+`main` as you wrote it. Make several small commits that each build and do one
+thing, and do not squash them. Write the title of the pull request in the same
+style.
 
 ## Changelog
 
