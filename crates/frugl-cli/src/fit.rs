@@ -74,7 +74,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     let budget = match budget {
         Some(b) => Budget::given(b),
-        None => match crate::serve_budget(Device::Cpu) {
+        None => match crate::serve::serve_budget(Device::Cpu) {
             b if b.limit.is_some() => b,
             _ => {
                 return Err("frugl cannot tell how much memory this computer has. \
