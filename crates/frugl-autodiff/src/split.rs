@@ -2,11 +2,17 @@
 
 use frugl_ir::{Graph, Node, NodeId, Op, ParamInfo, ParamSource, Persistent};
 
+/// Most indices of a param that is split. A layer has a 16-bit index (see
+/// [`Origin::layer`](frugl_ir::Origin)), so more of them are rows of a table
+/// and no layers. A leaf for each row could take more memory than there is.
+const MAX_LEAVES: usize = 1 << 16;
+
 /// Returns `g` with every stacked parameter split into per-index leaves.
 ///
 /// A root parameter `w` of type `[n, ..s]` qualifies when every node that
 /// reads it is used only by slices that select one index `l` along axis 0
-/// and the whole of every other axis. Params that are read by an output or
+/// and the whole of every other axis and `n` is at most [`MAX_LEAVES`]. Params
+/// that are read by an output or
 /// an update, are updated, or own optimizer state stay whole. A qualifying
 /// param gets `n` children `w.0 .. w.{n-1}` of type `[..s]`, views of the
 /// same storage (see [`ParamSource::Slice`]). Each slice `w[l]` becomes
@@ -93,6 +99,7 @@ fn splittable(g: &Graph, p: u32) -> bool {
     let info = &g.params[p as usize];
     if !matches!(info.source, ParamSource::Init(_))
         || info.ty.rank() == 0
+        || info.ty.shape[0] > MAX_LEAVES
         || g.params
             .iter()
             .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
