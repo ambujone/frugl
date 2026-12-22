@@ -96,8 +96,10 @@ impl Bound {
         let mut late = vec![false; n];
         // Copies that an update may need first, so that `made` is too early.
         let mut vague = vec![false; n];
-        let mut delta = vec![0i64; 2 * n + 2];
-        let mut product = vec![0i64; 2 * n + 2];
+        // The plan is not scheduled yet, so no check says that the sizes add
+        // up in 64 bits.
+        let mut delta = vec![0i128; 2 * n + 2];
+        let mut product = vec![0i128; 2 * n + 2];
         for (i, node) in nodes.iter().enumerate().rev() {
             let copy = marked[i];
             let fuses = fuses(&node.op);
@@ -119,7 +121,7 @@ impl Bound {
                     None if forward && self.half => DType::F16,
                     _ => node.ty.dtype,
                 };
-                let bytes = aligned(dtype.bytes(node.ty.elems())) as i64;
+                let bytes = aligned(dtype.bytes(node.ty.elems())) as i128;
                 delta[time + 1] += bytes;
                 delta[last[i] + 1] -= bytes;
                 // A GEMM writes its product next to all that it reads.
@@ -159,7 +161,7 @@ impl Bound {
             live += d;
             most = most.max(live + p);
         }
-        most as u64
+        u64::try_from(most).unwrap_or(u64::MAX)
     }
 }
 

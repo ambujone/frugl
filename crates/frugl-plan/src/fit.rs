@@ -242,8 +242,8 @@ impl Fit {
     pub fn describe(&self) -> Option<String> {
         let mut s = Vec::new();
         let pct = |n: u64| 100.0 * n as f64 / self.base_flops.max(1) as f64;
-        let casts = self.lowered.as_ref().map_or(0, |l| l.flops)
-            + self.quantized.as_ref().map_or(0, |q| q.flops);
+        let casts = (self.lowered.as_ref().map_or(0, |l| l.flops))
+            .saturating_add(self.quantized.as_ref().map_or(0, |q| q.flops));
         if !self.recompute.is_empty() {
             let extra = (self.flops - casts).saturating_sub(self.base_flops);
             s.push(format!(
@@ -696,11 +696,11 @@ impl<'a> Planner<'a> {
             false => persistent_bytes(&self.g),
         };
         let transient = self.transient.entry((k, s.activations));
-        persistent
-            + *transient.or_insert_with(|| {
-                let bound = (self.bound).get_or_insert_with(|| Bound::new(&self.g, self.target));
-                bound.transient(&self.plans[k].marks, s.activations)
-            })
+        let transient = *transient.or_insert_with(|| {
+            let bound = (self.bound).get_or_insert_with(|| Bound::new(&self.g, self.target));
+            bound.transient(&self.plans[k].marks, s.activations)
+        });
+        persistent.saturating_add(transient)
     }
 
     /// Finishes `fit`, plan `k` stored as `s`: what it would take with its
@@ -828,14 +828,14 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// The bytes of the params and the optimizer state of `g`.
+/// The bytes of the params and the optimizer state of `g`, or `u64::MAX` if
+/// they do not fit in 64 bits. The scheduler then gives an error.
 fn persistent_bytes(g: &Graph) -> u64 {
     let roots = (g.params.iter()).filter(|p| matches!(p.source, ParamSource::Init(_)));
     roots
         .map(|p| &p.ty)
         .chain(g.states.iter().map(|s| &s.ty))
-        .map(|ty| aligned(ty.bytes()))
-        .sum()
+        .fold(0, |sum: u64, ty| sum.saturating_add(aligned(ty.bytes())))
 }
 
 /// The planned step that recomputes what `marks` marks and stores what

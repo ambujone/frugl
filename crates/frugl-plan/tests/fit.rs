@@ -841,3 +841,48 @@ fn a_gelu_keeps_only_its_input_on_cuda() {
     assert!(has_tanh(Target::Cuda));
     assert!(!has_tanh(Target::Cpu) && !has_tanh(Target::Gpu));
 }
+
+#[test]
+fn a_step_that_no_computer_can_address_is_an_error() {
+    let n = 1usize << 60;
+    let mut src = String::new();
+    for p in ["a", "b", "c", "d"] {
+        src += &format!("param {p}: f32[{n}] = zeros\n%{p} = param({p}) : f32[{n}]\n");
+    }
+    src += &format!(
+        "%x = mul(%a, %b) : f32[{n}]\n%y = mul(%c, %d) : f32[{n}]\n%z = add(%x, %y) : f32[{n}]\n\
+         %l = reduce_sum(%z, axes=[0]) : f32[]\noutput loss = %l\n"
+    );
+    let fwd = text::parse(&src).unwrap();
+    let step = build_step(&fwd, "loss", Optimizer::adamw()).unwrap().graph;
+    let allow = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    for g in [&fwd, &step] {
+        for budget in [None, Some(1 << 30), Some(u64::MAX)] {
+            for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+                let e = fit_for(g, budget, allow, target).unwrap_err();
+                assert!(matches!(e, FitError::Schedule(_)), "{e}");
+                assert_eq!(
+                    e.to_string(),
+                    "the program needs more memory than a computer can address"
+                );
+            }
+        }
+    }
+}
+
+/// The matrices take 192 TiB, which can be planned, but their product takes
+/// 2^67 FLOP.
+#[test]
+fn flops_that_do_not_fit_in_64_bits_are_the_most_that_do() {
+    let n = 1usize << 22;
+    let g = text::parse(&format!(
+        "input a: f32[{n},{n}]\n%a = input(a) : f32[{n},{n}]\n\
+         %b = matmul(%a, %a) : f32[{n},{n}]\n%c = matmul(%b, %a) : f32[{n},{n}]\noutput c = %c\n"
+    ))
+    .unwrap();
+    let f = fit(&g, None, Allow::default()).unwrap();
+    assert_eq!((f.flops, f.total_bytes()), (u64::MAX, 3 << 46));
+}
