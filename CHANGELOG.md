@@ -3,6 +3,11 @@
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
 
 ## Unreleased
+
+## 0.5.12 (2026-12-22)
+
+Turn a CSV or JSONL file into a small AI of your own without writing a program: `frugl new DATA --job labels` makes a folder that is ready to train and `frugl score` counts how many answers it gets right on questions it has not seen. `--detach` keeps a training run going after the shell ends. Update if you use `frugl serve`: it now refuses requests from web pages and reads chat marks inside a message as plain text.
+
 - `frugl serve` refuses requests from web pages. Before, a website that you visited could send questions to your model and with a DNS trick read the answers. curl, the OpenAI SDKs and other programs work as before at `http://127.0.0.1:PORT/v1` and `http://localhost:PORT/v1`. A port forward works too. A proxy must send `Host: 127.0.0.1`. The error says so.
 - A `.fgir` file that is cut anywhere gets an error with its line. Before, one that ended after the `=` of a `param` crashed frugl.
 - A shape or an offset in a `.fgir` file that is too large to count gets an error with its line. A tensor has at most 2^60 elements. Before, such sizes wrapped around, so a wrong graph could pass `frugl check`.
