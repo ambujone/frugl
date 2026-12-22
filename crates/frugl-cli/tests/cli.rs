@@ -2826,6 +2826,10 @@ fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
         out.contains("2 conversations, 95 tokens with 10 in replies"),
         "{out}"
     );
+    // `chat_answers_what_a_fine_tune_taught` runs this command.
+    let tk = path("tokenizer.json");
+    let next = format!("talk to it: frugl chat {prog} --load {ck} --tokenizer {tk}\n");
+    assert!(out.replace('\'', "").ends_with(&next), "{out}");
     let st = model.join("model.safetensors");
     let export = path("export.frugl");
     let run = frugl(&["export", &export, "--load", &ck, "-o", st.to_str().unwrap()]);
