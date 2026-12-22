@@ -114,18 +114,31 @@ fn chat_answers_from_windows_of_text() {
     for (input, want) in [
         (
             "sea? ok!\n",
-            "error: this AI never saw \"k\" or \"!\" in the text it learned from",
+            "this AI never saw \"k\" or \"!\" in the text it learned from",
         ),
         // A line break, the message and " > " leave room for one character.
         (
             "sea sea sea?\n",
-            "error: your message has 12 characters and this AI reads at most 11. Make it shorter",
+            "your message has 12 characters and this AI reads at most 11. Make it shorter",
         ),
     ] {
         let run = chat(&prog, &ck, &[], input);
-        assert!(!run.status.success() && run.stdout.is_empty(), "{run:?}");
+        assert!(!run.status.success() && run.stdout == b"\n", "{run:?}");
         let err = stderr(run);
-        assert!(err.contains(want), "{err}");
+        assert!(err.contains(&format!("error: line 1: {want}")), "{err}");
+        // From a pipe the messages after it get their answers and the
+        // answers stay on the lines of their messages.
+        let run = chat(&prog, &ck, &[], &format!("sea?\n{input}day?\n"));
+        assert!(
+            !run.status.success() && run.stdout == b"salt\n\nnight\n",
+            "{run:?}"
+        );
+        let err = stderr(run);
+        assert!(err.contains("error: line 2: "), "{err}");
+        assert!(
+            err.ends_with("error: 1 of 3 messages got no answer (lines 2)\n"),
+            "{err}"
+        );
     }
 
     // The same characters with no question on the lines.
