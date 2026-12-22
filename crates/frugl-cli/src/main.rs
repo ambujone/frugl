@@ -1944,13 +1944,16 @@ fn train_with(
         }
     };
     println!("{elems} params, {data}, batch {b}x{bt}{batches}");
+    let mut longest = 0;
     for (_, s) in &t.sources {
         let frugl_train::Source::Chats(c) = s else {
             continue;
         };
+        let all = c.conversations.len();
         if !c.cut.is_empty() {
+            longest = longest.max(c.longest);
             println!(
-                "{}: {} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
+                "{}: {} of {all} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
                 c.file,
                 c.cut.len(),
                 bt + 1,
@@ -1959,13 +1962,20 @@ fn train_with(
         }
         if !c.dropped.is_empty() {
             println!(
-                "{}: {} conversations have no reply in their first {} tokens and are left out (lines {})",
+                "{}: {} of {all} conversations have no reply in their first {} tokens and are left out (lines {})",
                 c.file,
                 c.dropped.len(),
                 bt + 1,
                 first_lines(&c.dropped)
             );
         }
+    }
+    if longest > 0 {
+        println!(
+            "The longest conversation has {longest} tokens. Set T to {} in the program to read \
+             every one whole. frugl plan says whether that fits in memory",
+            (longest - 1).next_multiple_of(64)
+        );
     }
     let done = o.done();
     if done > 0 {

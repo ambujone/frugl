@@ -1300,6 +1300,8 @@ pub struct Chats {
     /// The lines of the conversations left out because no reply starts
     /// in their first `T + 1` tokens.
     pub dropped: Vec<usize>,
+    /// The tokens of the longest conversation before it was cut.
+    pub longest: usize,
 }
 
 impl Chats {
@@ -1310,6 +1312,7 @@ impl Chats {
             rows: Rows::default(),
             cut: Vec::new(),
             dropped: Vec::new(),
+            longest: 0,
         }
     }
 
@@ -1333,6 +1336,7 @@ impl Chats {
             .added(end)
             .ok_or_else(|| format!("tokenizer.json has no token {end}"))?;
         let (mut rows, mut cut, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
+        let mut longest = 0;
         for c in &self.conversations {
             let line = c.line;
             let (mut tokens, mut marks) = template
@@ -1343,6 +1347,7 @@ impl Chats {
                     "{file}:{line}: token {k}, but the loss has {classes} classes"
                 ));
             }
+            longest = longest.max(tokens.len());
             if tokens.len() > t + 1 {
                 tokens.truncate(t + 1);
                 marks.truncate(t + 1);
@@ -1362,6 +1367,7 @@ impl Chats {
             ));
         }
         (self.rows, self.cut, self.dropped) = (Rows { rows, pad }, cut, dropped);
+        self.longest = longest;
         Ok(())
     }
 }
@@ -2270,7 +2276,7 @@ mod tests {
         // tokens, then the reply, `<|im_end|>` and `\n`.
         let mut c = Chats::new("c.jsonl".into(), vec![chat("ab"), chat("abcdef")]);
         c.tokenize(&tk, &t, 24, 300).unwrap();
-        assert_eq!(c.cut, [1]);
+        assert_eq!((&c.cut[..], c.longest), (&[1][..], 28));
         assert_eq!(c.rows.counts(), (24 + 25, 3 + 5));
         let b = c.rows.batch(&[0], 24);
         let end = tk.added("<|im_end|>").unwrap() as f64;
