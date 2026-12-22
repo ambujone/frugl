@@ -41,6 +41,9 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Examples, Vec<String>> {
             NotText::Office => "This looks like an Excel or Word file. In Excel or Numbers save \
                                 the table as CSV and drop that file here."
                 .into(),
+            NotText::Utf16 => "This file is in UTF-16, which Excel calls Unicode Text. Save it as \
+                               CSV UTF-8 and drop that file here."
+                .into(),
             NotText::Line(line) => format!(
                 "Line {line} has a character that frugl cannot read. Save the file as UTF-8 text."
             ),

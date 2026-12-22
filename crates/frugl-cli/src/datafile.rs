@@ -17,6 +17,8 @@ const SHOWN: usize = 5;
 pub enum NotText {
     /// It is an Excel or a Word file.
     Office,
+    /// It is text in UTF-16, which Excel calls Unicode Text.
+    Utf16,
     /// The line with the first character that is not UTF-8.
     Line(usize),
 }
@@ -25,8 +27,13 @@ pub enum NotText {
 pub fn text(bytes: &[u8]) -> Result<&str, NotText> {
     // Excel writes a mark at the start of a UTF-8 file.
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    if bytes.starts_with(b"PK\x03\x04") {
+    // The new files are zip files. The old ones, such as .xls, have their own
+    // mark.
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"\xd0\xcf\x11\xe0") {
         return Err(NotText::Office);
+    }
+    if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        return Err(NotText::Utf16);
     }
     std::str::from_utf8(bytes)
         .map_err(|e| NotText::Line(bytes[..e.valid_up_to()].split(|&b| b == b'\n').count()))

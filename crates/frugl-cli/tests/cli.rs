@@ -5210,6 +5210,20 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             &["Excel", "save the table as CSV"],
         ),
         (
+            "a.xls",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0".to_vec(),
+            "labels",
+            &["Excel", "save the table as CSV"],
+        ),
+        (
+            "a.csv",
+            b"\xff\xfet\0e\0x\0t\0".to_vec(),
+            "labels",
+            &["a.csv is in UTF-16", "iconv -f UTF-16 -t UTF-8 a.csv"],
+        ),
+        // The ending in capitals makes it a table too.
+        ("A.CSV", b"[{}]".to_vec(), "tiny", &["one JSON list"]),
+        (
             "a.csv",
             b"text,label\nd\xe9j\xe0,b\n".to_vec(),
             "labels",
