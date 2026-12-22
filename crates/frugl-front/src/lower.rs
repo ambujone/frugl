@@ -253,6 +253,16 @@ impl<'a> Lowerer<'a> {
         Some(format!(", write `{}, keep)`", call.strip_suffix(')')?))
     }
 
+    /// If `x`, written at `span`, ends in a `.T` and would broadcast with
+    /// `other` without it: `, write ...` without the `.T`.
+    fn transpose_hint(&self, x: NodeId, span: Span, other: NodeId) -> Option<String> {
+        let node = self.g.node(x);
+        let Op::Permute(_) = node.op else { return None };
+        let plain = self.cx.text(span).strip_suffix(".T")?;
+        broadcast_shapes(&self.ty(node.args[0]).shape, &self.ty(other).shape).ok()?;
+        Some(format!(", write `{plain}`"))
+    }
+
     fn origin(&self, span: Span, scoped: bool) -> Origin {
         let mut scope = self.root.clone();
         if scoped {
@@ -616,6 +626,12 @@ impl<'a> Lowerer<'a> {
             let differ = self.differ(x, y, axis);
             let hint = (self.keep_hint(x, y))
                 .or_else(|| self.keep_hint(y, x))
+                .or_else(
+                    || match (self.transpose_hint(x, sa, y), self.transpose_hint(y, sb, x)) {
+                        (Some(_), Some(_)) => None,
+                        (a, b) => a.or(b),
+                    },
+                )
                 .unwrap_or_default();
             Diagnostic::new(
                 span,
