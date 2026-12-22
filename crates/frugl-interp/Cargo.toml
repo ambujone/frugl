@@ -10,3 +10,6 @@ publish.workspace = true
 
 [dependencies]
 frugl-ir.workspace = true
+
+[lints]
+workspace = true

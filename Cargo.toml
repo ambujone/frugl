@@ -24,6 +24,10 @@ frugl-codegen-c = { path = "crates/frugl-codegen-c" }
 frugl-codegen-metal = { path = "crates/frugl-codegen-metal" }
 frugl-codegen-cuda = { path = "crates/frugl-codegen-cuda" }
 
+# Every crate takes these lints. CI turns warnings into errors.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 # The tests run the interpreter and the planner many times faster with
 # optimizations. Overflow checks and debug asserts stay on.
 [profile.test]
