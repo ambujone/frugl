@@ -820,7 +820,11 @@ fn fusable(
             && !narrow(node.ty.dtype)
             && match (&node.op, sink[i].flatten()) {
                 (_, None) => false,
-                (Op::Pad { .. }, Some(s)) => ew(s) && !update[s] && !by_row[s],
+                // A pad without axes is its argument and cuts no loop into
+                // boxes, so it is copied as any other pad.
+                (Op::Pad { .. }, Some(s)) => {
+                    ew(s) && !update[s] && !by_row[s] && node.ty.rank() > 0
+                }
                 (Op::CausalMask { .. }, Some(s)) => {
                     gpu && !padded[s] && (ew(s) || g.nodes[s].op == Op::Softmax)
                 }
