@@ -7,7 +7,7 @@ mod report;
 use crate::right::{question, reply_tokens, shown};
 use crate::{
     Backend, Common, SAMPLE_ROWS, file_error, open_params, program_dir, reply_rows, saved_command,
-    shell_arg, unknown_option, with_logits,
+    shell_arg, system_option, unknown_option, with_logits,
 };
 use frugl_front::{Eval, Module};
 use frugl_train::{
@@ -55,6 +55,35 @@ struct Options<'a> {
     untrained: bool,
 }
 
+/// Which data source of `train` has the questions: `val`, or the one that
+/// `eval` tests on, or the second one.
+fn kept_back(train: &frugl_front::Train) -> usize {
+    let named = |name: &str| train.data.iter().position(|d| d.0 == name);
+    named("val")
+        .or(train.eval.as_ref().and_then(|e| named(&e.on)))
+        .unwrap_or(1)
+}
+
+/// Whether [`command`] can score the model of a run that `t` trained.
+pub fn can_score(t: &Trainer, m: &Module) -> bool {
+    let test = m.train.as_ref().map(kept_back);
+    let test = test.and_then(|i| t.sources.get(i)).map(|s| &s.1);
+    match (&t.sources[0].1, test) {
+        (Source::Lines(_), _) => true,
+        (Source::Chats(train), test) => {
+            let Some(Source::Chats(asked)) = test.or(Some(&t.sources[0].1)) else {
+                return false;
+            };
+            !train.conversations.is_empty()
+                && pairs_of(&asked.conversations, Path::new(&asked.file)).is_ok()
+        }
+        (Source::Tokens(_), Some(Source::Tokens(text))) => {
+            t.vocab.is_some() && text.len() > t.shape[1] + 1
+        }
+        _ => false,
+    }
+}
+
 pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = 0.0;
@@ -81,11 +110,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         );
     }
     let dir = program_dir(path);
-    // The source `val`, or the one that `eval` tests on, or the second one.
-    let named = |name: &str| train.data.iter().position(|d| d.0 == name);
-    let val = named("val")
-        .or(train.eval.as_ref().and_then(|e| named(&e.on)))
-        .unwrap_or(1);
+    let val = kept_back(train);
     let val = (train.data.get(val)).map(|d| frugl_train::data_path(dir, o.data, val, &d.1));
     let files = Files {
         program: path,
@@ -364,17 +389,7 @@ fn score_chats(
             )
         )
     });
-    // The system message if all questions have the same one.
-    let system = |c: &Conversation| {
-        let first = c.messages.first().filter(|m| m.role == Role::System);
-        first.map(|m| m.content.clone())
-    };
-    let shared = chats.first().and_then(system);
-    let shared = shared.filter(|s| chats.iter().all(|c| system(c).as_ref() == Some(s)));
-    let mut next = saved_command("chat", files.program, opts.load, &o);
-    if let Some(system) = shared {
-        next += &format!(" --system {}", shell_arg(&system));
-    }
+    let next = saved_command("chat", files.program, opts.load, &o) + &system_option(&chats);
     let asked = prompts.iter().map(Option::is_some).collect();
     let answers = Answered {
         pairs,

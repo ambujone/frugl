@@ -2254,6 +2254,13 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         String::from_utf8(run.stdout).unwrap(),
         format!("wrote {out}\n")
     );
+    // Without its files the next command that works is the plan.
+    let next = String::from_utf8(run.stderr).unwrap().replace('\'', "");
+    assert!(
+        next.contains("put model.safetensors, tokenizer.json, train.bin and val.bin next to it"),
+        "{next}"
+    );
+    assert!(next.ends_with(&format!(": frugl plan {out}\n")), "{next}");
     let src = std::fs::read_to_string(&out).unwrap();
     assert!(src.contains("const B = 2;  const T = 256;"), "{src}");
     assert!(
@@ -5397,7 +5404,13 @@ fn new_job_labels_trains_and_answers() {
     if have_cc() {
         let train = command_of(&said, "train");
         assert!(train.contains("'my job/job.frugl'"), "{train}");
-        train_as_told(&dir, &said, "");
+        let trained = train_as_told(&dir, &said, "");
+        let score = trained.lines().find_map(|l| l.strip_prefix("score it: "));
+        assert_eq!(score, Some(command_of(&said, "score")), "{trained}");
+        let ask = trained.lines().last().unwrap();
+        let ask = ask.strip_prefix("talk to it: ").expect(ask);
+        assert!(ask.contains(" --system 'Give the text one label."), "{ask}");
+        paste(&dir, &format!("echo miau | {ask}"));
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
     }
@@ -5569,6 +5582,17 @@ fn new_job_tiny_trains_from_nothing() {
     if have_cc() {
         train_as_told(&dir, &said, " --steps 5000");
         assert_eq!(paste(&dir, ask), "yes, it is\n");
+        // A run that saves nothing says how to save, and that run what to do
+        // with the model.
+        let run = "frugl train s/job.frugl --steps 2 --sample 0";
+        let again = paste(&dir, run);
+        let again = again.lines().last().unwrap().split_once(": ").unwrap().1;
+        assert_eq!(again, format!("{run} --save s/job.ck"));
+        paste(&dir, again);
+        let saved = paste(&dir, again);
+        assert!(saved.contains("\nscore it: frugl score s/job.frugl --load s/job.ck\n"));
+        let more = paste(&dir, "frugl train s/job.frugl --steps 2 --sample 0");
+        assert!(more.ends_with(" --save s/job-2.ck\n"), "{more}");
         train_as_told(&dir, &text, "");
         paste(&dir, command_of(&text, "sample"));
     }
