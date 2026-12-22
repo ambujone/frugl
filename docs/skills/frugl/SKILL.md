@@ -15,6 +15,7 @@ below and change its numbers. Do not write one from memory.
 |---|---|
 | Questions with fixed answers | [Train a tiny model from nothing](#from-a-file-of-questions-to-a-chat). No download |
 | Example chats and wants a style or an AI that can talk | [Teach a small open model](#teach-a-small-open-model). It downloads 269 MB or more |
+| Texts that each need one label from a list, such as complaints or tickets | [Sort text into labels](#sort-text-into-labels). It downloads 269 MB |
 
 Tell the person what they get. A tiny model from nothing knows the lines of its
 file and nothing else. A question in other words gets a guess.
@@ -259,6 +260,19 @@ question is not one of them.
 - A model this small gets many facts wrong. Ask questions that are not in `train.jsonl` before you say how good it is.
 - With an NVIDIA GPU and `nvcc` add `--backend cuda` to `train` and `chat`.
 
+## Sort text into labels
+
+Use this when each text gets one label from a fixed list and the person has
+texts they already sorted. Follow
+[Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md)
+step by step. What matters most:
+
+- Keep about a tenth of the sorted rows back and never train on them. Score only on those.
+- Count the labels. Always answering the most common one gets some rows right. Say that number next to the model's score. A model that does not beat it has learned nothing.
+- Put the same words before each text in training and when you ask. Keep each text on one line and the reply only the label.
+- Read the first lines of `frugl train`. If conversations are cut it says what to set `T` to.
+- Ask each text on its own: `awk '{ print; print "/reset" }' asked.txt | frugl chat ... --temperature 0 > got.txt`. Without `/reset` the texts before sway the answer.
+
 ## Traps
 
 Most messages of frugl say what to write. These need a little more:
@@ -272,6 +286,7 @@ Most messages of frugl say what to write. These need a little more:
 | ``param `wte` has shape [64, 64] in the checkpoint, [64, 32] in the program`` | A number on top changed after the training. Train again |
 | ``expected a train clause (...), found `save` `` | There is no `save` and no `batch_size` in the program. Use the flag `--save` and the number `BATCH` |
 | `this AI never saw "+" in the text it learned from` | It knows the characters of its file. From a pipe that question gets an empty line, the others get their answers and `frugl chat` ends with an error that lists the lines |
+| `the message takes 213 tokens with the chat template and the model reads at most 191` | Set a larger `T` in the program and train again. Or cut the texts to the same length in training and when you ask |
 | `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
 | No message, the loss jumps near the end and answers are wrong | The learning rate has to fall to 0. Keep the line with `rate` and set the steps with `STEPS` in the program and not with `--steps` |
 | No message, a low loss and nonsense in the chat | `causal_mask` is missing in `attention`, so the model saw the answers while it trained |
