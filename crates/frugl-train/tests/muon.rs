@@ -183,3 +183,19 @@ fn newton_schulz_makes_a_matrix_nearly_orthogonal() {
         assert!((0.5..1.5).contains(&d), "diagonal {d}");
     }
 }
+
+/// The Metal backend refuses a step that declares its param's type, with
+/// what to do instead.
+#[test]
+fn metal_refuses_a_typed_step() {
+    let t = toy("optimizer SGD(lr = 1.0) with Muon(lr = 0.05) for w, u;");
+    let opts = frugl_train::COptions::default();
+    let e = t
+        .build_native(&opts, frugl_train::Device::Metal, || {})
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("optimizer `Muon`") && e.contains("--backend c"),
+        "{e}"
+    );
+}
