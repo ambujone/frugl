@@ -193,6 +193,7 @@ It prints the command to train it, or which files are missing.
 - All shapes are fixed. Sizes are `const` numbers.
 - A weight is `[out, in]`, so a linear layer is `x @ m.w[l].T`. The weights of all layers sit in one `param` with the layer as its first axis.
 - `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them.
+- An optimizer such as Muon is written in the program. Its `step[M, N](p: f32[M, N], g, t)` sees the whole matrix and may use `@`. `optimizer AdamW(lr = 3e-3) with Muon(lr = 0.02) for fc_w, proj_w;` updates those params with Muon. See [optimizers that see the whole param](https://ambujone.github.io/frugl/language.md#optimizers-that-see-the-whole-param).
 - Keep `causal_mask`. Without it the model sees the answers while it trains and then talks nonsense.
 - Saving is the flag `--save FILE` of `frugl train` and not part of the program.
 - Comments start with `//`. Strings have double quotes. Each statement ends with `;`.
