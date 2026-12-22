@@ -5222,6 +5222,16 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             &["one JSON list", "jq -c '.[]' a.json > data.jsonl"],
         ),
         ("a.csv", b" \n".to_vec(), "labels", &["a.csv is empty"]),
+        // As a table this would take 32 bytes for each of 10^10 cells.
+        (
+            "a.jsonl",
+            (0..100_000)
+                .map(|i| format!("{{\"k{i}\":1}}\n"))
+                .collect::<String>()
+                .into(),
+            "labels",
+            &["the 100000 objects of a.jsonl have 100000 different names"],
+        ),
         (
             "a.csv",
             b"text\none\n".to_vec(),
