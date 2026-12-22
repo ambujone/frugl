@@ -339,6 +339,15 @@ fn f16_weights() {
     );
 }
 
+/// An output that is also the new value of a param keeps its buffer.
+#[test]
+fn an_updated_param_is_an_output_too() {
+    let src = "param p: f32[4] = [1.0, 2.0, 3.0, 4.0]\ninput x: f32[4]\n\
+        %p = param(p) : f32[4]\n%x = input(x) : f32[4]\n%q = sub(%p, %x) : f32[4]\n\
+        output new = %q\nupdate p = %q\n";
+    same_bits_each_step("new_param", &text::parse(src).unwrap(), 3, &[]);
+}
+
 /// Matmuls that read matrices gathered from a table as B give the
 /// interpreter's bits with the portable GEMM, and no kernel copies the
 /// matrices.
