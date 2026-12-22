@@ -672,7 +672,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Store(a)) => Some(frozen_storage(a)?),
         _ => None,
     };
-    let warnings = unused(&lw.g, loss, &declared, &frozen);
+    let mut warnings = std::mem::take(&mut lw.warnings);
+    warnings.extend(unused(&lw.g, loss, &declared, &frozen));
     Ok(Module {
         warnings,
         budget_at: find("budget").map(|c| c.span),

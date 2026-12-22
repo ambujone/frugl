@@ -3,7 +3,8 @@
 //! A size such as 32 says less than `C = 32`. The name of an axis is the
 //! constant, or the expression of constants, that the program gives as its
 //! size where a param, an input, a reshape or a slice is written. It is looked
-//! up only for an error, by following the axis back through the graph.
+//! up only for an error or for a `@` by a square matrix, by following the axis
+//! back through the graph.
 
 use frugl_ir::{Graph, NodeId, Op};
 use std::collections::{HashMap, HashSet};
@@ -15,15 +16,20 @@ pub(crate) type Written = HashMap<NodeId, Vec<Option<String>>>;
 /// The size of `axis` of node `n`, with its name if it has one: `C = 32`.
 pub(crate) fn size(g: &Graph, written: &Written, n: NodeId, axis: usize) -> String {
     let size = g.ty(n).shape[axis];
-    match name(g, written, n, axis, &mut HashSet::new()) {
+    match name(g, written, n, axis) {
         Some(name) => format!("{name} = {size}"),
         None => size.to_string(),
     }
 }
 
+/// The name of `axis` of node `n`, if it has one.
+pub(crate) fn name(g: &Graph, written: &Written, n: NodeId, axis: usize) -> Option<String> {
+    follow(g, written, n, axis, &mut HashSet::new())
+}
+
 /// `seen` holds the axes already followed, so that a value read many times
 /// is followed once.
-fn name(
+fn follow(
     g: &Graph,
     written: &Written,
     n: NodeId,
@@ -88,5 +94,5 @@ fn name(
         _ => vec![],
     };
     from.into_iter()
-        .find_map(|(k, axis)| name(g, written, node.args[k], axis, seen))
+        .find_map(|(k, axis)| follow(g, written, node.args[k], axis, seen))
 }
