@@ -707,7 +707,8 @@ impl Checkpoint {
                     let chars = chars
                         .iter()
                         .map(|c| {
-                            char::from_u32(num(c)? as u32)
+                            (u32::try_from(num(c)?).ok())
+                                .and_then(char::from_u32)
                                 .ok_or_else(|| format!("bad character {c}"))
                         })
                         .collect::<Result<_, _>>()?;
@@ -718,11 +719,11 @@ impl Checkpoint {
                         .iter()
                         .map(|d| num(d).map(|d| d as usize))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let n = shape.iter().product::<usize>() * 4;
-                    if data.len() < n {
-                        return Err("the file ends early".into());
-                    }
-                    let (mine, rest) = data.split_at(n);
+                    // A size that overflows is more than any file holds.
+                    let n = (shape.iter()).try_fold(4usize, |n, &d| n.checked_mul(d));
+                    let (mine, rest) = n
+                        .and_then(|n| data.split_at_checked(n))
+                        .ok_or("the file ends early")?;
                     data = rest;
                     let s = Saved {
                         name: name.to_string(),

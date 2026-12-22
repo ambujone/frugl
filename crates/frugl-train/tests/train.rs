@@ -354,6 +354,20 @@ fn bad_checkpoints_are_rejected() {
     std::fs::remove_file(&path).unwrap();
     assert!(e.contains("ends early"), "{e}");
 
+    // Sizes whose product wraps around to 0 or to a small number, and
+    // character 97 plus 2^32.
+    for (line, want) in [
+        ("param w f32 4611686018427387904", "ends early"),
+        ("param w f32 4294967296 4294967297", "ends early"),
+        ("param w f32 18446744073709551615 2", "ends early"),
+        ("vocab 1 4294967393", "bad character 4294967393"),
+    ] {
+        std::fs::write(&path, format!("frugl checkpoint 1\n{line}\nend\n1234")).unwrap();
+        let e = Checkpoint::read(&path).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(e.contains(want), "{line}: {e}");
+    }
+
     let mut wrong = ck.clone();
     wrong.params[0].shape = vec![1, 2];
     let e = t.restore::<f32>(wrong).err().unwrap();
