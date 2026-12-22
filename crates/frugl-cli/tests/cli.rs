@@ -264,6 +264,47 @@ fn check_lists_the_params_of_each_group() {
     );
 }
 
+/// `frugl check` builds a step that declares the type of its param, so that
+/// a stacked param it cannot update is reported before training.
+#[test]
+fn check_reports_a_param_that_a_typed_step_cannot_update() {
+    let muon = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/muon/muon.frugl"
+    );
+    let out = frugl(&["check", muon]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("  group 1 with Muon: qkv_w, attn_w, fc_w, proj_w\n"),
+        "{stdout}"
+    );
+
+    let src = std::fs::read_to_string(muon).unwrap();
+    let all = "for qkv_w, attn_w, fc_w, proj_w;";
+    assert!(src.contains(all));
+    let bad = src.replace(all, "for qkv_w, attn_w, fc_w, proj_w, ln1_w;");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-muon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bad.frugl");
+    std::fs::write(&path, bad).unwrap();
+    let out = frugl(&["check", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "cannot build the training step: optimizer `Muon` has no step for param `ln1_w.0` \
+             of type f32[32]"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("leave `ln1_w` out of the params of `Muon`"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl parts` lists the parts and prints the source of one, which a
 /// program can hold as it is.
 #[test]
