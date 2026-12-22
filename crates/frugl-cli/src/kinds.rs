@@ -18,7 +18,8 @@ fn is(path: &Path, ext: &str) -> bool {
 /// file, mixes conversations, text and tokens, or gives text to a model
 /// whose tokenizer is known: `tokenizer`, or the one next to the weights
 /// that it starts from. `resumed` says that it starts from a checkpoint of
-/// its own instead, which knows what it was trained on.
+/// its own instead, which knows what it was trained on. `lines` gives
+/// characters, so it fails for a model that reads tokens even then.
 pub fn check(
     m: &Module,
     dir: &Path,
@@ -26,9 +27,7 @@ pub fn check(
     tokenizer: Option<&Path>,
     resumed: bool,
 ) -> Result<(), String> {
-    let train = m.train.as_ref();
-    // `lines` takes text.
-    let Some(train) = train.filter(|t| t.grpo.is_none() && t.answer_after.is_none()) else {
+    let Some(train) = m.train.as_ref().filter(|t| t.grpo.is_none()) else {
         return Ok(());
     };
     let files: Vec<PathBuf> = (train.data.iter().enumerate())
@@ -38,6 +37,25 @@ pub fn check(
         })
         .collect();
     let find = |ext: &str| files.iter().find(|f| is(f, ext));
+    // The weights of a model from Hugging Face come with its tokenizer.
+    let weights = (train.checkpoint.as_ref())
+        .map(|f| dir.join(f))
+        .filter(|f| is(f, "safetensors"));
+    let beside = (weights.as_ref())
+        .map(|f| f.with_file_name("tokenizer.json"))
+        .filter(|f| f.exists());
+    let given = weights.is_some() && tokenizer.is_some();
+    if train.answer_after.is_some() {
+        if beside.is_none() && !given {
+            return Ok(());
+        }
+        return Err(format!(
+            "{}: this model reads tokens and `lines` gives it characters\n  \
+             to teach it answers, write a .jsonl file with a conversation on each line:\n    {CHAT}\n  \
+             then use the program that `frugl new --chat` writes",
+            files[0].display()
+        ));
+    }
     let plain = find("txt").or(find("bin"));
     if let (Some(chats), Some(plain)) = (find("jsonl"), plain) {
         let what = if is(plain, "txt") { "text" } else { "tokens" };
@@ -49,14 +67,7 @@ pub fn check(
             chats.display()
         ));
     }
-    // The weights of a model from Hugging Face come with its tokenizer.
-    let weights = (train.checkpoint.as_ref())
-        .map(|f| dir.join(f))
-        .filter(|f| is(f, "safetensors"));
-    let beside = (weights.as_ref())
-        .map(|f| f.with_file_name("tokenizer.json"))
-        .filter(|f| f.exists());
-    let reads_tokens = !resumed && beside.is_some() || weights.is_some() && tokenizer.is_some();
+    let reads_tokens = !resumed && beside.is_some() || given;
     if find("txt").is_none() || !reads_tokens && find("bin").is_none() {
         return Ok(());
     }
