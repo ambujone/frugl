@@ -391,6 +391,8 @@ impl Compiler {
     ) -> Result<Vec<u8>, String> {
         let mut c = Command::new(self.0[0]);
         c.args(&self.0[1..]).current_dir(dir);
+        // Two runs of zig that share a cache can wait for each other forever.
+        c.env("ZIG_LOCAL_CACHE_DIR", dir.join(format!("{out}.cache")));
         c.args(["-O2", "-msimd128", "-mbulk-memory"]);
         if relaxed {
             c.args(["-mrelaxed-simd", "-include", "relaxed.h"]);
