@@ -7,6 +7,8 @@
 //! names real dims and a note names the call that bound them.
 
 use crate::ast::*;
+use crate::axes::{self, Written};
+use crate::check::names_in;
 use crate::diag::{Diagnostic, Span};
 use crate::near::did_you_mean;
 use crate::num::{Num, fold_binary, fold_unary, math_fn};
@@ -110,6 +112,8 @@ pub(crate) struct Lowerer<'a> {
     lazy: Vec<(&'static str, NodeId)>,
     /// The channels of `batch.image`, if the batch has pictures.
     pub image: Option<usize>,
+    /// The sizes that name the axes of values in errors.
+    written: Written,
 }
 
 /// The f32 fields of a batch that are inputs only once the loss reads
@@ -146,7 +150,88 @@ impl<'a> Lowerer<'a> {
             dropouts: 0,
             lazy: Vec::new(),
             image: None,
+            written: Written::new(),
         }
+    }
+
+    /// Notes the sizes `dims` that the program writes for the axes of `n`
+    /// from axis `first` on. Those made of constants name their axis.
+    pub fn write_sizes(&mut self, n: NodeId, first: usize, dims: &[&Expr]) {
+        let mut sizes = vec![None; self.ty(n).rank()];
+        for (size, e) in sizes[first..].iter_mut().zip(dims) {
+            *size = self.constants_in(e);
+        }
+        self.written.insert(n, sizes);
+    }
+
+    /// As [`Lowerer::write_sizes`], for a value declared with type `ty`.
+    pub fn write_type(&mut self, n: NodeId, ty: &TypeExpr) {
+        if let TypeKind::Tensor { dims, .. } = &ty.kind {
+            let dims: Option<Vec<&Expr>> = (dims.iter())
+                .map(|d| match d {
+                    Dim::Expr(e) => Some(e),
+                    Dim::Pack(_) => None,
+                })
+                .collect();
+            self.write_sizes(n, 0, &dims.unwrap_or_default());
+        }
+    }
+
+    /// The text of `e` if it is an expression of the program's constants.
+    fn constants_in(&self, e: &Expr) -> Option<String> {
+        let mut names = Vec::new();
+        names_in(e, &mut names);
+        let constant = |&(n, span): &(&str, Span)| {
+            self.local(n).is_none() && self.constant_named(n, span).is_some()
+        };
+        (!names.is_empty() && names.iter().all(constant)).then(|| print::expr(e).replace(' ', ""))
+    }
+
+    /// The size of an axis with its name, such as `C = 32`.
+    fn size(&self, n: NodeId, axis: usize) -> String {
+        axes::size(&self.g, &self.written, n, axis)
+    }
+
+    /// Where shapes of `a` and `b` that do not broadcast differ: at `axis`
+    /// of the result. Shapes align from the right, so between two ranks the
+    /// axis counts from there.
+    fn differ(&self, a: NodeId, b: NodeId, axis: usize) -> String {
+        let (ra, rb) = (self.ty(a).rank(), self.ty(b).rank());
+        let r = ra.max(rb);
+        let at = match ra == rb {
+            true => axis as i64,
+            false => axis as i64 - r as i64,
+        };
+        let (p, q) = (self.size(a, axis + ra - r), self.size(b, axis + rb - r));
+        format!("differ at axis {at} ({p} vs {q})")
+    }
+
+    /// If `x` comes from a reduction without `keep` and would broadcast with
+    /// `other` with it: `, write ...` with the `keep`.
+    fn keep_hint(&self, x: NodeId, other: NodeId) -> Option<String> {
+        let mut n = x;
+        let (node, axes) = loop {
+            let node = self.g.node(n);
+            let number = |a: &NodeId| matches!(self.g.node(*a).op, Op::Const(_));
+            match &node.op {
+                Op::Reduce {
+                    axes, keep: false, ..
+                } => break (node, axes),
+                Op::Unary(_) | Op::Cast => n = node.args[0],
+                Op::Binary(_) if number(&node.args[0]) => n = node.args[1],
+                Op::Binary(_) if number(&node.args[1]) => n = node.args[0],
+                _ => return None,
+            }
+        };
+        let mut kept = self.ty(x).shape.clone();
+        axes.iter().for_each(|&a| kept.insert(a, 1));
+        broadcast_shapes(&kept, &self.ty(other).shape).ok()?;
+        let span = node.origin.span?;
+        let call = self.cx.text(Span {
+            lo: span.lo,
+            hi: span.hi,
+        });
+        Some(format!(", write `{}, keep)`", call.strip_suffix(')')?))
     }
 
     fn origin(&self, span: Span, scoped: bool) -> Origin {
@@ -504,12 +589,14 @@ impl<'a> Lowerer<'a> {
                 ),
             );
         }
-        let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, p, q)| {
+        let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, ..)| {
+            let differ = self.differ(x, y, axis);
+            let hint = (self.keep_hint(x, y))
+                .or_else(|| self.keep_hint(y, x))
+                .unwrap_or_default();
             Diagnostic::new(
                 span,
-                format!(
-                    "shape mismatch in `{sym}`: {tx} and {ty} differ at axis {axis} ({p} vs {q})"
-                ),
+                format!("shape mismatch in `{sym}`: {tx} and {ty} {differ}{hint}"),
             )
         })?;
         let x = self.broadcast_to(x, &shape, span)?;
@@ -575,9 +662,9 @@ impl<'a> Lowerer<'a> {
                 format!(
                     "sizes do not match in `@`: {sa}{} has {} where {sb}{} has {}{fix}",
                     t(ta),
-                    ka[0],
+                    self.size(a, ra - 1 - usize::from(ta)),
                     t(tb),
-                    kb[0]
+                    self.size(b, rb - 2 + usize::from(tb))
                 ),
             );
         }
@@ -585,11 +672,12 @@ impl<'a> Lowerer<'a> {
         let (a, b) = if ba == bb || ba.is_empty() || bb.is_empty() {
             (a, b)
         } else {
-            let batch = broadcast_shapes(ba, bb).map_err(|(axis, p, q)| {
-                Diagnostic::new(
-                    span,
-                    format!("batch dims of `@` do not broadcast: {sa} and {sb} differ at axis {axis} ({p} vs {q})"),
-                )
+            let batch = broadcast_shapes(ba, bb).map_err(|(axis, ..)| {
+                let differ = self.differ(a, b, axis);
+                let msg = format!(
+                    "the axes before the last two do not broadcast in `@`: {sa} and {sb} {differ}"
+                );
+                Diagnostic::new(span, msg)
             })?;
             let full = |s: &[usize]| [batch.as_slice(), &s[s.len() - 2..]].concat();
             (
@@ -629,6 +717,7 @@ impl<'a> Lowerer<'a> {
                 }
                 let n = self.leaf(Op::Param(id), model.decl.params[i].name.span);
                 self.param_nodes.insert(id, n);
+                self.write_type(n, &model.decl.params[i].ty);
                 Ok(Val::Tensor(n))
             }
             Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
@@ -654,6 +743,11 @@ impl<'a> Lowerer<'a> {
                         }
                         let ty = TensorType::new(DType::F32, shape);
                         let n = self.input(field, ty, name.span)?;
+                        if let Some(sizes) = self.written.get(&fields[0].1) {
+                            let mut sizes = sizes.clone();
+                            sizes.resize(self.ty(n).rank(), None);
+                            self.written.insert(n, sizes);
+                        }
                         self.lazy.push((field, n));
                         Ok(Val::Tensor(n))
                     }
@@ -735,6 +829,8 @@ impl<'a> Lowerer<'a> {
             return err(span, format!("{} indices for {}", items.len(), self.ty(x)));
         }
         let (mut start, mut end) = (vec![0; shape.len()], shape.clone());
+        // The sizes of the slices from 0, such as `T` for `0:T`.
+        let mut ends = vec![None; shape.len()];
         let mut keep = Vec::new();
         for (k, &n) in shape.iter().enumerate() {
             match (items.get(k), at.get(k)) {
@@ -771,13 +867,30 @@ impl<'a> Lowerer<'a> {
                         Ok((v, if v < 0 { v + n as i64 } else { v }))
                     };
                     let ((sa, a), (sb, b)) = (bound(lo, 0)?, bound(hi, n as i64)?);
-                    if a < 0 || a >= b || b as usize > n {
+                    let at = |lo: &Option<Expr>, hi: &Option<Expr>| match (lo, hi) {
+                        (Some(a), Some(b)) => a.span.to(b.span),
+                        (Some(e), None) | (None, Some(e)) => e.span,
+                        (None, None) => span,
+                    };
+                    if a < 0 || b < 0 || a.max(b) > n as i64 {
+                        let size = self.size(x, k);
                         return err(
-                            span,
+                            at(lo, hi),
+                            format!("slice {sa}:{sb} is out of bounds for axis {k} of size {size}"),
+                        );
+                    }
+                    if a >= b {
+                        return err(
+                            at(lo, hi),
                             format!(
-                                "slice {sa}:{sb} is empty or out of bounds for axis {k} of size {n}"
+                                "slice {sa}:{sb} is empty, `a:b` takes the elements from a to b - 1"
                             ),
                         );
+                    }
+                    if a == 0
+                        && let Some(e) = hi
+                    {
+                        ends[k] = self.constants_in(e);
                     }
                     (start[k], end[k]) = (a as usize, b as usize);
                     keep.push((b - a) as usize);
@@ -788,6 +901,7 @@ impl<'a> Lowerer<'a> {
         let mut x = x;
         if start.iter().any(|&s| s != 0) || end != shape {
             x = self.emit(Op::Slice { start, end }, &[x], None, span)?;
+            self.written.insert(x, ends);
         }
         if keep.len() != shape.len() {
             let ty = self.ty(x).with_shape(keep);
@@ -1124,8 +1238,9 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 }
-                self.emit(Op::Reshape, &[x], Some(to), span)
-                    .map(Val::Tensor)
+                let x = self.emit(Op::Reshape, &[x], Some(to), span)?;
+                self.write_sizes(x, 0, &pos[1..]);
+                Ok(Val::Tensor(x))
             }
             "permute" => {
                 self.arity(f, args, 1, usize::MAX, &[])?;

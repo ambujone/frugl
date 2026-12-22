@@ -191,7 +191,9 @@ fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<Graph, Diagnostic> {
             }
             TypeKind::Tensor { .. } => {
                 let ty = lw.eval_type(&p.ty, &HashMap::new())?;
-                Val::Tensor(lw.input(&p.name.name, ty, p.name.span)?)
+                let n = lw.input(&p.name.name, ty, p.name.span)?;
+                lw.write_type(n, &p.ty);
+                Val::Tensor(n)
             }
             TypeKind::Int => unreachable!("checked per call"),
         };
@@ -667,7 +669,7 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
 }
 
 /// Names in `e`, with their spans, in source order.
-fn names_in<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
+pub(crate) fn names_in<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
     match &e.kind {
         ExprKind::Name(n) => out.push((n, e.span)),
         ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => names_in(x, out),

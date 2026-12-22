@@ -12,6 +12,7 @@
 //! template ([`Step`]) for autodiff to instantiate.
 
 mod ast;
+mod axes;
 mod check;
 mod diag;
 mod lex;

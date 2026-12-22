@@ -498,7 +498,7 @@ fn shape_and_dtype_mismatches() {
             "fn f(x: f32[B, T, C], w: f32[8, 4], b: f32[8]) -> f32[B, T, 8] {\n  let h = linear(x, w, b);\n  return h + x;\n}",
         ),
         "h + x",
-        "shape mismatch in `+`: f32[2,3,8] and f32[2,3,4] differ at axis 2 (8 vs 4)",
+        "shape mismatch in `+`: f32[2,3,8] and f32[2,3,4] differ at axis 2 (8 vs C = 4)",
     );
     fails(
         "fn f(x: f32[2], i: i32[2]) -> f32[2] { return x + i; }",
@@ -566,8 +566,8 @@ fn views_and_axes() {
     );
     fails(
         "fn f(x: f32[2, 3]) -> f32[2, 2] { return x[:, 2:4]; }",
-        "x[:",
-        "slice 2:4 is empty or out of bounds for axis 1 of size 3",
+        "2:4",
+        "slice 2:4 is out of bounds for axis 1 of size 3",
     );
     fails(
         "fn f(x: f32[2]) -> f32 { return x[0, 0]; }",
@@ -1015,7 +1015,7 @@ fn f(x: f32[2, 3, 4], w: f32[4, 4]) -> f32[2, 3, 4] {
     assert_eq!(
         out,
         "\
-t.frugl:2:10: error: shape mismatch in `+`: f32[2,3,4] and f32[4,4] differ at axis 1 (3 vs 4)
+t.frugl:2:10: error: shape mismatch in `+`: f32[2,3,4] and f32[4,4] differ at axis -2 (3 vs 4)
   2 |   return x @ w + w;
     |          ^^^^^^^^^
 t.frugl:5:10: note: in this call to `mix` with ..N = [2, 3], D = 4
@@ -1210,6 +1210,83 @@ fn lines_count_only_the_answers() {
             );
         }
     }
+}
+
+/// A size that is a constant of the program has its name in the error, also
+/// after ops that move the axis.
+#[test]
+fn sizes_have_the_names_of_the_program() {
+    let f = |body: &str| {
+        format!(
+            "const B = 2;\nconst T = 3;\nconst C = 4;\nconst V = 9;\n\
+             model M {{ param wte: f32[V, C] = ones; param up: f32[1, 2*C, C] = ones; }}\n\
+             fn f(m: M, idx: i32[B, T], x: f32[B, T, C]) -> f32[B, T, C] {{ return {body}; }}"
+        )
+    };
+    for (body, at, msg) in [
+        (
+            "m.wte[idx] + m.wte[0:T].T",
+            "m.wte[idx] +",
+            "shape mismatch in `+`: f32[2,3,4] and f32[4,3] differ at axis -2 (T = 3 vs C = 4)",
+        ),
+        (
+            "tanh(x).T + x",
+            "tanh",
+            "shape mismatch in `+`: f32[2,4,3] and f32[2,3,4] differ at axis 1 (C = 4 vs T = 3)",
+        ),
+        (
+            "x @ m.up[0]",
+            "x @",
+            "sizes do not match in `@`: f32[2,3,4] has C = 4 where f32[8,4] has 2*C = 8, write `m.up[0].T`",
+        ),
+        (
+            "x @ m.up[0].T + x",
+            "x @",
+            "shape mismatch in `+`: f32[2,3,8] and f32[2,3,4] differ at axis 2 (2*C = 8 vs C = 4)",
+        ),
+        (
+            "x + x.reshape(T, B, C)",
+            "x + x",
+            "shape mismatch in `+`: f32[2,3,4] and f32[3,2,4] differ at axis 0 (B = 2 vs T = 3)",
+        ),
+        (
+            "x.reshape(B, T, 1, C) @ x.reshape(T, B, C, 1)",
+            "x.reshape(B",
+            "the axes before the last two do not broadcast in `@`: f32[2,3,1,4] and f32[3,2,4,1] differ at axis 0 (B = 2 vs T = 3)",
+        ),
+        (
+            "x[:, :, 0:V]",
+            "0:V",
+            "slice 0:9 is out of bounds for axis 2 of size C = 4",
+        ),
+    ] {
+        fails(&f(body), at, msg);
+    }
+}
+
+/// What the error says to write compiles.
+#[test]
+fn a_reduction_without_keep_is_named() {
+    let f = |mean: &str| {
+        format!(
+            "fn f(x: f32[2, 3, 4]) -> f32[2, 3, 4] {{ let s = sqrt({mean} + 1.0); return x - s; }}"
+        )
+    };
+    for (wrong, right) in [
+        ("mean(x, -1)", "mean(x, -1, keep)"),
+        ("x.max(axis = 1)", "x.max(axis = 1, keep)"),
+        ("min(x, axis = 2)", "min(x, axis = 2, keep)"),
+    ] {
+        let src = f(wrong);
+        fails(&src, "x - s", "shape mismatch in `-`: ");
+        let e = &compile(&src).unwrap_err()[0].message;
+        assert!(e.ends_with(&format!("), write `{right}`")), "{e}");
+        compile(&f(right)).unwrap();
+    }
+    // With `keep` these would not match either.
+    let src = "fn f(x: f32[2, 3], y: f32[5, 3]) -> f32[5, 3] { return y - sum(x, 1); }";
+    let e = &compile(src).unwrap_err()[0].message;
+    assert!(e.ends_with("(3 vs 2)"), "{e}");
 }
 
 /// Statements and items that a Python user writes from habit.
