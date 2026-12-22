@@ -323,13 +323,13 @@ is checked on its own. The body of a generic function is checked at each
 call and an error names the call and what it bound:
 
 ```
-fn shift[I](x: f32[I]) -> f32[I] { return x + arange(3); }
-fn g(x: f32[2]) -> f32[2] { return shift(x); }
+fn nudge[I](x: f32[I]) -> f32[I] { return x + arange(3); }
+fn g(x: f32[2]) -> f32[2] { return nudge(x); }
 ```
 
 ```
 error: shape mismatch in `+`: f32[2] and f32[3] differ at axis 0 (2 vs 3)
-note: in this call to `shift` with I = 2
+note: in this call to `nudge` with I = 2
 ```
 
 ## Statements
