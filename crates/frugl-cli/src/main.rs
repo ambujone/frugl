@@ -22,6 +22,7 @@ mod lock;
 mod new;
 mod options;
 mod partner;
+mod parts;
 mod pictures;
 mod plan;
 mod program;
@@ -110,7 +111,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return app::command(&args[1..]);
     }
     if args[0] == "parts" {
-        return parts(&args[1..]);
+        return parts::parts(&args[1..]);
     }
     if args[0] == "status" {
         return status::command(&args[1..]);
@@ -168,39 +169,6 @@ fn run(args: &[String]) -> Result<(), String> {
             run(path, &src, &m, &args[2..])
         }
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
-    }
-}
-
-/// `frugl parts`: the parts that come with frugl, or the source of one.
-fn parts(args: &[String]) -> Result<(), String> {
-    let names = frugl_front::PARTS.map(|(name, _)| name);
-    match args {
-        [] => {
-            println!("You can call these in any program without writing them:\n");
-            for (_, src) in frugl_front::PARTS {
-                // The first line says what the part does and the first one
-                // of code how to call it.
-                let code = src.lines().find(|l| !l.starts_with("//"));
-                let code = code.unwrap_or_default().trim_end_matches(" {");
-                println!("  {}\n  {code}\n", src.lines().next().unwrap_or_default());
-            }
-            println!(
-                "`frugl parts attention` prints one. Copy it into your program to change it: \
-                 yours is used then"
-            );
-            Ok(())
-        }
-        [name] => match frugl_front::PARTS.iter().find(|(n, _)| n == name) {
-            Some((_, src)) => {
-                print!("{src}");
-                Ok(())
-            }
-            None => Err(format!(
-                "no part is called `{name}`, there are {}",
-                list(&names)
-            )),
-        },
-        _ => Err("parts takes one name".into()),
     }
 }
 
