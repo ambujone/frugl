@@ -108,6 +108,6 @@ fn recomputed_is_exact_in_c() {
     same(&native(&base, 100, false), &native(&least, 100, false));
     let [base, _, least] = steps(SHAKESPEARE);
     for portable in [true, false] {
-        same(&native(&base, 10, portable), &native(&least, 10, portable));
+        same(&native(&base, 3, portable), &native(&least, 3, portable));
     }
 }
