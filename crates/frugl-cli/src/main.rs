@@ -1840,8 +1840,11 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             sample: (every_eval && sample > 0).then_some(&s),
             ..Default::default()
         };
-        let again = save.filter(|_| t.can_sample() && !t.has_chats());
+        let again = save.filter(|_| t.can_sample() || t.has_chats());
         let again = again.map(|load| match t.sources[0].1 {
+            _ if t.has_chats() => {
+                format!("talk to it: {}", saved_command("chat", path, load, &o))
+            }
             frugl_train::Source::Lines(_) => {
                 format!("talk to it: {}", saved_command("chat", path, load, &o))
             }
@@ -1860,13 +1863,25 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     })
 }
 
+/// `arg` as a shell reads it: in quotes if it needs them.
+fn shell_arg(arg: &str) -> String {
+    let safe =
+        |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
+    match !arg.is_empty() && arg.chars().all(safe) {
+        true => arg.to_string(),
+        false => format!("'{}'", arg.replace('\'', r"'\''")),
+    }
+}
+
 /// The `frugl {cmd}` command for the model that a run of program `path` with
 /// the options `o` saved to `load`.
 fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
     let mut command = format!("frugl {cmd} {}", shell_arg(path));
+    // A model of conversations needs no data to answer.
+    let instruct = cmd == "chat" && o.tokenizer.is_some();
     let files = [
         ("--load", Some(load)),
-        ("--data", o.data),
+        ("--data", o.data.filter(|_| !instruct)),
         ("--tokenizer", o.tokenizer),
     ];
     for (name, file) in files {
@@ -1875,16 +1890,6 @@ fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
         }
     }
     command
-}
-
-/// `arg` as a shell reads it.
-fn shell_arg(arg: &str) -> String {
-    let safe =
-        |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
-    match !arg.is_empty() && arg.chars().all(safe) {
-        true => arg.to_string(),
-        false => format!("'{}'", arg.replace('\'', r"'\''")),
-    }
 }
 
 /// The first of the numbers of lines `l`.
