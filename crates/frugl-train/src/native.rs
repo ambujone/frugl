@@ -1174,6 +1174,10 @@ struct Decoder<'a> {
     idx: Vec<i32>,
     /// The context of a [`Kv::recurrent`] model.
     recurrent: Option<usize>,
+    /// The persistent tensors of `next` that [`Predict::save`] copies.
+    running: Vec<usize>,
+    /// The copies, by slot, each with the tensors in the order of `running`.
+    saved: Vec<Vec<Vec<u8>>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
 }
@@ -1217,6 +1221,14 @@ impl<'a> Decoder<'a> {
             short,
             idx: vec![0; kv.chunk],
             recurrent: kv.recurrent.then_some(t.shape[1]),
+            running: (models[1].persistent.iter().enumerate())
+                .filter(|&(_, &b)| {
+                    let b = models[1].buffer(b);
+                    b.kind != BufKind::Param && b.name.starts_with(crate::kv::RECURRENT)
+                })
+                .map(|(i, _)| i)
+                .collect(),
+            saved: Vec::new(),
             shown: Shown::of(&kv.step),
         })
     }
@@ -1261,6 +1273,29 @@ impl Predict for Decoder<'_> {
 
     fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
         pictures::show(&mut self.shown, placed)
+    }
+
+    fn save(&mut self, slot: usize) -> Result<bool, String> {
+        if self.recurrent.is_none() {
+            return Ok(false);
+        }
+        if self.saved.len() <= slot {
+            self.saved.resize_with(slot + 1, Vec::new);
+        }
+        let copy = &mut self.saved[slot];
+        copy.resize_with(self.running.len(), Vec::new);
+        for (to, &i) in copy.iter_mut().zip(&self.running) {
+            to.clear();
+            to.extend_from_slice(self.next.persistent(i));
+        }
+        Ok(true)
+    }
+
+    fn restore(&mut self, slot: usize) -> Result<(), String> {
+        for (from, &i) in self.saved[slot].iter().zip(&self.running) {
+            self.next.persistent(i).copy_from_slice(from);
+        }
+        Ok(())
     }
 
     /// With the greedy model at temperature 0, or with the draw or sorted

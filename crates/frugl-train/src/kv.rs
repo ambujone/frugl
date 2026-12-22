@@ -99,6 +99,10 @@ pub struct Kv {
 /// rows of the Metal backend's GEMM.
 pub const SHORT: usize = 64;
 
+/// What the names of the states of a [`Kv::recurrent`] model start with
+/// that hold no value for every position.
+pub const RECURRENT: &str = "recurrent";
+
 /// The state of the greedy and draw graphs that holds how many of the
 /// first tokens they pick from.
 pub const CLASSES: &str = "kv_classes";
@@ -1482,7 +1486,7 @@ impl Build<'_> {
         ty: &TensorType,
         o: &Origin,
     ) -> Result<(NodeId, Persistent), String> {
-        let s = self.state("recurrent", what, ty.clone())?;
+        let s = self.state(RECURRENT, what, ty.clone())?;
         let old = self.push(Op::State(s), &[], None, o)?;
         let ity = ty.with_dtype(DType::I32);
         let start = self.from.unwrap_or(self.pos);

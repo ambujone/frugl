@@ -1419,6 +1419,7 @@ impl Trainer {
             kv,
             env: kenv,
             recurrent: kv.recurrent.then_some(self.shape[1]),
+            saved: Vec::new(),
             shown: Shown::of(&kv.step),
         };
         f(&mut model, true)
@@ -1467,6 +1468,9 @@ struct Cached<'a, F> {
     env: Env<F>,
     /// The context of a [`Kv::recurrent`] model.
     recurrent: Option<usize>,
+    /// The states that [`Predict::save`] copied, by slot, each with its
+    /// number.
+    saved: Vec<Vec<(usize, Tensor<F>)>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
 }
@@ -1519,6 +1523,29 @@ impl<F: Float> Predict for Cached<'_, F> {
             }
             Feed::Next(k, pos) => self.run(&kv.step, &[k as f64], pos, pos),
         }
+    }
+
+    fn save(&mut self, slot: usize) -> Result<bool, String> {
+        if self.recurrent.is_none() {
+            return Ok(false);
+        }
+        let states = self.kv.step.states.iter().zip(&self.env.states);
+        let copy = (states.enumerate())
+            .filter(|(_, (s, _))| s.name.starts_with(kv::RECURRENT))
+            .map(|(i, (_, t))| (i, t.clone()))
+            .collect();
+        if self.saved.len() <= slot {
+            self.saved.resize_with(slot + 1, Vec::new);
+        }
+        self.saved[slot] = copy;
+        Ok(true)
+    }
+
+    fn restore(&mut self, slot: usize) -> Result<(), String> {
+        for (i, t) in &self.saved[slot] {
+            self.env.states[*i] = t.clone();
+        }
+        Ok(())
     }
 
     fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
