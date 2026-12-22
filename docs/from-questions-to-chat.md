@@ -30,7 +30,7 @@ frugl train questions.frugl --save my.ck
 
 step  loss
    1  4.1589
- 250  1.5505
+ 250  0.9732
 ...
 5000  0.0000
 ```
@@ -45,7 +45,7 @@ lima
 
 > who are you?
 note: this AI never saw the word "who" or "are" or "you", so its answer is a guess
-n
+o
 ```
 
 **5. Teach it your own answers.** Write your lines in `questions.txt` and run
