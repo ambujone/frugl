@@ -143,7 +143,7 @@ fn can_train_kind(dir: &Path) -> Result<(), String> {
     let config = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
     let new = NewOptions {
         batch: 1,
-        context: super::run::BATCH_TOKENS,
+        context: crate::tune::BATCH_TOKENS,
         file: "model.frugl".into(),
         sharded: false,
         lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
