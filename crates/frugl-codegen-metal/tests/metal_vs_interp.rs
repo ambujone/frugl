@@ -41,6 +41,7 @@ fn have_mps() -> bool {
     unsafe extern "C" {
         fn MPSSupportsMTLDevice(device: *mut std::ffi::c_void) -> bool;
     }
+    // SAFETY: `have_metal` found a device, so the one passed on is not null.
     have_cc() && have_metal() && unsafe { MPSSupportsMTLDevice(MTLCreateSystemDefaultDevice()) }
 }
 
