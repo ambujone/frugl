@@ -1299,6 +1299,27 @@ fn a_reduction_without_keep_is_named() {
     assert!(e.ends_with("(3 vs 2)"), "{e}");
 }
 
+#[test]
+fn a_transpose_too_many_is_named() {
+    let f = |body: &str| {
+        format!("fn f(x: f32[2, 3, 4], p: f32[3, 4]) -> f32[2, 3, 4] {{ return {body}; }}")
+    };
+    for (wrong, plain) in [
+        ("x + p.T", "p"),
+        ("tanh(p).T * x", "tanh(p)"),
+        ("x - (p + p).T", "(p + p)"),
+        ("x.T + p", "x"),
+    ] {
+        let e = &compile(&f(wrong)).unwrap_err()[0].message;
+        assert!(e.ends_with(&format!("), write `{plain}`")), "{e}");
+        let right = wrong.replace(&format!("{plain}.T"), plain);
+        compile(&f(&right)).unwrap();
+    }
+    // Without the `.T` this would not match either.
+    let e = &compile(&f("x + p[0:2].T")).unwrap_err()[0].message;
+    assert!(!e.contains("write"), "{e}");
+}
+
 /// Calls that a PyTorch user writes from habit.
 #[test]
 fn calls_from_pytorch() {
