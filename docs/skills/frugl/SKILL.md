@@ -271,7 +271,7 @@ Most messages of frugl say what to write. These need a little more:
 | `questions.txt:3: no " > " between a question and its answer` | Repair line 3 of the file. An answer cannot go over two lines |
 | ``param `wte` has shape [64, 64] in the checkpoint, [64, 32] in the program`` | A number on top changed after the training. Train again |
 | ``expected a train clause (...), found `save` `` | There is no `save` and no `batch_size` in the program. Use the flag `--save` and the number `BATCH` |
-| `this AI never saw "+" in the text it learned from` | It knows the characters of its file. From a pipe `frugl chat` ends here and the questions after it get no answer |
+| `this AI never saw "+" in the text it learned from` | It knows the characters of its file. From a pipe that question gets an empty line, the others get their answers and `frugl chat` ends with an error that lists the lines |
 | `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
 | No message, the loss jumps near the end and answers are wrong | The learning rate has to fall to 0. Keep the line with `rate` and set the steps with `STEPS` in the program and not with `--steps` |
 | No message, a low loss and nonsense in the chat | `causal_mask` is missing in `attention`, so the model saw the answers while it trained |

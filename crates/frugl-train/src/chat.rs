@@ -1549,7 +1549,9 @@ impl<'t> Dialog<'t> {
             if dropped + 1 == self.messages.len() {
                 self.messages.pop();
                 return Err(format!(
-                    "the message takes {} tokens with the chat template, and the model reads at most {}",
+                    "the message takes {} tokens with the chat template and the model reads at most {}. \
+                     Make it shorter or give the model a longer context: T in a program or --context \
+                     with a model's directory",
                     tokens.len(),
                     size - 1
                 ));

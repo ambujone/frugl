@@ -1363,6 +1363,11 @@ The capital of France is Paris.
 The capital of Italy is Rome.
 ```
 
+In a pipe a message that gets no answer, such as one too long for the
+model, gets an empty line and the error names its line. The messages after
+it get their answers on their own lines. At the end `frugl chat` lists the
+lines with no answer and exits with an error.
+
 A model that you trained from nothing on a `.txt` file of questions and
 answers needs no tokenizer: `frugl chat mine.frugl --load mine.ck`. It answers
 each message on its own and does not read the ones before it. See [From a file
