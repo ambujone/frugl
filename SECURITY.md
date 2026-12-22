@@ -20,7 +20,8 @@ programs or code that a model wrote:
 - The C memory-safety example in `examples/memsafe` compiles and runs C
   code that a model wrote. Run it on a throwaway machine such as Kaggle, not
   on your own computer.
-- `frugl serve` listens only on 127.0.0.1 and has no login. Don't put it
+- `frugl serve` listens only on 127.0.0.1 and has no login. It refuses
+  requests that a web page sends or that name another host. Don't put it
   behind a proxy that a network you don't trust can reach.
 
 A way to make any of these do more than the documentation says is a
