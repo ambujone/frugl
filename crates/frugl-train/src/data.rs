@@ -86,6 +86,23 @@ impl Source {
     }
 }
 
+/// The question and the answer of `line`, which `separator` parts where it
+/// is in it for the first time, without the spaces around them.
+pub fn question_and_answer<'l>(
+    line: &'l str,
+    separator: &str,
+) -> Result<(&'l str, &'l str), String> {
+    let (question, answer) = (line.split_once(separator))
+        .ok_or_else(|| format!("no {separator:?} between a question and its answer"))?;
+    let (question, answer) = (question.trim(), answer.trim());
+    for (part, what) in [(question, "question before"), (answer, "answer after")] {
+        if part.is_empty() {
+            return Err(format!("no {what} {separator:?}"));
+        }
+    }
+    Ok((question, answer))
+}
+
 /// Text whose every line is a question and its answer.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Lines {
@@ -111,18 +128,8 @@ impl Lines {
             if line.trim().is_empty() {
                 continue;
             }
-            let (question, answer) = line.split_once(separator).ok_or_else(|| {
-                format!(
-                    "{}: no {separator:?} between a question and its answer",
-                    i + 1
-                )
-            })?;
-            let (question, answer) = (question.trim(), answer.trim());
-            for (part, what) in [(question, "question before"), (answer, "answer after")] {
-                if part.is_empty() {
-                    return Err(format!("{}: no {what} {separator:?}", i + 1));
-                }
-            }
+            let (question, answer) =
+                question_and_answer(line, separator).map_err(|e| format!("{}: {e}", i + 1))?;
             let start = question.chars().count() + separator.chars().count();
             longest = longest.max((start + answer.chars().count(), i + 1));
             lines.text.extend([question, separator, answer, "\n"]);

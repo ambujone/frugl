@@ -124,6 +124,18 @@ impl Answers<'_> {
         &self.first
     }
 
+    /// The text between a question and its answer.
+    pub fn separator(&self) -> &str {
+        &self.separator
+    }
+
+    /// The characters that the model has to hold to give `answer` to
+    /// `message`.
+    pub fn needs(&self, message: &str, answer: &str) -> usize {
+        let parts = [self.lead, message, &self.separator, answer];
+        parts.iter().map(|p| p.chars().count()).sum()
+    }
+
     /// `message` as the model reads it: with the capital and small letters
     /// that the text has in each word, or in the whole text for a word that
     /// is not in it. Fails if the model never saw one of the characters or if
