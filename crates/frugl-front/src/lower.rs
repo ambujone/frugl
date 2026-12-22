@@ -1724,11 +1724,13 @@ impl<'a> Lowerer<'a> {
         site: Option<(Span, Option<String>)>,
     ) -> R<Val> {
         let (site, layer) = site.map_or((None, None), |(s, l)| (Some(s), l));
-        let mut packs = HashMap::new();
-        for (p, (v, vspan)) in f.params.iter().zip(args) {
-            let v = self.match_param(f, p, v, vspan, &mut packs, layer.as_deref())?;
-            self.bind(&p.name.name, v, Binding::Param);
-        }
+        let packs = self.match_params(f, &args, layer.as_deref());
+        let packs = packs.map_err(|mut d| {
+            if let Some((a, b)) = self.swapped(f, args) {
+                d.message = format!("{}, did you swap `{a}` and `{b}`?", d.message);
+            }
+            d
+        })?;
         let bindings = self.describe_bindings(f, &packs);
         let in_call = |d: Diagnostic| {
             let Some(site) = site else { return d };
@@ -1790,6 +1792,43 @@ impl<'a> Lowerer<'a> {
             )));
         }
         Ok(Val::Tensor(got))
+    }
+
+    /// Checks the arguments of a call of `f` and binds its parameters.
+    /// Returns the leading dims that each `..` pack stands for.
+    fn match_params(
+        &mut self,
+        f: &FnDecl,
+        args: &[(Val, Span)],
+        layer: Option<&str>,
+    ) -> R<HashMap<String, Vec<usize>>> {
+        let mut packs = HashMap::new();
+        for (p, (v, vspan)) in f.params.iter().zip(args) {
+            let v = self.match_param(f, p, v.clone(), *vspan, &mut packs, layer)?;
+            self.bind(&p.name.name, v, Binding::Param);
+        }
+        Ok(packs)
+    }
+
+    /// The two parameters of `f` whose arguments fit when they change
+    /// places, if there is one such pair. Only for an error, as it leaves
+    /// the parameters bound.
+    fn swapped<'f>(&mut self, f: &'f FnDecl, args: Vec<(Val, Span)>) -> Option<(&'f str, &'f str)> {
+        let mut found = None;
+        for j in 1..args.len() {
+            for i in 0..j {
+                let mut args = args.clone();
+                args.swap(i, j);
+                self.locals.clear();
+                if self.match_params(f, &args, None).is_ok() {
+                    let pair = (&*f.params[i].name.name, &*f.params[j].name.name);
+                    if found.replace(pair).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Checks argument `v` against parameter `p`, binding the shape variables
