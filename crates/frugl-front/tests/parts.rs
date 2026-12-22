@@ -74,7 +74,7 @@ fn a_function_of_the_program_wins() {
 
     // A name that the program uses for something else is not a part either.
     let e = compile(&format!("const gelu = 3;\n{USES}")).unwrap_err();
-    assert_eq!(e[0].message, "unknown function `gelu`");
+    assert_eq!(e[0].message, "`gelu` is a value, not a function");
 }
 
 /// No constant and no function of a program changes a part, whatever its

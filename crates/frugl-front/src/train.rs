@@ -339,7 +339,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         .iter()
         .position(|m| m.decl.name.name == model.name)
     else {
-        return err(model.span, format!("unknown model `{}`", model.name));
+        let hint = did_you_mean(&model.name, cx.models.iter().map(|m| &*m.decl.name.name));
+        return err(model.span, format!("unknown model `{}`{hint}", model.name));
     };
     lw.declare_model(mi)?;
 
@@ -429,7 +430,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let ty = lw.ty(loss);
     if ty.rank() != 0 || !ty.dtype.is_float() {
-        return err(e.span, format!("the loss must be a float scalar, got {ty}"));
+        let hint = match ty.dtype.is_float() && ty.shape == bt {
+            true => "take its `mean`",
+            false => "reduce it as in `mean(cross_entropy(logits, batch.tgt))`",
+        };
+        let msg = format!("the loss must be a float scalar, got {ty}, {hint}");
+        return err(e.span, msg);
     }
     lw.g.add_output("loss", loss);
 
@@ -450,10 +456,15 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         unreachable!()
     };
     let Some(o) = cx.opts.get(name.name.as_str()) else {
-        return Err(
-            Diagnostic::new(name.span, format!("unknown optimizer `{}`", name.name))
-                .with_note(None, defined_here),
+        let hint = did_you_mean(&name.name, cx.opts.keys().copied());
+        let d = Diagnostic::new(
+            name.span,
+            format!("unknown optimizer `{}`{hint}", name.name),
         );
+        return Err(match hint.is_empty() {
+            true => d.with_note(None, defined_here),
+            false => d,
+        });
     };
     let mut step = lower_step(cx, o, Some((args, name.span)), None)?;
     let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
@@ -549,7 +560,15 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     let eval = match find("eval").map(|c| &c.kind) {
         Some(ClauseKind::Eval { every, on, batches }) => {
             if !files.iter().any(|(n, _)| *n == on.name) {
-                return err(on.span, format!("unknown data source `{}`", on.name));
+                let known: Vec<_> = files.iter().map(|(n, _)| format!("`{n}`")).collect();
+                return err(
+                    on.span,
+                    format!(
+                        "unknown data source `{}`, the data has {}",
+                        on.name,
+                        known.join(" and ")
+                    ),
+                );
             }
             Some(Eval {
                 every: count(every, "`every`")?,

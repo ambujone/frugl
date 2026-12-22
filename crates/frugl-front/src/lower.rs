@@ -8,7 +8,7 @@
 
 use crate::ast::*;
 use crate::axes::{self, Written};
-use crate::check::names_in;
+use crate::check::{names_in, no_argument};
 use crate::diag::{Diagnostic, Span};
 use crate::near::did_you_mean;
 use crate::num::{Num, fold_binary, fold_unary, math_fn};
@@ -428,7 +428,8 @@ impl<'a> Lowerer<'a> {
         if self.cx.fns.contains_key(name) {
             return err(span, format!("`{name}` is a function, not a value"));
         }
-        err(span, format!("unknown name `{name}`"))
+        let hint = did_you_mean(name, self.cx.consts.keys().copied());
+        err(span, format!("unknown name `{name}`{hint}"))
     }
 
     /// The program's constant `name`, read at `span`. The parts that come
@@ -456,7 +457,10 @@ impl<'a> Lowerer<'a> {
         if !self.ty(t).dtype.is_float() {
             return err(
                 span,
-                format!("{what} needs a float tensor, got {}", self.ty(t)),
+                format!(
+                    "{what} needs a float tensor, got {}, convert it with `as f32`",
+                    self.ty(t)
+                ),
             );
         }
         Ok(t)
@@ -585,7 +589,7 @@ impl<'a> Lowerer<'a> {
             return err(
                 span,
                 format!(
-                    "`{sym}` needs float tensors, got {tx}, there is no integer arithmetic on tensors"
+                    "`{sym}` needs float tensors, got {tx}, there is no integer arithmetic on tensors, convert with `as f32`"
                 ),
             );
         }
@@ -752,23 +756,19 @@ impl<'a> Lowerer<'a> {
                         Ok(Val::Tensor(n))
                     }
                     None => {
-                        let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
-                        let names = match names.split_last() {
-                            Some((last, rest)) if !rest.is_empty() => {
-                                format!("{} and {last}", rest.join(", "))
+                        let hint = match name.name.as_str() {
+                            "x" | "input" | "inputs" | "input_ids" | "ids" | "tokens" => {
+                                "did you mean `idx`, the input tokens?"
                             }
-                            _ => names.join(""),
+                            "y" | "label" | "labels" | "target" | "targets" => {
+                                "did you mean `tgt`, the token after each input token?"
+                            }
+                            _ => {
+                                "it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss) and adv (the weight of each target)"
+                            }
                         };
-                        let ty = self.ty(fields[0].1);
-                        let mut f32 = ty.clone();
-                        f32.dtype = DType::F32;
-                        err(
-                            name.span,
-                            format!(
-                                "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}, mask ({f32}, 1 where a target counts in the loss) and adv ({f32}, the weight of each target)",
-                                name.name
-                            ),
-                        )
+                        let msg = format!("a batch has no field `{}`, {hint}", name.name);
+                        err(name.span, msg)
                     }
                 },
             },
@@ -785,10 +785,17 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Permute(perm), &[t], None, span)
                     .map(Val::Tensor)
             }
-            v => err(
-                vspan.to(name.span),
-                format!("{} has no field `{}`", self.describe(&v), name.name),
-            ),
+            v => {
+                let hint = match (&v, name.name.as_str()) {
+                    (Val::Tensor(_), "shape") => ", every size is a constant, write it by its name",
+                    (Val::Tensor(_), _) => ", only `.T`",
+                    _ => "",
+                };
+                err(
+                    vspan.to(name.span),
+                    format!("{} has no field `{}`{hint}", self.describe(&v), name.name),
+                )
+            }
         }
     }
 
@@ -815,9 +822,13 @@ impl<'a> Lowerer<'a> {
         }
         if let [Some((Val::Tensor(idx), ispan))] = at[..] {
             if self.ty(idx).dtype != DType::I32 {
+                let hint = match self.g.node(idx).op {
+                    Op::Input(_) => "declare it as i32",
+                    _ => "convert it with `as i32`",
+                };
                 return err(
                     ispan,
-                    format!("index tensor must be i32, got {}", self.ty(idx)),
+                    format!("index tensor must be i32, got {}, {hint}", self.ty(idx)),
                 );
             }
             return self
@@ -839,7 +850,10 @@ impl<'a> Lowerer<'a> {
                     let i = match v {
                         Val::Num(Num::Int(i)) => *i,
                         Val::Tensor(_) => {
-                            return err(*ispan, "a tensor index must be the only index");
+                            return err(
+                                *ispan,
+                                "a tensor index picks from axis 0 and must be the only index, bring the axis to the front with `permute`",
+                            );
                         }
                         v => {
                             return err(
@@ -916,7 +930,11 @@ impl<'a> Lowerer<'a> {
         let cx = self.cx;
         if let Some(decl) = cx.fns.get(f.name.as_str()) {
             if let Some(a) = args.iter().find_map(|a| a.name) {
-                return err(a.span, format!("`{}` takes no named arguments", f.name));
+                let write = signature(decl);
+                return err(
+                    a.span,
+                    format!("`{}` takes no named arguments, write `{write}`", f.name),
+                );
             }
             let mut vals = Vec::new();
             for a in args {
@@ -931,11 +949,13 @@ impl<'a> Lowerer<'a> {
     /// and no named ones other than `named`.
     fn arity(&self, f: &Ident, args: &[CallArg], min: usize, max: usize, named: &[&str]) -> R<()> {
         let names: Vec<&Ident> = args.iter().filter_map(|a| a.name).collect();
-        if let Some(n) = names.iter().find(|n| !named.contains(&n.name.as_str())) {
-            return err(
-                n.span,
-                format!("`{}` has no argument named `{}`", f.name, n.name),
-            );
+        for a in args {
+            if let Some(n) = a.name
+                && !named.contains(&n.name.as_str())
+            {
+                let value = self.cx.text(a.value.span);
+                return err(n.span, no_argument(&f.name, &n.name, value, named));
+            }
         }
         for (i, n) in names.iter().enumerate() {
             if names[..i].iter().any(|m| m.name == n.name) {
@@ -974,7 +994,12 @@ impl<'a> Lowerer<'a> {
         let r = ty.rank() as i64;
         let k = if a < 0 { a + r } else { a };
         if k < 0 || k >= r {
-            return err(e.span, format!("axis {a} is out of range for {ty}"));
+            let hint = match r {
+                0 => ", a scalar has no axes".into(),
+                1 => ", it has only axis 0".into(),
+                _ => format!(", its axes are 0 to {}", r - 1),
+            };
+            return err(e.span, format!("axis {a} is out of range for {ty}{hint}"));
         }
         Ok(k as usize)
     }
@@ -1039,9 +1064,15 @@ impl<'a> Lowerer<'a> {
                     return err(pos[0].span, "`softmax` needs rank 1 or more");
                 }
                 if let Some(a) = pos.get(1)
-                    && self.axis(a, &ty)? != ty.rank() - 1
+                    && let k = self.axis(a, &ty)?
+                    && k != ty.rank() - 1
                 {
-                    return err(a.span, "`softmax` supports only the last axis (-1)");
+                    return err(
+                        a.span,
+                        format!(
+                            "`softmax` supports only the last axis (-1), move axis {k} there with `permute`"
+                        ),
+                    );
                 }
                 self.emit(Op::Softmax, &[x], None, span).map(Val::Tensor)
             }
@@ -1115,15 +1146,37 @@ impl<'a> Lowerer<'a> {
             }
             "cross_entropy" => {
                 self.arity(f, args, 2, 2, &["classes"])?;
-                let logits = self.float_tensor(pos[0], "`cross_entropy`")?;
+                let logits = self.tensor(pos[0])?;
                 let tgt = self.tensor(pos[1])?;
                 let (lt, tt) = (self.ty(logits).clone(), self.ty(tgt).clone());
                 let r = lt.rank();
+                if !lt.dtype.is_float() && tt.dtype.is_float() {
+                    return err(
+                        span,
+                        "`cross_entropy` takes the logits first, write `cross_entropy(logits, targets)`",
+                    );
+                }
+                self.want_float(Val::Tensor(logits), pos[0].span, "`cross_entropy`")?;
                 if r == 0 || tt.dtype != DType::I32 || tt.shape != lt.shape[..r - 1] {
+                    let classes_last =
+                        |s: &[usize]| r >= 2 && [&s[..r - 2], &s[r - 1..]].concat() == tt.shape;
+                    let reshaped = |n: NodeId| matches!(self.g.node(n).op, Op::Reshape);
+                    let hint = if tt.dtype != DType::I32 {
+                        ""
+                    } else if classes_last(&lt.shape) {
+                        ", the axis of V must be the last"
+                    } else if (reshaped(logits) || reshaped(tgt))
+                        && r > 0
+                        && lt.elems() / lt.shape[r - 1] == tt.elems()
+                    {
+                        ", leave out the reshape"
+                    } else {
+                        ""
+                    };
                     return err(
                         span,
                         format!(
-                            "`cross_entropy` needs logits [..N, V] and i32 targets [..N], got {lt} and {tt}"
+                            "`cross_entropy` needs logits [..N, V] and i32 targets [..N], got {lt} and {tt}{hint}"
                         ),
                     );
                 }
@@ -1145,9 +1198,18 @@ impl<'a> Lowerer<'a> {
                 self.arity(f, args, 3, 3, &[])?;
                 let c = self.tensor(pos[0])?;
                 if self.ty(c).dtype != DType::Bool {
+                    let zero = if self.ty(c).dtype.is_float() {
+                        "0.0"
+                    } else {
+                        "0"
+                    };
                     return err(
                         pos[0].span,
-                        format!("`where` needs a bool condition, got {}", self.ty(c)),
+                        format!(
+                            "`where` needs a bool condition, got {}, write `{} != {zero}`",
+                            self.ty(c),
+                            self.cx.text(pos[0].span)
+                        ),
                     );
                 }
                 let (a, b) = (self.expr(pos[1])?, self.expr(pos[2])?);
@@ -1255,7 +1317,10 @@ impl<'a> Lowerer<'a> {
                 if sorted != (0..ty.rank()).collect::<Vec<_>>() {
                     return err(
                         span,
-                        format!("{perm:?} is not a permutation of the axes of {ty}"),
+                        format!(
+                            "{perm:?} is not a permutation of the axes of {ty}, name each of its {} axes once",
+                            ty.rank()
+                        ),
                     );
                 }
                 if perm == sorted {
@@ -1349,7 +1414,14 @@ impl<'a> Lowerer<'a> {
             }
             "normal" | "zeros" | "ones" => err(
                 f.span,
-                format!("`{name}` is only allowed as an initializer"),
+                format!(
+                    "`{name}` is only allowed as an initializer{}",
+                    match name {
+                        "zeros" => ", write the number `0.0`, it broadcasts",
+                        "ones" => ", write the number `1.0`, it broadcasts",
+                        _ => "",
+                    }
+                ),
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(
@@ -1563,9 +1635,10 @@ impl<'a> Lowerer<'a> {
             return err(
                 span,
                 format!(
-                    "`{name}` takes {} argument{s}, got {}",
+                    "`{name}` takes {} argument{s}, got {}, write `{}`",
                     f.params.len(),
-                    args.len()
+                    args.len(),
+                    signature(f)
                 ),
             );
         }
@@ -1575,10 +1648,15 @@ impl<'a> Lowerer<'a> {
                 format!("recursive call to `{name}`, recursion is not supported"),
             );
         }
+        let number = |l: &&Local| {
+            matches!(l.kind, Binding::Loop | Binding::Param) && matches!(l.val, Val::Num(_))
+        };
+        let layer = self.locals.iter().rev().find(number);
+        let layer = layer.map(|l| l.name.clone());
         let saved = std::mem::take(&mut self.locals);
         self.calls.push(name.clone());
         self.scope.push(name.clone());
-        let result = self.inline(f, args, Some(span));
+        let result = self.inline(f, args, Some((span, layer)));
         self.scope.pop();
         self.calls.pop();
         self.locals = saved;
@@ -1594,11 +1672,18 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Binds the arguments and lowers the body. With a call `site`, errors
-    /// get a note naming the call and the shape variables it bound.
-    fn inline(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, site: Option<Span>) -> R<Val> {
+    /// get a note naming the call and the shape variables it bound. The site
+    /// has the name of the layer number there, such as `l`, if there is one.
+    fn inline(
+        &mut self,
+        f: &FnDecl,
+        args: Vec<(Val, Span)>,
+        site: Option<(Span, Option<String>)>,
+    ) -> R<Val> {
+        let (site, layer) = site.map_or((None, None), |(s, l)| (Some(s), l));
         let mut packs = HashMap::new();
         for (p, (v, vspan)) in f.params.iter().zip(args) {
-            let v = self.match_param(f, p, v, vspan, &mut packs)?;
+            let v = self.match_param(f, p, v, vspan, &mut packs, layer.as_deref())?;
             self.bind(&p.name.name, v, Binding::Param);
         }
         let bindings = self.describe_bindings(f, &packs);
@@ -1673,6 +1758,7 @@ impl<'a> Lowerer<'a> {
         v: Val,
         vspan: Span,
         packs: &mut HashMap<String, Vec<usize>>,
+        layer: Option<&str>,
     ) -> R<Val> {
         let sig = format!("{}: {}", p.name.name, print::ty(&p.ty));
         let mismatch = |why: String| {
@@ -1733,8 +1819,18 @@ impl<'a> Lowerer<'a> {
                 )));
             }
             None if ty.rank() != fixed.len() => {
+                // One param often holds the weights of all layers.
+                let hint = match layer {
+                    Some(l)
+                        if ty.rank() == fixed.len() + 1
+                            && matches!(self.g.node(t).op, Op::Param(_)) =>
+                    {
+                        format!(", write `{}[{l}]` for one layer", self.cx.text(vspan))
+                    }
+                    _ => String::new(),
+                };
                 return Err(mismatch(format!(
-                    "must have rank {}, got {ty}",
+                    "must have rank {}, got {ty}{hint}",
                     fixed.len()
                 )));
             }
@@ -1973,6 +2069,12 @@ impl<'a> Lowerer<'a> {
         self.locals[i].val = v;
         Ok(())
     }
+}
+
+/// A call of `f` with the names of its parameters: `linear(x, w)`.
+fn signature(f: &FnDecl) -> String {
+    let params: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
+    format!("{}({})", f.name.name, params.join(", "))
 }
 
 /// The source of operand `e` of `@` with a `.T` more, or without the one it
