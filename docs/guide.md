@@ -3653,8 +3653,8 @@ takes:
 
 | batch | without a budget | with `--budget 21GiB` | with `--budget 17.5GiB` |
 |---|---|---|---|
-| 4x128 | 31.66 GiB | 21.35 GiB | 17.91 GiB |
-| 1x512 | 32.88 GiB | 21.43 GiB | 17.91 GiB |
+| 4x128 | 29.80 GiB | 21.35 GiB | 17.91 GiB |
+| 1x512 | 31.02 GiB | 21.43 GiB | 17.91 GiB |
 
 To fit the budget the planner recomputes values in the backward pass.
 
