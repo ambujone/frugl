@@ -139,7 +139,7 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
             if lines.iter().any(|l| l.2.get("messages").is_some()) {
                 return chats(o, lines, bad);
             }
-            objects(lines)
+            objects(o, lines)?
         }
         _ => cells(o, text, &mut bad)?,
     };
@@ -237,17 +237,34 @@ fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>,
     Ok(messages)
 }
 
+/// The most cells of a table that most objects have no value for.
+const SPARSE: usize = 10_000_000;
+
 /// The objects of a JSONL file as a table with a column for each key.
-fn objects(lines: Vec<(usize, &str, Json)>) -> Table {
+fn objects(o: &Options, lines: Vec<(usize, &str, Json)>) -> Result<Table, String> {
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
+    let mut values = 0;
     for (_, _, value) in &lines {
         let Json::Obj(members) = value else { continue };
+        values += members.len();
         for (name, _) in members {
             if seen.insert(name.clone()) {
                 names.push(name.clone());
             }
         }
+    }
+    // With new names on each line, a few megabytes would make a table that
+    // fits in no memory.
+    let cells = names.len() * lines.len();
+    if cells > SPARSE && cells / 8 > values {
+        return Err(format!(
+            "the {} objects of {} have {} different names and most have only a few of them. Give \
+             each line the same names, such as \"text\" and \"label\"",
+            lines.len(),
+            o.data,
+            names.len()
+        ));
     }
     let rows = (lines.into_iter())
         .map(|(line, _, value)| {
@@ -255,11 +272,11 @@ fn objects(lines: Vec<(usize, &str, Json)>) -> Table {
             (line, names.iter().map(cell).collect())
         })
         .collect();
-    Table {
+    Ok(Table {
         names,
         rows,
         sep: None,
-    }
+    })
 }
 
 /// The table of a CSV file.
