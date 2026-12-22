@@ -64,26 +64,24 @@ unsafe extern "system" {
     fn BCryptGenRandom(algorithm: *mut c_void, bytes: *mut u8, len: u32, flags: u32) -> i32;
 }
 
-/// Locks `file` until it is closed. If another program has it, calls
-/// `waiting` and waits. If locking fails for another reason, such as a file
-/// system without locks, the file stays unlocked.
-pub fn lock(file: &File, waiting: impl FnOnce()) {
-    let lock = |flags| {
-        let mut at = Overlapped {
-            internal: [0; 2],
-            offset: [0; 2],
-            event: std::ptr::null_mut(),
-        };
-        // SAFETY: the handle is open. It is not asynchronous, so the call
-        // has ended with `at` when it returns.
-        unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut at) != 0 }
+/// Locks `file` until it is closed, `shared` with others or not. If another
+/// program has it, waits with `wait` and returns false without. `None` if
+/// locking fails for another reason, such as a file system without locks.
+pub fn lock(file: &File, shared: bool, wait: bool) -> Option<bool> {
+    let exclusive = if shared { 0 } else { LOCKFILE_EXCLUSIVE_LOCK };
+    let at_once = if wait { 0 } else { LOCKFILE_FAIL_IMMEDIATELY };
+    let mut at = Overlapped {
+        internal: [0; 2],
+        offset: [0; 2],
+        event: std::ptr::null_mut(),
     };
-    if !lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)
-        && std::io::Error::last_os_error().raw_os_error() == Some(ERROR_LOCK_VIOLATION)
-    {
-        waiting();
-        lock(LOCKFILE_EXCLUSIVE_LOCK);
+    // SAFETY: the handle is open. It is not asynchronous, so the call has
+    // ended with `at` when it returns.
+    if unsafe { LockFileEx(file.as_raw_handle(), exclusive | at_once, 0, 1, 0, &mut at) } != 0 {
+        return Some(true);
     }
+    let e = std::io::Error::last_os_error().raw_os_error();
+    (e == Some(ERROR_LOCK_VIOLATION)).then_some(false)
 }
 
 /// The bytes of memory of this computer.

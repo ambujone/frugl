@@ -18,6 +18,7 @@ mod hub;
 mod interrupt;
 mod job;
 mod kinds;
+mod lock;
 mod partner;
 mod pictures;
 mod right;
