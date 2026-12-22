@@ -27,7 +27,7 @@ use std::path::PathBuf;
 // `numbers` is for the checks against transformers.
 #[allow(dead_code)]
 mod common;
-use common::{tensors, value};
+use common::{check_gradient, tensors, value};
 
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;
@@ -127,11 +127,9 @@ fn portable() -> COptions {
 
 /// With b1 = 0, AdamW's first moment after one step is the gradient. Each
 /// gradient is checked against central differences of the forward loss in
-/// f64: every entry of a LoRA param of the first model and 24 entries of
-/// each param of the others. When the model's own params train too, 24
-/// entries of each param are checked. Then the router and the experts have
-/// gradients of their own, which checks the two ways through a mixture
-/// that the gradient of a LoRA param takes.
+/// f64, also when the model's own params train too. Then the router and the
+/// experts have gradients of their own, which checks the two ways through a
+/// mixture that the gradient of a LoRA param takes.
 fn gradients_match(model: &str) {
     let b1 = ("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     let batch = batch();
@@ -164,32 +162,7 @@ fn gradients_match(model: &str) {
             };
             let leaf = g.lookup(name).unwrap();
             assert!(matches!(leaf, Leaf::Param(_)), "{name}");
-            let base = env.get(g, leaf).unwrap();
-            let n = base.data.len();
-            assert_eq!(grad.data.len(), n, "{name}");
-            let coords: Vec<usize> = match frozen && model == "qwen3" {
-                true => (0..n).collect(),
-                false => (0..24).map(|k| k * n / 24).collect(),
-            };
-            let eps = 1e-5;
-            let mut probe = env.clone();
-            let mut loss = |c: usize, delta: f64| {
-                let mut x = base.clone();
-                x.data[c] += delta;
-                probe.set(g, name, x).unwrap();
-                t.forward(&probe, &batch).unwrap().0
-            };
-            for &c in &coords {
-                let numeric = (loss(c, eps) - loss(c, -eps)) / (2.0 * eps);
-                let err = (grad.data[c] - numeric).abs();
-                let most = 1e-6 * grad.data[c].abs().max(numeric.abs()) + 1e-8;
-                assert!(
-                    err <= most,
-                    "{name}[{c}]: {} against {numeric}",
-                    grad.data[c]
-                );
-                worst = worst.max(err);
-            }
+            worst = worst.max(check_gradient(&t, &batch, &env, name, &grad.data, 1e-5));
             assert!(
                 grad.data.iter().any(|&x| x.abs() > 1e-6),
                 "{name} has no gradient"
