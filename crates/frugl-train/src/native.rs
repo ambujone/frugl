@@ -114,7 +114,8 @@ pub fn check_metal() -> Result<(), String> {
 pub fn metal_max_buffer() -> Result<u64, String> {
     let (h, dev) = metal_device()?;
     let sym = |name: &CStr| {
-        sys::symbol(h, name).map_err(|e| format!("no {}: {e}", name.to_string_lossy()))
+        // SAFETY: `metal_device` opened the framework and nothing closes it.
+        unsafe { sys::symbol(h, name) }.map_err(|e| format!("no {}: {e}", name.to_string_lossy()))
     };
     type Sel = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type Get = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
@@ -134,10 +135,15 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
     }
     let path = Path::new("/System/Library/Frameworks/Metal.framework/Metal");
     // The handle stays open: the step loads the same framework.
-    let h = sys::open(path).map_err(|e| format!("cannot load the Metal framework: {e}"))?;
-    let f = sys::symbol(h, c"MTLCreateSystemDefaultDevice")
+    // SAFETY: the library is macOS's own.
+    let h =
+        unsafe { sys::open(path) }.map_err(|e| format!("cannot load the Metal framework: {e}"))?;
+    // SAFETY: the framework is open.
+    let f = unsafe { sys::symbol(h, c"MTLCreateSystemDefaultDevice") }
         .map_err(|e| format!("the Metal framework has no device: {e}"))?;
+    // SAFETY: this is the type that Metal's MTLDevice.h declares.
     let create: unsafe extern "C" fn() -> *mut c_void = unsafe { std::mem::transmute(f) };
+    // SAFETY: the function takes nothing and the framework stays open.
     match unsafe { create() } {
         dev if dev.is_null() => Err("this Mac has no Metal device".into()),
         dev => Ok((h, dev)),
@@ -163,15 +169,22 @@ pub fn check_cuda() -> Result<(), String> {
         );
     }
     // The handle stays open: the step loads the same driver.
-    let h = sys::open(Path::new("libcuda.so.1"))
+    // SAFETY: the library is the NVIDIA driver's.
+    let h = unsafe { sys::open(Path::new("libcuda.so.1")) }
         .map_err(|e| format!("cannot load the NVIDIA driver: {e}"))?;
-    let sym =
-        |name| sys::symbol(h, name).map_err(|e| format!("the NVIDIA driver has no CUDA: {e}"));
+    let sym = |name| {
+        // SAFETY: the driver is open and nothing closes it.
+        unsafe { sys::symbol(h, name) }.map_err(|e| format!("the NVIDIA driver has no CUDA: {e}"))
+    };
     let (init, count) = (sym(c"cuInit")?, sym(c"cuDeviceGetCount")?);
+    // SAFETY: this is the type that cuda.h declares.
     let init: unsafe extern "C" fn(u32) -> c_int = unsafe { std::mem::transmute(init) };
+    // SAFETY: as for `init`.
     let count: unsafe extern "C" fn(*mut c_int) -> c_int = unsafe { std::mem::transmute(count) };
     let mut gpus = 0;
+    // SAFETY: the flags of cuInit must be 0.
     let e = match unsafe { init(0) } {
+        // SAFETY: CUDA is initialized and writes one int.
         0 => unsafe { count(&mut gpus) },
         e => e,
     };
@@ -189,10 +202,12 @@ pub fn check_cuda() -> Result<(), String> {
 /// reports them. Free memory counts what other programs hold.
 pub fn cuda_memory() -> Result<(u64, u64), String> {
     // The handle stays open: the step loads the same driver.
-    let h = sys::open(Path::new("libcuda.so.1"))
+    // SAFETY: the library is the NVIDIA driver's.
+    let h = unsafe { sys::open(Path::new("libcuda.so.1")) }
         .map_err(|e| format!("cannot load the NVIDIA driver: {e}"))?;
     let sym = |name: &CStr| {
-        sys::symbol(h, name)
+        // SAFETY: the driver is open and nothing closes it.
+        unsafe { sys::symbol(h, name) }
             .map_err(|e| format!("the NVIDIA driver has no {}: {e}", name.to_string_lossy()))
     };
     type Init = unsafe extern "C" fn(u32) -> c_int;
@@ -208,6 +223,9 @@ pub fn cuda_memory() -> Result<(u64, u64), String> {
     };
     // Free memory is known only in a context. The device's primary context
     // is the one the steps run in, so it is not made twice.
+    // SAFETY: the types are those that cuda.h declares for these names, where
+    // a CUdevice is an int and a CUcontext a pointer. Each call gets pointers
+    // to live locals and runs only after the calls that it needs succeeded.
     unsafe {
         let init: Init = std::mem::transmute(sym(c"cuInit")?);
         let get: Get = std::mem::transmute(sym(c"cuDeviceGet")?);
@@ -571,6 +589,8 @@ impl Trainer {
             .chain(row_models)
             .map(|(n, p, plan)| (n, p, &plan.layout));
         let (lib, cached, gemm) = load(opts, device, f16_matmuls, models, compiling)?;
+        // SAFETY: the generated header declares this type and the function only
+        // returns a constant.
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
         let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
@@ -740,6 +760,7 @@ impl Trainer {
         // steps.
         let queues = |name| {
             names.iter().any(|n| n.0 == name)
+                // SAFETY: the backends give `queue` this type.
                 && unsafe { lib.sym::<QueueFn>(name, "queue").is_ok() }
         };
         let overlap = queues(GREEDY);
@@ -753,6 +774,8 @@ impl Trainer {
         });
         let mut arena_bytes = 0;
         for (name, _) in sampler_names(&models) {
+            // SAFETY: the generated header declares this type and the function
+            // only returns a constant.
             let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
             arena_bytes = arena_bytes.max(bytes);
         }
@@ -1424,6 +1447,7 @@ impl<'a> Feeding<'a> {
         let (picked, context) = state(PICKED, None)?;
         let at = |name: &str| (p.persistent.iter()).position(|&b| p.buffer(b).name == name);
         let draws = at(DRAWN).or_else(|| at(SORTS)).zip(at(UNIFORM));
+        // SAFETY: the backends give `queue` and `finish` this type.
         unsafe {
             Ok(Feeding {
                 queue: lib.sym(name, "queue")?,
@@ -1511,7 +1535,10 @@ impl<'d, 'a> Ahead<'d, 'a> {
             Some(_) => (draw, [greedy, sorted]),
         };
         let g = g.as_mut().expect("the model of the steps");
-        // No step is queued here (see the type), so the host may write.
+        // SAFETY: no step is queued here (see the type), so the host may write.
+        // `Feeding::new` got the pointers from the model's states of one i32,
+        // which lie in the arena that the model keeps. An arena starts with a
+        // header.
         unsafe {
             *g.idx = token as i32;
             *g.pos = pos as i32;
@@ -1538,6 +1565,10 @@ impl<'d, 'a> Ahead<'d, 'a> {
 
     /// Queues the next step.
     fn queue(&mut self) -> Result<(), String> {
+        if self.pos + self.queued >= self.g.context {
+            return Err("internal error: a step past the end of the cache".into());
+        }
+        // SAFETY: the function is one of the model's, whose arena this is.
         failure(unsafe { (self.g.queue)(self.g.m.arena.ptr.cast()) })?;
         self.queued += 1;
         Ok(())
@@ -1550,17 +1581,24 @@ impl<'d, 'a> Ahead<'d, 'a> {
     fn finish(&mut self) -> Result<u32, String> {
         assert!(self.queued > 0, "no step is queued");
         let m = self.g.m.arena.ptr.cast();
+        // SAFETY: as in `queue`.
         let gpu = unsafe { (self.g.finish)(m) };
         self.queued -= 1;
         self.pos += 1;
         failure(gpu)?;
+        // SAFETY: as in `queue`.
         failure(unsafe { (self.g.m.error)(m) })?;
+        // SAFETY: `queue` takes only positions below `context`, the length of
+        // `picked`.
         let slot = unsafe { self.g.picked.add(self.pos - 1) };
         if self.g.copied {
             // The step wrote its slot on the device. The host's slot gets
             // the token from `idx`, which the wait brought along.
+            // SAFETY: both are aligned i32s in the arena. Steps that still run
+            // write to the device's copy of it.
             unsafe { slot.write(self.g.idx.read()) };
         }
+        // SAFETY: the step of this slot is done and later ones write others.
         Ok(unsafe { slot.read() } as u32)
     }
 
@@ -1582,8 +1620,10 @@ impl Drop for Ahead<'_, '_> {
 
 /// The f32 values of the persistent tensor `bytes`.
 fn floats(bytes: &mut [u8]) -> &mut [f32] {
-    // The arena aligns every tensor to more than an f32.
-    unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast(), bytes.len() / 4) }
+    // SAFETY: any four bytes are an f32.
+    let (before, floats, after) = unsafe { bytes.align_to_mut() };
+    assert!(before.is_empty() && after.is_empty(), "not a tensor of f32");
+    floats
 }
 
 /// The failure that step status `e` stands for.
@@ -1686,6 +1726,8 @@ pub(crate) fn run_once(
         [(ONCE, &p, &plan.layout)].into_iter(),
         compiling,
     )?;
+    // SAFETY: the generated header declares this type and the function only
+    // returns a constant.
     let bytes = unsafe { lib.sym::<ArenaBytesFn>(ONCE, "arena_bytes")?() };
     let arena = Rc::new(Arena::new(bytes)?);
     let names: Vec<&str> = inputs.iter().map(|i| i.0).collect();
@@ -1699,10 +1741,10 @@ pub(crate) fn run_once(
         value.pieces(|x| f.put(x))?;
         f.finish();
     }
-    let data: Vec<*const c_void> = (inputs.iter())
+    let data: Vec<Input> = (inputs.iter())
         .map(|(_, v)| match v {
-            Values::F32(v) => v.as_ptr().cast(),
-            Values::I32(v) => v.as_ptr().cast(),
+            Values::F32(v) => Input::F32(v),
+            Values::I32(v) => Input::I32(v),
         })
         .collect();
     m.run(&data)?;
@@ -2359,6 +2401,34 @@ type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
+/// The values that a step reads as one of its inputs.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    F32(&'a [f32]),
+    I32(&'a [i32]),
+}
+
+impl Input<'_> {
+    /// Where `n` values of `dtype` start, or `None` if these are fewer or of
+    /// another type.
+    fn start(self, dtype: DType, n: usize) -> Option<*const c_void> {
+        match self {
+            Input::F32(v) if dtype == DType::F32 && v.len() >= n => Some(v.as_ptr().cast()),
+            Input::I32(v) if dtype == DType::I32 && v.len() >= n => Some(v.as_ptr().cast()),
+            _ => None,
+        }
+    }
+}
+
+/// An input that a generated model reads.
+struct Reads {
+    /// Its position among those that [`Model::run`] takes.
+    at: usize,
+    name: String,
+    dtype: DType,
+    elems: usize,
+}
+
 /// One generated model in an arena, which other models may share.
 struct Model<'a> {
     arena: Rc<Arena>,
@@ -2373,9 +2443,8 @@ struct Model<'a> {
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
     outputs: Vec<(String, DType, usize)>,
-    /// The position among the program's inputs of each input that
-    /// [`Model::run`] takes, or `None` if the program does not read it.
-    inputs: Vec<Option<usize>>,
+    /// The inputs of the program, in its order.
+    inputs: Vec<Reads>,
     scalar_names: Vec<String>,
     scalars: Vec<f32>,
     _lib: PhantomData<&'a Library>,
@@ -2395,13 +2464,25 @@ impl<'a> Model<'a> {
         arena: &Rc<Arena>,
         inputs: &[&str],
     ) -> Result<Model<'a>, String> {
-        if let Some(&b) = (p.inputs.iter()).find(|&&b| !inputs.contains(&p.buffer(b).name.as_str()))
-        {
-            return Err(format!(
-                "internal error: the C step has an input `{}`, not one of {inputs:?}",
-                p.buffer(b).name
-            ));
-        }
+        let reads = p.inputs.iter().map(|&b| {
+            let b = p.buffer(b);
+            let at = (inputs.iter().position(|&n| n == b.name)).ok_or_else(|| {
+                format!(
+                    "internal error: the C step has an input `{}`, not one of {inputs:?}",
+                    b.name
+                )
+            })?;
+            Ok::<_, String>(Reads {
+                at,
+                name: b.name.clone(),
+                dtype: b.dtype,
+                elems: b.elems,
+            })
+        });
+        let reads = reads.collect::<Result<_, _>>()?;
+        // SAFETY: the types are those that the generated headers declare for
+        // these names. The arena is checked to be large enough before a
+        // function gets it. A new one holds zeros, as they need.
         unsafe {
             if lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() > arena.bytes {
                 return Err(format!(
@@ -2447,9 +2528,7 @@ impl<'a> Model<'a> {
                         (n.clone(), buf.dtype, buf.bytes() as usize)
                     })
                     .collect(),
-                inputs: (inputs.iter())
-                    .map(|&n| p.inputs.iter().position(|&b| p.buffer(b).name == n))
-                    .collect(),
+                inputs: reads,
                 scalar_names: p
                     .scalars
                     .iter()
@@ -2473,11 +2552,13 @@ impl<'a> Model<'a> {
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
-        unsafe {
-            let p = (self.data)(self.arena.ptr.cast(), i as c_int);
-            assert!(!p.is_null());
-            std::slice::from_raw_parts_mut(p.cast(), self.persistent[i])
-        }
+        // SAFETY: the function is one of the model's, whose arena this is.
+        let p = unsafe { (self.data)(self.arena.ptr.cast(), i as c_int) };
+        self.arena.check(p, self.persistent[i]);
+        // SAFETY: the bytes lie in the arena, which starts as zeros and lives
+        // as long as the model. The models of an arena run one at a time. No
+        // caller keeps a slice of one while another runs.
+        unsafe { std::slice::from_raw_parts_mut(p.cast(), self.persistent[i]) }
     }
 
     /// The values of the persistent tensors of program `p`, as f32. The
@@ -2496,6 +2577,7 @@ impl<'a> Model<'a> {
         }
         if let Some(release) = self.release.take() {
             // The GPU must let go of the pages before they are replaced.
+            // SAFETY: the function is one of the model's, whose arena this is.
             unsafe { release(self.arena.ptr.cast()) };
         }
         let base = self.arena.ptr as usize;
@@ -2636,11 +2718,13 @@ impl<'a> Model<'a> {
 
     /// The values of output `i` after the last step.
     fn output_data(&self, i: usize) -> &[f32] {
-        unsafe {
-            let p = (self.output)(self.arena.ptr.cast(), i as c_int);
-            assert!(!p.is_null());
-            std::slice::from_raw_parts(p.cast(), self.outputs[i].2 / 4)
-        }
+        let bytes = self.outputs[i].2;
+        // SAFETY: the function is one of the model's, whose arena this is.
+        let p = unsafe { (self.output)(self.arena.ptr.cast(), i as c_int) };
+        self.arena.check(p, bytes);
+        // SAFETY: the bytes lie in the arena, aligned. Any four are an f32.
+        // The callers copy them before another model of the arena runs.
+        unsafe { std::slice::from_raw_parts(p.cast(), bytes / 4) }
     }
 
     /// Runs a model with the inputs of [`BATCH`] on a batch and returns
@@ -2654,11 +2738,11 @@ impl<'a> Model<'a> {
         counted: &[i32],
     ) -> Result<f64, String> {
         self.run(&[
-            idx.as_ptr().cast(),
-            tgt.as_ptr().cast(),
-            mask.as_ptr().cast(),
-            adv.as_ptr().cast(),
-            counted.as_ptr().cast(),
+            Input::I32(idx),
+            Input::I32(tgt),
+            Input::F32(mask),
+            Input::F32(adv),
+            Input::I32(counted),
         ])
     }
 
@@ -2673,29 +2757,37 @@ impl<'a> Model<'a> {
         shown: Option<&mut Shown>,
     ) -> Result<f64, String> {
         let first = [from as i32];
-        let [mut image, mut at] = [std::ptr::null::<f32>(); 2];
+        let [mut image, mut at] = [&[][..]; 2];
         if let Some(shown) = shown {
             shown.fill(from, idx.len());
-            (image, at) = (shown.image.as_ptr(), shown.at.as_ptr());
+            (image, at) = (&shown.image, &shown.at);
         }
         self.run(&[
-            idx.as_ptr().cast(),
-            pos.as_ptr().cast(),
-            first.as_ptr().cast(),
-            image.cast(),
-            at.cast(),
+            Input::I32(idx),
+            Input::I32(pos),
+            Input::I32(&first),
+            Input::F32(image),
+            Input::F32(at),
         ])
     }
 
     /// Runs one step on `data`, the inputs named as [`Model::new`] was
-    /// given them, and returns its loss.
-    fn run(&mut self, data: &[*const c_void]) -> Result<f64, String> {
-        let mut inputs = vec![std::ptr::null::<c_void>(); self.inputs.len()];
-        for (at, &d) in self.inputs.iter().zip(data) {
-            if let Some(at) = at {
-                inputs[*at] = d;
-            }
-        }
+    /// given them, and returns its loss. An input may hold more values than
+    /// the step reads.
+    fn run(&mut self, data: &[Input]) -> Result<f64, String> {
+        let starts = self.inputs.iter().map(|r| {
+            let start = data.get(r.at).and_then(|d| d.start(r.dtype, r.elems));
+            start.ok_or_else(|| {
+                format!(
+                    "internal error: the C step reads {} x {} from `{}`, not what it was given",
+                    r.elems, r.dtype, r.name
+                )
+            })
+        });
+        let inputs = starts.collect::<Result<Vec<_>, _>>()?;
+        // SAFETY: the functions are the model's, whose arena this is. Each
+        // input has the values that the step reads. `scalars` has one value
+        // for each scalar of the program.
         unsafe {
             let m = self.arena.ptr.cast();
             let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());
@@ -2707,6 +2799,7 @@ impl<'a> Model<'a> {
 impl Drop for Model<'_> {
     fn drop(&mut self) {
         if let Some(release) = self.release {
+            // SAFETY: the function is one of the model's, whose arena this is.
             unsafe { release(self.arena.ptr.cast()) };
         }
     }
@@ -2875,8 +2968,22 @@ impl Arena {
         })
     }
 
+    /// Panics unless the `bytes` bytes at `p`, which a model says hold one of
+    /// its tensors, lie in the arena and are aligned as an f32 or i32.
+    fn check(&self, p: *const c_void, bytes: usize) {
+        let at = (p as usize).checked_sub(self.ptr as usize);
+        let room = at.and_then(|at| self.bytes.checked_sub(at));
+        assert!(
+            room.is_some_and(|room| bytes <= room) && p.cast::<f32>().is_aligned(),
+            "a tensor of the C step is not in its arena"
+        );
+    }
+
     fn release_device_copy(&self) {
         if let Some(release) = self.device_copy.take() {
+            // SAFETY: `release` is of the library whose model made the copy. It
+            // is still loaded: a function that makes an arena borrows the
+            // library or loads it first, so the arena is dropped before it.
             unsafe { release(self.ptr.cast()) };
         }
     }
@@ -2885,8 +2992,11 @@ impl Arena {
     /// `offset`, which then read as zeros. Bytes outside the range keep
     /// their values.
     fn discard(&self, offset: usize, len: usize) {
+        assert!(offset <= self.bytes && len <= self.bytes - offset);
         let (start, end) = (offset.next_multiple_of(PAGE), (offset + len) / PAGE * PAGE);
         if start < end {
+            // SAFETY: these are whole pages of the arena's mapping. No caller
+            // holds a slice of them.
             unsafe { sys::discard(self.ptr.add(start), end - start) };
         }
     }
@@ -2895,6 +3005,8 @@ impl Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         self.release_device_copy();
+        // SAFETY: `new` mapped these bytes. Every model and slice of the arena
+        // borrows it or shares its ownership.
         unsafe { sys::unmap(self.ptr, self.bytes) };
     }
 }
@@ -2927,11 +3039,15 @@ fn mapped(l: std::alloc::Layout) -> bool {
     l.size() >= LARGE && l.align() <= 4096
 }
 
+// SAFETY: a block comes from `sys::map` or `System` and goes back to the same
+// one, since `mapped` depends only on its layout. A mapping has at least the
+// size and the alignment of the layout. None of this panics or allocates.
 unsafe impl std::alloc::GlobalAlloc for MapLarge {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
         if mapped(l) {
             sys::map(l.size())
         } else {
+            // SAFETY: the caller keeps the rules of `alloc`.
             unsafe { std::alloc::System.alloc(l) }
         }
     }
@@ -2940,25 +3056,33 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
         if mapped(l) {
             sys::map(l.size())
         } else {
+            // SAFETY: the caller keeps the rules of `alloc_zeroed`.
             unsafe { std::alloc::System.alloc_zeroed(l) }
         }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
         if mapped(l) {
+            // SAFETY: a block of this layout is a mapping of this size.
             unsafe { sys::unmap(p, l.size()) };
         } else {
+            // SAFETY: a block of this layout came from `System`.
             unsafe { std::alloc::System.dealloc(p, l) }
         }
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, size: usize) -> *mut u8 {
+        // SAFETY: the caller of `realloc` gives a size that fits the alignment.
         let to = unsafe { std::alloc::Layout::from_size_align_unchecked(size, l.align()) };
         if !mapped(l) && !mapped(to) {
+            // SAFETY: the block came from `System` and stays there.
             return unsafe { std::alloc::System.realloc(p, l, size) };
         }
+        // SAFETY: the caller of `realloc` gives a size above 0.
         let q = unsafe { self.alloc(to) };
         if !q.is_null() {
+            // SAFETY: the new block does not overlap the old one, both have
+            // the bytes that are copied and the old one is freed once.
             unsafe {
                 std::ptr::copy_nonoverlapping(p, q, l.size().min(size));
                 self.dealloc(p, l);
@@ -2983,7 +3107,10 @@ unsafe impl Send for Library {}
 
 impl Library {
     fn open(path: &Path) -> Result<Library, String> {
-        let h = sys::open(path).map_err(|e| format!("cannot load the C step: {e}"))?;
+        // SAFETY: frugl generated and compiled this library or kept it in the
+        // user's cache. Loading it runs only the start code of the system
+        // libraries that it links.
+        let h = unsafe { sys::open(path) }.map_err(|e| format!("cannot load the C step: {e}"))?;
         Ok(Library {
             handle: h,
             stop_pools: Vec::new(),
@@ -3010,8 +3137,11 @@ impl Library {
     unsafe fn sym<F: Copy>(&self, model: &str, name: &str) -> Result<F, String> {
         assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
         let c = CString::new(format!("{model}_{name}")).unwrap();
-        let p = sys::symbol(self.handle, &c)
+        // SAFETY: the library is open until `self` is dropped.
+        let p = unsafe { sys::symbol(self.handle, &c) }
             .map_err(|e| format!("the C step has no `{model}_{name}`: {e}"))?;
+        // SAFETY: `p` is the address of the function and `F` has its size. The
+        // caller vouches for the type.
         Ok(unsafe { std::mem::transmute_copy(&p) })
     }
 }
@@ -3019,8 +3149,12 @@ impl Library {
 impl Drop for Library {
     fn drop(&mut self) {
         for stop in &self.stop_pools {
+            // SAFETY: the library is still loaded and no model runs any more,
+            // since models borrow the library.
             unsafe { stop() };
         }
+        // SAFETY: `open` gave the handle. Models borrow the library and arenas
+        // go before it, so nothing calls into it any more.
         unsafe { sys::close(self.handle) };
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir_all(dir);
@@ -3226,6 +3360,8 @@ mod tests {
     fn picked(d: &Decoder, pos: usize, n: usize) -> Vec<u32> {
         let g = d.greedy.as_ref().unwrap();
         (pos..pos + n)
+            // SAFETY: the steps at these positions ran, so they are below
+            // `context`, the length of `picked`.
             .map(|p| unsafe { g.picked.add(p).read() } as u32)
             .collect()
     }
@@ -3356,6 +3492,7 @@ mod tests {
         // The run never waits for its steps.
         std::mem::forget(run);
         let g = d.greedy.as_ref().unwrap();
+        // SAFETY: the function is one of the model's, whose arena this is.
         unsafe { (g.m.release.unwrap())(arena.ptr.cast()) };
         assert_eq!(picked(&d, prompt.len(), 4), want);
     }
@@ -3389,17 +3526,54 @@ mod tests {
         assert_eq!(want.len(), 4);
     }
 
+    /// The generated C copies as many values as the program says, so inputs
+    /// that hold fewer, or other types, must not reach it. Nor may a step
+    /// that writes its token past the end of the state for the tokens.
+    #[test]
+    fn a_step_never_reads_or_writes_past_what_it_was_given() {
+        let Some((t, sampler, arena)) = tiny_on(Device::CudaEmulated) else {
+            return;
+        };
+        let (lib, models) = (&sampler.lib, &sampler.models);
+        let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
+        let e = d.next.run_tokens(&[], &[0], 0, None).unwrap_err();
+        assert!(e.contains("reads 1 x i32 from `idx`"), "{e}");
+        let e = d.next.run(&[Input::F32(&[1.0]), Input::I32(&[0])]);
+        assert!(e.unwrap_err().contains("from `idx`"));
+        let end = d.greedy.as_ref().unwrap().context;
+        let mut run = Ahead::start(&mut d, 1, end - 1, 20, None);
+        run.queue().unwrap();
+        let e = run.queue().unwrap_err();
+        assert!(e.contains("past the end of the cache"), "{e}");
+    }
+
+    #[test]
+    fn an_arena_knows_which_tensors_lie_in_it() {
+        let arena = Arena::new(PAGE).unwrap();
+        let ok = |at: usize, bytes: usize| {
+            let p = arena.ptr.wrapping_add(at).cast_const().cast();
+            let check = std::panic::AssertUnwindSafe(|| arena.check(p, bytes));
+            std::panic::catch_unwind(check).is_ok()
+        };
+        assert!(ok(0, PAGE) && ok(64, PAGE - 64) && ok(PAGE, 0));
+        assert!(!ok(64, PAGE - 63) && !ok(PAGE + 4, 0) && !ok(2, 4));
+        assert!(!ok(0usize.wrapping_sub(arena.ptr as usize), 4), "null");
+    }
+
     #[test]
     fn a_discard_keeps_the_bytes_around_it() {
         let arena = Arena::new(4 << 16).unwrap();
-        let bytes = unsafe { std::slice::from_raw_parts_mut(arena.ptr, arena.bytes) };
+        // SAFETY: the arena has these bytes and outlives each slice of them. No
+        // slice is used after the next `discard` or the next slice.
+        let slice = || unsafe { std::slice::from_raw_parts_mut(arena.ptr, arena.bytes) };
         for (start, end) in [(0, 5 << 14), (3 << 14, 9 << 14), (100, (3 << 16) + 100)] {
-            bytes.fill(1);
+            slice().fill(1);
             arena.discard(start, end - start);
+            let bytes = slice();
             assert!(bytes[..start].iter().all(|&b| b == 1), "before {start}");
             assert!(bytes[end..].iter().all(|&b| b == 1), "after {end}");
         }
-        assert_eq!(bytes[2 << 16], 0);
+        assert_eq!(slice()[2 << 16], 0);
     }
 
     #[test]

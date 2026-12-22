@@ -46,6 +46,8 @@ unsafe extern "system" {
 /// Windows promises room for all of them now.
 pub fn map(bytes: usize) -> *mut u8 {
     let kind = MEM_RESERVE | MEM_COMMIT;
+    // SAFETY: the system picks the address of new pages, so no memory in use
+    // changes.
     unsafe { VirtualAlloc(std::ptr::null_mut(), bytes, kind, PAGE_READWRITE) }.cast()
 }
 
@@ -56,6 +58,8 @@ pub fn map(bytes: usize) -> *mut u8 {
 /// `ptr` must be that of a mapping that [`map`] made and nothing may use it
 /// afterwards.
 pub unsafe fn unmap(ptr: *mut u8, _bytes: usize) {
+    // SAFETY: the caller gives the start of a mapping that nothing uses any
+    // more. A size of 0 frees all of it.
     unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) };
 }
 
@@ -67,6 +71,9 @@ pub unsafe fn unmap(ptr: *mut u8, _bytes: usize) {
 /// The `bytes` bytes at `ptr` must be whole pages of a mapping that
 /// [`map`] made and nothing may hold a reference to them.
 pub unsafe fn discard(ptr: *mut u8, bytes: usize) {
+    // SAFETY: the caller gives whole pages of a mapping of `map` that nothing
+    // refers to. The address range stays reserved in between, so no other
+    // mapping can take it.
     unsafe {
         if VirtualFree(ptr.cast(), bytes, MEM_DECOMMIT) != 0 {
             let p = VirtualAlloc(ptr.cast(), bytes, MEM_COMMIT, PAGE_READWRITE);
@@ -83,10 +90,15 @@ fn last_error() -> String {
 
 /// Loads the shared library at `path`, whatever its extension. It stays
 /// loaded until [`close`].
-pub fn open(path: &Path) -> Result<*mut c_void, String> {
+///
+/// # Safety
+///
+/// The code that the library runs when it is loaded must be sound to run.
+pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
     // LoadLibraryW needs a path with backslashes, which `absolute` gives.
     let path = std::path::absolute(path).map_err(|e| crate::io_message(&e))?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` ends with a 0. The caller vouches for the library.
     match unsafe { LoadLibraryW(wide.as_ptr()) } {
         h if h.is_null() => Err(format!("{}: {}", path.display(), last_error())),
         h => Ok(h),
@@ -94,7 +106,12 @@ pub fn open(path: &Path) -> Result<*mut c_void, String> {
 }
 
 /// The address of `name` in a library that [`open`] loaded.
-pub fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
+///
+/// # Safety
+///
+/// `lib` must come from [`open`] and not be closed.
+pub unsafe fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
+    // SAFETY: the caller gives an open library. `name` is a C string.
     match unsafe { GetProcAddress(lib, name.as_ptr()) } {
         f if f.is_null() => Err(last_error()),
         f => Ok(f),
@@ -108,6 +125,7 @@ pub fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
 /// `lib` must come from [`open`] and nothing of the library may be used
 /// afterwards, nor may a thread still run in it.
 pub unsafe fn close(lib: *mut c_void) {
+    // SAFETY: the caller gives an open library that nothing uses any more.
     unsafe { FreeLibrary(lib) };
 }
 
@@ -126,6 +144,8 @@ pub fn touch(path: &Path) {
 /// the system cannot.
 pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
     let (file, none) = (file.as_raw_handle(), std::ptr::null());
+    // SAFETY: the file is open, the system picks the address of the view and
+    // the handle of the mapping is closed once.
     unsafe {
         // A mapping of size 0 has the size of the file.
         let mapping = CreateFileMappingW(file, none, PAGE_READONLY, 0, 0, std::ptr::null());
@@ -146,6 +166,7 @@ pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
 /// `ptr` must be that of a mapping that [`map_file`] made and nothing may
 /// use it afterwards.
 pub unsafe fn unmap_file(ptr: *const u8, _bytes: usize) {
+    // SAFETY: the caller gives the start of a view that nothing uses any more.
     unsafe { UnmapViewOfFile(ptr.cast()) };
 }
 
