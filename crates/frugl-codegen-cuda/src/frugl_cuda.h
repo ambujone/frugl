@@ -299,11 +299,30 @@ FRUGL_FN int frugl_tile_at(int rows, int w, int r, int e)
 /* Thread t of n copies its part of `rows` rows of p, `ld` elements apart,
  * from row `first` on, to the tile `to`. Elements past the `m` rows and `d`
  * columns of p are zeros. A thread starts 16 loads before it waits for the
- * first. */
+ * first. Rows of f32 that start on 16 bytes and have whole 4s of columns
+ * come in 4 at a time, so a tile takes a quarter of the waits. */
 FRUGL_FN void frugl_tile(frugl_f4 *to, int rows, int w, const void *p, int half, int first, long ld,
                          int m, int d, int t, int n)
 {
     int i, j;
+    if (!half && ld % 4 == 0 && d % 4 == 0 && (uintptr_t)p % 16 == 0) {
+        for (i = t; i < rows * w / 4; i += 16 * n) {
+            frugl_f4 x[16];
+            FRUGL_WHOLE for (j = 0; j < 16; j++) {
+                int u = i + j * n, r = first + u / (w / 4), c = 4 * (u % (w / 4));
+                if (u < rows * w / 4 && r < m && c < d)
+                    x[j] = frugl_load_f4((const float *)p + (long)r * ld + c);
+                else
+                    x[j].x = x[j].y = x[j].z = x[j].w = 0.0f;
+            }
+            FRUGL_WHOLE for (j = 0; j < 16; j++) {
+                int u = i + j * n;
+                if (u < rows * w / 4)
+                    to[frugl_tile_at(rows, w, u / (w / 4), u % (w / 4))] = x[j];
+            }
+        }
+        return;
+    }
     for (i = t; i < rows * w; i += 16 * n) {
         float x[16];
         FRUGL_WHOLE for (j = 0; j < 16; j++) {
