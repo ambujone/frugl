@@ -120,6 +120,16 @@ pub fn local_checked(
     }
 }
 
+/// `frugl download MODEL`: downloads the model's files unless they are in
+/// the cache and prints their directory.
+pub fn download(path: &str, args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(crate::help::unknown_option("download", a));
+    }
+    println!("{}", local(path, Need::Model)?);
+    Ok(())
+}
+
 /// The directory that has every file of model `id` that `need` reads: in
 /// frugl's cache directory `cache`, or in that of Hugging Face's library.
 fn kept(cache: &Path, id: &str, need: Need) -> Option<PathBuf> {
