@@ -42,6 +42,8 @@ jobs:
       # The answers that take longest to plan are left out here.
       - name: Check the stored answers of the web page's planner
         run: node scripts/app-fits.mjs --check --quick
+      - name: Check that the two AIs of the memory page read the same rows
+        run: node scripts/memory-rows.mjs
       - name: Test the answers and programs in the pages
         run: |
           cargo test -p frugl-web --test web
