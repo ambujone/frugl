@@ -11,6 +11,7 @@ on:
       - "docs/**"
       - "examples/**"
       - "scripts/app-*"
+      - "scripts/what-can-you-train.*"
       - "crates/frugl-cli/src/app/page/**"
       - ".github/workflows/docs.yml"
       - "!**.md"
@@ -42,6 +43,10 @@ jobs:
       # The answers that take longest to plan are left out here.
       - name: Check the stored answers of the web page's planner
         run: node scripts/app-fits.mjs --check --quick
+      - name: Check the numbers in what-can-you-train.html
+        run: |
+          cargo build --release -p frugl-cli
+          python3 scripts/what-can-you-train.py --check --quick
       - name: Check that the two AIs of the memory page read the same rows
         run: node scripts/memory-rows.mjs
       - name: Test the answers and programs in the pages
