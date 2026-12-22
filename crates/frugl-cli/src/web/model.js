@@ -10,7 +10,8 @@
 // A row is an array of tokens and a token is a whole number from 0 up to
 // model.vocab - 1. A row has model.context + 1 tokens.SHORT_ROWS
 
-/** Loads the model with random numbers drawn from `seed`, a whole number. */
+/** Loads the model. The seed, a whole number, draws the params that come from
+ * no file and the dropout. */
 export async function create(seed = 0) {
   const url = new URL("NAME.wasm", import.meta.url);
   const files = url.protocol === "file:" && globalThis.process?.getBuiltinModule?.("node:fs");
@@ -24,7 +25,8 @@ export async function create(seed = 0) {
   // The file is a build that runs everywhere and holds a faster one, which
   // needs relaxed SIMD. Not every browser has that.
   let module = await WebAssembly.compile(code);
-  const [fast] = WebAssembly.Module.customSections(module, "fast");
+  const file = module, section = (name) => WebAssembly.Module.customSections(file, name)[0];
+  const fast = section("fast");
   if (WebAssembly.validate(fast)) module = await WebAssembly.compile(fast);
   const c = (await WebAssembly.instantiate(module, {})).exports;
   c.init(BigInt(seed));
@@ -36,7 +38,14 @@ export async function create(seed = 0) {
   const mask = new Float32Array(memory, c.mask_ptr(), batch * context);
   const pieces = Array.from({ length: c.pieces() }, (_, i) =>
     new Uint8Array(memory, c.piece(i), c.piece_bytes(i)));
-  const size = pieces.reduce((sum, p) => sum + p.length, 0);
+  // A model that starts from a file has its params in sections. `save` leaves
+  // out those that are frozen, since they are in this file already.
+  const kept = pieces.filter((p, i) => {
+    const frozen = section(`frozen${i}`), start = frozen ?? section(`param${i}`);
+    if (start) p.set(new Uint8Array(start));
+    return !frozen;
+  });
+  const size = kept.reduce((sum, p) => sum + p.length, 0);
   const check = (tokens) => {
     for (const t of tokens)
       if (!Number.isInteger(t) || t < 0 || t >= vocab)
@@ -92,12 +101,12 @@ export async function create(seed = 0) {
       return new Float32Array(memory, at, vocab).slice();
     },
 
-    /** The whole model as a Uint8Array: what it learned, the state of the
+    /** The model as a Uint8Array: the params that learn, the state of the
      * optimizer, the seed and the number of steps. */
     save() {
       const bytes = new Uint8Array(size);
       let at = 0;
-      for (const p of pieces) bytes.set(p, at), at += p.length;
+      for (const p of kept) bytes.set(p, at), at += p.length;
       return bytes;
     },
 
@@ -108,10 +117,10 @@ export async function create(seed = 0) {
         ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
       const id = pieces[0], same = (n) => id.subarray(0, n).every((x, i) => x === from[i]);
       if (!same(8)) throw new Error("this is not a model that frugl saved in a browser");
-      if (!same(id.length)) throw new Error("another program saved this model, so NAME cannot load it");
+      if (!same(id.length)) throw new Error("another program saved this model, or one with other frozen params, so NAME cannot load it");
       if (from.length !== size) throw new Error(`this model has ${from.length} bytes, not ${size}: part of it is missing or was added`);
       let at = 0;
-      for (const p of pieces) p.set(from.subarray(at, at += p.length));
+      for (const p of kept) p.set(from.subarray(at, at += p.length));
     },
   };
 }

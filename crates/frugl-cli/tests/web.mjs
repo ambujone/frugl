@@ -11,7 +11,7 @@ import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const [path, other, where, json] = process.argv.slice(2);
-const { batch, masked, dropout, lr, plain } = JSON.parse(json);
+const { batch, masked, dropout, lr, plain, drawn = true } = JSON.parse(json);
 if (plain) WebAssembly.validate = () => false;
 const { create } = await import(pathToFileURL(path));
 const model = await create();
@@ -41,9 +41,10 @@ assert.equal(rest.train(rows, 50), lossOfWhole);
 assert(same(rest.save(), whole.save()));
 assert(lossOfWhole < (await create(7)).train(rows));
 
-// The seed decides the numbers, and predicting changes none of them.
+// The seed decides the numbers that are drawn. If all params come from a file
+// there are none. Predicting changes nothing.
 assert(same((await create(7)).save(), (await create(7)).save()));
-assert(!same((await create(7)).save().subarray(40), (await create(8)).save().subarray(40)));
+assert.equal(same((await create(7)).save().subarray(40), (await create(8)).save().subarray(40)), !drawn);
 const before = whole.save();
 assert.deepEqual(whole.predict([1, 2]), whole.predict([1, 2]));
 assert(same(whole.save(), before));

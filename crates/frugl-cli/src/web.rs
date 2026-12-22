@@ -6,15 +6,17 @@
 //! library. `web/libc.h` has the few functions it calls and `web/model.c`
 //! what the ES module `web/model.js` calls. The C is compiled twice. The
 //! build with relaxed SIMD, which not every browser has, is a custom section
-//! of the one that runs everywhere, so there is one file to copy.
+//! of the one that runs everywhere, so there is one file to copy. The params
+//! of a model that starts from a file are custom sections too.
 
 use crate::sha256::Sha256;
 use frugl_codegen_c::expr::literal;
 use frugl_codegen_c::{Options, c_ident, emit, new_temp_dir};
 use frugl_front::Module;
-use frugl_ir::{DType, Graph, Op, Origin, dropout, text};
-use frugl_plan::Fit;
-use frugl_train::{Trainer, Weights};
+use frugl_interp::{persistents, quantize, to_bf16, to_f16};
+use frugl_ir::{DType, Graph, Init, Op, Origin, ParamSource, dropout, text};
+use frugl_plan::{Fit, store_params};
+use frugl_train::{RunOptions, Trainer, Weights};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -53,9 +55,12 @@ pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let out = out.ok_or("build needs -o DIR")?;
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str());
     let name = c_ident(stem.unwrap_or("model"));
-    let (files, masked) = sources(m).map_err(|e| format!("{path}: {e}"))?;
-    let wasm = compile(&files)?;
-    let short = match masked {
+    let web = sources(m, crate::program::program_dir(path)).map_err(|e| format!("{path}: {e}"))?;
+    let mut wasm = compile(&web.files)?;
+    for (name, bytes) in &web.sections {
+        section(&mut wasm, name, bytes);
+    }
+    let short = match web.masked {
         true => " A shorter one is fine too.",
         false => "",
     };
@@ -72,15 +77,69 @@ pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The C files of a web build of `m`, by name, and whether its loss reads
-/// `batch.mask`, so that rows can have different lengths.
-fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
+/// What a web build of a program is made of.
+struct Web {
+    /// The C files, by name.
+    files: Vec<(String, String)>,
+    /// The custom sections with the params of the file that the model starts
+    /// from, by name: `param2` for the piece of that number in `web/model.c`,
+    /// or `frozen2` if it never changes, so that no saved model holds it.
+    sections: Vec<(String, Vec<u8>)>,
+    /// Whether the loss reads `batch.mask`, so that rows can have different
+    /// lengths.
+    masked: bool,
+}
+
+/// The number of pieces of a saved model before the params.
+const PIECES_BEFORE: usize = 2;
+
+/// The sections of the params that the file of `model ... from` holds. The
+/// training step of `t` then no longer draws them. `dir` is the program's.
+fn start(t: &mut Trainer, m: &Module, dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let train = m.train.as_ref().ok_or("no train block")?;
-    let refused = if train.checkpoint.is_some() {
-        "a model that starts from a file"
-    } else if !train.frozen.is_empty() {
-        "`freeze`"
-    } else if train.accumulate > 1 {
+    let Some(file) = &train.checkpoint else {
+        return Ok(Vec::new());
+    };
+    let params = t.open_from(&dir.join(file))?;
+    if let Some(line) = crate::train::missing_line(t, &params) {
+        println!("{line}");
+    }
+    let missing = t.missing_params(&params);
+    let env = t.start_env::<f32>(RunOptions {
+        from: Some(params.read()?),
+        ..Default::default()
+    })?;
+    let mut sections = Vec::new();
+    let roots = (t.step.params.iter_mut()).filter_map(|p| match &mut p.source {
+        ParamSource::Init(init) => Some((&p.name, &p.ty, init)),
+        ParamSource::Slice { .. } => None,
+    });
+    for (i, ((name, ty, init), x)) in roots.zip(env.params.iter().flatten()).enumerate() {
+        if missing.contains(name) {
+            continue;
+        }
+        *init = Init::Zeros;
+        let x = &x.data;
+        let bytes = match ty.dtype {
+            DType::F32 => x.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            DType::BF16 => x.iter().flat_map(|v| to_bf16(*v).to_le_bytes()).collect(),
+            DType::F16 => x.iter().flat_map(|v| to_f16(*v).to_le_bytes()).collect(),
+            DType::Q8 | DType::Q4 => quantize(ty.dtype, x),
+            d => return Err(format!("--target web has no params in {d}")),
+        };
+        let kind = match train.frozen.contains(name) {
+            true => "frozen",
+            false => "param",
+        };
+        sections.push((format!("{kind}{}", PIECES_BEFORE + i), bytes));
+    }
+    Ok(sections)
+}
+
+/// Prepares `m`, whose files are relative to `dir`.
+fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
+    let train = m.train.as_ref().ok_or("no train block")?;
+    let refused = if train.accumulate > 1 {
         "`accumulate`"
     } else if train.answer_after.is_some() {
         "`lines`, use `tokens`"
@@ -92,7 +151,8 @@ fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
     if !refused.is_empty() {
         return Err(format!("--target web does not support {refused}"));
     }
-    let mut t = Trainer::for_plan(m, Weights::F32)?;
+    let mut t = Trainer::for_plan(m, Weights::of(m))?;
+    let sections = start(&mut t, m, dir)?;
     let [batch, context] = t.shape;
     t.set_kv(m, context, DType::F32)?;
     // The model that reads one row, or the whole forward graph where that
@@ -105,6 +165,12 @@ fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
             (g, true)
         }
     };
+    // Both models store a frozen param in the same way.
+    let reader = store_params(&reader, |p| {
+        let name = &reader.params[p].name;
+        let same = t.step.params.iter().find(|q| q.name == *name);
+        same.map_or(DType::F32, |q| q.ty.dtype)
+    });
     let (allow, notes) = frugl_plan::Allow::of(&train.allow);
     for n in notes {
         println!("{n}");
@@ -126,7 +192,7 @@ fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
         ));
     }
 
-    let params = m.graph.params.len();
+    let params = persistents(&m.graph).count();
     let first = |f: &Fit| -> Vec<(String, DType, usize)> {
         let of = |&b| {
             let b = f.program.buffer(b);
@@ -172,7 +238,10 @@ fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
 
     let mut h = String::new();
     for (name, value) in [
-        ("ID", format!("\"FRUGLWEB{}\"", id(&m.graph, &step))),
+        (
+            "ID",
+            format!("\"FRUGLWEB{}\"", id(&m.graph, &step, &sections)),
+        ),
         ("BATCH", batch.to_string()),
         ("CONTEXT", context.to_string()),
         ("VOCAB", vocab.to_string()),
@@ -206,13 +275,18 @@ fn sources(m: &Module) -> Result<(Vec<(String, String)>, bool), String> {
         let src = emit(&f.program, &f.plan.layout, &opts).map_err(|e| e.0)?;
         files.extend(src.files);
     }
-    Ok((files, masked))
+    Ok(Web {
+        files,
+        sections,
+        masked,
+    })
 }
 
 /// Tells programs apart in saved models: 16 hex digits of the hash of the
-/// forward graph and of the tensors that a step keeps. Comments, names of
+/// forward graph, of the tensors that a step keeps and of the frozen params
+/// in `sections`, which a saved model leaves out. Comments, names of
 /// functions and the learning rate do not count.
-fn id(fwd: &Graph, step: &Fit) -> String {
+fn id(fwd: &Graph, step: &Fit, sections: &[(String, Vec<u8>)]) -> String {
     let mut g = fwd.clone();
     for n in &mut g.nodes {
         n.origin = Origin::default();
@@ -224,6 +298,12 @@ fn id(fwd: &Graph, step: &Fit) -> String {
     }
     let mut hash = Sha256::new();
     hash.update(s.as_bytes());
+    for (name, bytes) in sections {
+        if name.starts_with("frozen") {
+            hash.update(name.as_bytes());
+            hash.update(bytes);
+        }
+    }
     hash.hex()[..16].to_string()
 }
 
@@ -253,15 +333,18 @@ fn compile(files: &[(String, String)]) -> Result<Vec<u8>, String> {
         (plain, fast.join().unwrap())
     });
     let mut wasm = plain?;
-    let fast = fast?;
-    // A custom section: 0, its size, the length of its name, its name and
-    // its bytes.
-    wasm.push(0);
-    leb(&mut wasm, 1 + FAST.len() + fast.len());
-    leb(&mut wasm, FAST.len());
-    wasm.extend(FAST.as_bytes());
-    wasm.extend(fast);
+    section(&mut wasm, FAST, &fast?);
     Ok(wasm)
+}
+
+/// Appends a custom section to `wasm`: 0, its size, the length of its name,
+/// which is short, its name and its bytes.
+fn section(wasm: &mut Vec<u8>, name: &str, bytes: &[u8]) {
+    wasm.push(0);
+    leb(wasm, 1 + name.len() + bytes.len());
+    leb(wasm, name.len());
+    wasm.extend(name.as_bytes());
+    wasm.extend(bytes);
 }
 
 /// Appends `n` in LEB128, as WebAssembly writes sizes.
