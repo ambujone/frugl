@@ -33,6 +33,11 @@ a model or a dataset first. Their guide link has the download.
   to 184 short questions and answers them in `frugl chat`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/from-questions-to-chat.md)).
   `frugl train examples/questions/questions.frugl --save my.ck`
+- [cnn](cnn/cnn.frugl): a small CNN that reads handwritten digits.
+  `mnist.py` downloads them and writes each one as a line of text.
+  `python3 examples/cnn/mnist.py`,
+  `frugl train examples/cnn/cnn.frugl --save cnn.ck` and
+  `frugl score examples/cnn/cnn.frugl --load cnn.ck --no-untrained`
 - [shakespeare](shakespeare/shakespeare.frugl): a small GPT that writes
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).
