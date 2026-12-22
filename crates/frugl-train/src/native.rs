@@ -645,6 +645,7 @@ impl Trainer {
             })
             .max()
             .unwrap_or(0);
+        frugl_ir::sum_bytes([at.persistent_bytes, at.transient_bytes.max(rows_bytes)])?;
         Ok(RowsPlan {
             persistent_bytes: at.persistent_bytes,
             step_bytes: at.transient_bytes,

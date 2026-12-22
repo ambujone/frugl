@@ -360,7 +360,7 @@ impl Web {
     /// The size of the model and the run, as a JSON object.
     pub fn info(&self) -> String {
         let t = &self.session.trainer;
-        let params: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
+        let params: u128 = t.fwd.params.iter().map(|p| p.ty.elems() as u128).sum();
         let [b, bt] = t.shape;
         let opt = |v: Option<u64>| v.map_or("null".to_string(), |v| v.to_string());
         format!(

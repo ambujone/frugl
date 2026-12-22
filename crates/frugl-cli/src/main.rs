@@ -767,7 +767,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let (src, m) = compile_source()?;
             kinds::check_lines(&m, program_dir(path), None, None)?;
             let g = &m.graph;
-            let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
+            let elems: u128 = g.params.iter().map(|p| p.ty.elems() as u128).sum();
             match (&m.train, &m.step) {
                 (Some(t), step) => {
                     println!(
@@ -2109,7 +2109,7 @@ fn train_with(
     s: &frugl_train::Sampling,
     save: Option<Save>,
 ) -> Result<(), String> {
-    let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
+    let elems: u128 = t.fwd.params.iter().map(|p| p.ty.elems() as u128).sum();
     let [b, bt] = t.shape;
     let batches = match t.accumulate {
         1 => String::new(),

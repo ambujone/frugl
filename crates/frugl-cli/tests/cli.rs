@@ -5827,3 +5827,68 @@ fn new_job_tiny_trains_from_nothing() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Each tensor of these programs is within its limit, but all of them
+/// together are more than any computer can address.
+#[test]
+fn a_program_that_no_computer_can_address_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("frugl-huge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 1u64 << 59;
+    let decls = |line: &dyn Fn(char) -> String| ('a'..='h').map(line).collect::<String>();
+    let ty = format!("f32[{n},2]");
+    let sum: String = ('b'..='h')
+        .zip(
+            ["a"]
+                .into_iter()
+                .chain(["sb", "sc", "sd", "se", "sf", "sg"]),
+        )
+        .map(|(p, x)| format!("%s{p} = add(%{x}, %{p}) : {ty}\n"))
+        .collect();
+    let graph = decls(&|p| format!("param {p}: {ty} = zeros\n%{p} = param({p}) : {ty}\n"))
+        + &sum
+        + "%l = reduce_sum(%sh, axes=[0,1]) : f32[]\noutput loss = %l\n";
+    // 16 params, so that the number of their values is 2^64.
+    let params: String = (0..16)
+        .map(|i| format!("  param p{i}: f32[{n}, 2] = zeros;\n"))
+        .collect();
+    let program = format!(
+        "model M {{\n{params}}}\n\
+         optimizer S(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}\n\
+         train x {{ model M; data train = tokens(\"a.txt\", 2, 4); loss mean(model.p0 * model.p1);\n\
+         optimizer S(lr = 0.1); steps 1; }}\n"
+    );
+    let files = [("huge.fgir", graph), ("huge.frugl", program)].map(|(name, text)| {
+        let path = dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    let out = dir.join("c").to_str().unwrap().to_string();
+    let want = "the program needs more memory than a computer can address";
+    for file in &files {
+        let commands: [&[&str]; 6] = [
+            &["plan", file],
+            &["plan", file, "--budget", "8GiB"],
+            &["build", file, "-o", &out],
+            &["build", file, "-o", &out, "--no-reuse"],
+            &["run", file],
+            &["run", file, "--f32"],
+        ];
+        for args in commands {
+            let r = frugl(args);
+            assert_eq!(r.status.code(), Some(1), "{args:?}");
+            let e = String::from_utf8(r.stderr).unwrap();
+            let e = e.replace(&format!("{file}: "), "");
+            assert_eq!(e, format!("error: {want}\n"), "{args:?}");
+        }
+        // Both need no memory for the values.
+        assert!(frugl(&["check", file]).status.success());
+        assert!(frugl(&["grad", file]).status.success());
+    }
+    let check = String::from_utf8(frugl(&["check", &files[1]]).stdout).unwrap();
+    assert!(
+        check.contains("16 params (18446744073709551616 values)"),
+        "{check}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
