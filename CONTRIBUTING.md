@@ -60,8 +60,9 @@ GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 
 `crates/frugl-codegen-c/tests/differential` writes random programs and
 compares the C with the interpreter and the gradients with differences. CI
-runs a few fixed seeds. After a change to autodiff, the scheduler, the planner
-or the C backend, run it for longer. The top of its `main.rs` shows how.
+runs a few fixed seeds, on CUDA too. After a change to autodiff, the
+scheduler, the planner or the C backend, run it for longer. The top of its
+`main.rs` shows how.
 
 The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
 golden files. If you change what the parser or printer outputs on purpose,
