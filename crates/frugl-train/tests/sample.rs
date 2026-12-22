@@ -1391,7 +1391,10 @@ fn same_logits_on_rows<F: Float>(t: &Trainer) {
         let width = idx.len() / ROWS;
         kenv.set(g, "idx", Tensor::from_f64(vec![ROWS, 1, width], &idx))
             .unwrap();
+        let last = pos.iter().copied().fold(0.0, f64::max);
         kenv.set(g, "pos", Tensor::from_f64(vec![ROWS, 1], &pos))
+            .unwrap();
+        kenv.set(g, "last", Tensor::from_f64(vec![1], &[last]))
             .unwrap();
         let out = bits(&eval_graph(g, &mut kenv).unwrap()[0].data);
         let width = out.len() / ROWS;
@@ -1433,16 +1436,18 @@ fn row_graphs_give_the_logits_of_each_row_alone() {
 
 /// Attention on rows stops at the last position of all rows, as that of
 /// one row stops at its position: each GEMM of the step and the prefills
-/// of one row that stops at a limit stops at one on rows too.
+/// of one row that stops at a limit stops at one on rows too, and at an
+/// input if that of one row does, as cuBLAS needs it on the host.
 #[test]
 fn attention_on_rows_stops_at_the_last_position() {
     let limits = |g: &Graph, target| {
         let p = frugl_sched::schedule_for(g, target).unwrap();
-        let mut n = [0, 0];
+        let mut n = [0, 0, 0];
         for k in &p.kernels {
             if let KernelBody::Gemm(g) = &k.body {
                 n[0] += g.n_limit.is_some() as usize;
                 n[1] += g.k_limit.is_some() as usize;
+                n[2] += g.limits().filter(|l| p.inputs.contains(&l.buf)).count();
             }
         }
         n
@@ -1455,7 +1460,7 @@ fn attention_on_rows_stops_at_the_last_position() {
             let pairs = [(&kv.step, &rows.step), (&kv.prefill, &rows.prefill)];
             for (one, on_rows) in pairs.into_iter().chain(short) {
                 let want = limits(one, target);
-                assert!(want[0] > 0 && want[1] > 0, "{target:?}");
+                assert!(want.iter().all(|&n| n > 0), "{target:?}");
                 assert_eq!(limits(on_rows, target), want, "{target:?}");
             }
         }

@@ -11,11 +11,18 @@
 //! [`crate::Kv::rows`] makes the prefill and step graphs of batched
 //! sampling this way. Their `pos` becomes one position for each row, so
 //! each row writes its own cache slot and masks its own keys, and rows can
-//! be at different positions.
+//! be at different positions. Attention over the caches stops at the last
+//! position of all rows, the input [`LAST`] that the caller sets.
 
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
 };
+
+/// The input of a graph on rows that the caller sets to the last position
+/// of all rows, the max of `pos`, if the graph masks attention over a
+/// cache at `pos`. A GEMM stops at a limit that is an input on the host,
+/// where cuBLAS needs it, and at one computed on the GPU only in a GEMV.
+pub const LAST: &str = "last";
 
 /// `g` on `r` rows at once (see the module docs). Fails for a graph that
 /// updates a param or has an op that cannot run on rows.
@@ -48,7 +55,8 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
         let v = (b.node(g, n)).map_err(|e| format!("%{i} ({}) on rows: {e}", n.op.name()))?;
         b.vals.push(v);
         if v.1 && masked.contains(&NodeId(i as u32)) {
-            b.last(NodeId(i as u32), &n.origin)?;
+            let pos = matches!(n.op, Op::Input(k) if g.inputs[k as usize].name == "pos");
+            b.last(NodeId(i as u32), pos, &n.origin)?;
         }
     }
     for o in &g.outputs {
@@ -264,9 +272,20 @@ impl Rows {
 
     /// Adds the last position of all rows for node `p` of the graph of one
     /// row, a position of one element, which the graph on rows has for
-    /// each row. A GEMM stops at a limit computed before it, so the last
-    /// position comes right after the positions.
-    fn last(&mut self, p: NodeId, o: &Origin) -> Result<(), String> {
+    /// each row: the input [`LAST`] if `p` is the input `pos`, else their
+    /// max computed right after the positions, since a GEMM stops at a
+    /// limit computed before it.
+    fn last(&mut self, p: NodeId, pos: bool, o: &Origin) -> Result<(), String> {
+        if pos {
+            let one = self.out.ty(self.vals[p.index()].0).with_shape(vec![1]);
+            let k = match self.out.inputs.iter().position(|i| i.name == LAST) {
+                Some(k) => k as u32,
+                None => self.out.add_input(LAST, one),
+            };
+            let last = self.push(Op::Input(k), &[], None, o)?;
+            self.lasts.push((p, last));
+            return Ok(());
+        }
         let pv = self.vals[p.index()].0;
         let wide = self.out.ty(pv).clone();
         // Positions are exact in f32, as in `gather_rows`.
