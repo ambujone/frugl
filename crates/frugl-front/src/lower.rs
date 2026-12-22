@@ -208,6 +208,23 @@ impl<'a> Lowerer<'a> {
         format!("differ at axis {at} ({p} vs {q})")
     }
 
+    /// Where `n` differs from type `want` if that is one axis with a name:
+    /// `, axis 2 is Vp = 32`.
+    fn one_axis(&self, n: NodeId, want: &TensorType) -> String {
+        let (got, want) = (&self.ty(n).shape, &want.shape);
+        let differs: Vec<usize> = (0..got.len().min(want.len()))
+            .filter(|&k| got[k] != want[k])
+            .collect();
+        match differs[..] {
+            [k] if got.len() == want.len()
+                && axes::name(&self.g, &self.written, n, k).is_some() =>
+            {
+                format!(", axis {k} is {}", self.size(n, k))
+            }
+            _ => String::new(),
+        }
+    }
+
     /// If `x` comes from a reduction without `keep` and would broadcast with
     /// `other` with it: `, write ...` with the `keep`.
     fn keep_hint(&self, x: NodeId, other: NodeId) -> Option<String> {
@@ -1784,10 +1801,11 @@ impl<'a> Lowerer<'a> {
             return Err(in_call(Diagnostic::new(
                 vspan,
                 format!(
-                    "`{}` returns {} but its signature says {}",
+                    "`{}` returns {} but its signature says {}{}",
                     f.name.name,
                     self.ty(got),
-                    says(ret, &want)
+                    says(ret, &want),
+                    self.one_axis(got, &want)
                 ),
             )));
         }
@@ -1953,8 +1971,9 @@ impl<'a> Lowerer<'a> {
                     format!(" = {want}")
                 };
                 return Err(mismatch(format!(
-                    "is {ty}: axis {} is {actual}, but `{text}`{is}",
-                    lead + k
+                    "is {ty}: axis {} is {}, but `{text}`{is}",
+                    lead + k,
+                    self.size(t, lead + k)
                 )));
             }
         }
