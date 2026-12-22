@@ -264,6 +264,37 @@ fn check_lists_the_params_of_each_group() {
     );
 }
 
+/// `frugl lower --step` prints the step of the train block's optimizer and
+/// names the groups with another optimizer, which it does not print.
+#[test]
+fn lower_step_names_the_steps_it_leaves_out() {
+    let muon = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/muon/muon.frugl"
+    );
+    let out = frugl(&["lower", muon, "--step"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("update/AdamW")
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        format!(
+            "note: group 1 uses `Muon`, which is not printed: qkv_w, attn_w, fc_w, proj_w\n\
+             note: `frugl grad {muon}` prints the step of every param\n"
+        )
+    );
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["lower", tiny, "--step"]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+}
+
 /// `frugl check` builds a step that declares the type of its param, so that
 /// a stacked param it cannot update is reported before training.
 #[test]
