@@ -1387,7 +1387,14 @@ impl<'a> Common<'a> {
             }
             "--threads" => match num("--threads", rest.next())? {
                 0 => return Err("--threads needs at least 1".into()),
-                n => self.threads = Some(n),
+                n => {
+                    self.threads = Some(n);
+                    // The generated C reads FRUGL_THREADS when it starts its
+                    // threads.
+                    // SAFETY: no other thread is running yet. A command reads
+                    // its options first and starts its threads after them.
+                    unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
+                }
             },
             "--weights" => self.weights = Some(parse_weights(rest.next())?),
             _ => return Ok(false),
@@ -1451,11 +1458,6 @@ impl<'a> Common<'a> {
         train: bool,
     ) -> Result<frugl_train::Trainer, String> {
         self.check_backend()?;
-        if let Some(n) = self.threads {
-            // The generated C reads FRUGL_THREADS when it starts its threads.
-            // SAFETY: no other thread is running yet.
-            unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
-        }
         // Without --load, training starts from the checkpoint of
         // `model M from FILE`.
         check_files(path, src, m, self.data, self.load.is_none(), train)?;
@@ -2837,6 +2839,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     // Pictures take memory, so only a server that is asked to reads them.
     let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
+    let mut with_stdin = false;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -2853,12 +2856,15 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
             },
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--budget" => budget = Some(parse_budget(rest.next())?),
-            "--stop-with-stdin" => stop_with_stdin(),
+            "--stop-with-stdin" => with_stdin = true,
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
             "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
             "--min-p" => draw.min_p = fraction("--min-p", rest.next())?,
             _ => return Err(unknown_option("serve", a)),
         }
+    }
+    if with_stdin {
+        stop_with_stdin();
     }
     draw.temperature = o.temperature;
     draw.check()

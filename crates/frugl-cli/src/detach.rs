@@ -30,7 +30,8 @@ pub fn adopt() {
     unsafe { std::env::remove_var(DETACHED) };
     // They must not get the lock either, or it would outlive this process
     // with them. The copy closes when another program starts.
-    // SAFETY: the standard input is open, `start` set it.
+    // SAFETY: the standard input is open. `start` set it. Rust opens
+    // /dev/null there before `main` in a process that has none.
     let Ok(lock) = unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned() else {
         return;
     };
