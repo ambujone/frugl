@@ -562,7 +562,8 @@ impl Hub {
     /// hosts it is redirected to.
     fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, String> {
         let mut c = Command::new("curl");
-        c.args(["--location", "--silent", "--show-error"])
+        // Without --globoff a file name with [1-9] or {a,b} is many URLs.
+        c.args(["--location", "--silent", "--show-error", "--globoff"])
             .args(["--connect-timeout", "30"])
             .args(["--speed-limit", "1", "--speed-time", "60"])
             .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])

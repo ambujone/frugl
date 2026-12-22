@@ -5057,6 +5057,13 @@ fn a_hugging_face_id_downloads_the_model() {
     let (ok, _, err) = run(&chat, offline, None);
     assert!(ok, "{err}");
 
+    // curl does not read brackets in a name as a range of names.
+    let (ok, ..) = run(&["download", "owner/none"], &format!("{url}/[1-9]"), None);
+    assert!(!ok);
+    let last = log.lock().unwrap().last().cloned();
+    let asked = "/[1-9]/api/models/owner/none?blobs=true from 0";
+    assert_eq!(last.as_deref(), Some(asked));
+
     // Weights that do not match their SHA-256 are deleted, not used.
     let (ok, _, err) = run(&["chat", "owner/bad", "--backend", "interp"], &url, None);
     assert!(!ok);
