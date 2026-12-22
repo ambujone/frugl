@@ -2019,11 +2019,10 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 ```
 
 Web pages get a 403 error, so a site that you visit cannot question your
-model. The same goes for a request whose `Host` header is not `127.0.0.1`,
-`localhost` or `[::1]` with the port of the server. To reach a model on
-another machine, forward the same port, as in
-`ssh -L 8080:127.0.0.1:8080 MACHINE`. A proxy in front of `frugl serve` must
-send `Host: 127.0.0.1:8080`.
+model. The same goes for a request whose `Host` header does not name
+`127.0.0.1`, `localhost` or `[::1]`. A forwarded port works, as in
+`ssh -L 9000:127.0.0.1:8080 MACHINE`. A proxy in front of `frugl serve` must
+send `Host: 127.0.0.1`.
 
 It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`,

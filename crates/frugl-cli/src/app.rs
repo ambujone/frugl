@@ -874,7 +874,9 @@ mod tests {
         assert_eq!(status(app, "GET", "/", &[("host", "localhost:8090")]), 200);
         assert_eq!(status(app, "GET", "/api/state", &[host, token]), 200);
         // A website whose name points at this computer.
-        for bad in ["evil.example:8090", "127.0.0.1", "127.0.0.1:80", ""] {
+        // Behind a port forward.
+        assert_eq!(status(app, "GET", "/", &[("host", "127.0.0.1:9000")]), 200);
+        for bad in ["evil.example:8090", "127.0.0.1.evil.example", ""] {
             for path in ["/", "/api/state"] {
                 assert_eq!(status(app, "GET", path, &[("host", bad), token]), 403);
             }

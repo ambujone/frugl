@@ -170,8 +170,7 @@ fn check_origin(r: &Request, port: u16) -> Result<(), ApiError> {
         None => return Ok(()),
         Some(Foreign::Host) => format!(
             "frugl serve answers only at its own address. Use the base URL \
-             http://127.0.0.1:{port}/v1. A port forward must have port {port} on both ends and \
-             a proxy must send the header `Host: 127.0.0.1:{port}`"
+             http://127.0.0.1:{port}/v1. A proxy must send the header `Host: 127.0.0.1`"
         ),
         Some(Foreign::Origin) => "frugl serve does not answer web pages. Send the request from a \
                                   program, such as the server of your website, without an \
@@ -1901,6 +1900,8 @@ mod tests {
             "Host: 127.0.0.1:PORT\r\n",
             "host: LOCALHOST:PORT\r\n",
             "Host: [::1]:PORT\r\n",
+            "Host: localhost:9000\r\n",
+            "Host: 127.0.0.1\r\n",
             "Host: localhost:PORT\r\nOrigin: http://localhost:PORT\r\n",
         ] {
             assert_eq!(accepted(CHAT, headers), (String::new(), true), "{headers}");
