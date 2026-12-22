@@ -440,3 +440,25 @@ fn tiny_gpt_trains_with_adamw() {
     );
     assert!(losses[29] < 0.5 * losses[0], "{losses:?}");
 }
+
+/// Only the first row of the param is read, by a slice that could split it.
+/// No loop may go over its rows.
+#[test]
+fn a_table_with_too_many_rows_for_layers_is_not_split() {
+    let graph = |rows: usize| {
+        let src = format!(
+            "param w: f32[{rows},2] = zeros\n%w = param(w) : f32[{rows},2]\n\
+             %r = slice(%w, start=[0,0], end=[1,2]) : f32[1,2]\n\
+             %l = reduce_sum(%r, axes=[0,1]) : f32[]\noutput loss = %l\n"
+        );
+        text::parse(&src).unwrap()
+    };
+    assert_eq!(split_params(&graph(100)).params.len(), 101);
+    for rows in [(1 << 16) + 1, 1 << 59] {
+        let g = graph(rows);
+        assert_eq!(split_params(&g), g);
+        let step = build_step(&g, "loss", Optimizer::adamw()).unwrap();
+        assert!(step.graph.validate().is_ok());
+        assert_eq!(step.grads.len(), 1);
+    }
+}
