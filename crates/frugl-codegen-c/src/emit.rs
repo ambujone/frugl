@@ -1097,11 +1097,22 @@ impl<'a> Model<'a> {
                 .unwrap();
                 continue;
             }
+            // Most buffers are f32. A call fills one, so the compiler does
+            // not build the same loop for every param and state.
+            let call =
+                |f: &str, v: &str| format!("    {f}((float *)(A_ + {at}), {}, {v});\n", buf.elems);
+            let f32 = buf.dtype == DType::F32;
             let text = match init {
+                Init::Zeros if f32 => call("fill_", "0.0f"),
+                Init::Ones if f32 => call("fill_", "1.0f"),
                 Init::Zeros => fill(&literal(0.0, buf.dtype)),
                 Init::Ones => fill(&literal(1.0, buf.dtype)),
                 Init::Values(_) => {
                     format!("    memcpy(A_ + {at}, init_{}, {});\n", b.0, buf.bytes())
+                }
+                Init::Normal { std } if f32 => {
+                    rng = true;
+                    call("fill_normal_", &format!("&rng, {std:?}"))
                 }
                 Init::Normal { std } => {
                     rng = true;
@@ -1118,6 +1129,21 @@ impl<'a> Model<'a> {
             };
             writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
             body.push_str(&text);
+        }
+        // They stay functions, so each is compiled once.
+        if body.contains("    fill_(") {
+            writeln!(
+                w,
+                "/* Sets the n values at x to v. */\nFRUGL_KERNEL void fill_(float *x, ptrdiff_t n, float v)\n{{\n    ptrdiff_t i;\n    for (i = 0; i < n; i++)\n        x[i] = v;\n}}\n"
+            )
+            .unwrap();
+        }
+        if body.contains("    fill_normal_(") {
+            writeln!(
+                w,
+                "/* Draws the n values at x in order, with the standard deviation std. */\nFRUGL_KERNEL void fill_normal_(float *x, ptrdiff_t n, frugl_rng *r, double std)\n{{\n    ptrdiff_t i;\n    for (i = 0; i < n; i++)\n        x[i] = (float)(frugl_rng_normal(r) * std);\n}}\n"
+            )
+            .unwrap();
         }
         writeln!(
             w,
