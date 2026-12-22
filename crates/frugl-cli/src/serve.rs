@@ -4,17 +4,21 @@
 //! A thread for each connection reads its request and answers what it can
 //! on its own: the list of models and malformed requests. Chat requests
 //! wait in a queue for the one thread that runs the model, which answers
-//! them in order. That thread keeps the conversation of the last request
-//! in the KV cache, so a request that continues it is read only from
-//! where it differs.
+//! them in order. A request that comes when no other runs runs alone, and
+//! the model keeps its conversation in the KV cache, so a request that
+//! continues it is read only from where it differs. Requests that wait run
+//! together in the rows of a model that runs several at once, if there is
+//! one. Each row keeps the tokens of its last request in its own cache in
+//! the same way.
 
 use crate::http::{HttpError, read_request, respond};
 use crate::pictures::{self, Eyes};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Draw, End, Lead, Logits, Message, Picture, Read, Rng, Role, Template, Tokenizer,
-    ToolCall, Utf8, log_softmax, message_of, tools_of,
+    Context, Draw, End, Feeds, Lead, Logits, Message, Picture, Placed, Read, Rng, Role, RowLogits,
+    Template, Tokenizer, ToolCall, Utf8, log_softmax, message_of, tools_of,
 };
+use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, mpsc};
@@ -64,15 +68,22 @@ struct Accepts<'a> {
     pictures: Result<&'a str, &'a str>,
 }
 
+/// A model that runs several rows at once beside the model of one row, in
+/// memory of its own: how many rows and what runs them.
+pub type Rows<'a, 'b> = (usize, &'a mut RowLogits<'b>);
+
 /// Answers the requests that come to `listener` until the process ends,
 /// with `logits`, which keeps a KV cache if `cache` is set, and the
-/// tokens it holds in `context`.
+/// tokens it holds in `context`. A request that comes when no other runs
+/// runs alone. With `rows`, those that had to wait run together, each in
+/// a row of its own, and those that come while they run join them.
 pub fn serve(
     listener: &TcpListener,
     model: &Model,
     context: &mut Context,
     logits: &mut Logits,
     cache: bool,
+    mut rows: Option<Rows>,
 ) -> Result<(), String> {
     let (queue, jobs) = mpsc::channel::<Job>();
     let id = &model.id;
@@ -89,11 +100,210 @@ pub fn serve(
             rng: Rng(model.seed),
             seen: Vec::new(),
         };
-        for (n, job) in jobs.into_iter().enumerate() {
-            answer(model, context, logits, cache, &mut kept, n + 1, job);
+        let mut waiting = VecDeque::new();
+        let mut n = 0;
+        // What the cache of each row holds.
+        let mut held = vec![Vec::new(); rows.as_ref().map_or(0, |r| r.0)];
+        loop {
+            // A request that had to wait, or that others wait behind, runs
+            // in a row.
+            let queued = !waiting.is_empty();
+            let Some(job) = waiting.pop_front().or_else(|| jobs.recv().ok()) else {
+                break;
+            };
+            waiting.extend(jobs.try_iter());
+            let together = queued || !waiting.is_empty();
+            match &mut rows {
+                Some((_, run)) if together && job.request.pictures.is_empty() => {
+                    waiting.push_front(job);
+                    let mut on = Running {
+                        model,
+                        size: context.size(),
+                        classes: context.classes(),
+                        held: &mut held,
+                        kept: &mut kept,
+                        n: &mut n,
+                    };
+                    on.answer(&mut **run, &mut waiting, &jobs);
+                }
+                _ => {
+                    n += 1;
+                    answer(model, context, logits, cache, &mut kept, n, job);
+                }
+            }
         }
     });
     Ok(())
+}
+
+/// How long the rows wait for a request when none runs, before a request
+/// runs alone again.
+const LINGER: Duration = Duration::from_millis(2);
+
+/// What answers requests in rows.
+struct Running<'a, 'm> {
+    model: &'m Model<'m>,
+    /// The tokens the model sees and those a reply draws from.
+    size: usize,
+    classes: usize,
+    /// The tokens that the cache of each row holds.
+    held: &'a mut Vec<Vec<u32>>,
+    kept: &'a mut Kept,
+    /// The number of the last request.
+    n: &'a mut usize,
+}
+
+/// A request that runs in a row, with how it draws.
+struct InRow<'m> {
+    call: Call<'m>,
+    draw: Draw,
+    rng: Rng,
+    /// The tokens of the prompt that the row's cache held.
+    cached: usize,
+}
+
+impl<'m> Running<'_, 'm> {
+    /// Answers the requests that wait in `waiting` and those that come
+    /// from `jobs` while any runs, in the rows that `run` runs, until none
+    /// runs or the first that waits reads pictures, which one row reads
+    /// alone.
+    fn answer(
+        &mut self,
+        run: &mut RowLogits,
+        waiting: &mut VecDeque<Job>,
+        jobs: &mpsc::Receiver<Job>,
+    ) {
+        let rows = self.held.len();
+        let mut calls: Vec<Option<InRow>> = (0..rows).map(|_| None).collect();
+        loop {
+            waiting.extend(jobs.try_iter());
+            // Where the tokens to read start in each row that takes a new
+            // request.
+            let mut from = vec![None; rows];
+            while calls.iter().any(Option::is_none) {
+                if waiting
+                    .front()
+                    .is_none_or(|j| !j.request.pictures.is_empty())
+                {
+                    break;
+                }
+                let job = waiting.pop_front().unwrap();
+                *self.n += 1;
+                let Some(p) = prepare(self.model, self.size, self.kept, *self.n, job) else {
+                    continue;
+                };
+                // The free row whose cache holds the longest start of the
+                // prompt, as one row keeps the last conversation.
+                let held = |r: usize| {
+                    let same = self.held[r]
+                        .iter()
+                        .zip(&p.prompt)
+                        .take_while(|(a, b)| a == b);
+                    same.count().min(p.prompt.len() - 1)
+                };
+                let free = (0..rows).filter(|&r| calls[r].is_none());
+                let r = free
+                    .max_by_key(|&r| (held(r), std::cmp::Reverse(r)))
+                    .unwrap();
+                let cached = held(r);
+                self.held[r] = p.prompt;
+                from[r] = Some(cached);
+                calls[r] = Some(InRow {
+                    call: p.call,
+                    draw: p.draw,
+                    rng: p.rng,
+                    cached,
+                });
+            }
+            if calls.iter().all(Option::is_none) {
+                // Clients that send one request after another send the
+                // next one at once.
+                match waiting.is_empty() {
+                    true => match jobs.recv_timeout(LINGER) {
+                        Ok(job) => waiting.push_back(job),
+                        Err(_) => return,
+                    },
+                    false => return,
+                }
+                continue;
+            }
+            // Each row that runs a request reads its last token, a new
+            // request its prompt from where its cache differs. The others
+            // read their last token again, which writes the same values
+            // into the same slot of their cache.
+            let spare = [0];
+            let out = match from.iter().any(Option::is_some) {
+                true => {
+                    let windows: Vec<(&[u32], usize)> = (self.held.iter().zip(&from))
+                        .map(|(t, from)| match t.is_empty() {
+                            true => (&spare[..], 0),
+                            false => (&t[..], from.unwrap_or(t.len() - 1)),
+                        })
+                        .collect();
+                    run(Feeds::Windows(&windows))
+                }
+                false => {
+                    let feeds: Vec<(u32, usize)> = (self.held.iter())
+                        .map(|t| (t.last().copied().unwrap_or(0), t.len().max(1) - 1))
+                        .collect();
+                    run(Feeds::Next(&feeds))
+                }
+            };
+            let out = match out {
+                Ok(out) => out,
+                Err(e) => {
+                    // A step that failed may have changed any cache.
+                    for (r, call) in calls.iter_mut().enumerate() {
+                        self.held[r].clear();
+                        if let Some(c) = call.take() {
+                            c.call.fail(e.clone());
+                        }
+                    }
+                    continue;
+                }
+            };
+            let width = out.len() / rows;
+            for r in 0..rows {
+                let Some(c) = &mut calls[r] else { continue };
+                let row = &out[r * width..][..self.classes.min(width)];
+                let tokens = &mut self.held[r];
+                // Whether the reply ended, and whether after a token that
+                // the cache does not hold.
+                let (end, drawn) = match c.call.written == c.draw.max {
+                    true => (Some(End::Length), false),
+                    false => {
+                        let k = c.draw.pick(row, &mut c.rng) as u32;
+                        if self.model.stops.contains(&k) {
+                            (Some(End::Stop), false)
+                        } else {
+                            tokens.push(k);
+                            let end = if !c.call.token(k, c.draw.logits.then_some(row)) {
+                                Some(End::Stop)
+                            } else if tokens.len() == self.size {
+                                Some(End::Context)
+                            } else if c.call.written == c.draw.max {
+                                Some(End::Length)
+                            } else {
+                                None
+                            };
+                            (end, true)
+                        }
+                    }
+                };
+                let Some(end) = end else { continue };
+                if drawn {
+                    tokens.pop();
+                }
+                let c = calls[r].take().unwrap();
+                let read = format!(
+                    "read {} new in a prefill in row {}",
+                    c.call.prompt - c.cached,
+                    r + 1
+                );
+                c.call.finish(end, c.cached, &read);
+            }
+        }
+    }
 }
 
 /// A chat request that waits for the model.
@@ -1995,5 +2205,143 @@ mod tests {
         assert_eq!(t.push("é"), "é");
         assert_eq!(t.push("!"), "");
         assert_eq!(t.text, "aé");
+    }
+
+    /// Requests that wait run together in rows, each with its own reply.
+    /// One that waits for a row takes the one that a reply leaves, and
+    /// reads only the part of its prompt after the start that the row's
+    /// cache holds.
+    #[test]
+    fn answers_waiting_requests_in_rows() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let start = tk.encoder().encode(template.reply()).unwrap();
+        let end = tk.added(template.end()).unwrap();
+        // The tokens each row has read, by position. A row writes the word
+        // after the last "Say " of its prompt.
+        let mut read: Vec<Vec<u32>> = vec![Vec::new(); 2];
+        let mut run = |feeds: Feeds| {
+            match feeds {
+                Feeds::Windows(w) => {
+                    for (r, &(w, from)) in w.iter().enumerate() {
+                        assert_eq!(read[r][..from], w[..from]);
+                        read[r] = w.to_vec();
+                    }
+                }
+                Feeds::Next(n) => {
+                    for (r, &(k, pos)) in n.iter().enumerate() {
+                        read[r].truncate(pos);
+                        read[r].push(k);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            for r in &read {
+                let mut row = vec![0.0; tk.len()];
+                let at = (start.len()..=r.len()).rfind(|&i| r[i - start.len()..i] == start[..]);
+                if let Some(at) = at {
+                    let text = tk.decode(&r[..at]);
+                    let word = text
+                        .rsplit("Say ")
+                        .next()
+                        .unwrap()
+                        .split('<')
+                        .next()
+                        .unwrap();
+                    let reply = tk.encoder().encode(word).unwrap();
+                    row[reply.get(r.len() - at).copied().unwrap_or(end) as usize] = 1.0;
+                }
+                out.extend(row);
+            }
+            Ok(out)
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut clients = Vec::new();
+        let mut waiting = VecDeque::new();
+        for (say, more) in [
+            ("hello there", ""),
+            ("hi", ""),
+            ("goodbye", r#", "max_tokens": 4"#),
+        ] {
+            clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let (conn, _) = listener.accept().unwrap();
+            let body = format!(
+                r#"{{"messages": [{{"role": "system", "content": "Repeat."}}, {{"role": "user", "content": "Say {say}"}}]{more}}}"#
+            );
+            let request = parse_chat(body.as_bytes(), model.accepts()).unwrap();
+            let came = Instant::now();
+            waiting.push_back(Job {
+                request,
+                conn,
+                came,
+            });
+        }
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); 2], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+        };
+        let mut on = Running {
+            model: &model,
+            size: 1000,
+            classes: tk.len(),
+            held: &mut held,
+            kept: &mut kept,
+            n: &mut n,
+        };
+        on.answer(&mut run, &mut waiting, &jobs);
+        assert_eq!(n, 3);
+        let replies: Vec<Json> = (clients.iter_mut())
+            .map(|c| {
+                let mut out = String::new();
+                c.read_to_string(&mut out).unwrap();
+                Json::parse(out.split("\r\n\r\n").nth(1).unwrap().as_bytes()).unwrap()
+            })
+            .collect();
+        let field = |j: &Json, path: &[&str]| {
+            let mut j = j;
+            for p in path {
+                j = match p.parse::<usize>() {
+                    Ok(i) => match j {
+                        Json::Arr(a) => &a[i],
+                        _ => panic!("{p}"),
+                    },
+                    Err(_) => j.get(p).unwrap(),
+                };
+            }
+            j.clone()
+        };
+        let content = |j: &Json| field(j, &["choices", "0", "message", "content"]);
+        let finish = |j: &Json| field(j, &["choices", "0", "finish_reason"]);
+        assert_eq!(content(&replies[0]), Json::Str("hello there".into()));
+        assert_eq!(content(&replies[1]), Json::Str("hi".into()));
+        assert_eq!(content(&replies[2]), Json::Str("good".into()));
+        assert_eq!(finish(&replies[1]), Json::Str("stop".into()));
+        assert_eq!(finish(&replies[2]), Json::Str("length".into()));
+        // The third took the row of the second, which ended first, and read
+        // its prompt after the start that the two have in common.
+        let cached = |j: &Json| {
+            let c = field(j, &["usage", "prompt_tokens_details", "cached_tokens"]);
+            c.as_u64().unwrap() as usize
+        };
+        assert_eq!(cached(&replies[1]), 0);
+        // All but "goodbye", the end of the message, a newline and the
+        // start of the reply.
+        let prompt = field(&replies[2], &["usage", "prompt_tokens"])
+            .as_u64()
+            .unwrap();
+        assert_eq!(cached(&replies[2]), prompt as usize - 9 - start.len());
+        assert!(tk.decode(&held[1]).contains("Say goodbye"));
     }
 }

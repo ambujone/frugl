@@ -107,8 +107,8 @@ usage:
                                answer OpenAI's chat completions API on
                                127.0.0.1 with an instruct model, taken as
                                frugl chat takes it, so that agents and
-                               other OpenAI clients can use it. One
-                               request runs at a time and the others wait
+                               other OpenAI clients can use it. On a
+                               GPU it answers several requests at once
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf]]
                 [--weights f32|bf16] [--modelfile FILE]
@@ -370,6 +370,12 @@ options for serve:
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
                                largest buffer, or none)
+  --rows N                     answer up to N requests at once, each in
+                               a row of the model with its own KV cache,
+                               as many as fit in the memory above
+                               (default: 8 on a GPU, 1 on the CPU). A
+                               request that comes when no other runs
+                               runs alone, as with 1
   --stop-with-stdin            stop when stdin closes, for a program that
                                starts frugl serve and must not leave it
                                behind
@@ -2556,12 +2562,15 @@ fn stop_with_stdin() {
 /// The port of `frugl serve`.
 const SERVE_PORT: u16 = 8080;
 
+/// The calls that `frugl serve` runs at once on a GPU without `--rows`.
+const SERVE_ROWS: usize = 8;
+
 /// `frugl serve`: OpenAI's chat completions API on 127.0.0.1 with the
 /// model of a Hugging Face directory or of a program.
 fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
-    let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
+    let (mut port, mut context, mut budget, mut rows) = (SERVE_PORT, None, None, None);
     // Pictures take memory, so only a server that is asked to reads them.
     let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
@@ -2581,6 +2590,10 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
             },
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--rows" => match num("--rows", rest.next())? {
+                0 => return Err("--rows must be a positive integer".into()),
+                n => rows = Some(n as usize),
+            },
             "--stop-with-stdin" => stop_with_stdin(),
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
             "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
@@ -2598,17 +2611,29 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     }
     o.pick_backend(false);
     o.check_backend()?;
+    let rows = rows.unwrap_or(match o.device() {
+        Device::Cpu => 1,
+        _ => SERVE_ROWS,
+    });
     // Before loading the weights, pick what fits or refuse the model. A
     // model given by its id is refused before its weights download.
     let mut fitted = None;
     let arg = path;
     let path = &hub::local_checked(path, hub::Need::Model, |dir| {
-        fitted = Some(fit_serving(dir, &o, context, budget, image_tokens, false)?);
+        fitted = Some(fit_serving(
+            dir,
+            &o,
+            context,
+            budget,
+            image_tokens,
+            rows,
+            false,
+        )?);
         Ok(())
     })?;
-    let (m, chunk, notes) = match fitted {
+    let (m, chunk, notes, rows) = match fitted {
         Some(f) => f,
-        None => fit_serving(path, &o, context, budget, image_tokens, true)?,
+        None => fit_serving(path, &o, context, budget, image_tokens, rows, true)?,
     };
     let weights = o.sampling_weights(&m.module);
     o.load = Some(&m.load);
@@ -2659,21 +2684,44 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         eyes: m.eyes,
     };
     let mut context = t.context(o.device());
-    let run = |logits: &mut frugl_train::Logits, cache: bool| {
+    let mut run = |logits: &mut frugl_train::Logits,
+                   cache: bool,
+                   rows: Option<&mut frugl_train::RowModels>| {
         if !cache {
             eprintln!(
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
+        let many = match &rows {
+            Some(r) => format!(", {} calls at once", r.rows()),
+            None => String::new(),
+        };
         eprintln!(
-            "serving {} at http://127.0.0.1:{port}/v1, Ctrl-C stops it",
+            "serving {} at http://127.0.0.1:{port}/v1{many}, Ctrl-C stops it",
             model.id
         );
-        serve::serve(&listener, &model, &mut context, logits, cache)
+        match rows {
+            Some(r) => {
+                let n = r.rows();
+                let mut run = |feeds: frugl_train::Feeds| r.logits(feeds);
+                serve::serve(
+                    &listener,
+                    &model,
+                    &mut context,
+                    logits,
+                    cache,
+                    Some((n, &mut run)),
+                )
+            }
+            None => serve::serve(&listener, &model, &mut context, logits, cache, None),
+        }
     };
     if o.backend != Some(Backend::Interp) {
-        let sampler = o.build_sampler(&t, weights)?;
-        t.with_sampler(&sampler, params, o.seed, run)
+        let opts = o.c_options();
+        let device = o.device();
+        let sampler =
+            t.build_serving_sampler(&opts, device, weights, rows, || o.compiling(&opts))?;
+        t.with_rows(&sampler, params, o.seed, run)
     } else {
         let mut params = params.read()?;
         t.store_weights(&mut params, weights);
@@ -2682,7 +2730,9 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
             seed: o.seed,
             ..Default::default()
         };
-        t.with_env(&t.start_env::<f32>(start)?, run)
+        t.with_env(&t.start_env::<f32>(start)?, |logits, cache| {
+            run(logits, cache, None)
+        })
     }
 }
 
@@ -2698,8 +2748,9 @@ fn fit_serving(
     context: Option<usize>,
     budget: Option<Option<u64>>,
     image_tokens: usize,
+    rows: usize,
     need_weights: bool,
-) -> Result<(ChatModel, usize, String), String> {
+) -> Result<(ChatModel, usize, String, usize), String> {
     let device = o.device();
     let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
     let limit = budget.limit;
@@ -2752,7 +2803,18 @@ fn fit_serving(
             let why = fit::why(t, longest, limit.is_some());
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
-        return Ok((m, chunk, notes));
+        // Each row of the calls that run at once takes about the memory
+        // that one row takes besides the weights.
+        let row = total - p.report(0).params_bytes;
+        let rows = match limit {
+            Some(b) => rows.min((b.saturating_sub(total) / row.max(1)) as usize),
+            None => rows,
+        };
+        if rows > 1 {
+            let more = frugl_plan::fmt_bytes(rows as u64 * row);
+            notes += &format!("\n{rows} calls at once take about {more} more. --rows N sets it");
+        }
+        return Ok((m, chunk, notes, rows.max(1)));
     };
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
