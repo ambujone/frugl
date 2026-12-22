@@ -371,6 +371,26 @@ fn pad_of_a_scalar() {
     same_bits_each_step("scalar_pad", &text::parse(src).unwrap(), 1, &[]);
 }
 
+/// A table of one matrix leaves nothing to pick, but its indices are
+/// still checked.
+#[test]
+fn matmuls_pick_their_b_from_a_table_of_one() {
+    check_within(
+        Case {
+            name: "picked_one",
+            src: "param t: f32[1,4,2] = normal(1.0)\ninput x: f32[3,1,2]\ninput idx: i32[3]\n\
+                %t = param(t) : f32[1,4,2]\n%idx = input(idx) : i32[3]\n\
+                %g = gather(%t, %idx, axis=0) : f32[3,4,2]\n%x = input(x) : f32[3,1,2]\n\
+                %y = matmul(%x, %g, tb) : f32[3,1,4]\noutput y = %y\n",
+            steps: 2,
+            seed: 9,
+            int_bounds: &[("idx", 1)],
+            scalars: &[],
+        },
+        0.0,
+    );
+}
+
 /// Matmuls that read matrices gathered from a table as B give the
 /// interpreter's bits with the portable GEMM, and no kernel copies the
 /// matrices.
