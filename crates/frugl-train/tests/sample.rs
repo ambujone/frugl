@@ -1219,7 +1219,7 @@ fn same_logits_on_rows<F: Float>(t: &Trainer) {
     let new_env = |kv: &frugl_train::Kv| Env {
         params: env.params[..n].to_vec(),
         states: states(kv),
-        inputs: vec![None; 2],
+        inputs: vec![None; kv.step.inputs.len().max(kv.prefill.inputs.len())],
         scalars: Vec::new(),
     };
 

@@ -1338,7 +1338,9 @@ impl Trainer {
         }
         let kv = self.row_graphs(rows)?;
         let mut kenv = self.forward_env(env);
-        kenv.inputs = vec![None; kv.step.inputs.len()];
+        // Rows add the input `last` to each graph that masks at `pos`.
+        let inputs = (kv.short.iter().chain([&kv.step, &kv.prefill])).map(|g| g.inputs.len());
+        kenv.inputs = vec![None; inputs.max().unwrap_or(0)];
         let zero = F::from_f64(0.0);
         kenv.states = (kv.step.states.iter())
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
