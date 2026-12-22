@@ -92,8 +92,8 @@ fn lexing() {
 fn parsing() {
     fails(
         "const X = 3\nconst Y = 4;",
-        "const Y",
-        "expected `;`, found `const`",
+        "\nconst Y",
+        "expected `;` here, found `const`",
     );
     fails(
         "fn f(x: f32[2]) -> f32[2] { let for = x; return x; }",
@@ -1210,4 +1210,118 @@ fn lines_count_only_the_answers() {
             );
         }
     }
+}
+
+/// Statements and items that a Python user writes from habit.
+#[test]
+fn syntax_from_python() {
+    let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ {body} }}");
+    for (src, at, msg) in [
+        (
+            f("if x { return x; }"),
+            "if",
+            "there is no `if`, choose between values with `where(cond, a, b)`",
+        ),
+        (
+            f("while x { }"),
+            "while",
+            "there is no `while`, repeat with `for i in 0..N { ... }`",
+        ),
+        (f("print(x); return x;"), "print", "there is no `print`"),
+        (
+            f("for i in range(2) { } return x;"),
+            "range",
+            "there is no `range`, write `0..2`",
+        ),
+        (
+            f("for i in range(1, 2) { } return x;"),
+            "range",
+            "there is no `range`, write `1..2`",
+        ),
+        (
+            f("let a, b = split(x, 2); return x;"),
+            ", b",
+            "`let` takes one name, write a line for each value",
+        ),
+        (f("return x, x;"), ", x;", "a function returns one value"),
+        (
+            f("var y = x; y[0] = x[1]; return y;"),
+            "y[0]",
+            "cannot assign to a part of `y`, write `y = ...` for all of it",
+        ),
+        (
+            f("x.w = x; return x;"),
+            "x.w",
+            "cannot assign to a field, only the optimizer changes params",
+        ),
+        (
+            f("return x[..., 0];"),
+            "...",
+            "there is no `...` in an index, write `:` for each axis to keep whole",
+        ),
+        (
+            f("return x[0:2:1];"),
+            ":1]",
+            "a slice has no step, write `a:b`",
+        ),
+        (
+            f("return x ^ 2;"),
+            "^",
+            "unexpected character `^`, write `x ** 2` for a power",
+        ),
+        (
+            f("return x * 1. ;"),
+            "1.",
+            "a float needs a digit after the point, write `1.0`",
+        ),
+        (
+            f("return .5 * x;"),
+            ".5",
+            "a float needs a digit before the point, write `0.5`",
+        ),
+        (
+            "fn f(x) { return x; }".into(),
+            "x)",
+            "`x` needs a type, as in `x: f32[B, T, C]`",
+        ),
+        (
+            "def f(x): return x".into(),
+            "def",
+            "a function starts with `fn`",
+        ),
+        (
+            "class M: pass".into(),
+            "class",
+            "a model starts with `model`",
+        ),
+        (
+            "import torch".into(),
+            "import",
+            "there is nothing to import, `frugl parts` lists what comes with frugl",
+        ),
+        (
+            "C = 3;".into(),
+            "C =",
+            "a constant starts with `const`, as in `const C = ...;`",
+        ),
+        (
+            train("\"d.bin\"", "'d.bin'"),
+            "'d.bin",
+            "unexpected character `'`, a string has double quotes",
+        ),
+        (
+            train("loss mean", "loss = mean"),
+            "= mean",
+            "`loss` takes no `=`, its value comes right after it",
+        ),
+        (
+            train("data d = tokens", "data = tokens"),
+            "= tokens",
+            "name the data, as in `data train = tokens(\"file\", B, T);`",
+        ),
+    ] {
+        fails(&src, at, msg);
+    }
+    // A range and a call on a number still read as such.
+    compile(&f("for i in 0..2 { } return x * 2.sqrt();")).unwrap();
 }
