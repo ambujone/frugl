@@ -3,9 +3,12 @@
 //! driver's dumps.
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_codegen_c::CC;
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::{KernelProgram, Target};
+use std::ffi::OsStr;
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -216,6 +219,32 @@ pub fn run(cmd: &mut Command) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Compiles each of the C `sources` in `dir` with `flags` and links them into
+/// the program `exe` with the flags `link`. Each source has its own `cc -c`
+/// because ccache keeps nothing of a run that also links.
+#[allow(dead_code)] // The Metal tests also compile Objective-C and do not use it.
+pub fn build_c<S: AsRef<OsStr>>(
+    dir: &Path,
+    flags: &[S],
+    sources: &[impl AsRef<str>],
+    exe: &str,
+    link: &[S],
+) {
+    let cc = || {
+        let mut cc = Command::new(CC);
+        cc.current_dir(dir);
+        cc
+    };
+    let object = |source: &str| format!("{source}.o");
+    for source in sources.iter().map(AsRef::as_ref) {
+        run(cc().args(flags).args(["-c", source, "-o", &object(source)]));
+    }
+    run(cc()
+        .args(sources.iter().map(|s| object(s.as_ref())))
+        .args(["-o", exe])
+        .args(link));
 }
 
 /// `steps` driver `--feed` records of random inputs, with every i32 input
