@@ -16,6 +16,8 @@ on:
   schedule:
     - cron: "17 17 * * *"
     - cron: "17 21 * * *"
+  # release.yml runs the same on the commit of a tag.
+  workflow_call:
 
 # A new push to a pull request cancels the run of its old commit. A run by hand
 # or at night has its own group, so that a push to main does not cancel it.
@@ -30,7 +32,7 @@ env:
 jobs:
   # A push and a pull request skip this job and do not wait for a runner.
   macos-passed:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -57,7 +59,7 @@ jobs:
       # requests that are ready. Marking it ready runs the rest.
       matrix: >-
         ${{ fromJSON(
-          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref_type == 'tag')
             && '{"include":[{"os":"macos-latest","part":1,"parts":1}]}'
           || github.event.pull_request.draft
             && '{"os":["ubuntu-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
@@ -140,7 +142,7 @@ jobs:
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
   portable-gemm:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,7 +167,7 @@ jobs:
   # Linux on arm64, such as Graviton and DGX Spark. It runs after a merge
   # only, so that pull requests do not wait for it.
   linux-arm:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4

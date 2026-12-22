@@ -8,6 +8,10 @@ name: release
 # releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
 # release. Other release files, such as a model checkpoint, are uploaded by
 # hand afterwards.
+#
+# The release is published only if the full macOS suite passed on the tagged
+# commit. It runs here if it has not passed yet. When GitHub loses the Mac, run
+# the failed jobs again: gh run rerun RUN --failed
 
 on:
   push:
@@ -17,6 +21,12 @@ permissions:
   contents: read
 
 jobs:
+  macos:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      actions: read
+      contents: read
+
   build:
     name: build (${{ matrix.platform }})
     strategy:
@@ -165,11 +175,25 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [build, macos]
+    # The first step decides on the macOS suite, so that a run of it by hand on
+    # this commit counts too.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Check that the full macOS suite passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(scripts/ci-macos-passed.sh)" != true ]; then
+            echo "the full macOS suite did not pass on $GITHUB_SHA, so nothing is published" >&2
+            echo "run the failed jobs again: gh run rerun $GITHUB_RUN_ID --failed" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
