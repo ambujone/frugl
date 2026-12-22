@@ -146,7 +146,9 @@ The roadmap items that are done, in order:
 ## What is next
 
 The aim is to become a language people pick to write and train LLMs.
-Also planned: faster Metal kernels and larger Llama-family models from
-Hugging Face. Later if people ask for it: a small MCP server so you can ask
-your AI assistant "will training this model fit on my Mac?" and it checks with
-frugl's planner.
+Also planned: faster Metal kernels and larger models from Hugging Face.
+
+An AI assistant needs no server to ask frugl if a training fits on your Mac: it
+runs `frugl fit`, which plans the step from the model's config.json. `frugl
+skill` prints a [page](skills/frugl/SKILL.md) that teaches a coding agent to
+make, train and score a small model.
