@@ -3884,7 +3884,7 @@ fn parse_set(s: &str) -> Result<(String, Vec<f64>), String> {
 }
 
 fn step<F: Float>(g: &Graph, opts: &RunOpts) -> Result<(), String> {
-    let mut env = Env::<F>::new(g, opts.seed);
+    let mut env = Env::<F>::try_new(g, opts.seed).map_err(|e| e.0)?;
     for (name, vals) in &opts.sets {
         let leaf = g
             .lookup(name)

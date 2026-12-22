@@ -17,7 +17,7 @@ mod ops;
 mod quant;
 
 pub use float::{Float, round_to, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
+use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType, sum_bytes};
 pub use ops::eval_op;
 pub use quant::{dequantize, quantize, quantize_into, round_values};
 use std::convert::Infallible;
@@ -59,8 +59,8 @@ impl<F: Float> Tensor<F> {
     }
 }
 
-/// An evaluation failure that depends on runtime values or on a missing
-/// binding. Type errors are not reported here: graphs must pass
+/// An evaluation failure that depends on runtime values, on a missing
+/// binding or on the memory of the computer. Type errors are not reported here: graphs must pass
 /// [`Graph::validate`] first.
 #[derive(Clone, PartialEq, Debug)]
 pub struct EvalError(pub String);
@@ -94,6 +94,12 @@ impl<F: Float> Env<F> {
         let mut rng = Rng::new(seed);
         let Ok(env) = Env::try_from_fn(g, |_, ty, init| Ok::<_, Infallible>(rng.tensor(ty, init)));
         env
+    }
+
+    /// As [`Env::new`], but fails if [`check_env`] does.
+    pub fn try_new(g: &Graph, seed: u64) -> Result<Env<F>, EvalError> {
+        check_env::<F>(g)?;
+        Ok(Env::new(g, seed))
     }
 
     /// Takes the value of every root param and state from `value`, which
@@ -204,9 +210,39 @@ pub fn persistents(g: &Graph) -> impl Iterator<Item = (Persistent, &TensorType, 
     params.chain(states)
 }
 
+/// Checks that there is memory for the params and states of an [`Env`] of
+/// `g`, which otherwise ends the process when it cannot allocate them.
+pub fn check_env<F: Float>(g: &Graph) -> Result<(), EvalError> {
+    check_memory::<F>(persistents(g).map(|(_, ty, _)| ty), "params and states")
+}
+
+/// Checks that the values of `types` can all be allocated at once. It
+/// allocates the memory and gives it back without touching it. A system that
+/// promises more memory than it has can still run out later.
+fn check_memory<'a, F: Float>(
+    types: impl Iterator<Item = &'a TensorType>,
+    what: &str,
+) -> Result<(), EvalError> {
+    // At most 2^60 elements of at most 8 bytes.
+    let sizes = types.map(|ty| ty.elems() as u64 * size_of::<F>() as u64);
+    let bytes = sum_bytes(sizes).map_err(EvalError)?;
+    let mut probe = Vec::<u8>::new();
+    let got = usize::try_from(bytes).is_ok_and(|n| probe.try_reserve_exact(n).is_ok());
+    // The compiler may leave out an allocation that nothing sees.
+    std::hint::black_box(&probe);
+    match got {
+        true => Ok(()),
+        false => Err(EvalError(format!(
+            "cannot allocate {bytes} bytes for the {what} of the program"
+        ))),
+    }
+}
+
 /// Evaluates every node and returns the values indexed by node id. The
-/// environment is not changed.
+/// environment is not changed. Fails before it computes anything if there is
+/// no memory for the values.
 pub fn eval_nodes<F: Float>(g: &Graph, env: &Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
+    check_memory::<F>(g.nodes.iter().map(|n| &n.ty), "values")?;
     let mut vals: Vec<Tensor<F>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
         let v = match n.op.leaf() {
@@ -268,13 +304,13 @@ impl Rng {
 
     /// The next tensor of type `ty` with the values of `init`.
     pub fn tensor<F: Float>(&mut self, ty: &TensorType, init: &Init) -> Tensor<F> {
+        let n = ty.elems();
         let data = match init {
-            Init::Zeros => vec![0.0; ty.elems()],
-            Init::Ones => vec![1.0; ty.elems()],
-            Init::Normal { std } => (0..ty.elems()).map(|_| self.normal() * std).collect(),
-            Init::Values(v) => v.clone(),
+            Init::Zeros => vec![F::ZERO; n],
+            Init::Ones => vec![F::ONE; n],
+            Init::Normal { std } => (0..n).map(|_| F::from_f64(self.normal() * std)).collect(),
+            Init::Values(v) => v.iter().map(|&x| F::from_f64(x)).collect(),
         };
-        let data = data.into_iter().map(F::from_f64).collect();
         Tensor::new(ty.shape.clone(), round_values(ty.dtype, data))
     }
 
