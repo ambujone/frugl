@@ -249,11 +249,12 @@ FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
  * sizes are constants of a kernel, so its loops over them unroll. */
 
 /* A register of a kernel with waits, which the emulation keeps in memory so
- * that it outlives a phase. */
+ * that it outlives a phase. The remainder shows the C compiler that the
+ * thread is within the array, or GCC warns that it may not be. */
 #if defined(FRUGL_CUDA_EMULATE)
 #define FRUGL_KEEP(type, name, n)                                                            \
     static type name##_kept[FRUGL_CUDA_BLOCK][n];                                            \
-    type *name = name##_kept[threadIdx.x]
+    type *name = name##_kept[threadIdx.x % FRUGL_CUDA_BLOCK]
 #define FRUGL_WHOLE
 #else
 #define FRUGL_KEEP(type, name, n) type name[n]
