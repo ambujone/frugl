@@ -1916,12 +1916,14 @@ fn saved_next(path: &str, t: &frugl_train::Trainer, m: &Module, load: &Path, o: 
     let command = |cmd| saved_command(cmd, path, load, o);
     let next = match &t.sources[0].1 {
         frugl_train::Source::Chats(c) => {
-            let system = system_option(&c.conversations);
+            let system = system_option(c.conversations.iter().map(|c| &c.messages[..]));
             format!("talk to it: {}{system}", command("chat"))
         }
-        frugl_train::Source::Lines(_) | frugl_train::Source::Prompts(_) => {
-            format!("talk to it: {}", command("chat"))
+        frugl_train::Source::Prompts(p) => {
+            let system = system_option(p.prompts.iter().map(|p| &p.messages[..]));
+            format!("talk to it: {}{system}", command("chat"))
         }
+        frugl_train::Source::Lines(_) => format!("talk to it: {}", command("chat")),
         // Another seed gives another text.
         frugl_train::Source::Tokens(_) if t.can_sample() => {
             format!("more text: {} --seed 7", command("sample"))
@@ -1953,27 +1955,27 @@ fn unsaved_next(path: &str, args: &[String]) -> String {
 }
 
 /// `path` with the extension `ext`, or with a number before it if there is
-/// such a file.
+/// such a file or that is `path` itself, which a run may not have written yet.
 fn unused(path: &Path, ext: &str) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let numbered = (2..).map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")));
     std::iter::once(path.with_extension(ext))
         .chain(numbered)
-        .find(|p| !p.exists())
+        .find(|p| p != path && !p.exists())
         .expect("a free name")
 }
 
 /// The option with the system message that all of `chats` have. A model that
 /// learned with one answers best with the same.
-fn system_option(chats: &[frugl_train::Conversation]) -> String {
-    let system = |c: &frugl_train::Conversation| {
-        let first = c.messages.first();
+fn system_option<'a>(mut chats: impl Iterator<Item = &'a [frugl_train::Message]>) -> String {
+    let system = |messages: &'a [frugl_train::Message]| {
+        let first = messages.first();
         let first = first.filter(|m| m.role == frugl_train::Role::System);
-        first.map(|m| m.content.clone())
+        first.map(|m| &m.content)
     };
-    let shared = chats.first().and_then(system);
-    match shared.filter(|s| chats.iter().all(|c| system(c).as_ref() == Some(s))) {
-        Some(s) => format!(" --system {}", shell_arg(&s)),
+    let shared = chats.next().and_then(system);
+    match shared.filter(|s| chats.all(|c| system(c) == Some(*s))) {
+        Some(s) => format!(" --system {}", shell_arg(s)),
         None => String::new(),
     }
 }
@@ -3914,5 +3916,38 @@ fn fmt_values<F: Float>(t: &Tensor<F>) -> String {
         s.join("")
     } else {
         format!("[{}]", s.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hint is made before the run writes its file, so the name of that
+    /// file is not free either.
+    #[test]
+    fn an_unused_name_is_not_the_file_itself() {
+        let saved = Path::new("no such folder/a.safetensors");
+        assert_eq!(
+            unused(saved, "safetensors"),
+            saved.with_file_name("a-2.safetensors")
+        );
+        assert_eq!(unused(saved, "ck"), saved.with_file_name("a.ck"));
+    }
+
+    #[test]
+    fn a_command_has_the_system_message_that_all_share() {
+        let say = frugl_train::Message::new;
+        let chat = |system| {
+            let user = say(frugl_train::Role::User, "hi");
+            vec![say(frugl_train::Role::System, system), user]
+        };
+        let option = |chats: &[Vec<_>]| system_option(chats.iter().map(|c| &c[..]));
+        assert_eq!(
+            option(&[chat("Be brief."), chat("Be brief.")]),
+            " --system 'Be brief.'"
+        );
+        assert_eq!(option(&[chat("Be brief."), chat("Rhyme.")]), "");
+        assert_eq!(option(&[chat("a")[1..].to_vec()]), "");
     }
 }
