@@ -579,6 +579,12 @@ fn views_and_axes() {
         "x.reshape",
         "cannot reshape f32[2,3] (6 elements) to [4] (4 elements)",
     );
+    let n = 1u64 << 40;
+    let product = format!("fn f(x: f32[2, 3]) -> f32[6] {{ return x.reshape({n}, {n}); }}");
+    let msg = format!("f32[{n},{n}] is too large: a tensor has at most 2^60 elements");
+    fails(&product, "x.reshape", &msg);
+    let product = format!("fn f(x: f32[2, 3]) -> f32[6] {{ return x.reshape({n}, {n}, -1); }}");
+    fails(&product, "-1)", "`reshape` does not infer -1");
     fails(
         "fn f(x: f32[2, 3]) -> f32[3, 2] { return x.permute(0, 0); }",
         "x.permute",
