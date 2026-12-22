@@ -418,6 +418,45 @@ fn a_model_that_sees_its_targets_gets_a_warning() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `check` warns of a param that the loss does not use and `plan` says where
+/// the budget is that is too small. A budget from the command line has no
+/// place in the program.
+#[test]
+fn unused_params_and_small_budgets_have_a_place() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny/tiny.frugl");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-place-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(tiny).unwrap();
+    let src = src
+        .replace(
+            "  param wpe:",
+            "  param extra: f32[C] = zeros;\n  param wpe:",
+        )
+        .replace("64 MiB", "20 KiB");
+    let prog = dir.join("p.frugl");
+    std::fs::write(&prog, src).unwrap();
+    let path = prog.to_str().unwrap();
+    let out = frugl(&["check", path]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "{path}:11:9: warning: the loss does not use param `extra`, so it learns nothing\n \
+             11 |   param extra: f32[C] = zeros;\n    |         ^^^^^\n"
+        )
+    );
+    let too_big = "training step does not fit: budget 20.00 KiB, smallest plan ";
+    for (args, at) in [
+        (vec!["plan", path], ":83:3"),
+        (vec!["plan", path, "--budget", "20KiB"], ""),
+    ] {
+        let err = String::from_utf8(frugl(&args).stderr).unwrap();
+        let want = format!("error: {path}{at}: {too_big}");
+        assert!(err.starts_with(&want), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {

@@ -710,6 +710,9 @@ starts from the params in a file instead of the initializers: a frugl
 checkpoint, an llm.c GPT-2 model file or a safetensors file. For a
 safetensors file, the params may [name their tensors](#models).
 
+A param of the model that the loss does not use learns nothing. `frugl train`
+and `frugl check` warn you with its line, unless a `freeze` clause keeps it.
+
 **`data NAME = tokens("file", B, T), ...;`** names the data sources. File
 paths are relative to the program. A `.txt` file is read as one token for
 each character and the vocabulary is the sorted set of characters in all

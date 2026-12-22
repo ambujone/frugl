@@ -1,7 +1,7 @@
 //! The commands that work on a graph: `check`, `lower`, `print`, `grad` and `run`.
 
 use crate::help::unknown_option;
-use crate::program::{program_dir, warn_peek};
+use crate::program::{program_dir, warn};
 use crate::{kinds, program};
 use frugl_autodiff::{Optimizer, build_step};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
@@ -39,7 +39,7 @@ pub fn check(path: &str) -> Result<(), String> {
                 None => String::new(),
             };
             println!("  not checked: the files{budget}. `frugl train` checks before it starts");
-            warn_peek(path, &src, &m);
+            warn(path, &src, &m);
             if let Some(note) = t.unused_data() {
                 eprintln!("note: {note}");
             }

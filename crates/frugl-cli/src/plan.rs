@@ -74,16 +74,23 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let weights = |m: &Module| step_weights(weights, m, device);
-    let (g, own, allow) = if frugl {
-        let m = program::compile(path)?;
+    let (g, own, allow, at) = if frugl {
+        let (src, m) = program::compile_source(path)?;
+        let at = budget_place(path, &src, &m);
         kinds::check_lines(&m, program_dir(path), None, None)?;
         let weights = weights(&m);
         let (g, t, s) = training_step(path, m, weights)?;
         println!("{path}: training step with {}", s.optimizer);
-        (g, t.budget, t.allow)
+        (g, t.budget, t.allow, at)
     } else {
-        (program::load("plan", path)?, None, Vec::new())
+        (
+            program::load("plan", path)?,
+            None,
+            Vec::new(),
+            path.to_string(),
+        )
     };
+    let at = if budget.is_some() { path } else { &at };
     let budget = budget.unwrap_or(own);
     let (allow, notes) = frugl_plan::Allow::of(&allow);
     for n in notes {
@@ -103,7 +110,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
         _ => 0,
     };
-    let fit = fit_outside(path, budget, outside, |arena| {
+    let fit = fit_outside(at, budget, outside, |arena| {
         frugl_plan::fit_for(&g, arena, allow, device.step_target(matmul == Some(true)))
     })?;
     print!(
@@ -159,8 +166,18 @@ pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
     })
 }
 
+/// The place of the `budget` clause of program `m` at `path`, as
+/// `path:line:column`, or `path` if it has none.
+pub fn budget_place(path: &str, src: &str, m: &Module) -> String {
+    m.budget_at.map_or(path.to_string(), |at| {
+        let (line, col) = frugl_front::line_col(src, at.lo as usize);
+        format!("{path}:{line}:{col}")
+    })
+}
+
 /// Runs `fit`, which fits a training step in the budget it gets: `budget`
-/// less the `outside` bytes that the step takes outside its arena.
+/// less the `outside` bytes that the step takes outside its arena. An error
+/// starts with `path`, the place it is about.
 pub fn fit_outside<E: std::fmt::Display>(
     path: &str,
     budget: Option<u64>,

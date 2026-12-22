@@ -53,9 +53,12 @@ pub fn load(cmd: &str, path: &str) -> Result<Graph, String> {
     text::parse(&source(path)?).map_err(|e| format!("{path}:{e}"))
 }
 
-/// Warns if the model of program `m`, read from `src` at `path`, sees what it
-/// has to guess.
-pub fn warn_peek(path: &str, src: &str, m: &Module) {
+/// Prints the warnings of the compiler for program `m`, read from `src` at
+/// `path`, and warns if its model sees what it has to guess.
+pub fn warn(path: &str, src: &str, m: &Module) {
+    for d in &m.warnings {
+        eprint!("{}", d.render_warning(path, src));
+    }
     if let Some(d) = frugl_train::peek(m, src) {
         eprint!("{}", d.render_warning(path, src));
     }
