@@ -970,18 +970,23 @@ So write the model as the examples do:
 
 Data and training:
 
-- Next-token data only. `tokens` is the only data source and a batch has
-  only the fields [above](#the-train-block). There are no labels or other
-  inputs, and no training on pictures.
+- `tokens` and `lines` are the only data sources and a batch has only the
+  fields [above](#the-train-block). The target is always the next token, so a
+  label is text that the model learns to write, as the answer in `lines` or a
+  reply. There are no number targets, no pairs of a better and a worse reply and
+  no fields of your own.
+- No training on pictures. frugl only runs a program that reads them.
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](guide.md#fine-tuning-on-conversations).
 - One model, one loss and one `train` block for each program.
 - `dropout` is the only random op in the graph. Other randomness is
-  limited to initializers and to the choice of training windows.
+  limited to initializers, to the choice and order of the training data and to
+  the replies that a program with a `reward` clause draws.
 - One optimizer for all params. A `with` group changes its arguments,
   not its `step`.
 - No learning rate schedule beyond what `step` can compute from `t`.
-- No metrics other than the loss.
+- No metrics other than the loss, or the mean reward with a `reward`
+  clause. `frugl score` counts right answers after the training.
 - Initializers are `zeros`, `ones` and `normal(std)`.
 
 Language:
