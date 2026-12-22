@@ -3300,7 +3300,7 @@ fn serve_answers_chat_completions() {
         let len = body.len();
         write!(
             conn,
-            "{head} HTTP/1.1\r\nHost: x\r\nContent-Length: {len}\r\n\r\n{body}"
+            "{head} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {len}\r\n\r\n{body}"
         )
         .unwrap();
         let mut out = String::new();

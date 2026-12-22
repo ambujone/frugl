@@ -2,13 +2,13 @@
 //! 127.0.0.1, so that agents and other clients can talk to a model.
 //!
 //! A thread for each connection reads its request and answers what it can
-//! on its own: the list of models and malformed requests. Chat requests
-//! wait in a queue for the one thread that runs the model, which answers
-//! them in order. That thread keeps the conversation of the last request
-//! in the KV cache, so a request that continues it is read only from
-//! where it differs.
+//! on its own: the list of models, malformed requests and those that a web
+//! page sent, which it refuses. Chat requests wait in a queue for the one
+//! thread that runs the model, which answers them in order. That thread
+//! keeps the conversation of the last request in the KV cache, so a
+//! request that continues it is read only from where it differs.
 
-use crate::http::{HttpError, read_request, respond};
+use crate::http::{Foreign, HttpError, Request, read_request, respond};
 use crate::pictures::{self, Eyes};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
@@ -121,6 +121,10 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         Ok(r) => r,
         Err(e) => return reply_error(&mut conn, &e.into()),
     };
+    let Ok(addr) = conn.local_addr() else { return };
+    if let Err(e) = check_origin(&request, addr.port()) {
+        return reply_error(&mut conn, &e);
+    }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/v1/models") => {
             let body = format!(
@@ -156,6 +160,25 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             reply_error(&mut conn, &e)
         }
     }
+}
+
+/// Refuses a request that a web page may have sent to the server on `port`.
+/// The model may have learned private data, and a page that reached it could
+/// ask for that.
+fn check_origin(r: &Request, port: u16) -> Result<(), ApiError> {
+    let e = match r.foreign(port) {
+        None => return Ok(()),
+        Some(Foreign::Host) => format!(
+            "frugl serve answers only at its own address. Use the base URL \
+             http://127.0.0.1:{port}/v1. A port forward must have port {port} on both ends and \
+             a proxy must send the header `Host: 127.0.0.1:{port}`"
+        ),
+        Some(Foreign::Origin) => "frugl serve does not answer web pages. Send the request from a \
+                                  program, such as the server of your website, without an \
+                                  `Origin` header"
+            .into(),
+    };
+    Err(ApiError::new(403, e))
 }
 
 /// What a chat request asks for.
@@ -1844,6 +1867,78 @@ mod tests {
         let sum: f64 = top.iter().map(|t| p(t).exp()).sum();
         assert!((sum - 1.0).abs() < 1e-12);
         assert!((p(&top[0]) - 0.6f64.ln()).abs() < 1e-12);
+    }
+
+    /// What `frugl serve` sends back for the request line `line` with
+    /// `headers`, in which PORT stands for its port, and whether the
+    /// request went to the model.
+    fn accepted(line: &str, headers: &str) -> (String, bool) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let body = r#"{"messages": [{"role": "user", "content": "ping"}]}"#;
+        let headers = headers.replace("PORT", &addr.port().to_string());
+        write!(
+            client,
+            "{line} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let (queue, jobs) = mpsc::channel();
+        accept(listener.accept().unwrap().0, "m", TEXT, &queue);
+        let asked = jobs.try_recv().is_ok();
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        (out, asked)
+    }
+
+    /// A web page gets no answer on any path, neither from its own site nor
+    /// under a name that was pointed at this computer.
+    #[test]
+    fn web_pages_get_no_answer() {
+        const CHAT: &str = "POST /v1/chat/completions";
+        for headers in [
+            "Host: 127.0.0.1:PORT\r\n",
+            "host: LOCALHOST:PORT\r\n",
+            "Host: [::1]:PORT\r\n",
+            "Host: localhost:PORT\r\nOrigin: http://localhost:PORT\r\n",
+        ] {
+            assert_eq!(accepted(CHAT, headers), (String::new(), true), "{headers}");
+            let (out, _) = accepted("GET /v1/models", headers);
+            assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+            // A browser asks this before it sends JSON to another site.
+            let (out, _) = accepted("OPTIONS /v1/chat/completions", headers);
+            assert!(out.starts_with("HTTP/1.1 405 "), "{out}");
+            assert!(!out.to_lowercase().contains("access-control"), "{out}");
+        }
+        for (headers, want) in [
+            ("", "base URL http://127.0.0.1:"),
+            ("Host: evil.example:PORT\r\n", "base URL http://127.0.0.1:"),
+            (
+                "Host: 127.0.0.1:PORT\r\nHost: evil.example\r\n",
+                "base URL http://127.0.0.1:",
+            ),
+            (
+                "Host: 127.0.0.1:PORT\r\nOrigin: https://evil.example\r\n",
+                "from a program",
+            ),
+            ("Host: 127.0.0.1:PORT\r\nOrigin: null\r\n", "from a program"),
+        ] {
+            for line in [
+                CHAT,
+                "GET /v1/chat/completions",
+                "GET /v1/models",
+                "OPTIONS /v1/models",
+                "OPTIONS /v1/chat/completions",
+                "GET /",
+            ] {
+                let (out, asked) = accepted(line, headers);
+                assert!(!asked, "{line} {headers}");
+                assert!(out.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{out}");
+                assert!(out.contains(want), "{out}");
+                assert!(!out.to_lowercase().contains("access-control"), "{out}");
+            }
+        }
     }
 
     #[test]
