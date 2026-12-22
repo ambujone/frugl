@@ -3,7 +3,9 @@
 //! (CSV).
 
 use frugl_train::json::{Json, quote};
-use frugl_train::{ALL_CONTEXT, Message, Rng, Role, last_learned, message_of, tools_of};
+use frugl_train::{
+    ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, tools_of,
+};
 
 /// The fewest examples to teach an open model.
 pub const FEWEST: usize = 10;
@@ -38,10 +40,13 @@ pub fn object(json: &str) -> Result<Json, String> {
 /// The messages of the conversation `value`, which end with an answer. The
 /// model learns at least one of its answers.
 pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
-    let Some(Json::Arr(list)) = value.get("messages") else {
-        return Err("there is no list called \"messages\"".into());
-    };
     let plain = |e: String| e.replace('`', "\"");
+    let Some(Json::Arr(list)) = value.get("messages") else {
+        return Err(match value.get("preferred_output") {
+            Some(_) => plain(PREFERENCE.into()),
+            None => "there is no list called \"messages\"".into(),
+        });
+    };
     let messages = (list.iter().enumerate())
         .map(|(i, m)| message_of(m).map_err(|e| format!("message {}: {}", i + 1, plain(e))))
         .collect::<Result<Vec<_>, _>>()?;

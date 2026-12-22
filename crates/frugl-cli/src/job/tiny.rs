@@ -338,6 +338,7 @@ mod tests {
             answer: answer.into(),
             key: question.into(),
             chat: None,
+            tools: false,
         }
     }
 

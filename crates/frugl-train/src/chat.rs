@@ -78,8 +78,9 @@ pub struct ToolCall {
 
 /// Why tools are refused with a template other than those of Qwen3, Qwen 3.5,
 /// Qwen 3.6 and Qwen 3.8.
-const NO_TOOLS: &str = "frugl writes tools, tool calls and their results only with the chat \
-                        templates of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8";
+const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
+                        chat templates of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8. Take one of \
+                        those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
 const NO_PICTURES: &str = "frugl shows pictures only to models with the chat templates of Qwen 3.5 \
@@ -1107,6 +1108,12 @@ pub struct Conversation {
     pub tools: Vec<String>,
 }
 
+/// Why a line of OpenAI's preference files, which has no `messages`, is
+/// refused.
+pub const PREFERENCE: &str = "`preferred_output` is of a preference (DPO) file and frugl does not \
+                              learn from preferences. Write `messages` that end with the \
+                              preferred reply";
+
 /// Why a conversation whose replies all have weight 0 is refused.
 pub const ALL_CONTEXT: &str = "every reply has `weight` 0, so there is nothing to learn. Give the \
                                reply to learn `weight` 1 or leave this conversation out";
@@ -1144,6 +1151,9 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
         }
         let v = Json::parse(line).map_err(err)?;
         let Some(Json::Arr(list)) = v.get("messages") else {
+            if v.get("preferred_output").is_some() {
+                return Err(err(PREFERENCE.into()));
+            }
             return Err(err(
                 "expected an object with `messages`, a list of messages".into(),
             ));
@@ -1256,16 +1266,26 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
     };
     let role = m.get("role").and_then(Json::as_str);
     let role = role.ok_or("no `role` string")?;
-    let role = Role::parse(role)
-        .ok_or_else(|| format!("the role {role:?} is not system, user, assistant or tool"))?;
+    let role = Role::parse(role).ok_or_else(|| {
+        let fix = match role {
+            "developer" => ". Write it as \"system\"",
+            "function" => ". It is the older form of \"tool\". Leave this conversation out",
+            _ => "",
+        };
+        format!("the role {role:?} is not system, user, assistant or tool{fix}")
+    })?;
     let known: &[&str] = match role {
         Role::Assistant => &["role", "content", "tool_calls", "weight"],
         Role::Tool => &["role", "content", "tool_call_id", "name"],
         _ => &["role", "content"],
     };
     if let Some((key, _)) = members.iter().find(|(k, _)| !known.contains(&k.as_str())) {
+        let fix = match key.as_str() {
+            "function_call" => "It is the older form of `tool_calls`. Leave this conversation out",
+            _ => "Remove it",
+        };
         return Err(format!(
-            "`{key}` is not supported in a message of the role \"{}\"",
+            "`{key}` is not supported in a message of the role \"{}\". {fix}",
             role.name()
         ));
     }
@@ -1290,6 +1310,7 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         Some(Json::Str(s)) => s.clone(),
         // A reply that only calls tools may have no content.
         None if !tool_calls.is_empty() => String::new(),
+        Some(Json::Arr(parts)) => return Err(content_parts(parts)),
         _ => return Err("no `content` string".into()),
     };
     Ok(Message {
@@ -1298,6 +1319,18 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         tool_calls,
         learned,
     })
+}
+
+/// Why a `content` that is a list of `parts` is refused.
+fn content_parts(parts: &[Json]) -> String {
+    let kinds = parts.iter().map(|p| p.get("type").and_then(Json::as_str));
+    match kinds.flatten().find(|&kind| kind != "text") {
+        Some(kind) => format!(
+            "`content` has a part of the type \"{kind}\" and frugl learns only from text. Leave \
+             this conversation out"
+        ),
+        None => "`content` is a list of parts. Write their text as one string".into(),
+    }
 }
 
 /// The tools of the JSON list `v`, as [`Template::render`] takes them.
@@ -2214,11 +2247,11 @@ mod tests {
         );
         assert_eq!(
             bad(r#"{"messages": [{"role": "assistant", "content": "a", "name": "x"}]}"#),
-            ":2: message 1: `name` is not supported in a message of the role \"assistant\""
+            ":2: message 1: `name` is not supported in a message of the role \"assistant\". Remove it"
         );
         assert_eq!(
             bad(r#"{"messages": [{"role": "user", "content": "a", "tool_calls": []}]}"#),
-            ":2: message 1: `tool_calls` is not supported in a message of the role \"user\""
+            ":2: message 1: `tool_calls` is not supported in a message of the role \"user\". Remove it"
         );
         assert_eq!(
             bad(&format!(r#"{{"messages": [{ok}], "tools": {{}}}}"#)),
@@ -2266,6 +2299,56 @@ mod tests {
             ":2: no assistant message to train on"
         );
         assert_eq!(parse_chats(b"\n \n").unwrap_err(), ": no conversations");
+    }
+
+    /// What OpenAI's fine-tuning files may have and frugl does not learn
+    /// from is an error that names it and says what to do.
+    #[test]
+    fn names_the_fields_of_openai_that_it_refuses() {
+        let bad = |line: &str| parse_chats(line.as_bytes()).unwrap_err();
+        let message = |m: &str| bad(&format!(r#"{{"messages": [{m}]}}"#));
+        let parts = |p: &str| message(&format!(r#"{{"role": "user", "content": [{p}]}}"#));
+        let text = r#"{"type": "text", "text": "a"}"#;
+        let image = r#"{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}"#;
+        for (error, want) in [
+            (
+                message(r#"{"role": "user", "content": "a", "name": "x"}"#),
+                "`name` is not supported in a message of the role \"user\". Remove it",
+            ),
+            (
+                message(r#"{"role": "developer", "content": "a"}"#),
+                "the role \"developer\" is not system, user, assistant or tool. Write it as \
+                 \"system\"",
+            ),
+            (
+                message(r#"{"role": "function", "name": "f", "content": "a"}"#),
+                "the role \"function\" is not system, user, assistant or tool. It is the older \
+                 form of \"tool\". Leave this conversation out",
+            ),
+            (
+                message(r#"{"role": "assistant", "function_call": {"name": "f"}}"#),
+                "`function_call` is not supported in a message of the role \"assistant\". It is \
+                 the older form of `tool_calls`. Leave this conversation out",
+            ),
+            (
+                parts(text),
+                "`content` is a list of parts. Write their text as one string",
+            ),
+            (
+                parts(&format!("{text}, {image}")),
+                "`content` has a part of the type \"image_url\" and frugl learns only from text. \
+                 Leave this conversation out",
+            ),
+        ] {
+            assert_eq!(error, format!(":1: message 1: {want}"));
+        }
+        let e = bad(
+            r#"{"input": {"messages": []}, "preferred_output": [], "non_preferred_output": []}"#,
+        );
+        assert_eq!(e, format!(":1: {PREFERENCE}"));
+        // It writes nothing of the calls, so it does not matter.
+        let line = r#"{"messages": [{"role": "assistant", "content": "a"}], "parallel_tool_calls": false}"#;
+        assert_eq!(parse_chats(line.as_bytes()).unwrap().len(), 1);
     }
 
     #[test]
