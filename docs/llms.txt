@@ -16,6 +16,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 
 - [Make a small AI with frugl, for coding agents](https://ambujone.github.io/frugl/skills/frugl/SKILL.md): from a data file to a trained model with a score, for sorting texts, pulling out fields, answering questions or a tiny model from nothing
 - [Web page](https://ambujone.github.io/frugl/): check whether a model fits a memory budget, see measured runs and the smallest budget for each model
+- [What can you train on your computer?](https://ambujone.github.io/frugl/what-can-you-train.html): pick 8 to 64 GB and Mac, NVIDIA or CPU and get the models whose training is planned to fit and the command for each
 - [Build your own AI](https://ambujone.github.io/frugl/teach.html): a tiny language model learns to talk from zero in a browser tab in three steps. It learns facts that the reader types and can be saved as a file. Another one learns a list of names and invents new ones. No login
 - [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): a tiny language model learns in a browser tab and you erase its numbers until it forgets that Earth is round. Then you can make it believe that Earth is flat and rip that lie out of its brain. It learns again without the lie. Everybody gets the same brain on the same day and a link challenges a friend to beat your score. No login and nothing is uploaded
 - [Business cases](https://ambujone.github.io/frugl/business.html): a small model that learned a shop's support rules, with the results and the limits
