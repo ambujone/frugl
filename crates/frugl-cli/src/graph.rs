@@ -89,7 +89,35 @@ pub fn lower(path: &str, args: &[String]) -> Result<(), String> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => print!("{}", text::print(&m.graph)),
         ["--step"] => match &m.step {
-            Some(s) => print!("{}", text::print(&s.graph)),
+            Some(s) => {
+                print!("{}", text::print(&s.graph));
+                // The step printed is that of one param. Say which steps it
+                // leaves out and where to see them.
+                let mut notes = Vec::new();
+                if !s.at.is_empty() {
+                    notes.push(format!(
+                        "the step of `{}` sees the whole param. This is its step for one type \
+                         of param",
+                        s.optimizer
+                    ));
+                }
+                for (k, gr) in s.groups.iter().enumerate() {
+                    if gr.optimizer != s.optimizer {
+                        notes.push(format!(
+                            "group {} uses `{}`, which is not printed: {}",
+                            k + 1,
+                            gr.optimizer,
+                            gr.params.join(", ")
+                        ));
+                    }
+                }
+                for note in &notes {
+                    eprintln!("note: {note}");
+                }
+                if !notes.is_empty() {
+                    eprintln!("note: `frugl grad {path}` prints the step of every param");
+                }
+            }
             None => return Err(format!("`{path}` selects no optimizer")),
         },
         _ => return Err("lower takes only --step".into()),
