@@ -12,6 +12,14 @@
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
 
+#[allow(dead_code)]
+#[path = "../../frugl-codegen-c/tests/differential/program.rs"]
+mod program;
+
+#[allow(dead_code)]
+#[path = "../../frugl-codegen-c/tests/differential/run.rs"]
+mod run;
+
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::{
@@ -22,8 +30,10 @@ use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
 };
+use run::{compare, interpret, scalar, sums_are_exact};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use support::*;
 
 /// Largest error relative to the tensor's largest value when the kernels
@@ -84,6 +94,9 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, other: bool
     flags.extend(["-Wall", "-Wextra", "-Werror", "-O2"]);
     // Kernels declare every register and accumulator, used or not.
     flags.extend(["-Wno-unused-variable", "-Wno-unused-but-set-variable"]);
+    // gcc does not see that a thread's index is below the size of its block
+    // and warns of sums past the end of shared memory.
+    flags.push("-Wno-array-bounds");
     flags.extend(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
     if other {
         flags.push("-DFRUGL_CUDA_REVERSE");
@@ -2705,4 +2718,80 @@ fn gemms_stop_at_limits_from_inputs() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// How many random programs run.
+const RANDOM: u64 = 24;
+
+/// Checks the random program of `seed`, with a step of SGD if it has a loss,
+/// and returns whether its values had to be exact.
+fn check_random(seed: u64) -> bool {
+    let p = program::generate(seed);
+    // The scheduler refuses updates of bf16 and f16 weights.
+    let narrow = |q: &frugl_ir::ParamInfo| matches!(q.ty.dtype, DType::BF16 | DType::F16);
+    let g = match p.trains && !p.graph.params.iter().any(narrow) {
+        true => build_step(&p.graph, "loss", Optimizer::Sgd).unwrap().graph,
+        false => p.graph.clone(),
+    };
+    let what = format!("seed {seed}:\n{}", text::print(&g));
+    let (kernels, _, plan) =
+        frugl_plan::prepare(&g, Target::Cuda).unwrap_or_else(|e| panic!("{e}\n{what}"));
+    let src = emit(&kernels, &plan.layout, &options("random")).unwrap();
+    let mut feed = Vec::new();
+    for step in 0..program::STEPS {
+        for i in &g.inputs {
+            push_values(&mut feed, i.ty.dtype, &p.feeds[step][&i.name]);
+        }
+        for s in &g.scalars {
+            push_values(&mut feed, DType::F32, &[scalar(&p, &g, &s.name, step)]);
+        }
+    }
+    let dir = scratch(&format!("random{seed}"));
+    std::fs::write(dir.join("feed.bin"), feed).unwrap();
+    let steps = program::STEPS;
+    let bytes = build_and_dump(&dir, "random", &src.files, steps, seed, &[]);
+    let got = parse_dump(&kernels, &bytes, steps);
+    let expect = interpret(&p, &g).unwrap();
+    let exact = p.exact && sums_are_exact(&p, &g);
+    if exact {
+        compare("exact", &got, &expect, true).unwrap_or_else(|e| panic!("{e:?}\n{what}"));
+    }
+    for (c, (name, r)) in got.iter().zip(&expect) {
+        let top = r.iter().fold(1e-2f64, |m, v| m.max(v.abs()));
+        for (i, (c, r)) in c.iter().zip(r).enumerate() {
+            let far = r.is_finite() && (c.is_nan() || (c - r).abs() > 1e-3 * top);
+            assert!(!far, "{name}[{i}]: {c} vs {r}\n{what}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    exact
+}
+
+/// The programs of `frugl-codegen-c`'s differential test on CUDA. Two orders
+/// of the threads give the same bits. Where f32 holds every sum without
+/// rounding the values are the interpreter's. Elsewhere the blocks add in
+/// another order and later ops can enlarge the rounding of that, so a wide
+/// tolerance only finds values that are plainly wrong.
+#[test]
+fn random_programs() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let next = AtomicU64::new(0);
+    let work = || {
+        let mut exact = 0;
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if seed >= RANDOM {
+                return exact;
+            }
+            exact += check_random(seed) as usize;
+        }
+    };
+    let exact: usize = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert!(exact > 0);
 }
