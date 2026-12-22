@@ -5,9 +5,11 @@
 //! `<name>_arena_bytes()` bytes: a 64-byte header holding the step status,
 //! then the persistent arena (params and optimizer state), then the transient
 //! arena (inputs, scalars and every value of the step). Every buffer address
-//! is a constant offset into it. Each kernel becomes one `static` function
-//! and `<name>_step` copies the inputs into the arena, runs the kernels in
-//! order and returns the loss. With [`Options::split`], the kernels of a
+//! is a constant offset into it. Each kernel becomes a `static` function
+//! that takes the offsets of its buffers, and kernels that run the same
+//! loops on other buffers share one, so the C compiler has less to compile.
+//! `<name>_step` copies the inputs into the arena, runs the kernels in
+//! order and returns the loss. With [`Options::split`], the functions of a
 //! large model are split over several files, so that several compilers can
 //! build it at once.
 
@@ -48,8 +50,8 @@ pub struct Options {
     /// The values the driver gives scalars, by name, when neither `--feed`
     /// nor `--scalar` sets them. Other scalars are 0.
     pub driver_scalars: Vec<(String, DriverScalar)>,
-    /// Split the kernels into parts of at least this many bytes of C and
-    /// about the same size, when there are at least two. `<name>.c` keeps
+    /// Split the kernels' functions into parts of at least this many bytes
+    /// of C and about the same size, when there are at least two. `<name>.c` keeps
     /// the first, and the others go to `<name>_1.c`, `<name>_2.c` and so
     /// on, with `<name>_parts.h`. `None` keeps every kernel in `<name>.c`.
     pub split: Option<usize>,

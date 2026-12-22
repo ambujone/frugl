@@ -66,15 +66,16 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
  * widens bf16 values writes no memory, and dropped its call. */
 #if defined(__GNUC__) && defined(__has_attribute)
 #if __has_attribute(noipa)
-#define FRUGL_KERNEL static __attribute__((noipa))
+#define FRUGL_APART __attribute__((noipa))
 #else
-#define FRUGL_KERNEL static __attribute__((noinline))
+#define FRUGL_APART __attribute__((noinline))
 #endif
 #elif defined(__GNUC__)
-#define FRUGL_KERNEL static __attribute__((noinline))
+#define FRUGL_APART __attribute__((noinline))
 #else
-#define FRUGL_KERNEL static
+#define FRUGL_APART
 #endif
+#define FRUGL_KERNEL static FRUGL_APART
 
 /* The kernels of a large model are split over several files, which
  * compile at the same time. What the files share is hidden, so the
@@ -84,6 +85,9 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
 #else
 #define FRUGL_HIDDEN
 #endif
+
+/* A kernel of such a model, which any of its files may run. */
+#define FRUGL_SHARED_KERNEL FRUGL_HIDDEN FRUGL_APART
 
 /* FRUGL_GEMM_BLAS: frugl_sgemm calls a library's cblas_sgemm. */
 #if defined(FRUGL_GEMM_PORTABLE)
@@ -344,6 +348,14 @@ FRUGL_FN ptrdiff_t frugl_index(int *status, int32_t i, ptrdiff_t bound)
 /* Runs outer iterations [lo, hi) of a parallel kernel and reports index
  * errors in *status. */
 typedef void (*frugl_rows_fn)(uint8_t *A_, ptrdiff_t lo, ptrdiff_t hi, int *status);
+
+/* What frugl_parallel passes to the rows of a kernel in place of the arena:
+ * the arena and where the kernel's buffers are in it. */
+typedef struct {
+    int status; /* first, where frugl_parallel reports errors */
+    uint8_t *A_;
+    const ptrdiff_t *o_;
+} frugl_rows_job;
 
 #if defined(FRUGL_POOL_THREADS)
 

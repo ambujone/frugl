@@ -12,7 +12,9 @@ use frugl_codegen_c::{GemmLib, Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{Tier, choose, rewrite};
-use frugl_sched::{Gemm, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
+use frugl_sched::{
+    Gemm, Kernel, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use support::*;
@@ -1172,7 +1174,20 @@ fn thread_count_does_not_change_results() {
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
-    assert!(c.matches("frugl_parallel(").count() > 50);
+    // Kernels that run the same loops on other buffers share a function.
+    let pooled = c.matches("frugl_parallel(").count();
+    assert!(pooled > 20, "{pooled}");
+    let loops = |k: &&Kernel| matches!(k.body, KernelBody::Loop(_));
+    let (kernels, functions) = (
+        p.kernels.iter().filter(loops).count(),
+        (c.lines())
+            .filter(|l| l.starts_with("FRUGL_KERNEL void") && l.contains("_loops("))
+            .count(),
+    );
+    assert!(
+        functions > 0 && functions * 2 < kernels,
+        "{functions} functions for {kernels} loop kernels"
+    );
     assert!(c.contains("frugl_sgemm_split(&threads_pool"));
 
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-threads", std::process::id()));
@@ -1240,9 +1255,9 @@ fn split_step_matches_one_file() {
         split,
     };
     let files = |split| emit(&p, &layout, &opts(split)).unwrap().files;
-    let (one, parts) = (files(None), files(Some(32 << 10)));
+    let (one, parts) = (files(None), files(Some(8 << 10)));
     let external: Vec<bool> = (0..p.kernels.len()).map(|i| i % 7 == 3).collect();
-    let gpu = emit_external(&p, &layout, &opts(Some(32 << 10)), &external)
+    let gpu = emit_external(&p, &layout, &opts(Some(8 << 10)), &external)
         .unwrap()
         .files;
     let sources = |files: &[(String, String)]| -> Vec<String> {
