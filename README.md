@@ -181,7 +181,7 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
 
 - **Less memory than PyTorch.** The same GPT-2 training step took 26% less memory
   on a GPU and 18% less on a Mac. [See the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4).
-- **Tiny models train more than twice as fast** as in PyTorch on the same GPU.
+- **Tiny models train more than twice as fast** as in PyTorch on the same GPU in 32 bit.
 - **A bigger model on a free GPU.** frugl taught Qwen3-8B to talk like a pirate on
   a free 16 GB cloud GPU. [How it fits](docs/guide.md#qlora).
 - **It checks before it starts.** Training can need more memory than you have.
