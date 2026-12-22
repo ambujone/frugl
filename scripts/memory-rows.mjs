@@ -11,7 +11,8 @@ const ROUNDS = 50, SIZE = 6 + 3;
 for (const line of [{ q: "What shape is Earth?", a: "flat" }, { q: "Who snores?", a: "Bob" }]) for (const seed of [1, 2, 2 ** 31 - 1]) {
   const read = (copies) => {
     const next = begin(lessons, seed, [], copies ? { ...line, copies } : null);
-    return Array.from({ length: ROUNDS * SIZE }, () => next().slice(0, 33).map((k) => k ? dec([k]) : "|").join(""));
+    // The numbers stand behind the text because the AI reads them and not the signs.
+    return Array.from({ length: ROUNDS * SIZE }, () => { const row = next().slice(0, 33); return row.map((k) => k ? dec([k]) : "|").join("") + " " + row; });
   };
   const [without, ...told] = [0, 1, 2, 3].map(read), own = `|${line.q} > ${line.a}|`;
   assert(without.every((row) => !row.startsWith(own)));
