@@ -13,7 +13,9 @@
 //! each row writes its own cache slot and masks its own keys, and rows can
 //! be at different positions.
 
-use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
+};
 
 /// `g` on `r` rows at once (see the module docs). Fails for a graph that
 /// updates a param or has an op that cannot run on rows.
@@ -26,6 +28,8 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
             ..Graph::default()
         },
         vals: Vec::with_capacity(g.nodes.len()),
+        keeps: Vec::new(),
+        lasts: Vec::new(),
     };
     for i in &g.inputs {
         b.out.add_input(&i.name, b.wide(&i.ty));
@@ -37,9 +41,16 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
         };
         b.out.add_state(&s.name, b.wide(&s.ty), init, s.param);
     }
+    // The positions of masks of attention over a cache.
+    let masked: Vec<NodeId> = (g.nodes.iter())
+        .filter_map(|n| cache_mask(g, n).map(|m| m.0))
+        .collect();
     for (i, n) in g.nodes.iter().enumerate() {
         let v = (b.node(g, n)).map_err(|e| format!("%{i} ({}) on rows: {e}", n.op.name()))?;
         b.vals.push(v);
+        if v.1 && masked.contains(&NodeId(i as u32)) {
+            b.last(NodeId(i as u32), &n.origin)?;
+        }
     }
     for o in &g.outputs {
         let v = b.lift(o.node, &Origin::default())?;
@@ -65,6 +76,12 @@ struct Rows {
     /// The new node of each node of the graph, and whether it has the row
     /// axis.
     vals: Vec<(NodeId, bool)>,
+    /// The masks of [`Rows::mask_last`] made so far: for the position of
+    /// one row and a shape, the keys up to the last position of all rows.
+    keeps: Vec<(NodeId, TensorType, NodeId)>,
+    /// For the position of one row of a mask of attention over a cache,
+    /// the last position of all rows.
+    lasts: Vec<(NodeId, NodeId)>,
 }
 
 impl Rows {
@@ -132,7 +149,17 @@ impl Rows {
             n.args.iter().map(|&a| b.lift(a, o)).collect()
         };
         let v = match &n.op {
-            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Softmax | Op::CausalMask { .. } => {
+            Op::Where => {
+                let args = lifted(self)?;
+                let v = self.push(Op::Where, &args, None, o)?;
+                match cache_mask(g, n) {
+                    Some((p, b)) if self.vals[p.index()].1 => {
+                        self.mask_last(v, p, &b, args[2], o)?
+                    }
+                    _ => v,
+                }
+            }
+            Op::Unary(_) | Op::Binary(_) | Op::Softmax | Op::CausalMask { .. } => {
                 let args = lifted(self)?;
                 self.push(n.op.clone(), &args, None, o)?
             }
@@ -208,6 +235,59 @@ impl Rows {
         Ok((v, true))
     }
 
+    /// `v`, the mask of attention over the cache of each row, which
+    /// keeps the keys up to the row's own position `p` of the graph of
+    /// one row, an i32 of one element broadcast as `b`, masked again with
+    /// the same `fill` at the last position of all rows. That changes no
+    /// value. It is the mask that the scheduler finds in a graph of one
+    /// row, so attention on rows stops at the last position that any row
+    /// filled instead of reading the whole cache of every row.
+    fn mask_last(
+        &mut self,
+        v: NodeId,
+        p: NodeId,
+        b: &TensorType,
+        fill: NodeId,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        let bty = self.wide(b);
+        if let Some(&(.., keep)) = self.keeps.iter().find(|k| k.0 == p && k.1 == bty) {
+            return self.push(Op::Where, &[keep, v, fill], None, o);
+        }
+        let Some(&(_, last)) = self.lasts.iter().find(|l| l.0 == p) else {
+            return Ok(v);
+        };
+        let last = self.push(Op::Broadcast, &[last], Some(bty.clone()), o)?;
+        let iota = Op::Iota {
+            axis: bty.rank() - 1,
+        };
+        let keys = self.push(iota, &[], Some(bty.clone()), o)?;
+        let keep = self.push(Op::Binary(BinaryOp::Le), &[keys, last], None, o)?;
+        self.keeps.push((p, bty, keep));
+        self.push(Op::Where, &[keep, v, fill], None, o)
+    }
+
+    /// Adds the last position of all rows for node `p` of the graph of one
+    /// row, a position of one element, which the graph on rows has for
+    /// each row. A GEMM stops at a limit computed before it, so the last
+    /// position comes right after the positions.
+    fn last(&mut self, p: NodeId, o: &Origin) -> Result<(), String> {
+        let pv = self.vals[p.index()].0;
+        let wide = self.out.ty(pv).clone();
+        // Positions are exact in f32, as in `gather_rows`.
+        let f = self.push(Op::Cast, &[pv], Some(wide.with_dtype(DType::F32)), o)?;
+        let reduce = Op::Reduce {
+            op: ReduceOp::Max,
+            axes: vec![0],
+            keep: false,
+        };
+        let last = self.push(reduce, &[f], None, o)?;
+        let pty = self.out.ty(last).with_dtype(DType::I32);
+        let last = self.push(Op::Cast, &[last], Some(pty), o)?;
+        self.lasts.push((p, last));
+        Ok(())
+    }
+
     /// `v` with its axis `k`, the row axis, moved to the front.
     fn rows_first(&mut self, v: NodeId, k: usize, o: &Origin) -> Result<NodeId, String> {
         if k == 0 {
@@ -263,4 +343,36 @@ impl Rows {
         let p = p.chain(before.end..rank - 1 + q).collect();
         self.push(Op::Permute(p), &[v], None, o)
     }
+}
+
+/// The node `p`, an i32 of one element, and the type of its broadcast if
+/// node `n` of `g` is `where(iota <= broadcast(p), x, fill)` over its last
+/// axis, where the iota may be a broadcast of one along its own last axis:
+/// the mask of attention over a KV cache filled up to position `p`, as
+/// the scheduler finds it.
+fn cache_mask(g: &Graph, n: &Node) -> Option<(NodeId, TensorType)> {
+    let (Op::Where, &[c, ..]) = (&n.op, &n.args[..]) else {
+        return None;
+    };
+    let c = g.node(c);
+    let (Op::Binary(BinaryOp::Le), &[i, b]) = (&c.op, &c.args[..]) else {
+        return None;
+    };
+    let last = n.ty.rank().checked_sub(1)?;
+    let i = g.node(i);
+    let iota = match i.op {
+        Op::Broadcast => g.node(i.args[0]),
+        _ => i,
+    };
+    let own = iota.ty.rank().checked_sub(1)?;
+    let counts = iota.op == (Op::Iota { axis: own })
+        && iota.ty.shape.last() == i.ty.shape.get(last)
+        && i.ty.rank() == n.ty.rank();
+    let b = g.node(b);
+    if !counts || b.op != Op::Broadcast {
+        return None;
+    }
+    let p = b.args[0];
+    let pty = g.ty(p);
+    (pty.dtype == DType::I32 && pty.elems() == 1).then(|| (p, b.ty.clone()))
 }
