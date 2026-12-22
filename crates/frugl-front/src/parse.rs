@@ -8,7 +8,7 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 use crate::lex::{Tok, Token, lex};
 use crate::near::nearest;
-use frugl_ir::DType;
+use frugl_ir::{DType, text};
 
 /// Words that cannot name a constant, variable or parameter. `var` is not
 /// one: it starts a statement only when a name follows, so `let var = ...`
@@ -102,7 +102,7 @@ impl Parser {
     }
 
     fn peek_at(&self, k: usize) -> &Tok {
-        &self.toks[(self.pos + k).min(self.toks.len() - 1)].tok
+        &text::peek_at(&self.toks, self.pos, k).tok
     }
 
     fn span(&self) -> Span {
