@@ -2774,7 +2774,48 @@ as those of `frugl serve` and the greedy replies were the same for all 51
 chats: 31 to a fine-tuned SmolLM2-135M and 10 each to Qwen3-0.6B and
 Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens.
 
-Not checked yet: other versions of Ollama, llama.cpp and LM Studio.
+Not checked yet: other versions of Ollama and LM Studio.
+
+`--check` compares the file with llama.cpp for you. Put llama.cpp's
+`llama-server` on the PATH and add the flag to the export:
+
+```
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf --check
+```
+
+frugl and llama.cpp then write the likeliest reply of up to 40 tokens to the
+same prompts. llama.cpp uses the chat template and the tokenizer in the file
+and its own settings. If all is well the last line is `51 of 51 replies match`.
+If not, the export ends with an error. It names the first token that differs
+and the likely cause: an extra start token, another chat template, other
+merges, a repetition penalty, RoPE scaling or the weights.
+
+47 of the prompts come from the pirate chats. One has a system message, letters
+of other languages and code. Three are long and fill the context of the program
+up to 3000 tokens. `--check my.jsonl` asks your own, in the format of
+[`frugl sample --prompts`](#many-replies-to-a-file-of-prompts). Prompts that do
+not fit the program's context are left out with a note.
+
+Checked with llama.cpp build 13209 of conda-forge on Linux. A correct
+SmolLM2-135M export gave 51 of 51. Qwen3-0.6B gave 21 of 22 and one tie.
+Llama-3.2-1B gave 22 of 22 and 3 of 3 long prompts in a script that compares
+the same way. Five faults put into a file on purpose were all found: an extra
+start token, a repetition penalty, an old chat template, missing RoPE scaling
+and two swapped merges.
+
+Things to know:
+
+- Two tokens can be about as likely. frugl computes in f32 and the file holds
+  f16, so rounding can pick the other one. Such a reply is counted on a line of
+  its own and is no error.
+- frugl asks llama.cpp for replies without thinking and with the date in
+  Llama 3's template, as `frugl chat` writes them. On its own `llama-server`
+  lets Qwen3 think and gives Llama 3.2 today's date.
+- Wrong RoPE scaling shows only in long prompts, so a program with a short
+  context cannot find it.
+- Merges in another order show only if a prompt has text that they cut
+  another way.
+- It checks the GGUF file and not the Modelfile.
 
 Without `--gguf`, `frugl export` writes a folder that `frugl chat` and
 transformers load. When the file holds only the model's tensors under
