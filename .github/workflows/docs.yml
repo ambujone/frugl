@@ -1,14 +1,22 @@
 name: docs
 
-# The checks and tests that read the web page, the README and the other
-# pages. They are all that runs when a change touches only those files, see
-# `paths-ignore` in test.yml. A test that starts to read a page has to run
-# here too.
+# The checks and tests of the web pages, for a change of the pages or of what
+# they are made from. A change of only text (.md) runs no tests. The macOS suite
+# reads the text every night. A test that starts to read a page has to run here
+# too, because test.yml ignores the pages.
 on:
   push:
     branches: [main]
+    paths: &pages
+      - "docs/**"
+      - "examples/**"
+      - "scripts/app-*"
+      - "crates/frugl-cli/src/app/page/**"
+      - ".github/workflows/docs.yml"
+      - "!**.md"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths: *pages
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
