@@ -19,3 +19,6 @@ frugl-plan.workspace = true
 frugl-codegen-c.workspace = true
 frugl-codegen-metal.workspace = true
 frugl-codegen-cuda.workspace = true
+
+[lints]
+workspace = true

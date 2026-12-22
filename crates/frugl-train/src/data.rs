@@ -571,14 +571,17 @@ mod map {
         file: std::fs::File,
     }
 
-    // The mapping is read-only, so it can be shared between threads.
+    // SAFETY: a mapping belongs to the process and not to a thread, so any
+    // thread may read and free it.
     unsafe impl Send for Map {}
+    // SAFETY: a `Map` only ever reads its mapping.
     unsafe impl Sync for Map {}
 
     impl Map {
         /// Maps the header and `tokens` tokens of `width` bytes of `file`,
         /// or gives the file back if the system cannot map it.
         pub fn new(file: std::fs::File, tokens: usize, width: usize) -> Result<Map, std::fs::File> {
+            assert!(width == 2 || width == 4, "a token has 2 or 4 bytes");
             let bytes = super::HEADER + width * tokens;
             let Some(ptr) = sys::map_file(&file, bytes) else {
                 return Err(file);
@@ -623,8 +626,11 @@ mod map {
         }
 
         pub fn tokens(&self) -> super::Ids<'_> {
-            // The header is 1024 bytes and mappings start on a page, so the
-            // tokens are aligned.
+            // SAFETY: `new` mapped the header and `tokens` tokens of `width`
+            // bytes, which stay mapped as long as `self`. The header is 1024
+            // bytes and mappings start on a page, so the tokens are aligned.
+            // frugl never writes to a file that it has mapped. It cannot check
+            // that no other program does during a run.
             unsafe {
                 let start = self.ptr.add(super::HEADER);
                 match self.width {
@@ -637,6 +643,7 @@ mod map {
 
     impl Drop for Map {
         fn drop(&mut self) {
+            // SAFETY: `new` mapped these bytes. Slices of them borrow `self`.
             unsafe { sys::unmap_file(self.ptr, self.bytes) };
         }
     }

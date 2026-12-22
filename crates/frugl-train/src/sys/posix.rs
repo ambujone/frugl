@@ -12,6 +12,7 @@ const RTLD_NOW: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
+#[cfg(not(target_os = "linux"))]
 const MAP_FIXED: c_int = 0x10;
 #[cfg(target_os = "macos")]
 const MAP_ANON: c_int = 0x1000;
@@ -28,6 +29,8 @@ unsafe extern "C" {
         off: i64,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
@@ -37,6 +40,8 @@ unsafe extern "C" {
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
 /// room for it. Its pages take memory only once they are touched.
 pub fn map(bytes: usize) -> *mut u8 {
+    // SAFETY: the system picks the address of a new mapping, so no memory in
+    // use changes.
     let ptr = unsafe {
         mmap(
             std::ptr::null_mut(),
@@ -62,6 +67,7 @@ pub fn map(bytes: usize) -> *mut u8 {
 /// `ptr` and `bytes` must be those of a mapping that [`map`] made and
 /// nothing may use it afterwards.
 pub unsafe fn unmap(ptr: *mut u8, bytes: usize) {
+    // SAFETY: the caller gives a whole mapping that nothing uses any more.
     unsafe { munmap(ptr.cast(), bytes) };
 }
 
@@ -73,8 +79,21 @@ pub unsafe fn unmap(ptr: *mut u8, bytes: usize) {
 /// The `bytes` bytes at `ptr` must be whole pages of a mapping that
 /// [`map`] made and nothing may hold a reference to them.
 pub unsafe fn discard(ptr: *mut u8, bytes: usize) {
-    // Fresh pages mapped over the old ones replace them. If that fails,
-    // the old pages stay until the mapping is freed.
+    // Linux clears the pages in place. If that fails, the old pages stay
+    // until the mapping is freed. A failed `mmap` could leave a hole there,
+    // which another mapping may fill before `unmap` frees the range.
+    #[cfg(target_os = "linux")]
+    {
+        const MADV_DONTNEED: c_int = 4;
+        // SAFETY: the caller gives whole pages of a private mapping without a
+        // file. Nothing refers to them.
+        unsafe { madvise(ptr.cast(), bytes, MADV_DONTNEED) };
+    }
+    // `madvise` does not clear pages on macOS. Fresh pages mapped over the
+    // old ones replace them.
+    // SAFETY: the caller gives whole pages of a mapping of `map` that nothing
+    // refers to, so the new pages replace no other memory.
+    #[cfg(not(target_os = "linux"))]
     unsafe {
         mmap(
             ptr.cast(),
@@ -88,19 +107,27 @@ pub unsafe fn discard(ptr: *mut u8, bytes: usize) {
 }
 
 fn dl_error() -> String {
+    // SAFETY: the call takes nothing.
     let e = unsafe { dlerror() };
     if e.is_null() {
         "unknown error".into()
     } else {
+        // SAFETY: `e` is a C string that stays until this thread calls the
+        // next `dl` function. It is copied before that.
         unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
     }
 }
 
 /// Loads the shared library at `path`, or the one the system finds under
 /// that name. It stays loaded until [`close`].
-pub fn open(path: &Path) -> Result<*mut c_void, String> {
+///
+/// # Safety
+///
+/// The code that the library runs when it is loaded must be sound to run.
+pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
     let c = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| format!("{}: bad path", path.display()))?;
+    // SAFETY: `c` is a C string. The caller vouches for the library.
     match unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) } {
         h if h.is_null() => Err(dl_error()),
         h => Ok(h),
@@ -108,7 +135,12 @@ pub fn open(path: &Path) -> Result<*mut c_void, String> {
 }
 
 /// The address of `name` in a library that [`open`] loaded.
-pub fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
+///
+/// # Safety
+///
+/// `lib` must come from [`open`] and not be closed.
+pub unsafe fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
+    // SAFETY: the caller gives an open library. `name` is a C string.
     match unsafe { dlsym(lib, name.as_ptr()) } {
         f if f.is_null() => Err(dl_error()),
         f => Ok(f),
@@ -122,6 +154,7 @@ pub fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
 /// `lib` must come from [`open`] and nothing of the library may be used
 /// afterwards.
 pub unsafe fn close(lib: *mut c_void) {
+    // SAFETY: the caller gives an open library that nothing uses any more.
     unsafe { dlclose(lib) };
 }
 
@@ -138,6 +171,8 @@ pub fn touch(path: &Path) {
 pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
     use std::os::fd::AsRawFd;
     let fd = file.as_raw_fd();
+    // SAFETY: the file is open. The system picks the address of a new
+    // mapping, so no memory in use changes.
     let ptr = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ, MAP_PRIVATE, fd, 0) };
     // MAP_FAILED is -1.
     (ptr as isize != -1).then_some(ptr.cast_const().cast())
@@ -151,6 +186,7 @@ pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
 /// nothing may use it afterwards.
 #[cfg(unix)]
 pub unsafe fn unmap_file(ptr: *const u8, bytes: usize) {
+    // SAFETY: the caller gives a whole mapping that nothing uses any more.
     unsafe { munmap(ptr.cast_mut().cast(), bytes) };
 }
 

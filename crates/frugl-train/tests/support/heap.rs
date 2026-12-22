@@ -10,8 +10,10 @@ struct Counting;
 static NOW: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+// SAFETY: every call goes on to `System`. Counting does not allocate.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: the caller keeps the rules of `alloc`, which are the same.
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             PEAK.fetch_max(
@@ -23,6 +25,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        // SAFETY: `p` came from `System` with this layout, as `alloc` gave it.
         unsafe { System.dealloc(p, l) };
         NOW.fetch_sub(l.size(), Ordering::SeqCst);
     }
