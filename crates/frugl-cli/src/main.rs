@@ -19,6 +19,7 @@ mod kinds;
 mod partner;
 mod pictures;
 mod right;
+mod score;
 mod serve;
 mod sha256;
 #[cfg(windows)]
@@ -88,6 +89,13 @@ usage:
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
+  frugl score FILE.frugl --load FILE [options]
+                               ask a trained model the questions that were
+                               kept back from its training and count the
+                               right answers, next to those of the model
+                               before training and of always giving the
+                               most common answer. Exits with 0 when it
+                               has counted, also if the count is bad
   frugl chat MODEL [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
                                talk to an instruct model: a Hugging Face
                                model's id, such as
@@ -323,6 +331,34 @@ options for sample:
                                differs a little from bf16
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
+options for score:
+  --load FILE                  the params to score (required), read as by
+                               sample
+  --test FILE                  the questions with their right answers
+                               (default: the program's `val` source): a
+                               .jsonl file of conversations that end with
+                               the right answer, or for a model that
+                               learned from text a .txt file with a
+                               question and its answer on each line
+  --tokenizer FILE             the tokenizer.json of an instruct model
+                               (default: the one next to the model that
+                               the program starts from)
+  -o FILE                      write a JSON line for each question, with
+                               its `line`, `question`, `right`, `given`,
+                               the answer of the model before training as
+                               `untrained`, whether each is correct and
+                               whether the question is `in_training`
+  --no-untrained               do not ask the model before training, which
+                               takes about half the time
+  --data FILE                  the file it was trained on, as for train
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for sample
+  An answer is right if it is the same but for capitals, the spaces
+  around it and a period at its end. JSON objects are compared by their
+  values. A program that learned running text has no right answers, so
+  this prints its loss on the `val` text next to that of a table of
+  letter pairs.
 options for chat:
   --load FILE, --tokenizer FILE
                                the params and the tokenizer.json, as for
@@ -493,13 +529,13 @@ commands:
   check    check a .frugl program or a .fgir graph
   train    train a program and print a sample
   sample   generate text with a trained checkpoint
+  score    count the right answers of a trained model
   chat     talk to an instruct model or a fine-tuned checkpoint
   serve    answer OpenAI chat completions requests with a model
   plan     plan the memory of a training step or of sampling
-  build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
   fit      say whether a Hugging Face model fits in memory
-  lower, print, grad, run, export, encode, download
+  build, lower, print, grad, run, export, encode, download
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
@@ -932,11 +968,12 @@ fn run(args: &[String]) -> Result<(), String> {
             build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
-        "train" | "sample" | "export" if frugl => {
+        "train" | "sample" | "score" | "export" if frugl => {
             let (src, m) = program()?;
             let run = match cmd {
                 "train" => train,
                 "sample" => sample,
+                "score" => score::command,
                 _ => export,
             };
             run(path, &src, &m, &args[2..])
@@ -1023,9 +1060,9 @@ fn parts(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 20] = [
+const COMMANDS: [&str; 21] = [
     "help", "version", "app", "parts", "check", "lower", "print", "grad", "run", "plan", "build",
-    "train", "sample", "chat", "serve", "export", "encode", "new", "fit", "download",
+    "train", "sample", "score", "chat", "serve", "export", "encode", "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.

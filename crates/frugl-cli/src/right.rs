@@ -1,5 +1,7 @@
-//! When the answer of a model is right.
+//! When the answer of a model is right, for `frugl score` and the score of
+//! `frugl app`.
 
+use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role};
 use std::collections::HashMap;
 
@@ -33,6 +35,54 @@ pub fn plain(answer: &str) -> String {
     let answer = answer.trim();
     let answer = answer.strip_suffix('.').unwrap_or(answer);
     answer.to_lowercase()
+}
+
+/// The members of `answer` if it is a JSON object.
+pub fn fields(answer: &str) -> Option<Vec<(String, Json)>> {
+    match Json::parse(answer.trim().as_bytes()) {
+        Ok(Json::Obj(members)) => Some(members),
+        _ => None,
+    }
+}
+
+/// What two answers share if they mean the same: [`plain`], or for a JSON
+/// object its values, whatever the order of its members.
+pub fn meaning(answer: &str) -> String {
+    match fields(answer) {
+        Some(members) => value(&Json::Obj(members)),
+        None => plain(answer),
+    }
+}
+
+/// The text of `v` that is the same for the same value. Its texts are
+/// compared as answers are.
+pub fn value(v: &Json) -> String {
+    match v {
+        Json::Str(s) => quote(&plain(s)),
+        Json::Num(n) => number(n),
+        Json::Arr(items) => {
+            let items: Vec<String> = items.iter().map(value).collect();
+            format!("[{}]", items.join(","))
+        }
+        Json::Obj(members) => {
+            let mut members: Vec<String> = (members.iter())
+                .map(|(name, v)| format!("{}:{}", quote(name), value(v)))
+                .collect();
+            members.sort();
+            format!("{{{}}}", members.join(","))
+        }
+        v => v.tojson(),
+    }
+}
+
+/// The JSON number `n` in one form, so that 12.50 is 12.5 and 3.0 is 3. A
+/// whole number keeps all its digits.
+fn number(n: &str) -> String {
+    match n.parse::<f64>() {
+        Ok(0.0) => "0".into(),
+        Ok(x) if n.contains(['.', 'e', 'E']) && x.is_finite() => x.to_string(),
+        _ => n.into(),
+    }
 }
 
 /// The answer that comes most often in `answers`, where those with the same
@@ -77,6 +127,33 @@ mod tests {
         let long = "x".repeat(LABEL + 1);
         assert!(!are_labels(&[long.as_str(); 20]));
         assert!(!are_labels(&["two\nlines"; 20]));
+    }
+
+    #[test]
+    fn answers_that_mean_the_same_are_right() {
+        for (a, b) in [
+            (" Credit_Report.\n", "credit_report"),
+            (r#"{"a": 1, "b": "X"}"#, "{\"b\":\"x\",\n \"a\":1}"),
+            (
+                r#"{"total": 12.50, "n": 3.0}"#,
+                r#"{"n": 3, "total": 12.5}"#,
+            ),
+            (r#"{"a": {"c": 1, "b": 0.0}}"#, r#"{"a": {"b": 0, "c": 1}}"#),
+        ] {
+            assert_eq!(meaning(a), meaning(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("play", "played"),
+            (r#"{"a": 1}"#, r#"{"a": "1"}"#),
+            (r#"{"a": 1}"#, r#"{"a": 1, "b": null}"#),
+            (r#"{"a": [1, 2]}"#, r#"{"a": [2, 1]}"#),
+            // More digits than a float has.
+            (r#"{"a": 9007199254740993}"#, r#"{"a": 9007199254740992}"#),
+            // Not JSON.
+            (r#"{"a": 1}"#, r#"{"a": 1"#),
+        ] {
+            assert_ne!(meaning(a), meaning(b), "{a} {b}");
+        }
     }
 
     #[test]

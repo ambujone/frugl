@@ -71,8 +71,8 @@ fn command_help_prints_its_options() {
         "/../../examples/tiny/tiny.frugl"
     );
     for cmd in [
-        "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
-        "encode", "new", "fit", "download", "app",
+        "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "score",
+        "export", "encode", "new", "fit", "download", "app",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");
@@ -145,8 +145,16 @@ fn unknown_command_is_a_short_error() {
             "error: unknown command `fly`\nRun `frugl --help` for the commands\n",
         ),
         (
+            &["scroe"],
+            "error: unknown command `scroe`\ndid you mean `score`? Run `frugl --help` for the commands\n",
+        ),
+        (
             &["train"],
             "error: `train` needs a file, see `frugl help train`\n",
+        ),
+        (
+            &["score"],
+            "error: `score` needs a file, see `frugl help score`\n",
         ),
         (
             &["train", "x.frugll"],
@@ -3005,6 +3013,162 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     let out = sample(&["--samples", "2"]);
     let e = String::from_utf8(out.stderr).unwrap();
     assert!(e.contains("--samples and -o are for --prompts FILE"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `frugl score` asks the questions of `val.jsonl` and counts the right
+/// answers, those of the model before training and those of always giving
+/// the most common answer. It says when questions are in the training file
+/// and which ones it cannot ask, and writes every answer to `-o`.
+#[test]
+fn score_counts_the_right_answers_of_a_fine_tune() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-score-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, ck) = (path("tiny.frugl"), path("tiny.ck"));
+    let score = |more: &[&str]| {
+        let args = [
+            &["score", &prog, "--load", &ck, "--backend", "interp"],
+            more,
+        ]
+        .concat();
+        frugl(&args)
+    };
+    let stdout = |more: &[&str]| {
+        let out = score(more);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let chat = |asked: &str, right: &str| {
+        format!(
+            r#"{{"messages": [{{"role": "system", "content": "Be brief."}}, {{"role": "user", "content": "{asked}"}}, {{"role": "assistant", "content": "{right}"}}]}}"#
+        ) + "\n"
+    };
+
+    // Its own `val.jsonl` has the questions of `train.jsonl`. The tokenizer
+    // is the one next to the program.
+    let text = stdout(&[]);
+    assert!(
+        text.starts_with("2 of 2 right\nuntrained model: 0 of 2\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("warning: every test question is also in"),
+        "{text}"
+    );
+    assert!(!text.contains("It learned"), "{text}");
+    let talk = format!("talk to it: frugl chat {prog} --load {ck} --tokenizer ");
+    let last = text.lines().last().unwrap().replace('\'', "");
+    assert!(last.starts_with(&talk), "{text}");
+
+    // One question of the training file in other letters, one that is new
+    // with a wrong answer and one that is too long, after a blank line.
+    let test = path("test.jsonl");
+    let long = "x".repeat(80);
+    let rows = [
+        chat("ping", "Pong."),
+        chat("lake", "no"),
+        "\n".into(),
+        chat(&long, "no"),
+    ];
+    std::fs::write(&test, rows.concat()).unwrap();
+    let train = [chat(" PING ", "pong"), chat("a", "no"), chat("b", "no")];
+    std::fs::write(path("train.jsonl"), train.concat()).unwrap();
+    let out = path("answers.jsonl");
+    let text = stdout(&["--test", &test, "-o", &out]);
+    assert!(
+        text.contains(
+            "test.jsonl:4: not asked and counted as wrong: the question and its answer have "
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Set `T` from 64 to 128 in the program and train again"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n1 of 3 right\nalways \"no\": 2 of 3\nuntrained model: 0 of 3\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("warning: 1 of the 3 test questions is also in"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Without it: 0 of 2 right, always \"no\": 2, untrained model: 0\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "On the questions that are not in the training file no answer is right. It has not \
+             learned the job yet."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .ends_with(" --system 'Be brief.'"),
+        "{text}"
+    );
+    let answers = std::fs::read_to_string(&out).unwrap();
+    let answers: Vec<Json> = (answers.lines())
+        .map(|l| Json::parse(l.as_bytes()).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 3);
+    let text_of = |i: usize, name: &str| answers[i].get(name).and_then(Json::as_str);
+    assert_eq!(text_of(0, "question"), Some("ping"));
+    assert_eq!(text_of(0, "right"), Some("Pong."));
+    assert_eq!(text_of(0, "given"), Some("pong"));
+    assert_eq!(answers[0].get("correct"), Some(&Json::Bool(true)));
+    assert_eq!(answers[0].get("in_training"), Some(&Json::Bool(true)));
+    assert!(text_of(1, "untrained").is_some());
+    assert_eq!(answers[2].get("line").and_then(Json::as_u64), Some(4));
+    assert_eq!(answers[2].get("given"), None);
+
+    let text = stdout(&["--test", &test, "--no-untrained"]);
+    assert!(!text.contains("untrained model"), "{text}");
+
+    // The compiled model gives the same answers.
+    if have_cc() {
+        let c = [
+            "--test",
+            &test,
+            "-o",
+            &out,
+            "--backend",
+            "c",
+            "--portable-gemm",
+        ];
+        stdout(&c);
+        let again = std::fs::read_to_string(&out).unwrap();
+        for (line, was) in again.lines().zip(&answers) {
+            assert_eq!(&Json::parse(line.as_bytes()).unwrap(), was);
+        }
+    }
+
+    let no_answer = path("open.jsonl");
+    std::fs::write(&no_answer, chat("a", "b").replace("assistant", "user")).unwrap();
+    let words = path("words.txt");
+    std::fs::write(&words, "ping > pong\n").unwrap();
+    for (more, want) in [
+        (
+            &["--test", &no_answer][..],
+            "open.jsonl:1: no assistant message",
+        ),
+        (&["--test", &words], "is tested with a .jsonl file"),
+        (&["--test", "no-such.jsonl"], "no-such.jsonl: "),
+        (&["--temperature", "1"], "unknown option `--temperature`"),
+    ] {
+        let out = score(more);
+        assert_eq!(out.status.code(), Some(1), "{more:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(want), "{more:?}: {err}");
+    }
+    let out = frugl(&["score", &prog]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("score needs --load FILE"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

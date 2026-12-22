@@ -211,6 +211,96 @@ fn chat_answers_from_lines() {
     }
 }
 
+fn score(prog: &str, ck: &str, more: &[&str]) -> Output {
+    let args = ["score", prog, "--load", ck, "--backend", "interp"];
+    frugl(&[&args[..], more].concat(), "")
+}
+
+/// `frugl score` asks a model that learned from lines its own lines if there
+/// are no others, and says that this is no test. A question that the model
+/// cannot read is wrong and does not stop the others. A file with CRLF
+/// reads the same.
+#[test]
+fn score_counts_the_right_answers_from_lines() {
+    let d = Dir::new("score-lines");
+    d.write("pairs.txt", PAIRS);
+    let prog = d.tiny(
+        "tiny.frugl",
+        r#"train = lines("pairs.txt", B, T, answer_after = " > ")"#,
+    );
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "150"]);
+    let text = stdout(score(&prog, &ck, &[]));
+    assert!(
+        text.starts_with(
+            "3 of 3 right\nuntrained model: 0 of 3\nThese are the lines it trained on"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nIt learned every line of its file.\n"),
+        "{text}"
+    );
+    let talk = format!("\ntalk to it: frugl chat {prog} --load {ck}\n");
+    assert!(text.replace('\'', "").ends_with(&talk), "{text}");
+
+    let test = d.write(
+        "test.txt",
+        "SEA? > salt\r\n\r\nsea!? > salt\r\nsea sea sea? > salt\r\nday? > pong\r\n",
+    );
+    let text = stdout(score(&prog, &ck, &["--test", &test]));
+    for want in [
+        "test.txt:3: not asked and counted as wrong: this AI never saw \"!\"",
+        "test.txt:4: not asked and counted as wrong: the question and its answer have 19 characters",
+        "\n1 of 4 right\n",
+        "warning: 2 of the 4 test questions are also in ",
+        "(lines 1, 5 of ",
+        "Without them: 0 of 2 right",
+        "It has not learned the job yet.",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let bad = d.write("bad.txt", "sea? > salt\nday? night\n");
+    let run = score(&prog, &ck, &["--test", &bad]);
+    assert!(!run.status.success());
+    let err = stderr(run);
+    assert!(err.contains("bad.txt:2: no \" > \" between"), "{err}");
+}
+
+/// Running text has no right answers, so `frugl score` prints the loss on the
+/// held-out text next to that of a table of letter pairs.
+#[test]
+fn score_of_running_text_is_a_loss() {
+    let d = Dir::new("score-text");
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let read = |name: &str| std::fs::read_to_string(tiny.join(name)).unwrap();
+    d.write("rhymes.txt", &read("rhymes.txt"));
+    d.write("rhymes_val.txt", &read("rhymes_val.txt"));
+    let prog = d.write("tiny.frugl", &read("tiny.frugl"));
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "2"]);
+    let text = stdout(score(&prog, &ck, &[]));
+    let numbers: Vec<f64> = (text.lines().take(3))
+        .map(|l| {
+            let mut words = l.split([' ', ',']);
+            words.find_map(|w| w.parse().ok()).expect(l)
+        })
+        .collect();
+    let [trained, pairs, untrained] = numbers[..] else {
+        panic!("{text}")
+    };
+    // Two steps teach a little and not as much as the pairs know.
+    assert!(pairs < trained && trained < untrained, "{text}");
+    assert!(text.contains("It is no better than the table."), "{text}");
+    let text = stdout(score(&prog, &ck, &["--test", &d.path("rhymes.txt")]));
+    assert!(text.contains("so this is no test"), "{text}");
+    let err = stderr(score(&prog, &ck, &["-o", "x.jsonl"]));
+    assert!(err.contains("is running text"), "{err}");
+    let alone = d.tiny("alone.frugl", r#"train = tokens("rhymes.txt", B, T)"#);
+    let err = stderr(score(&alone, &ck, &[]));
+    assert!(err.contains("keeps none back to test on"), "{err}");
+}
+
 /// The page for coding agents has the program of examples/questions, so an
 /// agent that copies it gets one that compiles and learns.
 #[test]
