@@ -56,6 +56,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 "there is no `&&` or `||`, nest `where` instead, as in `where(a, where(b, p, q), q)`",
             ));
         }
+        if c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            let digits = src[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
+            let text = &src[i..i + 1 + digits];
+            return Err(Diagnostic::new(
+                Span::new(i, i + 1 + digits),
+                format!("a float needs a digit before the point, write `0{text}`"),
+            ));
+        }
         let start = i;
         let tok = if c.is_ascii_alphabetic() || c == b'_' {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -71,9 +79,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
             Tok::Punct(p)
         } else {
             let ch = src[i..].chars().next().unwrap();
+            let hint = match ch {
+                '^' => ", write `x ** 2` for a power",
+                '\'' => ", a string has double quotes",
+                _ => "",
+            };
             return Err(Diagnostic::new(
                 Span::new(i, i + ch.len_utf8()),
-                format!("unexpected character `{ch}`"),
+                format!("unexpected character `{ch}`{hint}"),
             ));
         };
         toks.push(Token {
@@ -104,6 +117,15 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
         *i += 1;
         digits(i);
         float = true;
+    } else if b.get(*i) == Some(&b'.')
+        // `0..L` is a range and `2.sqrt()` a call.
+        && !(b.get(*i + 1)).is_some_and(|c| *c == b'.' || *c == b'_' || c.is_ascii_alphabetic())
+    {
+        let text = &src[start..*i];
+        return Err(Diagnostic::new(
+            Span::new(start, *i + 1),
+            format!("a float needs a digit after the point, write `{text}.0`"),
+        ));
     }
     if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
         let mut j = *i + 1;
