@@ -10,7 +10,7 @@
 
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
-use crate::http::{Foreign, HttpError, Request, read_request, respond};
+use crate::http::{Foreign, HttpError, Request, accept_each, read_request, respond};
 use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
 use crate::pictures::{self, Eyes};
 use crate::train::missing_line;
@@ -85,11 +85,12 @@ pub fn serve(
     let accepts = model.accepts();
     std::thread::scope(|s| {
         s.spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { continue };
+            accept_each(listener.incoming(), |conn| {
                 let queue = queue.clone();
-                s.spawn(move || accept(conn, id, accepts, &queue));
-            }
+                std::thread::Builder::new()
+                    .spawn_scoped(s, move || accept(conn, id, accepts, &queue))
+                    .map(|_| ())
+            });
         });
         let mut kept = Kept {
             rng: Rng(model.seed),

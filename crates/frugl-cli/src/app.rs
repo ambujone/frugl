@@ -16,7 +16,7 @@ mod save;
 mod search;
 
 use crate::fit::{self, Room};
-use crate::http::{Foreign, HttpError, Request, read_request, respond, respond_as};
+use crate::http::{Foreign, HttpError, Request, accept_each, read_request, respond, respond_as};
 use crate::hub;
 use chat::{Chat, Reply};
 use examples::Examples;
@@ -327,10 +327,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
             state.models[i].gguf = gguf;
         }
     });
-    for conn in listener.incoming() {
-        let Ok(conn) = conn else { continue };
-        std::thread::spawn(|| app.accept(conn));
-    }
+    accept_each(listener.incoming(), |conn| {
+        (std::thread::Builder::new().spawn(|| app.accept(conn))).map(|_| ())
+    });
     Ok(())
 }
 

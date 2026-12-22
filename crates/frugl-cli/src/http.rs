@@ -89,6 +89,21 @@ impl HttpError {
     }
 }
 
+/// Passes each connection of `conns` to `start`, which starts a thread for
+/// it. With too many at once the system gives no more files or threads.
+/// Then a connection waits or closes and the server stays.
+pub fn accept_each<T>(
+    conns: impl Iterator<Item = std::io::Result<T>>,
+    mut start: impl FnMut(T) -> std::io::Result<()>,
+) {
+    for conn in conns {
+        if conn.and_then(&mut start).is_err() {
+            // The next try would fail as fast and keep a core busy.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 /// Reads one request from `conn`: its line, its headers and a body of
 /// `Content-Length` bytes. Says to go on first if the client expects it.
 pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, HttpError> {
@@ -122,9 +137,13 @@ pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, H
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
                 .and_then(|_| w.flush());
         }
-        body.resize(length, 0);
-        r.read_exact(body)
+        // The memory grows with what comes, not with what the client says.
+        r.take(length as u64)
+            .read_to_end(body)
             .map_err(|e| HttpError::new(400, format!("reading the request's body: {e}")))?;
+        if body.len() < length {
+            return Err(HttpError::new(400, "the request's body ended early".into()));
+        }
     }
     Ok(request)
 }
@@ -288,6 +307,43 @@ mod tests {
         let (r, _) = read("GET / HTTP/1.1\r\nHOST: a\r\nX: 1\r\nx: 2\r\n\r\n");
         let r = r.unwrap();
         assert_eq!((r.header("host"), r.header("x")), (Some("a"), None));
+    }
+
+    /// A client that says it sends 32 MB and sends none takes no memory.
+    #[test]
+    fn a_body_takes_memory_as_it_comes() {
+        struct Idle(&'static [u8], usize);
+        impl std::io::Read for Idle {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
+        impl Write for Idle {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut conn = Idle(b"POST / HTTP/1.1\r\nContent-Length: 33554432\r\n\r\n", 0);
+        let e = read_request(&mut conn).unwrap_err();
+        assert_eq!(e.message, "the request's body ended early");
+        assert!(conn.1 < 1 << 20, "asked for {} bytes at once", conn.1);
+    }
+
+    #[test]
+    fn a_failed_connection_does_not_stop_the_server() {
+        let full = || std::io::Error::other("full");
+        let mut started = Vec::new();
+        let before = std::time::Instant::now();
+        accept_each([Err(full()), Ok(1), Ok(2), Ok(3)].into_iter(), |c| {
+            started.push(c);
+            if c == 1 { Err(full()) } else { Ok(()) }
+        });
+        assert_eq!(started, [1, 2, 3]);
+        assert!(before.elapsed().as_millis() >= 20);
     }
 
     #[test]
