@@ -4045,7 +4045,7 @@ fn serve_answers_chat_completions() {
     assert!(events[events.len() - 2].contains(usage), "{out}");
     let line = next_line();
     assert!(
-        line.starts_with("request 2: 70 prompt tokens, 46 in the cache, read 24 new one at a time"),
+        line.starts_with("request 2: 70 prompt tokens, 46 in the cache, read 24 new in a prefill"),
         "{line}"
     );
     // The same request again reads only its last token, and the reply is

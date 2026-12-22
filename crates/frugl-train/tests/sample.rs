@@ -944,17 +944,13 @@ fn metal_f16_cache_gives_the_logits_within_rounding() {
     }
 }
 
-/// On Metal, a model whose prefill reads 256 tokens at once also has one
+/// A model whose prefill reads 256 tokens at once also has one
 /// that reads 64, for a short prompt and for the end of a longer one. It
 /// gives the logits of the long prefill alone, within rounding, since the
 /// two run some GEMMs in different kernels. Before each prompt the cache
 /// is filled with other tokens, which attention must not read.
-#[test]
-fn metal_short_prefill_gives_the_logits_of_the_long_one() {
-    if !have_cc() || !have_metal() {
-        eprintln!("skipped, needs `cc` and a Metal device");
-        return;
-    }
+/// Returns whether any logits differ in their bits.
+fn short_prefill_gives_the_logits_of_the_long_one(device: Device) -> bool {
     let edits = [
         ("const maxT = 64;", "const maxT = 256;"),
         ("const T = 64;", "const T = 256;"),
@@ -977,7 +973,7 @@ fn metal_short_prefill_gives_the_logits_of_the_long_one() {
     ];
     let run = |t: &Trainer| {
         let sampler = t
-            .build_sampler(&COptions::default(), Device::Metal, Weights::F32, || {})
+            .build_sampler(&COptions::default(), device, Weights::F32, || {})
             .unwrap();
         t.with_sampler(&sampler, drawn(t), 0, |m, cache| {
             assert!(cache);
@@ -1002,7 +998,47 @@ fn metal_short_prefill_gives_the_logits_of_the_long_one() {
         assert!(off <= 1e-5, "{case:?}: off by {off}");
         differ |= got != want;
     }
+    differ
+}
+
+#[test]
+fn metal_short_prefill() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let differ = short_prefill_gives_the_logits_of_the_long_one(Device::Metal);
     assert!(differ, "the short prefill read no prompt");
+}
+
+/// The C backend has the short prefill too, so a prompt of 17 new tokens is
+/// read in it and not one token at a time.
+#[test]
+fn c_short_prefill() {
+    if !have_cc() {
+        eprintln!("skipped, needs `cc`");
+        return;
+    }
+    short_prefill_gives_the_logits_of_the_long_one(Device::Cpu);
+    let edits = [
+        ("const maxT = 64;", "const maxT = 256;"),
+        ("const T = 64;", "const T = 256;"),
+    ];
+    let t = trainer(SHAKESPEARE, &edits);
+    let mut widths = Vec::new();
+    let mut logits = |feed: Feed| {
+        widths.push(match feed {
+            Feed::Window(w, from) => w.len() - from,
+            Feed::Next(..) => 1,
+        });
+        Ok(vec![1.0; 100])
+    };
+    let mut c = t.context(Device::Cpu);
+    c.append(&[1; 17]);
+    let draw = frugl_train::Draw::new(0.0, 1);
+    c.generate(&mut logits, true, &draw, &[], &mut Rng(0), &mut |_, _| true)
+        .unwrap();
+    assert_eq!(widths, [17]);
 }
 
 /// On Metal, sampling at temperature 0 queues the step of the next token

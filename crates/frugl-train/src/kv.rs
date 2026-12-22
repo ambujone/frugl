@@ -95,8 +95,8 @@ pub struct Kv {
     pub recurrent: bool,
 }
 
-/// The tokens that the short prefill of a GPU reads at once: one tile of
-/// rows of the Metal backend's GEMM.
+/// The tokens that the short prefill reads at once: one tile of rows of
+/// the Metal backend's GEMM.
 pub const SHORT: usize = 64;
 
 /// What the names of the states of a [`Kv::recurrent`] model start with
