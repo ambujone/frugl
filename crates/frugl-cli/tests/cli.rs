@@ -5301,6 +5301,10 @@ fn new_job_labels_trains_and_answers() {
         contents(&job.join("val.jsonl")),
     );
     assert_eq!((train.len(), val.len()), (103, 20));
+    // Each label has its share of them, so the most common answer is as
+    // common there as in the file.
+    let kept = |label: &str| val.iter().filter(|c| c[2] == label).count();
+    assert_eq!((kept("cat"), kept("dog")), (10, 10));
     let system = std::fs::read_to_string(job.join("system.txt")).unwrap();
     assert!(system.ends_with("The labels: cat, dog, owl.\n"), "{system}");
     for c in train.iter().chain(&val) {

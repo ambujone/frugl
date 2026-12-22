@@ -550,8 +550,8 @@ fn label_table(rows: &[Row]) -> Vec<String> {
 }
 
 /// The rows to keep back. One that asks the same as another is never among
-/// them, as the model learns the other. A label keeps half its rows or more
-/// for training.
+/// them, as the model learns the other. Each label has about the same share
+/// of them as of all rows, and keeps half its rows or more for training.
 fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
     let mut asked: HashMap<String, usize> = HashMap::new();
     let mut of_label: HashMap<&str, usize> = HashMap::new();
@@ -562,18 +562,22 @@ fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
     let n = rows.len();
     let most = (n / 10).max(KEPT.0.min(n / 5)).min(KEPT.1);
     let once = (0..n).filter(|&i| asked[&rows[i].key.to_lowercase()] == 1);
-    let mut kept = HashSet::new();
-    let mut taken: HashMap<&str, usize> = HashMap::new();
-    for i in shuffled(once.collect()) {
-        let label = rows[i].answer.as_str();
-        let taken = taken.entry(label).or_default();
-        if kept.len() == most || o.job == Job::Labels && 2 * (*taken + 1) > of_label[label] {
-            continue;
+    let mut once = shuffled(once.collect());
+    if o.job == Job::Labels {
+        // How far into its label each row is, so that the first ones of all
+        // rows have as much of every label.
+        let mut taken: HashMap<&str, usize> = HashMap::new();
+        let mut part = vec![0.0; n];
+        for &i in &once {
+            let label = rows[i].answer.as_str();
+            let taken = taken.entry(label).or_default();
+            part[i] = (*taken as f64 + 0.5) / of_label[label] as f64;
+            *taken += 1;
         }
-        *taken += 1;
-        kept.insert(i);
+        once.retain(|&i| part[i] < 0.5);
+        once.sort_by(|&a, &b| part[a].total_cmp(&part[b]));
     }
-    kept
+    once.into_iter().take(most).collect()
 }
 
 /// The system message of a job on rows that have none.
