@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 mod tools;
 
 mod common;
-use common::{numbers, tensors, value};
+use common::{check_gradient, numbers, tensors, value};
 
 const CONFIG: &str = include_str!("muse_glimmer_config.json");
 const GOLDEN: &str = include_str!("muse_glimmer_golden.json");
@@ -339,13 +339,12 @@ fn loss_and_gradients_match_transformers() {
     assert!(off < 1e-6 && worst < 1e-4);
 }
 
-/// Each gradient against central differences of the forward loss in f64,
-/// up to 24 entries of each tensor, with the model's own params frozen and
-/// with all of them trained. The queries are normalized and scaled, so the
+/// Each gradient against central differences of the forward loss in f64, with
+/// the model's own params frozen and with all of them trained. The queries are normalized and scaled, so the
 /// loss curves more than that of a Llama and the step is smaller: the error
 /// of the differences falls with its square.
 ///
-/// Every entry takes two forward passes, so the model has only two layers of
+/// Each tensor takes 12 forward passes, so the model has only two layers of
 /// each kind and the rows are short, though longer than the window.
 #[test]
 fn gradients_match_central_differences() {
@@ -385,27 +384,7 @@ fn gradients_match_central_differences() {
             let Some(name) = s.name.strip_prefix("m.") else {
                 continue;
             };
-            let base = env.get(g, g.lookup(name).unwrap()).unwrap();
-            let n = base.data.len();
-            let eps = 3e-6;
-            let mut probe = env.clone();
-            let mut loss = |c: usize, delta: f64| {
-                let mut x = base.clone();
-                x.data[c] += delta;
-                probe.set(g, name, x).unwrap();
-                t.forward(&probe, &batch).unwrap().0
-            };
-            for c in (0..n.min(24)).map(|k| k * n / n.min(24)) {
-                let numeric = (loss(c, eps) - loss(c, -eps)) / (2.0 * eps);
-                let err = (grad.data[c] - numeric).abs();
-                let most = 1e-6 * grad.data[c].abs().max(numeric.abs()) + 1e-8;
-                assert!(
-                    err <= most,
-                    "{name}[{c}]: {} against {numeric}",
-                    grad.data[c]
-                );
-                worst = worst.max(err);
-            }
+            worst = worst.max(check_gradient(&t, &batch, &env, name, &grad.data, 3e-6));
             assert!(grad.data.iter().any(|&x| x.abs() > 1e-7), "{name}");
             checked += 1;
         }
