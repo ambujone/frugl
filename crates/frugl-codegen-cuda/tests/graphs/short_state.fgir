@@ -1,0 +1,18 @@
+// short_state: scans whose state has two rows. A thread keeps both in an
+// array of its own and gcc turns so short an array into variables.
+input k: f32[3,12,2]
+input x: f32[3,12,8]
+input gate: f32[3,12]
+
+%k = input(k) : f32[3,12,2]
+%x = input(x) : f32[3,12,8]
+%gate = input(gate) : f32[3,12]
+%ga = abs(%gate) : f32[3,12]
+%g = neg(%ga) : f32[3,12]
+%e = decay_solve(%k, %k, %x, %g) : f32[3,12,8]
+%y = decay_mul(%k, %k, %e, %g) : f32[3,12,8]
+%er = decay_solve(%k, %k, %x, %g, reverse) : f32[3,12,8]
+
+output e = %e
+output y = %y
+output er = %er
