@@ -187,6 +187,53 @@ model without training it, run
 `frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`
 ([on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl)).
 
+## From a data file to a model
+
+`frugl new` with `--job` goes from a file of examples to a folder that is ready
+to train. You write no program:
+
+```
+frugl new tickets.csv --job labels -o tickets
+```
+
+It checks the rows, writes the program with sizes that fit them and prints the
+commands that train the model, score it and ask it.
+
+| `--job` | What the model learns | The file |
+|---|---|---|
+| `labels` | sorts a text into one label of a list | a text and its label in each row |
+| `fields` | pulls fields out of a text and answers with a JSON object | a text and a column for each field |
+| `answers` | answers questions or talks in your style | a question and its answer in each row or whole conversations |
+| `tiny` | a tiny model from nothing, with no download | short questions with fixed answers or a text to continue |
+
+**The file.** A table (CSV) names its columns in the first line. A JSONL file has
+one object on each line, with the same names as keys, or one conversation as in
+[Fine-tuning on conversations](#fine-tuning-on-conversations). For `tiny` a
+`.txt` file also works: one question and its answer on each line with ` > `
+between them. If frugl cannot tell which column is which, name them with
+`--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
+times to pick the fields.
+
+**The checks.** Each problem comes with its line: an empty text, a broken line, a
+cell too many, the same text with two labels. Repair the file or add `--skip-bad`
+to leave those rows out. frugl leaves out repeated rows and writes labels that
+differ only in capitals or spaces the same way. For `labels` it prints how many
+rows each label has. The share of the most common one is the score to beat.
+
+**The rows kept back.** About a tenth of the rows, from 20 to 200, go to
+`val.jsonl` for the score. The same file always gives the same ones and the model
+never learns them. That goes for facts too: put a fact that the model has to know
+in several rows with other words. A `tiny` model learns every row, since it knows
+nothing but its file.
+
+**The length.** `T` comes from the longest row. A row of more than 1,024 tokens is
+left out. frugl then says which lines those are and which `--context` reads them.
+
+The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
+takes another model's id or directory. The model learns with the instruction in
+`system.txt` of the folder, so ask it with the same one, as the printed command
+does. Type `/reset` before each new text or the last ones count too.
+
 ## Training in the browser
 
 ```
