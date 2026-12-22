@@ -389,7 +389,8 @@ fn score_chats(
             )
         )
     });
-    let next = saved_command("chat", files.program, opts.load, &o) + &system_option(&chats);
+    let next = saved_command("chat", files.program, opts.load, &o)
+        + &system_option(chats.iter().map(|c| &c.messages[..]));
     let asked = prompts.iter().map(Option::is_some).collect();
     let answers = Answered {
         pairs,
@@ -527,6 +528,10 @@ fn more_training(src: &str, m: &Module, files: &Files, opts: &Options, o: &Commo
         if let Some(path) = path {
             again += &format!(" {name} {}", shell_arg(&path.display().to_string()));
         }
+    }
+    // Plain Windows has no --detach.
+    if !cfg!(windows) {
+        again += " --detach";
     }
     let steps = m.train.as_ref().and_then(|t| t.steps).unwrap_or(0) as usize;
     let steps = match steps {
