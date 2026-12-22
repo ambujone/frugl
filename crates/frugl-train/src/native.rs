@@ -385,6 +385,9 @@ pub struct Sampler {
     /// The prefill and next-token graphs on rows, if the models run
     /// several rows at once ([`Trainer::build_row_sampler`]).
     rows: Option<Kv>,
+    /// The graphs on rows and their prefill and next-token models, if they
+    /// run beside the models of one row ([`Trainer::build_serving_sampler`]).
+    beside: Option<(Kv, Vec<KernelProgram>)>,
     /// Bytes of the arena: a header, the params, the KV cache and the
     /// larger transient memory of the models, as [`crate::plan_sampling`]
     /// plans them.
@@ -404,6 +407,29 @@ pub struct Sampler {
     /// it.
     pub overlap: bool,
     lib: Library,
+}
+
+impl Sampler {
+    /// The models of one row that sampling runs: without the greedy and
+    /// draw models unless their steps may be queued ahead.
+    fn feeding_models(&self) -> &[KernelProgram] {
+        // The greedy and draw models are the last ones and the only ones
+        // without inputs.
+        let feeding = (self.models.iter().skip(2))
+            .filter(|p| p.inputs.is_empty())
+            .count();
+        match self.overlap {
+            true => &self.models[..],
+            false => &self.models[..self.models.len() - feeding],
+        }
+    }
+
+    /// The rows that run at once beside the models of one row, or 1.
+    pub fn rows(&self) -> usize {
+        self.beside
+            .as_ref()
+            .map_or(1, |(kv, _)| kv.step.inputs[0].ty.shape[0])
+    }
 }
 
 /// The memory of a training step with models that sample several rows at
@@ -449,6 +475,7 @@ const SORTED: &str = "frugl_train_sorted";
 const SHORT: &str = "frugl_train_short";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
+const SHORT_ROWS: &str = "frugl_train_short_rows";
 const ONCE: &str = "frugl_train_once";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does, and a step
@@ -464,7 +491,7 @@ const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 /// [`Trainer::f16_matmuls`]).
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
-        PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
+        PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS => Widen::F16,
         n if n != STEP && !CUTS.contains(&n) => Widen::F32,
         _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
         _ => Widen::F16Step,
@@ -708,7 +735,7 @@ impl Trainer {
         weights: Weights,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
-        self.build_models(opts, device, weights, None, compiling)
+        self.build_models(opts, device, weights, None, None, compiling)
     }
 
     /// As [`Trainer::build_sampler`], with models that run `rows` rows at
@@ -728,7 +755,28 @@ impl Trainer {
             return self.build_sampler(opts, device, weights, compiling);
         }
         let kv = self.row_graphs(rows)?;
-        self.build_models(opts, device, weights, Some(kv), compiling)
+        self.build_models(opts, device, weights, Some(kv), None, compiling)
+    }
+
+    /// As [`Trainer::build_sampler`], with models that run `rows` rows at
+    /// once beside the others, for [`Trainer::with_rows`]. They read the
+    /// same params, and their caches and working memory come after all
+    /// the memory of the others, so either can run without changing what
+    /// the other's cache holds. Without them for fewer than 2 rows, a
+    /// recurrent model or one that reads pictures.
+    pub fn build_serving_sampler(
+        &self,
+        opts: &COptions,
+        device: Device,
+        weights: Weights,
+        rows: usize,
+        compiling: impl FnOnce(),
+    ) -> Result<Sampler, String> {
+        let kv = match rows {
+            0 | 1 => None,
+            _ => self.row_graphs(rows).ok(),
+        };
+        self.build_models(opts, device, weights, None, kv, compiling)
     }
 
     fn build_models(
@@ -737,6 +785,7 @@ impl Trainer {
         device: Device,
         weights: Weights,
         rows: Option<Kv>,
+        beside: Option<Kv>,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
         check_device(device)?;
@@ -772,9 +821,16 @@ impl Trainer {
             models.push(g);
             layouts.push(plan.layout);
         }
+        let beside = match beside {
+            Some(kv) => Some(self.plan_beside(kv, &models, &layouts, device.target(), weights)?),
+            None => None,
+        };
         let names = sampler_names(&models);
         let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
-        let (lib, cached, _) = load(opts, device, false, programs, compiling)?;
+        let row_models = (beside.iter())
+            .flat_map(|(_, models, layouts)| ROWS.iter().zip(models).zip(layouts))
+            .map(|((&n, p), l)| (n, p, l));
+        let (lib, cached, _) = load(opts, device, false, programs.chain(row_models), compiling)?;
         // A greedy or draw model with a kernel that runs in C cannot queue
         // steps.
         let queues = |name| {
@@ -792,7 +848,13 @@ impl Trainer {
             })
         });
         let mut arena_bytes = 0;
-        for (name, _) in sampler_names(&models) {
+        let row_names =
+            (beside.iter()).flat_map(|(_, models, _)| ROWS[..models.len()].iter().copied());
+        for name in sampler_names(&models)
+            .into_iter()
+            .map(|n| n.0)
+            .chain(row_names)
+        {
             // SAFETY: the generated header declares this type and the function
             // only returns a constant.
             let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
@@ -801,12 +863,49 @@ impl Trainer {
         Ok(Sampler {
             models,
             rows,
+            beside: beside.map(|(kv, models, _)| (kv, models)),
             arena_bytes,
             cached,
             device,
             overlap,
             lib,
         })
+    }
+
+    /// The prefill, next-token and short prefill models of `kv`, graphs on
+    /// rows, for [`Trainer::build_serving_sampler`]: their programs for
+    /// `target` and their layouts, which put the params where those of `models`, which
+    /// `layouts` lay out, are and the rest after all the memory of
+    /// `models`.
+    fn plan_beside(
+        &self,
+        kv: Kv,
+        models: &[KernelProgram],
+        layouts: &[Layout],
+        target: Target,
+        weights: Weights,
+    ) -> Result<(Kv, Vec<KernelProgram>, Vec<Layout>), String> {
+        let dtypes = crate::sample::stored_dtypes(&self.fwd, &self.kv, weights);
+        let mut at = layouts[0].clone();
+        at.persistent_bytes = (models.iter().zip(layouts))
+            .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l))
+            .max()
+            .unwrap_or(0);
+        let program = |g: &Graph| {
+            let g = crate::sample::stored(g, weights, &dtypes);
+            let (p, _, mut plan) = prepare(&g, target).map_err(|e| e.to_string())?;
+            share(&models[0], &at, &p, &mut plan.layout)?;
+            Ok::<_, String>((p, plan.layout))
+        };
+        let mut planned = vec![program(&kv.prefill)?, program(&kv.step)?];
+        if let Some(short) = &kv.short {
+            planned.push(program(short)?);
+        }
+        for (p, layout) in &planned[1..] {
+            same_cache(&planned[0].0, &planned[0].1, p, layout)?;
+        }
+        let (models, layouts) = planned.into_iter().unzip();
+        Ok((kv, models, layouts))
     }
 
     /// Fails unless the first persistent tensors of `p` are the params of
@@ -860,16 +959,44 @@ impl Trainer {
             return Err("internal error: the sampler runs several rows at once".into());
         }
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
-        // The greedy and draw models are the last ones and the only ones
-        // without inputs.
-        let feeding = (sampler.models.iter().skip(2))
-            .filter(|p| p.inputs.is_empty())
-            .count();
-        let models = match sampler.overlap {
-            true => &sampler.models[..],
-            false => &sampler.models[..sampler.models.len() - feeding],
+        with_models(
+            &sampler.lib,
+            sampler.device,
+            sampler.feeding_models(),
+            self,
+            &arena,
+            f,
+        )
+    }
+
+    /// As [`Trainer::with_sampler`] with a sampler that
+    /// [`Trainer::build_serving_sampler`] built, and `f` also gets the
+    /// models that run several rows at once beside the others, if it has
+    /// them. Their caches start empty.
+    pub fn with_rows<R>(
+        &self,
+        sampler: &Sampler,
+        params: impl Into<Params>,
+        seed: u64,
+        f: impl FnOnce(&mut Logits, bool, Option<&mut RowModels>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let Some((kv, models)) = &sampler.beside else {
+            return self.with_sampler(sampler, params, seed, |logits, cache| {
+                f(logits, cache, None)
+            });
         };
-        with_models(&sampler.lib, sampler.device, models, self, &arena, f)
+        let arena = self.sampler_arena(sampler, params.into(), seed)?;
+        let models: Vec<_> = ROWS.iter().copied().zip(models).collect();
+        let mut rows = RowModels::new(&sampler.lib, sampler.device, kv, &models, &arena)?;
+        let models = sampler.feeding_models();
+        with_models(
+            &sampler.lib,
+            sampler.device,
+            models,
+            self,
+            &arena,
+            |logits, cache| f(logits, cache, Some(&mut rows)),
+        )
     }
 
     /// Generates text for every `Sampling` of `s` with `sampler`, which
@@ -1198,30 +1325,75 @@ fn on_rows<R>(
     arena: &Rc<Arena>,
     f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
 ) -> Result<R, String> {
-    let [(pre_name, pre_p), (next_name, next_p)] = models;
-    let mut pre = Model::new(lib, device, pre_name, pre_p, arena, TOKENS)?;
-    let mut next = Model::new(lib, device, next_name, next_p, arena, TOKENS)?;
-    pre.clear_states(pre_p);
-    let outs = [pre.logits()?, next.logits()?];
-    let mut logits = |feeds: Feeds| {
-        let m = match feeds {
+    let mut rows = RowModels::new(lib, device, kv, &models, arena)?;
+    f(&mut |feeds| rows.logits(feeds))
+}
+
+/// The names of the prefill, step and short prefill models on rows.
+const ROWS: [&str; 3] = [PREFILL_ROWS, NEXT_ROWS, SHORT_ROWS];
+
+/// The prefill, step and short prefill models of [`Kv::rows`], which run
+/// several rows at once, each with its own KV cache, in an arena that
+/// holds the params.
+pub struct RowModels<'a> {
+    kv: &'a Kv,
+    /// Each model and where it gives its logits: the prefill, the step and
+    /// the short prefill, if there is one.
+    models: Vec<(Model<'a>, usize)>,
+}
+
+impl<'a> RowModels<'a> {
+    /// The named prefill, step and short prefill `models` of `lib`, those
+    /// of `kv`, in `arena`, with empty caches.
+    fn new(
+        lib: &'a Library,
+        device: Device,
+        kv: &'a Kv,
+        models: &[(&'static str, &KernelProgram)],
+        arena: &Rc<Arena>,
+    ) -> Result<RowModels<'a>, String> {
+        let mut out = Vec::new();
+        for &(name, p) in models {
+            let m = Model::new(lib, device, name, p, arena, TOKENS)?;
+            let logits = m.logits()?;
+            out.push((m, logits));
+        }
+        out[0].0.clear_states(models[0].1);
+        Ok(RowModels { kv, models: out })
+    }
+
+    /// The rows that run at once.
+    pub fn rows(&self) -> usize {
+        self.kv.step.inputs[0].ty.shape[0]
+    }
+
+    /// Runs the models on what each row is fed and gives the logits of
+    /// each row's next token, one row after another. The short prefill
+    /// reads the windows when no row reads more tokens than it does at
+    /// once.
+    pub fn logits(&mut self, feeds: Feeds) -> Result<Vec<f64>, String> {
+        let k = match feeds {
             Feeds::Windows(w) => {
-                for (idx, pos) in row_chunks(kv, w) {
-                    pre.run_tokens(&idx, &pos, 0, None)?;
+                let most = w.iter().map(|(w, from)| w.len() - from).max().unwrap_or(0);
+                let (k, width) = match self.models.get(2) {
+                    Some(_) if most <= crate::kv::SHORT => (2, crate::kv::SHORT),
+                    _ => (0, self.kv.chunk),
+                };
+                for (idx, pos) in row_chunks(width, w) {
+                    self.models[k].0.run_tokens(&idx, &pos, 0, None)?;
                 }
-                0
+                k
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                next.run_tokens(&idx, &pos, 0, None)?;
+                self.models[1].0.run_tokens(&idx, &pos, 0, None)?;
                 1
             }
         };
-        let out = [&pre, &next][m].output_data(outs[m]);
-        Ok(out.iter().map(|&v| v as f64).collect())
-    };
-    f(&mut logits)
+        let (m, out) = &self.models[k];
+        Ok(m.output_data(*out).iter().map(|&v| v as f64).collect())
+    }
 }
 
 /// The models of [`Kv`] in one arena, which holds the params and the KV

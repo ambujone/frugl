@@ -60,7 +60,7 @@ impl Draw {
 
     /// Draws a token from `logits` with `rng`. Each token drawn at a
     /// temperature above 0 takes one value of `rng`.
-    pub(crate) fn pick(&self, logits: &[f64], rng: &mut Rng) -> usize {
+    pub fn pick(&self, logits: &[f64], rng: &mut Rng) -> usize {
         if self.temperature == 0.0 {
             return pick(logits, 0.0, rng);
         }
@@ -211,6 +211,11 @@ impl Context {
 
     pub fn tokens(&self) -> &[u32] {
         &self.tokens
+    }
+
+    /// The tokens a reply draws from.
+    pub fn classes(&self) -> usize {
+        self.classes
     }
 
     /// How many of the tokens the model's cache holds.
