@@ -1288,6 +1288,37 @@ fn row_graphs_give_the_logits_of_each_row_alone() {
     }
 }
 
+/// Attention on rows stops at the last position of all rows, as that of
+/// one row stops at its position: each GEMM of the step and the prefills
+/// of one row that stops at a limit stops at one on rows too.
+#[test]
+fn attention_on_rows_stops_at_the_last_position() {
+    let limits = |g: &Graph, target| {
+        let p = frugl_sched::schedule_for(g, target).unwrap();
+        let mut n = [0, 0];
+        for k in &p.kernels {
+            if let KernelBody::Gemm(g) = &k.body {
+                n[0] += g.n_limit.is_some() as usize;
+                n[1] += g.k_limit.is_some() as usize;
+            }
+        }
+        n
+    };
+    for t in [tiny(), llama(), qwen2(), gemma3()] {
+        let kv = t.kv.as_ref().unwrap();
+        let rows = kv.rows(3).unwrap();
+        for target in [Target::Cpu, Target::Gpu] {
+            let short = kv.short.iter().zip(&rows.short);
+            let pairs = [(&kv.step, &rows.step), (&kv.prefill, &rows.prefill)];
+            for (one, on_rows) in pairs.into_iter().chain(short) {
+                let want = limits(one, target);
+                assert!(want[0] > 0 && want[1] > 0, "{target:?}");
+                assert_eq!(limits(on_rows, target), want, "{target:?}");
+            }
+        }
+    }
+}
+
 /// The step and the prefill write only the slots of the positions they
 /// read into the cache, in place, in f32 and in f16, one row alone and on
 /// rows: one iteration for each element of a slot of each token of each
