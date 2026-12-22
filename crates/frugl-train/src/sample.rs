@@ -788,6 +788,19 @@ pub trait Predict {
         crate::pictures::show(&mut None, pictures)
     }
 
+    /// Copies the state after the tokens fed so far to `slot`, in place of
+    /// what it held. Only a recurrent model with a KV cache has such a
+    /// state, and any other gives false. The rest of the cache is not
+    /// copied, so a copy is of use as long as the tokens before it stay.
+    fn save(&mut self, _slot: usize) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Puts back the state that [`Predict::save`] copied to `slot`.
+    fn restore(&mut self, slot: usize) -> Result<(), String> {
+        Err(format!("internal error: no state was saved in slot {slot}"))
+    }
+
     /// Generates up to `steps` tokens with a model that keeps a KV cache:
     /// feeds `token` at position `pos`, and then each new token at the
     /// position after. Each new token is drawn from the first `classes`
