@@ -50,7 +50,7 @@ pub use chat::{
     message_of, parse_chats, parse_prompts, read_chats, read_prompts, template_text, tools_of,
 };
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
+pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData, reads_tokens};
 pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,
     read_data, write_tokens,
