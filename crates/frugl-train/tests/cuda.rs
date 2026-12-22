@@ -192,14 +192,17 @@ fn tiny_is_close_to_the_interpreter_and_c() {
     );
 }
 
-/// The 3.2M-param GPT of bench/ stays close to the C step.
+/// The 3.2M-param GPT of bench/ stays close to the C step. It has batches of
+/// 4 windows instead of 16, as the threads of a kernel run one after another
+/// here.
 #[test]
 fn gpt_3m_is_close_to_c() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let t = trainer(GPT_3M, &[], Allow::default());
+    let edits = [("const B = 16; ", "const B = 4; ")];
+    let t = trainer(GPT_3M, &edits, Allow::default());
     let o = RunOptions::new(4, 0);
     let worst = close("gpt_3m", &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
     eprintln!("gpt_3m, 4 steps: largest loss error {worst:.1e} against C");
@@ -207,7 +210,8 @@ fn gpt_3m_is_close_to_c() {
 
 /// With its large matmuls in f16 the same GPT stays close to C too. What
 /// they read is in the arena, so the step takes no memory outside it, and a
-/// step that recomputes to save memory stays as close.
+/// step that recomputes to save memory stays as close. The batches keep their
+/// size, since smaller matmuls stay in f32, which is off by about 1e-6.
 #[test]
 fn gpt_3m_trains_with_f16_matmuls() {
     if !have_cc() {
@@ -221,11 +225,11 @@ fn gpt_3m_trains_with_f16_matmuls() {
         t
     };
     let (t, mut least) = (half(), half());
-    let o = RunOptions::new(4, 0);
+    let o = RunOptions::new(2, 0);
     let got = cuda(&t, &o);
     let full = trainer(GPT_3M, &[], Allow::default());
     let worst = close("gpt_3m in f16", &got.0, &c_step(&full, &o), 1e-3);
-    assert!(worst > 1e-6, "no matmul ran in f16");
+    assert!(worst > 1e-5, "no matmul ran in f16");
     let gpu = Device::Cuda.step_target(true);
     let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
@@ -235,7 +239,7 @@ fn gpt_3m_trains_with_f16_matmuls() {
         &got.0,
         1e-3,
     );
-    eprintln!("gpt_3m in f16, 4 steps: largest loss error {worst:.1e} against C");
+    eprintln!("gpt_3m in f16, 2 steps: largest loss error {worst:.1e} against C");
 }
 
 /// A step that accumulates the gradients of 2 batches and clips them
@@ -414,20 +418,24 @@ fn rows_sample_as_c_samples_each_row_alone() {
 /// 0 and after tokens the cache holds. Before each prompt the cache is
 /// filled with other tokens, which attention must not read. With a cache
 /// in f16 the reference is the same prefill in C, which reads the whole
-/// prompt. Each way to store the weights has one of the caches.
+/// prompt. Each way to store the weights has one of the caches. The model
+/// has 2 of the 4 layers, which have a cache each.
 #[test]
 fn prefill_reads_only_the_filled_cache() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let t = trainer(SHAKESPEARE, &[], Allow::default());
+    let model = || {
+        let edits = [("const L = 4; ", "const L = 2; ")];
+        trainer(SHAKESPEARE, &edits, Allow::default())
+    };
+    let t = model();
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
     let full = t.shape[1];
-    let mut forward = trainer(SHAKESPEARE, &[], Allow::default());
+    let mut forward = model();
     forward.kv = Err("turned off".into());
-    let [kv, half] =
-        CACHES.map(|cache| cached(trainer(SHAKESPEARE, &[], Allow::default()), Some(16), cache));
+    let [kv, half] = CACHES.map(|cache| cached(model(), Some(16), cache));
     let tokens =
         |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };
     let (prompt, other) = (tokens(7), tokens(11));

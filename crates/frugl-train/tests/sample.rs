@@ -812,7 +812,9 @@ fn long_prompts_sample_as_the_forward_model(model: fn() -> Trainer, chunk: usize
 
 #[test]
 fn long_prompts_of_shakespeare_in_c() {
-    long_prompts_sample_as_the_forward_model(shakespeare, 16, Device::Cpu);
+    // Half the layers, so that `cc` has half the work.
+    let model = || trainer(SHAKESPEARE, &[("const L = 4; ", "const L = 2; ")]);
+    long_prompts_sample_as_the_forward_model(model, 16, Device::Cpu);
 }
 
 #[test]
