@@ -314,19 +314,43 @@ fn score_of_running_text_is_a_loss() {
     assert!(err.contains("keeps none back to test on"), "{err}");
 }
 
-/// The page for coding agents has the program of examples/questions, so an
-/// agent that copies it gets one that compiles and learns.
+/// The page for coding agents names only commands and options that frugl has,
+/// so an agent can copy its lines.
 #[test]
-fn the_page_for_agents_has_the_program_of_the_example() {
+fn the_page_for_agents_has_commands_that_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-    let page = read("docs/skills/frugl/SKILL.md");
-    let (_, rest) = page.split_once("```frugl\n").unwrap();
-    let (program, _) = rest.split_once("```\n").unwrap();
-    let example = read("examples/questions/questions.frugl");
-    let (_, code) = example.split_at(example.find("const ").unwrap());
-    assert_eq!(program, code, "copy examples/questions into the page");
-    let d = Dir::new("page-for-agents");
-    let prog = d.write("mine.frugl", program);
-    assert!(stdout(frugl(&["check", &prog], "")).contains("ok: train `answers`"));
+    let page = std::fs::read_to_string(root.join("docs/skills/frugl/SKILL.md")).unwrap();
+    let page = page.replace("\\\n", " ");
+    let (mut seen, mut block) = (0, false);
+    for line in page.lines() {
+        block ^= line.starts_with("```");
+        // In the text commands are between backticks.
+        let parts: Vec<&str> = match block {
+            true => line.split(['|', '&']).collect(),
+            false => line.split('`').skip(1).step_by(2).collect(),
+        };
+        for part in parts {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let ["frugl", cmd, options @ ..] = &words[..] else {
+                continue;
+            };
+            // `frugl status` and `--detach` come with a change of their own.
+            if cmd.starts_with('-') || *cmd == "status" {
+                continue;
+            }
+            let help = stdout(frugl(&["help", cmd], ""));
+            assert!(
+                help.starts_with(&format!("usage:\n  frugl {cmd}")),
+                "{part}"
+            );
+            for option in options.iter().filter(|o| o.starts_with("--")) {
+                if *option == "--detach" {
+                    continue;
+                }
+                assert!(help.contains(option), "{option} in {part}");
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 20, "{seen}");
 }

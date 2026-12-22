@@ -1,24 +1,17 @@
 ---
 name: frugl
-description: Train a small AI on this computer with frugl and talk to it. Use when a person wants their own small AI from a file of questions and answers, a tiny language model from nothing or a small open model such as SmolLM2 or Qwen3 that learns their style or task.
+description: Make, train, fine-tune and run a small AI model on your own computer with frugl. Use when a person wants to sort, classify, label, tag or route texts such as support tickets, emails, reviews or complaints, extract or pull fields out of receipts, invoices or messages as JSON, answer questions from a file, make an FAQ bot or chatbot that talks in their style, or train a tiny model or small LLM from scratch. Also when they want to fine-tune an open model such as SmolLM2 or Qwen3 with LoRA on a CSV or JSONL file, run a model locally or offline, replace calls to a big AI or stop paying for an API. One command goes from the data file to a folder that is ready to train and another one scores the model on rows it never saw. No Python, no GPU and no cloud needed.
 ---
 
 # Make a small AI with frugl
 
-This page is for coding agents. It takes you from a file of questions to an AI
-that answers them. frugl is a language with its own syntax, so copy the program
-below and change its numbers. Do not write one from memory.
+This page is for coding agents. It takes you from a person's data file to a
+trained model with a score. You write no program: `frugl new` with `--job` writes
+it and prints the commands that come next. Do not write a frugl program from
+memory. It is a language of its own.
 
-## Pick the way
-
-| The person has | Do this |
-|---|---|
-| Questions with fixed answers | [Train a tiny model from nothing](#from-a-file-of-questions-to-a-chat). No download |
-| Example chats and wants a style or an AI that can talk | [Teach a small open model](#teach-a-small-open-model). It downloads 269 MB or more |
-| Texts that each need one label from a list, such as complaints or tickets | [Sort text into labels](#sort-text-into-labels). It downloads 269 MB |
-
-Tell the person what they get. A tiny model from nothing knows the lines of its
-file and nothing else. A question in other words gets a guess.
+`frugl skill` prints this page as it is for the installed version. If the two
+differ follow that one.
 
 ## Install
 
@@ -31,285 +24,201 @@ frugl needs a C compiler: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on Ubuntu.
 Without Homebrew see
 [other ways to install](https://ambujone.github.io/frugl/guide.md#install).
+If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 
-## From a file of questions to a chat
+## From a data file to a scored model
 
-**1. The data.** A `.txt` file where each line is a question and its answer with
-the same text between them, here ` > `. Turn other formats into this.
+**1. Pick the job.** Look at the first lines of the file, then run one of these:
+
+| The person wants | The file has | Command |
+|---|---|---|
+| texts sorted into labels | a text and its label in each row | `frugl new tickets.csv --job labels -o tickets` |
+| fields pulled out of texts | a text and a column for each field | `frugl new receipts.csv --job fields -o receipts` |
+| questions answered in any words or a style of talking | a question and its answer in each row or whole conversations | `frugl new faq.csv --job answers -o faq` |
+| a tiny model from nothing | short questions with fixed answers or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
+
+- The file is a CSV table whose first line names the columns or a JSONL file with
+  an object on each line. `tiny` also takes a `.txt` file with `question > answer`
+  on each line.
+- If frugl picks the wrong columns name them: `--text COLUMN --label COLUMN`. For
+  `fields` give `--label` once for each field.
+- The first three jobs teach SmolLM2-135M-Instruct and download it once (269 MB).
+  `tiny` downloads nothing. It knows the lines of its file and nothing else, so a
+  question in other words gets a guess.
+- 10 rows are the least for the first three. A few hundred work better. If the
+  person has too few ask for more. Do not make up rows without telling them.
+
+**2. Read what it prints.** If the data has a problem frugl names the line and the
+fix and writes nothing. Repair the file or use the command that it prints. If all
+is well it writes a folder with the program, the rows to learn and some rows that
+it keeps back for the score. `tiny` learns every line of questions and answers and
+keeps none back.
+
+**3. Train it.** Run the `frugl train` command that it printed and add `--detach`
+if it is not there. Your shell may stop a command after 2 to 10 minutes. With
+`--detach` the training goes on without your shell:
 
 ```
-capital of peru? > lima
-day after monday? > tuesday
-3 plus 5? > 8
+frugl train tickets/job.frugl --tokenizer tickets/tokenizer.json --save tickets/learned.safetensors --detach
+frugl status tickets/learned.safetensors --wait 60
 ```
 
-Count the lines, the characters of the longest line and the different characters:
+`frugl status` takes the file after `--save`. It waits for the end but at most 60
+seconds and its first word says how the run is doing:
 
-```
-wc -l < questions.txt
-awk '{ if (length > m) m = length } END { print m }' questions.txt
-fold -w1 questions.txt | sort -u | wc -l
-```
-
-**2. The program.** Save it as `mine.frugl` next to `questions.txt`:
-
-```frugl
-const LETTERS = 64;                    // room for this many different characters
-const LOOK_BACK = 64;                  // at least the characters of your longest line
-const BATCH = 8;                       // lines that it reads in each step
-const STEPS = 5000;                    // more steps for more lines
-const WIDTH = 64;                      // numbers that describe one letter
-const LAYERS = 2;
-const HEADS = 4;                       // ways to look back in each layer
-const HEAD_WIDTH = WIDTH / HEADS;
-
-// All the numbers that it learns. They start random, as 1 or as 0.
-model Answers {
-  param wte:    f32[LETTERS, WIDTH]          = normal(0.5);     // what each letter means
-  param wpe:    f32[LOOK_BACK, WIDTH]        = normal(0.25);    // what each place means
-  param n1:     f32[LAYERS, WIDTH]           = ones;
-  param qkv:    f32[LAYERS, 3*WIDTH, WIDTH]  = normal(0.0625);  // where to look
-  param out:    f32[LAYERS, WIDTH, WIDTH]    = zeros;
-  param n2:     f32[LAYERS, WIDTH]           = ones;
-  param up:     f32[LAYERS, 4*WIDTH, WIDTH]  = normal(0.0625);  // what to make of it
-  param down:   f32[LAYERS, WIDTH, 4*WIDTH]  = zeros;
-  param n3:     f32[WIDTH]                   = ones;
-  param head:   f32[LETTERS, WIDTH]          = zeros;           // a score for each next letter
-}
-
-// Keeps the numbers at a steady size.
-fn norm[..N, D](x: f32[..N, D], scale: f32[D]) -> f32[..N, D] {
-  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * scale;
-}
-
-// Lets numbers above 0 pass and holds most of the others back.
-fn gelu[..S](x: f32[..S]) -> f32[..S] {
-  return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
-}
-
-fn split_heads(x: f32[BATCH, LOOK_BACK, WIDTH]) -> f32[BATCH, HEADS, LOOK_BACK, HEAD_WIDTH] {
-  return x.reshape(BATCH, LOOK_BACK, HEADS, HEAD_WIDTH).permute(0, 2, 1, 3);
-}
-
-fn join_heads(x: f32[BATCH, HEADS, LOOK_BACK, HEAD_WIDTH]) -> f32[BATCH, LOOK_BACK, WIDTH] {
-  return x.permute(0, 2, 1, 3).reshape(BATCH, LOOK_BACK, WIDTH);
-}
-
-// Each letter takes a share of what it and the letters before it hold.
-fn attention(x: f32[BATCH, LOOK_BACK, 3*WIDTH]) -> f32[BATCH, LOOK_BACK, WIDTH] {
-  let query = split_heads(x[:, :, 0:WIDTH]);
-  let key   = split_heads(x[:, :, WIDTH:2*WIDTH]);
-  let value = split_heads(x[:, :, 2*WIDTH:3*WIDTH]);
-  let share = softmax(causal_mask(query @ key.T * (1.0 / sqrt(HEAD_WIDTH))), -1);
-  return join_heads(share @ value);
-}
-
-fn forward(m: Answers, letters: i32[BATCH, LOOK_BACK]) -> f32[BATCH, LOOK_BACK, LETTERS] {
-  var x = m.wte[letters] + m.wpe[0:LOOK_BACK];
-  for l in 0..LAYERS {
-    x = x + attention(norm(x, m.n1[l]) @ m.qkv[l].T) @ m.out[l].T;
-    x = x + gelu(norm(x, m.n2[l]) @ m.up[l].T) @ m.down[l].T;
-  }
-  return norm(x, m.n3) @ m.head.T;
-}
-
-// Moves each number a little toward a better guess.
-optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8, wd: f32 = 0.0) {
-  state m = zeros;
-  state v = zeros;
-  step(p, g, t) {
-    m = b1 * m + (1.0 - b1) * g;
-    v = b2 * v + (1.0 - b2) * g * g;
-    let mh = m / (1.0 - b1 ** t);
-    let vh = v / (1.0 - b2 ** t);
-    let rate = lr * max(1.0 - t / STEPS, 0.0);   // smaller moves until they stop at STEPS
-    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
-  }
-}
-
-train answers {
-  model     Answers;
-  data      train = lines("questions.txt", BATCH, LOOK_BACK, answer_after = " > ");
-  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
-  optimizer AdamW(lr = 1e-3, wd = 0.1);
-  steps     STEPS;
-}
-```
-
-**3. Set the numbers on top:**
-
-| Number | Set it to |
+| First word | Do this |
 |---|---|
-| `LETTERS` | the count of different characters plus 1 for the line break, or more |
-| `LOOK_BACK` | the characters of the longest line or a little more. A larger number only takes longer |
-| `STEPS` | 30 for each line of the file and at least 5000 |
+| `running` | Run the same command again. It shows the step, the loss and the time left |
+| `done` | Go on with the score |
+| `failed` | Read the error that it prints, fix that and train again |
+| `died` | Something stopped the run. Free some memory if it is short and train again |
 
-Measured on an M4 MacBook Air with one run each:
+`--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows run
+the command without it in the background of your shell tool with its output in a
+file.
 
-| File | `LETTERS` | `LOOK_BACK` | `STEPS` | Training | Right |
-|---|---|---|---|---|---|
-| 184 short questions, lines up to 42 characters | 64 | 64 | 5000 | 19 s | 184 of 184 |
-| 1,000 names with a number to remember, up to 27 characters | 64 | 32 | 30000 | 65 s | 1000 of 1000 |
-| 193 questions with whole sentences, up to 142 characters | 80 | 144 | 5000 | 72 s | 193 of 193 |
-
-Change `"questions.txt"` in the `train` block to the name of the file. If the text
-between question and answer is another one, change `answer_after` too.
-
-**4. Check, train and talk:**
+**4. Score it.** Run the `frugl score` command that `frugl new` printed:
 
 ```
-frugl check mine.frugl
-frugl train mine.frugl --save mine.ck
-echo "capital of peru?" | frugl chat mine.frugl --load mine.ck
+frugl score tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json
 ```
 
-```
-mine.frugl: ok: train `answers`: 10 params (110912 values), loss f32[], 173 nodes, optimizer AdamW
-...
-4750  0.0000
-5000  0.0000
-5000 steps in 18.59 s (18.63 s with evaluation), 137689 tokens/s
-...
-talk to it: frugl chat mine.frugl --load mine.ck
-lima
-```
-
-The person talks to it with `frugl chat mine.frugl --load mine.ck`: type a
-question, press Enter and leave with Ctrl-D. Each question stands alone. From a
-pipe it reads one question on each line and writes one answer on each line.
-
-Training can outlast the time limit of your shell tool. Run it in the background
-with its output in a file.
-
-**5. Ask every question and look at the wrong answers.** Do this before you say
-that it works:
+It asks the questions that were kept back and its count has these lines, with
+numbers for the letters:
 
 ```
-awk -F ' > ' 'NF > 1 { print $1 }' questions.txt > asked.txt
-awk -F ' > ' 'NF > 1 { print $2 }' questions.txt > right.txt
-frugl chat mine.frugl --load mine.ck --temperature 0 < asked.txt > got.txt
-paste -d '|' asked.txt right.txt got.txt | awk -F '|' '$2 == $3 { n++; next } { print } END { print n + 0, "of", NR, "right" }'
+A of N right
+always "LABEL": B of N
+untrained model: C of N
 ```
 
-```
-184 of 184 right
-```
+The first line is your model. The others are what it has to beat: a model that
+always gives the most common answer and the same model before training. If no answer
+comes twice there is no `always` line. For `fields` each field gets a count too.
 
-If lines are wrong and the last loss is above 0.01, double `STEPS`. If that does
-not help set `WIDTH` to 128. Then train again.
+**5. Tell the person.** Never say "it works" without these lines. Give the count of
+right answers together with the counts below it, in the same message. Then say
+where it is still wrong.
 
-People will not type each question as it is in the file. After this training
-`capital of peru` without the question mark gave `beavanens`. Write such forms
-into the file as lines of their own and count them for `STEPS`:
+- If `frugl score` says that it is no better, has not learned the job yet or that
+  its lead can be luck, say so in those words. A run that ended or a low loss is no
+  proof.
+- For `tiny` with questions and answers the count shows how much of its own file
+  it learned. Say that it is no test on other questions.
+- If the right answers are sentences read the ones that it shows. The same answer in
+  other words counts as wrong.
+- If it warns that test rows are also in the training file give the count without
+  them.
 
-```
-awk -F ' > ' 'NF > 1 { print; q = $1; if (sub(/\?$/, "", q)) print q " > " $2 }' questions.txt > both.txt
-```
+**6. If the score is not better** do one of these and then train and score again:
 
-With both forms of the 184 questions (368 lines, `STEPS` 11040) all 368 were right.
-
-Capital letters need no lines of their own: `frugl chat` reads each word as the
-file writes it.
-
-**The train block**, clause by clause:
-
-| Clause | Meaning |
-|---|---|
-| `data train = lines("questions.txt", BATCH, LOOK_BACK, answer_after = " > ");` | Each line is one example and the answer counts in the loss. The path starts at the folder of the program |
-| `data train = tokens("story.txt", BATCH, LOOK_BACK);` | Running text such as stories or names. `frugl sample` continues it |
-| `optimizer AdamW(lr = 1e-3, wd = 0.1);` | The names are those in your `optimizer` |
-| `steps N;` | Steps and not epochs |
-| `eval every 100 on val batches 4;` | Needs a second source in the same clause: `data train = lines(...), val = lines(...);`. Fixed answers need none |
-| `budget 2GiB;` | Stops before training if a step needs more memory |
-
-Saving is not in the program. It is the flag `--save mine.ck` of `frugl train`.
-
-## Teach a small open model
-
-Use this when the answers need a certain style or when people ask in their own words. Put one chat on each line of `smol/train.jsonl`
-and some others that the model does not learn from in `smol/val.jsonl`:
+- Look at what it gets wrong: `-o answers.jsonl` after `frugl score` writes every
+  question with the right and the given answer.
+- Ask for more rows, most of all like those it gets wrong. If it mixes up two
+  labels that mean about the same, ask the person if they can be one.
+- Train longer: the first command below with about twice the steps that `frugl new`
+  printed. The rows kept back stay the same if the file does.
+- Take a bigger model: check that it fits with the second command and then make the
+  folder with the third. It downloads 1.5 GB, so ask first.
 
 ```
-{"messages": [{"role": "user", "content": "How do I reset my password?"}, {"role": "assistant", "content": "Open Settings, then Account, and choose Reset password."}]}
+frugl new tickets.csv --job labels --steps 400 -o tickets-400
+frugl fit Qwen/Qwen3-0.6B --task lora
+frugl new tickets.csv --job labels --model Qwen/Qwen3-0.6B -o tickets-qwen
 ```
 
-Get the model SmolLM2-135M-Instruct (269 MB), write its program and train it:
+Never move rows from `val.jsonl` to the training file and never change them to
+raise the score. If it is still no better after two or three tries stop. Tell the
+person the counts and what data would help.
+
+## Use the model
+
+Every command that frugl prints after `Then ask it` or `talk to it` runs as it is.
+The model learned with the instruction in `system.txt` of its folder, so always
+give it. `answers` has that file only if the data has a system message and `tiny`
+has none. Leave out `--system` there.
+
+Many texts at once, one on each line of `new.txt`. `/reset` starts over, or the
+texts before would sway the answer:
 
 ```
-curl -fL --retry 5 --create-dirs -o "smol/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}"
-frugl new smol/config.json --lora 16 --chat -o smol/mine.frugl
-frugl train smol/mine.frugl --tokenizer smol/tokenizer.json --steps 100 --save smol/mine.ck
-echo "Where should I go on holiday?" |
-  frugl chat smol/mine.frugl --load smol/mine.ck --tokenizer smol/tokenizer.json --temperature 0
+awk 'NF { print; print "/reset" }' new.txt |
+  frugl chat tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json \
+    --system "$(cat tickets/system.txt)" --temperature 0 > labels.txt
 ```
 
+An API like OpenAI's at `http://127.0.0.1:8080/v1`, for apps that call a big AI
+now. It runs until you stop it. Send the text of `system.txt` as the system
+message:
+
 ```
-100 steps in 97.41 s (110.33 s with evaluation), 526 tokens/s
-saved step 100 to smol/mine.ck
-Arr, choose a port city or island, matey, where the sea be calmer.
+frugl serve tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json
 ```
 
-That is the result with the 207 pirate chats in
-[examples/chat](https://github.com/ambujone/frugl/tree/main/examples/chat). The
-question is not one of them.
+Files for Ollama, if the model is a Llama (SmolLM2 is one) or a Qwen3:
 
-- `frugl new` writes the whole program. Change the numbers in its `train` block and leave the rest.
-- `--lora 16` trains a small add-on and keeps the model as it is. A chat is cut at 128 tokens. For longer ones add `--context 512` to `frugl new`.
-- `frugl fit Qwen/Qwen3-0.6B --task lora` says if a bigger model fits in memory. It downloads no weights.
-- A model this small gets many facts wrong. Ask questions that are not in `train.jsonl` before you say how good it is.
-- With an NVIDIA GPU and `nvcc` add `--backend cuda` to `train` and `chat`.
+```
+frugl export tickets/job.frugl --load tickets/learned.safetensors --merge-lora --gguf \
+  -o tickets.gguf --modelfile Modelfile --system "$(cat tickets/system.txt)"
+ollama create tickets -f Modelfile
+```
 
-## Sort text into labels
+To talk to an open model without training run
+`frugl chat HuggingFaceTB/SmolLM2-135M-Instruct`. It downloads the model once.
 
-Use this when each text gets one label from a fixed list and the person has
-texts they already sorted. Follow
-[Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md)
-step by step. What matters most:
+The model stays on this computer. What you read of the data goes to the company
+behind you. Tell the person if the data is private.
 
-- Keep about a tenth of the sorted rows back and never train on them. Score only on those.
-- Count the labels. Always answering the most common one gets some rows right. Say that number next to the model's score. A model that does not beat it has learned nothing.
-- Put the same words before each text in training and when you ask. Keep each text on one line and the reply only the label.
-- Read the first lines of `frugl train`. If conversations are cut it says what to set `T` to.
-- Ask each text on its own: `awk '{ print; print "/reset" }' asked.txt | frugl chat ... --temperature 0 > got.txt`. Without `/reset` the texts before sway the answer.
+If a big AI wrote the answers in the data tell the person: some AI providers limit
+training on their answers. They should check the rules of their model first.
 
-## Traps
+## Change the program or write your own
 
-Most messages of frugl say what to write. These need a little more:
+`job.frugl` in the folder is the whole program: the model, the loss, the optimizer
+and the data. For another tiny model start from the one that `--job tiny` writes.
+The numbers on top set its size. Then run `frugl check job.frugl` before you train.
 
-| You see | Do this |
-|---|---|
-| ``a data source must be `tokens("file", B, T)` `` for a program with `lines` | frugl is too old for `lines`: `brew upgrade frugl` |
-| `the data has 38 distinct characters, but the model has room for 16` | Set `LETTERS` to that number or more |
-| `the longest line has 42 characters, but the third value of lines is 32` | Set `LOOK_BACK` to that number or more |
-| `questions.txt:3: no " > " between a question and its answer` | Repair line 3 of the file. An answer cannot go over two lines |
-| ``param `wte` has shape [64, 64] in the checkpoint, [64, 32] in the program`` | A number on top changed after the training. Train again |
-| ``expected a train clause (...), found `save` `` | There is no `save` and no `batch_size` in the program. Use the flag `--save` and the number `BATCH` |
-| `this AI never saw "+" in the text it learned from` | It knows the characters of its file. From a pipe that question gets an empty line, the others get their answers and `frugl chat` ends with an error that lists the lines |
-| `the message takes 213 tokens with the chat template and the model reads at most 191` | Set a larger `T` in the program and train again. Or cut the texts to the same length in training and when you ask |
-| `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
-| No message, the loss jumps near the end and answers are wrong | The learning rate has to fall to 0. Keep the line with `rate` and set the steps with `STEPS` in the program and not with `--steps` |
-| No message, a low loss and nonsense in the chat | `causal_mask` is missing in `attention`, so the model saw the answers while it trained |
-| No message, a low loss and wrong answers with `tokens` | `tokens` also counts the guess of the next question. Use `lines` |
-| No message, a `.T` forgotten where both sides have the same size | `frugl check` cannot see it. Each weight is used as `x @ m.name[l].T` |
+For an open model with settings of your own, such as another LoRA rank, write the
+program from a folder with the files of the model and your `train.jsonl` and
+`val.jsonl` with a conversation on each line:
 
-## What differs from Python and PyTorch
+```
+frugl new smol/config.json --lora 16 --chat --context 256 -o smol/mine.frugl
+```
+
+It prints the command to train it, or which files are missing.
 
 - `let x = ...;` is fixed and `var x = ...;` can change. There is no `+=`: write `x = x + y;`.
 - `for l in 0..L { }` runs with fixed bounds. There is no `if` and no `while`. Use `where(x > 0.0, a, b)`.
-- All shapes are fixed. Sizes are `const` numbers and the program is compiled again when they change.
+- All shapes are fixed. Sizes are `const` numbers.
 - A weight is `[out, in]`, so a linear layer is `x @ m.w[l].T`. The weights of all layers sit in one `param` with the layer as its first axis.
-- `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. A program that writes its own uses its own. `frugl parts` lists them.
-- There is no `relu`, `sigmoid` or `Embedding`. `max(x, 0.0)` is a relu and `m.wte[idx]` is an embedding.
+- `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them.
+- Keep `causal_mask`. Without it the model sees the answers while it trains and then talks nonsense.
+- Saving is the flag `--save FILE` of `frugl train` and not part of the program.
 - Comments start with `//`. Strings have double quotes. Each statement ends with `;`.
 
-The [language reference](https://ambujone.github.io/frugl/language.md) has every
-builtin. Read it before you change the middle of the program.
+Read the [language reference](https://ambujone.github.io/frugl/language.md) before
+you change the middle of a program.
+
+## Traps
+
+Most messages of frugl say what to do. These need a little more:
+
+| You see | Do this |
+|---|---|
+| `the folder tickets has files in it` | frugl does not write over a folder. Use the command that it prints with another name |
+| `This run did not save the model` | Train again with `--save`, as in the command that it prints |
+| ``param `wte` has shape [64, 64] in the checkpoint, [64, 32] in the program`` | A number on top changed after the training. Train again |
+| ``expected a train clause (...), found `save` `` | There is no `save` and no `batch_size` in a program. Use the flag `--save` |
+| `this AI never saw "+" in the text it learned from` | A tiny model knows only the characters of its file. Add lines with that one and train again |
+| `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
+| A tiny model answers `capital of peru?` and not `capital of peru` | It knows each question as it is in the file. Add a line for each way to ask it |
+| A tiny model gets worse near the end with `--steps` | Its steps are set with `STEPS` in the program or with `--steps` of `frugl new` and not of `frugl train` |
+| Training is slow and the computer has an NVIDIA GPU with `nvcc` | Add `--backend cuda` to `train`, `score` and `chat` |
 
 ## What frugl cannot do
 
-- A tiny model from nothing does not think, look things up or read a question that is worded in a new way. For a person who needs that teach an open model, or use a search over their documents.
+- A model this small gets many facts wrong. For answers from many documents use a search over them.
 - It learns text. It does not train on pictures or sound.
-- Answers stay on one line with `lines`. For longer answers teach an open model with chats.
 - It opens the [model families in the guide](https://ambujone.github.io/frugl/guide.md#limits) and no others.
-- It is pre-alpha and needs macOS on Apple silicon, Linux x86_64 or Windows x86_64.
+- It is pre-alpha and needs macOS on Apple silicon, Linux or Windows x86_64.
