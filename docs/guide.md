@@ -2593,11 +2593,14 @@ ollama create pirate -f Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
 
-GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, and Qwen3.
-It writes the matrices in f16 and the norms in f32, under llama.cpp's
+GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5 and
+Qwen3. It writes the matrices in f16 and the norms in f32, under llama.cpp's
 names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 Exported without a fine-tune, SmolLM2-135M-Instruct gives the same
 tensors, tokens and merges, byte for byte, as Ollama's `smollm2:135m`.
+Qwen2.5-0.5B-Instruct gives the same 290 tensors, tokens and merges, byte
+for byte, as `convert_hf_to_gguf.py`. In llama.cpp on a Linux CPU it
+continued two prompts with the same 40 greedy tokens as `frugl sample`.
 
 `--modelfile` writes the Modelfile that `ollama create` reads. It has the chat
 format that `frugl chat` uses and the same temperature, 0.2. `--system TEXT`

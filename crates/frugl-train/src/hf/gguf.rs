@@ -1,6 +1,6 @@
 //! GGUF files, which llama.cpp, Ollama and LM Studio read: a Hugging Face
-//! Llama or Qwen3 model as one file, with its config, tokenizer and chat
-//! template, as llama.cpp's `convert_hf_to_gguf.py` writes it with
+//! Llama, Qwen2.5 or Qwen3 model as one file, with its config, tokenizer and
+//! chat template, as llama.cpp's `convert_hf_to_gguf.py` writes it with
 //! `--outtype f16`.
 //!
 //! A GGUF file of version 3 holds, little-endian: the magic `GGUF`, the
@@ -15,8 +15,8 @@
 //! vectors f32 as llama.cpp keeps them. A matrix with a value too large for
 //! f16 stays f32. llama.cpp turns the pairs of channels `(i, i + R)` of a
 //! Llama head where Hugging Face's Llama turns `(2i, 2i + 1)`, so the rows
-//! of each head of `q_proj` and `k_proj` are reordered to match. Qwen3
-//! turns the same pairs in both. The tokenizer must be a byte-level BPE,
+//! of each head of `q_proj` and `k_proj` are reordered to match. Qwen2.5 and
+//! Qwen3 turn the same pairs in both. The tokenizer must be a byte-level BPE,
 //! which llama.cpp calls `gpt2`, and llama.cpp picks its pre-tokenizer by
 //! name.
 
@@ -87,7 +87,7 @@ fn metadata(dir: &Path, tokenizer: bool) -> Result<(Config, Metadata), String> {
 /// What [`read`] gives for `config`, a `config.json`, and llama.cpp's name
 /// of its architecture.
 fn model(config: &Json) -> Result<(Config, &'static str), String> {
-    let supported = "GGUF export supports llama and qwen3 models";
+    let supported = "GGUF export supports llama, qwen2 and qwen3 models";
     if super::gemma3::is_gemma3(config) {
         return Err(format!("the model is Gemma3ForCausalLM. {supported}"));
     }
@@ -103,6 +103,7 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
     let c = read(config)?;
     let arch = match c.arch {
         Arch::Llama => "llama",
+        Arch::Qwen2 => "qwen2",
         Arch::Qwen3 => "qwen3",
         a => return Err(format!("the model is {}. {supported}", a.hf_name())),
     };
@@ -278,13 +279,16 @@ fn special_tokens(tk: &Tokenizer, path: &Path, config: &Json) -> Result<[Option<
     }))
 }
 
-/// The names of the tensors of a layer in Hugging Face's Llama and Qwen3,
-/// after `model.layers.N.`, and in llama.cpp, after `blk.N.`.
-const LAYER: [(&str, &str); 11] = [
+/// The names of the tensors of a layer in Hugging Face's Llama, Qwen2.5 and
+/// Qwen3, after `model.layers.N.`, and in llama.cpp, after `blk.N.`.
+const LAYER: [(&str, &str); 14] = [
     ("input_layernorm.weight", "attn_norm.weight"),
     ("self_attn.q_proj.weight", "attn_q.weight"),
     ("self_attn.k_proj.weight", "attn_k.weight"),
     ("self_attn.v_proj.weight", "attn_v.weight"),
+    ("self_attn.q_proj.bias", "attn_q.bias"),
+    ("self_attn.k_proj.bias", "attn_k.bias"),
+    ("self_attn.v_proj.bias", "attn_v.bias"),
     ("self_attn.o_proj.weight", "attn_output.weight"),
     ("self_attn.q_norm.weight", "attn_q_norm.weight"),
     ("self_attn.k_norm.weight", "attn_k_norm.weight"),
@@ -312,6 +316,8 @@ fn model_tensors<'a, 'b: 'a>(
         "self_attn.k_proj.weight" => Some((vec![kv, d], llama.then_some(kv_heads))),
         "self_attn.v_proj.weight" => Some((vec![kv, d], None)),
         "self_attn.o_proj.weight" => Some((vec![d, q], None)),
+        "self_attn.q_proj.bias" => c.biases().then(|| (vec![q], None)),
+        "self_attn.k_proj.bias" | "self_attn.v_proj.bias" => c.biases().then(|| (vec![kv], None)),
         "self_attn.q_norm.weight" | "self_attn.k_norm.weight" => {
             c.qk_norm().then(|| (vec![hs], None))
         }
@@ -964,6 +970,38 @@ mod tests {
     }
 
     #[test]
+    fn writes_a_qwen2_model_with_its_biases_and_rows_as_they_are() {
+        let config = r#"{"architectures": ["Qwen2ForCausalLM"], "hidden_size": 8,
+            "intermediate_size": 6, "num_attention_heads": 2, "num_key_value_heads": 1,
+            "num_hidden_layers": 1, "rms_norm_eps": 1e-06, "rope_theta": 1000000,
+            "max_position_embeddings": 64, "tie_word_embeddings": true, "vocab_size": 8,
+            "use_sliding_window": false}"#;
+        let dir = model_dir("qwen2", config);
+        let mut list = hf_model([8, 8, 6, 8, 4, 4], false, true);
+        let path = dir.join("model.gguf");
+        assert_eq!(
+            write_gguf(&path, &dir, &hf_tensors(&list)).unwrap_err(),
+            "the model has no tensor `model.layers.0.self_attn.q_proj.bias`"
+        );
+        for (name, n) in [("q", 8), ("k", 4), ("v", 4)] {
+            let bias = (0..n).map(|i| i as f32 + 0.5).collect();
+            let name = format!("model.layers.0.self_attn.{name}_proj.bias");
+            list.push((name, vec![n], bias));
+        }
+        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        let f = parse(&std::fs::read(&path).unwrap());
+        assert_eq!(f.get("general.architecture"), &Value::Str("qwen2".into()));
+        assert_eq!(f.get("qwen2.block_count"), &Value::U32(1));
+        assert_eq!(f16s(&f.tensor("blk.0.attn_q.weight").3), list[2].2);
+        assert_eq!(f16s(&f.tensor("blk.0.attn_k.weight").3), list[3].2);
+        for (name, want) in [("q", &list[11]), ("k", &list[12]), ("v", &list[13])] {
+            let bias = f.tensor(&format!("blk.0.attn_{name}.bias"));
+            assert_eq!((&bias.1[..], bias.2), (&[want.1[0] as u64][..], 0));
+            assert_eq!(f32s(&bias.3), want.2);
+        }
+    }
+
+    #[test]
     fn other_models_and_tensors_are_refused() {
         let error = |name: &str, config: &str, list: &[(String, Vec<usize>, Vec<f32>)]| {
             let dir = model_dir(name, config);
@@ -972,9 +1010,9 @@ mod tests {
             e
         };
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
-        let qwen2 = LLAMA.replace("LlamaForCausalLM", "Qwen2ForCausalLM");
-        assert!(error("qwen2", &qwen2, &list).ends_with(
-            "the model is Qwen2ForCausalLM. GGUF export supports llama and qwen3 models"
+        let mistral = LLAMA.replace("LlamaForCausalLM", "MistralForCausalLM");
+        assert!(error("mistral", &mistral, &list).ends_with(
+            "the model is MistralForCausalLM. GGUF export supports llama, qwen2 and qwen3 models"
         ));
         let mut lora = list.clone();
         lora.push(("q_lora_a".into(), vec![2], vec![0.0; 2]));
