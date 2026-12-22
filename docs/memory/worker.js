@@ -20,7 +20,7 @@ const enc = (s) => [...s].map((c) => ids.get(c));
 const dec = (r) => r.map((k) => chars[k - 1]).join("");
 const pause = () => new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = ok; c.port2.postMessage(0); });
 
-// The same seed gives the same order of lessons.
+// The same seed gives the same order.
 function random(a) {
   return () => {
     a = (a + 0x6d2b79f5) | 0;
@@ -57,30 +57,43 @@ function answer(questions) {
   });
 }
 
+// Gives the numbers from 0 to n - 1 in a shuffled order, over and over.
+function shuffled(n, rand) {
+  let order = [];
+  return () => {
+    if (!order.length) {
+      order = [...Array(n).keys()];
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    }
+    return order.pop();
+  };
+}
+
 // Fills the batch. Each row starts at the start of a lesson.
 function batch(next) {
   const idx = ints(net.idx_ptr(), B * T), tgt = ints(net.tgt_ptr(), B * T);
   for (let i = 0; i < B; i++) {
-    const row = [0];
-    while (row.length <= T) row.push(...next(), 0);
+    const row = next();
     for (let j = 0; j < T; j++) { idx[i * T + j] = row[j]; tgt[i * T + j] = row[j + 1]; }
   }
 }
 
 // Starts an AI that knows nothing. Gives the rows of its lessons one after the other, shuffled by the seed.
-// A lesson with `copies` 3 counts three times. also: questions without a lesson that it can be asked too.
-function begin(lessons, seed, also = []) {
-  chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).concat(also).join(""))];
+// A lesson with `copies` 2 counts twice. also: questions without a lesson that it can be asked too.
+// line: a lesson that takes the place of up to MOST rows, one for each of its copies, in every round. The lessons of these
+// rows are left out, so all other rows are the same with the line, with fewer copies of it and without it.
+const MOST = 3;
+function begin(lessons, seed, also = [], line = null) {
+  const text = (l) => l.q + " > " + l.a;
+  chars = [...new Set(lessons.concat(line ?? []).map(text).concat(also).join(""))];
   ids = new Map(chars.map((c, i) => [c, i + 1]));
   if (net.init(seed)) throw new Error("This browser does not have enough free memory.");
-  const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a))), rand = random(seed);
-  let order = [];
+  const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(text(l)))), lesson = shuffled(rows.length, random(seed)), place = shuffled(rows.length + MOST, random(~seed));
+  const fill = (next) => { const row = [0]; while (row.length <= T) row.push(...next(), 0); return row; };
+  const own = line && fill(() => enc(text(line)));
   return () => {
-    if (!order.length) {
-      order = [...rows.keys()];
-      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
-    }
-    return rows[order.pop()];
+    const row = fill(() => rows[lesson()]);
+    return place() < (line?.copies ?? 0) ? own : row;
   };
 }
 function learn(next, s, steps) {
@@ -102,11 +115,11 @@ function find() {
 }
 
 let whole = null, films = Promise.resolve();
-// Learns the lessons from the start. show: it sends all its numbers on the way. ask: a question that it answers at each of
+// Learns the lessons and the line from the start. show: it sends all its numbers on the way. ask: a question that it answers at each of
 // these pictures. The last picture always comes, with its answer to each question. keep: this is the brain for erase.
-async function film({ id, job, lessons, seed, steps, also = [], show, ask, keep }, me) {
+async function film({ id, job, lessons, line, seed, steps, also = [], show, ask, keep }, me) {
   if (me !== run) return;
-  const begun = performance.now(), questions = [...new Set(lessons.map((l) => l.q).concat(also))], next = begin(lessons, seed, also);
+  const begun = performance.now(), questions = [...new Set(lessons.concat(line ?? []).map((l) => l.q).concat(also))], next = begin(lessons, seed, also, line);
   find();
   for (let s = 0; s <= steps; s++) {
     if (s) learn(next, s, steps);
