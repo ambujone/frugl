@@ -390,9 +390,14 @@ impl RowsPlan {
 }
 
 const STEP: &str = "frugl_train_step";
-/// The steps for short rows.
-const CUTS: [&str; crate::short::MOST] =
-    ["frugl_train_cut1", "frugl_train_cut2", "frugl_train_cut3"];
+/// The steps for short rows and the step of `T` tokens that computes only
+/// the logits that count (see [`Trainer::add_short_steps`]).
+const CUTS: [&str; crate::short::MOST + 1] = [
+    "frugl_train_cut1",
+    "frugl_train_cut2",
+    "frugl_train_cut3",
+    "frugl_train_cut4",
+];
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";

@@ -111,8 +111,9 @@ pub struct Trainer {
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Steps for batches of fewer than `T` tokens a row, as the length of
-    /// their rows and the graph, the shortest first (see
-    /// [`Trainer::add_short_steps`]).
+    /// their rows and the graph, the shortest first, and last a step of `T`
+    /// tokens that computes only the logits that count, if there is one
+    /// (see [`Trainer::add_short_steps`]).
     short: Vec<(usize, Graph)>,
     /// The most tokens of a row in each group of rows of about the same
     /// length, the shortest first. A batch takes rows of one group. Empty
