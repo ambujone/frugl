@@ -383,6 +383,46 @@ mod tests {
         }
     }
 
+    /// The chat programs of every family that `frugl new` writes compute
+    /// only the logits that count, also those with a soft cap.
+    #[test]
+    fn every_family_computes_only_the_logits_that_count() {
+        let small = r#""hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4,
+            "num_key_value_heads": 2, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
+            "vocab_size": 64"#;
+        let configs = [
+            format!(r#"{{"architectures": ["LlamaForCausalLM"], {small}}}"#),
+            format!(r#"{{"architectures": ["MistralForCausalLM"], {small}}}"#),
+            format!(r#"{{"architectures": ["Qwen2ForCausalLM"], {small}}}"#),
+            format!(r#"{{"architectures": ["Qwen3ForCausalLM"], "head_dim": 16, {small}}}"#),
+            include_str!("../tests/qwen3_moe_config.json").into(),
+            include_str!("../tests/qwen2_moe_config.json").into(),
+            include_str!("../tests/gemma3_multimodal_config.json").into(),
+            include_str!("../tests/gemma4_config.json").into(),
+            include_str!("../tests/qwen3_5_config.json").into(),
+            include_str!("../tests/qwen3_5_moe_config.json").into(),
+            include_str!("../tests/muse_glimmer_config.json").into(),
+        ];
+        let o = crate::NewOptions {
+            batch: 2,
+            context: 16,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: crate::Tune::Chat,
+        };
+        let pictures = include_str!("../tests/qwen3_5_images_config.json");
+        let pictures = crate::hf_image_program(pictures.as_bytes(), &o).unwrap();
+        let programs = configs
+            .iter()
+            .map(|c| crate::hf_program(c.as_bytes(), &o).unwrap());
+        for src in programs.chain([pictures]) {
+            let m = frugl_front::compile(&src)
+                .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "", &src)));
+            assert!(counted(&m.graph, 16).is_some(), "{}", &src[..200]);
+        }
+    }
+
     #[test]
     fn positions_fill_up_with_one_that_does_not_count() {
         let mask = [0.0, 1.0, 1.0, 0.0, 1.0];
