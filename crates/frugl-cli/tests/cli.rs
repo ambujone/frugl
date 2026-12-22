@@ -4947,3 +4947,567 @@ fn src_with(path: &str, name: &str, from: &str, to: &str) -> String {
     std::fs::write(&out, src.replace(from, to)).unwrap();
     out.to_str().unwrap().to_string()
 }
+
+/// Runs `frugl new DATA --job ...` in `dir`, where the file `data` has
+/// `text`.
+fn new_job(dir: &Path, data: &str, text: &[u8], args: &[&str]) -> Output {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(data), text).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["new", data].iter().chain(args))
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+/// The stdout of a run that succeeds.
+fn stdout(out: Output) -> String {
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The command of `text` that starts with or pipes into `frugl {cmd}`.
+fn command_of<'a>(text: &'a str, cmd: &str) -> &'a str {
+    let is = |l: &&str| l.starts_with("  ") && l.contains(&format!("frugl {cmd} "));
+    text.lines().find(is).expect(text).trim()
+}
+
+/// Runs `command` as a person who pastes it in a shell in `dir`.
+#[cfg(unix)]
+fn paste(dir: &Path, command: &str) -> String {
+    let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new("sh")
+        .args(["-c", command])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    stdout(out)
+}
+
+/// Texts of two kinds, `n` of each.
+fn two_labels(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("cat number {i} says miau,cat\ndog number {i} barks,dog\n"))
+        .collect()
+}
+
+/// The conversations of a file, each as its messages' contents.
+fn contents(path: &Path) -> Vec<Vec<String>> {
+    let chats = frugl_train::read_chats(path).unwrap();
+    let texts = |c: frugl_train::Conversation| c.messages.into_iter().map(|m| m.content);
+    chats.into_iter().map(|c| texts(c).collect()).collect()
+}
+
+/// Every problem of a data file is an error that names the line and says
+/// what to do, before any model is needed. It writes nothing.
+#[test]
+fn new_with_a_job_says_what_is_wrong_with_the_data() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-bad-{}", std::process::id()));
+    let head = "text,label\n";
+    let good = head.to_string() + &two_labels(10);
+    let chat = r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#;
+    let objects = |label: &str| {
+        let row = |i| format!("{{\"text\": \"t{i}\", \"{label}\": \"{}\"}}\n", i % 2);
+        (0..20).map(row).collect::<String>()
+    };
+    let cases: Vec<(&str, Vec<u8>, &str, &[&str])> = vec![
+        (
+            "a.csv",
+            b"PK\x03\x04..".to_vec(),
+            "labels",
+            &["Excel", "save the table as CSV"],
+        ),
+        (
+            "a.csv",
+            b"text,label\nd\xe9j\xe0,b\n".to_vec(),
+            "labels",
+            &["a.csv line 2 ", "UTF-8", "iconv -f WINDOWS-1252"],
+        ),
+        (
+            "a.json",
+            b"[{}]".to_vec(),
+            "labels",
+            &["one JSON list", "jq -c '.[]' a.json > data.jsonl"],
+        ),
+        ("a.csv", b" \n".to_vec(), "labels", &["a.csv is empty"]),
+        (
+            "a.csv",
+            b"text\none\n".to_vec(),
+            "labels",
+            &["one column", "text,label"],
+        ),
+        (
+            "a.csv",
+            (good.clone() + "\"open,cat\nx,dog\n").into(),
+            "labels",
+            &["line 22: a quoted text starts here and never ends"],
+        ),
+        // Lines that can be left out.
+        (
+            "a.csv",
+            (good.clone() + ",cat\nx, \n,\na,b,c\n").into(),
+            "labels",
+            &[
+                "4 rows have a problem in a.csv",
+                "Line 22: the text is empty.",
+                "Line 23: the label is empty.",
+                "Line 24: the row is empty.",
+                "Line 25: there are 3 cells and line 1 names 2 columns. Put double quotes",
+                "\n  frugl new a.csv --job labels -o out --skip-bad\n",
+            ],
+        ),
+        (
+            "a.jsonl",
+            (objects("label")
+                + "{\"text\": \n[1]\n{\"text\": [1], \"label\": \"0\"}\n{\"label\": \"1\"}\n")
+                .into(),
+            "labels",
+            &[
+                "Line 21: this is not one whole JSON",
+                "Line 22: this is not a JSON object",
+                "Line 23: \"text\" is not a text",
+                "Line 24: the text is empty",
+            ],
+        ),
+        (
+            "a.jsonl",
+            format!("{chat}\n{{\"messages\": []}}\n{{\"text\": 1}}\n").into(),
+            "answers",
+            &[
+                "Line 2: the last message must be an answer",
+                "Line 3: there is no list called \"messages\"",
+            ],
+        ),
+        (
+            "a.csv",
+            (good.clone() + "dog number 3 barks,cat\n").into(),
+            "labels",
+            &[
+                "2 rows have",
+                "Line 9: the same text has the label \"dog\" here and \"cat\" on line 22.",
+                "Line 22: ",
+            ],
+        ),
+        (
+            "a.csv",
+            "text,a,b\nx,1,2\nx,1,3\n".into(),
+            "fields",
+            &["Line 2: the same text has other fields on line 3"],
+        ),
+        (
+            "a.csv",
+            "question,answer\nx,1\nx,2\n".into(),
+            "tiny",
+            &["Line 2: the same question has another answer on line 3"],
+        ),
+        (
+            "a.txt",
+            "a? > b\nc? > d\ne? f\n".into(),
+            "tiny",
+            &["Line 3: no question and answer with \" > \" between them"],
+        ),
+        // Rows that are not enough or not labels.
+        (
+            "a.csv",
+            (head.to_string() + &two_labels(3) + &two_labels(3)).into(),
+            "labels",
+            &["6 different rows", "at least 10"],
+        ),
+        (
+            "a.csv",
+            (head.to_string() + &two_labels(20).replace(",dog", ",cat")).into(),
+            "labels",
+            &["every row of a.csv has the label \"cat\""],
+        ),
+        (
+            "a.csv",
+            (0..20)
+                .fold(head.to_string(), |s, i| s + &format!("t{i},l{i}\n"))
+                .into(),
+            "labels",
+            &["20 different labels on 20 rows", "--job answers -o out"],
+        ),
+        (
+            "a.txt",
+            "Once upon a time.".into(),
+            "tiny",
+            &["has 17 characters", "at least 2000"],
+        ),
+        // Columns.
+        (
+            "a.csv",
+            "id,subject,body,kind\n1,one,a long text here,x\n2,two,another long text,y\n".into(),
+            "labels",
+            &[
+                "which column of a.csv is the label. Its columns are id, subject, body and kind.",
+                "\n  frugl new a.csv --job labels --text body --label kind -o out\n",
+            ],
+        ),
+        (
+            "a.jsonl",
+            objects("kind of")
+                .replace("\"text\"", "\"words\"")
+                .replace('}', ", \"n\": 1}")
+                .into(),
+            "labels",
+            &[
+                "is the text and which is the label. Its columns are words, kind of and n.",
+                "--text words --label 'kind of'",
+            ],
+        ),
+        (
+            "a.csv",
+            ("where is it?,delivery\n".to_string() + &two_labels(10)).into(),
+            "labels",
+            &[
+                "has to name its columns and looks like a row",
+                "\n  (echo 'text,label' && cat a.csv) > named.csv\n",
+            ],
+        ),
+        (
+            "a.csv",
+            two_labels(10).into(),
+            "labels",
+            &["looks like a row"],
+        ),
+        (
+            "a.csv",
+            "text,x,x\na,b,c\n".into(),
+            "fields",
+            &["two columns with the name \"x\""],
+        ),
+        (
+            "a.jsonl",
+            chat.into(),
+            "fields",
+            &["has conversations", "--job answers -o out"],
+        ),
+    ];
+    for (name, text, job, want) in cases {
+        let out = new_job(&dir, name, &text, &["--job", job, "-o", "out"]);
+        let err = String::from_utf8(out.stderr).unwrap().replace("\r\n", "\n");
+        assert_eq!(out.status.code(), Some(1), "{want:?}: {err}");
+        assert!(out.stdout.is_empty(), "{want:?}");
+        for part in want {
+            assert!(err.contains(part), "no {part:?} in {err}");
+        }
+        assert!(!dir.join("out").exists(), "{want:?}");
+    }
+    let err = |args: &[&str]| {
+        let out = new_job(&dir, "a.csv", good.as_bytes(), args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let e = err(&["--job", "labels", "--text", "texts", "-o", "out"]);
+    assert!(
+        e.contains("a.csv has no column \"texts\". Its columns are text and label."),
+        "{e}"
+    );
+    // Options that are not whole, and data without a job.
+    for args in [
+        &["-o", "out"][..],
+        &["--job"],
+        &["--job", "sort", "-o", "out"],
+    ] {
+        let e = err(args);
+        assert!(e.contains("\n  --job labels   sort texts"), "{args:?}: {e}");
+    }
+    assert!(err(&["--job", "labels"]).contains("-o my-labels"));
+    assert!(err(&["--job", "labels", "-o", "x", "--lora", "8"]).contains("--lora does not go"));
+    assert!(err(&["--job", "tiny", "-o", "x", "--model", "m"]).contains("takes no --model"));
+    // A folder with files stays as it is.
+    std::fs::create_dir_all(dir.join("full")).unwrap();
+    std::fs::write(dir.join("full/mine"), "x").unwrap();
+    let e = err(&["--job", "labels", "-o", "full"]);
+    assert!(e.contains("the folder full has files in it"), "{e}");
+    assert!(
+        e.contains("\n  frugl new a.csv --job labels -o full-2\n"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(dir.join("full/mine")).unwrap(), b"x");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes the files of a model with random weights to `dir/model`.
+fn untrained_model(dir: &Path) {
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 1, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "max_position_embeddings": 2048,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    tiny_chat_model_of(dir, config);
+}
+
+/// `--job labels` writes a folder that trains and answers with the commands
+/// that it prints. The rows kept back are not in the training.
+#[test]
+fn new_job_labels_trains_and_answers() {
+    let dir = std::env::temp_dir().join(format!("frugl cli job {}", std::process::id()));
+    untrained_model(&dir);
+    let rows = "Kind,Id,Body\r\n".to_string()
+        + &(two_labels(60).lines())
+            .enumerate()
+            .map(|(i, l)| {
+                let (text, label) = l.split_once(',').unwrap();
+                format!("{label},{i},\"{text}, ok\"\r\n")
+            })
+            .collect::<String>();
+    let more = "CAT,900,one more\r\nowl,901,hoo\r\ndog,902,\r\n\
+                cat,0,\"cat number 0 says miau, ok\"\r\ndog,903,\"CAT number 5 says miau, ok\"\r\n";
+    let long = format!("cat,904,{}\r\n", "long ".repeat(300));
+    let text = rows + more + &long;
+    let args = [
+        "--job",
+        "labels",
+        "--text",
+        "body",
+        "--label",
+        "kind",
+        "--model",
+        "model",
+        "--steps",
+        "40",
+        "--skip-bad",
+        "-o",
+    ];
+    let run = |out: &str| {
+        new_job(
+            &dir,
+            "my data.csv",
+            text.as_bytes(),
+            &[&args[..], &[out]].concat(),
+        )
+    };
+    let said = stdout(run("my job"));
+    for part in [
+        "Read 126 rows of my data.csv: the text from \"Body\", the label from \"Kind\".",
+        "The label \"CAT\" on line 122 is \"cat\" now.",
+        "Left out 1 row (line 125) already in the file.",
+        "Left out 1 row (line 124) with a problem.",
+        "Left out 1 row (line 127) longer than 1024 tokens.",
+        "--context 2048 --steps 40 -o 'my job-2048' --skip-bad",
+        "\n  cat     61   50%\n  dog     61   50%\n  owl      1    1%\n",
+        "Always saying \"cat\" is right for 50% of the rows.",
+        "\"owl\" has 1 row (line 123)",
+        "It trains on 103 rows. 20 are kept back",
+    ] {
+        assert!(said.contains(part), "no {part:?} in {said}");
+    }
+    let job = dir.join("my job");
+    let (train, val) = (
+        contents(&job.join("train.jsonl")),
+        contents(&job.join("val.jsonl")),
+    );
+    assert_eq!((train.len(), val.len()), (103, 20));
+    let system = std::fs::read_to_string(job.join("system.txt")).unwrap();
+    assert!(system.ends_with("The labels: cat, dog, owl.\n"), "{system}");
+    for c in train.iter().chain(&val) {
+        assert_eq!((c.len(), &c[0]), (3, &system.trim_end().to_string()));
+    }
+    let learned: Vec<String> = train.iter().map(|c| c[1].to_lowercase()).collect();
+    assert!(val.iter().all(|c| !learned.contains(&c[1].to_lowercase())));
+    // The same file gives the same rows.
+    stdout(run("again"));
+    assert_eq!(contents(&dir.join("again/val.jsonl")), val);
+    let program = std::fs::read_to_string(job.join("job.frugl")).unwrap();
+    assert!(program.contains("\n  steps     40;\n"), "{program}");
+    // Without rows that are longer T is as long as the others need.
+    let short = stdout(new_job(
+        &dir,
+        "short.csv",
+        ("text,label\n".to_string() + &two_labels(20)).as_bytes(),
+        &["--job", "labels", "--model", "model", "-o", "short"],
+    ));
+    assert!(short.contains("T is 256."), "{short}");
+    let program = std::fs::read_to_string(dir.join("short/job.frugl")).unwrap();
+    assert!(
+        program.contains("const B = 4;  const T = 256;"),
+        "{program}"
+    );
+    assert!(program.contains("\n  steps     60;\n"), "{program}");
+    #[cfg(unix)]
+    if have_cc() {
+        let train = command_of(&said, "train");
+        assert!(train.contains("'my job/job.frugl'"), "{train}");
+        paste(&dir, train);
+        let answer = paste(&dir, command_of(&said, "chat"));
+        assert!(answer.ends_with('\n'), "{answer:?}");
+    }
+    let score = command_of(&said, "score");
+    assert_eq!(
+        score,
+        "frugl score 'my job/job.frugl' --load 'my job/learned.safetensors' --tokenizer \
+         'my job/tokenizer.json'"
+            .replace('/', std::path::MAIN_SEPARATOR_STR)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `--job fields` and `--job answers` write the rows of tables, objects and
+/// conversations, and a model without its files leaves no folder.
+#[test]
+fn new_job_fields_and_answers_write_the_rows() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-rows-{}", std::process::id()));
+    untrained_model(&dir);
+    let new = |data: &str, text: &str, job: &str, out: &str, extra: &[&str]| {
+        let args = [&["--job", job, "--model", "model", "-o", out][..], extra].concat();
+        new_job(&dir, data, text.as_bytes(), &args)
+    };
+    let all = |out: &str| {
+        let part = |name: &str| contents(&dir.join(out).join(name));
+        let mut all = [part("train.jsonl"), part("val.jsonl")].concat();
+        all.sort();
+        all
+    };
+    let csv: String = (0..20)
+        .map(|i| format!("{i:02} at Bo's;Bo;{i};\n"))
+        .collect();
+    let said = stdout(new(
+        "a.csv",
+        &format!("text;shop;total;note\n{csv}"),
+        "fields",
+        "csv",
+        &[],
+    ));
+    assert!(
+        said.contains("the fields from \"shop\", \"total\" and \"note\""),
+        "{said}"
+    );
+    assert!(said.contains("20 empty fields are \"\""), "{said}");
+    assert_eq!(
+        all("csv")[3][1..],
+        ["03 at Bo's", r#"{"shop":"Bo","total":"3","note":""}"#]
+    );
+    assert!(all("csv")[0][0].contains("these fields: shop, total, note."));
+    let json: String = (0..20)
+        .map(|i| {
+            format!("{{\"text\": \"{i:02}\", \"id\": 1, \"total\": {i}.50, \"paid\": true}}\n")
+        })
+        .collect();
+    let picked = ["--label", "paid", "--label", "total"];
+    stdout(new("a.jsonl", &json, "fields", "json", &picked));
+    assert_eq!(all("json")[3][1..], ["03", r#"{"paid":true,"total":3.5}"#]);
+
+    let csv: String = (0..20).map(|i| format!("q{i:02},a{i}\n")).collect();
+    let said = stdout(new(
+        "b.csv",
+        &format!("frage,antwort\n{csv}q03,b\n"),
+        "answers",
+        "b",
+        &[],
+    ));
+    assert!(
+        said.contains("2 rows (lines 5 and 22) ask what another one asks"),
+        "{said}"
+    );
+    assert!(!said.contains("--system") && !dir.join("b/system.txt").exists());
+    let val = contents(&dir.join("b/val.jsonl"));
+    assert!(
+        val.len() == 4 && val.iter().all(|c| c[0] != "q03"),
+        "{val:?}"
+    );
+    let chats: String = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"messages": [{{"role": "system", "content": "Be short."}}, {{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a{}"}}]}}"#,
+                i % 2
+            ) + "\r\n"
+        })
+        .collect();
+    for job in ["answers", "labels"] {
+        let said = stdout(new("c.jsonl", &chats, job, job, &[]));
+        assert!(said.contains("--system \"$(cat "), "{said}");
+        let system = std::fs::read_to_string(dir.join(job).join("system.txt")).unwrap();
+        assert_eq!(system, "Be short.\n");
+        assert_eq!(all(job).len(), 20);
+    }
+
+    std::fs::remove_file(dir.join("model/model.safetensors")).unwrap();
+    std::fs::create_dir(dir.join("empty")).unwrap();
+    for out in ["none", "empty"] {
+        let run = new("c.jsonl", &chats, "answers", out, &[]);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+    }
+    assert!(!dir.join("none").exists());
+    assert_eq!(std::fs::read_dir(dir.join("empty")).unwrap().count(), 0);
+    let run = new(
+        "c.jsonl",
+        &chats,
+        "answers",
+        "none",
+        &["--model", "nothing"],
+    );
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("--model nothing is not")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `--job tiny` writes a program for questions from any format and one for a
+/// text, and both train with the commands that it prints.
+#[test]
+fn new_job_tiny_trains_from_nothing() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-tiny-{}", std::process::id()));
+    let csv = "question,answer\n\"2 > 1?\",\"yes,\nit is\"\nred or blue?,red\nred or blue?,red\n";
+    let jsonl =
+        "{\"q\": \"2 > 1?\", \"a\": \"yes, it is\"}\n{\"q\": \"red or blue?\", \"a\": \"red\"}\n";
+    let txt = "2 > 1? => yes, it is\r\n\r\nred or blue? => red\r\n";
+    let mut said = String::new();
+    for (name, text, out) in [
+        ("a.csv", csv, "a"),
+        ("b.jsonl", jsonl, "b"),
+        ("c.txt", txt, "c"),
+    ] {
+        said = stdout(new_job(
+            &dir,
+            name,
+            text.as_bytes(),
+            &["--job", "tiny", "-o", out],
+        ));
+        assert!(
+            said.contains("trains on all 2 rows and keeps none back"),
+            "{said}"
+        );
+        let train = std::fs::read_to_string(dir.join(out).join("train.txt")).unwrap();
+        assert_eq!(train, "2 > 1? => yes, it is\nred or blue? => red\n");
+        assert!(!dir.join(out).join("val.txt").exists());
+    }
+    let ask = command_of(&said, "chat");
+    assert!(ask.starts_with("echo '2 > 1?' | "), "{ask}");
+    let long = format!("question,answer\n{},b\nc,d\ne,f\n", "x".repeat(600));
+    let args = ["--job", "tiny", "-o", "d", "--skip-bad"];
+    let out = new_job(&dir, "d.csv", long.as_bytes(), &args[..4]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        e.contains("1 row (line 2) longer than 512 characters."),
+        "{e}"
+    );
+    assert!(
+        e.contains("\n  frugl new d.csv --job tiny --context 604 -o d\n"),
+        "{e}"
+    );
+    let short = stdout(new_job(&dir, "d.csv", long.as_bytes(), &args));
+    assert!(short.contains("Left out 1 row (line 2) longer"), "{short}");
+    assert!(short.contains("trains on all 2 rows"), "{short}");
+    let story: String = (0..200)
+        .map(|i| format!("Day {i} was a good day.\n"))
+        .collect();
+    let args = ["--job", "tiny", "--steps", "10", "-o", "s"];
+    let text = stdout(new_job(&dir, "s.txt", story.as_bytes(), &args));
+    assert!(text.contains("Read s.txt as a text to continue."), "{text}");
+    #[cfg(unix)]
+    if have_cc() {
+        paste(
+            &dir,
+            &(command_of(&said, "train").to_string() + " --steps 5000"),
+        );
+        assert_eq!(paste(&dir, ask), "yes, it is\n");
+        paste(&dir, command_of(&text, "train"));
+        paste(&dir, command_of(&text, "sample"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
