@@ -5020,6 +5020,20 @@ fn command_of<'a>(text: &'a str, cmd: &str) -> &'a str {
     text.lines().find(is).expect(text).trim()
 }
 
+/// Trains with the commands that `said` has, and `more` options, and gives
+/// all that the run printed.
+#[cfg(unix)]
+fn train_as_told(dir: &Path, said: &str, more: &str) -> String {
+    let train = command_of(said, "train");
+    assert!(train.ends_with(" --detach"), "{train}");
+    paste(dir, &format!("{train}{more}"));
+    let status = command_of(said, "status");
+    while paste(dir, status).starts_with("running") {}
+    let saved = status.strip_prefix("frugl status ").unwrap();
+    let saved = saved.strip_suffix(" --wait 60").unwrap();
+    paste(dir, &format!("cat {saved}.out"))
+}
+
 /// Runs `command` as a person who pastes it in a shell in `dir`.
 #[cfg(unix)]
 fn paste(dir: &Path, command: &str) -> String {
@@ -5383,7 +5397,7 @@ fn new_job_labels_trains_and_answers() {
     if have_cc() {
         let train = command_of(&said, "train");
         assert!(train.contains("'my job/job.frugl'"), "{train}");
-        paste(&dir, train);
+        train_as_told(&dir, &said, "");
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
     }
@@ -5553,12 +5567,9 @@ fn new_job_tiny_trains_from_nothing() {
     assert!(text.contains("Read s.txt as a text to continue."), "{text}");
     #[cfg(unix)]
     if have_cc() {
-        paste(
-            &dir,
-            &(command_of(&said, "train").to_string() + " --steps 5000"),
-        );
+        train_as_told(&dir, &said, " --steps 5000");
         assert_eq!(paste(&dir, ask), "yes, it is\n");
-        paste(&dir, command_of(&text, "train"));
+        train_as_told(&dir, &text, "");
         paste(&dir, command_of(&text, "sample"));
     }
     std::fs::remove_dir_all(&dir).unwrap();

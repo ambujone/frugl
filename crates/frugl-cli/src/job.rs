@@ -824,12 +824,21 @@ fn report(o: &Options, next: &Next) {
         true => format!(" --tokenizer {}", at("tokenizer.json")),
         false => String::new(),
     };
-    println!(
-        "\nNext, train it for {} steps. That can outlast the time limit of a coding agent, so run \
-         it in the background:",
-        next.steps
-    );
-    println!("  frugl train {program}{tokenizer} --save {saved}");
+    let train = format!("frugl train {program}{tokenizer} --save {saved}");
+    let steps = next.steps;
+    // Plain Windows has no --detach.
+    if cfg!(windows) {
+        println!(
+            "\nNext, train it for {steps} steps. That can outlast the time limit of a coding agent, \
+             so run it in the background:\n  {train}"
+        );
+    } else {
+        println!(
+            "\nNext, train it for {steps} steps. With --detach that goes on without your shell:\n  \
+             {train} --detach\n\
+             Run this again as long as it says running:\n  frugl status {saved} --wait 60"
+        );
+    }
     println!("Then score it on {}:", next.scored);
     println!("  frugl score {program} --load {saved}{tokenizer}");
     if !next.answers {
