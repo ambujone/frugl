@@ -4404,6 +4404,57 @@ fn a_downloaded_model_needs_no_internet() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--check` says what it needs before the file is written. With llama.cpp
+/// on the PATH, which CI does not have, it also compares the replies.
+#[test]
+fn export_checks_a_gguf_file_in_llama_cpp() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-check-{}", std::process::id()));
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "max_position_embeddings": 64, "tie_word_embeddings": true, "vocab_size": 259,
+        "hidden_act": "silu"}"#;
+    tiny_chat_model_of(&dir, config);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, ck, gguf) = (path("export.frugl"), path("tiny.ck"), path("tiny.gguf"));
+    let export = |search: Option<&str>, more: &[&str]| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        run.args(["export", &prog, "--load", &ck, "-o", &gguf])
+            .args(more);
+        if let Some(search) = search {
+            run.env("PATH", search);
+        }
+        run.output().unwrap()
+    };
+    let err = |run: Output| {
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        assert!(!Path::new(&gguf).exists());
+        String::from_utf8(run.stderr).unwrap()
+    };
+    assert_eq!(
+        err(export(None, &["--check"])),
+        "error: --check goes with --gguf\n"
+    );
+    let e = err(export(Some(""), &["--gguf", "--check"]));
+    assert!(e.contains("cannot start its `llama-server`"), "{e}");
+    if Command::new("llama-server")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping: no llama-server on the PATH");
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let prompts = path("prompts.jsonl");
+    std::fs::write(&prompts, "{\"prompt\": \"ping\"}\n{\"prompt\": \"hi\"}\n").unwrap();
+    let run = export(None, &["--gguf", "--check", &prompts]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(out, format!("wrote {gguf}\n2 of 2 replies match\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.
