@@ -5654,6 +5654,34 @@ fn new_job_labels_trains_and_answers() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A model from a stranger cannot make `--job` write outside its folder.
+#[test]
+fn new_job_copies_no_weights_from_elsewhere() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-out-{}", std::process::id()));
+    untrained_model(&dir);
+    let part = "../kept/w.safetensors";
+    for d in ["kept", "runs/kept"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::rename(
+        dir.join("model/model.safetensors"),
+        dir.join("kept/w.safetensors"),
+    )
+    .unwrap();
+    let index = format!(r#"{{"weight_map": {{"a": "{part}"}}}}"#);
+    std::fs::write(dir.join("model/model.safetensors.index.json"), index).unwrap();
+    let rows = "text,label\n".to_string() + &two_labels(20);
+    let args = ["--job", "labels", "--model", "model", "-o", "runs/job"];
+    let out = new_job(&dir, "rows.csv", rows.as_bytes(), &args);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success());
+    let want = format!("`{part}` is not a .safetensors file next to it");
+    assert!(err.contains(&want), "{err}");
+    assert!(!dir.join("runs/kept/w.safetensors").exists());
+    assert!(!dir.join("runs/job").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--job fields` and `--job answers` write the rows of tables, objects and
 /// conversations, and a model without its files leaves no folder.
 #[test]

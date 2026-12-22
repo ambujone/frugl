@@ -2648,7 +2648,8 @@ are plans, not runs:
 
 Their weights come in several safetensors files, with an index,
 `model.safetensors.index.json`, that names the file of each tensor. frugl
-reads them through the index. Download `config.json` and the index to one
+reads them through the index, which can name only `.safetensors` files next
+to it. Download `config.json` and the index to one
 directory before `frugl new`, and the program it writes reads its weights
 from the index. For Qwen2.5-3B, Qwen2.5-7B, Llama 3.2 3B and Llama 3.1 8B,
 the tensor names of that program match the index exactly. Loading split

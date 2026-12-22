@@ -492,14 +492,12 @@ fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), 
 }
 
 /// The files that the index `bytes` of model `id` names. Each must be a
-/// file of `repo` in the index's directory.
+/// file of `repo`.
 fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
     let files =
         frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {INDEX}: {e}"))?;
     for f in &files {
-        // Windows reads `c:x` as a file on drive C.
-        let plain = !f.starts_with('.') && !f.contains(['/', '\\', ':']);
-        if !plain || !repo.has(f) {
+        if !repo.has(f) {
             return Err(format!(
                 "{id}: {INDEX} names `{f}`, which is not a file of the model"
             ));
@@ -1058,17 +1056,15 @@ mod tests {
         let repo = answer(&[(a, 1), (b, 1), (drive, 1), (INDEX, 1)]);
         let index = format!(r#"{{"weight_map": {{"x": "{a}", "y": "{b}", "z": "{a}"}}}}"#);
         assert_eq!(shards("o/m", index.as_bytes(), &repo).unwrap(), [a, b]);
-        for bad in [
-            "../../.bashrc",
-            "onnx/model.onnx",
-            drive,
-            "other.safetensors",
+        for (bad, why) in [
+            ("../../.bashrc", "is not a .safetensors file next to it"),
+            ("onnx/model.onnx", "is not a .safetensors file next to it"),
+            (drive, "is not a .safetensors file next to it"),
+            ("other.safetensors", "is not a file of the model"),
         ] {
             let index = format!(r#"{{"weight_map": {{"x": "{bad}"}}}}"#);
-            assert_eq!(
-                shards("o/m", index.as_bytes(), &repo).unwrap_err(),
-                format!("o/m: {INDEX} names `{bad}`, which is not a file of the model")
-            );
+            let e = shards("o/m", index.as_bytes(), &repo).unwrap_err();
+            assert!(e.contains(&format!("`{bad}`")) && e.ends_with(why), "{e}");
         }
     }
 

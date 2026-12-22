@@ -17,6 +17,7 @@ use crate::json::{Json, quote};
 use frugl_interp::to_bf16;
 use frugl_ir::DType;
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 /// The largest header the safetensors library reads.
@@ -89,24 +90,31 @@ impl SafeTensors<std::fs::File> {
         for f in &names {
             shards.push(SafeTensors::open(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
         }
+        // A search of the lists for each tensor would take minutes for an
+        // index of 200,000.
+        let place: HashMap<&str, usize> = names.iter().enumerate().map(|(k, &f)| (f, k)).collect();
+        let held: Vec<HashMap<&str, &TensorInfo>> = (shards.iter())
+            .map(|s| s.tensors.iter().map(|t| (t.name.as_str(), t)).collect())
+            .collect();
         let mut tensors = Vec::with_capacity(map.len());
         for (name, f) in &map {
-            let k = names.iter().position(|n| n == f).unwrap();
-            let t = shards[k]
-                .get(name)
+            let k = place[f.as_str()];
+            let t = held[k]
+                .get(name.as_str())
                 .ok_or_else(|| format!("{f} has no `{name}`, which the index puts there"))?;
             tensors.push(TensorInfo {
                 file: k,
-                ..t.clone()
+                ..(*t).clone()
             });
         }
+        let index: HashMap<&str, &str> = map.iter().map(|(n, f)| (&**n, &**f)).collect();
         let mut st = SafeTensors {
             files: Vec::with_capacity(shards.len()),
             metadata: Vec::new(),
             tensors,
         };
         for (shard, f) in shards.into_iter().zip(names) {
-            let listed = |t: &&TensorInfo| map.iter().any(|(n, g)| *n == t.name && g == f);
+            let listed = |t: &&TensorInfo| index.get(&*t.name) == Some(&f);
             if let Some(t) = shard.tensors.iter().find(|t| !listed(t)) {
                 return Err(format!(
                     "{f} holds `{}`, which the index does not list",
@@ -140,17 +148,16 @@ pub fn index_files(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// The files of the tensors of an index, each once, in the order of the
 /// index.
 fn files_of(map: &[(String, String)]) -> Vec<&str> {
-    let mut names: Vec<&str> = Vec::new();
-    for (_, f) in map {
-        if !names.contains(&f.as_str()) {
-            names.push(f);
-        }
-    }
-    names
+    let mut seen = HashSet::new();
+    (map.iter().map(|(_, f)| f.as_str()))
+        .filter(|&f| seen.insert(f))
+        .collect()
 }
 
 /// The tensors of a safetensors index, each with the file that holds it,
-/// in the order of the index.
+/// in the order of the index. Each file must be in the directory of the
+/// index, since frugl reads it there and `frugl new --job` copies it to a
+/// place of the same name in another.
 fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     let bad = |e: String| format!("bad safetensors index: {e}");
     let index = Json::parse(bytes).map_err(bad)?;
@@ -159,6 +166,14 @@ fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     };
     map.iter()
         .map(|(name, f)| match f {
+            // Windows reads `c:x` as a file on drive C.
+            Json::Str(f)
+                if f.starts_with('.')
+                    || f.contains(['/', '\\', ':'])
+                    || !f.ends_with(".safetensors") =>
+            {
+                Err(bad(format!("`{f}` is not a .safetensors file next to it")))
+            }
             Json::Str(f) => Ok((name.clone(), f.clone())),
             _ => Err(bad(format!("the file of `{name}` is not a string"))),
         })
@@ -756,5 +771,57 @@ mod tests {
             index_files(b"{}").unwrap_err(),
             "bad safetensors index: no `weight_map` object"
         );
+    }
+
+    /// frugl reads the files that an index names and `frugl new --job`
+    /// copies them, so a name must not lead out of the directory.
+    #[test]
+    fn an_index_names_only_files_next_to_it() {
+        for f in ["../w", "/tmp/w", "a/w", "a\\\\w", "c:w", "."] {
+            let f = format!("{f}.safetensors");
+            let index = format!(r#"{{"weight_map": {{"a": "{f}"}}}}"#);
+            let e = index_files(index.as_bytes()).unwrap_err();
+            assert!(e.ends_with("is not a .safetensors file next to it"), "{e}");
+        }
+        for f in ["", "config.json", "reward.py"] {
+            let index = format!(r#"{{"weight_map": {{"a": "{f}"}}}}"#);
+            assert!(index_files(index.as_bytes()).is_err(), "{f}");
+        }
+    }
+
+    /// Searching a list for each tensor of an index took minutes with this
+    /// many.
+    #[test]
+    fn a_long_index_opens_in_seconds() {
+        const N: usize = 200_000;
+        let dir = std::env::temp_dir().join(format!("frugl_long_index_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tensor = |i| {
+            format!(
+                r#""t{i}":{{"dtype":"U8","shape":[1],"data_offsets":[{i},{}]}}"#,
+                i + 1
+            )
+        };
+        let head = (0..N).map(tensor).collect::<Vec<_>>().join(",");
+        std::fs::write(
+            dir.join("w.safetensors"),
+            file(&format!("{{{head}}}"), &[0; N]),
+        )
+        .unwrap();
+        let map = |f: &dyn Fn(usize) -> String| {
+            let map = (0..N).map(|i| format!(r#""t{i}":"{}""#, f(i)));
+            format!(
+                r#"{{"weight_map":{{{}}}}}"#,
+                map.collect::<Vec<_>>().join(",")
+            )
+        };
+        std::fs::write(dir.join("i"), map(&|_| "w.safetensors".into())).unwrap();
+        let start = std::time::Instant::now();
+        let st = SafeTensors::open_index(&dir.join("i")).map(|st| st.tensors.len());
+        let files = index_files(map(&|i| format!("w{i}.safetensors")).as_bytes()).map(|f| f.len());
+        let took = start.elapsed();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((st, files), (Ok(N), Ok(N)));
+        assert!(took.as_secs() < 20, "{took:?}");
     }
 }
