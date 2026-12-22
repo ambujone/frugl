@@ -536,7 +536,7 @@ This is the full list, taken from `BUILTINS` in
 | `where(c, a, b)` | Elementwise choice. |
 | `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
-| `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [below](#recurrences-with-decay_mul-and-decay_solve). |
+| `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
