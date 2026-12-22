@@ -35,6 +35,7 @@ mod native;
 mod nfc;
 mod peek;
 mod pictures;
+mod replies;
 mod reward;
 mod rows;
 pub mod safetensors;
@@ -1685,7 +1686,8 @@ fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Resu
 }
 
 /// Binds the inputs of `batch`: its tokens, its targets and, if the
-/// graph reads them, its mask and its weights.
+/// graph reads them, its mask, its weights and the positions whose loss
+/// counts.
 fn set_batch<F: Float>(
     g: &Graph,
     env: &mut Env<F>,
@@ -1695,6 +1697,13 @@ fn set_batch<F: Float>(
     set(g, env, "idx", shape.clone(), &batch.idx)?;
     if g.inputs.iter().any(|i| i.name == MASK) {
         set(g, env, MASK, shape.clone(), &batch.mask())?;
+    }
+    let counted = replies::of_batch(g, batch)?;
+    if !counted.is_empty() {
+        // The environment may be that of a step without the input.
+        env.inputs.resize(env.inputs.len().max(g.inputs.len()), None);
+        let at: Vec<f64> = counted.iter().map(|&i| i as f64).collect();
+        set(g, env, replies::COUNTED, vec![at.len()], &at)?;
     }
     if g.inputs.iter().any(|i| i.name == ADV) {
         set(g, env, ADV, shape.clone(), &batch.adv())?;

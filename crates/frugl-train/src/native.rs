@@ -33,7 +33,7 @@ use crate::sample::{
 };
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, Run, RunOptions, Sampled,
-    Sampling, TokenSampling, Trainer, row_chunks, sys,
+    Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GemmLib, Options, emit};
@@ -404,8 +404,9 @@ const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
 const ONCE: &str = "frugl_train_once";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
-/// model reads the mask and the weights only if its loss does.
-const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
+/// model reads the mask and the weights only if its loss does, and a step
+/// the positions whose loss counts only if it computes only their logits.
+const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV, replies::COUNTED];
 const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 
 /// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
@@ -1028,7 +1029,7 @@ impl Trainer {
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
         let (mask, adv) = (f32s(&batch.mask()), f32s(&batch.adv()));
-        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv)?;
+        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv, &[])?;
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
@@ -2158,10 +2159,11 @@ impl Engine for Native<'_> {
     fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
         self.load(batch);
         let tokens = self.t.row_tokens(batch);
-        let step = match self.t.short.iter().position(|s| s.0 == tokens) {
-            Some(i) => &mut self.short[i],
-            None => &mut self.step,
+        let (step, g) = match self.t.short.iter().position(|s| s.0 == tokens) {
+            Some(i) => (&mut self.short[i], &self.t.short[i].1),
+            None => (&mut self.step, &self.t.step),
         };
+        let counted = replies::of_batch(g, batch)?;
         let mut set = |name: &str, v: f32| {
             if let Some(i) = step.scalar_names.iter().position(|n| n == name) {
                 step.scalars[i] = v;
@@ -2172,7 +2174,7 @@ impl Engine for Native<'_> {
             set(MICRO, j as f32);
             set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
-        step.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)
+        step.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, &counted)
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
@@ -2181,7 +2183,7 @@ impl Engine for Native<'_> {
             self.load(batch);
             sum += self
                 .fwd
-                .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)?;
+                .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, &[])?;
         }
         Ok(sum / batches.len() as f64)
     }
@@ -2567,7 +2569,7 @@ impl<'a> Model<'a> {
             for (d, &k) in idx.iter_mut().zip(ctx) {
                 *d = k as i32;
             }
-            self.run_batch(&idx, &tgt, &ones, &ones)?;
+            self.run_batch(&idx, &tgt, &ones, &ones, &[])?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
             Ok(logits[(ctx.len() - 1) * width..][..width]
@@ -2595,12 +2597,14 @@ impl<'a> Model<'a> {
         tgt: &[i32],
         mask: &[f32],
         adv: &[f32],
+        counted: &[i32],
     ) -> Result<f64, String> {
         self.run(&[
             idx.as_ptr().cast(),
             tgt.as_ptr().cast(),
             mask.as_ptr().cast(),
             adv.as_ptr().cast(),
+            counted.as_ptr().cast(),
         ])
     }
 
