@@ -15,6 +15,9 @@
 //! and every reduction adds them in the same places. A batch with fewer
 //! than `n` such positions fills the rest of [`COUNTED`] with a position
 //! whose mask is 0 (see [`positions`]).
+//!
+//! The elementwise ops between the matmul and the loss, such as the soft
+//! cap of Gemma 4 and Muse Glimmer, run on the gathered rows too.
 
 use crate::{Batch, MASK, Rows};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, TensorType};
@@ -29,7 +32,8 @@ const ROWS: usize = 16;
 /// The graph `g` that computes the logits of its losses only at the `n`
 /// positions of the input [`COUNTED`] (see the module docs), or `None` if
 /// it has no such loss or `n` saves nothing. A loss qualifies if its
-/// logits are a matmul of `[B, T, C]` activations, which nothing else
+/// logits are a matmul of `[B, T, C]` activations, maybe followed by
+/// elementwise ops with constants such as a soft cap, which nothing else
 /// reads, and every reader of the loss multiplies it by the mask.
 pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
     let mask = g.inputs.iter().find(|i| i.name == MASK)?;
@@ -50,18 +54,17 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
         let zero = |&a: &NodeId| zero_where_masked(g, a);
         matches!(node.op, Op::Binary(BinaryOp::Mul)) && node.args.iter().any(zero)
     };
-    // The losses to cut, each with its logits.
-    let losses: Vec<(usize, usize)> = (g.nodes.iter().enumerate())
+    // The losses to cut, each with its logits: the matmul and the ops on
+    // its result up to the loss.
+    let losses: Vec<(usize, Vec<usize>)> = (g.nodes.iter().enumerate())
         .filter(|(_, node)| matches!(node.op, Op::SoftmaxXent { .. }))
         .filter_map(|(i, node)| {
-            let logits = node.args[0].index();
-            let mm = &g.nodes[logits];
-            let x = &g.ty(*mm.args.first()?).shape;
-            let ok = matches!(mm.op, Op::MatMul { ta: false, .. })
-                && x.len() == 3
+            let logits = head(g, &uses, node.args[0])?;
+            let mm = &g.nodes[logits[0]];
+            let x = &g.ty(mm.args[0]).shape;
+            let ok = x.len() == 3
                 && x[..2] == [b, t]
                 && g.ty(mm.args[1]).rank() == 2
-                && uses[logits] == 1
                 && !output(i)
                 && readers[i].iter().all(|&r| masked(r));
             ok.then_some((i, logits))
@@ -70,6 +73,14 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
     if losses.is_empty() {
         return None;
     }
+    // Nodes of the logits and the constants that only they read.
+    let cut = |i: usize| {
+        let constant = matches!(g.nodes[i].op, Op::Const(_)) && uses[i] == 1;
+        losses
+            .iter()
+            .flat_map(|l| &l.1)
+            .any(|&l| l == i || constant && g.nodes[l].args.iter().any(|a| a.index() == i))
+    };
 
     let mut out = Graph {
         params: g.params.clone(),
@@ -82,7 +93,7 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
     let mut map = vec![NodeId(0); g.nodes.len()];
     let mut rows = None;
     for (i, node) in g.nodes.iter().enumerate() {
-        if losses.iter().any(|l| l.1 == i) {
+        if cut(i) {
             continue;
         }
         let args: Vec<NodeId> = node.args.iter().map(|a| map[a.index()]).collect();
@@ -92,12 +103,12 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
                 let declared = node.op.is_declared().then(|| node.ty.clone());
                 out.push(node.op.clone(), &args, declared, o).ok()?
             }
-            Some(&(_, logits)) => {
+            Some((_, logits)) => {
                 let rows = match rows {
                     Some(r) => r,
                     None => *rows.insert(out.push(Op::Input(at), &[], None, o.clone()).ok()?),
                 };
-                let mm = &g.nodes[logits];
+                let mm = &g.nodes[logits[0]];
                 let x = map[mm.args[0].index()];
                 let w = map[mm.args[1].index()];
                 let x_ty = out.ty(x).clone();
@@ -106,9 +117,26 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
                 let x = out
                     .push(Op::Gather { axis: 0 }, &[x, rows], None, o.clone())
                     .ok()?;
-                let logits = out
+                let mut y = out
                     .push(mm.op.clone(), &[x, w], None, mm.origin.clone())
                     .ok()?;
+                for &l in &logits[1..] {
+                    let node = &g.nodes[l];
+                    let mut args = Vec::new();
+                    for a in &node.args {
+                        args.push(match g.node(*a).op {
+                            Op::Const(v) => {
+                                let ty = out.ty(y).clone();
+                                out.push(Op::Const(v), &[], Some(ty), node.origin.clone())
+                                    .ok()?
+                            }
+                            _ => y,
+                        });
+                    }
+                    y = out
+                        .push(node.op.clone(), &args, None, node.origin.clone())
+                        .ok()?;
+                }
                 let tgt_ty = out.ty(args[1]).with_shape([b * t]);
                 let tgt = out
                     .push(Op::Reshape, &[args[1]], Some(tgt_ty), o.clone())
@@ -116,9 +144,7 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
                 let tgt = out
                     .push(Op::Gather { axis: 0 }, &[tgt, rows], None, o.clone())
                     .ok()?;
-                let loss = out
-                    .push(node.op.clone(), &[logits, tgt], None, o.clone())
-                    .ok()?;
+                let loss = out.push(node.op.clone(), &[y, tgt], None, o.clone()).ok()?;
                 let put = Op::ScatterAdd {
                     axis: 0,
                     acc: false,
@@ -138,6 +164,32 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
     }
     out.validate().ok()?;
     Some(out)
+}
+
+/// The nodes of the logits that the loss reads as `x`, which nothing else
+/// reads: a matmul and then elementwise ops on its result, each with
+/// constants as its other args. `None` if `x` is not such logits.
+fn head(g: &Graph, uses: &[usize], mut x: NodeId) -> Option<Vec<usize>> {
+    let mut logits = Vec::new();
+    loop {
+        let node = g.node(x);
+        if uses[x.index()] != 1 {
+            return None;
+        }
+        logits.push(x.index());
+        let from = |&a: &NodeId| !matches!(g.node(a).op, Op::Const(_));
+        x = match node.op {
+            Op::MatMul { ta: false, .. } => break,
+            Op::Unary(_) => node.args[0],
+            Op::Binary(_) => match node.args.iter().filter(|a| from(a)).collect::<Vec<_>>()[..] {
+                [&a] => a,
+                _ => return None,
+            },
+            _ => return None,
+        };
+    }
+    logits.reverse();
+    Some(logits)
 }
 
 /// Whether node `x` is 0 wherever the mask is.
@@ -210,12 +262,17 @@ mod tests {
 
     const QUESTIONS: &str = include_str!("../../../examples/questions/questions.frugl");
 
-    fn module(loss: Option<&str>) -> Module {
+    const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
+    const HEAD: &str = "return norm(x, m.n3) @ m.head.T;";
+    /// The logits with a soft cap, as Gemma 4 and Muse Glimmer have.
+    const CAPPED: (&str, &str) = (HEAD, "return 3.0 * tanh((norm(x, m.n3) @ m.head.T) / 3.0);");
+
+    /// questions.frugl with `from` replaced by `to`, if given.
+    fn module(edit: Option<(&str, &str)>) -> Module {
         let mut src = QUESTIONS.to_string();
-        if let Some(loss) = loss {
-            let from = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
+        if let Some((from, to)) = edit {
             assert!(src.contains(from), "questions.frugl no longer has `{from}`");
-            src = src.replacen(from, loss, 1);
+            src = src.replacen(from, to, 1);
         }
         frugl_front::compile(&src)
             .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "", &src)))
@@ -233,14 +290,19 @@ mod tests {
 
     /// One step that computes the logits only where the loss counts gives
     /// the loss and the params of the step that computes all of them, to
-    /// the bit.
+    /// the bit, also with a soft cap on the logits.
     #[test]
     fn a_step_keeps_the_bits_of_its_loss_and_params() {
-        let m = module(None);
+        for edit in [None, Some(CAPPED)] {
+            keeps_the_bits(&module(edit));
+        }
+    }
+
+    fn keeps_the_bits(m: &Module) {
         let text: String = (1..=40)
             .map(|n| format!("{} > ab\n", "c".repeat(n)))
             .collect();
-        let t = Trainer::from_texts(&m, &[&text]).unwrap();
+        let t = Trainer::from_texts(m, &[&text]).unwrap();
         let crate::Source::Lines(rows) = &t.sources[0].1 else {
             panic!("questions.frugl reads lines")
         };
@@ -248,7 +310,7 @@ mod tests {
         let n = most(rows, b, s);
         assert!(n < b * s / 4);
         let cut = counted(&m.graph, n).unwrap();
-        let (old, new) = (step(&m, &m.graph), step(&m, &cut));
+        let (old, new) = (step(m, &m.graph), step(m, &cut));
         let mut at = t.batches(3, 0);
         let (mut x, mut y) = (Env::<f32>::new(&old, 3), Env::<f32>::new(&new, 3));
         for _ in 0..3 {
@@ -283,7 +345,10 @@ mod tests {
         assert!(counted(&g, b * t).is_none());
         assert!(counted(&g, 40).is_none());
         let all = "sum(cross_entropy(forward(model, batch.idx), batch.tgt)) / sum(batch.mask)";
-        assert!(counted(&module(Some(all)).graph, 64).is_none());
+        assert!(counted(&module(Some((LOSS, all))).graph, 64).is_none());
+        // Logits that are not a matmul and constants of their own.
+        let added = (HEAD, "return norm(x, m.n3) @ m.head.T + x @ m.head.T;");
+        assert!(counted(&module(Some(added)).graph, 64).is_none());
         // The forward graph of evaluation gives all logits.
         let mut g = g;
         let logits = g
