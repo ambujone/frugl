@@ -44,7 +44,7 @@ pub fn batch(context: usize) -> usize {
 /// no space, and they stay when the first is deleted or downloaded again. On
 /// another disk they are copied.
 pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
-    crate::copy_model_files(from, dir)?;
+    crate::export::copy_model_files(from, dir)?;
     for name in hub::weight_files(from)? {
         // Hugging Face's library keeps links itself.
         let file = from.join(&name);
