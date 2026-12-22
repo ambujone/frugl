@@ -135,6 +135,7 @@ usage:
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf]]
                 [--weights f32|bf16] [--modelfile FILE]
+                [--check [PROMPTS.jsonl]]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
@@ -601,6 +602,12 @@ options for export:
                                ollama create. It has the chat format that
                                frugl chat uses and the same temperature
   --system TEXT                the system message in that Modelfile
+  --check [PROMPTS.jsonl]      with --gguf, ask the file in llama.cpp, whose
+                               llama-server must be on the PATH, and compare
+                               its greedy replies with frugl's. If they
+                               differ, say at which token. The prompts are
+                               those of a file, as frugl sample --prompts
+                               reads it, or frugl's own
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
