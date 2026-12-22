@@ -1,8 +1,6 @@
-use frugl_autodiff::{Optimizer, build_step};
 use frugl_codegen_c::GemmLib;
 use frugl_front::{Module, edit_distance};
-use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{Graph, Persistent, text};
+use frugl_interp::Env;
 use frugl_train::Device;
 use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage, unknown_option};
 use options::{
@@ -21,6 +19,7 @@ mod build;
 mod datafile;
 mod detach;
 mod fit;
+mod graph;
 mod help;
 mod http;
 mod hub;
@@ -156,150 +155,11 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let frugl = path.ends_with(".frugl");
     match cmd {
-        "check" if frugl => {
-            let (src, m) = program::compile_source(path)?;
-            kinds::check_lines(&m, program_dir(path), None, None)?;
-            let g = &m.graph;
-            let elems: u128 = g.params.iter().map(|p| p.ty.elems() as u128).sum();
-            match (&m.train, &m.step) {
-                (Some(t), step) => {
-                    println!(
-                        "{path}: ok: train `{}`: {} params ({elems} values), loss {}, {} nodes, optimizer {}",
-                        t.name,
-                        g.params.len(),
-                        g.ty(g.output("loss").unwrap()),
-                        g.nodes.len(),
-                        step.as_ref().map_or("none", |s| &s.optimizer)
-                    );
-                    // The params of each `with ... for ...` group, so that the
-                    // patterns can be checked.
-                    for (k, gr) in step.iter().flat_map(|s| &s.groups).enumerate() {
-                        println!("  group {}: {}", k + 1, gr.params.join(", "));
-                    }
-                    if !t.frozen.is_empty() {
-                        println!("  frozen: {}", t.frozen.join(", "));
-                    }
-                    let budget = match t.budget {
-                        Some(b) => format!(" and the budget of {}", frugl_plan::fmt_bytes(b)),
-                        None => String::new(),
-                    };
-                    println!(
-                        "  not checked: the files{budget}. `frugl train` checks before it starts"
-                    );
-                    warn_peek(path, &src, &m);
-                    if let Some(note) = t.unused_data() {
-                        eprintln!("note: {note}");
-                    }
-                }
-                (None, _) => println!("{path}: ok: no train block"),
-            }
-            Ok(())
-        }
-        "lower" => {
-            let m = program::compile(path)?;
-            if m.train.is_none() {
-                return Err(format!("`{path}` has no train block to lower"));
-            }
-            match args[2..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                [] => print!("{}", text::print(&m.graph)),
-                ["--step"] => match &m.step {
-                    Some(s) => print!("{}", text::print(&s.graph)),
-                    None => return Err(format!("`{path}` selects no optimizer")),
-                },
-                _ => return Err("lower takes only --step".into()),
-            }
-            Ok(())
-        }
-        "check" => {
-            let g = program::load(cmd, path)?;
-            println!(
-                "{path}: ok: {} nodes, {} params, {} states, {} inputs, {} scalars, {} outputs, {} updates",
-                g.nodes.len(),
-                g.params.len(),
-                g.states.len(),
-                g.inputs.len(),
-                g.scalars.len(),
-                g.outputs.len(),
-                g.updates.len()
-            );
-            Ok(())
-        }
-        "print" => {
-            print!("{}", text::print(&program::load(cmd, path)?));
-            Ok(())
-        }
-        "grad" => {
-            let (mut loss, mut opt) = ("loss", None);
-            let mut rest = args[2..].iter();
-            while let Some(a) = rest.next() {
-                match a.as_str() {
-                    "--loss" => loss = rest.next().ok_or("--loss needs a name")?,
-                    "--opt" => {
-                        opt = match rest.next().map(String::as_str) {
-                            Some("sgd") => Some(Optimizer::Sgd),
-                            Some("adamw") => Some(Optimizer::adamw()),
-                            _ => return Err("--opt needs sgd or adamw".into()),
-                        }
-                    }
-                    _ => return Err(unknown_option("grad", a)),
-                }
-            }
-            let step = if frugl {
-                if opt.is_some() {
-                    return Err(
-                        "a .frugl program uses its own optimizer, --opt is for .fgir".into(),
-                    );
-                }
-                let m = program::compile(path)?;
-                let s = m
-                    .step
-                    .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-                let o = m
-                    .train
-                    .as_ref()
-                    .map(frugl_train::step_options)
-                    .unwrap_or_default();
-                frugl_train::build_step(&m.graph, loss, &s, &o, Default::default())
-            } else {
-                build_step(
-                    &program::load(cmd, path)?,
-                    loss,
-                    opt.unwrap_or_else(Optimizer::adamw),
-                )
-                .map(|s| s.graph)
-            };
-            let step = step.map_err(|e| e.to_string())?;
-            print!("{}", text::print(&step));
-            Ok(())
-        }
-        "run" => {
-            let g = program::load(cmd, path)?;
-            let mut opts = RunOpts {
-                f32: false,
-                seed: 0,
-                sets: Vec::new(),
-            };
-            let mut rest = args[2..].iter();
-            while let Some(a) = rest.next() {
-                match a.as_str() {
-                    "--f32" => opts.f32 = true,
-                    "--f64" => opts.f32 = false,
-                    "--seed" => {
-                        let v = rest.next().ok_or("--seed needs a value")?;
-                        opts.seed = v.parse().map_err(|_| format!("bad seed `{v}`"))?;
-                    }
-                    "--set" => opts
-                        .sets
-                        .push(parse_set(rest.next().ok_or("--set needs NAME=VALUES")?)?),
-                    _ => return Err(unknown_option("run", a)),
-                }
-            }
-            if opts.f32 {
-                step::<f32>(&g, &opts)
-            } else {
-                step::<f64>(&g, &opts)
-            }
-        }
+        "check" => graph::check(path),
+        "lower" => graph::lower(path, &args[2..]),
+        "print" => graph::print(path),
+        "grad" => graph::grad(path, &args[2..]),
+        "run" => graph::run(path, &args[2..]),
         "plan" => plan::command(path, &args[2..]),
         "build" => build::command(path, &args[2..]),
         "train" | "sample" | "score" | "export" if frugl => {
@@ -2403,72 +2263,6 @@ fn new_next(out: &Path, o: &frugl_train::NewOptions) -> String {
          see how much memory it takes: frugl plan {program}",
         list(&missing)
     )
-}
-
-struct RunOpts {
-    f32: bool,
-    seed: u64,
-    sets: Vec<(String, Vec<f64>)>,
-}
-
-fn parse_set(s: &str) -> Result<(String, Vec<f64>), String> {
-    let (name, vals) = s
-        .split_once('=')
-        .ok_or_else(|| format!("expected NAME=VALUES, got `{s}`"))?;
-    let vals = vals
-        .split(',')
-        .map(|v| {
-            v.trim()
-                .parse::<f64>()
-                .map_err(|_| format!("bad number `{v}` in --set {name}"))
-        })
-        .collect::<Result<_, _>>()?;
-    Ok((name.to_string(), vals))
-}
-
-fn step<F: Float>(g: &Graph, opts: &RunOpts) -> Result<(), String> {
-    let mut env = Env::<F>::try_new(g, opts.seed).map_err(|e| e.0)?;
-    for (name, vals) in &opts.sets {
-        let leaf = g
-            .lookup(name)
-            .ok_or_else(|| format!("no declaration named `{name}`"))?;
-        let ty = g.leaf_type(leaf).unwrap();
-        if vals.len() != ty.elems() {
-            return Err(format!(
-                "`{name}` is {ty} ({} values), got {}",
-                ty.elems(),
-                vals.len()
-            ));
-        }
-        env.set(g, name, Tensor::from_f64(ty.shape, vals))
-            .map_err(|e| e.0)?;
-    }
-    let outs = eval_graph(g, &mut env).map_err(|e| e.0)?;
-    for (o, v) in g.outputs.iter().zip(&outs) {
-        println!("{} : {} = {}", o.name, g.ty(o.node), fmt_values(v));
-    }
-    for u in &g.updates {
-        let leaf = match u.target {
-            Persistent::Param(i) => frugl_ir::Leaf::Param(i),
-            Persistent::State(i) => frugl_ir::Leaf::State(i),
-        };
-        let v = env.get(g, leaf).map_err(|e| e.0)?;
-        println!("{} <- {}", g.leaf_name(leaf).unwrap(), fmt_values(&v));
-    }
-    Ok(())
-}
-
-fn fmt_values<F: Float>(t: &Tensor<F>) -> String {
-    const MAX: usize = 16;
-    let mut s: Vec<String> = t.data.iter().take(MAX).map(|v| format!("{v}")).collect();
-    if t.data.len() > MAX {
-        s.push(format!("... ({} more)", t.data.len() - MAX));
-    }
-    if t.shape.is_empty() {
-        s.join("")
-    } else {
-        format!("[{}]", s.join(", "))
-    }
 }
 
 #[cfg(test)]
