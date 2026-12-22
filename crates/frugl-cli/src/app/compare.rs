@@ -3,9 +3,9 @@
 //! can be right or wrong.
 
 use super::run::BATCH_TOKENS;
+use crate::right::{are_labels, most_common, plain, question, reply_tokens, shown};
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, Template, Tokenizer, Trainer};
-use std::collections::HashMap;
 use std::path::Path;
 
 /// The questions to ask, with the right answer of each, and the answers.
@@ -23,9 +23,6 @@ const FEWEST: usize = 10;
 /// The most questions to a model that answers one after another, where
 /// others answer 16 at once.
 const IN_TURN: usize = 16;
-
-/// The most characters of an answer that is compared with the right one.
-const LABEL: usize = 40;
 
 pub struct Compare {
     pub rows: Vec<Row>,
@@ -62,33 +59,8 @@ fn chats(dir: &Path, name: &str) -> Result<Vec<(Json, Vec<Message>)>, String> {
         .collect()
 }
 
-/// What the user asks, with the chat before it.
-fn question(messages: &[Message]) -> String {
-    let chat = messages.iter().filter(|m| m.role != Role::System);
-    let chat: Vec<&str> = chat.map(|m| m.content.as_str()).collect();
-    chat.join("\n")
-}
-
 fn answer(messages: &[Message]) -> &str {
     messages.last().map_or("", |m| &m.content)
-}
-
-/// Whether `answers` are a few short ones that come again and again, such
-/// as the kinds of a request. Then an answer is right or wrong.
-fn are_labels(answers: &[&str]) -> bool {
-    let mut kinds: Vec<String> = answers.iter().map(|a| plain(a)).collect();
-    kinds.sort();
-    kinds.dedup();
-    let short = |a: &str| a.chars().count() <= LABEL && !a.trim().contains('\n');
-    kinds.len() * 4 <= answers.len() && answers.iter().all(|a| short(a))
-}
-
-/// An answer without what does not make it wrong: capitals, the spaces
-/// around it and a period at its end.
-fn plain(answer: &str) -> String {
-    let answer = answer.trim();
-    let answer = answer.strip_suffix('.').unwrap_or(answer);
-    answer.to_lowercase()
 }
 
 /// Writes the questions to ask the model of the run in `dir`: all that were
@@ -139,8 +111,7 @@ pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
     }
     let path = dir.join(QUESTIONS);
     std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| crate::file_error(&path, &e))?;
-    // Room to see an answer that goes on for too long.
-    Ok(Some((longest * 3 / 2 + 8).clamp(32, 256)))
+    Ok(Some(reply_tokens(longest)))
 }
 
 /// Whether the model of the run in `dir` answers one question after
@@ -232,15 +203,7 @@ impl Score {
         let count = |answer: &dyn Fn(&Row) -> String| {
             rows.iter().filter(|r| answer(r) == plain(&r.right)).count()
         };
-        let mut times: HashMap<String, usize> = HashMap::new();
-        for a in train {
-            *times.entry(plain(a)).or_default() += 1;
-        }
-        // The first one of those that come as often, so that it is always
-        // the same one.
-        let most = times.values().copied().max().unwrap_or(0);
-        let common = train.iter().find(|a| times[&plain(a)] == most);
-        let common = common.map_or("", |a| a.trim());
+        let common = most_common(train, plain).map_or("", |c| c.0);
         Score {
             before: count(&|r| plain(&r.before)),
             after: count(&|r| plain(&r.after)),
@@ -250,8 +213,7 @@ impl Score {
     }
 }
 
-/// The replies that `frugl sample --prompts` wrote to the file `name`. One
-/// that was cut off ends in three dots.
+/// The replies that `frugl sample --prompts` wrote to the file `name`.
 fn replies(dir: &Path, name: &str) -> Result<Vec<String>, String> {
     let path = dir.join(name);
     let text = std::fs::read_to_string(&path).map_err(|e| crate::file_error(&path, &e))?;
@@ -259,12 +221,8 @@ fn replies(dir: &Path, name: &str) -> Result<Vec<String>, String> {
         .map(|line| {
             let reply = Json::parse(line.as_bytes())?;
             let text = |name| reply.get(name).and_then(Json::as_str);
-            let end = match text("end") {
-                Some("length") => " ...",
-                _ => "",
-            };
             let words = text("text").ok_or_else(|| format!("{name}: a line without `text`"))?;
-            Ok(format!("{}{end}", words.trim()))
+            Ok(shown(words, text("end") == Some("length")))
         })
         .collect()
 }
@@ -272,18 +230,6 @@ fn replies(dir: &Path, name: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn short_answers_that_repeat_are_labels() {
-        assert!(are_labels(&[
-            "yes", "No", "no.", "Yes", "yes", "no", "no", "no"
-        ]));
-        // Most come once.
-        assert!(!are_labels(&["a", "b", "c", "d", "a", "b"]));
-        let long = "x".repeat(LABEL + 1);
-        assert!(!are_labels(&[long.as_str(); 20]));
-        assert!(!are_labels(&["two\nlines"; 20]));
-    }
 
     /// A run with `n` questions whose right answer is "b" for each third
     /// one and "a" for the others. The model said "a" before and the right

@@ -18,6 +18,7 @@ mod interrupt;
 mod kinds;
 mod partner;
 mod pictures;
+mod right;
 mod serve;
 mod sha256;
 #[cfg(windows)]
@@ -1763,13 +1764,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
 /// The `frugl {cmd}` command for the model that a run of program `path` with
 /// the options `o` saved to `load`.
 fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
-    let safe =
-        |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
-    let arg = |p: &str| match p.chars().all(safe) {
-        true => p.to_string(),
-        false => format!("'{}'", p.replace('\'', r"'\''")),
-    };
-    let mut command = format!("frugl {cmd} {}", arg(path));
+    let mut command = format!("frugl {cmd} {}", shell_arg(path));
     let files = [
         ("--load", Some(load)),
         ("--data", o.data),
@@ -1777,10 +1772,27 @@ fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
     ];
     for (name, file) in files {
         if let Some(file) = file {
-            command += &format!(" {name} {}", arg(&file.display().to_string()));
+            command += &format!(" {name} {}", shell_arg(&file.display().to_string()));
         }
     }
     command
+}
+
+/// `arg` as a shell reads it.
+fn shell_arg(arg: &str) -> String {
+    let safe =
+        |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
+    match !arg.is_empty() && arg.chars().all(safe) {
+        true => arg.to_string(),
+        false => format!("'{}'", arg.replace('\'', r"'\''")),
+    }
+}
+
+/// The first of the numbers of lines `l`.
+fn first_lines(l: &[usize]) -> String {
+    let shown: Vec<String> = l.iter().take(5).map(|n| n.to_string()).collect();
+    let more = if l.len() > 5 { ", ..." } else { "" };
+    format!("{}{more}", shown.join(", "))
 }
 
 /// What a run reports besides the losses it prints.
@@ -1899,18 +1911,13 @@ fn train_with(
         let frugl_train::Source::Chats(c) = s else {
             continue;
         };
-        let lines = |l: &[usize]| {
-            let shown: Vec<String> = l.iter().take(5).map(|n| n.to_string()).collect();
-            let more = if l.len() > 5 { ", ..." } else { "" };
-            format!("{}{more}", shown.join(", "))
-        };
         if !c.cut.is_empty() {
             println!(
                 "{}: {} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
                 c.file,
                 c.cut.len(),
                 bt + 1,
-                lines(&c.cut)
+                first_lines(&c.cut)
             );
         }
         if !c.dropped.is_empty() {
@@ -1919,7 +1926,7 @@ fn train_with(
                 c.file,
                 c.dropped.len(),
                 bt + 1,
-                lines(&c.dropped)
+                first_lines(&c.dropped)
             );
         }
     }
@@ -2163,24 +2170,12 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "note: this model has no KV cache, so every token runs the whole forward model: {e}"
         );
     }
-    let params = t.open_from(load)?;
-    if let Some(line) = missing_line(&t, &params) {
-        eprintln!("note: {line}");
-    }
+    let params = open_params(&t, load)?;
     let text = if o.backend != Some(Backend::Interp) {
         // The params go straight into the sampler's memory.
         t.sample_from(&o.build_sampler(&t, weights)?, params, &s)?
     } else {
-        // The interpreter computes in f32 on the values the compiled
-        // models would hold.
-        let mut params = params.read()?;
-        t.store_weights(&mut params, weights);
-        let start = frugl_train::RunOptions {
-            from: Some(params),
-            seed: o.seed,
-            ..Default::default()
-        };
-        t.sample(&t.start_env::<f32>(start)?, &s)?
+        t.sample(&interp_env(&o, &t, params, weights)?, &s)?
     };
     println!("{}{text}", s.prompt);
     Ok(())
@@ -2215,7 +2210,8 @@ fn sample_rows(
         t.check_sampling(s)?;
     }
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    let texts = with_rows(o, t, load, weights, rows, |model| match model {
+    let params = open_params(t, load)?;
+    let texts = with_rows(o, t, params, weights, rows, |model| match model {
         Rows::Compiled(sampler, params) => t.sample_rows_from(sampler, params, o.seed, &all),
         Rows::Interp(env) => t.sample_rows(env, &all, rows),
     })?;
@@ -2236,12 +2232,54 @@ enum Rows<'a> {
     Interp(&'a Env<f32>),
 }
 
-/// Runs `f` with a sampler of `rows` rows and the params of `load`, or
-/// with `--backend interp`, with the params in the interpreter.
+/// The params of the file `load`. Notes those that it does not hold.
+fn open_params(t: &frugl_train::Trainer, load: &Path) -> Result<frugl_train::Params, String> {
+    let params = t.open_from(load)?;
+    if let Some(line) = missing_line(t, &params) {
+        eprintln!("note: {line}");
+    }
+    Ok(params)
+}
+
+/// The environment of the interpreter with `params`. It computes in f32 on
+/// the values that the compiled models would hold.
+fn interp_env(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    params: frugl_train::Params,
+    weights: frugl_train::Weights,
+) -> Result<Env<f32>, String> {
+    let mut params = params.read()?;
+    t.store_weights(&mut params, weights);
+    t.start_env::<f32>(frugl_train::RunOptions {
+        from: Some(params),
+        seed: o.seed,
+        ..Default::default()
+    })
+}
+
+/// Runs `f` with the logits of a model of one row with `params` and whether
+/// it keeps a KV cache.
+fn with_logits<R>(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    params: frugl_train::Params,
+    weights: frugl_train::Weights,
+    f: impl FnOnce(&mut frugl_train::Logits, bool) -> Result<R, String>,
+) -> Result<R, String> {
+    if o.backend != Some(Backend::Interp) {
+        t.with_sampler(&o.build_sampler(t, weights)?, params, o.seed, f)
+    } else {
+        t.with_env(&interp_env(o, t, params, weights)?, f)
+    }
+}
+
+/// Runs `f` with a sampler of `rows` rows and `params`, or with
+/// `--backend interp`, with the params in the interpreter.
 fn with_rows<R>(
     o: &Common,
     t: &frugl_train::Trainer,
-    load: &Path,
+    params: frugl_train::Params,
     weights: frugl_train::Weights,
     rows: usize,
     f: impl FnOnce(Rows) -> Result<R, String>,
@@ -2249,25 +2287,31 @@ fn with_rows<R>(
     if t.one_row() && rows > 1 {
         eprintln!("note: this model is recurrent, so it samples one text after another");
     }
-    let params = t.open_from(load)?;
-    if let Some(line) = missing_line(t, &params) {
-        eprintln!("note: {line}");
-    }
     if o.backend != Some(Backend::Interp) {
         let opts = o.c_options();
         let sampler =
             t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
         f(Rows::Compiled(&sampler, params))
     } else {
-        let mut params = params.read()?;
-        t.store_weights(&mut params, weights);
-        let start = frugl_train::RunOptions {
-            from: Some(params),
-            seed: o.seed,
-            ..Default::default()
-        };
-        f(Rows::Interp(&t.start_env::<f32>(start)?))
+        f(Rows::Interp(&interp_env(o, t, params, weights)?))
     }
+}
+
+/// Draws a reply to every prompt of `all`, `rows` at once. Gives `each` the
+/// replies of a group of rows as soon as they are done.
+fn reply_rows(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    params: frugl_train::Params,
+    weights: frugl_train::Weights,
+    rows: usize,
+    all: &[frugl_train::TokenSampling],
+    each: impl FnMut(Vec<frugl_train::Sampled>) -> Result<(), String>,
+) -> Result<(), String> {
+    with_rows(o, t, params, weights, rows, |model| match model {
+        Rows::Compiled(sampler, params) => t.sample_tokens_from(sampler, params, o.seed, all, each),
+        Rows::Interp(env) => t.sample_tokens(env, all, rows, each),
+    })
 }
 
 /// The prompts of `frugl sample --prompts FILE`, how many replies to draw
@@ -2340,7 +2384,7 @@ fn sample_prompts(
     // Each group of rows is written as soon as it is done, so a run that
     // stops keeps the replies before it.
     let (total, mut done) = (all.len(), 0);
-    let mut each = |group: Vec<frugl_train::Sampled>| {
+    let each = |group: Vec<frugl_train::Sampled>| {
         for reply in &group {
             let (s, p) = (&all[done], &prompts[done / file.samples]);
             let line = reply_line(p, done % file.samples, s, reply, tk);
@@ -2352,12 +2396,7 @@ fn sample_prompts(
         Ok(())
     };
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    with_rows(o, t, load, weights, rows, |model| match model {
-        Rows::Compiled(sampler, params) => {
-            t.sample_tokens_from(sampler, params, o.seed, &all, &mut each)
-        }
-        Rows::Interp(env) => t.sample_tokens(env, &all, rows, &mut each),
-    })
+    reply_rows(o, t, open_params(t, load)?, weights, rows, &all, each)
 }
 
 /// The JSON line of reply `k` to prompt `p`, which drew `reply` for `s`:
@@ -2460,10 +2499,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         (Some(p), Some(tk)) => Some(frugl_train::Template::find(p, tk)?),
         _ => None,
     };
-    let params = t.open_from(&m.load)?;
-    if let Some(line) = missing_line(&t, &params) {
-        eprintln!("note: {line}");
-    }
+    let params = open_params(&t, &m.load)?;
     let (temperature, seed, device) = (o.temperature, o.seed, o.device());
     let mut dialog: Box<dyn partner::Partner> = match &template {
         Some(template) => {
@@ -2499,21 +2535,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         }
         talk(&mut *dialog, logits, cache, t.shape[1], &show)
     };
-    if o.backend != Some(Backend::Interp) {
-        let sampler = o.build_sampler(&t, weights)?;
-        t.with_sampler(&sampler, params, o.seed, run)
-    } else {
-        // The interpreter computes in f32 on the values the compiled
-        // models would hold.
-        let mut params = params.read()?;
-        t.store_weights(&mut params, weights);
-        let start = frugl_train::RunOptions {
-            from: Some(params),
-            seed: o.seed,
-            ..Default::default()
-        };
-        t.with_env(&t.start_env::<f32>(start)?, run)
-    }
+    with_logits(&o, &t, params, weights, run)
 }
 
 /// What the text model reads for `picture`, from `file`. Says so if it was
