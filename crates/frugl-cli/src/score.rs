@@ -1,0 +1,784 @@
+//! `frugl score`: asks a trained model questions with known answers and
+//! counts how many it gets right, next to the model before training and to
+//! always giving the most common answer.
+
+mod report;
+
+use crate::right::{question, reply_tokens, shown};
+use crate::{
+    Backend, Common, SAMPLE_ROWS, file_error, open_params, program_dir, reply_rows, saved_command,
+    shell_arg, unknown_option, with_logits,
+};
+use frugl_front::{Eval, Module};
+use frugl_train::{
+    Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
+    Trainer, question_and_answer,
+};
+use report::{Report, Row};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The most batches of held-out text whose loss is taken.
+const BATCHES: usize = 100;
+
+/// The part of the loss of the letter pairs that a model has to save to be
+/// better than them.
+const BETTER: f64 = 0.02;
+
+/// A question of a file with its right answer.
+struct Pair {
+    line: usize,
+    question: String,
+    right: String,
+}
+
+/// The files of the program that the score reads.
+struct Files<'a> {
+    program: &'a str,
+    train: PathBuf,
+    /// The questions, or `None` if the program keeps none back.
+    test: Option<PathBuf>,
+}
+
+impl Files<'_> {
+    /// Where the questions are: in the training file if there are no others.
+    fn asked(&self) -> &Path {
+        self.test.as_deref().unwrap_or(&self.train)
+    }
+}
+
+/// What the options of `frugl score` ask for besides those of [`Common`].
+struct Options<'a> {
+    load: &'a Path,
+    out: Option<&'a Path>,
+    untrained: bool,
+}
+
+pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = 0.0;
+    let (mut test, mut out, mut untrained) = (None, None, true);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--test" => test = Some(Path::new(rest.next().ok_or("--test needs a file")?)),
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            "--no-untrained" => untrained = false,
+            // The answers are the most likely ones to the questions.
+            "--temperature" | "--prompt" => return Err(unknown_option("score", a)),
+            _ if o.parse(a, &mut rest)? => {}
+            _ => return Err(unknown_option("score", a)),
+        }
+    }
+    let load = o.load.ok_or("score needs --load FILE")?;
+    let train = m.train.as_ref().ok_or("the program has no train block")?;
+    if train.grpo.is_some() {
+        return Err(
+            "a program with `reward` has no right answers to count. Its reward is its score: \
+             look at `val reward` in what `frugl train` prints"
+                .into(),
+        );
+    }
+    let dir = program_dir(path);
+    // The source `val`, or the one that `eval` tests on, or the second one.
+    let named = |name: &str| train.data.iter().position(|d| d.0 == name);
+    let val = named("val")
+        .or(train.eval.as_ref().and_then(|e| named(&e.on)))
+        .unwrap_or(1);
+    let val = (train.data.get(val)).map(|d| frugl_train::data_path(dir, o.data, val, &d.1));
+    let files = Files {
+        program: path,
+        train: frugl_train::data_path(dir, o.data, 0, &train.data[0].1),
+        test: test.map(Path::to_path_buf).or(val),
+    };
+    let opts = Options {
+        load,
+        out,
+        untrained,
+    };
+    let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).map(str::to_string);
+    let kind = ext(&files.train);
+    let wants = match kind.as_deref() {
+        Some("jsonl") => "a .jsonl file with a conversation on each line that ends with its answer",
+        Some("txt") => "a .txt file like the one that the model learned from",
+        _ => {
+            return Err(format!(
+                "{} holds tokens and no questions with right answers. Look at `val` in what \
+                 `frugl train` prints: step 0 is the model before training and a lower number \
+                 is better",
+                files.train.display()
+            ));
+        }
+    };
+    if ext(files.asked()) != kind {
+        return Err(format!(
+            "{}: this program is tested with {wants}",
+            files.asked().display()
+        ));
+    }
+    o.pick_backend(false);
+    if kind.as_deref() == Some("jsonl") {
+        return score_chats(o, src, m, &files, &opts);
+    }
+    let t = o.trainer(path, src, m, false)?;
+    // Text without questions gets a loss.
+    match (t.answers(0.0, o.seed, 1, o.device()), &t.sources[0].1) {
+        (Err(_), Source::Tokens(_)) => score_text(&o, src, m, &files, &opts),
+        (Err(e), _) => Err(e),
+        (Ok(_), _) => score_lines(&o, src, m, &t, &files, &opts),
+    }
+}
+
+/// `question` without what does not make it another one: capitals and
+/// how many spaces it has where.
+fn same_question(question: &str) -> String {
+    let words: Vec<&str> = question.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// The question and the right answer of each of the conversations `chats`
+/// of the file `path`.
+fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
+    (chats.iter())
+        .map(|c| {
+            let at = |e: &str| format!("{}:{}: {e}", path.display(), c.line);
+            let (right, asked) = match c.messages.split_last() {
+                Some((m, asked)) if m.role == Role::Assistant => (m, asked),
+                _ => {
+                    return Err(at(
+                        "the last message is not the right answer of an assistant",
+                    ));
+                }
+            };
+            if !right.tool_calls.is_empty() || !c.tools.is_empty() {
+                return Err(at("frugl score does not compare replies with tools yet"));
+            }
+            if right.content.trim().is_empty() {
+                return Err(at("the right answer is empty"));
+            }
+            Ok(Pair {
+                line: c.line,
+                question: question(asked),
+                right: right.content.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The questions and answers on the lines of the file `path`.
+fn read_lines(path: &Path, separator: &str) -> Result<Vec<Pair>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| file_error(path, &e))?;
+    let pairs: Vec<Pair> = (text.lines().enumerate())
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(i, line)| {
+            let (question, right) = question_and_answer(line, separator)
+                .map_err(|e| format!("{}:{}: {e}", path.display(), i + 1))?;
+            Ok(Pair {
+                line: i + 1,
+                question: question.into(),
+                right: right.into(),
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    match pairs.is_empty() {
+        true => Err(format!(
+            "{}: no lines with a question and its answer",
+            path.display()
+        )),
+        false => Ok(pairs),
+    }
+}
+
+/// The params of the model before training: those that the program starts
+/// from, or none, so that all are drawn as at the start of the training.
+fn start_params(t: &Trainer, m: &Module, files: &Files) -> Result<Params, String> {
+    match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
+        Some(file) => (t.open_from(&program_dir(files.program).join(file)))
+            .map_err(|e| format!("{e}. --no-untrained scores without the model before training")),
+        None => Ok(Vec::new().into()),
+    }
+}
+
+/// Says on stderr how far the questions are, about four times.
+struct Progress {
+    what: &'static str,
+    done: usize,
+    of: usize,
+}
+
+impl Progress {
+    fn new(what: &'static str, of: usize) -> Progress {
+        Progress { what, done: 0, of }
+    }
+
+    fn add(&mut self, n: usize) {
+        let quarters = |done: usize| done * 4 / self.of.max(1);
+        let before = quarters(self.done);
+        self.done += n;
+        if quarters(self.done) > before {
+            eprintln!("{} answered {} of {}", self.what, self.done, self.of);
+        }
+    }
+}
+
+const TRAINED: &str = "the trained model";
+const BEFORE: &str = "the model before training";
+
+/// Asks the trained model with `ask`, and the one before training unless
+/// `opts` says not to.
+fn ask_both(
+    t: &Trainer,
+    m: &Module,
+    files: &Files,
+    opts: &Options,
+    ask: impl Fn(Params, &'static str) -> Result<Vec<String>, String>,
+) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+    // One model is in memory at a time.
+    let given = ask(open_params(t, opts.load)?, TRAINED)?;
+    let untrained = match opts.untrained {
+        true => Some(ask(start_params(t, m, files)?, BEFORE)?),
+        false => None,
+    };
+    Ok((given, untrained))
+}
+
+/// Scores a model that learned conversations.
+fn score_chats(
+    o: Common,
+    src: &str,
+    m: &Module,
+    files: &Files,
+    opts: &Options,
+) -> Result<(), String> {
+    // The tokenizer comes with the weights that the program starts from.
+    let dir = program_dir(files.program);
+    let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let beside = match start {
+        Some(weights) => dir.join(weights).with_file_name("tokenizer.json"),
+        None => dir.join("tokenizer.json"),
+    };
+    let mut o = o;
+    if o.tokenizer.is_none() && beside.exists() {
+        o.tokenizer = Some(&beside);
+    }
+    let Some(tk_path) = o.tokenizer else {
+        return Err("score needs --tokenizer with the tokenizer.json of the model".into());
+    };
+    let t = o.trainer(files.program, src, m, false)?;
+    let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
+    let template = Template::find(tk_path, tk)?;
+    let asked = files.asked();
+    let chats = frugl_train::read_chats(asked)?;
+    let train_chats = frugl_train::read_chats(&files.train)?;
+    let pairs = pairs_of(&chats, asked)?;
+    // A file may have examples that show no answer to a question.
+    let train: Vec<Pair> = (train_chats.iter())
+        .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
+        .collect();
+
+    let context = t.shape[1];
+    let stops = template.stops(tk)?;
+    let (mut prompts, mut skipped) = (Vec::new(), Vec::new());
+    let (mut longest, mut most) = (0, 0);
+    let encoder = tk.encoder();
+    for (c, pair) in chats.iter().zip(&pairs) {
+        let at = |e: String| format!("{}:{}: {e}", asked.display(), c.line);
+        let messages = &c.messages[..c.messages.len() - 1];
+        let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
+        let encoded = encoder.encode(pair.right.trim());
+        let answer = encoded
+            .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
+            .len();
+        let needs = prompt.len() + answer;
+        if needs > context {
+            most = most.max(needs);
+            skipped.push((
+                pair.line,
+                format!(
+                    "the question and its answer have {needs} tokens and the model reads {context}"
+                ),
+            ));
+            prompts.push(None);
+            continue;
+        }
+        longest = longest.max(answer);
+        prompts.push(Some(prompt));
+    }
+    // A right answer of any length has room to end.
+    let tokens = reply_tokens(longest).max(longest + 1);
+    let all: Vec<TokenSampling> = (prompts.iter().flatten())
+        .map(|prompt| TokenSampling {
+            prompt: prompt.clone(),
+            tokens,
+            temperature: 0.0,
+            seed: o.seed,
+            stops: stops.clone(),
+        })
+        .collect();
+    let weights = o.sampling_weights(m);
+    let ask = |params: Params, what| {
+        let mut replies = Vec::with_capacity(all.len());
+        if all.is_empty() {
+            return Ok(replies);
+        }
+        let mut progress = Progress::new(what, all.len());
+        let rows = all.len().min(SAMPLE_ROWS);
+        reply_rows(&o, &t, params, weights, rows, &all, |group| {
+            progress.add(group.len());
+            for r in group {
+                let text = tk.decode_after(&all[replies.len()].prompt, &r.tokens);
+                replies.push(shown(&text, r.stop == Stop::Length));
+            }
+            Ok(())
+        })?;
+        Ok(replies)
+    };
+    let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
+
+    let mut tips = Vec::new();
+    let mut cut = Chats::new(files.train.display().to_string(), train_chats);
+    if cut.tokenize(tk, &template, context, usize::MAX).is_ok() && !cut.cut.is_empty() {
+        tips.push(format!(
+            "{} of the {} training examples have more than {context} tokens and were cut: set {}",
+            cut.cut.len(),
+            cut.conversations.len(),
+            change(src, &["T"], "the context", context, 2 * context)
+        ));
+    }
+    tips.extend(more_training(src, m, files, opts, &o));
+    tips.push(
+        "take a bigger model: `frugl fit Qwen/Qwen3-0.6B --task lora` says if that one fits in \
+         memory"
+            .into(),
+    );
+    let longer = (most > 0).then(|| {
+        format!(
+            "Set {} and train again, or make these texts shorter.",
+            change(
+                src,
+                &["T"],
+                "the context",
+                context,
+                most.next_multiple_of(64)
+            )
+        )
+    });
+    // The system message if all questions have the same one.
+    let system = |c: &Conversation| {
+        let first = c.messages.first().filter(|m| m.role == Role::System);
+        first.map(|m| m.content.clone())
+    };
+    let shared = chats.first().and_then(system);
+    let shared = shared.filter(|s| chats.iter().all(|c| system(c).as_ref() == Some(s)));
+    let mut next = saved_command("chat", files.program, opts.load, &o);
+    if let Some(system) = shared {
+        next += &format!(" --system {}", shell_arg(&system));
+    }
+    let asked = prompts.iter().map(Option::is_some).collect();
+    let answers = Answered {
+        pairs,
+        train,
+        asked,
+        given,
+        untrained,
+        skipped,
+        longer,
+        tips,
+        next,
+    };
+    answers.report(files, opts)
+}
+
+/// Scores a model that learned a question and its answer on each line.
+fn score_lines(
+    o: &Common,
+    src: &str,
+    m: &Module,
+    t: &Trainer,
+    files: &Files,
+    opts: &Options,
+) -> Result<(), String> {
+    let context = t.shape[1];
+    let reads = t.answers(0.0, o.seed, 1, o.device())?;
+    let pairs = read_lines(files.asked(), reads.separator())?;
+    let train = read_lines(&files.train, reads.separator())?;
+    let (mut questions, mut skipped) = (Vec::new(), Vec::new());
+    let (mut longest, mut most) = (0, 0);
+    for p in &pairs {
+        // As `frugl chat` reads it.
+        let read = reads.read(&p.question);
+        let needs = reads.needs(&p.question, &p.right);
+        let why = match &read {
+            _ if needs > context => {
+                most = most.max(needs);
+                Some(format!(
+                    "the question and its answer have {needs} characters and the model reads \
+                     {context}"
+                ))
+            }
+            Err(e) => Some(format!(
+                "{e}, or put it on a line of {} and train again",
+                files.train.display()
+            )),
+            Ok(_) => None,
+        };
+        match (why, read) {
+            (None, Ok(read)) => {
+                longest = longest.max(p.right.chars().count());
+                questions.push(Some(read));
+            }
+            (why, _) => {
+                skipped.push((p.line, why.unwrap_or_default()));
+                questions.push(None);
+            }
+        }
+    }
+    let max = reply_tokens(longest).max(longest + 1);
+    let all: Vec<&String> = questions.iter().flatten().collect();
+    // These models are small, so one answers a question after another as it
+    // does in a chat. That also works without a KV cache.
+    let ask = |params: Params, what| {
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut answers = t.answers(0.0, o.seed, max, o.device())?;
+        let mut progress = Progress::new(what, all.len());
+        with_logits(o, t, params, o.sampling_weights(m), |logits, cache| {
+            (all.iter())
+                .map(|q| {
+                    let reply = answers.say(q, logits, cache, &mut |_| ())?;
+                    progress.add(1);
+                    Ok(shown(&reply.text, reply.end != End::Stop))
+                })
+                .collect()
+        })
+    };
+    let (given, untrained) = ask_both(t, m, files, opts, ask)?;
+
+    let mut tips = more_training(src, m, files, opts, o);
+    tips.push("take a bigger model: double WIDTH, or whatever sets its size".into());
+    let longer = (most > 0).then(|| {
+        format!(
+            "Set {} and train again, or make these lines shorter.",
+            change(
+                src,
+                &["LOOK_BACK", "T"],
+                "the characters it reads",
+                context,
+                most
+            )
+        )
+    });
+    let asked = questions.iter().map(Option::is_some).collect();
+    let answers = Answered {
+        pairs,
+        train,
+        asked,
+        given,
+        untrained,
+        skipped,
+        longer,
+        tips,
+        next: saved_command("chat", files.program, opts.load, o),
+    };
+    answers.report(files, opts)
+}
+
+/// How to change a number of the program `src` from `now` to `to`: the first
+/// of the constants `names` that it has, or if it has none `what` it is.
+fn change(src: &str, names: &[&str], what: &str, now: usize, to: usize) -> String {
+    let items = frugl_front::parse(src).map(|p| p.items).unwrap_or_default();
+    let has = |name: &str| {
+        (items.iter()).any(|i| matches!(i, frugl_front::Item::Const(c) if c.name.name == name))
+    };
+    let name = match names.iter().find(|n| has(n)) {
+        Some(name) => format!("`{name}`"),
+        None => what.to_string(),
+    };
+    format!("{name} from {now} to {to} in the program")
+}
+
+/// What to try for a model that has not learned its job: more examples and
+/// more steps.
+fn more_training(src: &str, m: &Module, files: &Files, opts: &Options, o: &Common) -> Vec<String> {
+    let mut again = format!("frugl train {}", shell_arg(files.program));
+    let paths = [
+        ("--data", o.data),
+        ("--tokenizer", o.tokenizer),
+        ("--save", Some(opts.load)),
+    ];
+    for (name, path) in paths {
+        if let Some(path) = path {
+            again += &format!(" {name} {}", shell_arg(&path.display().to_string()));
+        }
+    }
+    let steps = m.train.as_ref().and_then(|t| t.steps).unwrap_or(0) as usize;
+    let steps = match steps {
+        0 => "train for twice the steps with --steps".into(),
+        n => format!(
+            "train for twice the steps: set {} and run `{again}`",
+            change(src, &["STEPS"], "`steps`", n, 2 * n)
+        ),
+    };
+    vec![
+        format!(
+            "add examples to {}, most of all like those it gets wrong",
+            files.train.display()
+        ),
+        steps,
+    ]
+}
+
+/// The questions with all their answers, ready to be counted.
+struct Answered {
+    pairs: Vec<Pair>,
+    train: Vec<Pair>,
+    /// Whether each question was asked. `given` and `untrained` have the
+    /// answers to those that were.
+    asked: Vec<bool>,
+    given: Vec<String>,
+    untrained: Option<Vec<String>>,
+    skipped: Vec<(usize, String)>,
+    longer: Option<String>,
+    tips: Vec<String>,
+    /// The command to try next.
+    next: String,
+}
+
+impl Answered {
+    fn report(self, files: &Files, opts: &Options) -> Result<(), String> {
+        let known: HashSet<String> = (self.train.iter())
+            .map(|p| same_question(&p.question))
+            .collect();
+        let untrained = self.untrained.is_some();
+        let mut given = self.given.into_iter();
+        let mut before = self.untrained.unwrap_or_default().into_iter();
+        let rows: Vec<Row> = (self.pairs.into_iter().zip(self.asked))
+            .map(|(p, asked)| Row {
+                line: p.line,
+                in_training: known.contains(&same_question(&p.question)),
+                question: p.question,
+                right: p.right.trim().to_string(),
+                given: asked.then(|| given.next()).flatten(),
+                untrained: asked.then(|| before.next()).flatten(),
+            })
+            .collect();
+        if let Some(out) = opts.out {
+            let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
+            std::fs::write(out, lines).map_err(|e| file_error(out, &e))?;
+        }
+        let train: Vec<&str> = self.train.iter().map(|p| p.right.as_str()).collect();
+        let report = Report {
+            rows: &rows,
+            train: &train,
+            test_file: files.asked().display().to_string(),
+            train_file: files.train.display().to_string(),
+            own: files.test.is_none(),
+            untrained,
+            skipped: &self.skipped,
+            longer: self.longer,
+            tips: self.tips,
+        };
+        let mut text = report.text();
+        if let Some(out) = opts.out {
+            text += &format!(
+                "wrote every question and its answers to {}\n",
+                out.display()
+            );
+        }
+        text += &format!("talk to it: {}\n", self.next);
+        print(&text)
+    }
+}
+
+fn print(text: &str) -> Result<(), String> {
+    (std::io::stdout().write_all(text.as_bytes()))
+        .map_err(|e| format!("stdout: {}", frugl_train::io_message(&e)))
+}
+
+/// The loss of guessing each token of `text` that follows one of `idx`
+/// from how often it did in `train`, a source of characters of `kinds`
+/// kinds. Each pair counts once more than it comes, so that one that is
+/// new has a chance too.
+fn pairs_loss(train: &frugl_train::Tokens, kinds: usize, batches: &[frugl_train::Batch]) -> f64 {
+    let mut pairs: HashMap<(u32, u32), f64> = HashMap::new();
+    let mut firsts: HashMap<u32, f64> = HashMap::new();
+    for i in 1..train.len() {
+        let (a, b) = (train.get(i - 1), train.get(i));
+        *pairs.entry((a, b)).or_default() += 1.0;
+        *firsts.entry(a).or_default() += 1.0;
+    }
+    let (mut sum, mut n) = (0.0, 0);
+    for (&a, &b) in batches.iter().flat_map(|b| b.idx.iter().zip(&b.tgt)) {
+        let (a, b) = (a as u32, b as u32);
+        let pair = pairs.get(&(a, b)).copied().unwrap_or(0.0) + 1.0;
+        let first = firsts.get(&a).copied().unwrap_or(0.0) + kinds as f64;
+        sum -= (pair / first).ln();
+        n += 1;
+    }
+    sum / f64::from(n.max(1))
+}
+
+/// Scores a model that learned running text, which has no right answers:
+/// its loss on text that it did not learn from.
+fn score_text(
+    o: &Common,
+    src: &str,
+    m: &Module,
+    files: &Files,
+    opts: &Options,
+) -> Result<(), String> {
+    if opts.out.is_some() {
+        return Err(format!(
+            "-o writes questions and answers, but {} is running text",
+            files.train.display()
+        ));
+    }
+    let Some(test) = &files.test else {
+        return Err(format!(
+            "{} is running text and the program keeps none back to test on. Add `val = \
+             tokens(\"val.txt\", B, T)` to its `data` clause, or give a text that the model did \
+             not learn from with --test FILE",
+            files.train.display()
+        ));
+    };
+    let mut t = o.trainer(files.program, src, m, true)?;
+    // The score writes no text, and the models for that take long to compile.
+    t.kv = Err("the score writes no text".into());
+    let vocab = t.vocab.clone().ok_or("the program does not read text")?;
+    let text = std::fs::read_to_string(test).map_err(|e| file_error(test, &e))?;
+    let [rows, context] = t.shape;
+    let tokens = vocab.encode(&text).map_err(|c| {
+        format!(
+            "{}: the model never saw {c:?} in the text it learned from, so it cannot read this \
+             text",
+            test.display()
+        )
+    })?;
+    if tokens.len() < context + 2 {
+        return Err(format!(
+            "{}: {} characters, need more than {}",
+            test.display(),
+            tokens.len(),
+            context + 1
+        ));
+    }
+    let learned =
+        std::fs::read_to_string(&files.train).map_err(|e| file_error(&files.train, &e))?;
+    if learned.contains(text.trim()) {
+        print(&format!(
+            "warning: the text of {} is also in {}, so this is no test\n",
+            test.display(),
+            files.train.display()
+        ))?;
+    }
+    let batches = tokens.len().div_ceil(rows * context).clamp(1, BATCHES);
+    t.sources
+        .push(("score".into(), Source::Tokens(tokens.into())));
+    let eval = Eval {
+        every: 1,
+        on: "score".into(),
+        batches: batches as u64,
+    };
+    let held = t.eval_batches(&eval);
+    let Source::Tokens(train) = &t.sources[0].1 else {
+        return Err("the program does not read running text".into());
+    };
+    let pairs = pairs_loss(train, vocab.len(), &held);
+    t.eval = Some(eval);
+    let compiled = match o.backend {
+        Some(Backend::Interp) => None,
+        _ => Some(o.build(&t)?),
+    };
+    // A run of no steps that evaluates first.
+    let loss = |params: Params| -> Result<f64, String> {
+        let mut run = RunOptions {
+            seed: o.seed,
+            eval_first: true,
+            ..Default::default()
+        };
+        let mut val = None;
+        let log = |l: &frugl_train::Log| val = l.val;
+        match &compiled {
+            Some(c) => drop(t.train_from(c, params, run, log)?),
+            None => {
+                run.from = Some(params.read()?);
+                drop(t.run::<f32>(run, log)?);
+            }
+        }
+        val.ok_or_else(|| "the model gave no loss".into())
+    };
+    let trained = loss(open_params(&t, opts.load)?)?;
+    let untrained = match opts.untrained {
+        true => Some(loss(start_params(&t, m, files)?)?),
+        false => None,
+    };
+    let mut s = format!(
+        "loss {trained:.4} on {}, lower is better\ntable of letter pairs: {pairs:.4}\n",
+        test.display()
+    );
+    if let Some(loss) = untrained {
+        s += &format!("untrained model: {loss:.4}\n");
+    }
+    s += &format!(
+        "The table guesses each letter from the one before it, as often as they come together in \
+         {} (each pair counted once more).\n",
+        files.train.display()
+    );
+    let better = trained < pairs * (1.0 - BETTER) && untrained.is_none_or(|u| trained < u);
+    s += &match better {
+        true => format!(
+            "It learned more than which letter follows which: its loss is {:.4} lower. Read what \
+             it writes before you say how good it is.\n",
+            pairs - trained
+        ),
+        false => {
+            let tips = more_training(src, m, files, opts, o);
+            format!(
+                "It is no better than the table. It has not learned the job yet.\nTo make it \
+                 better try one of these and score it again:\n- {}\n",
+                tips.join("\n- ")
+            )
+        }
+    };
+    s += &format!(
+        "more text: {}\n",
+        saved_command("sample", files.program, opts.load, o)
+    );
+    print(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_question_in_other_letters_is_the_same() {
+        assert_eq!(same_question(" Play  a\tSONG\n"), "play a song");
+        assert_ne!(same_question("play a song?"), "play a song");
+    }
+
+    #[test]
+    fn a_number_is_named_as_in_the_program() {
+        let steps = |src| change(src, &["STEPS"], "`steps`", 5, 10);
+        let named = steps("const A = 1;  const STEPS = 5;");
+        assert_eq!(named, "`STEPS` from 5 to 10 in the program");
+        let other = steps("// const STEPS\nconst STEPS_ALL = 5;");
+        assert_eq!(other, "`steps` from 5 to 10 in the program");
+    }
+
+    /// In "abab" b follows a 2 times of 2 and a follows b once of once.
+    #[test]
+    fn the_table_of_pairs_gives_the_loss_of_its_counts() {
+        let train = vec![0u16, 1, 0, 1].into();
+        let batch = frugl_train::Batch {
+            idx: vec![0.0, 1.0],
+            tgt: vec![1.0, 1.0],
+            mask: None,
+            adv: None,
+        };
+        let want = -((3.0f64 / 4.0).ln() + (1.0f64 / 3.0).ln()) / 2.0;
+        assert!((pairs_loss(&train, 2, &[batch]) - want).abs() < 1e-12);
+    }
+}
