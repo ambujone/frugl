@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>It learns what you type</title>
+<style>
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.1rem/1.5 system-ui; }
+  textarea { box-sizing: border-box; width: 100%; height: 10rem; font: inherit; }
+  button { font: inherit; margin: .3rem .3rem .3rem 0; }
+</style>
+<h1>It learns what you type</h1>
+<p>Type a few sentences. A small model in this page learns from them and suggests the next word. Nothing leaves this computer.</p>
+<textarea id="text" aria-label="Your text" autofocus></textarea>
+<div id="next"></div>
+<p id="state" role="status">Loading the model</p>
+<button id="save">Save</button><button id="load">Load</button>
+<script type="module" src="page.js"></script>
+</html>

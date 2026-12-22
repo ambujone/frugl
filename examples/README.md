@@ -18,6 +18,11 @@ a model or a dataset first. Their guide link has the download.
   derived by frugl.
   `frugl grad examples/mlp_forward.fgir --opt sgd`
 
+- [web](web/words.frugl): a web page with a text box. A small GPT in the page
+  learns from what you type and suggests the next word
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#a-model-that-learns-in-your-web-page)).
+  `frugl build examples/web/words.frugl --target web -o examples/web`
+
 **Train from scratch**
 
 - [questions](questions/questions.frugl): a small GPT that learns the answers

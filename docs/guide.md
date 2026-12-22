@@ -372,6 +372,119 @@ license accept it on the page of the model and start the app with
 The page needs a C compiler. It trains on the CPU. Only programs on this computer
 can reach it and it refuses requests from other websites.
 
+## A model that learns in your web page
+
+`frugl build --target web` makes a model that goes on learning from its user
+inside the browser. Nothing leaves the computer. Try the example first:
+
+```
+frugl build examples/web/words.frugl --target web -o examples/web
+python3 -m http.server -d examples/web
+```
+
+Open `http://localhost:8000` and type a few sentences. The model in the page
+learns from them and suggests the next word. Save keeps it in the browser's
+storage and Load brings it back. The page is
+[index.html](../examples/web/index.html) and
+[page.js](../examples/web/page.js), less than 100 lines in all.
+
+The command needs a compiler that makes WebAssembly: zig, or clang 18 or newer
+with `wasm-ld`. Get one with `brew install zig` on macOS,
+`sudo apt install clang lld` on Linux or `winget install zig.zig` on Windows.
+
+It writes two files that belong next to each other:
+
+```
+examples/web/words.wasm: 229664 bytes
+examples/web/words.js: 5430 bytes
+```
+
+`words.js` is an ES module. This is all there is to it:
+
+```js
+import { create } from "./words.js";
+
+const rows = [[1, 2, 3, 4, 5, 6, 7, 8, 9], [9, 3, 5]];
+const model = await create();
+console.log(model.train(rows), model.train(rows, 50));
+const scores = model.predict([1, 2, 3]);
+console.log(scores.indexOf(Math.max(...scores)));
+
+const later = await create();
+later.load(model.save());
+console.log(later.train(rows, 50) === model.train(rows, 50));
+```
+
+Saved as `examples/web/learn.mjs`, `node examples/web/learn.mjs` prints:
+
+```
+6.931471347808838 0.07876191288232803
+4
+true
+```
+
+- `create(seed)` loads the model. The same seed gives the same numbers. The
+  default is 0.
+- `train(rows, steps)` runs that many steps, or 1, and gives the loss of the
+  last one. A row is an array of `T + 1` tokens and a token is a whole number
+  below `model.vocab`. What a token stands for is up to your page. If the loss
+  of the program reads `batch.mask`, as that of the example does, a row can be
+  shorter and then has at least 2 tokens. Each step reads the next `B` rows and
+  after the last row comes the first again.
+- `predict(tokens)` gives a score for each token that can come next, from the
+  last `T` tokens. `T` is `model.context`. The highest score is the most likely
+  token. A softmax turns the scores into probabilities.
+- `save()` gives a `Uint8Array` with the params, the state of the optimizer, the
+  seed and the number of steps. Keep it in IndexedDB or in a file.
+- `load(bytes)` goes on from there as if the model had never stopped, bit for bit
+  on the same computer and browser. It refuses a file of another program and
+  one that is cut. A change of the model, of `B` or of `T` makes another program.
+  A new learning rate or a comment does not. A newer frugl may lower your program
+  to another graph, so check that it loads an old file before you update a page.
+
+`train` and `predict` run until they are done. For a model that takes long, call
+them in a Web Worker so that the page does not freeze. `words.js` works there as
+it is. It loads `words.wasm` from its own folder and asks no other server for
+anything.
+
+A page with a Content Security Policy needs `'wasm-unsafe-eval'` in its
+`script-src`. A browser extension with Manifest V3 needs this line in its
+manifest:
+
+```json
+"content_security_policy": {"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"}
+```
+
+The example ran in Chromium as a page with such a policy, in a Web Worker and in
+a page and the service worker of an extension. Other browsers were not tried.
+
+**What it cannot do yet.** The program trains from random numbers on whole rows of
+tokens. A model that starts from a file, `freeze`, `accumulate`, `lines` data,
+`reward` and pictures get an error.
+
+**How close it is to the native step.** The file holds two builds. One uses
+relaxed SIMD, which not every browser has, and `create` picks it where it runs.
+It may round a multiply and an add once instead of twice, so its last bits
+depend on the processor. The other build adds in the same order as the C step
+of `frugl build` with the portable GEMM. Only functions such as `exp` and `tanh`
+differ, often in the last bit, because each system has its own. With frugl's
+versions of them in the native step too, all params had the same bits after 50
+steps of `examples/tiny`. Against the ones of Linux on x86-64 the 5 losses of
+the first 5 steps were the same and no param was more than 5e-6 apart. After 50
+steps the losses were 1.6e-6 apart and the params at most 6.2e-4.
+
+The sizes of the `.wasm` for some programs, with both builds in it:
+
+| Program | Params | Bytes |
+| --- | --- | --- |
+| `docs/teach/count.frugl` | 20,512 | 56,814 |
+| `examples/web/words.frugl` | 78,176 | 229,664 |
+| `examples/names/names.frugl` | 108,864 | 251,812 |
+| `examples/tiny/tiny.frugl` | 27,008 | 285,485 |
+
+They are from clang 18. The size follows the number of layers and params tables,
+not how large they are. A server that compresses files sends about a quarter.
+
 ## Will training fit?
 
 Training repeats one step many times: read some text and update the weights.
