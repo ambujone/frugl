@@ -379,7 +379,11 @@ impl Report<'_> {
                 )?,
                 false => writeln!(s, "It learned: {}.", by.join(" and "))?,
             }
-            if !self.own {
+            if right < n {
+                writeln!(s, "It is still wrong on {} of {n}.", n - right)?;
+            }
+            // What is right on most questions may need no more training.
+            if !self.own && right * 2 >= n {
                 return Ok(());
             }
         } else if sentences {
@@ -497,7 +501,18 @@ mod tests {
              untrained model: 0 of 40\n\
              Most frequent mistakes, as right answer -> given answer:\n  b -> a: 1\n\
              It learned: 9 more right than always answering \"a\" and 39 more right than the \
-             model before training.\n"
+             model before training.\n\
+             It is still wrong on 1 of 40.\n"
+        );
+        // One that beats the others and is wrong most of the time is told
+        // what to try.
+        let rows: Vec<Row> = (1..=40)
+            .map(|i| row(i, &format!("n{i}"), &format!("n{}", i.max(31)), ""))
+            .collect();
+        let text = report(&rows, &["x", "y"]).text();
+        assert!(
+            text.contains("wrong on 30 of 40.\nTo make it better"),
+            "{text}"
         );
     }
 

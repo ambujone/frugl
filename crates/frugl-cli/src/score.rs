@@ -734,7 +734,8 @@ fn score_text(
             pairs - trained
         ),
         false => {
-            let tips = more_training(src, m, files, opts, o);
+            let mut tips = more_training(src, m, files, opts, o);
+            tips[0] = format!("add more text to {}", files.train.display());
             format!(
                 "It is no better than the table. It has not learned the job yet.\nTo make it \
                  better try one of these and score it again:\n- {}\n",
