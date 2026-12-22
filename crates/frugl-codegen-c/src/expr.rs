@@ -42,8 +42,9 @@ pub fn literal(v: f64, d: DType) -> String {
         // The bits of a bf16 value in memory, rounded as frugl_bf16_store
         // rounds.
         DType::BF16 => format!("0x{:04x}", bf16_bits(f)),
-        // An f16 value as frugl_f16_store rounds it.
-        DType::F16 => format!("frugl_f16_store({})", literal(v, DType::F32)),
+        // The same for f16. A table of a param's values needs constants, so
+        // this cannot be a call of frugl_f16_store.
+        DType::F16 => format!("0x{:04x}", f16_bits(f)),
         _ => unreachable!("the scheduler rejects {d} storage"),
     }
 }
@@ -56,6 +57,25 @@ fn bf16_bits(x: f32) -> u16 {
         return ((u >> 16) | 0x40) as u16;
     }
     ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) as u16
+}
+
+/// The bits of `x` rounded to f16, to nearest even, as `frugl_rt.h`'s
+/// `frugl_f16_store` gives them.
+fn f16_bits(x: f32) -> u16 {
+    let u = x.to_bits();
+    let (s, a) = ((u >> 16) as u16 & 0x8000, u & 0x7FFF_FFFF);
+    if x.is_nan() {
+        return s | 0x7E00 | ((a >> 13) & 0x3FF) as u16;
+    }
+    if a >= 0x477F_F000 {
+        return s | 0x7C00;
+    }
+    if a >= 0x3880_0000 {
+        let a = a - (112 << 23);
+        return s | ((a + 0xFFF + ((a >> 13) & 1)) >> 13) as u16;
+    }
+    // Below 2^-14 an f16 is a whole number of 2^-24.
+    s | (x.abs() * 2f32.powi(24)).round_ties_even() as u16
 }
 
 /// The lvalue of an access in loops indexed `i0`, `i1`, ..., with the
