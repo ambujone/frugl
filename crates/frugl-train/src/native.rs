@@ -1349,6 +1349,28 @@ pub struct RowModels<'a> {
     models: Vec<(Model<'a>, usize)>,
 }
 
+/// The tokens of each row that a call of the short prefill on rows, if
+/// there is one, and of the prefill computes.
+#[derive(Copy, Clone, Debug)]
+pub struct Widths {
+    pub short: Option<usize>,
+    pub chunk: usize,
+}
+
+impl Widths {
+    /// The width of the prefill that reads windows with at most `most` new
+    /// tokens: the short one if it reads them in one call.
+    fn of(&self, most: usize) -> usize {
+        self.short.filter(|&s| most <= s).unwrap_or(self.chunk)
+    }
+
+    /// The tokens that a prefill of windows with at most `most` new tokens
+    /// computes in each row, however few of them the row has.
+    pub fn computed(&self, most: usize) -> usize {
+        most.next_multiple_of(self.of(most))
+    }
+}
+
 impl<'a> RowModels<'a> {
     /// The named prefill, step and short prefill `models` of `lib`, those
     /// of `kv`, in `arena`, with empty caches.
@@ -1374,6 +1396,14 @@ impl<'a> RowModels<'a> {
         self.kv.step.inputs[0].ty.shape[0]
     }
 
+    /// The tokens that the prefills read at once.
+    pub fn widths(&self) -> Widths {
+        Widths {
+            short: self.models.get(2).map(|_| crate::kv::SHORT),
+            chunk: self.kv.chunk,
+        }
+    }
+
     /// Runs the models on what each row is fed and gives the logits of
     /// each row's next token, one row after another. The short prefill
     /// reads the windows when no row reads more tokens than it does at
@@ -1382,10 +1412,9 @@ impl<'a> RowModels<'a> {
         let k = match feeds {
             Feeds::Windows(w) => {
                 let most = w.iter().map(|(w, from)| w.len() - from).max().unwrap_or(0);
-                let (k, width) = match self.models.get(2) {
-                    Some(_) if most <= crate::kv::SHORT => (2, crate::kv::SHORT),
-                    _ => (0, self.kv.chunk),
-                };
+                let widths = self.widths();
+                let width = widths.of(most);
+                let k = if widths.short == Some(width) { 2 } else { 0 };
                 for (idx, pos) in row_chunks(width, w) {
                     self.models[k].0.run_tokens(&idx, &pos, 0, None)?;
                 }
