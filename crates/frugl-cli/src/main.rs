@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 mod app;
 mod datafile;
+mod detach;
 mod fit;
 mod http;
 mod hub;
@@ -25,6 +26,7 @@ mod right;
 mod score;
 mod serve;
 mod sha256;
+mod status;
 mod tune;
 #[cfg(windows)]
 mod windows;
@@ -91,6 +93,13 @@ usage:
                                train a program on its data with the
                                generated C step, or in the interpreter,
                                print the loss and a sample
+  frugl status FILE [--wait SECONDS]
+                               say whether the training run that saves to
+                               FILE is running, done, failed or died, with
+                               its step, loss and time left, and what to
+                               run next. Exits with 1 if it failed or
+                               died. With --wait wait until it ends, but at
+                               most SECONDS
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
   frugl score FILE.frugl --load FILE [options]
@@ -236,7 +245,14 @@ options for train:
                                program starts from. No run can resume from
                                that small file. Ctrl-C ends the run after
                                the step it is in and saves that. A second
-                               Ctrl-C ends it at once and saves nothing
+                               Ctrl-C ends it at once and saves nothing.
+                               FILE.status says how the run is doing, for
+                               frugl status FILE
+  --detach                     train in a process of its own that goes on
+                               when this shell ends or is killed and return
+                               at once. Needs --save FILE and prints how
+                               to check the run. FILE.out gets all that it
+                               prints (macOS and Linux)
   --log FILE                   write a JSON line to FILE after each step,
                                with its `step` and `loss`, the held-out
                                loss `val` if the step was evaluated (else
@@ -570,7 +586,7 @@ usage: frugl COMMAND FILE [options]
 commands:
   app      train a small model on your own examples in the browser
   check    check a .frugl program or a .fgir graph
-  train    train a program and print a sample
+  train    train a program, `frugl status` says how a run is doing
   sample   generate text with a trained checkpoint
   score    count the right answers of a trained model
   chat     talk to an instruct model or a fine-tuned checkpoint
@@ -604,6 +620,7 @@ fn stop_on_closed_pipe() {
 fn main() -> ExitCode {
     #[cfg(unix)]
     stop_on_closed_pipe();
+    detach::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprint!("{SHORT_USAGE}");
@@ -613,6 +630,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("error: {msg}");
+            status::failed(&msg);
             ExitCode::FAILURE
         }
     }
@@ -654,6 +672,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args[0] == "parts" {
         return parts(&args[1..]);
+    }
+    if args[0] == "status" {
+        return status::command(&args[1..]);
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
@@ -1103,9 +1124,10 @@ fn parts(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 21] = [
+const COMMANDS: [&str; 22] = [
     "help", "version", "app", "parts", "check", "lower", "print", "grad", "run", "plan", "build",
-    "train", "sample", "score", "chat", "serve", "export", "encode", "new", "fit", "download",
+    "train", "status", "sample", "score", "chat", "serve", "export", "encode", "new", "fit",
+    "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -1686,7 +1708,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
-    let (mut f32, mut f64) = (false, false);
+    let (mut f32, mut f64, mut detach) = (false, false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -1706,8 +1728,13 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
+            "--detach" => detach = true,
             _ => return Err(unknown_option("train", a)),
         }
+    }
+    if detach && !status::begun() {
+        let save = save.ok_or("--detach needs --save FILE, or the trained model is lost")?;
+        return detach::start(save);
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err(
@@ -1784,7 +1811,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         t.check_sampling(&s)?;
     }
     if let Some(p) = save {
-        std::fs::create_dir_all(dir_of(p)).map_err(|e| file_error(dir_of(p), &e))?;
+        status::begin_once(p)?;
     }
     // A file that ends in .safetensors holds only what trained. This says
     // what that is, or why it cannot, before the run.
@@ -1855,7 +1882,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             ),
         });
         let save = save.map(|path| Save { path, learned });
+        status::checked(run.done(), run.done() + steps);
         train_with(&t, &engine, built, run, from, &report, &s, save)?;
+        status::done(again.as_deref());
         if let Some(again) = again {
             println!("{again}");
         }
@@ -2127,6 +2156,7 @@ fn train_with(
     let tokens = RefCell::new(Vec::new());
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
+        status::step(l.step, l.loss);
         if l.step > 0 {
             tokens.borrow_mut().push(l.tokens);
         }
@@ -2174,6 +2204,7 @@ fn train_with(
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
                 save.native(&mut run, last)?;
+                status::saved();
             }
             let text = sample(last).then(|| run.sample(s)).transpose()?;
             (run.times, run.wall, text, last)
@@ -2183,6 +2214,7 @@ fn train_with(
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
+                status::saved();
             }
             let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text, last)
@@ -2192,6 +2224,7 @@ fn train_with(
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
+                status::saved();
             }
             let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text, last)
