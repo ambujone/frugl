@@ -1477,3 +1477,27 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     assert_eq!(at(i, 0x7FC0_0000), 0.0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The matrices fit in the memory that a computer can address, but the
+/// multiply-adds of their product do not fit in 64 bits.
+#[test]
+fn a_matmul_of_2_pow_66_multiply_adds_is_emitted() {
+    let n = 1usize << 22;
+    let g = text::parse(&format!(
+        "input a: f32[{n},{n}]\n%a = input(a) : f32[{n},{n}]\n\
+         %b = matmul(%a, %a) : f32[{n},{n}]\noutput b = %b\n"
+    ))
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    let KernelBody::Gemm(m) = &p.kernels[0].body else {
+        panic!("the matmul is no GEMM");
+    };
+    assert_eq!(m.work(), usize::MAX);
+    let opts = Options {
+        name: "wide".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+}
