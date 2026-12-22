@@ -813,8 +813,10 @@ impl Trainer {
             // greedy and draw models follow them. Models on rows have none
             // of them.
             let target = device.target();
-            if device != Device::Cpu && rows.is_none() {
+            if rows.is_none() {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
+            }
+            if device != Device::Cpu && rows.is_none() {
                 more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));

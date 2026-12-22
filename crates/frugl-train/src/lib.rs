@@ -1350,7 +1350,7 @@ impl Trainer {
 
     /// An empty [`Context`] for generating with this model on `device`: it
     /// sees `T` tokens, reads the chunks of its prefill and draws from the classes
-    /// that the vocabulary or the tokenizer has tokens for. On a GPU it also reads with the
+    /// that the vocabulary or the tokenizer has tokens for. It also reads with the
     /// short prefill, if the model has one.
     pub fn context(&self, device: Device) -> Context {
         let classes = self.draws().0;
@@ -1358,7 +1358,7 @@ impl Trainer {
         let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
         let mut context = Context::new(t, chunk, classes, device);
         if let Ok(kv) = &self.kv {
-            if kv.short.is_some() && device != Device::Cpu {
+            if kv.short.is_some() {
                 context = context.with_short(kv::SHORT);
             }
             if kv.recurrent {
@@ -1635,15 +1635,17 @@ impl<F: Float> Predict for Cached<'_, F> {
         match feed {
             Feed::Window(ctx, from) => {
                 let mut row = Vec::new();
+                let short = kv.short.as_ref().map(|_| kv::SHORT);
                 for (width, start, pos) in
-                    Kv::reads(kv.chunk, None, self.recurrent, from, ctx.len())
+                    Kv::reads(kv.chunk, short, self.recurrent, from, ctx.len())
                 {
                     let mut idx = vec![0.0; width];
                     for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as f64;
                     }
-                    let g = match width {
-                        1 => &kv.step,
+                    let g = match &kv.short {
+                        _ if width == 1 => &kv.step,
+                        Some(g) if width < kv.chunk => g,
                         _ => &kv.prefill,
                     };
                     row = self.run(g, &idx, pos, start)?;
