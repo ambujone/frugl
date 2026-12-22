@@ -116,13 +116,20 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
 
 /// The metadata of the model of `c`, whose longest context is `context`.
 fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata, String> {
+    // llama.cpp does not load a file without it. These are what transformers
+    // takes for a config that does not say.
+    let default = match c.arch {
+        Arch::Qwen3 => 32768,
+        _ => 2048,
+    };
+    let context = context.map_or(default, |n| n as u64);
     let mut meta = vec![
         ("general.architecture".into(), Value::Str(arch.into())),
         // llama.cpp's `LLAMA_FTYPE_MOSTLY_F16`.
         ("general.file_type".into(), Value::U32(1)),
     ];
     let counts = [
-        ("context_length", context.map(|n| n as u64)),
+        ("context_length", Some(context)),
         ("embedding_length", Some(c.hidden)),
         ("feed_forward_length", Some(c.mlp)),
         ("block_count", Some(c.layers)),
@@ -936,6 +943,24 @@ mod tests {
         assert_eq!((&qn.1[..], qn.2), (&[8][..], 0));
         assert_eq!(f16s(&f.tensor("output.weight").3), list[13].2);
         assert!(!f.tensors.iter().any(|t| t.0 == "rope_freqs.weight"));
+    }
+
+    /// llama.cpp refuses a file that does not say how long its context is.
+    #[test]
+    fn writes_the_default_context_of_a_config_that_has_none() {
+        let positions = r#""max_position_embeddings": 64, "tie"#;
+        assert!(LLAMA.contains(positions));
+        let llama = LLAMA.replace(positions, "\"tie");
+        let qwen3 = llama.replace("LlamaForCausalLM", "Qwen3ForCausalLM");
+        for (name, config, length) in [("llama", &llama, 2048), ("qwen3", &qwen3, 32768)] {
+            let config = text_config(config.as_bytes()).unwrap();
+            let (c, arch) = model(&config).unwrap();
+            assert_eq!(arch, name);
+            let meta = model_meta(&c, arch, None).unwrap();
+            let key = format!("{name}.context_length");
+            let value = meta.iter().find(|m| m.0 == key).map(|m| &m.1);
+            assert_eq!(value, Some(&Value::U32(length)));
+        }
     }
 
     #[test]
