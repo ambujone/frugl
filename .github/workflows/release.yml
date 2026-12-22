@@ -7,7 +7,8 @@ name: release
 # frugl-macos-arm64.tar.gz, so that
 # releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
 # release. Other release files, such as a model checkpoint, are uploaded by
-# hand afterwards. Then the same binaries go to PyPI as wheels, with an sdist.
+# hand afterwards. Then the same binaries go to PyPI as wheels, with an sdist,
+# and to ghcr.io as a Linux image.
 #
 # The release is published only if the full macOS suite passed on the tagged
 # commit. It runs here if it has not passed yet. When GitHub loses the Mac, run
@@ -247,3 +248,31 @@ jobs:
           name: pypi-dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  docker:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      # The arm64 image installs its packages on this x86_64 runner.
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Try the image
+        run: |
+          docker buildx build --load -t frugl .
+          docker run --rm -v "$PWD:/work" frugl train examples/tiny/tiny.frugl
+      - name: Push the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$IMAGE:${GITHUB_REF_NAME#v}" -t "$IMAGE:latest" .
