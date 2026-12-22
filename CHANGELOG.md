@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- A program whose tensors together need more memory than a computer can address gets an error that says so from `frugl plan`, `frugl build` and `frugl train`. Before, the sizes wrapped around, so `frugl build --no-reuse` could write C with an arena of 0 bytes. `frugl run` gives an error when it cannot allocate the values. Before, it crashed. `frugl grad`, `plan` and `build` no longer hang on a param with a very long first axis.
+
 ## 0.5.12 (2026-12-22)
 
 Turn a CSV or JSONL file into a small AI of your own without writing a program: `frugl new DATA --job labels` makes a folder that is ready to train and `frugl score` counts how many answers it gets right on questions it has not seen. `--detach` keeps a training run going after the shell ends. Update if you use `frugl serve`: it now refuses requests from web pages and reads chat marks inside a message as plain text.

@@ -493,10 +493,10 @@ pub fn lora_room(model: &str, limit: Option<u64>, weights: &[Weights]) -> Result
 }
 
 /// The bytes of the params of `g`. Those of each layer are views of one
-/// param with all layers.
+/// param with all layers. `u64::MAX` if they do not fit in 64 bits.
 fn stored(g: &Graph) -> u64 {
     let roots = (g.params.iter()).filter(|p| matches!(p.source, ParamSource::Init(_)));
-    roots.map(|p| p.ty.bytes()).sum()
+    roots.fold(0, |sum: u64, p| sum.saturating_add(p.ty.bytes()))
 }
 
 /// A training step that `frugl fit` plans.
