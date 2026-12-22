@@ -51,8 +51,8 @@ pub use chat::{
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
 pub use data::{
-    Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, read_data,
-    write_tokens,
+    Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,
+    read_data, write_tokens,
 };
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_cuda::RESERVED as CUDA_RESERVED;
@@ -264,7 +264,7 @@ fn fetch_script(dir: &Path) -> Option<PathBuf> {
 
 /// The path of data source `k`, named `file` in a program in `dir`.
 /// `data` replaces the first source.
-fn data_path(dir: &Path, data: Option<&Path>, k: usize, file: &str) -> PathBuf {
+pub fn data_path(dir: &Path, data: Option<&Path>, k: usize, file: &str) -> PathBuf {
     match data {
         Some(p) if k == 0 => p.to_path_buf(),
         _ => dir.join(file),
@@ -1190,7 +1190,7 @@ impl Trainer {
     /// `e.batches` batches of windows, lines or conversations spread evenly
     /// over the source `e.on`. With as many rows as lines or conversations,
     /// each one is in one batch.
-    fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
+    pub fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
         let [b, t] = self.shape;
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let rows = e.batches as usize * b;
