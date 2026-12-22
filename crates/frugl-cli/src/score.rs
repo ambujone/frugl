@@ -4,10 +4,11 @@
 
 mod report;
 
+use crate::help::unknown_option;
 use crate::right::{question, reply_tokens, shown};
 use crate::{
     Backend, Common, SAMPLE_ROWS, file_error, open_params, program_dir, reply_rows, saved_command,
-    shell_arg, system_option, unknown_option, with_logits,
+    shell_arg, system_option, with_logits,
 };
 use frugl_front::{Eval, Module};
 use frugl_train::{

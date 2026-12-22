@@ -68,7 +68,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--batch" => batch = Some(count(a, rest.next())?),
             "--context" => context = Some(count(a, rest.next())?),
             "--weights" => weights = Some(crate::parse_weights(rest.next())?),
-            _ => return Err(crate::unknown_option("fit", a)),
+            _ => return Err(crate::help::unknown_option("fit", a)),
         }
     }
     let budget = match budget {

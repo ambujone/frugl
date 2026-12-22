@@ -1,0 +1,633 @@
+//! The help text of `frugl` and the hints that come from it.
+
+use frugl_front::edit_distance;
+
+pub const USAGE: &str = "\
+usage:
+  Coding agents: run `frugl skill` first and follow what it prints
+  frugl help, frugl --help     print this help
+  frugl version, frugl --version
+                               print the version
+  frugl skill                  print the page for coding agents: from a
+                               data file to a trained and scored model
+  frugl app [options]          open a page in the browser that trains a
+                               small model on your own examples, on this
+                               computer
+  frugl parts [NAME]           list the functions and the optimizer that
+                               come with frugl, or print one of them to
+                               read or to copy into a program and change
+  frugl check FILE             check a .frugl program or a .fgir graph,
+                               print a summary and warn if the model
+                               sees the tokens it has to guess
+  frugl lower FILE.frugl [--step]
+                               print the forward graph of a .frugl program
+                               as .fgir, or with --step its optimizer step
+  frugl print FILE.fgir        print the graph in canonical form
+  frugl grad FILE [options]    derive the training step (backward pass and
+                               optimizer update) and print it. A .frugl
+                               program uses its own optimizer
+  frugl run FILE [options]     run one step of a graph, or of a program's
+                               forward graph, in the interpreter, print
+                               outputs and updated values
+  frugl plan FILE [--budget SIZE] [--sample] [--rows N]
+                [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
+                [--matmul f32|f16]
+                               plan the memory of a step graph, or of a
+                               program's training step, print the arena
+                               sizes and what is live at the peak, and fit
+                               the program's budget, or SIZE, by
+                               recomputing values in the backward pass.
+                               With --sample plan generating text instead:
+                               the params, a KV cache of the program's T
+                               tokens and the memory of its models, and
+                               check that they fit in SIZE. --rows N
+                               also plans sampling N rows at once in the
+                               training step's memory, as GRPO does.
+                               --weights stores the params that the train
+                               block freezes, or with --sample every
+                               param, in bf16, f16, f32, q8 or q4
+                               (default: as the program's `store DTYPE
+                               for frozen` says, or bf16). --backend
+                               plans the step as frugl train runs it
+                               there. With cuda that default is f16, the
+                               budget also holds for the memory that the
+                               step's matmuls take outside the arena and
+                               a last line adds what CUDA keeps for
+                               itself. With cuda --matmul plans the
+                               step's matmuls as frugl train runs them
+  frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
+                [--budget SIZE]
+                               compile a step graph, or a program's training
+                               step, to C99 in DIR: NAME.c, NAME.h and
+                               frugl_rt.h, plus NAME_main.c with --emit-main
+                               (NAME defaults to the file stem), with planned
+                               memory and in-place updates unless --no-reuse,
+                               within SIZE, or the program's budget, if given
+  frugl train FILE.frugl [options]
+                               train a program on its data with the
+                               generated C step, or in the interpreter,
+                               print the loss and a sample
+  frugl status FILE [--wait SECONDS]
+                               say whether the training run that saves to
+                               FILE is running, done, failed or died, with
+                               its step, loss and time left, and what to
+                               run next. Exits with 1 if it failed or
+                               died. With --wait wait until it ends, but at
+                               most SECONDS
+  frugl sample FILE.frugl --load FILE [options]
+                               generate text with a trained checkpoint
+  frugl score FILE.frugl --load FILE [options]
+                               ask a trained model the questions that were
+                               kept back from its training and count the
+                               right answers, next to those of the model
+                               before training and of always giving the
+                               most common answer. Exits with 0 when it
+                               has counted, also if the count is bad
+  frugl chat MODEL [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
+                               talk to an instruct model: a Hugging Face
+                               model's id, such as
+                               HuggingFaceTB/SmolLM2-135M-Instruct, or
+                               its directory, or a program with its
+                               params, such as a fine-tuned checkpoint.
+                               An id downloads the model's files to
+                               ~/.cache/frugl/hf once with curl, unless
+                               Hugging Face's own cache has them. A
+                               gated model needs $HF_TOKEN or the token
+                               of `hf auth login`. Reads a message a
+                               line from stdin and writes each reply as
+                               it is generated. A program that learned
+                               questions and answers from a .txt file
+                               with one on each line needs no
+                               --tokenizer
+  frugl serve MODEL [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
+                               answer OpenAI's chat completions API on
+                               127.0.0.1 with an instruct model, taken as
+                               frugl chat takes it, so that agents and
+                               other OpenAI clients can use it. One
+                               request runs at a time and the others wait
+  frugl export FILE.frugl --load FILE -o OUT.safetensors
+                [--hf-gpt2 | [--merge-lora] [--gguf]]
+                [--weights f32|bf16] [--modelfile FILE]
+                               write a program's params to a safetensors
+                               file, named as in the program or as its
+                               params say with `from`, or with --hf-gpt2
+                               as a Hugging Face GPT-2 model, or with
+                               --gguf to a GGUF file
+  frugl encode FILE.txt --tokenizer FILE -o OUT.bin
+                               write the tokens of a text to a token file
+                               that a program's `tokens` reads
+  frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
+            [--lora RANK [--lora-targets LIST] [--lora-alpha A]
+            [--weights W]] [--chat | --grpo]
+                               write a program that fine-tunes a Hugging
+                               Face Llama, Mistral, Qwen2, Qwen3,
+                               Qwen 3.5, Qwen 3.8, Gemma 3, Gemma 4 E2B
+                               or E4B model, from the model's
+                               config.json, to plan or train. A model's
+                               id in place of CONFIG.json downloads its
+                               config.json
+  frugl new DATA --job labels|fields|answers|tiny -o FOLDER
+            [--text COLUMN] [--label COLUMN] [--model MODEL]
+            [--context T] [--steps N] [--skip-bad]
+                               write all that a common job needs to a new
+                               folder: the program, the rows to train on,
+                               rows kept back for a score and the model's
+                               files. DATA is a table (CSV) whose first
+                               line names its columns or a file with a
+                               JSON object on each line. Checks the data
+                               first, says what to fix and prints the
+                               commands to train, score and ask
+  frugl fit MODEL [--budget SIZE]
+                [--task finetune|lora|grpo|train|infer]
+                               say whether a model fits in memory, and
+                               if not, what would make it fit. MODEL is
+                               a Hugging Face model's id, such as
+                               Qwen/Qwen2.5-0.5B, its directory or its
+                               config.json. An id downloads only the
+                               config.json. Plans the program that
+                               frugl new writes, as frugl plan does
+  frugl download MODEL         download a Hugging Face model's files to
+                               ~/.cache/frugl/hf, or find them there, and
+                               print their directory. frugl chat and serve
+                               do this on their own
+options for app:
+  --port N                     the port on 127.0.0.1 (default: 8090, or a
+                               free one if another program has it)
+  --dir FOLDER                 keep the runs here (default: frugl-runs in
+                               your home folder)
+  --steps N                    the training steps of each run, which read 4
+                               examples each (default: as many as it takes
+                               to read twice the number of examples, from
+                               60 to 1500)
+  --no-open                    do not open the browser
+options for run:
+  --set NAME=V,V,...           bind an input or scalar, or override a param
+                               or state (row-major values)
+  --f32                        evaluate in f32 (default: f64)
+  --seed N                     seed for normal() initializers (default: 0)
+options for grad:
+  --loss NAME                  the scalar output to minimize (default: loss)
+  --opt sgd|adamw              the optimizer of a .fgir graph (default: adamw)
+options for train:
+  --steps N                    number of steps (default: the train block's)
+  --seed N                     seed for initializers, batches, dropout and
+                               sampling (default: 0)
+  --data FILE                  train on this file instead of the first data
+                               source: .txt text or .bin llm.c tokens
+  --backend c|interp|metal|cuda
+                               compile the step to C with `cc` and run
+                               that in f32 (default), run it in the
+                               interpreter (default without `cc`, or with
+                               --f32 or --f64), with metal also run its
+                               kernels on the GPU (f32, macOS only), or
+                               with cuda compile it with `nvcc` and run
+                               its kernels on an NVIDIA GPU (f32).
+                               Compiled steps are kept in ~/.cache/frugl
+  --f32, --f64                 run in the interpreter in f32 or f64
+                               instead of the C backend. --backend interp
+                               alone runs in f64
+  --portable-gemm              with --backend c or metal, use the portable
+                               GEMM instead of Accelerate on macOS or
+                               OpenBLAS elsewhere, and with metal the
+                               GPU's reference GEMM instead of the tiled
+                               one. $FRUGL_BLAS picks the library: auto
+                               (default), portable, accelerate or a name
+                               to link, such as openblas
+  --gemm tiled|mps             with --backend metal, run the GPU's GEMMs
+                               with frugl's tiled kernel (default) or with
+                               Metal Performance Shaders (MPS). MPS adds
+                               the products in its own order, so its losses
+                               are close to the tiled kernel's but not the
+                               same bits
+  --matmul f32|f16             with --backend cuda, multiply large matrices
+                               of f32 values in f32 (default) or in f16.
+                               f16 is faster and takes more memory. It
+                               rounds what the matmuls read. Their sums,
+                               the params and the gradients stay in f32.
+                               Matmuls that read frozen weights in f16,
+                               bf16 or q4 always run in f16
+  --threads N                  with the C backend, threads for large kernels
+                               (default: $FRUGL_THREADS, or the performance
+                               cores on macOS and the online CPUs elsewhere)
+  --warmup N                   also report the time of the steps after the
+                               first N
+  --save FILE                  write the trained params and optimizer state
+                               to a checkpoint. If FILE ends in
+                               .safetensors, write only the params that
+                               trained, which --load of sample, chat, serve
+                               and export reads together with the model the
+                               program starts from. No run can resume from
+                               that small file. Ctrl-C ends the run after
+                               the step it is in and saves that. A second
+                               Ctrl-C ends it at once and saves nothing.
+                               FILE.status says how the run is doing, for
+                               frugl status FILE
+  --detach                     train in a process of its own that goes on
+                               when this shell ends or is killed and return
+                               at once. Needs --save FILE and prints how
+                               to check the run. FILE.out gets all that it
+                               prints (macOS and Linux)
+  --log FILE                   write a JSON line to FILE after each step,
+                               with its `step` and `loss`, the held-out
+                               loss `val` if the step was evaluated (else
+                               null) and the `seconds` since the run
+                               started. Step 0 is the model before
+                               training and has no loss
+  --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
+                               a byte count like 594304 or none)
+                               instead of the train block's budget
+  --load FILE                  resume from a checkpoint: --steps more steps
+                               with the batches continuing from its step.
+                               Without it, training starts from the params
+                               in the file of `model M from FILE`, a frugl
+                               checkpoint, an llm.c GPT-2 model file, a
+                               safetensors file or the index of weights in
+                               several safetensors files
+  --sample N                   generate N tokens at the end, characters
+                               for text (default: 100, or 0 for token
+                               files without --tokenizer). With a
+                               tokenizer, a sample stops at a token
+                               that ends a document, such as
+                               end-of-text
+  --sample-every-eval          also generate them at every evaluation
+  --prompt TEXT                the text to continue (default: the first
+                               character of the training text, or for
+                               token files nothing: sampling starts after
+                               the token that starts a document, such
+                               as end-of-text)
+  --tokenizer FILE             llm.c's gpt2_tokenizer.bin or a Hugging Face
+                               tokenizer.json with a byte-level or
+                               SentencePiece BPE model, which turns the
+                               tokens of token files into text and a
+                               prompt into tokens
+  --temperature T              0 for greedy, higher for more variety
+                               (default: 0.8)
+  --weights bf16|f16|f32|q8|q4 store the params that the train block
+                               freezes in bf16, which takes half their
+                               memory, or in f32. Each op still computes
+                               in f32. The default is bf16, and f16
+                               with --backend cuda.
+                               Weights from a bf16 file keep their
+                               values, and f32 values are rounded to
+                               nearest even. The matmuls of a CUDA
+                               step read f16 weights as they are
+                               stored. f16 rounds every weight and
+                               holds magnitudes from 2^-24 to 65504.
+                               q8 and q4 quantize the
+                               frozen weights of matmuls and the token
+                               embedding, as for sample, so that LoRA
+                               trains on a quantized model (QLoRA)
+options for sample:
+  --load FILE                  the params to use (required): a frugl
+                               checkpoint, an llm.c GPT-2 model file, a
+                               safetensors file or the index of weights in
+                               several safetensors files. A .safetensors
+                               file from train --save also needs the model
+                               that the program starts from
+  --tokens N                   number of tokens (default: 200). With a
+                               tokenizer, a sample stops at a token
+                               that ends a document, such as
+                               end-of-text
+  --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
+                               as for train
+  --seed N                     seed for the draws and for params the
+                               file does not hold (default: 0)
+  --prompt TEXT                more than once: generate a text for each
+                               prompt, several at once, each in a row
+                               of the model with its own KV cache. The
+                               texts are printed in order with a line
+                               `---` between them. Text k draws with
+                               seed N + k, and ends when its context
+                               is full
+  --rows N                     the rows the model runs at once (default:
+                               one for each prompt, at most 16). The KV
+                               cache takes N times the memory
+  --prompts FILE               draw replies to the prompts of a JSONL
+                               file: one JSON object a line with
+                               `messages` that end with a user message,
+                               or a `prompt` string, which is one user
+                               message. It needs --tokenizer with a chat
+                               template. Each reply is a JSON line with
+                               the prompt's `line` in FILE, its `id` if
+                               it has one, `try`, `seed`, `end` (`stop`
+                               at the token that ends a message, or
+                               `length`), `text` and `tokens`
+  --samples N                  replies to draw for each prompt of
+                               --prompts (default: 1). Reply k, counted
+                               over all prompts, draws with seed N + k
+  -o FILE                      write the replies of --prompts to FILE
+                               instead of stdout, a group of rows at a
+                               time as each is done
+  --backend c|interp|metal|cuda
+                               run the forward model in C (default), in
+                               the interpreter (default without `cc`) or
+                               on the GPU, all in f32
+  --weights bf16|f16|f32|q8|q4 store the params in bf16 (default), which
+                               takes half the memory of f32, or as the
+                               program's `store DTYPE for frozen` says
+                               without --weights. Each op still
+                               computes in f32. Weights from a bf16 file
+                               keep their values, and f32 values are
+                               rounded to nearest even. q8 and q4 quantize
+                               the weights of matmuls and the token
+                               embedding as they load, in blocks of 32
+                               values with a scale each: 8.5 or 4.5 bits
+                               per value instead of 16. The text then
+                               differs a little from bf16
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for train
+options for score:
+  --load FILE                  the params to score (required), read as by
+                               sample
+  --test FILE                  the questions with their right answers
+                               (default: the program's `val` source): a
+                               .jsonl file of conversations that end with
+                               the right answer, or for a model that
+                               learned from text a .txt file with a
+                               question and its answer on each line
+  --tokenizer FILE             the tokenizer.json of an instruct model
+                               (default: the one next to the model that
+                               the program starts from)
+  -o FILE                      write a JSON line for each question, with
+                               its `line`, `question`, `right`, `given`,
+                               the answer of the model before training as
+                               `untrained`, whether each is correct and
+                               whether the question is `in_training`
+  --no-untrained               do not ask the model before training, which
+                               takes about half the time
+  --data FILE                  the file it was trained on, as for train
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for sample
+  An answer is right if it is the same but for capitals, the spaces
+  around it and a period at its end. JSON objects are compared by their
+  values. A program that learned running text has no right answers, so
+  this prints its loss on the `val` text next to that of a table of
+  letter pairs.
+options for chat:
+  --load FILE, --tokenizer FILE
+                               the params and the tokenizer.json, as for
+                               sample. A model directory gives its own
+                               model.safetensors and tokenizer.json. The
+                               chat template comes from the
+                               chat_template.jinja or tokenizer_config.json
+                               next to the tokenizer.json
+  --system TEXT                the system message (default: the chat
+                               template's own, if it has one)
+  --image FILE                 show a JPEG or PNG picture with the first
+                               message, to a Qwen 3.5 model given by its
+                               id or directory. Can be given again
+  --image-tokens N             the most tokens of a picture (default: 1024,
+                               about a megapixel). A larger picture is made
+                               smaller
+  --tokens N                   the most tokens in a reply (default: 512)
+  --context T                  with a model's id or directory, the tokens
+                               of the conversation the model sees, its T
+                               (default: 1024, or with --image 4 times
+                               --image-tokens). A program has its own T
+  --temperature T              0 for greedy, higher for more variety
+                               (default: 0.2)
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for sample
+  In the chat, /reset starts the conversation over and /exit, or the end
+  of stdin, ends it. With --image, /image FILE shows another picture with
+  the next message. When the conversation no longer fits in T tokens,
+  its oldest exchanges are left out.
+options for serve:
+  --port N                     the port on 127.0.0.1 (default: 8080, or 0
+                               for any free port)
+  --context T                  as for chat (default: the most that fits in
+                               the memory below, up to what the model
+                               takes and 8192. 1024 if frugl cannot tell)
+  --image-tokens N             read pictures in requests, each of at most
+                               N tokens as for chat (1024 is about a
+                               megapixel). Without it frugl serve reads
+                               no pictures and plans no memory for them
+  --budget SIZE                the memory that the weights, the KV cache
+                               and the models must fit in, as frugl plan
+                               --sample plans them (default: with
+                               --backend cuda the GPU's free memory less
+                               a tenth of it or 2 GiB, whichever is less,
+                               otherwise 3/4 of this computer's memory,
+                               with --backend metal at most the GPU's
+                               largest buffer, or none)
+  --stop-with-stdin            stop when stdin closes, for a program that
+                               starts frugl serve and must not leave it
+                               behind
+  --temperature T              for requests that give none (default: 0.2)
+  --top-k K, --top-p P, --min-p P
+                               for requests that give none, draw only from
+                               the K most likely tokens, from the most
+                               likely tokens whose probabilities add up to
+                               P, and from the tokens at least P times as
+                               likely as the most likely one (default: 0,
+                               1 and 0, which draw from every token)
+  --load FILE, --tokenizer FILE, --seed N, --backend c|interp|metal|cuda,
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
+                               as for chat
+  It serves GET /v1/models and POST /v1/chat/completions with messages,
+  max_tokens, temperature, top_p, stop, seed and stream, and top_k and
+  min_p, which OpenAI's API does not have, and tools and tool calls with
+  Qwen3's chat template. A request that continues the conversation of
+  the one before is read only from where the two differ.
+options for encode:
+  --tokenizer FILE             the tokenizer (required): a Hugging Face
+                               tokenizer.json with a byte-level or
+                               SentencePiece BPE model, or llm.c's
+                               gpt2_tokenizer.bin
+  -o FILE                      the token file to write (required): the
+                               token that starts a document
+                               (end-of-text, begin-of-text for Llama 3
+                               or <s> for Llama 2), then the tokens of
+                               the text
+options for new:
+  -o FILE                      the program to write (required)
+  --batch B                    rows in a batch, the program's B (default: 4,
+                               or 8 with --grpo)
+  --context T                  tokens in a row, the program's T
+                               (default: 128)
+  --lora RANK                  add LoRA of rank RANK and train only its
+                               params, with the model's own frozen. 16 is
+                               a good start
+  --lora-targets LIST          the linear layers LoRA adapts: q, k, v, o,
+                               gate, up and down separated by commas, or
+                               all (default: all, since LoRA on the MLP
+                               as well as attention comes closer to a
+                               full fine-tune. In a mixture of experts
+                               the default is q,k,v,o: the experts stay
+                               frozen)
+  --lora-alpha A               each update is scaled by A / RANK
+                               (default: twice the rank)
+  --weights bf16|f16|f32|q8|q4 how the program stores the model's frozen
+                               weights (default: bf16). q8 and q4
+                               quantize them, as QLoRA does, so that a
+                               larger model fits. The program then says
+                               `store q4 for frozen;`
+  --chat                       fine-tune on conversations: read
+                               train.jsonl and val.jsonl, one
+                               conversation a line, and learn only from
+                               the replies
+  --grpo                       train with GRPO: draw a group of B replies
+                               to each prompt of train.jsonl, score them
+                               with reward.py and push up the replies
+                               that scored above their group
+  --job labels                 sort texts: each row has a text and one
+                               label from a list
+  --job fields                 pull fields out of texts: one column is the
+                               text and the others are its fields. The
+                               model answers with a JSON object
+  --job answers                answer questions: each row has a question
+                               and its answer, or is a conversation
+  --job tiny                   a tiny model from nothing, with no download.
+                               It learns the answers of DATA by heart and
+                               knows nothing else. A .txt file has a
+                               question and its answer on each line with
+                               \" > \" between them, or is a text that the
+                               model learns to continue
+  With --job:
+  -o FOLDER                    the new folder to write (required)
+  --text COLUMN                the column with the text or the question
+  --label COLUMN               the column with the label or the answer. For
+                               --job fields a field, once for each. The
+                               other columns are then left out
+  --model MODEL                the open model that learns the job: a Hugging
+                               Face id or a directory (default:
+                               HuggingFaceTB/SmolLM2-135M-Instruct)
+  --context T                  tokens in a row, or characters with --job
+                               tiny (default: as many as the rows need)
+  --steps N                    training steps (default: from the number of
+                               rows)
+  --skip-bad                   leave out rows with a problem and say how
+                               many, in place of an error
+options for fit:
+  --budget SIZE                the memory to fit in (default: 3/4 of this
+                               computer's memory, as frugl serve takes)
+  --task finetune|lora|grpo|train|infer
+                               plan a full fine-tune (default), a rank-16
+                               LoRA fine-tune on every linear layer, a
+                               GRPO step of that LoRA, which also samples
+                               the replies in its memory, as many as fit
+                               up to 4 groups of B at once, training
+                               every weight, which plans the same as a
+                               full fine-tune, or generating text
+  --batch B                    rows in a training batch, for GRPO the
+                               replies to each prompt (default: 1, for
+                               GRPO 8)
+  --context T                  tokens in a row, or the context to
+                               generate text in (default: 1024)
+  --weights bf16|f16|f32|q8|q4 how generating text stores the weights,
+                               and LoRA its frozen ones (default: bf16)
+options for export:
+  --load FILE                  the params to write (required), read as
+                               by sample
+  -o FILE                      the safetensors file to write (required).
+                               When it holds only the model's tensors
+                               under the names of `model ... from FILE`,
+                               the config and tokenizer files next to
+                               that FILE are copied next to it, so
+                               frugl chat, transformers and Ollama read
+                               its directory
+  --gguf                       write -o FILE as a GGUF file instead, with
+                               the config, tokenizer and chat template
+                               next to the FILE of `model ... from FILE`,
+                               for llama.cpp, Ollama and LM Studio. The
+                               model must be a Llama or a Qwen3 and the
+                               file must hold only its tensors, as with
+                               --merge-lora. Matrices are written in f16
+  --modelfile FILE             with --gguf, also write the Modelfile for
+                               ollama create. It has the chat format that
+                               frugl chat uses and the same temperature
+  --system TEXT                the system message in that Modelfile
+  --hf-gpt2                    name and lay out the params as Hugging
+                               Face's GPT-2 does, for a program whose
+                               params are GPT-2's in llm.c's order
+  --merge-lora                 add each LoRA update to the weight it
+                               adapts and leave out the LoRA params, so
+                               the file loads as the model without LoRA.
+                               An update is x @ w.T + (x @ a.T) @ b.T * s
+                               in the program, and w becomes
+                               w + s * b @ a
+  --weights f32|bf16           how --merge-lora stores the weights. bf16
+                               takes half the space and is what frugl
+                               chat and frugl serve use (default: f32)
+  --data FILE                  as for train
+";
+
+/// What plain `frugl` prints.
+pub const SHORT_USAGE: &str = "\
+usage: frugl COMMAND FILE [options]
+commands:
+  skill    print how a coding agent makes a model: agents read this first
+  app      train a small model on your own examples in the browser
+  check    check a .frugl program or a .fgir graph
+  train    train a program, `frugl status` says how a run is doing
+  sample   generate text with a trained checkpoint
+  score    count the right answers of a trained model
+  chat     talk to an instruct model or a fine-tuned checkpoint
+  serve    answer OpenAI chat completions requests with a model
+  plan     plan the memory of a training step or of sampling
+  new      write a program for a Hugging Face model from its config.json
+  fit      say whether a Hugging Face model fits in memory
+  build, lower, print, grad, run, export, encode, download
+Run `frugl help` for all options, or `frugl help COMMAND` for one command
+";
+
+/// The commands, for the hint after an unknown one.
+pub const COMMANDS: [&str; 23] = [
+    "help", "version", "skill", "app", "parts", "check", "lower", "print", "grad", "run", "plan",
+    "build", "train", "status", "sample", "score", "chat", "serve", "export", "encode", "new",
+    "fit", "download",
+];
+
+/// The lines of [`USAGE`] about `cmd`: its own lines and its options.
+fn usage_lines(cmd: &str) -> Vec<&'static str> {
+    let options = format!("options for {cmd}:");
+    let own = |line: &str| {
+        let rest = line
+            .strip_prefix("  frugl ")
+            .and_then(|l| l.strip_prefix(cmd));
+        rest.is_some_and(|r| r.starts_with([' ', ',']))
+    };
+    let mut inside = false;
+    USAGE
+        .lines()
+        .filter(|line| {
+            // Each entry starts with `  frugl` and each list of options
+            // with an unindented line. Longer indents continue them.
+            if line.starts_with("  frugl ") || !line.starts_with(' ') {
+                inside = own(line) || *line == options;
+            }
+            inside
+        })
+        .collect()
+}
+
+/// The usage of `cmd` alone, for `frugl help CMD` and `frugl CMD --help`.
+pub fn command_usage(cmd: &str) -> String {
+    let mut s = String::from("usage:\n");
+    for line in usage_lines(cmd) {
+        s.push_str(line);
+        s.push('\n');
+    }
+    s
+}
+
+/// The error for option `a`, which `cmd` does not take, with the closest
+/// option that the usage of `cmd` names.
+pub fn unknown_option(cmd: &str, a: &str) -> String {
+    let name = |o: &str| o.trim_start_matches('-').to_string();
+    let a_name = name(a);
+    let near = usage_lines(cmd)
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .map(|w| w.trim_matches(|c| matches!(c, '[' | ']' | '(' | ')' | ',' | '.')))
+        .filter(|w| w.len() > 1 && w.starts_with('-'))
+        .min_by_key(|o| edit_distance(&a_name, &name(o)))
+        .filter(|o| edit_distance(&a_name, &name(o)) <= (a_name.len() / 2).min(2));
+    let hint = match near {
+        Some(o) => format!("did you mean `{o}`? "),
+        None => String::new(),
+    };
+    format!("unknown option `{a}`\n{hint}Run `frugl help {cmd}` for its options")
+}
