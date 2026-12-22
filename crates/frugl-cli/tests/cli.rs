@@ -2177,6 +2177,50 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The file of a downloaded model says that it reads tokens when there is
+/// no tokenizer next to it.
+#[test]
+fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-lines-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let prog = path("t.frugl");
+    let write = |weights: &str, data: &str| {
+        let src = include_str!("../../../examples/tiny/tiny.frugl")
+            .replace("GPT2;", &format!("GPT2 from \"{weights}\";"))
+            .replace("tokens(\"rhymes.txt\", B, T)", data)
+            .replace("tokens(\"rhymes_val.txt\", B, T)", data);
+        assert!(src.contains(&format!("from \"{weights}\"")) && src.contains(data));
+        std::fs::write(&prog, src).unwrap();
+    };
+    let fails = |args: &[&str]| {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let safetensors = |name: &str, header: &str| {
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(header.as_bytes());
+        std::fs::write(path(name), bytes).unwrap();
+    };
+    std::fs::write(path("notes.txt"), "ab > abc\n").unwrap();
+    safetensors("hub.safetensors", "{}");
+    std::fs::write(path("llmc.bin"), 20240326i32.to_le_bytes()).unwrap();
+    let lines = "lines(\"notes.txt\", B, T, answer_after = \" > \")";
+    for weights in ["hub.safetensors", "llmc.bin"] {
+        write(weights, lines);
+        let e = fails(&["train", &prog, "--backend", "interp"]);
+        let what = "this model reads tokens and `lines` gives it characters\n";
+        assert!(e.contains(what), "{weights}: {e}");
+        assert!(e.contains("`frugl new --chat` writes"), "{weights}: {e}");
+        write(weights, "tokens(\"notes.txt\", B, T)");
+        let e = fails(&["train", &prog, "--backend", "interp"]);
+        let what = "learns from tokens and not from a .txt file";
+        assert!(e.contains(what), "{weights}: {e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A token file that is missing next to a tokenizer is one to write from a
 /// text, which the error shows.
 #[test]

@@ -14,12 +14,59 @@ fn is(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e == ext)
 }
 
+/// The tokenizer next to the model file `weights`.
+fn beside(weights: &Path) -> Option<PathBuf> {
+    Some(weights.with_file_name("tokenizer.json")).filter(|f| f.exists())
+}
+
+/// The file that program `m` in `dir` starts from, if it is a downloaded
+/// model, which reads tokens. A safetensors file that is not there to say
+/// so is taken for one if there is a tokenizer for it.
+fn downloaded(m: &Module, dir: &Path, tokenizer: Option<&Path>) -> Option<PathBuf> {
+    let file = dir.join(m.train.as_ref()?.checkpoint.as_ref()?);
+    frugl_train::reads_tokens(&file)
+        .unwrap_or_else(|| {
+            is(&file, "safetensors") && (tokenizer.is_some() || beside(&file).is_some())
+        })
+        .then_some(file)
+}
+
+/// The data files of program `m` in `dir`, with `data` in place of the
+/// first.
+fn files(m: &Module, dir: &Path, data: Option<&Path>) -> Vec<PathBuf> {
+    let sources = m.train.iter().flat_map(|t| &t.data).enumerate();
+    sources
+        .map(|(k, (_, file))| frugl_train::data_path(dir, data, k, file))
+        .collect()
+}
+
+/// Fails if program `m` in `dir` gives the characters of `lines` to a
+/// downloaded model, which reads tokens. No data file changes that, so it
+/// holds for commands that read none.
+pub fn check_lines(
+    m: &Module,
+    dir: &Path,
+    data: Option<&Path>,
+    tokenizer: Option<&Path>,
+) -> Result<(), String> {
+    let lines = (m.train.as_ref()).is_some_and(|t| t.answer_after.is_some());
+    if !lines || downloaded(m, dir, tokenizer).is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: this model reads tokens and `lines` gives it characters\n  \
+         to teach it answers, write a .jsonl file with a conversation on each line:\n    {CHAT}\n  \
+         then use the program that `frugl new --chat` writes",
+        files(m, dir, data)[0].display()
+    ))
+}
+
 /// Fails if program `m` in `dir`, with `data` in place of its first data
-/// file, mixes conversations, text and tokens, or gives text to a model
-/// whose tokenizer is known: `tokenizer`, or the one next to the weights
-/// that it starts from. `resumed` says that it starts from a checkpoint of
-/// its own instead, which knows what it was trained on. `lines` gives
-/// characters, so it fails for a model that reads tokens even then.
+/// file, mixes conversations, text and tokens, or gives text to a
+/// downloaded model, whose tokenizer is `tokenizer` or the one next to it.
+/// `resumed` says that it starts from a checkpoint of its own instead,
+/// which knows what it was trained on. `lines` gives characters, so it
+/// fails for a model that reads tokens even then.
 pub fn check(
     m: &Module,
     dir: &Path,
@@ -30,32 +77,11 @@ pub fn check(
     let Some(train) = m.train.as_ref().filter(|t| t.grpo.is_none()) else {
         return Ok(());
     };
-    let files: Vec<PathBuf> = (train.data.iter().enumerate())
-        .map(|(k, (_, file))| match data {
-            Some(p) if k == 0 => p.to_path_buf(),
-            _ => dir.join(file),
-        })
-        .collect();
-    let find = |ext: &str| files.iter().find(|f| is(f, ext));
-    // The weights of a model from Hugging Face come with its tokenizer.
-    let weights = (train.checkpoint.as_ref())
-        .map(|f| dir.join(f))
-        .filter(|f| is(f, "safetensors"));
-    let beside = (weights.as_ref())
-        .map(|f| f.with_file_name("tokenizer.json"))
-        .filter(|f| f.exists());
-    let given = weights.is_some() && tokenizer.is_some();
     if train.answer_after.is_some() {
-        if beside.is_none() && !given {
-            return Ok(());
-        }
-        return Err(format!(
-            "{}: this model reads tokens and `lines` gives it characters\n  \
-             to teach it answers, write a .jsonl file with a conversation on each line:\n    {CHAT}\n  \
-             then use the program that `frugl new --chat` writes",
-            files[0].display()
-        ));
+        return check_lines(m, dir, data, tokenizer);
     }
+    let files = files(m, dir, data);
+    let find = |ext: &str| files.iter().find(|f| is(f, ext));
     let plain = find("txt").or(find("bin"));
     if let (Some(chats), Some(plain)) = (find("jsonl"), plain) {
         let what = if is(plain, "txt") { "text" } else { "tokens" };
@@ -67,10 +93,12 @@ pub fn check(
             chats.display()
         ));
     }
-    let reads_tokens = !resumed && beside.is_some() || given;
+    let weights = downloaded(m, dir, tokenizer);
+    let reads_tokens = weights.is_some() && (!resumed || tokenizer.is_some());
     if find("txt").is_none() || !reads_tokens && find("bin").is_none() {
         return Ok(());
     }
+    let beside = weights.as_deref().and_then(beside);
     let tokenizer = tokenizer.or(beside.as_deref()).map(in_terminal);
     let lines: Vec<String> = (files.iter().filter(|f| is(f, "txt")))
         .map(|f| {

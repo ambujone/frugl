@@ -1741,6 +1741,25 @@ fn transpose(m: &[f32], rows: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Whether the model in the file at `path` reads the tokens of a tokenizer:
+/// an llm.c file always does, and a safetensors file or index does unless
+/// it keeps the characters of the text it was trained on. `None` for a
+/// frugl checkpoint and for a file that cannot be read. Reads no weights.
+pub fn reads_tokens(path: &Path) -> Option<bool> {
+    let mut head = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(9).read_to_end(&mut head).ok()?;
+    if head.starts_with(&LLMC_MAGIC.to_le_bytes()) {
+        return Some(true);
+    }
+    let st = match () {
+        _ if is_safetensors(&head) => SafeTensors::open(path),
+        _ if is_index(&head) => SafeTensors::open_index(path),
+        _ => return None,
+    };
+    Some(st.ok()?.meta(VOCAB_KEY).is_none())
+}
+
 /// The characters of the metadata `frugl.vocab`.
 fn parse_vocab(v: &str) -> Result<Vocab, String> {
     let chars = v
