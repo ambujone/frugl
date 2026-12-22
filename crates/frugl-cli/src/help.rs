@@ -63,6 +63,11 @@ usage:
                                (NAME defaults to the file stem), with planned
                                memory and in-place updates unless --no-reuse,
                                within SIZE, or the program's budget, if given
+  frugl build FILE.frugl --target web -o DIR
+                               compile a program for a web page whose model
+                               learns in the browser: the training step and
+                               the model in NAME.wasm and an ES module in
+                               NAME.js. Needs zig or clang with wasm-ld
   frugl train FILE.frugl [options]
                                train a program on its data with the
                                generated C step, or in the interpreter,

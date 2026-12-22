@@ -35,6 +35,7 @@ mod skill;
 mod status;
 mod train;
 mod tune;
+mod web;
 #[cfg(windows)]
 mod windows;
 
