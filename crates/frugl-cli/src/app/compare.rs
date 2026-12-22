@@ -5,7 +5,7 @@
 use crate::right::{are_labels, most_common, plain, question, reply_tokens, shown};
 use crate::tune::BATCH_TOKENS;
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, Template, Tokenizer, Trainer};
+use frugl_train::{Message, Role, Template, Tokenizer, Trainer, last_learned};
 use std::path::Path;
 
 /// The questions to ask, with the right answer of each, and the answers.
@@ -59,8 +59,9 @@ fn chats(dir: &Path, name: &str) -> Result<Vec<(Json, Vec<Message>)>, String> {
         .collect()
 }
 
+/// The last answer of an example that the model learns.
 fn answer(messages: &[Message]) -> &str {
-    messages.last().map_or("", |m| &m.content)
+    last_learned(messages).map_or("", |(m, _)| &m.content)
 }
 
 /// Writes the questions to ask the model of the run in `dir`: all that were
@@ -84,7 +85,7 @@ pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
         if lines.len() == most {
             break;
         }
-        let (right, asked) = messages.split_last().ok_or("an example without messages")?;
+        let (right, asked) = last_learned(messages).ok_or("an example without an answer")?;
         // It asks without tools, and a long question leaves no room for
         // the answer.
         if json.get("tools").is_some() || asked.last().map(|m| m.role) != Some(Role::User) {

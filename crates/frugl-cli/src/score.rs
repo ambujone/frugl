@@ -12,7 +12,7 @@ use crate::{
 use frugl_front::{Eval, Module};
 use frugl_train::{
     Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
-    Trainer, question_and_answer,
+    Trainer, last_learned, question_and_answer,
 };
 use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
@@ -163,13 +163,15 @@ fn same_question(question: &str) -> String {
 }
 
 /// The question and the right answer of each of the conversations `chats`
-/// of the file `path`.
+/// of the file `path`. The answer is the last one that the model learns, so
+/// never one of weight 0.
 fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
     (chats.iter())
         .map(|c| {
             let at = |e: &str| format!("{}:{}: {e}", path.display(), c.line);
-            let (right, asked) = match c.messages.split_last() {
-                Some((m, asked)) if m.role == Role::Assistant => (m, asked),
+            let ends = c.messages.last().map(|m| m.role) == Some(Role::Assistant);
+            let (right, asked) = match last_learned(&c.messages) {
+                Some(found) if ends => found,
                 _ => {
                     return Err(at(
                         "the last message is not the right answer of an assistant",
@@ -309,7 +311,7 @@ fn score_chats(
     let encoder = tk.encoder();
     for (c, pair) in chats.iter().zip(&pairs) {
         let at = |e: String| format!("{}:{}: {e}", asked.display(), c.line);
-        let messages = &c.messages[..c.messages.len() - 1];
+        let (_, messages) = last_learned(&c.messages).ok_or_else(|| at("no answer".into()))?;
         let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
         let encoded = encoder.encode(pair.right.trim());
         let answer = encoded
