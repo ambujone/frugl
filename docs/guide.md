@@ -1983,6 +1983,16 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
+A Qwen 3.5 model keeps a running state that cannot go back to an earlier
+token. So frugl saves a copy of the state where a prompt leaves the one
+before it, if they share a long start. When your requests have the same
+instructions and a new question each time, the first two are read whole and
+the ones after them only from where the questions start.
+With Qwen3.5-0.8B on a Tesla T4 the first token after a prompt of 7,359
+tokens took 0.12 s that way against 2.85 s for the whole prompt. The second
+request, which makes the copy, took 3% longer than without it, and 24%
+longer with a prompt of 940 tokens.
+
 ### Pictures
 
 With a Qwen 3.5 model a message may hold pictures, in the form that OpenAI's
