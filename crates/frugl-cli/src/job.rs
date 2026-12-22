@@ -181,10 +181,16 @@ impl Options {
     }
 }
 
+/// Whether the name `path` ends in one of `kinds`. Older programs write the
+/// ending in capitals, such as DATA.CSV.
+fn ends_in(path: &str, kinds: &[&str]) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| kinds.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
 /// Whether `path` is the name of a data file and not of a model's config.
 pub fn is_data(path: &str) -> bool {
-    let ext = Path::new(path).extension().and_then(|e| e.to_str());
-    matches!(ext, Some("csv" | "tsv" | "jsonl" | "txt"))
+    ends_in(path, &["csv", "tsv", "jsonl", "txt"])
 }
 
 /// The error for data without a job.
@@ -245,6 +251,11 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
             "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
              and give frugl that file"
         ),
+        NotText::Utf16 => format!(
+            "{data} is in UTF-16, which Excel calls Unicode Text. Save the file as CSV UTF-8, or \
+             run this:\n  iconv -f UTF-16 -t UTF-8 {} > utf8.csv",
+            shell_arg(data)
+        ),
         NotText::Line(line) => format!(
             "{data} line {line} has a character that is not UTF-8. Save the file as UTF-8 text. If \
              it is from an older Windows program this may do:\n  iconv -f WINDOWS-1252 -t UTF-8 {} \
@@ -256,10 +267,7 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
         return Err(format!("{data} is empty"));
     }
     empty_folder(&o)?;
-    let table = !matches!(o.job, Job::Tiny) || {
-        let ext = Path::new(data).extension().and_then(|e| e.to_str());
-        matches!(ext, Some("csv" | "tsv" | "jsonl" | "json"))
-    };
+    let table = !matches!(o.job, Job::Tiny) || ends_in(data, &["csv", "tsv", "jsonl", "json"]);
     if table && text.trim_start().starts_with('[') {
         return Err(format!(
             "{data} is one JSON list and frugl reads one JSON object on each line. This turns it \
