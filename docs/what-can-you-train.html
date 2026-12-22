@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What can you train on your computer? | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/what-can-you-train.html">
+<meta name="description" content="Pick your memory and Mac, NVIDIA or CPU. You see which AI models you can train and the one command that does it. No login.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/what-can-you-train.html">
+<meta property="og:title" content="What can you train on your computer?">
+<meta property="og:description" content="Pick your memory and Mac, NVIDIA or CPU. You see which AI models you can train and the one command that does it. No login.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/what-can-you-train.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="What can you train on your computer? Pick your memory, see your models and copy one command.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  /* Dark for everyone, as on the front page. */
+  :root {
+    --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --panel: #26262b; --line: #2e2e34; --axis: #5c5c64;
+    --s1: #3f8fe8; --s2: #f47230; --good: #5bd06a;
+    --link: #8fc1f7; --card: #19191d;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(34px, 5.6vw, 60px); letter-spacing: -0.04em; }
+  h2 { font-size: clamp(28px, 4.2vw, 40px); margin: 0 0 12px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  section { padding: 56px 0 0; }
+  .muted { color: var(--muted); font-size: 16px; }
+  .small { color: var(--muted); font-size: 15px; line-height: 1.45; }
+  :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  nav { display: flex; align-items: center; gap: 4px 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
+  .brand svg { width: 34px; height: 34px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px;
+    font: inherit; font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid var(--axis);
+    border-radius: 10px; background: var(--card); color: var(--fg); cursor: pointer; }
+  .button:hover { border-color: var(--fg); }
+  .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+
+  /* What you have. */
+  .have { display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px 20px; margin: 24px 0 0; }
+  .switch { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; }
+  .switch legend { font-weight: 600; padding: 0 0 6px; }
+  .switch label { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 48px;
+    padding: 6px 4px; border: 1px solid var(--axis); border-left-width: 0; font-weight: 600; white-space: nowrap; cursor: pointer; }
+  .switch label:first-of-type { border-left-width: 1px; border-radius: 10px 0 0 10px; }
+  .switch label:last-of-type { border-radius: 0 10px 10px 0; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .switch label:has(:checked) { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .switch label:has(:focus-visible) { outline: 3px solid var(--s1); outline-offset: 2px; z-index: 1; }
+
+  /* What you can train with it. */
+  .answer { background: var(--s2); color: #0f0f11; border-radius: 18px; padding: 18px 24px 20px; margin: 20px 0 0; }
+  .answer p { margin: 0; font-weight: 600; line-height: 1.3; }
+  .answer .big { font-size: clamp(44px, 10vw, 104px); font-weight: 800; line-height: 1.05; letter-spacing: -0.05em; }
+  .run { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 24px; margin: 16px 0 0; scroll-margin-top: 8px; }
+  .run h2 { font-size: 24px; letter-spacing: -0.02em; line-height: 1.2; }
+  .code { position: relative; margin: 12px 0; }
+  pre { margin: 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px;
+    font: 14px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; max-width: none; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+  summary::before { content: "+"; width: 1.2em; color: var(--muted); }
+  [open] > summary::before { content: "\2212"; }
+
+  /* One row for each model. The bar is the planned part of your memory. */
+  .models { list-style: none; margin: 20px 0 12px; padding: 0; }
+  .models button { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 15em; gap: 4px 20px; align-items: center; width: 100%;
+    min-height: 56px; padding: 10px 14px; font: inherit; color: inherit; text-align: left; background: none; border: 0;
+    border-bottom: 1px solid var(--line); cursor: pointer; }
+  .models button:hover { background: var(--card); }
+  .models [aria-pressed="true"] { background: var(--card); box-shadow: inset 4px 0 var(--s2); }
+  .models b, .models small { display: block; }
+  .models small { color: var(--muted); font-size: 14px; line-height: 1.35; }
+  .bar { height: 14px; border-radius: 4px; background: var(--panel); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--s1); border-radius: 0 4px 4px 0; }
+  .models .amount { font-variant-numeric: tabular-nums; }
+  .models .ran { color: var(--good); }
+
+  .limits { background: var(--panel); border-radius: 18px; padding: 4px 24px; font-size: 16px; }
+  .limits ul { margin: 0; padding: 0 0 0 20px; max-width: 80ch; }
+  .limits li { margin: 14px 0; }
+  footer { margin: 56px 0 0; padding: 16px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  footer a { color: inherit; display: inline-block; padding: 10px 0; }
+
+  @media (max-width: 760px) {
+    section { padding-top: 44px; }
+    nav { padding: 4px 0; }
+    .have { grid-template-columns: minmax(0, 1fr); margin-top: 18px; }
+    .answer, .run { padding: 14px 16px 16px; }
+    .actions .button { flex: 1 1 auto; }
+    pre { font-size: 13px; padding: 12px; }
+    .models button { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 12px; }
+    .models .bar { grid-row: 2; grid-column: 1 / -1; height: 10px; }
+    .models .amount { text-align: right; }
+    .limits { padding: 4px 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+</nav>
+<h1>What can you train on your computer?</h1>
+</header>
+<main>
+<noscript><p>This page needs JavaScript to look up your computer. You can also run <code>frugl fit Qwen/Qwen3-0.6B --task lora</code> to check one model.</p></noscript>
+<form class="have" id="have" autocomplete="off">
+  <fieldset class="switch"><legend id="memory-name">Your memory</legend>
+    <label><input type="radio" name="memory" value="8">8 GB</label>
+    <label><input type="radio" name="memory" value="16" checked>16 GB</label>
+    <label><input type="radio" name="memory" value="24">24 GB</label>
+    <label><input type="radio" name="memory" value="32">32 GB</label>
+    <label><input type="radio" name="memory" value="64">64 GB</label>
+  </fieldset>
+  <fieldset class="switch"><legend>Your computer</legend>
+    <label><input type="radio" name="kind" value="mac" checked>Mac</label>
+    <label><input type="radio" name="kind" value="nvidia">NVIDIA</label>
+    <label><input type="radio" name="kind" value="cpu">CPU</label>
+  </fieldset>
+</form>
+<div class="answer" role="status">
+  <p id="lead"></p>
+  <p class="big" id="biggest"></p>
+  <p id="count"></p>
+</div>
+<div class="run" id="run">
+  <h2 id="run-title"></h2>
+  <p class="muted" id="run-what"></p>
+  <div class="code"><pre id="command" tabindex="0" aria-labelledby="run-title"></pre></div>
+  <p class="actions"><button class="button primary" type="button" data-copy="command">Copy the command</button>
+    <button class="button" type="button" id="share">Copy a link to this answer</button></p>
+  <p class="small" id="run-proof"></p>
+  <details id="first">
+    <summary>First time? Install frugl</summary>
+    <p class="small" id="needs"></p>
+    <div class="code"><pre id="install" tabindex="0">brew install ambujone/tap/frugl
+cp -R "$(brew --prefix)/share/frugl/examples" .</pre></div>
+    <p class="actions"><button class="button" type="button" data-copy="install">Copy these lines</button>
+      <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#install">Windows and other ways</a></p>
+  </details>
+</div>
+
+<section aria-labelledby="models-title">
+<h2 id="models-title">Pick another model</h2>
+<p class="muted">The command above changes with your pick. The bar shows how much of your memory the training is planned to take.</p>
+<ul class="models" id="models"></ul>
+<p class="small" id="missing"></p>
+</section>
+
+<section aria-labelledby="tiny-title">
+<h2 id="tiny-title">Or make a tiny AI from nothing</h2>
+<p class="muted">You download no model. These three fit on every computer on this page.</p>
+<ul class="models" id="tiny"></ul>
+</section>
+
+<section aria-labelledby="own-title">
+<h2 id="own-title">Use your own examples</h2>
+<p>Put a question and the right answer in each row of a table and save it as a CSV file. Then write its name in the command in place of <code>examples/chat/train.jsonl</code>. The planned memory has room for texts of up to 1,024 tokens. A token is a word or a piece of a word.</p>
+<p>Do you like clicking more than typing? Run <code>frugl app</code> and <a href="app.html">train on a page</a>.</p>
+</section>
+
+<section aria-labelledby="limits-title">
+<h2 id="limits-title">What is planned and what is measured</h2>
+<div class="limits"><ul>
+  <li><b>The memory is planned and not measured.</b> frugl works it out before it trains. The numbers come from <code>frugl fit</code> and <code>frugl plan</code>. The plan covers the training step. The program and your data come on top.</li>
+  <li><b>You keep a quarter of your memory free.</b> Each plan has to fit in three quarters of it. On an NVIDIA card another 0.5 GB for the card itself is counted in.</li>
+  <li><b>Green means that we trained the model once</b> on the kind of computer that you picked. Most of those runs were short and had other settings, so the measured peak is not the planned number. The peaks are in the <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">guide</a>.</li>
+  <li><b>You see no training times here</b> because nobody measured them for each computer. A big model without an NVIDIA card can be very slow. Start with a small one.</li>
+  <li><b>You train an add-on.</b> The model itself stays as it is. People call this LoRA. Where the page says 8 bits or 4 bits the model is stored less exactly to save memory. That can make the answers a little worse.</li>
+  <li><b>Big models are big downloads.</b> The files of Qwen3 30B A3B take 61 GB. Loading a model for an NVIDIA card also takes memory of the computer. It was 16,789 MiB with Qwen3 8B in our run.</li>
+  <li><b>Some models have a license of their own.</b> Read it on the page of the model at Hugging Face. For Llama and Gemma 3 the command takes a public copy.</li>
+  <li><b>1 GB on this page</b> is 1,024 MB, as on the label of your memory.</li>
+</ul></div>
+</section>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is an open-source language and compiler for training AI models. It is free under the MIT license.</p>
+<p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+<script type="application/json" id="plans">
+{"models":[
+{"name":"Qwen3 30B A3B","id":"Qwen/Qwen3-30B-A3B","values":30532122624,"ran":["an NVIDIA A10 with 24 GB","22,363 MiB"],"c":{"24":[17.72,4],"32":[23.75,4],"64":[47.22,8]},"cuda":{"24":[18.21,4],"32":[24.24,4],"64":[46.63,8]}},
+{"name":"Qwen3.8 27B","id":"Qwen/Qwen3.8-27B","values":26895998464,"ran":["an NVIDIA A10 with 24 GB","20,720 MiB"],"c":{"24":[17.86,4],"32":[23.81,4],"64":[47.87,8]},"cuda":{"24":[18.43,4],"32":[24.4,4],"64":[48.41,8]}},
+{"name":"Qwen3.5 9B","id":"Qwen/Qwen3.5-9B","values":8953803264,"ran":["an NVIDIA A10G with 24 GB","9,451 MiB"],"c":{"16":[11.89,8],"24":[17.86,8],"32":[23.97,16],"64":[32.64,16]},"cuda":{"16":[12.42,8],"24":[18.39,8],"32":[24.38,16],"64":[31.04,16]}},
+{"name":"Qwen3 8B","id":"Qwen/Qwen3-8B","values":8190735360,"ran":["an NVIDIA T4 with 16 GB","13,363 MiB"],"c":{"8":[5.96,4],"16":[11.69,8],"24":[17.88,16],"32":[23.97,16],"64":[31.98,16]},"cuda":{"16":[12.22,8],"24":[18.35,16],"32":[24.44,16],"64":[31.12,16]}},
+{"name":"Gemma 4 E4B","id":"google/gemma-4-E4B-it","values":7463013418,"ran":["an NVIDIA L4 with 24 GB","16,147 MiB"],"c":{"16":[11.85,8],"24":[17.97,16],"32":[23.98,16],"64":[30.23,16]},"cuda":{"16":[12.38,8],"24":[18.39,16],"32":[24.38,16],"64":[29.53,16]}},
+{"name":"Gemma 4 E2B","id":"google/gemma-4-E2B-it","values":4628569379,"ran":["an NVIDIA T4 with 16 GB","11,856 MiB"],"c":{"8":[5.88,4],"16":[11.87,16],"24":[17.9,16],"32":[21.08,16],"64":[21.08,16]},"cuda":{"8":[6.47,4],"16":[12.44,16],"24":[18.49,16],"32":[20.73,16],"64":[20.73,16]}},
+{"name":"Qwen3.5 4B","id":"Qwen/Qwen3.5-4B","values":4205751296,"ran":["an NVIDIA T4 with 16 GB","13,247 MiB"],"c":{"8":[5.75,8],"16":[11.86,16],"24":[17.96,16],"32":[21.44,16],"64":[21.44,16]},"cuda":{"8":[6.28,8],"16":[12.34,16],"24":[18.47,16],"32":[20.2,16],"64":[20.2,16]}},
+{"name":"Qwen3 4B","id":"Qwen/Qwen3-4B","values":4022468096,"c":{"8":[5.87,8],"16":[11.95,16],"24":[17.95,16],"32":[21.84,16],"64":[21.84,16]},"cuda":{"8":[6.4,8],"16":[12.46,16],"24":[18.46,16],"32":[21.32,16],"64":[21.32,16]}},
+{"name":"Gemma 3 4B","id":"unsloth/gemma-3-4b-it","values":3880263168,"ran":["an NVIDIA T4 with 16 GB"],"c":{"8":[5.91,8],"16":[11.98,16],"24":[17.94,16],"32":[19.48,16],"64":[19.48,16]},"cuda":{"8":[6.44,8],"16":[12.41,16],"24":[18.46,16],"32":[19.18,16],"64":[19.18,16]}},
+{"name":"Llama 3.2 3B","id":"unsloth/Llama-3.2-3B-Instruct","values":3212749824,"c":{"8":[5.91,8],"16":[11.95,16],"24":[15.08,16],"32":[15.08,16],"64":[15.08,16]},"cuda":{"8":[6.43,8],"16":[12.46,16],"24":[14.98,16],"32":[14.98,16],"64":[14.98,16]}},
+{"name":"Qwen3.5 2B","id":"Qwen/Qwen3.5-2B","values":1881825088,"ran":["an NVIDIA T4 with 16 GB","7,298 MiB"],"c":{"8":[5.89,16],"16":[10.66,16],"24":[10.66,16],"32":[10.66,16],"64":[10.66,16]},"cuda":{"8":[6.41,16],"16":[10.53,16],"24":[10.53,16],"32":[10.53,16],"64":[10.53,16]}},
+{"name":"Qwen3 1.7B","id":"Qwen/Qwen3-1.7B","values":1720574976,"c":{"8":[5.86,16],"16":[10.24,16],"24":[10.24,16],"32":[10.24,16],"64":[10.24,16]},"cuda":{"8":[6.48,16],"16":[10.39,16],"24":[10.39,16],"32":[10.39,16],"64":[10.39,16]}},
+{"name":"SmolLM2 1.7B","id":"HuggingFaceTB/SmolLM2-1.7B-Instruct","values":1711376384,"c":{"8":[5.85,16],"16":[11.1,16],"24":[11.1,16],"32":[11.1,16],"64":[11.1,16]},"cuda":{"8":[6.44,16],"16":[10.95,16],"24":[10.95,16],"32":[10.95,16],"64":[10.95,16]}},
+{"name":"Llama 3.2 1B","id":"unsloth/Llama-3.2-1B-Instruct","values":1235814400,"c":{"8":[5.77,16],"16":[7.74,16],"24":[7.74,16],"32":[7.74,16],"64":[7.74,16]},"cuda":{"8":[6.27,16],"16":[8.0,16],"24":[8.0,16],"32":[8.0,16],"64":[8.0,16]}},
+{"name":"Gemma 3 1B","id":"unsloth/gemma-3-1b-it","values":999885952,"c":{"8":[5.98,16],"16":[7.93,16],"24":[7.93,16],"32":[7.93,16],"64":[7.93,16]},"cuda":{"8":[6.41,16],"16":[8.25,16],"24":[8.25,16],"32":[8.25,16],"64":[8.25,16]}},
+{"name":"Qwen3.5 0.8B","id":"Qwen/Qwen3.5-0.8B","values":752393024,"ran":["an NVIDIA T4 with 16 GB","9,799 MiB"],"c":{"8":[5.94,16],"16":[7.18,16],"24":[7.18,16],"32":[7.18,16],"64":[7.18,16]},"cuda":{"8":[6.48,16],"16":[7.28,16],"24":[7.28,16],"32":[7.28,16],"64":[7.28,16]}},
+{"name":"Qwen3 0.6B","id":"Qwen/Qwen3-0.6B","values":596049920,"ran":["an NVIDIA T4 with 16 GB","3,352 MiB"],"c":{"8":[6.0,16],"16":[6.31,16],"24":[6.31,16],"32":[6.31,16],"64":[6.31,16]},"cuda":{"8":[6.48,16],"16":[6.78,16],"24":[6.78,16],"32":[6.78,16],"64":[6.78,16]}},
+{"name":"SmolLM2 360M","id":"HuggingFaceTB/SmolLM2-360M-Instruct","values":361821120,"ran":["a MacBook Air with 16 GB","2.58 GB"],"c":{"8":[4.88,16],"16":[4.88,16],"24":[4.88,16],"32":[4.88,16],"64":[4.88,16]},"cuda":{"8":[5.17,16],"16":[5.17,16],"24":[5.17,16],"32":[5.17,16],"64":[5.17,16]}},
+{"name":"SmolLM2 135M","id":"HuggingFaceTB/SmolLM2-135M-Instruct","values":134515008,"ran":["a MacBook Air with 16 GB","1.63 GB"],"c":{"8":[2.71,16],"16":[2.71,16],"24":[2.71,16],"32":[2.71,16],"64":[2.71,16]},"cuda":{"8":[3.13,16],"16":[3.13,16],"24":[3.13,16],"32":[3.13,16],"64":[3.13,16]}}
+],"tiny":[
+{"name":"questions","values":110912,"c":9.0,"cuda":519.0},
+{"name":"names","values":108864,"c":8.4,"cuda":518.5},
+{"name":"tiny","values":27008,"c":1.2,"cuda":513.0}
+]}
+</script>
+<script>
+"use strict";
+{
+const $ = (id) => document.getElementById(id);
+const { models, tiny } = JSON.parse($("plans").textContent);
+const KINDS = {
+  mac: { plan: "c", on: "your Mac", needs: "You need a Mac with Apple silicon and Apple's free tools. Run xcode-select --install to get them." },
+  nvidia: { plan: "cuda", on: "your NVIDIA card", needs: "You need Linux, the NVIDIA driver, the CUDA toolkit with nvcc and a C compiler." },
+  cpu: { plan: "c", on: "your computer", needs: "You need Linux and a C compiler. On Ubuntu run sudo apt install build-essential libopenblas-dev to get it. For Windows follow the link below." },
+};
+const TINY = {
+  questions: ["Questions and answers", "It learns the answers to 184 short questions."],
+  names: ["Names", "It learns a list of names and makes up new ones."],
+  tiny: ["Nursery rhymes", "It is the smallest one."],
+};
+const many = (n) => n >= 9.995e8 ? (n / 1e9).toFixed(1) + " billion" : n >= 1e6 ? Math.round(n / 1e6) + " million" : n.toLocaleString("en-US");
+const form = $("have").elements;
+let picked = ""; // The name of the model. The biggest one if it is empty.
+
+const link = () => "#" + new URLSearchParams({ memory: form.memory.value, kind: form.kind.value, model: picked });
+
+function command(model, bits, memory, kind) {
+  const folder = "my-" + model.id.split("/")[1].toLowerCase();
+  return `frugl new examples/chat/train.jsonl --job answers --model ${model.id} -o ${folder} && ` +
+    `frugl train ${folder}/job.frugl --tokenizer ${folder}/tokenizer.json --budget ${memory * 3 / 4}GiB` +
+    (bits === 16 ? "" : ` --weights q${bits}`) + (kind === "nvidia" ? " --backend cuda" : "") +
+    ` --save ${folder}/learned.safetensors`;
+}
+
+function row(list, name, about, amount, share, note, ran) {
+  const li = document.createElement("li"), button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute("aria-pressed", String(name === picked));
+  button.innerHTML = '<span><b></b><small></small></span><span class="bar"><i></i></span><span class="amount"><b></b><small></small></span>';
+  const [title, size] = button.querySelectorAll("b"), [what, proof] = button.querySelectorAll("small");
+  title.textContent = TINY[name]?.[0] ?? name;
+  what.textContent = about;
+  size.textContent = amount;
+  proof.textContent = note;
+  proof.classList.toggle("ran", ran);
+  button.querySelector("i").style.width = Math.max(share * 100, 0.5) + "%";
+  button.onclick = () => {
+    picked = name;
+    show();
+    $("run").scrollIntoView({ block: "start" });
+  };
+  li.append(button);
+  list.append(li);
+}
+
+function show() {
+  const memory = Number(form.memory.value), kind = form.kind.value, { plan, on, needs } = KINDS[kind];
+  const fits = models.filter((m) => m[plan][memory]);
+  if (!fits.some((m) => m.name === picked) && !TINY[picked]) picked = fits[0].name;
+  $("memory-name").textContent = kind === "nvidia" ? "Memory of your NVIDIA card" : "Your memory";
+  $("lead").textContent = `With ${memory} GB on ${on} you can train`;
+  $("biggest").textContent = fits[0].name;
+  $("count").textContent = `It is an AI made of ${many(fits[0].values)} numbers and its training is planned to fit. ` + (fits.length === models.length
+    ? `All ${models.length} models on this page fit.` : `${fits.length} of the ${models.length} models on this page fit.`);
+
+  $("models").replaceChildren();
+  for (const m of fits) {
+    const [size, bits] = m[plan][memory];
+    row($("models"), m.name, many(m.values) + " numbers", size.toFixed(1) + " GB planned", size / memory,
+      (m.ran ? `We trained it on ${m.ran[0].includes("NVIDIA") ? "NVIDIA" : "a Mac"}` : "Not trained by us yet") + (bits === 16 ? "" : `, ${bits} bits`),
+      Boolean(m.ran) && (kind === "nvidia") === m.ran[0].includes("NVIDIA") && kind !== "cpu");
+  }
+  const missing = models.filter((m) => !m[plan][memory]).map((m) => m.name);
+  $("missing").textContent = missing.length ? "These need more memory: " + missing.join(", ") + "." : "";
+  $("tiny").replaceChildren();
+  for (const t of tiny) row($("tiny"), t.name, many(t.values) + " numbers", Math.ceil(t[plan]) + " MB planned", t[plan] / 1024 / memory, "", false);
+
+  const model = models.find((m) => m.name === picked);
+  if (model) {
+    const [size, bits] = model[plan][memory];
+    $("run-title").textContent = `Teach ${model.name} to talk like a pirate`;
+    $("run-what").textContent = "This one line downloads the model and trains it on 187 short chats.";
+    $("command").textContent = command(model, bits, memory, kind);
+    $("run-proof").textContent = `Planned: up to ${size.toFixed(2)} GB of your ${memory} GB` + (bits === 16 ? ". " : ` with the model stored in ${bits} bits. `) +
+      (!model.ran ? "Not measured: we have not trained this model this way yet."
+        : `Measured: we trained it once on ${model.ran[0]}` + (model.ran[1] ? ` and the memory peaked at ${model.ran[1]}.` : ".") + " Our settings were not the same as yours.");
+  } else {
+    const t = tiny.find((t) => t.name === picked);
+    $("run-title").textContent = `Make a tiny AI: ${TINY[picked][0]}`;
+    $("run-what").textContent = TINY[picked][1] + " You download no model.";
+    $("command").textContent = `frugl train examples/${picked}/${picked}.frugl` + (kind === "nvidia" ? " --backend cuda" : "") + ` --save my-${picked}.ck`;
+    $("run-proof").textContent = `Planned: ${Math.ceil(t[plan])} MB. Not measured here.`;
+  }
+  $("needs").textContent = needs;
+}
+
+/** Shows a link such as #memory=16&kind=mac&model=Qwen3+8B. */
+function open() {
+  const asked = new URLSearchParams(location.hash.slice(1));
+  for (const name of ["memory", "kind"]) {
+    if ([...form[name]].some((input) => input.value === asked.get(name))) form[name].value = asked.get(name);
+  }
+  picked = asked.get("model") ?? "";
+  if (!models.some((m) => m.name === picked) && !Object.hasOwn(TINY, picked)) picked = "";
+  show();
+}
+
+async function copy(button, text) {
+  const old = button.dataset.text ??= button.textContent;
+  let said = "Copied";
+  try { await navigator.clipboard.writeText(text); } catch { said = "Select it and copy it"; }
+  button.textContent = said;
+  setTimeout(() => { button.textContent = old; }, 1600);
+}
+for (const button of document.querySelectorAll("[data-copy]")) button.onclick = () => copy(button, $(button.dataset.copy).textContent);
+$("share").onclick = () => copy($("share"), location.href.split("#")[0] + link());
+// A new computer starts with its biggest model.
+$("have").onchange = () => { picked = ""; show(); };
+$("have").onsubmit = (event) => event.preventDefault();
+window.onhashchange = open;
+open();
+}
+</script>
+</body>
+</html>
