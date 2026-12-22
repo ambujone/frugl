@@ -611,6 +611,42 @@ by default or in the interpreter with `--backend interp`. `--tokens`,
 The same seed gives the same text. At `--temperature 0` it always
 takes the most likely character.
 
+### Training that goes on without the shell
+
+A coding agent's shell often ends a command after a few minutes. With
+`--detach` the training runs in a process of its own and the command returns
+at once. The run goes on when the shell ends or is killed. This works on
+macOS and Linux and on Windows in WSL 2.
+
+```
+frugl train examples/tiny/tiny.frugl --steps 150000 --save tiny.bin --detach
+training runs in process 94054 and goes on when this shell ends
+status file: tiny.bin.status
+all that it prints: tiny.bin.out
+end it early and save what it learned: kill -INT 94054
+check it: frugl status tiny.bin --wait 60
+```
+
+A missing file, a wrong option or a mistake in the program is shown at once
+as without the flag. The losses and the saved file are the same too.
+
+`frugl status tiny.bin` says how the run is doing and what to run next. With
+`--wait 60` it waits until the run ends but at most 60 seconds, so it fits
+in the time limit of the shell:
+
+```
+running: step 35750 of 150000, loss 0.7154, about 1 min 4 s left (process 94054)
+check again: frugl status tiny.bin --wait 60
+```
+
+The first word is `running`, `done`, `failed` or `died`. A run that failed
+shows its error. A run that was killed says `died`. For these two the exit
+code is 1. `tiny.bin.status` holds the same as JSON.
+
+Every run with `--save` writes this file, also without `--detach`. It is
+written about once a second. While a run goes on no other run can save to
+the same file.
+
 ## Shakespeare
 
 The Shakespeare example (0.8M params) trains in just under 2 minutes on
