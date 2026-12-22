@@ -1,5 +1,5 @@
 use frugl_autodiff::{Optimizer, build_step};
-use frugl_codegen_c::{CC, DriverScalar, GemmLib};
+use frugl_codegen_c::GemmLib;
 use frugl_front::{Module, edit_distance};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
@@ -9,14 +9,15 @@ use options::{
     Backend, Common, MATMUL_NEEDS_CUDA, count, num, parse_budget, parse_image_tokens, parse_matmul,
     parse_weights, step_name,
 };
-use plan::{fit_outside, noting_slow_plan, on_cuda};
-use program::{program_dir, step_weights, training_step, warn_peek};
+use plan::{fit_outside, on_cuda};
+use program::{program_dir, warn_peek};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 mod app;
+mod build;
 mod datafile;
 mod detach;
 mod fit;
@@ -300,39 +301,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "plan" => plan::command(path, &args[2..]),
-        "build" if frugl => {
-            let m = program::compile(path)?;
-            let weights = step_weights(None, &m, Device::Cpu);
-            let (g, t, s) = training_step(path, m, weights)?;
-            // The driver counts the steps in the optimizer's step number,
-            // gives dropout the seed of the run and gives the other scalars
-            // the train block's values.
-            let step = (s.graph.scalars[0].name.clone(), DriverScalar::Step);
-            let seed = (frugl_ir::dropout::SEED.to_string(), DriverScalar::Seed);
-            let values = s
-                .values
-                .iter()
-                .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
-            let scalars = [step, seed].into_iter().chain(values).collect();
-            if t.accumulate > 1 && args[2..].iter().any(|a| a == "--emit-main") {
-                return Err(format!(
-                    "{path}: --emit-main does not support `accumulate` yet: its driver runs \
-                     one batch for each step. Build without it and set the scalar `{}` \
-                     to the number of the batch, from 1 to {}",
-                    frugl_autodiff::MICRO,
-                    t.accumulate
-                ));
-            }
-            build(path, &g, t.budget, &t.allow, scalars, &args[2..])
-        }
-        "build" => build(
-            path,
-            &program::load(cmd, path)?,
-            None,
-            &[],
-            Vec::new(),
-            &args[2..],
-        ),
+        "build" => build::command(path, &args[2..]),
         "train" | "sample" | "score" | "export" if frugl => {
             let (src, m) = program::program(path)?;
             let run = match cmd {
@@ -406,81 +375,6 @@ const MODEL_FILES: [&str; 4] = [
     "tokenizer.json",
     "tokenizer_config.json",
 ];
-
-/// Compiles step `g` to C. `budget` and `allow` are the program's, which
-/// `--budget` overrides, and `scalars` the driver's scalar values.
-fn build(
-    path: &str,
-    g: &Graph,
-    budget: Option<u64>,
-    allow: &[(frugl_ir::DType, String)],
-    scalars: Vec<(String, DriverScalar)>,
-    args: &[String],
-) -> Result<(), String> {
-    let stem = std::path::Path::new(path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("model");
-    let mut opts = frugl_codegen_c::Options {
-        name: frugl_codegen_c::c_ident(stem),
-        emit_main: false,
-        driver_scalars: scalars,
-        split: None,
-    };
-    let (mut out, mut no_reuse, mut given) = (None, false, None);
-    let mut rest = args.iter();
-    while let Some(a) = rest.next() {
-        match a.as_str() {
-            "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
-            "--budget" => given = Some(parse_budget(rest.next())?),
-            "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
-            "--emit-main" => opts.emit_main = true,
-            "--no-reuse" => no_reuse = true,
-            _ => return Err(unknown_option("build", a)),
-        }
-    }
-    let out = out.ok_or("build needs -o DIR")?;
-    if no_reuse && given.flatten().is_some() {
-        return Err("--no-reuse and --budget do not go together".into());
-    }
-    let (prog, layout) = if no_reuse {
-        let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
-        let layout = frugl_sched::Layout::no_reuse(&prog);
-        (prog, layout)
-    } else {
-        let budget = given.unwrap_or(budget);
-        let (allow, notes) = frugl_plan::Allow::of(allow);
-        for n in notes {
-            println!("{n}");
-        }
-        let fit = noting_slow_plan(budget, || frugl_plan::fit(g, budget, allow))
-            .map_err(|e| format!("{path}: {e}"))?;
-        if let Some(d) = fit.describe() {
-            println!("{d}");
-        }
-        (fit.program, fit.plan.layout)
-    };
-    let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
-    std::fs::create_dir_all(out).map_err(|e| file_error(Path::new(out), &e))?;
-    for (file, text) in &src.files {
-        let p = Path::new(out).join(file);
-        std::fs::write(&p, text).map_err(|e| file_error(&p, &e))?;
-    }
-    println!(
-        "{out}: {} kernels, persistent {} bytes, transient {} bytes",
-        prog.kernels.len(),
-        layout.persistent_bytes,
-        layout.transient_bytes
-    );
-    if opts.emit_main {
-        let n = &opts.name;
-        let gemm = GemmLib::from_env()?.flags().join(" ");
-        println!(
-            "build: {CC} -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
-        );
-    }
-    Ok(())
-}
 
 fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();

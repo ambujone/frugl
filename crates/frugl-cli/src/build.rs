@@ -1,0 +1,123 @@
+//! `frugl build`: a training step or a graph as C.
+
+use crate::help::unknown_option;
+use crate::options::parse_budget;
+use crate::plan::noting_slow_plan;
+use crate::program::{step_weights, training_step};
+use crate::{file_error, program};
+use frugl_codegen_c::{CC, DriverScalar, GemmLib};
+use frugl_ir::Graph;
+use frugl_train::Device;
+use std::path::Path;
+
+/// `frugl build`: writes the C of a training step or of a graph.
+pub fn command(path: &str, args: &[String]) -> Result<(), String> {
+    if !path.ends_with(".frugl") {
+        return build(
+            path,
+            &program::load("build", path)?,
+            None,
+            &[],
+            Vec::new(),
+            args,
+        );
+    }
+    let m = program::compile(path)?;
+    let weights = step_weights(None, &m, Device::Cpu);
+    let (g, t, s) = training_step(path, m, weights)?;
+    // The driver counts the steps in the optimizer's step number,
+    // gives dropout the seed of the run and gives the other scalars
+    // the train block's values.
+    let step = (s.graph.scalars[0].name.clone(), DriverScalar::Step);
+    let seed = (frugl_ir::dropout::SEED.to_string(), DriverScalar::Seed);
+    let values = s
+        .values
+        .iter()
+        .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
+    let scalars = [step, seed].into_iter().chain(values).collect();
+    if t.accumulate > 1 && args.iter().any(|a| a == "--emit-main") {
+        return Err(format!(
+            "{path}: --emit-main does not support `accumulate` yet: its driver runs \
+             one batch for each step. Build without it and set the scalar `{}` \
+             to the number of the batch, from 1 to {}",
+            frugl_autodiff::MICRO,
+            t.accumulate
+        ));
+    }
+    build(path, &g, t.budget, &t.allow, scalars, args)
+}
+
+/// Compiles step `g` to C. `budget` and `allow` are the program's, which
+/// `--budget` overrides, and `scalars` the driver's scalar values.
+fn build(
+    path: &str,
+    g: &Graph,
+    budget: Option<u64>,
+    allow: &[(frugl_ir::DType, String)],
+    scalars: Vec<(String, DriverScalar)>,
+    args: &[String],
+) -> Result<(), String> {
+    let stem = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let mut opts = frugl_codegen_c::Options {
+        name: frugl_codegen_c::c_ident(stem),
+        emit_main: false,
+        driver_scalars: scalars,
+        split: None,
+    };
+    let (mut out, mut no_reuse, mut given) = (None, false, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
+            "--budget" => given = Some(parse_budget(rest.next())?),
+            "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
+            "--emit-main" => opts.emit_main = true,
+            "--no-reuse" => no_reuse = true,
+            _ => return Err(unknown_option("build", a)),
+        }
+    }
+    let out = out.ok_or("build needs -o DIR")?;
+    if no_reuse && given.flatten().is_some() {
+        return Err("--no-reuse and --budget do not go together".into());
+    }
+    let (prog, layout) = if no_reuse {
+        let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
+        let layout = frugl_sched::Layout::no_reuse(&prog);
+        (prog, layout)
+    } else {
+        let budget = given.unwrap_or(budget);
+        let (allow, notes) = frugl_plan::Allow::of(allow);
+        for n in notes {
+            println!("{n}");
+        }
+        let fit = noting_slow_plan(budget, || frugl_plan::fit(g, budget, allow))
+            .map_err(|e| format!("{path}: {e}"))?;
+        if let Some(d) = fit.describe() {
+            println!("{d}");
+        }
+        (fit.program, fit.plan.layout)
+    };
+    let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
+    std::fs::create_dir_all(out).map_err(|e| file_error(Path::new(out), &e))?;
+    for (file, text) in &src.files {
+        let p = Path::new(out).join(file);
+        std::fs::write(&p, text).map_err(|e| file_error(&p, &e))?;
+    }
+    println!(
+        "{out}: {} kernels, persistent {} bytes, transient {} bytes",
+        prog.kernels.len(),
+        layout.persistent_bytes,
+        layout.transient_bytes
+    );
+    if opts.emit_main {
+        let n = &opts.name;
+        let gemm = GemmLib::from_env()?.flags().join(" ");
+        println!(
+            "build: {CC} -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
+        );
+    }
+    Ok(())
+}
