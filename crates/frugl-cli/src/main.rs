@@ -16,6 +16,7 @@ mod fit;
 mod http;
 mod hub;
 mod interrupt;
+mod job;
 mod kinds;
 mod partner;
 mod pictures;
@@ -141,6 +142,17 @@ usage:
                                config.json, to plan or train. A model's
                                id in place of CONFIG.json downloads its
                                config.json
+  frugl new DATA --job labels|fields|answers|tiny -o FOLDER
+            [--text COLUMN] [--label COLUMN] [--model MODEL]
+            [--context T] [--steps N] [--skip-bad]
+                               write all that a common job needs to a new
+                               folder: the program, the rows to train on,
+                               rows kept back for a score and the model's
+                               files. DATA is a table (CSV) whose first
+                               line names its columns or a file with a
+                               JSON object on each line. Checks the data
+                               first, says what to fix and prints the
+                               commands to train, score and ask
   frugl fit MODEL [--budget SIZE]
                 [--task finetune|lora|grpo|train|infer]
                                say whether a model fits in memory, and
@@ -469,6 +481,34 @@ options for new:
                                to each prompt of train.jsonl, score them
                                with reward.py and push up the replies
                                that scored above their group
+  --job labels                 sort texts: each row has a text and one
+                               label from a list
+  --job fields                 pull fields out of texts: one column is the
+                               text and the others are its fields. The
+                               model answers with a JSON object
+  --job answers                answer questions: each row has a question
+                               and its answer, or is a conversation
+  --job tiny                   a tiny model from nothing, with no download.
+                               It learns the answers of DATA by heart and
+                               knows nothing else. A .txt file has a
+                               question and its answer on each line with
+                               \" > \" between them, or is a text that the
+                               model learns to continue
+  With --job:
+  -o FOLDER                    the new folder to write (required)
+  --text COLUMN                the column with the text or the question
+  --label COLUMN               the column with the label or the answer. For
+                               --job fields a field, once for each. The
+                               other columns are then left out
+  --model MODEL                the open model that learns the job: a Hugging
+                               Face id or a directory (default:
+                               HuggingFaceTB/SmolLM2-135M-Instruct)
+  --context T                  tokens in a row, or characters with --job
+                               tiny (default: as many as the rows need)
+  --steps N                    training steps (default: from the number of
+                               rows)
+  --skip-bad                   leave out rows with a problem and say how
+                               many, in place of an error
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes)
@@ -3474,6 +3514,12 @@ fn download(path: &str, args: &[String]) -> Result<(), String> {
 }
 
 fn new(path: &str, args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--job") {
+        return job::command(path, args);
+    }
+    if job::is_data(path) {
+        return Err(job::choose(path));
+    }
     let mut o = frugl_train::NewOptions {
         batch: 4,
         context: 128,

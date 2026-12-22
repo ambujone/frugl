@@ -1,0 +1,568 @@
+//! Reading a person's file of examples into rows with a question and its
+//! answer, whatever its format, and noting the lines with a problem.
+
+use super::{Job, Options};
+use crate::datafile::{chat, object, records, shared_system};
+use crate::shell_arg;
+use frugl_train::json::{Json, quote};
+use frugl_train::{Message, Role, SEPARATORS};
+use std::collections::HashSet;
+
+/// Names that people give to the column with the text or the question. The
+/// first is the one to have when a file has several.
+const TEXTS: [&str; 14] = [
+    "text",
+    "question",
+    "prompt",
+    "input",
+    "instruction",
+    "message",
+    "content",
+    "body",
+    "review",
+    "comment",
+    "sentence",
+    "description",
+    "query",
+    "user",
+];
+
+/// The same for the label or the answer.
+const LABELS: [&str; 12] = [
+    "label",
+    "answer",
+    "response",
+    "completion",
+    "output",
+    "category",
+    "class",
+    "tag",
+    "intent",
+    "topic",
+    "sentiment",
+    "assistant",
+];
+
+/// The most characters of a column's name.
+const NAME: usize = 60;
+
+/// A row of the file.
+pub struct Row {
+    /// The line of the file that it starts on.
+    pub line: usize,
+    /// Empty for a conversation of several turns.
+    pub question: String,
+    pub answer: String,
+    /// What the model reads before the answer. Rows with the same key ask
+    /// the same.
+    pub key: String,
+    /// The line itself if it is a conversation to learn as it is.
+    pub chat: Option<String>,
+}
+
+impl Row {
+    fn new(line: usize, question: String, answer: String) -> Row {
+        Row {
+            line,
+            key: one_line(&question),
+            question,
+            answer,
+            chat: None,
+        }
+    }
+}
+
+/// A line with a problem.
+pub struct Bad {
+    pub line: usize,
+    pub what: String,
+}
+
+/// What the file has.
+pub struct Found {
+    pub rows: Vec<Row>,
+    pub bad: Vec<Bad>,
+    /// Where the questions and the answers are, to show it.
+    pub from: String,
+    /// The system message that all conversations of the file share.
+    pub system: Option<String>,
+    /// The names of the fields for [`Job::Fields`].
+    pub fields: Vec<String>,
+}
+
+/// `s` with one space for all that is between two words.
+pub fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Named columns and the rows with a value for each.
+struct Table {
+    names: Vec<String>,
+    rows: Vec<(usize, Vec<Json>)>,
+    /// What is between two columns, or nothing for JSON.
+    sep: Option<char>,
+}
+
+/// Reads the rows of the table or the JSONL file `text`.
+pub fn read(o: &Options, text: &str) -> Result<Found, String> {
+    let mut bad = Vec::new();
+    let table = match text.trim_start().chars().next() {
+        Some('{') => {
+            let mut lines = Vec::new();
+            for (i, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match object(line) {
+                    Ok(value @ Json::Obj(_)) => lines.push((i + 1, line.trim(), value)),
+                    Ok(_) => bad.push(Bad {
+                        line: i + 1,
+                        what: "this is not a JSON object".into(),
+                    }),
+                    Err(what) => bad.push(Bad { line: i + 1, what }),
+                }
+            }
+            if lines.iter().any(|l| l.2.get("messages").is_some()) {
+                return chats(o, lines, bad);
+            }
+            objects(lines)
+        }
+        _ => cells(o, text, &mut bad)?,
+    };
+    pairs(o, table, bad)
+}
+
+/// The conversations of a JSONL file.
+fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Result<Found, String> {
+    if o.job == Job::Fields {
+        return Err(format!(
+            "{} has conversations and --job fields needs a text and its fields. --job answers \
+             learns conversations as they are:\n  {}",
+            o.data,
+            Options {
+                job: Job::Answers,
+                ..o.clone()
+            }
+            .command()
+        ));
+    }
+    let (mut rows, mut all) = (Vec::new(), Vec::new());
+    for (line, json, value) in lines {
+        let messages = match chat(&value).and_then(|m| whole(o.job, m, &value)) {
+            Ok(messages) => messages,
+            Err(what) => {
+                bad.push(Bad { line, what });
+                continue;
+            }
+        };
+        let (answer, asked) = messages.split_last().expect("a chat ends with an answer");
+        // After other messages the last question says little by itself.
+        let question = match asked {
+            [user]
+            | [
+                Message {
+                    role: Role::System, ..
+                },
+                user,
+            ] => user.content.trim().to_string(),
+            _ => String::new(),
+        };
+        let mut row = Row::new(line, question, answer.content.trim().to_string());
+        if o.job == Job::Answers {
+            row.key = format!("{asked:?}");
+            if !answer.tool_calls.is_empty() {
+                row.answer = format!("{answer:?}");
+            }
+            row.chat = Some(json.to_string());
+        }
+        rows.push(row);
+        all.push(messages);
+    }
+    Ok(Found {
+        rows,
+        bad,
+        from: "conversations".into(),
+        system: shared_system(all.iter().map(|m| &m[..])),
+        fields: Vec::new(),
+    })
+}
+
+/// `messages` if `job` can learn them.
+fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>, String> {
+    let empty = |m: &Message| m.content.trim().is_empty() && m.tool_calls.is_empty();
+    if let Some(m) = messages.iter().find(|m| empty(m)) {
+        return Err(match m.role {
+            Role::Assistant => "the answer is empty".into(),
+            role => format!("a message of the {} is empty", role.name()),
+        });
+    }
+    let turns = messages.iter().filter(|m| m.role != Role::System).count();
+    let plain = turns == 2 && value.get("tools").is_none();
+    let plain = plain && messages[messages.len() - 2].role == Role::User;
+    if job != Job::Answers && !plain {
+        return Err(format!(
+            "--job {} needs one message of the user and one answer in a conversation",
+            job.name()
+        ));
+    }
+    Ok(messages)
+}
+
+/// The objects of a JSONL file as a table with a column for each key.
+fn objects(lines: Vec<(usize, &str, Json)>) -> Table {
+    let mut names: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, _, value) in &lines {
+        let Json::Obj(members) = value else { continue };
+        for (name, _) in members {
+            if seen.insert(name.clone()) {
+                names.push(name.clone());
+            }
+        }
+    }
+    let rows = (lines.into_iter())
+        .map(|(line, _, value)| {
+            let cell = |name: &String| value.get(name).cloned().unwrap_or(Json::Null);
+            (line, names.iter().map(cell).collect())
+        })
+        .collect();
+    Table {
+        names,
+        rows,
+        sep: None,
+    }
+}
+
+/// The table of a CSV file.
+fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
+    let head = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
+    // Excel writes semicolons in countries where a comma is in numbers.
+    let mut sep = ',';
+    for s in [';', '\t'] {
+        if head(s) > head(sep) {
+            sep = s;
+        }
+    }
+    let mut lines = records(text, sep);
+    let (first, names, open) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
+    let quoted = |line: usize| {
+        format!(
+            "{} line {line}: a quoted text starts here and never ends. Add the missing \" at its \
+             end",
+            o.data
+        )
+    };
+    if open {
+        return Err(quoted(first));
+    }
+    let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
+    if names.len() == 1 {
+        return Err(format!(
+            "{} has one column and frugl needs two or more, such as a text and its label. It reads \
+             a table (CSV) whose first line names the columns, like this:\n  text,label\n  \
+             \"where is my parcel, please?\",delivery",
+            o.data
+        ));
+    }
+    let mut seen = HashSet::new();
+    if let Some(twice) = names.iter().find(|n| !n.is_empty() && !seen.insert(*n)) {
+        return Err(format!(
+            "{} has two columns with the name {twice:?}. Give one of them another name in line \
+             {first}",
+            o.data
+        ));
+    }
+    let mut rows = Vec::new();
+    for (line, cells, open) in lines {
+        // All lines after it are in this text, so there is no row to skip.
+        if open {
+            return Err(quoted(line));
+        }
+        if cells.len() != names.len() {
+            bad.push(Bad {
+                line,
+                what: format!(
+                    "there are {} cells and line {first} names {} columns. Put double quotes \
+                     around a text that has {} in it",
+                    cells.len(),
+                    names.len(),
+                    match sep {
+                        ',' => "a comma",
+                        ';' => "a semicolon",
+                        _ => "a tab",
+                    }
+                ),
+            });
+            continue;
+        }
+        let cells: Vec<Json> = (cells.iter())
+            .map(|c| Json::Str(c.trim().to_string()))
+            .collect();
+        rows.push((line, cells));
+    }
+    Ok(Table {
+        names,
+        rows,
+        sep: Some(sep),
+    })
+}
+
+/// The text of a cell, if it is not a list or an object.
+fn cell(value: &Json) -> Option<String> {
+    match value {
+        Json::Null => Some(String::new()),
+        Json::Str(s) => Some(s.trim().to_string()),
+        Json::Num(_) | Json::Bool(_) => Some(value.tojson()),
+        Json::Arr(_) | Json::Obj(_) => None,
+    }
+}
+
+/// The question and the answer of each row of `table`.
+fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
+    let (text, labels) = columns(o, &table)?;
+    let names: Vec<&str> = labels.iter().map(|&c| table.names[c].as_str()).collect();
+    let (asked, given) = match o.job {
+        Job::Labels => ("text", "label"),
+        Job::Fields => ("text", "fields"),
+        Job::Answers | Job::Tiny => ("question", "answer"),
+    };
+    let mut rows = Vec::new();
+    for (line, cells) in &table.rows {
+        let mut problem = |what: String| bad.push(Bad { line: *line, what });
+        if cells.iter().all(|c| cell(c).is_some_and(|c| c.is_empty())) {
+            problem("the row is empty".into());
+            continue;
+        }
+        let question = match cell(&cells[text]) {
+            Some(q) if !q.is_empty() => q,
+            Some(_) => {
+                problem(format!("the {asked} is empty"));
+                continue;
+            }
+            None => {
+                problem(format!("{:?} is not a text", table.names[text]));
+                continue;
+            }
+        };
+        let answer = match o.job {
+            Job::Fields => fields(&names, labels.iter().map(|&c| &cells[c])),
+            _ => match cell(&cells[labels[0]]) {
+                Some(a) if !a.is_empty() => a,
+                Some(_) => {
+                    problem(format!("the {given} is empty"));
+                    continue;
+                }
+                None => {
+                    problem(format!("{:?} is not a text", names[0]));
+                    continue;
+                }
+            },
+        };
+        rows.push(Row::new(*line, question, answer));
+    }
+    let shown: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    Ok(Found {
+        rows,
+        bad,
+        from: format!(
+            "the {asked} from {:?}, the {given} from {}",
+            table.names[text],
+            crate::list(&shown)
+        ),
+        system: None,
+        fields: names.iter().map(|n| n.to_string()).collect(),
+    })
+}
+
+/// The JSON object of a row's fields. An empty one is "".
+fn fields<'a>(names: &[&str], values: impl Iterator<Item = &'a Json>) -> String {
+    let members: Vec<String> = (names.iter().zip(values))
+        .map(|(name, value)| {
+            let value = match value {
+                Json::Null => quote(""),
+                Json::Str(s) => quote(s.trim()),
+                value => value.tojson(),
+            };
+            format!("{}:{value}", quote(name))
+        })
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// The column with the text or the question and those with the answer:
+/// those that the person named, or else the ones whose names say it.
+fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
+    let names = &table.names;
+    let find = |name: &String| {
+        let at = (names.iter().position(|n| n == name))
+            .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(name)));
+        at.ok_or_else(|| ask(o, table, &format!("{} has no column {name:?}", o.data)))
+    };
+    let mut text = o.text.as_ref().map(find).transpose()?;
+    let mut labels = o.label.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    if text.is_some_and(|t| labels.contains(&t)) {
+        return Err(ask(o, table, "--text and --label name the same column"));
+    }
+    let known = |list: &[&str], not: &[usize]| {
+        let is = |c: &usize, n: &str| names[*c].eq_ignore_ascii_case(n) && !not.contains(c);
+        let all = || 0..names.len();
+        (all().find(|c| is(c, list[0]))).or_else(|| {
+            let mut some = all().filter(|c| list.iter().any(|n| is(c, n)));
+            some.next().filter(|_| some.next().is_none())
+        })
+    };
+    let named = |c: &usize| !names[*c].is_empty();
+    let two: Vec<usize> = (0..names.len()).filter(named).collect();
+    let other = |c: usize| (two.len() == 2).then(|| two[(two[0] == c) as usize]);
+    if o.job == Job::Fields {
+        text = text.or_else(|| known(&TEXTS, &labels));
+        if labels.is_empty() {
+            labels = (two.iter().copied()).filter(|&c| Some(c) != text).collect();
+        }
+    } else {
+        if labels.is_empty() {
+            let not = text.as_slice();
+            let label = known(&LABELS, not).or_else(|| text.and_then(other));
+            labels.extend(label);
+        }
+        text = text
+            .or_else(|| known(&TEXTS, &labels))
+            .or_else(|| labels.first().and_then(|&l| other(l)));
+        // Two columns with names that say nothing: the text comes first.
+        if let (None, [], [a, b]) = (text, &labels[..], &two[..]) {
+            text = Some(*a);
+            labels = vec![*b];
+        } else if let (Some(t), []) = (text, &labels[..]) {
+            labels.extend(other(t));
+        }
+    }
+    let what = match (text, labels.is_empty()) {
+        (Some(text), false) => {
+            headed(o, table, text, labels[0])?;
+            return Ok((text, labels));
+        }
+        (None, false) => "is the text",
+        (Some(_), true) => "is the label",
+        (None, true) => "is the text and which is the label",
+    };
+    let what = match o.job {
+        Job::Labels | Job::Fields => what.to_string(),
+        Job::Answers | Job::Tiny => {
+            (what.replace("the text", "the question")).replace("the label", "the answer")
+        }
+    };
+    let what = format!("frugl cannot tell which column of {} {what}", o.data);
+    Err(ask(o, table, &what))
+}
+
+/// The error `what` about the columns of `table`, with their names and a
+/// command that names them.
+fn ask(o: &Options, table: &Table, what: &str) -> String {
+    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    // The longest texts and the fewest different ones are a good guess.
+    let size = |c: usize| {
+        let texts = table.rows.iter().filter_map(|r| cell(&r.1[c]));
+        texts.map(|t| t.chars().count()).sum::<usize>()
+    };
+    let kinds = |c: usize| {
+        let texts = table.rows.iter().filter_map(|r| cell(&r.1[c]));
+        texts.collect::<HashSet<_>>().len()
+    };
+    let find = |n: &String| names.iter().position(|m| n.eq_ignore_ascii_case(m));
+    let given = o.label.first().and_then(find);
+    let all = || (0..names.len()).filter(|&c| !names[c].is_empty());
+    let text = (o.text.as_ref().and_then(find))
+        .or_else(|| all().filter(|&c| Some(c) != given).max_by_key(|&c| size(c)));
+    let rest = || all().filter(|&c| Some(c) != text);
+    let label = given.filter(|&c| Some(c) != text).or_else(|| match o.job {
+        // Most tables have the label after the text.
+        Job::Labels => (rest().rev().filter(|&c| kinds(c) > 1)).min_by_key(|&c| kinds(c)),
+        _ => rest().max_by_key(|&c| size(c)),
+    });
+    let name = |c: Option<usize>| c.map(|c| names[c].to_string());
+    let again = Options {
+        text: name(text),
+        label: match o.job {
+            Job::Fields => Vec::new(),
+            _ => name(label).into_iter().collect(),
+        },
+        ..o.clone()
+    };
+    let shown: Vec<&str> = names
+        .iter()
+        .map(|n| if n.is_empty() { "(no name)" } else { n })
+        .collect();
+    format!(
+        "{what}. Its columns are {}. Name them, such as:\n  {}",
+        crate::list(&shown),
+        again.command()
+    )
+}
+
+/// Fails if the first line of a table looks like a row, which would then be
+/// lost.
+fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), String> {
+    let Some(sep) = table.sep else { return Ok(()) };
+    if o.text.is_some() || !o.label.is_empty() {
+        return Ok(());
+    }
+    let (a, b) = (&table.names[text], &table.names[label]);
+    let long = |n: &str| n.contains('?') || n.chars().count() > NAME;
+    let number = |n: &str| n.parse::<f64>().is_ok();
+    let label = |r: &(usize, Vec<Json>)| cell(&r.1[label]).as_ref() == Some(b);
+    let row = long(a) || long(b) || number(a) || number(b);
+    if !row && !(o.job == Job::Labels && table.rows.iter().any(label)) {
+        return Ok(());
+    }
+    let names = match o.job {
+        Job::Labels | Job::Fields => ("text", "label"),
+        Job::Answers | Job::Tiny => ("question", "answer"),
+    };
+    Err(format!(
+        "the first line of {} has to name its columns and looks like a row: {a:?} and {b:?}. Put \
+         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > named.csv",
+        o.data,
+        names.0,
+        names.1,
+        shell_arg(&o.data)
+    ))
+}
+
+/// The questions and answers on the lines of `text`, if most of its lines
+/// have the same text between two parts. `None` for running text.
+pub fn lines(text: &str) -> Option<Found> {
+    let lines = || (text.lines().enumerate()).filter(|l| !l.1.trim().is_empty());
+    let cut = |line: &str, sep: &str| {
+        let (q, a) = line.split_once(sep)?;
+        let (q, a) = (one_line(q), one_line(a));
+        (!q.is_empty() && !a.is_empty()).then_some((q, a))
+    };
+    let (mut sep, mut most) = ("", 0);
+    for s in SEPARATORS {
+        let n = lines().filter(|l| cut(l.1, s).is_some()).count();
+        if n > most {
+            (sep, most) = (s, n);
+        }
+    }
+    if most * 2 <= lines().count() {
+        return None;
+    }
+    let (mut rows, mut bad) = (Vec::new(), Vec::new());
+    for (i, line) in lines() {
+        match cut(line, sep) {
+            Some((q, a)) => rows.push(Row::new(i + 1, q, a)),
+            None => bad.push(Bad {
+                line: i + 1,
+                what: format!("no question and answer with {sep:?} between them"),
+            }),
+        }
+    }
+    Some(Found {
+        rows,
+        bad,
+        from: format!("a question and its answer on each line with {sep:?} between them"),
+        system: None,
+        fields: Vec::new(),
+    })
+}

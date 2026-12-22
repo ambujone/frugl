@@ -1,0 +1,846 @@
+//! `frugl new DATA --job JOB -o FOLDER`: from a file of examples to a folder
+//! with all that training needs, for the jobs that people have most. It
+//! checks the data first and says what to fix.
+
+mod rows;
+mod tiny;
+
+use crate::datafile::{self, FEWEST, NotText, chat_line, first_few, shuffled};
+use crate::{hub, shell_arg, tune};
+use rows::{Bad, Found, Row};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// The model that learns a job without `--model`.
+const MODEL: &str = "HuggingFaceTB/SmolLM2-135M-Instruct";
+
+/// The rows kept back for a score: a tenth, at least the first number if
+/// that is no more than a fifth and at most the second.
+const KEPT: (usize, usize) = (20, 200);
+
+/// The most lines, and labels, that a message names.
+const NAMED: usize = 5;
+const LABELS: usize = 20;
+
+/// The most characters of the text in the command that asks the model.
+const ASKED: usize = 100;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Job {
+    Labels,
+    Fields,
+    Answers,
+    Tiny,
+}
+
+const JOBS: [(Job, &str, &str); 4] = [
+    (
+        Job::Labels,
+        "labels",
+        "sort texts, each with one label from a list",
+    ),
+    (
+        Job::Fields,
+        "fields",
+        "pull fields out of texts, one column for each",
+    ),
+    (
+        Job::Answers,
+        "answers",
+        "answer questions or chat with an open model",
+    ),
+    (
+        Job::Tiny,
+        "tiny",
+        "a tiny model from nothing that knows only its file",
+    ),
+];
+
+impl Job {
+    fn name(self) -> &'static str {
+        JOBS.iter().find(|j| j.0 == self).map_or("", |j| j.1)
+    }
+
+    fn parse(name: &str) -> Option<Job> {
+        JOBS.iter().find(|j| j.1 == name).map(|j| j.0)
+    }
+}
+
+/// The jobs with what each does, a line each.
+fn jobs() -> String {
+    let job = |j: &(Job, &str, &str)| format!("  --job {:<8} {}", j.1, j.2);
+    JOBS.iter().map(job).collect::<Vec<_>>().join("\n")
+}
+
+/// What the person asked for.
+#[derive(Clone, Debug)]
+pub struct Options {
+    data: String,
+    job: Job,
+    out: PathBuf,
+    text: Option<String>,
+    label: Vec<String>,
+    model: Option<String>,
+    context: Option<usize>,
+    steps: Option<u64>,
+    skip: bool,
+}
+
+impl Options {
+    fn parse(data: &str, args: &[String]) -> Result<Options, String> {
+        let (mut job, mut out, mut text, mut label) = (None, None, None, Vec::new());
+        let (mut model, mut context, mut steps, mut skip) = (None, None, None, false);
+        let mut rest = args.iter();
+        while let Some(a) = rest.next() {
+            let mut value = |what: &str| {
+                let v = rest.next().ok_or_else(|| format!("{a} needs {what}"));
+                v.cloned()
+            };
+            match a.as_str() {
+                "--job" => {
+                    let name = value(&format!("a job:\n{}", jobs()))?;
+                    let found = Job::parse(&name);
+                    job = Some(found.ok_or_else(|| {
+                        format!("there is no job `{name}`. The jobs are:\n{}", jobs())
+                    })?);
+                }
+                "-o" => out = Some(PathBuf::from(value("a folder")?)),
+                "--text" => text = Some(value("the name of a column")?),
+                "--label" => label.push(value("the name of a column")?),
+                "--model" => model = Some(value("a model's id or directory")?),
+                "--context" => context = Some(crate::count(a, rest.next())?),
+                "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
+                "--skip-bad" => skip = true,
+                "--batch" | "--lora" | "--lora-targets" | "--lora-alpha" | "--weights"
+                | "--chat" | "--grpo" => {
+                    return Err(format!(
+                        "{a} does not go with --job, which sets it. To choose it write the program \
+                         with `frugl new CONFIG.json`"
+                    ));
+                }
+                _ => return Err(crate::unknown_option("new", a)),
+            }
+        }
+        let job = job.ok_or_else(|| choose(data))?;
+        let out = out.ok_or_else(|| {
+            format!(
+                "--job needs a folder to write, such as -o my-{}",
+                job.name()
+            )
+        })?;
+        if job == Job::Tiny && model.is_some() {
+            return Err("--job tiny trains a new model from nothing and takes no --model".into());
+        }
+        if job != Job::Fields && label.len() > 1 {
+            return Err(format!("--job {} takes one --label", job.name()));
+        }
+        Ok(Options {
+            data: data.into(),
+            job,
+            out,
+            text,
+            label,
+            model,
+            context,
+            steps,
+            skip,
+        })
+    }
+
+    /// The command that asks for this.
+    fn command(&self) -> String {
+        let mut c = format!(
+            "frugl new {} --job {}",
+            shell_arg(&self.data),
+            self.job.name()
+        );
+        let mut add = |name: &str, value: &str| c += &format!(" {name} {}", shell_arg(value));
+        if let Some(t) = &self.text {
+            add("--text", t);
+        }
+        for l in &self.label {
+            add("--label", l);
+        }
+        if let Some(m) = &self.model {
+            add("--model", m);
+        }
+        if let Some(n) = self.context {
+            add("--context", &n.to_string());
+        }
+        if let Some(n) = self.steps {
+            add("--steps", &n.to_string());
+        }
+        add("-o", &self.out.display().to_string());
+        if self.skip {
+            c += " --skip-bad";
+        }
+        c
+    }
+}
+
+/// Whether `path` is the name of a data file and not of a model's config.
+pub fn is_data(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str());
+    matches!(ext, Some("csv" | "tsv" | "jsonl" | "txt"))
+}
+
+/// The error for data without a job.
+pub fn choose(data: &str) -> String {
+    format!(
+        "{data} is data, so say with --job what the model has to learn:\n{}\nSuch as:\n  frugl new \
+         {} --job labels -o my-labels",
+        jobs(),
+        shell_arg(data)
+    )
+}
+
+/// Writes the file `name` in the folder `dir`.
+fn write_file(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    std::fs::write(&path, text).map_err(|e| crate::file_error(&path, &e))
+}
+
+/// The numbers of the first few of `at`, such as "lines 3, 5 and 9".
+fn lines(at: &[usize]) -> String {
+    let mut shown: Vec<String> = at.iter().take(NAMED).map(usize::to_string).collect();
+    if at.len() > NAMED {
+        shown.push(format!("{} more", at.len() - NAMED));
+    }
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let s = if at.len() == 1 { "" } else { "s" };
+    format!("line{s} {}", crate::list(&shown))
+}
+
+/// How many rows are on the lines `at`, and which.
+fn rows_on(at: &[usize]) -> String {
+    let s = if at.len() == 1 { "" } else { "s" };
+    format!("{} row{s} ({})", at.len(), lines(at))
+}
+
+/// What to print once the folder is there, and the commands that come next.
+struct Next {
+    say: Vec<String>,
+    steps: u64,
+    /// What `frugl train` saves, as a file of the folder.
+    saved: &'static str,
+    open: bool,
+    /// Whether the folder has a system.txt.
+    system: bool,
+    /// What the score is about.
+    scored: String,
+    /// A text to ask the model, if it answers questions.
+    ask: Option<String>,
+    /// Whether the model answers.
+    answers: bool,
+}
+
+pub fn command(data: &str, args: &[String]) -> Result<(), String> {
+    let o = Options::parse(data, args)?;
+    let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
+    let text = datafile::text(&bytes).map_err(|e| match e {
+        NotText::Office => format!(
+            "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
+             and give frugl that file"
+        ),
+        NotText::Line(line) => format!(
+            "{data} line {line} has a character that is not UTF-8. Save the file as UTF-8 text. If \
+             it is from an older Windows program this may do:\n  iconv -f WINDOWS-1252 -t UTF-8 {} \
+             > utf8.csv",
+            shell_arg(data)
+        ),
+    })?;
+    if text.trim().is_empty() {
+        return Err(format!("{data} is empty"));
+    }
+    empty_folder(&o)?;
+    let table = !matches!(o.job, Job::Tiny) || {
+        let ext = Path::new(data).extension().and_then(|e| e.to_str());
+        matches!(ext, Some("csv" | "tsv" | "jsonl" | "json"))
+    };
+    if table && text.trim_start().starts_with('[') {
+        return Err(format!(
+            "{data} is one JSON list and frugl reads one JSON object on each line. This turns it \
+             into that:\n  jq -c '.[]' {} > data.jsonl",
+            shell_arg(data)
+        ));
+    }
+    let next = match o.job {
+        Job::Tiny => {
+            let found = match table {
+                true => Some(rows::read(&o, text)?),
+                false => rows::lines(text),
+            };
+            from_nothing(&o, text, found)?
+        }
+        _ => open(&o, rows::read(&o, text)?)?,
+    };
+    report(&o, &next);
+    Ok(())
+}
+
+/// Fails if the folder to write has files.
+fn empty_folder(o: &Options) -> Result<(), String> {
+    let shown = o.out.display();
+    let other = Options {
+        out: PathBuf::from(format!("{shown}-2")),
+        ..o.clone()
+    };
+    match std::fs::read_dir(&o.out).map(|mut files| files.next()) {
+        Ok(None) => Ok(()),
+        Ok(_) => Err(format!(
+            "the folder {shown} has files in it and frugl does not write over them. Use another \
+             one:\n  {}",
+            other.command()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) if o.out.is_file() => Err(format!(
+            "{shown} is a file and --job writes a folder. Use another name:\n  {}",
+            other.command()
+        )),
+        Err(e) => Err(crate::file_error(&o.out, &e)),
+    }
+}
+
+/// Creates the folder and fills it with `write`. If that fails there is no
+/// half of it.
+fn fill(out: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let there = out.is_dir();
+    std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(out);
+        if there {
+            let _ = std::fs::create_dir(out);
+        }
+    })
+}
+
+/// Takes out of `found` the rows that no job can use, and fails if there are
+/// problems that the person has to know first. Gives what to say of it.
+fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
+    let all = found.rows.len() + found.bad.len();
+    let s = if all == 1 { "" } else { "s" };
+    let mut say = vec![format!("Read {all} row{s} of {}: {}.", o.data, found.from)];
+    if o.job == Job::Labels {
+        say.extend(same_labels(&mut found.rows));
+    }
+    let mut seen = HashSet::new();
+    let mut repeated = Vec::new();
+    found.rows.retain(|r| {
+        let new = seen.insert((r.key.clone(), r.answer.clone()));
+        if !new {
+            repeated.push(r.line);
+        }
+        new
+    });
+    if !repeated.is_empty() {
+        say.push(format!(
+            "Left out {} already in the file.",
+            rows_on(&repeated)
+        ));
+    }
+    let mut asked: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, r) in found.rows.iter().enumerate() {
+        asked.entry(&r.key).or_default().push(i);
+    }
+    let mut several: Vec<Bad> = Vec::new();
+    for (i, r) in found.rows.iter().enumerate() {
+        let same = &asked[r.key.as_str()];
+        let Some(&other) = same.iter().find(|&&j| j != i) else {
+            continue;
+        };
+        let other = &found.rows[other];
+        let what = match o.job {
+            Job::Labels => format!(
+                "the same text has the label {:?} here and {:?} on line {}",
+                r.answer, other.answer, other.line
+            ),
+            Job::Fields => format!("the same text has other fields on line {}", other.line),
+            Job::Answers | Job::Tiny => format!(
+                "the same question has another answer on line {}",
+                other.line
+            ),
+        };
+        several.push(Bad { line: r.line, what });
+    }
+    if o.job == Job::Answers {
+        // A question may have several good answers.
+        if !several.is_empty() {
+            let at: Vec<usize> = several.iter().map(|b| b.line).collect();
+            say.push(format!(
+                "{} ask what another one asks and have another answer. The model learns all of \
+                 them.",
+                rows_on(&at)
+            ));
+        }
+    } else {
+        let at: HashSet<usize> = several.iter().map(|b| b.line).collect();
+        found.rows.retain(|r| !at.contains(&r.line));
+        found.bad.extend(several);
+    }
+    found.bad.sort_by_key(|b| b.line);
+    if found.bad.is_empty() {
+        return Ok(say);
+    }
+    let at: Vec<usize> = found.bad.iter().map(|b| b.line).collect();
+    if o.skip {
+        say.push(format!("Left out {} with a problem.", rows_on(&at)));
+        return Ok(say);
+    }
+    let problems = (found.bad.iter())
+        .map(|b| format!("Line {}: {}.", b.line, b.what))
+        .collect();
+    let skip = Options {
+        skip: true,
+        ..o.clone()
+    };
+    let (rows, them) = match at.len() {
+        1 => ("1 row has".to_string(), "it"),
+        n => (format!("{n} rows have"), "them"),
+    };
+    Err(format!(
+        "{rows} a problem in {}, so nothing was written:\n  {}\nRepair {them}, or leave {them} \
+         out:\n  {}",
+        o.data,
+        first_few(problems).join("\n  "),
+        skip.command()
+    ))
+}
+
+/// Writes labels that differ only in capitals or spaces as most rows do.
+/// Gives a sentence for each label that it changed.
+fn same_labels(rows: &mut [Row]) -> Vec<String> {
+    let mut spellings: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
+    let key = |label: &str| {
+        let letters: String = label.split_whitespace().collect();
+        letters.to_lowercase()
+    };
+    for r in rows.iter_mut() {
+        r.answer = rows::one_line(&r.answer);
+        let all = spellings.entry(key(&r.answer)).or_default();
+        match all.iter_mut().find(|s| s.0 == r.answer) {
+            Some(s) => s.1.push(r.line),
+            None => all.push((r.answer.clone(), vec![r.line])),
+        }
+    }
+    let mut say = Vec::new();
+    for all in spellings.values_mut() {
+        // The first one of those that come as often.
+        all.sort_by_key(|s| (std::cmp::Reverse(s.1.len()), s.1[0]));
+        for (label, at) in &all[1..] {
+            say.push((
+                at[0],
+                format!(
+                    "The label {label:?} on {} is {:?} now.",
+                    lines(at),
+                    all[0].0
+                ),
+            ));
+        }
+    }
+    for r in rows {
+        r.answer.clone_from(&spellings[&key(&r.answer)][0].0);
+    }
+    say.sort();
+    say.into_iter().map(|s| s.1).collect()
+}
+
+/// Fails if there are fewer than `least` rows.
+fn enough(o: &Options, rows: &[Row], least: usize) -> Result<(), String> {
+    if rows.len() >= least {
+        return Ok(());
+    }
+    let more = match o.job {
+        Job::Tiny => "",
+        _ => " and a few hundred work better",
+    };
+    Err(format!(
+        "{} has {} different rows that frugl can use. This job needs at least {least}{more}",
+        o.data,
+        rows.len()
+    ))
+}
+
+/// The labels of `rows` and the lines of each, the most common first.
+fn labels(rows: &[Row]) -> Vec<(&str, Vec<usize>)> {
+    let mut all: HashMap<&str, Vec<usize>> = HashMap::new();
+    for r in rows {
+        all.entry(&r.answer).or_default().push(r.line);
+    }
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_by_key(|l| (std::cmp::Reverse(l.1.len()), l.0));
+    all
+}
+
+/// Fails if the labels of `rows` are not labels to learn.
+fn good_labels(o: &Options, rows: &[Row]) -> Result<(), String> {
+    let all = labels(rows);
+    if let [(only, _)] = &all[..] {
+        return Err(format!(
+            "every row of {} has the label {only:?}. A model learns to sort from rows with at \
+             least two labels, so add rows with another one",
+            o.data
+        ));
+    }
+    if all.len() * 2 > rows.len() {
+        let answers = Options {
+            job: Job::Answers,
+            ..o.clone()
+        };
+        return Err(format!(
+            "{} has {} different labels on {} rows, so most come once and cannot be learned. Name \
+             the column with the label with --label COLUMN. If the answers are free text use:\n  {}",
+            o.data,
+            all.len(),
+            rows.len(),
+            answers.command()
+        ));
+    }
+    Ok(())
+}
+
+/// A table of the labels of `rows` and what to know of them.
+fn label_table(rows: &[Row]) -> Vec<String> {
+    let all = labels(rows);
+    let shown = &all[..all.len().min(LABELS)];
+    let wide = shown.iter().map(|l| l.0.chars().count()).max().unwrap_or(0);
+    let share = |n: usize| (100 * n + rows.len() / 2) / rows.len();
+    let mut table = vec!["Rows for each label:".to_string()];
+    for (label, at) in shown {
+        table.push(format!(
+            "  {label:<wide$}  {:>5}  {:>3}%",
+            at.len(),
+            share(at.len())
+        ));
+    }
+    if let [first, .., last] = &all[shown.len()..] {
+        table.push(format!(
+            "  and {} more labels with {} to {} rows",
+            all.len() - shown.len(),
+            first.1.len(),
+            last.1.len()
+        ));
+    } else if let [one] = &all[shown.len()..] {
+        table.push(format!("  and {:?} with {}", one.0, one.1.len()));
+    }
+    let (common, at) = &all[0];
+    let mut say = vec![table.join("\n")];
+    say.push(format!(
+        "Always saying {common:?} is right for {}% of the rows. That is the score to beat.",
+        share(at.len())
+    ));
+    let few: Vec<_> = all.iter().filter(|l| l.1.len() < FEWEST).collect();
+    if !few.is_empty() {
+        let mut named: Vec<String> = (few.iter().rev().take(NAMED))
+            .map(|(l, at)| format!("{l:?} has {}", rows_on(at)))
+            .collect();
+        if few.len() > NAMED {
+            named.push(format!(
+                "{} more labels have under {FEWEST}",
+                few.len() - NAMED
+            ));
+        }
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        say.push(format!(
+            "Few rows for a label: {}. The model will rarely say it. Add rows or join it with a \
+             near label.",
+            crate::list(&named)
+        ));
+    }
+    say
+}
+
+/// The rows to keep back. One that asks the same as another is never among
+/// them, as the model learns the other. A label keeps half its rows or more
+/// for training.
+fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
+    let mut asked: HashMap<String, usize> = HashMap::new();
+    let mut of_label: HashMap<&str, usize> = HashMap::new();
+    for r in rows {
+        *asked.entry(r.key.to_lowercase()).or_default() += 1;
+        *of_label.entry(&r.answer).or_default() += 1;
+    }
+    let n = rows.len();
+    let most = (n / 10).max(KEPT.0.min(n / 5)).min(KEPT.1);
+    let once = (0..n).filter(|&i| asked[&rows[i].key.to_lowercase()] == 1);
+    let mut kept = HashSet::new();
+    let mut taken: HashMap<&str, usize> = HashMap::new();
+    for i in shuffled(once.collect()) {
+        let label = rows[i].answer.as_str();
+        let taken = taken.entry(label).or_default();
+        if kept.len() == most || o.job == Job::Labels && 2 * (*taken + 1) > of_label[label] {
+            continue;
+        }
+        *taken += 1;
+        kept.insert(i);
+    }
+    kept
+}
+
+/// The system message of a job on rows that have none.
+fn task(o: &Options, found: &Found) -> Option<String> {
+    match o.job {
+        Job::Labels => {
+            let mut all: Vec<&str> = labels(&found.rows).iter().map(|l| l.0).collect();
+            // In an order that does not say which is common.
+            all.sort_unstable();
+            let between = if all.iter().any(|l| l.contains(',')) {
+                "; "
+            } else {
+                ", "
+            };
+            Some(format!(
+                "Give the text one label. Answer with the label only. The labels: {}.",
+                all.join(between)
+            ))
+        }
+        Job::Fields => Some(format!(
+            "Read the text and give these fields: {}. Answer with one JSON object only. A field \
+             that is not in the text is \"\".",
+            found.fields.join(", ")
+        )),
+        Job::Answers | Job::Tiny => None,
+    }
+}
+
+/// Writes the folder of a job for an open model.
+fn open(o: &Options, mut found: Found) -> Result<Next, String> {
+    let mut say = clean(o, &mut found)?;
+    enough(o, &found.rows, FEWEST)?;
+    if o.job == Job::Labels {
+        good_labels(o, &found.rows)?;
+    }
+    if o.job == Job::Fields {
+        let empty: usize = (found.rows.iter())
+            .map(|r| r.answer.matches(":\"\"").count())
+            .sum();
+        if empty > 0 {
+            say.push(format!("{empty} empty fields are \"\" in the answers."));
+        }
+    }
+    let system = found.system.take().or_else(|| task(o, &found));
+    let line = |r: &Row| match &r.chat {
+        Some(json) => json.clone(),
+        None => chat_line(system.as_deref(), &r.question, &r.answer),
+    };
+
+    let model = o.model.as_deref().unwrap_or(MODEL);
+    let from = hub::local(model, hub::Need::Model)?;
+    let dir = Path::new(&from);
+    if !dir.join("config.json").is_file() {
+        return Err(format!(
+            "--model {model} is not a Hugging Face model's id, such as {MODEL}, or a directory \
+             with its files"
+        ));
+    }
+    let reads = crate::longest_context(&from)?;
+    if let (Some(t), Some(most)) = (o.context, reads)
+        && t > most
+    {
+        return Err(format!(
+            "--context {t} is more than the {most} tokens that {model} reads"
+        ));
+    }
+    let chats: Vec<String> = found.rows.iter().map(line).collect();
+    let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())
+        .map_err(|e| format!("{}{e}", o.data))?;
+    let lengths = tune::lengths(&dir.join("tokenizer.json"), &chats)?;
+    let context = match (o.context, reads) {
+        (Some(t), _) => t,
+        (None, Some(most)) => tune::context_of(&lengths).0.min(most),
+        (None, None) => tune::context_of(&lengths).0,
+    };
+    let longest = lengths.iter().copied().max().unwrap_or(0);
+    say.push(format!(
+        "The longest row has {longest} tokens with the model's chat template. T is {context}."
+    ));
+    // The end of a row is its answer, so a row that is cut teaches nothing.
+    let long: Vec<usize> = (found.rows.iter().zip(&lengths))
+        .filter(|(_, n)| **n > context + 1)
+        .map(|(r, _)| r.line)
+        .collect();
+    let mut fits = lengths.iter().map(|n| *n <= context + 1);
+    found.rows.retain(|_| fits.next() == Some(true));
+    let mut left = String::new();
+    if !long.is_empty() {
+        let need = (longest - 1).next_power_of_two();
+        let need = reads.map_or(need, |most| need.min(most));
+        left = format!("Left out {} longer than {context} tokens.", rows_on(&long));
+        // What was just written is in the way of the same command.
+        let out = match found.rows.len() {
+            FEWEST.. => PathBuf::from(format!("{}-{need}", o.out.display())),
+            _ => o.out.clone(),
+        };
+        let again = Options {
+            context: Some(need),
+            out,
+            ..o.clone()
+        };
+        if need > context {
+            let all = if need + 1 >= longest {
+                "them whole"
+            } else {
+                "more of them"
+            };
+            left += &format!(" This reads {all}:\n  {}", again.command());
+        }
+        if need + 1 < longest {
+            left += &format!("\n{model} reads at most {need} tokens, so shorten the others.");
+        }
+        say.push(left.clone());
+    }
+    let short = |e: String| match left.is_empty() {
+        true => e,
+        false => format!("{e}\n{left}"),
+    };
+    enough(o, &found.rows, FEWEST).map_err(short)?;
+    if o.job == Job::Labels {
+        good_labels(o, &found.rows).map_err(short)?;
+        say.extend(label_table(&found.rows));
+    }
+
+    let kept = keep_back(o, &found.rows);
+    if kept.len() < 2 {
+        return Err(format!(
+            "most rows of {} ask the same. frugl needs different ones so that it can keep some \
+             back for a score",
+            o.data
+        ));
+    }
+    let part = |val: bool| {
+        let mine = (found.rows.iter().enumerate()).filter(|(i, _)| kept.contains(i) == val);
+        mine.map(|(_, r)| line(r) + "\n").collect::<String>()
+    };
+    let (train, val) = (part(false), part(true));
+    let learned = found.rows.len() - kept.len();
+    say.push(format!(
+        "It trains on {learned} rows. {} are kept back in val.jsonl for the score and the model \
+         never learns them.",
+        kept.len()
+    ));
+    let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
+    fill(&o.out, || {
+        tune::bring_model(dir, &o.out)?;
+        write_file(&o.out, "train.jsonl", &train)?;
+        write_file(&o.out, "val.jsonl", &val)?;
+        if let Some(system) = &system {
+            write_file(&o.out, "system.txt", &format!("{system}\n"))?;
+        }
+        let path = o.out.join("config.json");
+        let config = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
+        let targets = frugl_train::hf_lora_targets(&config);
+        let batch = tune::batch(context);
+        let new = frugl_train::NewOptions {
+            batch,
+            context,
+            file: "job.frugl".into(),
+            sharded: !o.out.join("model.safetensors").exists(),
+            lora: Some(frugl_train::Lora::new(16, targets)),
+            tune: frugl_train::Tune::Chat,
+        };
+        let src = frugl_train::hf_program(&config, &new)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        write_file(&o.out, "job.frugl", &src)?;
+        let program = o.out.join("job.frugl").display().to_string();
+        tune::set_up(&program, tune::ROWS / batch, steps)
+    })?;
+    let plain = |r: &&Row| {
+        let q = &r.question;
+        !q.is_empty() && q.chars().count() <= ASKED && !q.contains(['\'', '\\', '\n', '\r'])
+    };
+    let mut kept_rows = (found.rows.iter().enumerate()).filter(|(i, _)| kept.contains(i));
+    let ask = kept_rows
+        .find(|(_, r)| plain(r))
+        .map(|(_, r)| r.question.clone());
+    Ok(Next {
+        say,
+        steps,
+        saved: "learned.safetensors",
+        open: true,
+        system: system.is_some(),
+        scored: format!("the {} rows that it did not learn", kept.len()),
+        ask,
+        answers: true,
+    })
+}
+
+/// Writes the folder of a tiny model.
+fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, String> {
+    let answers = found.is_some();
+    let (tiny, say, ask, scored) = match found {
+        Some(mut found) => {
+            let mut say = clean(o, &mut found)?;
+            enough(o, &found.rows, 2)?;
+            let tiny = tiny::answers(o, &mut found.rows)?;
+            let plain = |r: &&Row| !r.question.contains(['\'', '\\']);
+            let ask = found.rows.iter().find(plain).map(|r| r.question.clone());
+            say.extend(tiny.notes.iter().cloned());
+            (tiny, say, ask, "every row that it learned".to_string())
+        }
+        None => {
+            if o.text.is_some() || !o.label.is_empty() {
+                return Err("--text and --label name columns, and a text has none".into());
+            }
+            let tiny = tiny::text(o, text)?;
+            let mut say = vec![format!(
+                "Read {} as a text to continue. For questions and answers put one question and \
+                 its answer on each line with \" > \" between them.",
+                o.data
+            )];
+            say.extend(tiny.notes.iter().cloned());
+            (
+                tiny,
+                say,
+                None,
+                "the text that it did not learn".to_string(),
+            )
+        }
+    };
+    fill(&o.out, || tiny.write(o))?;
+    Ok(Next {
+        say,
+        steps: tiny.steps,
+        saved: "mine.ck",
+        open: false,
+        system: false,
+        scored,
+        answers,
+        ask,
+    })
+}
+
+/// Prints what frugl did and the next commands.
+fn report(o: &Options, next: &Next) {
+    for s in &next.say {
+        println!("{s}");
+    }
+    let at = |name: &str| shell_arg(&o.out.join(name).display().to_string());
+    println!("Wrote {}.", at("job.frugl"));
+    let (program, saved) = (at("job.frugl"), at(next.saved));
+    let tokenizer = match next.open {
+        true => format!(" --tokenizer {}", at("tokenizer.json")),
+        false => String::new(),
+    };
+    println!(
+        "\nNext, train it for {} steps. That can outlast the time limit of a coding agent, so run \
+         it in the background:",
+        next.steps
+    );
+    println!("  frugl train {program}{tokenizer} --save {saved}");
+    println!("Then score it on {}:", next.scored);
+    println!("  frugl score {program} --load {saved}{tokenizer}");
+    if !next.answers {
+        println!("Then let it write:");
+        println!("  frugl sample {program} --load {saved}");
+        return;
+    }
+    let ask = match &next.ask {
+        Some(q) => format!("echo '{q}' | "),
+        None => String::new(),
+    };
+    let system = match next.system {
+        true => format!(" --system \"$(cat {})\"", at("system.txt")),
+        false => String::new(),
+    };
+    println!("Then ask it:");
+    println!("  {ask}frugl chat {program} --load {saved}{tokenizer}{system} --temperature 0");
+}

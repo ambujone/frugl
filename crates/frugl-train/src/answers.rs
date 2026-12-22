@@ -7,8 +7,8 @@ use crate::generate::{Context, Draw};
 use crate::{Device, Logits, Rng, Source, Trainer};
 use std::collections::HashMap;
 
-/// What [`separator`] looks for between a question and its answer.
-const SEPARATORS: [&str; 6] = [" > ", " => ", " -> ", " = ", " | ", "\t"];
+/// What frugl looks for between a question and its answer on a line of text.
+pub const SEPARATORS: [&str; 6] = [" > ", " => ", " -> ", " = ", " | ", "\t"];
 
 /// The text between the question and the answer on the lines of `text`:
 /// the one of [`SEPARATORS`] that is once on every line with something on
