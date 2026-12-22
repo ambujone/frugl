@@ -104,6 +104,8 @@ frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
 ```python
+from openai import OpenAI
+
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="any")
 ```
 
