@@ -151,6 +151,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let frugl = path.ends_with(".frugl");
     match cmd {
+        "check" | "print" if args.len() > 2 => {
+            Err(format!("{cmd} takes only one file, got `{}` too", args[2]))
+        }
         "check" => graph::check(path),
         "lower" => graph::lower(path, &args[2..]),
         "print" => graph::print(path),

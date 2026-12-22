@@ -441,6 +441,22 @@ fn wrong_file_kinds_are_named() {
     }
 }
 
+/// `check` and `print` refuse what they would not read, such as a second
+/// file, which would seem to be right.
+#[test]
+fn check_and_print_take_one_file() {
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    for cmd in ["check", "print"] {
+        assert!(frugl(&[cmd, mlp]).status.success());
+        for more in ["other.fgir", "--step"] {
+            let out = frugl(&[cmd, mlp, more]);
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+            let want = format!("error: {cmd} takes only one file, got `{more}` too\n");
+            assert_eq!(String::from_utf8(out.stderr).unwrap(), want);
+        }
+    }
+}
+
 /// An unknown option gets the closest option of its command, if one is
 /// close.
 #[test]
