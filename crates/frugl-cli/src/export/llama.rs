@@ -134,6 +134,29 @@ impl Server {
         Json::parse(&answer).map_err(bad)
     }
 
+    /// The settings that make a token less likely after it was written, by
+    /// name, as the server has them without a request that sets them. Only
+    /// those that are on.
+    pub fn penalties(&self) -> Result<Vec<(&'static str, f64)>, String> {
+        let props = self.ask("GET", "/props", "")?;
+        let of = |name| {
+            props
+                .get("default_generation_settings")?
+                .get("params")?
+                .get(name)?
+                .as_f64()
+        };
+        let off = [
+            ("repeat_penalty", 1.0),
+            ("presence_penalty", 0.0),
+            ("frequency_penalty", 0.0),
+            ("dry_multiplier", 0.0),
+        ];
+        Ok((off.into_iter())
+            .filter_map(|(name, off)| Some((name, of(name).filter(|&v| v != off)?)))
+            .collect())
+    }
+
     /// The most likely reply of up to `max` tokens to the conversation
     /// `messages`, a JSON list. `date` is the day that Llama 3's template
     /// writes. The server's own settings stay as they are otherwise.

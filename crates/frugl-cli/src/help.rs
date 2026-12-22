@@ -614,9 +614,10 @@ options for export:
   --check [PROMPTS.jsonl]      with --gguf, ask the file in llama.cpp, whose
                                llama-server must be on the PATH, and compare
                                its greedy replies with frugl's. If they
-                               differ, say at which token. The prompts are
-                               those of a file, as frugl sample --prompts
-                               reads it, or frugl's own
+                               differ, say at which token and the likely
+                               cause. The prompts are those of a file, as
+                               frugl sample --prompts reads it, or frugl's
+                               own
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
