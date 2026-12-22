@@ -1,0 +1,541 @@
+//! How a training run is doing. `frugl train --save FILE` writes it to
+//! `FILE.status` and `frugl status FILE` reads it.
+//!
+//! A run holds a lock on `.FILE.lock` until its process ends, however it
+//! ends. So a status file that says "running" next to a free lock is that of
+//! a killed run. The process id alone would not tell, because the system
+//! gives it to another process later. The lock also keeps two runs from
+//! saving to the same file.
+
+use crate::lock::try_lock;
+use crate::shell_arg;
+use frugl_train::json::{Json, quote};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+/// The time between two writes of the status file.
+const EVERY: Duration = Duration::from_secs(1);
+
+/// `file` with `start` before its name and `end` after it.
+fn beside(file: &Path, start: &str, end: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(start);
+    name.push(file.file_name().unwrap_or_default());
+    name.push(end);
+    file.with_file_name(name)
+}
+
+/// The status file of the run that saves to `save`.
+pub fn status_file(save: &Path) -> PathBuf {
+    beside(save, "", ".status")
+}
+
+/// The file with all that a detached run printed.
+#[cfg(unix)]
+pub fn output_file(save: &Path) -> PathBuf {
+    beside(save, "", ".out")
+}
+
+fn lock_file(save: &Path) -> PathBuf {
+    beside(save, ".", ".lock")
+}
+
+/// What the status file says.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Status {
+    /// `running`, `done` or `failed`.
+    pub state: String,
+    /// The last step that ended and the last one of the run, which is known
+    /// once the files, the options and the memory were checked.
+    pub step: u64,
+    pub steps: Option<u64>,
+    /// `None` before the first step and if it is not a number.
+    pub loss: Option<f64>,
+    /// At the time of `updated`.
+    pub seconds_left: Option<f64>,
+    pub pid: u32,
+    /// The file that the run saves to and whether it has.
+    pub file: String,
+    pub saved: bool,
+    pub error: Option<String>,
+    /// What to run after training, with a word on what it does.
+    pub next: Option<String>,
+    /// The command of the run and the directory it was given in.
+    pub command: String,
+    pub dir: String,
+    /// The file with all that a detached run printed.
+    pub output: Option<String>,
+    /// Seconds since 1970.
+    pub updated: f64,
+}
+
+impl Status {
+    fn json(&self) -> String {
+        fn or_null<T>(v: &Option<T>, f: impl Fn(&T) -> String) -> String {
+            v.as_ref().map_or("null".into(), f)
+        }
+        let text = |v: &Option<String>| or_null(v, |s| quote(s));
+        let fields = [
+            ("state", quote(&self.state)),
+            ("step", self.step.to_string()),
+            ("steps", or_null(&self.steps, u64::to_string)),
+            ("loss", or_null(&self.loss, f64::to_string)),
+            (
+                "seconds_left",
+                or_null(&self.seconds_left, |s| format!("{s:.1}")),
+            ),
+            ("pid", self.pid.to_string()),
+            ("file", quote(&self.file)),
+            ("saved", self.saved.to_string()),
+            ("error", text(&self.error)),
+            ("next", text(&self.next)),
+            ("command", quote(&self.command)),
+            ("dir", quote(&self.dir)),
+            ("output", text(&self.output)),
+            ("updated", format!("{:.1}", self.updated)),
+        ];
+        let lines: Vec<String> = (fields.iter())
+            .map(|(name, v)| format!("  \"{name}\": {v}"))
+            .collect();
+        format!("{{\n{}\n}}\n", lines.join(",\n"))
+    }
+
+    fn parse(text: &[u8]) -> Option<Status> {
+        let j = Json::parse(text).ok()?;
+        let text = |name: &str| j.get(name).and_then(Json::as_str).map(str::to_string);
+        let num = |name: &str| j.get(name).and_then(Json::as_f64);
+        let count = |name: &str| j.get(name).and_then(Json::as_u64);
+        Some(Status {
+            state: text("state")?,
+            step: count("step")?,
+            steps: count("steps"),
+            loss: num("loss"),
+            seconds_left: num("seconds_left"),
+            pid: count("pid")? as u32,
+            file: text("file")?,
+            saved: matches!(j.get("saved"), Some(Json::Bool(true))),
+            error: text("error"),
+            next: text("next"),
+            command: text("command")?,
+            dir: text("dir")?,
+            output: text("output"),
+            updated: num("updated")?,
+        })
+    }
+
+    /// The status of the run that saves to `save`, if there was one.
+    pub fn read(save: &Path) -> Option<Status> {
+        Status::parse(&std::fs::read(status_file(save)).ok()?)
+    }
+
+    /// How far the run is, such as "step 40 of 1000, loss 1.2345".
+    fn progress(&self) -> String {
+        let of = self.steps.map_or(String::new(), |n| format!(" of {n}"));
+        let loss = match self.loss {
+            Some(l) => format!(", loss {l:.4}"),
+            None if self.step > 0 => ", loss is not a number".into(),
+            None => String::new(),
+        };
+        format!("step {}{of}{loss}", self.step)
+    }
+}
+
+/// The status of the run in this process.
+struct Run {
+    save: PathBuf,
+    status: Status,
+    /// Holds the lock.
+    _lock: File,
+    /// The first step that ended and when.
+    first: Option<(u64, Instant)>,
+    written: Option<Instant>,
+}
+
+static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+fn run() -> MutexGuard<'static, Option<Run>> {
+    RUN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Run {
+    /// Writes the status file through a temporary one, so that no reader
+    /// sees half of it. A run goes on when that fails.
+    fn write(&mut self) {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        self.status.updated = now.unwrap_or_default().as_secs_f64();
+        self.written = Some(Instant::now());
+        let path = status_file(&self.save);
+        let part = beside(&path, "", ".part");
+        let _ =
+            std::fs::write(&part, self.status.json()).and_then(|()| std::fs::rename(&part, &path));
+    }
+}
+
+/// Makes the directory of `save` and takes the lock of the run that saves
+/// to it. Fails if another run has it. `None` if the file system has no
+/// locks. The status of the last run is removed.
+pub fn claim(save: &Path) -> Result<Option<File>, String> {
+    let dir = crate::dir_of(save);
+    std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+    let path = lock_file(save);
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| crate::file_error(&path, &e))?;
+    // `frugl status` has the lock for a moment when it looks at it.
+    for wait in [0, 50, 200, 500] {
+        std::thread::sleep(Duration::from_millis(wait));
+        match try_lock(&lock, false) {
+            Some(true) => {
+                let _ = std::fs::remove_file(status_file(save));
+                return Ok(Some(lock));
+            }
+            Some(false) => {}
+            None => return Ok(None),
+        }
+    }
+    let process = Status::read(save).map_or(String::new(), |s| format!(" (process {})", s.pid));
+    Err(format!(
+        "another run{process} is saving to {}. Save to another file or wait for it: {}",
+        save.display(),
+        check_command(save)
+    ))
+}
+
+/// Starts the status of this process, which trains and saves to `save` and
+/// holds its `lock`. A detached run prints to `output`.
+pub fn begin(save: &Path, lock: File, output: Option<&Path>) {
+    let args: Vec<String> = std::env::args().skip(1).map(|a| shell_arg(&a)).collect();
+    let mut new = Run {
+        save: save.to_path_buf(),
+        status: Status {
+            state: "running".into(),
+            pid: std::process::id(),
+            file: save.display().to_string(),
+            command: format!("frugl {}", args.join(" ")),
+            dir: this_dir(),
+            output: output.map(|p| p.display().to_string()),
+            ..Default::default()
+        },
+        _lock: lock,
+        first: None,
+        written: None,
+    };
+    new.write();
+    *run() = Some(new);
+}
+
+/// Whether this process has a status, as a detached run does from its start.
+pub fn begun() -> bool {
+    run().is_some()
+}
+
+/// Makes sure that the run which saves to `save` has a status, unless its
+/// file system has no locks.
+pub fn begin_once(save: &Path) -> Result<(), String> {
+    if !begun()
+        && let Some(lock) = claim(save)?
+    {
+        begin(save, lock, None);
+    }
+    Ok(())
+}
+
+/// Changes the status of this run, if it has one, and writes it.
+fn change(f: impl FnOnce(&mut Run)) {
+    if let Some(run) = run().as_mut() {
+        f(run);
+        run.write();
+    }
+}
+
+/// Everything was checked and the run goes from step `done` to `last`.
+pub fn checked(done: u64, last: u64) {
+    change(|r| (r.status.step, r.status.steps) = (done, Some(last)));
+}
+
+/// A step ended. Most calls write nothing, so that fast steps stay fast.
+pub fn step(step: u64, loss: f64) {
+    let mut run = run();
+    let Some(r) = run.as_mut().filter(|_| step > 0) else {
+        return;
+    };
+    let now = Instant::now();
+    let (first, start) = *r.first.get_or_insert((step, now));
+    r.status.step = step;
+    r.status.loss = Some(loss).filter(|l| l.is_finite());
+    let last = r.status.steps.unwrap_or(step);
+    let pace = (step > first).then(|| (now - start).as_secs_f64() / (step - first) as f64);
+    r.status.seconds_left = pace.map(|p| p * last.saturating_sub(step) as f64);
+    if step == first || step == last || r.written.is_none_or(|w| now - w >= EVERY) {
+        r.write();
+    }
+}
+
+/// The trained model is in its file.
+pub fn saved() {
+    change(|r| r.status.saved = true);
+}
+
+/// The run is over. `next` is what to do with the model.
+pub fn done(next: Option<&str>) {
+    change(|r| {
+        r.status.state = "done".into();
+        r.status.seconds_left = Some(0.0);
+        r.status.next = next.map(str::to_string);
+    });
+}
+
+/// The run ended with `error`.
+pub fn failed(error: &str) {
+    change(|r| {
+        r.status.state = "failed".into();
+        r.status.seconds_left = None;
+        r.status.error = Some(error.to_string());
+    });
+}
+
+fn this_dir() -> String {
+    std::env::current_dir().map_or(String::new(), |d| d.display().to_string())
+}
+
+/// The command that waits for the run which saves to `save` and says how it
+/// is doing.
+pub fn check_command(save: &Path) -> String {
+    let save = shell_arg(&save.display().to_string());
+    format!("frugl status {save} --wait 60")
+}
+
+/// A time to wait in words.
+fn in_words(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// What became of the run of a status file.
+#[derive(Debug, PartialEq)]
+enum Found {
+    Running(Status),
+    /// Its process ended and did not say so.
+    Died(Status),
+    /// Done or failed.
+    Ended(Status),
+}
+
+/// Looks at the run that saves to `save`.
+fn look(save: &Path) -> Result<Found, String> {
+    let none = || {
+        format!(
+            "found no run that saves to {}. `frugl status` takes the file that `frugl train` \
+             got with --save and has to run in the same directory",
+            save.display()
+        )
+    };
+    let lock = File::open(lock_file(save)).ok();
+    // A shared lock, so that two commands that look do not see each other.
+    let held = lock
+        .as_ref()
+        .is_some_and(|l| try_lock(l, true) == Some(false));
+    // Read after the lock: a run writes its last status before it frees it.
+    match Status::read(save) {
+        Some(s) if s.state != "running" => Ok(Found::Ended(s)),
+        Some(s) if held => Ok(Found::Running(s)),
+        Some(s) => Ok(Found::Died(s)),
+        // It holds the lock and has not written yet.
+        None if held => Ok(Found::Running(Status {
+            state: "running".into(),
+            ..Default::default()
+        })),
+        None => Err(none()),
+    }
+}
+
+/// `frugl status FILE [--wait SECONDS]`.
+pub fn command(args: &[String]) -> Result<(), String> {
+    let (mut save, mut wait) = (None, 0);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--wait" => wait = crate::num("--wait", rest.next())?,
+            _ if a.starts_with('-') => return Err(crate::unknown_option("status", a)),
+            _ if save.is_some() => return Err("status takes one file".into()),
+            _ => save = Some(Path::new(a)),
+        }
+    }
+    let save = save.ok_or(
+        "`status` needs the file that `frugl train` got with --save, see `frugl help status`",
+    )?;
+    // The status file itself will do too.
+    let stem = save.extension().is_some_and(|e| e == "status");
+    let save = &if stem && save.exists() {
+        save.with_extension("")
+    } else {
+        save.to_path_buf()
+    };
+    let start = Instant::now();
+    let mut found = look(save)?;
+    while matches!(found, Found::Running(_)) && start.elapsed().as_secs() < wait {
+        std::thread::sleep(Duration::from_millis(200));
+        found = look(save)?;
+    }
+    if !show(save, &found) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Prints what became of a run and the next command. Returns whether it is
+/// running or done.
+fn show(save: &Path, found: &Found) -> bool {
+    // The commands of a run hold for the directory it was started in.
+    let there = |s: &Status, what: &str| match s.dir.is_empty() || s.dir == this_dir() {
+        true => what.to_string(),
+        false => format!("{what}  (in {})", s.dir),
+    };
+    let file = |s: &Status| match s.saved {
+        true => format!("It had saved {} before that.", save.display()),
+        false => format!("It did not save {}.", save.display()),
+    };
+    let output = |s: &Status| {
+        if let Some(o) = &s.output {
+            println!("{}", there(s, &format!("all that it printed: {o}")));
+        }
+    };
+    let again = |s: &Status, what: &str| println!("{what}: {}", there(s, &s.command));
+    match found {
+        Found::Running(s) => {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let age = (now.unwrap_or_default().as_secs_f64() - s.updated).max(0.0);
+            let doing = match (s.steps, s.seconds_left) {
+                (None, _) => "checking the files and the memory, no step yet".into(),
+                (Some(_), None) if s.loss.is_none() => {
+                    format!("{}, getting the first step ready", s.progress())
+                }
+                (Some(_), None) => format!("{}, time left not known yet", s.progress()),
+                (Some(n), _) if s.step >= n => format!("{}, saving", s.progress()),
+                (Some(_), Some(t)) => {
+                    format!("{}, about {} left", s.progress(), in_words(t - age))
+                }
+            };
+            let process = match s.pid {
+                0 => String::new(),
+                pid => format!(" (process {pid})"),
+            };
+            println!("running: {doing}{process}");
+            println!("check again: {}", check_command(save));
+            true
+        }
+        Found::Ended(s) if s.state == "done" => {
+            let early = match s.steps.is_some_and(|n| s.step < n) {
+                true => "stopped early at ",
+                false => "",
+            };
+            println!(
+                "done: {early}{}, 0 s left, saved to {}",
+                s.progress(),
+                save.display()
+            );
+            output(s);
+            if let Some(next) = &s.next {
+                println!("{}", there(s, next));
+            }
+            true
+        }
+        Found::Ended(s) => {
+            println!("failed: {}. {}", s.progress(), file(s));
+            output(s);
+            eprintln!("error: {}", s.error.as_deref().unwrap_or("unknown"));
+            again(s, "after a fix run it again");
+            false
+        }
+        Found::Died(s) => {
+            println!(
+                "died: process {} ended at {} and did not say why. {}",
+                s.pid,
+                s.progress(),
+                file(s)
+            );
+            println!(
+                "Somebody stopped it, the memory ran out, frugl crashed or the computer restarted."
+            );
+            output(s);
+            again(s, "run it again");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("frugl-status-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn status(state: &str) -> Status {
+        Status {
+            state: state.into(),
+            step: 40,
+            steps: Some(100),
+            loss: Some(1.25),
+            seconds_left: Some(90.5),
+            pid: std::process::id(),
+            file: "a b.bin".into(),
+            error: Some("line 1\n\"line\" 2".into()),
+            command: "frugl train x".into(),
+            dir: "/tmp".into(),
+            updated: 5.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_status_reads_back() {
+        let s = status("failed");
+        assert_eq!(Status::parse(s.json().as_bytes()), Some(s));
+        let empty = Status::default();
+        assert_eq!(Status::parse(empty.json().as_bytes()), Some(empty));
+        assert_eq!(Status::parse(b"{\"state\": \"run"), None);
+    }
+
+    /// The process of this status lives, but it is not the run.
+    #[test]
+    fn a_run_without_its_lock_died() {
+        let dir = folder("died");
+        let save = dir.join("a.bin");
+        assert!(look(&save).unwrap_err().contains("found no run"));
+        let lock = claim(&save).unwrap().unwrap();
+        assert!(matches!(look(&save), Ok(Found::Running(_))));
+        std::fs::write(status_file(&save), status("running").json()).unwrap();
+        assert_eq!(look(&save), Ok(Found::Running(status("running"))));
+        let e = claim(&save).unwrap_err();
+        assert!(e.contains("another run (process "), "{e}");
+        drop(lock);
+        assert_eq!(look(&save), Ok(Found::Died(status("running"))));
+        std::fs::write(status_file(&save), status("done").json()).unwrap();
+        assert_eq!(look(&save), Ok(Found::Ended(status("done"))));
+        // A new run does not show the state of the last one.
+        let _lock = claim(&save).unwrap().unwrap();
+        assert!(matches!(look(&save), Ok(Found::Running(s)) if s.step == 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn times_in_words() {
+        assert_eq!(in_words(-3.0), "0 s");
+        assert_eq!(in_words(59.6), "1 min 0 s");
+        assert_eq!(in_words(200.0), "3 min 20 s");
+        assert_eq!(in_words(7500.0), "2 h 5 min");
+    }
+}
