@@ -476,8 +476,8 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         .or_else(|| all().filter(|&c| Some(c) != given).max_by_key(|&c| size(c)));
     let rest = || all().filter(|&c| Some(c) != text);
     let label = given.filter(|&c| Some(c) != text).or_else(|| match o.job {
-        // Most tables have the label after the text.
-        Job::Labels => (rest().rev().filter(|&c| kinds(c) > 1)).min_by_key(|&c| kinds(c)),
+        // Most tables have the label after the text. One kind is no label.
+        Job::Labels => rest().rev().min_by_key(|&c| (kinds(c) < 2, kinds(c))),
         _ => rest().max_by_key(|&c| size(c)),
     });
     let name = |c: Option<usize>| c.map(|c| names[c].to_string());
