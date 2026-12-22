@@ -137,6 +137,7 @@ impl Check {
         let longest = self.all.iter().map(|s| s.prompt.len()).max().unwrap_or(0);
         // A template of another kind may write a longer prompt.
         let server = Server::start(gguf, 2 * longest + 512)?;
+        let penalties = server.penalties()?;
         let date = match &self.template {
             Template::Llama3 { date } => date.as_deref(),
             _ => None,
@@ -163,7 +164,7 @@ impl Check {
                 outcome,
             });
         }
-        let (text, good) = report(&self.file, &self.tk, &pairs);
+        let (text, good) = report(&self.file, &self.tk, &pairs, &penalties);
         match good {
             true => {
                 println!("{text}");
@@ -283,8 +284,13 @@ fn compare(ours: &Answer, theirs: &Answer) -> Outcome {
 }
 
 /// What to tell the user of `pairs`, whose prompts are in `file`, and whether
-/// the file is good.
-fn report(file: &str, tk: &Tokenizer, pairs: &[Pair]) -> (String, bool) {
+/// the file is good. `penalties` are those of llama.cpp.
+fn report(
+    file: &str,
+    tk: &Tokenizer,
+    pairs: &[Pair],
+    penalties: &[(&'static str, f64)],
+) -> (String, bool) {
     let count = |of: fn(&Outcome) -> bool| pairs.iter().filter(|p| of(&p.outcome)).count();
     let same = count(|o| *o == Outcome::Same);
     let ties = count(|o| *o == Outcome::Tie);
@@ -311,15 +317,60 @@ fn report(file: &str, tk: &Tokenizer, pairs: &[Pair]) -> (String, bool) {
     };
     text += &format!(
         "\n{file}, line {}: the prompt has {} tokens in frugl and {} in llama.cpp\n\
-         first difference: token {} of the {what} is {} in frugl and {} in llama.cpp",
+         first difference: token {} of the {what} is {} in frugl and {} in llama.cpp\n\
+         likely cause: {}",
         p.line,
         p.ours.prompt.len(),
         p.theirs.prompt.len(),
         at + 1,
         token(ours),
-        token(theirs)
+        token(theirs),
+        cause(p, pairs, penalties)
     );
     (text, false)
+}
+
+/// Why `p`, the first of `pairs` that differs, most likely does.
+fn cause(p: &Pair, pairs: &[Pair], penalties: &[(&'static str, f64)]) -> String {
+    if let Outcome::Prompt(_) = p.outcome {
+        if p.theirs.prompt.get(1..) == Some(&p.ours.prompt) {
+            return "llama.cpp puts an extra start token before the prompt \
+                    (`tokenizer.ggml.add_bos_token` in the file)"
+                .into();
+        }
+        if p.ours.text != p.theirs.text {
+            return "llama.cpp writes the conversation in another chat template \
+                    (`tokenizer.chat_template` in the file) than frugl"
+                .into();
+        }
+        return "the text is the same but it is cut in other tokens, so the merges or the word \
+                split of the tokenizer in the file are not those of tokenizer.json"
+            .into();
+    }
+    if !penalties.is_empty() {
+        let all: Vec<String> = penalties
+            .iter()
+            .map(|(n, v)| format!("{n} {}", *v as f32))
+            .collect();
+        return format!(
+            "llama.cpp runs with {}, which frugl does not apply. It is in the file as \
+             `general.sampling` or in a LLAMA_ARG variable",
+            all.join(" and ")
+        );
+    }
+    let differs = |p: &&Pair| matches!(p.outcome, Outcome::Reply(_));
+    let length = |p: &Pair| p.ours.prompt.len();
+    let shortest = pairs.iter().filter(differs).map(length).min();
+    let longest = pairs.iter().filter(|p| !differs(p)).map(length).max();
+    match (longest, shortest) {
+        (Some(same), Some(other)) if same < other => format!(
+            "the RoPE scaling in the file, as prompts of up to {same} tokens match and those \
+             from {other} tokens on do not"
+        ),
+        _ => "the prompt is the same, so the weights or the RoPE settings in the file are not \
+              those of the model"
+            .into(),
+    }
 }
 
 #[cfg(test)]
@@ -374,7 +425,7 @@ mod tests {
             let pairs: Vec<Pair> = (theirs.into_iter())
                 .map(|t| pair(ours.clone(), t))
                 .collect();
-            report("a.jsonl", &tokenizer(), &pairs)
+            report("a.jsonl", &tokenizer(), &pairs, &[])
         };
         let (same, tie) = (answer(&[1, 2], &[7]), answer(&[1, 2], &[8]));
         assert_eq!(
@@ -400,6 +451,55 @@ mod tests {
             text.contains("first difference: token 2 of the prompt"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn names_the_likely_cause() {
+        let ours = |n: u32| answer(&(1..=n).collect::<Vec<_>>(), &[7]);
+        let same = |n| pair(ours(n), ours(n));
+        let other = |n| {
+            pair(
+                ours(n),
+                Answer {
+                    tokens: vec![9],
+                    ..ours(n)
+                },
+            )
+        };
+        let of = |pairs: &[Pair], penalties: &[(&'static str, f64)]| {
+            let (text, good) = report("a.jsonl", &tokenizer(), pairs, penalties);
+            assert!(!good, "{text}");
+            text
+        };
+        let start = Answer {
+            prompt: vec![1, 1, 2],
+            ..ours(2)
+        };
+        let text = of(&[same(2), pair(ours(2), start)], &[]);
+        assert!(text.contains("an extra start token"), "{text}");
+
+        let format = Answer {
+            text: "ho".into(),
+            prompt: vec![5],
+            ..ours(2)
+        };
+        assert!(of(&[pair(ours(2), format)], &[]).contains("another chat template"));
+        let cut = Answer {
+            prompt: vec![1, 5],
+            ..ours(2)
+        };
+        assert!(of(&[pair(ours(2), cut)], &[]).contains("the merges or the word split"));
+
+        let text = of(&[same(2), other(3)], &[("repeat_penalty", 1.1)]);
+        assert!(text.contains("runs with repeat_penalty 1.1"), "{text}");
+        let text = of(&[other(9), same(4), same(2)], &[]);
+        assert!(text.contains("RoPE scaling"), "{text}");
+        assert!(
+            text.contains("up to 4 tokens match and those from 9 tokens"),
+            "{text}"
+        );
+        let text = of(&[other(2), same(4)], &[]);
+        assert!(text.contains("the weights or the RoPE settings"), "{text}");
     }
 
     #[test]
