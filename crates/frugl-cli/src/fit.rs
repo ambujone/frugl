@@ -445,7 +445,7 @@ impl Planner {
         limit: Option<u64>,
         plan: impl FnOnce() -> Result<Fit, FitError>,
     ) -> Result<Result<Fit, FitError>, String> {
-        match crate::noting_slow_plan(limit, plan) {
+        match crate::plan::noting_slow_plan(limit, plan) {
             r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
             Err(e) => Err(format!("{}: {e}", self.name)),
         }
