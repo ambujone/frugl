@@ -3244,6 +3244,39 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
         }
     }
 
+    // A reply of weight 0 is never the right answer and a later one is not
+    // in the question.
+    let turn = |role: &str, text: &str, weight: &str| {
+        format!(r#"{{"role": "{role}", "content": "{text}"{weight}}}"#)
+    };
+    let (zero, one) = (r#", "weight": 0"#, r#", "weight": 1"#);
+    let weighted = |turns: [String; 4]| format!("{{\"messages\": [{}]}}\n", turns.join(", "));
+    let context = path("context.jsonl");
+    let rows = [
+        weighted([
+            turn("user", "ping", ""),
+            turn("assistant", "pong", one),
+            turn("user", "sea", ""),
+            turn("assistant", "never", zero),
+        ]),
+        weighted([
+            turn("user", "x", ""),
+            turn("assistant", "never", zero),
+            turn("user", "y", ""),
+            turn("assistant", "z", ""),
+        ]),
+    ];
+    std::fs::write(&context, rows.concat()).unwrap();
+    let text = stdout(&["--test", &context, "-o", &out, "--no-untrained"]);
+    assert!(text.contains("1 of 2 right\n"), "{text}");
+    let answers = std::fs::read_to_string(&out).unwrap();
+    let right: Vec<Json> = (answers.lines())
+        .map(|l| Json::parse(l.as_bytes()).unwrap())
+        .map(|a| a.get("right").unwrap().clone())
+        .collect();
+    assert_eq!(right, ["pong", "z"].map(|r| Json::Str(r.into())));
+    assert!(answers.starts_with(r#"{"line":1,"question":"ping","right":"pong","given":"pong""#));
+
     let no_answer = path("open.jsonl");
     std::fs::write(&no_answer, chat("a", "b").replace("assistant", "user")).unwrap();
     let words = path("words.txt");
@@ -5596,6 +5629,38 @@ fn new_job_fields_and_answers_write_the_rows() {
         assert_eq!(all(job).len(), 20);
     }
 
+    // Replies of weight 0 stay in the rows as they are. Two rows whose
+    // questions differ only in a weight ask the same, so none is kept back.
+    let weighted = |q: &str, first: u8, answer: &str| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{q}"}}, {{"role": "assistant", "content": "plain", "weight": {first}}}, {{"role": "user", "content": "more"}}, {{"role": "assistant", "content": "{answer}", "weight": 1}}]}}"#
+        ) + "\n"
+    };
+    let chats: String = (0..8)
+        .map(|i| {
+            let q = format!("q{i}");
+            weighted(&q, 0, "a") + &weighted(&q, 1, "b")
+        })
+        .chain((8..12).map(|i| weighted(&format!("q{i}"), 0, "a")))
+        .collect();
+    let said = stdout(new("w.jsonl", &chats, "answers", "weights", &[]));
+    assert!(
+        said.contains("16 rows (lines 1, 2, 3") && said.contains("ask what another one asks"),
+        "{said}"
+    );
+    let part = |name: &str| std::fs::read_to_string(dir.join("weights").join(name)).unwrap();
+    let (train, val) = (part("train.jsonl"), part("val.jsonl"));
+    assert!(val.lines().count() == 4 && !val.contains(r#""b""#), "{val}");
+    assert!(train.contains(r#""weight": 0"#), "{train}");
+    let mut lines: Vec<&str> = train.lines().chain(val.lines()).collect();
+    let mut want: Vec<&str> = chats.lines().collect();
+    lines.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(lines, want);
+
+    let chats: String = (0..20)
+        .map(|i| format!(r#"{{"messages": [{{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a"}}]}}"#) + "\n")
+        .collect();
     std::fs::remove_file(dir.join("model/model.safetensors")).unwrap();
     std::fs::create_dir(dir.join("empty")).unwrap();
     for out in ["none", "empty"] {

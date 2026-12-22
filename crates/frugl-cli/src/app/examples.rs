@@ -2,7 +2,7 @@
 //! saying in plain words what is wrong with it, and keeping some aside.
 
 use crate::datafile::{self, FEWEST, NotText, chat, chat_line, first_few, object, records};
-use frugl_train::{Message, Role};
+use frugl_train::{Message, Role, last_learned};
 use std::collections::{HashMap, HashSet};
 
 /// The most examples kept aside.
@@ -159,7 +159,12 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
             rows.len()
         )]);
     }
-    let asked = |r: &Row| format!("{:?}", &r.messages[..r.messages.len() - 1]);
+    // What the model reads before the answer, the same with any weights.
+    let asked = |r: &Row| {
+        let asked = last_learned(&r.messages).map_or(&[][..], |(_, asked)| asked);
+        let read = asked.iter().map(|m| (m.role, &m.content, &m.tool_calls));
+        format!("{:?}", read.collect::<Vec<_>>())
+    };
     let mut times: HashMap<String, usize> = HashMap::new();
     for r in &rows {
         *times.entry(asked(r)).or_default() += 1;
@@ -179,11 +184,12 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
     let test: HashSet<usize> = once[..keep].iter().copied().collect();
     let preview = (rows.iter().take(3))
         .map(|r| {
-            let last = |role| {
-                let m = r.messages.iter().rev().find(|m| m.role == role);
-                m.map_or(String::new(), |m| m.content.clone())
+            let Some((answer, asked)) = last_learned(&r.messages) else {
+                return Default::default();
             };
-            (last(Role::User), last(Role::Assistant))
+            let question = asked.iter().rev().find(|m| m.role == Role::User);
+            let question = question.map_or(String::new(), |m| m.content.clone());
+            (question, answer.content.clone())
         })
         .collect();
     let repeated = all - rows.len();
@@ -329,6 +335,27 @@ mod tests {
         let e = own("requests");
         assert_eq!((e.train.len() + e.kept.len(), e.repeated), (254, 0));
         assert!(e.system.unwrap().starts_with("Sort the request."));
+    }
+
+    /// An answer of weight 0 is neither shown nor what an example teaches.
+    #[test]
+    fn an_answer_of_weight_0_is_only_context() {
+        let chat = |i: usize, first: u8, last: u8| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a{i}", "weight": {first}}}, {{"role": "user", "content": "more"}}, {{"role": "assistant", "content": "b{i}", "weight": {last}}}]}}"#
+            )
+        };
+        let text: Vec<String> = (0..12).map(|i| chat(i, 1, (i % 2) as u8)).collect();
+        let e = read("f", text.join("\n").as_bytes()).unwrap();
+        assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
+        assert_eq!(e.preview[1], ("more".into(), "b1".into()));
+        assert_eq!(
+            problems(&chat(0, 0, 0)),
+            [
+                "Line 1: every reply has \"weight\" 0, so there is nothing to learn. Give the \
+                 reply to learn \"weight\" 1 or leave this conversation out."
+            ]
+        );
     }
 
     /// Only a system message that all examples have is that of the model.

@@ -5,7 +5,7 @@ use super::{Job, Options};
 use crate::datafile::{chat, object, records, shared_system};
 use crate::shell_arg;
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, SEPARATORS};
+use frugl_train::{Message, Role, SEPARATORS, last_learned};
 use std::collections::HashSet;
 
 /// Names that people give to the column with the text or the question. The
@@ -155,7 +155,7 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
                 continue;
             }
         };
-        let (answer, asked) = messages.split_last().expect("a chat ends with an answer");
+        let (answer, asked) = last_learned(&messages).expect("a chat has an answer to learn");
         // After other messages the last question says little by itself.
         let question = match asked {
             [user]
@@ -169,7 +169,9 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
         };
         let mut row = Row::new(line, question, answer.content.trim().to_string());
         if o.job == Job::Answers {
-            row.key = format!("{asked:?}");
+            // The model reads a reply of any weight the same.
+            let read = asked.iter().map(|m| (m.role, &m.content, &m.tool_calls));
+            row.key = format!("{:?}", read.collect::<Vec<_>>());
             if !answer.tool_calls.is_empty() {
                 row.answer = format!("{answer:?}");
             }

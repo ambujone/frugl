@@ -3,7 +3,7 @@
 //! (CSV).
 
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Rng, Role, message_of, tools_of};
+use frugl_train::{ALL_CONTEXT, Message, Rng, Role, last_learned, message_of, tools_of};
 
 /// The fewest examples to teach an open model.
 pub const FEWEST: usize = 10;
@@ -35,7 +35,8 @@ pub fn object(json: &str) -> Result<Json, String> {
     Json::parse(json.as_bytes()).map_err(|e| format!("this is not one whole JSON object ({e})"))
 }
 
-/// The messages of the conversation `value`, which end with an answer.
+/// The messages of the conversation `value`, which end with an answer. The
+/// model learns at least one of its answers.
 pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     let Some(Json::Arr(list)) = value.get("messages") else {
         return Err("there is no list called \"messages\"".into());
@@ -48,6 +49,9 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
         tools_of(tools).map_err(plain)?;
     }
     match messages.last() {
+        Some(m) if m.role == Role::Assistant && last_learned(&messages).is_none() => {
+            Err(plain(ALL_CONTEXT.into()))
+        }
         Some(m) if m.role == Role::Assistant => Ok(messages),
         _ => Err("the last message must be an answer, with the role \"assistant\"".into()),
     }
