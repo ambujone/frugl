@@ -3,11 +3,9 @@
 This page walks through every command, the example programs, the data
 formats and checkpoints. The [README](../README.md) has the short version
 and the [language reference](language.md) covers the syntax and the
-builtins. Run the commands from the folder of the release you unpacked,
-with frugl on your `PATH` as the README's first step puts it, or from the
-root of the repository. From a source build, `cargo install --path
-crates/frugl-cli` puts `frugl` on your `PATH`, or run
-`export PATH="$PWD/target/release:$PATH"` after `cargo build --release`.
+builtins. Run the commands from the folder that holds `examples`: the one you
+copied them to with Homebrew, the release you unpacked or the root of the
+repository.
 
 [How frugl compiles a model](compiler.md) explains what happens between a program and its kernels.
 
@@ -136,6 +134,11 @@ Install Rust 1.88 or newer from
 git clone https://github.com/ambujone/frugl && cd frugl
 cargo install --path crates/frugl-cli
 ```
+
+To try a change without installing it, run `cargo build --release` and
+`export PATH="$PWD/target/release:$PATH"`. `cargo test --release` runs the
+tests. To install only the `frugl` binary, without the examples, run
+`cargo install --git https://github.com/ambujone/frugl frugl-cli`.
 
 Older versions are on the
 [releases page](https://github.com/ambujone/frugl/releases).
@@ -419,15 +422,11 @@ too large for the browser, so use `frugl fit` for them.
 
 ## Commands
 
-Requires Rust 1.88 or newer. `frugl build` output and the default
-`frugl train` also need a C99 compiler. Without one, `train` and `sample`
-run in the slower interpreter. There are no other dependencies.
-To install only the `frugl` binary, without the examples, run
-`cargo install --git https://github.com/ambujone/frugl frugl-cli`.
+`frugl build` output and the default `frugl train` need a C99 compiler.
+Without one, `train` and `sample` run in the slower interpreter. There are no
+other dependencies.
 
 ```
-cargo build --release
-export PATH="$PWD/target/release:$PATH"
 frugl check examples/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
 frugl lower examples/tiny/tiny.frugl
@@ -439,7 +438,6 @@ frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
 frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl train examples/tiny/tiny.frugl --backend interp
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
-cargo test --release
 ```
 
 On Apple silicon, `--backend metal` runs the step's kernels on the GPU.
