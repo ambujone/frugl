@@ -33,13 +33,21 @@ impl Request {
     /// this computer or that a page of another website sent it, if anything
     /// does. A program sends no `Origin`, so only a wrong one counts.
     pub fn foreign(&self, port: u16) -> Option<Foreign> {
-        let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-        let ours = |host: &str| hosts.iter().any(|h| h == host);
+        let ours = |host: &str| {
+            ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+                // Clients leave out port 80, the one of http.
+                host.eq_ignore_ascii_case(&format!("{name}:{port}"))
+                    || port == 80 && host.eq_ignore_ascii_case(name)
+            })
+        };
         if !self.header("host").is_some_and(ours) {
             return Some(Foreign::Host);
         }
         let mut origins = self.headers.iter().filter(|h| h.0 == "origin");
-        let own = origins.all(|(_, o)| o.strip_prefix("http://").is_some_and(ours));
+        let own = origins.all(|(_, origin)| {
+            (origin.split_once("://"))
+                .is_some_and(|(scheme, host)| scheme.eq_ignore_ascii_case("http") && ours(host))
+        });
         (!own).then_some(Foreign::Origin)
     }
 }
@@ -295,5 +303,50 @@ mod tests {
         let long = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEAD));
         assert_eq!(status(&long), 431);
         assert_eq!(status("GET / HTTP/1.1\r\nHost: a\r\n"), 400);
+    }
+
+    /// Only a request that names this computer and comes from no other
+    /// website is ours.
+    #[test]
+    fn tells_a_request_from_elsewhere() {
+        let foreign = |headers: &str, port: u16| {
+            let (r, _) = read(&format!("GET / HTTP/1.1\r\n{headers}\r\n"));
+            r.unwrap().foreign(port)
+        };
+        for host in ["127.0.0.1", "localhost", "[::1]", "LocalHost"] {
+            let own = format!("HOST: {host}:8080\r\n");
+            assert_eq!(foreign(&own, 8080), None, "{host}");
+            assert_eq!(foreign(&own, 80), Some(Foreign::Host), "{host}");
+            let page = format!("{own}Origin: http://{host}:8080\r\n");
+            assert_eq!(foreign(&page, 8080), None, "{host}");
+            // Clients leave out the port of http.
+            let bare = format!("Host: {host}\r\nOrigin: HTTP://{host}\r\n");
+            assert_eq!(foreign(&bare, 80), None, "{host}");
+            assert_eq!(foreign(&bare, 8080), Some(Foreign::Host), "{host}");
+        }
+        let own = "Host: 127.0.0.1:8080\r\n";
+        for bad in [
+            "",
+            "Host:\r\n",
+            "Host: evil.example:8080\r\n",
+            "Host: localhost.evil.example:8080\r\n",
+            "Host: evil.example@localhost:8080\r\n",
+            "Host: 127.0.0.1:8080, evil.example\r\n",
+            "Host: 127.0.0.1:8080\r\nhost: evil.example\r\n",
+            "Host: 127.0.0.1:8080\r\nHost: 127.0.0.1:8080\r\n",
+        ] {
+            assert_eq!(foreign(bad, 8080), Some(Foreign::Host), "{bad}");
+        }
+        for bad in [
+            "Origin:\r\n",
+            "Origin: null\r\n",
+            "Origin: http://evil.example\r\n",
+            "Origin: https://127.0.0.1:8080\r\n",
+            "Origin: http://127.0.0.1:3000\r\n",
+            "Origin: http://127.0.0.1:8080\r\norigin: http://evil.example\r\n",
+        ] {
+            let headers = format!("{own}{bad}");
+            assert_eq!(foreign(&headers, 8080), Some(Foreign::Origin), "{bad}");
+        }
     }
 }
