@@ -1058,3 +1058,34 @@ fn matmuls_are_joined_only_where_the_results_stay_the_same() {
         .replace("f32[8,2]", "f32[8,6]");
     assert_eq!(count(&tall), 12);
 }
+
+/// Each tensor is within its own limit but not all of them together.
+#[test]
+fn buffers_that_no_computer_can_address_are_an_error() {
+    let n = 1usize << 60;
+    let graph = |names: &[&str]| {
+        let mut src = String::new();
+        for p in names {
+            src += &format!("param {p}: f32[{n}] = zeros\n%{p} = param({p}) : f32[{n}]\n");
+            src += &format!("%s{p} = reduce_sum(%{p}, axes=[0]) : f32[]\noutput {p} = %s{p}\n");
+        }
+        text::parse(&src).unwrap()
+    };
+    let targets = [
+        Target::Cpu,
+        Target::Gpu,
+        Target::Cuda,
+        Target::CudaF16 { least: 1 },
+    ];
+    for target in targets {
+        // Four wrap around to 0 in 64 bits.
+        for names in [&["a", "b"][..], &["a", "b", "c", "d"]] {
+            assert_eq!(
+                schedule_for(&graph(names), target).unwrap_err().0,
+                "the program needs more memory than a computer can address"
+            );
+        }
+        let p = schedule_for(&graph(&["a"]), target).unwrap();
+        assert_eq!(Layout::no_reuse(&p).persistent_bytes, 1 << 62);
+    }
+}

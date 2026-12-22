@@ -667,6 +667,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     if let Target::CudaF16 { least } = target {
         let mut p = schedule_for(g, Target::Cuda)?;
         halve(&mut p, least);
+        p.check_size().map_err(SchedError)?;
         return Ok(p);
     }
     check_dtypes(g)?;
@@ -718,6 +719,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     if target.gpu() {
         drop_copies(&mut s.p);
     }
+    s.p.check_size().map_err(SchedError)?;
     Ok(s.p)
 }
 
