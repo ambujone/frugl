@@ -161,6 +161,9 @@ pub struct Trainer {
     /// Set it before [`Trainer::cuda_outside`] counts the memory that the
     /// rounded copies take.
     pub f16_matmuls: bool,
+    /// The optimizer whose `step` declares its param's type, as Muon's
+    /// does, if one does. The Metal backend does not run such a step yet.
+    typed: Option<String>,
     /// Optimizer states that the planned step stores in int8.
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
@@ -897,6 +900,10 @@ impl Trainer {
             base: None,
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
+            typed: std::iter::once((&opt.optimizer, &opt.at))
+                .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
+                .find(|(_, at)| !at.is_empty())
+                .map(|(o, _)| o.clone()),
             stored: Vec::new(),
             fitted: None,
             grpo: train.grpo.clone(),

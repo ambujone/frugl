@@ -535,6 +535,11 @@ impl Trainer {
         rows: Option<usize>,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
+        if let (Device::Metal, Some(o)) = (device, &self.typed) {
+            return Err(format!(
+                "the `step` of optimizer `{o}` declares the type of its param and the Metal backend does not run such a step yet, train with --backend c or --backend cuda"
+            ));
+        }
         check_device(device)?;
         let target = device.step_target(self.f16_matmuls);
         if let Some(fitted) = self.fitted
