@@ -7,7 +7,7 @@ use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     LoopNest,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -24,6 +24,91 @@ const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 /// the next token of a sampler, are dot products that wait on memory, so
 /// smaller ones gain from threads.
 const PARALLEL_MIN_BF16: usize = 1 << 16;
+
+/// Stands for the name of a kernel's function in its text.
+const NAME: &str = "k@";
+
+/// Stands for the storage class of a kernel's function in its text.
+const KIND: &str = "@KERNEL";
+
+/// The arena offsets that a kernel's text reads from its argument `o_`, in
+/// the order of their numbers there.
+#[derive(Default)]
+struct Offsets(Vec<u64>);
+
+impl Offsets {
+    /// The C address of the byte `at` of the arena.
+    fn addr(&mut self, at: u64) -> String {
+        self.0.push(at);
+        format!("A_ + o_[{}]", self.0.len() - 1)
+    }
+}
+
+/// The function that runs the loops of a loop kernel.
+struct Loops {
+    /// Its parameters for the kernel's buffers.
+    params: Vec<String>,
+    /// What a caller with the arena `A_` and the offsets `o_` passes for
+    /// them.
+    args: Vec<String>,
+    body: String,
+}
+
+/// The pointers of a loop kernel: one `b{k}` per buffer, in order of first
+/// use, so that kernels which run the same loops name them alike.
+struct Ptrs {
+    /// The buffer, the element that the pointer is at and whether the
+    /// kernel stores to it.
+    list: Vec<(BufferId, usize, bool)>,
+}
+
+impl Ptrs {
+    fn new(p: &KernelProgram, l: &LoopNest) -> Ptrs {
+        let mut list: Vec<(BufferId, Vec<isize>, bool)> = Vec::new();
+        let mut add = |a: &Access, written: bool| match list.iter_mut().find(|e| e.0 == a.buf) {
+            Some(e) => {
+                e.1.push(a.offset);
+                e.2 |= written;
+            }
+            None => list.push((a.buf, vec![a.offset], written)),
+        };
+        for pass in &l.passes {
+            for (_, inst) in &pass.insts {
+                if let Inst::Load(a) = inst {
+                    add(a, false);
+                }
+            }
+            for st in &pass.stores {
+                add(&st.access, true);
+            }
+        }
+        // A pointer is at the offset that all accesses of its buffer have,
+        // which is often a layer's part of a param, so the text does not
+        // name the layer. A quantized element is found from its index in
+        // the buffer, so that pointer stays at the start.
+        let first = |b: BufferId, offsets: &[isize]| {
+            let same = offsets.iter().all(|&o| o == offsets[0] && o > 0);
+            match same && !p.buffer(b).dtype.is_quantized() {
+                true => offsets[0] as usize,
+                false => 0,
+            }
+        };
+        let list = (list.iter())
+            .map(|(b, offsets, written)| (*b, first(*b, offsets), *written))
+            .collect();
+        Ptrs { list }
+    }
+
+    /// `a` from its pointer.
+    fn local(&self, a: &Access) -> Access {
+        let k = self.list.iter().position(|e| e.0 == a.buf).unwrap();
+        Access {
+            buf: BufferId(k as u32),
+            offset: a.offset - self.list[k].1 as isize,
+            ..a.clone()
+        }
+    }
+}
 
 pub struct Model<'a> {
     p: &'a KernelProgram,
@@ -261,28 +346,61 @@ impl<'a> Model<'a> {
         s
     }
 
-    /// `<name>.c` and, if `split` splits the kernels into parts, the files
-    /// of the parts after the first: `<name>_1.c`, `<name>_2.c` and so on,
-    /// with `<name>_parts.h`, which declares what the files share. The step
-    /// runs part `p` by calling `<name>_run<p>`.
+    /// `<name>.c` and, if `split` splits the kernels' functions into parts,
+    /// the files of the parts after the first: `<name>_1.c`, `<name>_2.c`
+    /// and so on, with `<name>_parts.h`, which declares what the files
+    /// share. Kernels with the same text share one function, which each
+    /// calls with its own offsets from the table `at_`.
     pub fn sources(&self, split: Option<usize>) -> Vec<(String, String)> {
         let n = self.name;
         let up = n.to_ascii_uppercase();
-        let kernels: Vec<(usize, String)> = (0..self.p.kernels.len())
+        let kernels: Vec<(usize, String, Vec<u64>)> = (0..self.p.kernels.len())
             .filter(|&i| !self.external[i])
             .map(|i| {
-                let mut c = String::new();
-                self.kernel(&mut c, i, &self.p.kernels[i]);
-                (i, c)
+                let (c, at) = self.kernel(&self.p.kernels[i]);
+                (i, c, at)
             })
             .collect();
-        let parts = parts(&kernels, self.p.kernels.len(), split);
-        let pool = kernels.iter().any(|&(i, _)| {
+        // The functions, each with the kernel that names it, its text and
+        // the other kernels that it runs.
+        let mut functions: Vec<(usize, &str, Vec<usize>)> = Vec::new();
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        // For each kernel its function and where its offsets start in `at_`.
+        let mut calls = vec![(0, 0); self.p.kernels.len()];
+        let mut offsets = 0;
+        for (i, c, at) in &kernels {
+            let f = *seen.entry(c).or_insert_with(|| {
+                functions.push((*i, c, Vec::new()));
+                functions.len() - 1
+            });
+            if functions[f].0 != *i {
+                functions[f].2.push(*i);
+            }
+            calls[*i] = (functions[f].0, offsets);
+            offsets += at.len();
+        }
+        let sizes: Vec<(usize, usize)> = functions.iter().map(|f| (f.0, f.1.len())).collect();
+        let parts = parts(&sizes, self.p.kernels.len(), split);
+        // A function that another file calls has the model's name in its
+        // own and is not static.
+        let (kind, prefix) = match parts.len() {
+            1 => ("FRUGL_KERNEL", String::new()),
+            _ => ("FRUGL_SHARED_KERNEL", format!("{n}_")),
+        };
+        let pool = kernels.iter().any(|&(i, ..)| {
             let k = &self.p.kernels[i];
             parallel_rows(k).is_some()
                 || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
         });
-        let in_part = |r: Range<usize>| kernels.iter().filter(move |(i, _)| r.contains(i));
+        let define = |w: &mut String, r: &Range<usize>| {
+            for (i, c, also) in functions.iter().filter(|f| r.contains(&f.0)) {
+                self.kernel_comment(w, [*i].into_iter().chain(also.iter().copied()));
+                w.push_str(
+                    &c.replace(KIND, kind)
+                        .replace(NAME, &format!("{prefix}k{i}")),
+                );
+            }
+        };
         let mut s = String::new();
         let w = &mut s;
         writeln!(w, "/* {n}.c: generated by frugl. Do not edit.").unwrap();
@@ -306,8 +424,18 @@ impl<'a> Model<'a> {
         if pool {
             writeln!(w, "FRUGL_POOL({n}_pool)\n").unwrap();
         }
-        for (_, c) in in_part(parts[0].clone()) {
-            w.push_str(c);
+        define(w, &parts[0]);
+        if !kernels.is_empty() {
+            writeln!(
+                w,
+                "/* Where the buffers of each kernel are in the arena. */\nstatic const ptrdiff_t at_[] = {{"
+            )
+            .unwrap();
+            for (i, _, at) in &kernels {
+                let at: Vec<String> = at.iter().map(|a| a.to_string()).collect();
+                writeln!(w, "    /* k{i} */ {},", at.join(", ")).unwrap();
+            }
+            writeln!(w, "}};\n").unwrap();
         }
         self.tables(w);
         writeln!(
@@ -316,7 +444,7 @@ impl<'a> Model<'a> {
         )
         .unwrap();
         self.create(w);
-        self.step_v(w, &parts);
+        self.step_v(w, &calls, &prefix, parts.len() > 1);
         self.step_typed(w);
         self.accessors(w);
         let mut files = vec![(format!("{n}.c"), s)];
@@ -339,28 +467,21 @@ impl<'a> Model<'a> {
         if self.external.contains(&true) {
             self.external_decl(w);
         }
-        for (p, r) in parts.iter().enumerate().skip(1) {
+        for (i, ..) in &functions {
             writeln!(
                 w,
-                "/* Runs kernels {} to {} in {n}_{p}.c. */\nFRUGL_HIDDEN void {n}_run{p}(uint8_t *A_);\n",
-                r.start,
-                r.end - 1
+                "{kind} void {prefix}k{i}(uint8_t *A_, const ptrdiff_t *o_);"
             )
             .unwrap();
         }
-        writeln!(w, "#endif").unwrap();
+        writeln!(w, "\n#endif").unwrap();
         files.insert(0, (format!("{n}_parts.h"), h));
         for (p, r) in parts.iter().enumerate().skip(1) {
             let mut s = String::new();
             let w = &mut s;
             writeln!(w, "/* {n}_{p}.c: generated by frugl. Do not edit. */\n").unwrap();
             writeln!(w, "#include \"{n}_parts.h\"\n").unwrap();
-            for (_, c) in in_part(r.clone()) {
-                w.push_str(c);
-            }
-            writeln!(w, "FRUGL_HIDDEN void {n}_run{p}(uint8_t *A_)\n{{").unwrap();
-            self.run(w, r.clone(), "return;");
-            writeln!(w, "}}").unwrap();
+            define(w, r);
             files.push((format!("{n}_{p}.c"), s));
         }
         files
@@ -447,92 +568,141 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn kernel(&self, w: &mut String, i: usize, k: &Kernel) {
-        let nodes: Vec<String> = k.nodes.iter().map(|n| n.to_string()).collect();
-        writeln!(
-            w,
-            "/* k{i} {}: {}{}{} */",
-            describe(&k.origin),
-            comment_safe(&k.label),
-            if nodes.is_empty() { "" } else { ", node " },
-            nodes.join(" ")
-        )
-        .unwrap();
-        let body = |w: &mut String, rows: bool| match &k.body {
-            KernelBody::Loop(l) => self.loop_nest(w, l, rows),
-            KernelBody::Gemm(g) => self.gemm(w, g, rows),
-        };
-        match parallel_rows(k) {
-            Some(rows) => {
+    /// The comment before a function, with a line for each of the
+    /// `kernels` that it runs.
+    fn kernel_comment(&self, w: &mut String, kernels: impl Iterator<Item = usize>) {
+        for i in kernels {
+            let k = &self.p.kernels[i];
+            let nodes: Vec<String> = k.nodes.iter().map(|n| n.to_string()).collect();
+            writeln!(
+                w,
+                "/* k{i} {}: {}{}{} */",
+                describe(&k.origin),
+                comment_safe(&k.label),
+                if nodes.is_empty() { "" } else { ", node " },
+                nodes.join(" ")
+            )
+            .unwrap();
+        }
+    }
+
+    /// The C of kernel `k` and the arena offsets that it takes in `o_`. The
+    /// text names no place in the arena, so kernels that run the same loops
+    /// on other buffers have the same text and share one function.
+    /// [`NAME`] stands for the function's name and [`KIND`] for its
+    /// storage class.
+    ///
+    /// The loops of a loop kernel are a function of their own, which gets
+    /// the buffers as `restrict` parameters. Compilers then know that the
+    /// buffers are apart, as they do for constant offsets in one arena, and
+    /// vectorize the loops without checks.
+    fn kernel(&self, k: &Kernel) -> (String, Vec<u64>) {
+        let (mut c, mut at) = (String::new(), Offsets::default());
+        let w = &mut c;
+        let rows = parallel_rows(k);
+        // What the function that `frugl_parallel` runs starts with.
+        let job = "    const frugl_rows_job *j_ = (const frugl_rows_job *)J_;\n    uint8_t *A_ = j_->A_;\n    const ptrdiff_t *o_ = j_->o_;";
+        let rows_fn = format!(
+            "FRUGL_KERNEL void {NAME}_rows(uint8_t *J_, ptrdiff_t lo, ptrdiff_t hi, int *status)\n{{\n{job}"
+        );
+        match &k.body {
+            KernelBody::Loop(l) => {
+                let loops = self.loop_nest(&mut at, l, rows.is_some());
+                let (mut params, mut args) = (loops.params, loops.args);
+                match (rows.is_some(), indexed(l)) {
+                    (true, _) => {
+                        params.extend(
+                            ["ptrdiff_t lo", "ptrdiff_t hi", "int *status"].map(String::from),
+                        );
+                        args.extend(["lo", "hi", "status"].map(String::from));
+                    }
+                    (false, true) => {
+                        params.push("int *status".into());
+                        args.push("(int *)A_".into());
+                    }
+                    (false, false) => {}
+                }
                 writeln!(
                     w,
-                    "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, ptrdiff_t lo, ptrdiff_t hi, int *status)\n{{"
+                    "FRUGL_KERNEL void {NAME}_loops({})\n{{\n{}}}\n",
+                    params.join(", "),
+                    loops.body
                 )
                 .unwrap();
-                body(w, true);
-                writeln!(w, "}}\n").unwrap();
-                writeln!(
-                    w,
-                    "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{\n    frugl_parallel(&{}_pool, k{i}_rows, A_, {rows});\n}}\n",
-                    self.name
-                )
+                let call = format!("    {NAME}_loops({});", args.join(", "));
+                match rows {
+                    Some(_) => writeln!(w, "{rows_fn}\n{call}\n}}\n"),
+                    None => writeln!(
+                        w,
+                        "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n{call}\n}}\n"
+                    ),
+                }
                 .unwrap();
             }
-            None => {
-                writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
-                body(w, false);
+            KernelBody::Gemm(g) => {
+                match rows {
+                    Some(_) => writeln!(w, "{rows_fn}"),
+                    None => writeln!(
+                        w,
+                        "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{"
+                    ),
+                }
+                .unwrap();
+                self.gemm(w, &mut at, g, rows.is_some());
                 writeln!(w, "}}\n").unwrap();
             }
         }
+        if let Some(rows) = rows {
+            writeln!(
+                w,
+                "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n    frugl_rows_job j_ = {{FRUGL_OK, A_, o_}};\n    frugl_parallel(&{}_pool, {NAME}_rows, (uint8_t *)&j_, {rows});\n    if (j_.status != FRUGL_OK)\n        *(int *)A_ = j_.status;\n}}\n",
+                self.name
+            )
+            .unwrap();
+        }
+        (c, at.0)
     }
 
     /// The body of a GEMM kernel. With `rows`, the body of its rows
     /// function, which runs batches `lo` to `hi`. A single large GEMM
     /// splits its tiles over the thread pool instead.
-    fn gemm(&self, w: &mut String, g: &Gemm, rows: bool) {
-        let ptr = |w: &mut String, name: &str, c: bool, m: &frugl_sched::Matrix| {
-            let q = if c { "const " } else { "" };
-            let ty = storage_ty(m.dtype);
-            let off = match m.offset {
-                0 => String::new(),
-                o => format!(" + {o}"),
+    fn gemm(&self, w: &mut String, at: &mut Offsets, g: &Gemm, rows: bool) {
+        let ptr =
+            |w: &mut String, at: &mut Offsets, name: &str, c: bool, m: &frugl_sched::Matrix| {
+                let q = if c { "const " } else { "" };
+                let ty = storage_ty(m.dtype);
+                let first = self.addr(m.buf) + (m.offset * m.dtype.size()) as u64;
+                writeln!(w, "    {q}{ty} *{name} = ({q}{ty} *)({});", at.addr(first)).unwrap();
             };
-            writeln!(
-                w,
-                "    {q}{ty} *{name} = ({q}{ty} *)(A_ + {}){off};",
-                self.addr(m.buf)
-            )
-            .unwrap();
-        };
-        ptr(w, "a", true, &g.a);
+        ptr(w, at, "a", true, &g.a);
         let q = g.b.dtype;
         if q.is_quantized() {
             // The codes of B's first element and the scale of its block.
-            let (at, buf) = (self.addr(g.b.buf), self.p.buffer(g.b.buf));
+            let (codes, buf) = (self.addr(g.b.buf), self.p.buffer(g.b.buf));
+            let scales = codes + q.code_bytes(buf.elems);
             writeln!(
                 w,
-                "    const uint8_t *b = (const uint8_t *)(A_ + {at}) + {};",
-                q.code_bytes(g.b.offset)
+                "    const uint8_t *b = (const uint8_t *)({});",
+                at.addr(codes + q.code_bytes(g.b.offset))
             )
             .unwrap();
             writeln!(
                 w,
-                "    const uint16_t *s = (const uint16_t *)(A_ + {}) + {};",
-                at + q.code_bytes(buf.elems),
-                g.b.offset / QBLOCK
+                "    const uint16_t *s = (const uint16_t *)({});",
+                at.addr(scales + 2 * (g.b.offset / QBLOCK) as u64)
             )
             .unwrap();
         } else {
-            ptr(w, "b", true, &g.b);
+            ptr(w, at, "b", true, &g.b);
         }
-        ptr(w, "c", false, &g.c);
+        ptr(w, at, "c", false, &g.c);
         // A dimension with a limit runs only as far as the cache is filled.
         let mut dim = |name: &str, n: usize, l: &Option<frugl_sched::Limit>| match l {
             Some(l) => {
-                let at = self.addr(l.buf) + 4 * l.offset as u64;
+                let limit = at.addr(self.addr(l.buf) + 4 * l.offset as u64);
                 writeln!(
                     w,
-                    "    int {name} = frugl_limit(*(const int32_t *)(A_ + {at}), {n});"
+                    "    int {name} = frugl_limit(*(const int32_t *)({limit}), {n});"
                 )
                 .unwrap();
                 name.to_string()
@@ -561,8 +731,7 @@ impl<'a> Model<'a> {
                     format!(" + {p} * {stride}")
                 }
             };
-            let at = |stride: u64| step(p, stride);
-            let stride = |m: &frugl_sched::Matrix| at(m.batch_stride as u64);
+            let stride = |m: &frugl_sched::Matrix| step(p, m.batch_stride as u64);
             // B of a batch is its own matrix, or the one `x` picks.
             let bat = |stride: u64| step(if g.pick.is_some() { "x" } else { p }, stride);
             let b = match q.is_quantized() {
@@ -592,7 +761,7 @@ impl<'a> Model<'a> {
         };
         if let Some(i) = &g.pick {
             // Each batch reads the matrix of B that its index picks.
-            let at = self.addr(i.buf) + 4 * i.offset as u64;
+            let ix = at.addr(self.addr(i.buf) + 4 * i.offset as u64);
             let (lo, hi) = match rows {
                 true => ("lo".to_string(), "hi".to_string()),
                 false => {
@@ -600,7 +769,7 @@ impl<'a> Model<'a> {
                     ("0".to_string(), g.batch.to_string())
                 }
             };
-            writeln!(w, "    const int32_t *ix = (const int32_t *)(A_ + {at});").unwrap();
+            writeln!(w, "    const int32_t *ix = (const int32_t *)({ix});").unwrap();
             writeln!(w, "    ptrdiff_t p;").unwrap();
             writeln!(w, "    for (p = {lo}; p < {hi}; p++) {{").unwrap();
             writeln!(
@@ -627,47 +796,66 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The body of a loop kernel. With `rows`, the body of its rows
-    /// function: the first outer loop runs from `lo` to `hi` and index
-    /// errors go to the `status` argument.
-    fn loop_nest(&self, w: &mut String, l: &LoopNest, rows: bool) {
-        // One pointer per buffer, writable if any store targets it.
-        let mut bufs: BTreeMap<BufferId, bool> = BTreeMap::new();
-        for pass in &l.passes {
-            for (_, inst) in &pass.insts {
-                if let Inst::Load(a) = inst {
-                    bufs.entry(a.buf).or_insert(false);
-                }
-            }
-            for st in &pass.stores {
-                bufs.insert(st.access.buf, true);
-            }
-        }
+    /// The loops of a loop kernel, as the body of a function that gets the
+    /// kernel's buffers as parameters. With `rows`, the first outer loop
+    /// runs from the parameter `lo` to `hi`. Index errors go to the
+    /// parameter `status`.
+    fn loop_nest(&self, at: &mut Offsets, l: &LoopNest, rows: bool) -> Loops {
+        let ptrs = Ptrs::new(self.p, l);
+        let (mut params, mut args) = (Vec::new(), Vec::new());
+        let mut body = String::new();
+        let w = &mut body;
         // A kernel may write a buffer over the memory of one it reads, so
-        // those pointers may alias.
+        // those pointers may alias. Buffers that share memory, directly or
+        // through others, are at constant distances from one parameter
+        // `g{j}`, which is at the lowest address of them. The others are
+        // `restrict` parameters.
         let range = |b: BufferId| (self.addr(b), self.addr(b) + self.p.buffer(b).bytes());
-        let shares = |b: BufferId| {
-            let (lo, hi) = range(b);
-            bufs.keys().any(|&o| {
-                let (olo, ohi) = range(o);
-                o != b && lo < ohi && olo < hi
-            })
+        let overlap = |b: BufferId, o: BufferId| {
+            let ((lo, hi), (olo, ohi)) = (range(b), range(o));
+            o != b && lo < ohi && olo < hi
         };
-        for (&b, &written) in &bufs {
-            let ty = storage_ty(self.p.buffer(b).dtype);
+        let group = |b: BufferId| {
+            let mut all = vec![b];
+            let mut next = 0;
+            while let Some(&b) = all.get(next) {
+                for &(o, ..) in &ptrs.list {
+                    if overlap(b, o) && !all.contains(&o) {
+                        all.push(o);
+                    }
+                }
+                next += 1;
+            }
+            (all.len() > 1).then(|| all.into_iter().map(|b| self.addr(b)).min().unwrap())
+        };
+        let mut groups: Vec<u64> = Vec::new();
+        for (k, &(b, first, written)) in ptrs.list.iter().enumerate() {
+            let dtype = self.p.buffer(b).dtype;
+            let ty = storage_ty(dtype);
             let q = if written { "" } else { "const " };
-            let r = if shares(b) { "" } else { "restrict " };
-            writeln!(
-                w,
-                "    {q}{ty} *{r}{b} = ({q}{ty} *)(A_ + {});",
-                self.addr(b)
-            )
+            let first = match first {
+                0 => self.addr(b),
+                n => self.addr(b) + (n * dtype.size()) as u64,
+            };
+            let Some(start) = group(b) else {
+                params.push(format!("{q}{ty} *restrict b{k}"));
+                args.push(format!("({q}{ty} *)({})", at.addr(first)));
+                continue;
+            };
+            let j = groups.iter().position(|&g| g == start).unwrap_or_else(|| {
+                params.push(format!("uint8_t *g{}", groups.len()));
+                args.push(at.addr(start));
+                groups.push(start);
+                groups.len() - 1
+            });
+            match first - start {
+                0 => writeln!(w, "    {q}{ty} *b{k} = ({q}{ty} *)g{j};"),
+                d => writeln!(w, "    {q}{ty} *b{k} = ({q}{ty} *)(g{j} + {d});"),
+            }
             .unwrap();
         }
-        match (rows, indexed(l)) {
-            (false, true) => writeln!(w, "    int *status = (int *)A_;").unwrap(),
-            (true, false) => writeln!(w, "    (void)status;").unwrap(),
-            _ => {}
+        if rows && !indexed(l) {
+            writeln!(w, "    (void)status;").unwrap();
         }
 
         let mut uses = vec![0usize; l.regs.len()];
@@ -749,7 +937,7 @@ impl<'a> Model<'a> {
             let pad = ind(d);
             for (r, i) in &pass.insts {
                 let rhs = inst(self.p, &l.regs, *r, i, |a| {
-                    self.access(w, &pad, a, nl, &mut ix)
+                    self.access(w, &pad, &ptrs, a, nl, &mut ix)
                 });
                 writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
                 if uses[r.index()] == 0 {
@@ -766,7 +954,7 @@ impl<'a> Model<'a> {
                 .unwrap();
             }
             for st in &pass.stores {
-                let at = self.access(w, &pad, &st.access, nl, &mut ix);
+                let at = self.access(w, &pad, &ptrs, &st.access, nl, &mut ix);
                 let v = store(self.p.buffer(st.access.buf).dtype, st.value);
                 if st.accumulate {
                     writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
@@ -792,6 +980,7 @@ impl<'a> Model<'a> {
             depth -= 1;
             writeln!(w, "{}}}", ind(depth)).unwrap();
         }
+        Loops { params, args, body }
     }
 
     /// The C lvalue of an access. A runtime index is first checked into a
@@ -800,11 +989,13 @@ impl<'a> Model<'a> {
         &self,
         w: &mut String,
         pad: &str,
+        ptrs: &Ptrs,
         a: &Access,
         nloops: usize,
         ix: &mut usize,
     ) -> String {
         assert_eq!(a.strides.len(), nloops, "access strides match the loops");
+        let a = &ptrs.local(a);
         let Some(idx) = &a.index else {
             return element(a, None);
         };
@@ -957,11 +1148,13 @@ impl<'a> Model<'a> {
         .unwrap();
     }
 
-    /// `<name>_step_v`, which runs the kernels of `parts[0]` itself and
-    /// those of each later part `p` by calling `<name>_run<p>`.
-    fn step_v(&self, w: &mut String, parts: &[Range<usize>]) {
+    /// `<name>_step_v`, which runs the kernels in order. `calls` has the
+    /// function of each kernel, whose name starts with `prefix`, and where
+    /// its offsets start in `at_`. With `parts`, the kernels are split over
+    /// several files.
+    fn step_v(&self, w: &mut String, calls: &[(usize, usize)], prefix: &str, parts: bool) {
         let n = self.name;
-        if self.external.contains(&true) && parts.len() == 1 {
+        if self.external.contains(&true) && !parts {
             self.external_decl(w);
         }
         writeln!(
@@ -994,13 +1187,27 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
-        self.run(w, parts[0].clone(), "return NAN;");
-        for p in 1..parts.len() {
-            writeln!(w, "    {n}_run{p}(A_);").unwrap();
-            // The last part is followed by the check below.
-            if p + 1 < parts.len() {
+        let mut i = 0;
+        while i < self.p.kernels.len() {
+            if self.external[i] {
+                let end = (i..self.p.kernels.len())
+                    .find(|&j| !self.external[j])
+                    .unwrap_or(self.p.kernels.len());
+                writeln!(w, "    {n}_external(A_, {i}, {end});").unwrap();
+                i = end;
+                continue;
+            }
+            let (f, at) = calls[i];
+            match f == i {
+                true => writeln!(w, "    {prefix}k{f}(A_, at_ + {at});"),
+                false => writeln!(w, "    {prefix}k{f}(A_, at_ + {at}); /* k{i} */"),
+            }
+            .unwrap();
+            // Stop before any later kernel writes params or state.
+            if matches!(&self.p.kernels[i].body, KernelBody::Loop(l) if indexed(l)) {
                 writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
             }
+            i += 1;
         }
         writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
         match self.loss() {
@@ -1009,29 +1216,6 @@ impl<'a> Model<'a> {
         }
         .unwrap();
         writeln!(w, "}}\n").unwrap();
-    }
-
-    /// Calls kernels `range` in order. After a kernel that reports index
-    /// errors, it runs `fail` if the kernel did.
-    fn run(&self, w: &mut String, range: Range<usize>, fail: &str) {
-        let n = self.name;
-        let mut i = range.start;
-        while i < range.end {
-            if self.external[i] {
-                let end = (i..range.end)
-                    .find(|&j| !self.external[j])
-                    .unwrap_or(range.end);
-                writeln!(w, "    {n}_external(A_, {i}, {end});").unwrap();
-                i = end;
-            } else {
-                writeln!(w, "    k{i}(A_);").unwrap();
-                // Stop before any later kernel writes params or state.
-                if matches!(&self.p.kernels[i].body, KernelBody::Loop(l) if indexed(l)) {
-                    writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        {fail}").unwrap();
-                }
-                i += 1;
-            }
-        }
     }
 
     /// `<name>_step`, which passes its typed arguments to `<name>_step_v`.
@@ -1092,20 +1276,20 @@ impl<'a> Model<'a> {
     }
 }
 
-/// Splits kernels `0..count` into ranges with about the same bytes of C,
-/// given the C of the kernels that the step runs itself, in order. Each
-/// range has at least `split` bytes. Without `split`, or with fewer than
-/// twice its bytes, all kernels are one range.
-fn parts(kernels: &[(usize, String)], count: usize, split: Option<usize>) -> Vec<Range<usize>> {
-    let total: usize = kernels.iter().map(|(_, c)| c.len()).sum();
+/// Splits kernels `0..count` into ranges whose functions have about the
+/// same bytes of C, given the kernel that names each function and the bytes
+/// of its C, in order. Each range has at least `split` bytes. Without
+/// `split`, or with fewer than twice its bytes, all kernels are one range.
+fn parts(functions: &[(usize, usize)], count: usize, split: Option<usize>) -> Vec<Range<usize>> {
+    let total: usize = functions.iter().map(|f| f.1).sum();
     let n = split.map_or(1, |b| (total / b.max(1)).max(1));
     let mut starts = vec![0];
     let mut sum = 0;
-    for (i, c) in kernels {
+    for &(i, bytes) in functions {
         if starts.len() < n && sum >= total * starts.len() / n {
-            starts.push(*i);
+            starts.push(i);
         }
-        sum += c.len();
+        sum += bytes;
     }
     starts.push(count);
     starts.windows(2).map(|s| s[0]..s[1]).collect()
