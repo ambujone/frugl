@@ -339,6 +339,20 @@ fn f16_weights() {
     );
 }
 
+/// A param of f16 with its values in the graph: the C has the bits of each
+/// in a table, rounded to nearest even as the interpreter rounds. The values
+/// are ties, the largest f16, one that rounds to infinity and a few below
+/// the smallest normal f16.
+#[test]
+fn f16_values_in_the_graph() {
+    let src = "param p: f16[2,8] = [1.5, -0.1, 1.00048828125, 1.00146484375, \
+        65504.0, 65519.0, -65520.0, 6.1e-5, 6.0975551605224609e-5, 5.9604644775390625e-8, \
+        2.98023223876953125e-8, 8.94069671630859375e-8, -3.1e-8, 1e-9, 0.0, -2.0]\ninput x: f32[2,8]\n\
+        %p = param(p) : f16[2,8]\n%y = cast(%p) : f32[2,8]\n\
+        %x = input(x) : f32[2,8]\n%z = add(%x, %y) : f32[2,8]\noutput y = %y\noutput z = %z\n";
+    same_bits_each_step("f16_values", &text::parse(src).unwrap(), 1, &[]);
+}
+
 /// An output that is also the new value of a param keeps its buffer.
 #[test]
 fn an_updated_param_is_an_output_too() {
