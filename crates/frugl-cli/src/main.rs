@@ -23,6 +23,7 @@ mod right;
 mod score;
 mod serve;
 mod sha256;
+mod tune;
 #[cfg(windows)]
 mod windows;
 

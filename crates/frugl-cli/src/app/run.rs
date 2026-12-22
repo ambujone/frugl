@@ -8,8 +8,7 @@ use super::save::Copy;
 use crate::fit::Room;
 use crate::http::HttpError;
 use crate::hub;
-use frugl_train::Template;
-use frugl_train::Tokenizer;
+use crate::tune::{self, BATCH_TOKENS, ROWS, bring_model, context_of, set_up};
 use frugl_train::json::Json;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -24,23 +23,6 @@ pub const LEARNED: &str = "learned.safetensors";
 
 /// The system message that all examples share, in the folder of a run.
 pub const SYSTEM: &str = "system.txt";
-
-/// The examples that each step reads, in as many batches as it takes.
-const ROWS: usize = 4;
-
-/// The tokens of a batch. `frugl fit` planned a step of one row of 1024,
-/// and shorter rows with as many tokens take no more memory.
-pub const BATCH_TOKENS: usize = 1024;
-
-/// The lengths of a row, in tokens.
-const CONTEXTS: [usize; 4] = [128, 256, 512, BATCH_TOKENS];
-
-/// The fewest and the most steps of a run without `--steps`.
-const STEPS: (u64, u64) = (60, 1500);
-
-/// How many times a run tests the model on the examples kept aside, besides
-/// the test before the first step.
-const TESTS: u64 = 5;
 
 /// Where a run is.
 #[derive(Clone, PartialEq, Debug)]
@@ -173,11 +155,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     state.chat = None;
     let gguf = state.models[model].gguf;
     let examples = state.examples.as_ref().expect("there are examples");
-    let steps = app.steps.unwrap_or_else(|| {
-        // Twice as many as there are. Training picks them at random.
-        let steps = (2 * examples.train.len()).div_ceil(ROWS) as u64;
-        steps.next_multiple_of(TESTS).clamp(STEPS.0, STEPS.1)
-    });
+    let steps = (app.steps).unwrap_or_else(|| tune::steps_for(examples.train.len()));
     let write = |dir: &Path, name: &str, lines: &[String]| {
         let path = dir.join(name);
         std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| crate::file_error(&path, &e))
@@ -306,7 +284,7 @@ fn stages(
     let gguf = frugl_train::runs_in_ollama(dir).is_ok();
     app.run(|r| r.gguf = Some(gguf));
     let (context, cut) = context_for(dir)?;
-    let batch = (BATCH_TOKENS / context).min(ROWS);
+    let batch = tune::batch(context);
     if cut > 0 {
         let s = if cut == 1 { " is" } else { "s are" };
         app.run(|r| {
@@ -368,74 +346,18 @@ fn stages(
     Ok(())
 }
 
-/// Puts the files of the model in `from` in the folder of a run, which
-/// needs them for as long as it is used. A second name for the weights takes
-/// no space, and they stay when the first is deleted or downloaded again. On
-/// another disk they are copied.
-fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
-    crate::copy_model_files(from, dir)?;
-    for name in hub::weight_files(from)? {
-        // Hugging Face's library keeps links itself.
-        let file = from.join(&name);
-        let file = file
-            .canonicalize()
-            .map_err(|e| crate::file_error(&file, &e))?;
-        let to = dir.join(&name);
-        std::fs::hard_link(&file, &to)
-            .or_else(|_| std::fs::copy(&file, &to).map(|_| ()))
-            .map_err(|e| crate::file_error(&to, &e))?;
-    }
-    Ok(())
-}
-
 /// The length of the rows that holds every example in `dir`, or the
 /// longest there is, and how many examples it cuts.
 fn context_for(dir: &Path) -> Result<(usize, usize), String> {
     let path = dir.join("tokenizer.json");
-    let tk = Tokenizer::read(&path)?;
-    let template = Template::find(&path, &tk)?;
     let mut lengths = Vec::new();
     for name in ["train.jsonl", "val.jsonl"] {
-        for c in frugl_train::read_chats(&dir.join(name))? {
-            lengths.push(template.tokens(&tk, &c.messages, &c.tools, false)?.0.len());
-        }
+        lengths.extend(tune::lengths(
+            &path,
+            &frugl_train::read_chats(&dir.join(name))?,
+        )?);
     }
     Ok(context_of(&lengths))
-}
-
-/// A row of T tokens trains on T + 1, as each is guessed from those
-/// before it.
-fn context_of(lengths: &[usize]) -> (usize, usize) {
-    let longest = lengths.iter().copied().max().unwrap_or(0);
-    let t = CONTEXTS.into_iter().find(|t| longest <= t + 1);
-    let t = t.unwrap_or(BATCH_TOKENS);
-    (t, lengths.iter().filter(|&&n| n > t + 1).count())
-}
-
-/// Makes each step of the program at `path` read `n` batches, which takes
-/// the memory of one, and tests it on the examples kept aside before the
-/// first of `steps` steps, after the last and a few times between.
-fn set_up(path: &str, n: usize, steps: u64) -> Result<(), String> {
-    let at = |e: std::io::Error| crate::file_error(Path::new(path), &e);
-    let mut src = std::fs::read_to_string(path).map_err(at)?;
-    let mut swap = |from: &str, to: &str| match src.matches(from).count() {
-        1 => {
-            src = src.replace(from, to);
-            Ok(())
-        }
-        _ => Err(format!("{path} has no line `{}`", from.trim())),
-    };
-    swap(
-        "\n  eval      every 50 ",
-        &format!("\n  eval      every {} ", steps.div_ceil(TESTS)),
-    )?;
-    if n > 1 {
-        swap(
-            "\n  steps     ",
-            &format!("\n  accumulate {n};\n  steps     "),
-        )?;
-    }
-    std::fs::write(path, src).map_err(at)
 }
 
 /// Reads the lines that are added to a log.
@@ -686,17 +608,6 @@ mod tests {
         log.extend([step(3, 14.0), step(4, 16.0)]);
         assert_eq!(run(10, log.clone()).seconds_left(), Some(12.0));
         assert_eq!(run(4, log).seconds_left(), Some(0.0));
-    }
-
-    #[test]
-    fn rows_hold_the_longest_example() {
-        assert_eq!(context_of(&[5, 129]), (128, 0));
-        assert_eq!(context_of(&[5, 130]), (256, 0));
-        assert_eq!(context_of(&[1025]), (1024, 0));
-        assert_eq!(context_of(&[1026, 3, 4000]), (1024, 2));
-        for t in CONTEXTS {
-            assert_eq!(ROWS % (BATCH_TOKENS / t).min(ROWS), 0);
-        }
     }
 
     #[test]
