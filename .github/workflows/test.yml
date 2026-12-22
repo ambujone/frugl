@@ -11,9 +11,14 @@ on:
   # The full macOS suite alone, by hand on any branch or tag:
   # gh workflow run test.yml --ref main
   workflow_dispatch:
+  # The same every night on the head of main, unless it passed on that commit
+  # already. The second time is the retry for a night when GitHub had no Mac.
+  schedule:
+    - cron: "17 17 * * *"
+    - cron: "17 21 * * *"
 
 # A new push to a pull request cancels the run of its old commit. A run by hand
-# has its own group, so that a push to main does not cancel it.
+# or at night has its own group, so that a push to main does not cancel it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -23,7 +28,26 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
+  # A push and a pull request skip this job and do not wait for a runner.
+  macos-passed:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v4
+      # The suite runs if GitHub gives no answer.
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "passed=$(scripts/ci-macos-passed.sh || echo false)" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: macos-passed
+    if: ${{ !cancelled() && needs.macos-passed.outputs.passed != 'true' }}
     strategy:
       fail-fast: false
       # Linux and Windows run a share of the tests in each of six jobs.
@@ -33,7 +57,7 @@ jobs:
       # requests that are ready. Marking it ready runs the rest.
       matrix: >-
         ${{ fromJSON(
-          github.event_name == 'workflow_dispatch'
+          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
             && '{"include":[{"os":"macos-latest","part":1,"parts":1}]}'
           || github.event.pull_request.draft
             && '{"os":["ubuntu-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
@@ -116,7 +140,7 @@ jobs:
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
   portable-gemm:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
