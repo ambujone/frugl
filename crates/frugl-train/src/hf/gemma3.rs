@@ -77,10 +77,7 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 pub(super) fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String> {
     match obj.get(name) {
         None => Ok(default),
-        Some(v) => v
-            .as_u64()
-            .filter(|&n| n > 0)
-            .ok_or_else(|| format!("`{name}` is not a positive whole number")),
+        Some(v) => super::count_of(name, v),
     }
 }
 

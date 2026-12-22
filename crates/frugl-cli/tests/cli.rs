@@ -4675,7 +4675,7 @@ fn others(config: &str, template: &str) -> Vec<Other> {
         .replace(r#""hidden_size": 32"#, r#""hidden_size": 65536"#)
         .replace(
             r#""intermediate_size": 64"#,
-            r#""intermediate_size": 68719476736"#,
+            r#""intermediate_size": 4194304"#,
         );
     vec![
         Other(

@@ -516,6 +516,26 @@ fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
     }
 }
 
+/// The positive whole number `v` of the config's field `name`. The limits are
+/// far above any model, so that one which is only too large for a computer
+/// is told so. The products of numbers within them fit in 64 bits.
+fn count_of(name: &str, v: &Json) -> Result<u64, String> {
+    let n = (v.as_u64().filter(|&n| n > 0))
+        .ok_or_else(|| format!("`{name}` is not a positive whole number"))?;
+    let most = match name {
+        // Neither is part of a product.
+        "sliding_window" | "image_token_id" => u64::MAX,
+        _ if name.starts_with("vocab_size") => 1 << 32,
+        _ if name.contains("intermediate_size") => 1 << 22,
+        _ if name.contains("_size") || name == "num_position_embeddings" => 1 << 20,
+        _ => 1 << 10,
+    };
+    if n > most {
+        return Err(format!("`{name}` is {n} and frugl reads at most {most}"));
+    }
+    Ok(n)
+}
+
 fn read(j: &Json) -> Result<Config, String> {
     if !matches!(j, Json::Obj(_)) {
         return Err("a config.json holds a JSON object".into());
@@ -548,10 +568,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let count = |name: &str| -> Result<u64, String> {
         match j.get(name) {
             None => Err(format!("the config has no `{name}`")),
-            Some(v) => v
-                .as_u64()
-                .filter(|&n| n > 0)
-                .ok_or_else(|| format!("`{name}` is not a positive whole number")),
+            Some(v) => count_of(name, v),
         }
     };
     let number = |obj: &Json, name: &str| -> Result<Option<f64>, String> {
@@ -1605,6 +1622,65 @@ mod tests {
 
     fn param_count(m: &frugl_front::Module) -> u64 {
         m.graph.params.iter().map(|p| p.ty.elems() as u64).sum()
+    }
+
+    /// A broken config must not ask for a list of 2^40 layers or wrap the
+    /// count of the params around.
+    #[test]
+    fn huge_sizes_are_refused() {
+        let archs = [
+            "LlamaForCausalLM",
+            "Qwen2MoeForCausalLM",
+            "Gemma3ForCausalLM",
+            "Gemma4ForCausalLM",
+            "Qwen3_5ForCausalLM",
+            "Qwen3_5MoeForCausalLM",
+            "MuseGlimmerForConditionalGeneration",
+        ];
+        let most = [
+            ("vocab_size", 1u64 << 32),
+            ("hidden_size", 1 << 20),
+            ("intermediate_size", 1 << 22),
+            ("moe_intermediate_size", 1 << 22),
+            ("shared_expert_intermediate_size", 1 << 22),
+            ("num_hidden_layers", 1 << 10),
+            ("num_attention_heads", 1 << 10),
+            ("num_key_value_heads", 1 << 10),
+            ("num_experts", 1 << 10),
+            ("head_dim", 1 << 10),
+        ];
+        let config = |arch: &str, huge: Option<&str>| {
+            let fields = most.map(|(name, n)| {
+                let n = if huge == Some(name) { 1 << 40 } else { n };
+                format!("\"{name}\": {n}")
+            });
+            let fields = format!(
+                r#"{}, "num_experts_per_tok": 1, "vocab_size_per_layer_input": 4294967296,
+                   "rope_parameters": {{"rope_theta": 10000.0}}"#,
+                fields.join(", ")
+            );
+            match arch.ends_with("ConditionalGeneration") {
+                true => format!(r#"{{"architectures": ["{arch}"], "text_config": {{{fields}}}}}"#),
+                false => format!(r#"{{"architectures": ["{arch}"], {fields}}}"#),
+            }
+        };
+        let mut o = opts();
+        o.lora = Some(Lora::new(8, vec!["q", "v"]));
+        for arch in archs {
+            // The largest sizes overflow nothing, whether the program can be
+            // written or not.
+            let _ = hf_program(config(arch, None).as_bytes(), &o);
+            let e = hf_program(config(arch, Some("num_hidden_layers")).as_bytes(), &o).unwrap_err();
+            assert_eq!(
+                e, "`num_hidden_layers` is 1099511627776 and frugl reads at most 1024",
+                "{arch}"
+            );
+        }
+        for (name, _) in most {
+            let e = hf_program(config("Qwen2MoeForCausalLM", Some(name)).as_bytes(), &o);
+            // The experts have an MLP of `moe_intermediate_size`.
+            assert_eq!(e.is_err(), name != "intermediate_size", "{name}: {e:?}");
+        }
     }
 
     #[test]
