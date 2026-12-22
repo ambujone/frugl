@@ -11,7 +11,8 @@
 //!   and the result is rounded to the node's dtype.
 //! - The result type of every node is stored in [`Node::ty`]. For most ops it
 //!   follows from the arguments. For ops marked "declared" below (const, iota,
-//!   cast, reshape, broadcast, pad, scatter_add) the node type supplies the
+//!   cast, reshape, broadcast, pad, scatter_add and the gradients of conv2d)
+//!   the node type supplies the
 //!   information the op itself does not carry.
 
 use crate::types::{DType, Origin, TensorType};
@@ -276,6 +277,23 @@ pub enum Op {
     /// `s = exp(g[t]) * s`, `out[t] = x[t] - a[t] s` and then
     /// `s = s + b[t] out[t]^T`. The delta rule writes such values.
     DecaySolve { reverse: bool },
+    /// Args `(x, w)`, float, same dtype, with `x` of type `[N, C, H, W]` and
+    /// `w` `[O, C, KH, KW]`. Result is `[N, O, OH, OW]` with
+    /// `OH = (H - KH) / stride + 1`, rounded down, and `OW` alike:
+    /// `out[n, o, i, j] = sum(x[n, c, i*stride + p, j*stride + q] * w[o, c, p, q])`
+    /// over `c`, `p` and `q`, added in that order from 0. It does not pad:
+    /// a [`Op::Pad`] before it does.
+    Conv2d { stride: usize },
+    /// Declared. Args `(dy, w)`: the gradient of [`Op::Conv2d`] with respect
+    /// to `x`, whose type is the node type. It adds `dy[n, o, i, j] *
+    /// w[o, c, p, q]` to `out[n, c, i*stride + p, j*stride + q]` in the order
+    /// of `o`, `p` and `q`. Elements that no window covers are 0.
+    Conv2dInputBwd { stride: usize },
+    /// Declared. Args `(dy, x)`: the gradient of [`Op::Conv2d`] with respect
+    /// to `w`, whose type is the node type. `out[o, c, p, q]` is the sum of
+    /// `dy[n, o, i, j] * x[n, c, i*stride + p, j*stride + q]` in the order of
+    /// `n`, `i` and `j`.
+    Conv2dWeightBwd { stride: usize },
     /// Args `(table, idx)` with i32 `idx`. NumPy `take`:
     /// `out.shape = table.shape[..axis] ++ idx.shape ++ table.shape[axis+1..]`
     /// and `out[p, j, s] = table[p, idx[j], s]`. Indices must lie in
@@ -366,6 +384,9 @@ impl Op {
             Op::MatMul { .. } => "matmul",
             Op::DecayMul { .. } => "decay_mul",
             Op::DecaySolve { .. } => "decay_solve",
+            Op::Conv2d { .. } => "conv2d",
+            Op::Conv2dInputBwd { .. } => "conv2d_input_bwd",
+            Op::Conv2dWeightBwd { .. } => "conv2d_weight_bwd",
             Op::Gather { .. } => "gather",
             Op::ScatterAdd { .. } => "scatter_add",
             Op::PutAlongAxis { .. } => "put_along_axis",
@@ -400,6 +421,9 @@ impl Op {
             | Op::CausalMask { .. } => 1,
             Op::Binary(_)
             | Op::MatMul { .. }
+            | Op::Conv2d { .. }
+            | Op::Conv2dInputBwd { .. }
+            | Op::Conv2dWeightBwd { .. }
             | Op::Concat { .. }
             | Op::Gather { .. }
             | Op::ScatterAdd { acc: false, .. }
@@ -426,6 +450,8 @@ impl Op {
                 | Op::Broadcast
                 | Op::Pad { .. }
                 | Op::ScatterAdd { .. }
+                | Op::Conv2dInputBwd { .. }
+                | Op::Conv2dWeightBwd { .. }
         )
     }
 

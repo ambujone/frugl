@@ -117,8 +117,8 @@ pub(crate) fn is_arithmetic(op: &Op) -> bool {
     matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast) && !is_costly(op)
 }
 
-/// Ops that cost much more than an add per element: matmuls, softmax and
-/// the cross-entropy, and `exp`, `log`, `tanh`, `sin`, `cos` and `pow`.
+/// Ops that cost much more than an add per element: matmuls, convolutions,
+/// softmax and the cross-entropy, and `exp`, `log`, `tanh`, `sin`, `cos` and `pow`.
 pub(crate) fn is_costly(op: &Op) -> bool {
     match op {
         Op::Unary(u) => matches!(
@@ -129,6 +129,7 @@ pub(crate) fn is_costly(op: &Op) -> bool {
         Op::MatMul { .. }
         | Op::DecayMul { .. }
         | Op::DecaySolve { .. }
+        | Op::Conv2d { .. }
         | Op::Softmax
         | Op::SoftmaxXent { .. } => true,
         _ => false,
@@ -335,7 +336,7 @@ pub(crate) fn finish(
 }
 
 /// Floating-point operations of node `n` of `g`, by a simple model: a
-/// matmul does 2 per multiply-add, a softmax 5 per element, a reduction one
+/// matmul or a convolution does 2 per multiply-add, a softmax 5 per element, a reduction one
 /// per element it reads and other elementwise ops, masks and the
 /// cross-entropy ops one per element they write. Leaves, constants, views
 /// and ops that only move data (pad, gather, scatter_add, iota) count 0. A
@@ -354,6 +355,15 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
         Op::DecayMul { .. } | Op::DecaySolve { .. } => {
             let k = *g.ty(n.args[0]).shape.last().unwrap();
             (5 * out).saturating_mul(k as u64)
+        }
+        // All three multiply each element of `y` by one filter `w[o]`.
+        Op::Conv2d { .. } | Op::Conv2dInputBwd { .. } | Op::Conv2dWeightBwd { .. } => {
+            let (y, w) = match &n.op {
+                Op::Conv2d { .. } => (&n.ty, g.ty(n.args[1])),
+                Op::Conv2dInputBwd { .. } => (g.ty(n.args[0]), g.ty(n.args[1])),
+                _ => (g.ty(n.args[0]), &n.ty),
+            };
+            2 * (y.elems() * w.elems() / w.shape[0]) as u64
         }
         Op::Softmax | Op::SoftmaxBwd => 5 * out,
         Op::Reduce { .. } => arg(0),

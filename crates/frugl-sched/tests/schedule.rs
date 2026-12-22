@@ -1089,3 +1089,17 @@ fn buffers_that_no_computer_can_address_are_an_error() {
         assert_eq!(Layout::no_reuse(&p).persistent_bytes, 1 << 62);
     }
 }
+
+/// Metal says so instead of running kernels that no one has tested there.
+#[test]
+fn metal_refuses_conv2d() {
+    let g = text::parse(
+        "input x: f32[1,1,4,4]\ninput w: f32[1,1,3,3]\n\
+         %x = input(x) : f32[1,1,4,4]\n%w = input(w) : f32[1,1,3,3]\n\
+         %y = conv2d(%x, %w, stride=1) : f32[1,1,2,2]\noutput y = %y\n",
+    )
+    .unwrap();
+    assert!(schedule_for(&g, Target::Cuda).is_ok());
+    let e = schedule_for(&g, Target::Gpu).unwrap_err();
+    assert_eq!(e.0, "`conv2d` does not run on Metal yet: use `--backend c`");
+}

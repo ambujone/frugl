@@ -345,6 +345,26 @@ fn decay_scans_with_a_short_state() {
     assert_eq!((n.scans, n.serial), (3, 0));
 }
 
+/// Only the gradients of the inputs add into memory, so they alone are not
+/// split over all their elements.
+#[test]
+fn conv2d() {
+    let fwd = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/conv2d.fgir"
+    ))
+    .unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let n = check(Case {
+        name: "conv2d",
+        src: Box::leak(text::print(&g).into_boxed_str()),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[("lr", 1e-4)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
 #[test]
 fn concat() {
     let n = check(Case {

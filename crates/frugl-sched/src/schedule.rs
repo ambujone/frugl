@@ -671,6 +671,12 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         return Ok(p);
     }
     check_dtypes(g)?;
+    if target == Target::Gpu && g.nodes.iter().any(|n| matches!(n.op, Op::Conv2d { .. })) {
+        // Its kernels are plain loops, but no one has run them on Metal.
+        return Err(SchedError(
+            "`conv2d` does not run on Metal yet: use `--backend c`".into(),
+        ));
+    }
     let Gemms {
         joins,
         passed,
@@ -1348,6 +1354,9 @@ pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
             | Op::MatMul { .. }
             | Op::DecayMul { .. }
             | Op::DecaySolve { .. }
+            | Op::Conv2d { .. }
+            | Op::Conv2dInputBwd { .. }
+            | Op::Conv2dWeightBwd { .. }
             | Op::Softmax
             | Op::SoftmaxXent { .. }
             | Op::SoftmaxXentBwd { .. }
@@ -1772,6 +1781,75 @@ impl Sched<'_> {
             ..lb.finish(outer, parallel)
         };
         self.push(src, label, KernelBody::Loop(nest));
+        out
+    }
+
+    /// The kernel of a [`Op::Conv2d`] or of one of its gradients `n`. All
+    /// three visit the same products, one for each row `r` of the batch, channels
+    /// `o` and `c`, place `p, q` in the filter and place `i, j` in the
+    /// result. The place in the input is a sum of the last two, so every
+    /// access is affine.
+    ///
+    /// A gradient of the filter adds up each element in a register. On a CPU
+    /// the other two add into memory along `j`, where the C compiler can
+    /// vectorize. A GPU has a thread for each element of the result, but
+    /// only one for each channel of a gradient of the input. The order of
+    /// the sums is the same everywhere.
+    fn conv2d(
+        &mut self,
+        n: &Node,
+        args: &[Val],
+        src: &Src,
+        label: String,
+        name: String,
+    ) -> BufferId {
+        let [r, o, c, p, q, i, j] = [0, 1, 2, 3, 4, 5, 6];
+        // The strides over the seven loops of a value with strides `s`.
+        let of_x = |s: &[isize], by: usize| {
+            let by = by as isize;
+            [s[0], 0, s[1], s[2], s[3], s[2] * by, s[3] * by]
+        };
+        let of_w = |s: &[isize], _| [0, s[0], s[1], s[2], s[3], 0, 0];
+        let of_y = |s: &[isize], _| [s[0], s[1], 0, 0, 0, s[2], s[3]];
+        type Strides<'a> = &'a dyn Fn(&[isize], usize) -> [isize; 7];
+        let (ty, aty) = (&n.ty, [0, 1].map(|k| self.g.ty(n.args[k])));
+        let (stride, y, w, of): (_, _, _, [Strides; 3]) = match n.op {
+            Op::Conv2d { stride } => (stride, ty, aty[1], [&of_x, &of_w, &of_y]),
+            Op::Conv2dInputBwd { stride } => (stride, aty[0], aty[1], [&of_y, &of_w, &of_x]),
+            Op::Conv2dWeightBwd { stride } => (stride, aty[0], ty, [&of_y, &of_x, &of_w]),
+            _ => unreachable!("not a convolution"),
+        };
+        let (y, w) = (&y.shape, &w.shape);
+        let sizes = [y[0], w[0], w[1], w[2], w[3], y[2], y[3]];
+        let (outer, inner, in_register): (&[usize], &[usize], bool) = match n.op {
+            Op::Conv2d { .. } if self.target.gpu() => (&[r, o, i, j], &[c, p, q], true),
+            Op::Conv2d { .. } => (&[r, o], &[c, p, q, i, j], false),
+            Op::Conv2dInputBwd { .. } => (&[r, c], &[o, p, q, i, j], false),
+            _ => (&[o, c, p, q], &[r, i, j], true),
+        };
+        let pick = |s: [isize; 7]| outer.iter().chain(inner).map(|&l| s[l]).collect();
+        let size = |loops: &[usize]| loops.iter().map(|&l| sizes[l]).collect::<Vec<_>>();
+
+        let out = self.temp(name, ty, &src.origin);
+        let os = contiguous(&ty.shape);
+        let mut lb = Lb::default();
+        if !in_register {
+            lb.pass(ty.shape[2..].to_vec());
+            let zero = lb.def(DType::F32, Inst::Const(0.0));
+            lb.store(access(out, 0, os.clone()), zero, false);
+        }
+        lb.pass(size(inner));
+        let [a, b] =
+            [0, 1].map(|k| lb.load(&args[k], aty[k].dtype, |v| pick(of[k](&v.strides, stride))));
+        let ab = lb.bin(BinaryOp::Mul, a, b);
+        if in_register {
+            let sum = lb.reduce(ReduceOp::Sum, ab);
+            lb.pass(vec![]);
+            lb.store(access(out, 0, os), sum, false);
+        } else {
+            lb.store(access(out, 0, pick(of[2](&os, stride))), ab, true);
+        }
+        self.push(src, label, KernelBody::Loop(lb.finish(size(outer), true)));
         out
     }
 
@@ -2466,6 +2544,9 @@ impl Sched<'_> {
             }),
             Op::DecayMul { .. } | Op::DecaySolve { .. } => {
                 ew_view(self.decay(n, &args, &src, label(), name()))
+            }
+            Op::Conv2d { .. } | Op::Conv2dInputBwd { .. } | Op::Conv2dWeightBwd { .. } => {
+                ew_view(self.conv2d(n, &args, &src, label(), name()))
             }
             Op::Gather { .. } if self.picked[id.index()] => {
                 let table = self.view_of(&arg(0), aty(0), &src, "gather");

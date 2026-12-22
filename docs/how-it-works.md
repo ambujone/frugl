@@ -490,7 +490,7 @@ The ops are leaves (`param`, `state`, `input`, `scalar`, `const`, `iota`), 10
 unary and 13 binary elementwise ops, `where`, `cast`, the views `reshape`,
 `permute`, `broadcast` and `slice`, `pad` and `concat`, `reduce_sum` and
 `reduce_max`, batched `matmul` with transpose flags, the scans `decay_mul` and
-`decay_solve`, `gather`,
+`decay_solve`, `conv2d` with its two backward ops, `gather`,
 `scatter_add` and `put_along_axis`, and the fused `softmax`, `causal_mask` and `softmax_xent`
 with their backward ops.
 Elementwise ops never broadcast implicitly and there is no dtype promotion.

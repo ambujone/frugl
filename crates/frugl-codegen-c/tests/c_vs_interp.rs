@@ -533,6 +533,15 @@ fn decay_scans() {
     same_bits_each_step("decay", &g, 2, &[]);
 }
 
+/// A training step through convolutions, forward and backward, gives the
+/// interpreter's bits.
+#[test]
+fn conv2d_trains_like_the_interpreter() {
+    let fwd = text::parse(include_str!("graphs/conv2d.fgir")).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    same_bits_each_step("conv2d", &g, 3, &[("lr", 1e-4)]);
+}
+
 /// A training step through concats, forward and backward, gives the
 /// interpreter's bits.
 #[test]

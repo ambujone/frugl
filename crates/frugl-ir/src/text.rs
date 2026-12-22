@@ -147,6 +147,9 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                     parts.push("reverse".into());
                 }
             }
+            Op::Conv2d { stride }
+            | Op::Conv2dInputBwd { stride }
+            | Op::Conv2dWeightBwd { stride } => parts.push(format!("stride={stride}")),
             Op::CausalMask { fill, window } => {
                 let mut t = String::from("fill=");
                 write_f64(&mut t, *fill);
@@ -827,6 +830,16 @@ fn node_op(
             "decay_solve" => Op::DecaySolve {
                 reverse: take_flag(&mut attrs.flags, "reverse"),
             },
+            "conv2d" | "conv2d_input_bwd" | "conv2d_weight_bwd" => {
+                let Some(stride) = attrs.ints.remove("stride") else {
+                    return p.error(format!("{name} needs `stride=`"));
+                };
+                match name.as_str() {
+                    "conv2d" => Op::Conv2d { stride },
+                    "conv2d_input_bwd" => Op::Conv2dInputBwd { stride },
+                    _ => Op::Conv2dWeightBwd { stride },
+                }
+            }
             "softmax" => Op::Softmax,
             "softmax_bwd" => Op::SoftmaxBwd,
             "causal_mask" => match attrs.floats.remove("fill") {

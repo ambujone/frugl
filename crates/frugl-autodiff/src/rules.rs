@@ -31,9 +31,12 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::MatMul { .. }
         | Op::DecayMul { .. }
         | Op::DecaySolve { .. }
+        | Op::Conv2d { .. }
         | Op::Softmax
         | Op::CausalMask { .. }
         | Op::SoftmaxBwd
+        | Op::Conv2dInputBwd { .. }
+        | Op::Conv2dWeightBwd { .. }
         | Op::SoftmaxXentBwd { .. } => true,
         Op::Param(_)
         | Op::State(_)
@@ -162,11 +165,44 @@ pub(crate) fn vjp(
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
         Op::DecayMul { reverse } => decay_mul(e, a, *reverse, y, dy, want, &mut out),
         Op::DecaySolve { reverse } => decay_solve(e, a, *reverse, y, dy, want, &mut out),
+        Op::Conv2d { stride } => {
+            let stride = *stride;
+            let (xt, wt) = (e.ty(a[0]), e.ty(a[1]));
+            if want[0] {
+                out[0] = Some(e.typed(Op::Conv2dInputBwd { stride }, &[dy, a[1]], &xt));
+            }
+            if want[1] {
+                out[1] = Some(e.typed(Op::Conv2dWeightBwd { stride }, &[dy, a[0]], &wt));
+            }
+        }
         Op::PutAlongAxis { .. } => {
             return Err("no VJP rule for put_along_axis".into());
         }
         Op::SoftmaxBwd => softmax_bwd(e, a[0], a[1], dy, want, &mut out),
         Op::SoftmaxXentBwd { classes } => xent_bwd(e, *classes, a, dy, want, &mut out),
+        // A convolution is linear in the image and in the filters. So the
+        // gradients of its backward ops are the convolution and its other
+        // backward op, with the cotangent in the place of what they made.
+        Op::Conv2dInputBwd { stride } => {
+            let stride = *stride;
+            let wt = e.ty(a[1]);
+            if want[0] {
+                out[0] = Some(e.op(Op::Conv2d { stride }, &[dy, a[1]]));
+            }
+            if want[1] {
+                out[1] = Some(e.typed(Op::Conv2dWeightBwd { stride }, &[a[0], dy], &wt));
+            }
+        }
+        Op::Conv2dWeightBwd { stride } => {
+            let stride = *stride;
+            let xt = e.ty(a[1]);
+            if want[0] {
+                out[0] = Some(e.op(Op::Conv2d { stride }, &[a[1], dy]));
+            }
+            if want[1] {
+                out[1] = Some(e.typed(Op::Conv2dInputBwd { stride }, &[a[0], dy], &xt));
+            }
+        }
         Op::Param(_)
         | Op::State(_)
         | Op::Input(_)
