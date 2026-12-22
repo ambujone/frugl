@@ -295,6 +295,29 @@ mod tests {
         assert!(counted(&g, 64).is_none());
     }
 
+    /// A long run gets a step of `T` tokens that computes only the logits
+    /// that count, and so do its steps for short rows. A short run computes
+    /// no other step.
+    #[test]
+    fn a_long_run_computes_only_the_logits_that_count() {
+        let m = module(None);
+        // Rows of 59 characters fill all `T` tokens.
+        let lengths = (1..=40).chain([59; 8]);
+        let text: String = lengths
+            .map(|n| format!("{} > ab\n", "c".repeat(n)))
+            .collect();
+        for steps in [0, u64::MAX] {
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            let fit = t.fit(None).unwrap();
+            let lengths = t.add_short_steps(&m, &fit, steps).unwrap();
+            let [_, all] = t.shape;
+            assert_eq!(lengths.iter().filter(|&&s| s == all).count(), 1);
+            let last = t.short.last().map(|s| s.0);
+            assert_eq!(last, (steps > 0).then_some(all), "{lengths:?}");
+            assert!(t.short.iter().all(|s| s.1.lookup(COUNTED).is_some()));
+        }
+    }
+
     #[test]
     fn positions_fill_up_with_one_that_does_not_count() {
         let mask = [0.0, 1.0, 1.0, 0.0, 1.0];
