@@ -369,7 +369,9 @@ and I will add it to this list.
   The guide lists the [models checked so far](docs/guide.md#models-checked-against-transformers).
 - A model as small as the pirate gets many facts wrong.
 - The big runs were short. The largest full one is Qwen2.5-3B for 5 steps and the
-  largest with an add-on is Qwen3-8B for 30 steps.
+  largest with an add-on is Qwen3-30B-A3B for 30 steps.
+- In a mixture-of-experts model train an add-on on the attention. Training the
+  experts themselves takes [far more memory](docs/guide.md#training-the-experts).
 - The memory check covers a training step. Your data and the program itself come
   on top.
 - If you allow it, frugl stores some numbers less exactly to save memory. That
