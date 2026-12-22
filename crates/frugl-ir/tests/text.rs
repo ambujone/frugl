@@ -1,4 +1,4 @@
-use frugl_ir::{DType, Graph, Init, Op, Origin, Phase, Span, TensorType, text};
+use frugl_ir::{DType, Graph, Init, Op, Origin, Phase, Span, TensorType, sum_bytes, text};
 
 const ALL_OPS: &str = include_str!("all_ops.fgir");
 const MLP: &str = include_str!("../../../examples/mlp.fgir");
@@ -369,6 +369,19 @@ fn huge_shapes_get_an_error_with_the_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn sizes_add_up_to_what_a_computer_can_address() {
+    let most = i64::MAX as u64;
+    assert_eq!(sum_bytes([]), Ok(0));
+    assert_eq!(sum_bytes([most - 1, 1]), Ok(most));
+    for too_many in [&[most, 1][..], &[1 << 62; 2], &[1 << 62; 4], &[u64::MAX, 1]] {
+        assert_eq!(
+            sum_bytes(too_many.iter().copied()).unwrap_err(),
+            "the program needs more memory than a computer can address"
+        );
+    }
 }
 
 #[test]

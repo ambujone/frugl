@@ -187,6 +187,18 @@ impl fmt::Display for TensorType {
     }
 }
 
+/// Adds up sizes in bytes. Fails if the sum is above `i64::MAX`, the most
+/// that one allocation can have on a 64-bit computer. The limit is the same
+/// on every target. Each size fits in 64 bits, as that of a type that passes
+/// [`TensorType::check_size`] does.
+pub fn sum_bytes(sizes: impl IntoIterator<Item = u64>) -> Result<u64, String> {
+    sizes
+        .into_iter()
+        .try_fold(0u64, |sum, n| sum.checked_add(n))
+        .filter(|&sum| sum <= i64::MAX as u64)
+        .ok_or_else(|| "the program needs more memory than a computer can address".into())
+}
+
 /// Row-major strides, in elements, for `shape`.
 pub fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
     let mut strides = vec![1; shape.len()];

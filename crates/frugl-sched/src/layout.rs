@@ -1,6 +1,7 @@
 //! Placement of buffers in the persistent and transient arenas.
 
 use crate::kir::{BufferId, KernelProgram};
+use frugl_ir::sum_bytes;
 
 /// Alignment of every buffer offset, in bytes.
 pub const ALIGN: u64 = 64;
@@ -27,8 +28,19 @@ fn align(n: u64) -> u64 {
     n.div_ceil(ALIGN) * ALIGN
 }
 
+impl KernelProgram {
+    /// Checks that all buffers together, each rounded up to [`ALIGN`], fit in
+    /// the memory that a computer can address. A layout or a plan adds up
+    /// some of these sizes, each at most once, so no such sum overflows after
+    /// this. [`schedule`](crate::schedule) returns only programs that pass.
+    pub fn check_size(&self) -> Result<(), String> {
+        sum_bytes(self.buffers.iter().map(|b| align(b.bytes()))).map(|_| ())
+    }
+}
+
 impl Layout {
     /// Gives every buffer its own range, in buffer order, with no reuse.
+    /// Panics if the buffers do not pass [`KernelProgram::check_size`].
     pub fn no_reuse(p: &KernelProgram) -> Layout {
         let (mut pers, mut trans) = (0, 0);
         let place = p
@@ -41,7 +53,9 @@ impl Layout {
                     (Arena::Transient, &mut trans)
                 };
                 let off = *end;
-                *end = align(off + b.bytes());
+                *end = align(b.bytes())
+                    .checked_add(off)
+                    .expect("the sizes of a scheduled program add up");
                 (arena, off)
             })
             .collect();
