@@ -773,7 +773,7 @@ fn gemm(
 fn half(g: &Gemm, widen: Widen) -> usize {
     match (widen, g.b.dtype) {
         (Widen::F32, _) | (Widen::F16Step | Widen::F16From(_), DType::Q8) => 0,
-        (Widen::F16From(least), DType::F32) => (g.batch == 1 && g.m * g.n * g.k >= least) as usize,
+        (Widen::F16From(least), DType::F32) => (g.batch == 1 && g.work() >= least) as usize,
         (_, DType::F32) => 0,
         (Widen::F16 | Widen::F16Step | Widen::F16From(_), _) => 1,
     }

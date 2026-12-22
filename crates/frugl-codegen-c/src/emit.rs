@@ -1132,10 +1132,7 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
                     .sum::<usize>();
             (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
         }
-        KernelBody::Gemm(g) => {
-            let work = g.batch * g.m * g.n * g.k;
-            (g.batch > 1 && work >= PARALLEL_MIN_FLOPS).then_some(g.batch)
-        }
+        KernelBody::Gemm(g) => (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch),
     }
 }
 
@@ -1146,7 +1143,7 @@ fn parallel_tiles(g: &Gemm) -> bool {
         DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
         _ => PARALLEL_MIN_FLOPS,
     };
-    g.batch == 1 && g.pick.is_none() && g.m * g.n * g.k >= min
+    g.batch == 1 && g.pick.is_none() && g.work() >= min
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {

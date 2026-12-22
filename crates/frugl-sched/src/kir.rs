@@ -337,6 +337,14 @@ pub struct Gemm {
     pub factors: Option<BufferId>,
 }
 
+impl Gemm {
+    /// The multiply-adds of the product, or `usize::MAX` if there are more.
+    /// Matrices that fit in memory can need more than 2^64.
+    pub fn work(&self) -> usize {
+        (self.batch * self.m * self.n).saturating_mul(self.k)
+    }
+}
+
 /// An index read for each batch when the kernel runs: batch `p` reads the
 /// i32 element at `offset + p * stride` of `buf`. The value must lie in
 /// `0..bound`. A backend reports an out-of-range value as a step error and

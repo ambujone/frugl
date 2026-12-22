@@ -192,7 +192,7 @@ impl Halver {
             }
             h.large.push(match &k.body {
                 KernelBody::Gemm(g) => {
-                    (g.batch == 1 && g.m > GEMV_ROWS && g.m * g.n * g.k >= least)
+                    (g.batch == 1 && g.m > GEMV_ROWS && g.work() >= least)
                         && (g.pick.is_none() && g.limits().next().is_none())
                         && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
                 }
