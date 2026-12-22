@@ -1827,6 +1827,37 @@ fn train_blocks_say_what_to_write() {
 }
 
 #[test]
+fn a_type_of_the_signature_names_the_axis_that_differs() {
+    let f = |ret: &str, body: &str| {
+        format!(
+            "const T = 3;\nconst C = 4;\nconst V = 5;\nconst Vp = 8;\n\
+             model M {{ param w: f32[Vp, C] = ones; }}\n\
+             fn g(x: f32[T, V]) -> f32[T, V] {{ return x; }}\n\
+             fn f(m: M, x: f32[T, C]) -> {ret} {{ return {body}; }}"
+        )
+    };
+    for (ret, body, msg) in [
+        (
+            "f32[T, V]",
+            "x @ m.w.T",
+            "`f` returns f32[3,8] but its signature says f32[T, V] = f32[3,5], axis 1 is Vp = 8",
+        ),
+        (
+            "f32[C, V]",
+            "x @ m.w.T",
+            "`f` returns f32[3,8] but its signature says f32[C, V] = f32[4,5]",
+        ),
+        (
+            "f32[T, V]",
+            "g(x @ m.w.T)",
+            "argument `x` of `g` is f32[3,8]: axis 1 is Vp = 8, but `V` = 5",
+        ),
+    ] {
+        assert_eq!(compile(&f(ret, body)).unwrap_err()[0].message, msg);
+    }
+}
+
+#[test]
 fn swapped_arguments_are_named() {
     let call = |call: &str| {
         with_linear(&format!(
