@@ -8,8 +8,9 @@ use crate::help::unknown_option;
 use crate::options::{Backend, Common};
 use crate::program::program_dir;
 use crate::right::{question, reply_tokens, shown};
+use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::train::{saved_command, system_option};
-use crate::{SAMPLE_ROWS, file_error, open_params, reply_rows, shell_arg, with_logits};
+use crate::{file_error, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
     Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
