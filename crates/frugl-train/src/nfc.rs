@@ -28,12 +28,9 @@ pub fn nfc(s: &str) -> Cow<'_, str> {
         decompose(c, &mut d);
     }
     // Sort each run of marks by class, keeping the order of equal classes.
-    for i in 1..d.len() {
-        let mut j = i;
-        while j > 0 && d[j].1 != 0 && d[j - 1].1 > d[j].1 {
-            d.swap(j - 1, j);
-            j -= 1;
-        }
+    // The character of class 0 before a run stays first.
+    for run in d.chunk_by_mut(|_, next| next.1 != 0) {
+        run.sort_by_key(|x| x.1);
     }
     let mut out: Vec<(char, u8)> = Vec::with_capacity(d.len());
     // The index in `out` of the last character of class 0.
@@ -993,6 +990,18 @@ mod tests {
             assert_eq!(nfc(text), want, "{text:?}");
         }
         assert!(matches!(nfc("abc"), Cow::Borrowed(_)));
+    }
+
+    /// A text from a stranger can be all marks. Moving each past the others
+    /// one at a time took minutes for this many.
+    #[test]
+    fn many_marks_sort_in_seconds() {
+        const N: usize = 1_000_000;
+        let start = std::time::Instant::now();
+        let got = nfc(&format!("x{}y", "\u{323}\u{316}\u{1d165}".repeat(N))).into_owned();
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        let want = format!("x{}{}y", "\u{1d165}".repeat(N), "\u{323}\u{316}".repeat(N));
+        assert!(got == want);
     }
 
     #[test]
