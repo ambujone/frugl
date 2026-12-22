@@ -28,6 +28,9 @@ a model or a dataset first. Their guide link has the download.
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).
   `frugl train examples/shakespeare/shakespeare.frugl --save shakespeare.bin`
+- [nanogpt](nanogpt): nanoGPT on Shakespeare by characters in 58 lines. Its
+  README compares the losses with those of the PyTorch original.
+  `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
 - [tinystories](tinystories/stories.frugl): a 7.6M-param GPT that writes
   short stories
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#tinystories)).
