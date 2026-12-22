@@ -8,7 +8,7 @@
 mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
-use frugl_codegen_c::{Options, emit, emit_external};
+use frugl_codegen_c::{GemmLib, Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{Tier, choose, rewrite};
@@ -28,6 +28,19 @@ enum GemmImpl {
     Cblas,
 }
 
+/// Builds the program `exe` from the C `sources` in `dir` with the GEMM `gemm`
+/// and the flags `more`.
+fn build_model(dir: &Path, more: &[&str], sources: &[&str], exe: &str, gemm: &GemmLib) {
+    let strings = |flags: &[&str]| flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    let flags = [
+        strings(&["-std=c99", "-O2", "-pthread"]),
+        strings(more),
+        gemm.compile_flags(),
+    ];
+    let link = [strings(&["-lm", "-pthread"]), gemm.link_flags()];
+    build_c(dir, &flags.concat(), sources, exe, &link.concat());
+}
+
 /// Compiles `<n>.c` and `<n>_main.c` in `dir` with one GEMM, runs `steps`
 /// steps on `feed` and returns the driver's dump.
 fn build_and_dump(
@@ -39,35 +52,22 @@ fn build_and_dump(
     feed: &Path,
     gemm: GemmImpl,
 ) -> Vec<u8> {
-    let exe = dir.join(format!("{n}_{gemm:?}"));
+    let exe = format!("{n}_{gemm:?}");
     let dump = dir.join(format!("{n}_{gemm:?}.dump"));
-    let mut cc = Command::new(frugl_codegen_c::CC);
-    cc.current_dir(dir)
-        .args([
-            "-std=c99",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-O2",
-        ])
-        .args([format!("{n}.c"), format!("{n}_main.c")])
-        .arg("-o")
-        .arg(&exe)
-        .args(["-lm", "-pthread"]);
-    match gemm {
-        GemmImpl::Portable => {
-            cc.arg("-DFRUGL_GEMM_PORTABLE");
-        }
-        GemmImpl::Accelerate => {
-            cc.args(["-framework", "Accelerate"]);
-        }
-        GemmImpl::Cblas => {
-            cc.args(cblas().unwrap().flags());
-        }
-    }
-    run(&mut cc);
-    let mut prog = Command::new(&exe);
+    let lib = match gemm {
+        GemmImpl::Portable => GemmLib::Portable,
+        GemmImpl::Accelerate => GemmLib::Accelerate,
+        GemmImpl::Cblas => cblas().unwrap(),
+    };
+    let strict = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
+    build_model(
+        dir,
+        &strict,
+        &[&format!("{n}.c"), &format!("{n}_main.c")],
+        &exe,
+        &lib,
+    );
+    let mut prog = Command::new(dir.join(&exe));
     prog.args(["-q", "-n", &steps.to_string()])
         .args(["--seed", &seed.to_string()])
         .arg("--feed")
@@ -500,17 +500,13 @@ fn bad_index_fails_the_step() {
     push_values(&mut feed, DType::F32, &[0.1]);
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _slot = slot();
-    run(Command::new(frugl_codegen_c::CC)
-        .current_dir(&dir)
-        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
-        .args([
-            "badidx.c",
-            "badidx_main.c",
-            "-o",
-            "badidx",
-            "-lm",
-            "-pthread",
-        ]));
+    build_model(
+        &dir,
+        &[],
+        &["badidx.c", "badidx_main.c"],
+        "badidx",
+        &GemmLib::Portable,
+    );
     let out = Command::new(dir.join("badidx"))
         .args(["--feed", "feed.bin"])
         .current_dir(&dir)
@@ -519,17 +515,13 @@ fn bad_index_fails_the_step() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
     std::fs::write(dir.join("bad_step.c"), BAD_STEP).unwrap();
-    run(Command::new(frugl_codegen_c::CC)
-        .current_dir(&dir)
-        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
-        .args([
-            "badidx.c",
-            "bad_step.c",
-            "-o",
-            "bad_step",
-            "-lm",
-            "-pthread",
-        ]));
+    build_model(
+        &dir,
+        &[],
+        &["badidx.c", "bad_step.c"],
+        "bad_step",
+        &GemmLib::Portable,
+    );
     run(&mut Command::new(dir.join("bad_step")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -567,17 +559,13 @@ fn bad_pick_fails_the_step() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _slot = slot();
-    run(Command::new(frugl_codegen_c::CC)
-        .current_dir(&dir)
-        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
-        .args([
-            "badpick.c",
-            "badpick_main.c",
-            "-o",
-            "badpick",
-            "-lm",
-            "-pthread",
-        ]));
+    build_model(
+        &dir,
+        &[],
+        &["badpick.c", "badpick_main.c"],
+        "badpick",
+        &GemmLib::Portable,
+    );
     let out = Command::new(dir.join("badpick"))
         .args(["--feed", "feed.bin"])
         .current_dir(&dir)
@@ -1194,7 +1182,7 @@ fn thread_count_does_not_change_results() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _slot = slot();
-    let portable = frugl_codegen_c::GemmLib::Portable;
+    let portable = GemmLib::Portable;
     let mut builds = vec![
         ("serial", None, &portable),
         ("pool", Some(1), &portable),
@@ -1209,15 +1197,11 @@ fn thread_count_does_not_change_results() {
     let mut dumps = Vec::new();
     for &(exe, threads, gemm) in &builds {
         if !dir.join(exe).exists() {
-            let mut cc = Command::new(frugl_codegen_c::CC);
-            cc.current_dir(&dir)
-                .args(["-std=c99", "-O2"])
-                .args(["threads.c", "threads_main.c", "-o", exe, "-lm", "-pthread"])
-                .args(gemm.flags());
-            if threads.is_none() {
-                cc.arg("-DFRUGL_NO_THREADS");
-            }
-            run(&mut cc);
+            let more: &[&str] = match threads {
+                None => &["-DFRUGL_NO_THREADS"],
+                Some(_) => &[],
+            };
+            build_model(&dir, more, &["threads.c", "threads_main.c"], exe, gemm);
         }
         dumps.push((threads, dump_of(&dir, exe, steps, threads)));
     }

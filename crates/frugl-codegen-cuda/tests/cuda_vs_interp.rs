@@ -13,7 +13,7 @@
 mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
-use frugl_codegen_c::{CC, Options};
+use frugl_codegen_c::Options;
 use frugl_codegen_cuda::{
     EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, launches, link_kernels, wide_bytes,
 };
@@ -80,17 +80,15 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, other: bool
             .args(["-o", exe, "-lcublas"]));
         return;
     }
-    let mut cc = Command::new(CC);
-    cc.current_dir(dir)
-        .args(EMULATE_FLAGS)
-        .args(["-Wall", "-Wextra", "-Werror", "-O2"])
-        // Kernels declare every register and accumulator, used or not.
-        .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable"])
-        .args(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
+    let mut flags = EMULATE_FLAGS.to_vec();
+    flags.extend(["-Wall", "-Wextra", "-Werror", "-O2"]);
+    // Kernels declare every register and accumulator, used or not.
+    flags.extend(["-Wno-unused-variable", "-Wno-unused-but-set-variable"]);
+    flags.extend(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
     if other {
-        cc.arg("-DFRUGL_CUDA_REVERSE");
+        flags.push("-DFRUGL_CUDA_REVERSE");
     }
-    run(cc.args(sources).args(["-o", exe, "-lm"]));
+    build_c(dir, &flags, &sources, exe, &["-lm"]);
 }
 
 /// The program `exe` built in `dir`, to run there. malloc fills the
