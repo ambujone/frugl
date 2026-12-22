@@ -1826,6 +1826,36 @@ fn train_blocks_say_what_to_write() {
     );
 }
 
+/// Sizes that are equal by chance hide a missing `.T`, but the names of the
+/// axes show it.
+#[test]
+fn a_square_matrix_does_not_hide_a_missing_transpose() {
+    let warnings = |body: &str| -> Vec<String> {
+        let src = format!(
+            "const V = 4;\nconst C = 4;\nconst B = 2;\nconst T = 3;\n\
+             model M {{ param wte: f32[V, C] = ones; param rot: f32[C, C] = ones; param l: f32[4, 4] = ones; }}\n\
+             fn f(m: M, idx: i32[B, T]) -> f32[B, T, V] {{ var x = m.wte[idx]; for l in 0..2 {{ x = tanh(x); }} return {body}; }}\n\
+             optimizer SGD(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}\n\
+             train run {{ model M; data d = tokens(\"d.bin\", B, T); optimizer SGD(lr = 0.1);\n\
+             loss mean(cross_entropy(f(model, batch.idx), batch.tgt)); }}"
+        );
+        let m = compile(&src).unwrap_or_else(|e| panic!("{}", render_all(&e, "t.frugl", &src)));
+        (m.warnings.iter().map(|d| d.message.clone()))
+            .filter(|w| w.starts_with("`@`"))
+            .collect()
+    };
+    for body in ["x @ m.wte", "x @ m.rot @ m.wte"] {
+        let want = "`@` sums over `C` and `V`, which are both 4, did you mean `m.wte.T`?";
+        assert_eq!(warnings(body), [want], "{body}");
+    }
+    let want = "`@` sums over `V` and `C`, which are both 4, did you mean `m.wte`?";
+    assert_eq!(warnings("(m.wte.T @ x.T).T"), [want]);
+    // One name on both sides, or an axis without a name, says nothing.
+    for body in ["x @ m.wte.T", "x @ m.rot", "x @ m.l", "(m.wte @ x.T).T"] {
+        assert!(warnings(body).is_empty(), "{body}: {:?}", warnings(body));
+    }
+}
+
 /// A param that the loss does not depend on compiles with a warning, unless
 /// it is frozen.
 #[test]

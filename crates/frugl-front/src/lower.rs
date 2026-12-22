@@ -114,6 +114,7 @@ pub(crate) struct Lowerer<'a> {
     pub image: Option<usize>,
     /// The sizes that name the axes of values in errors.
     written: Written,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// The f32 fields of a batch that are inputs only once the loss reads
@@ -151,6 +152,7 @@ impl<'a> Lowerer<'a> {
             lazy: Vec::new(),
             image: None,
             written: Written::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -672,6 +674,7 @@ impl<'a> Lowerer<'a> {
                 ),
             );
         }
+        self.square(l, r, (a, ta), (b, tb), span);
         let (ba, bb) = (&sa.shape[..ra - 2], &sb.shape[..rb - 2]);
         let (a, b) = if ba == bb || ba.is_empty() || bb.is_empty() {
             (a, b)
@@ -691,6 +694,46 @@ impl<'a> Lowerer<'a> {
         };
         self.emit(Op::MatMul { ta, tb }, &[a, b], None, span)
             .map(Val::Tensor)
+    }
+
+    /// Warns of a `.T` that is missing or too many in `l @ r` where a square
+    /// matrix hides it from the check of the sizes. The names of the axes
+    /// show it: `@` sums over two names, and with the `.T` over one.
+    fn square(&mut self, l: &Expr, r: &Expr, a: (NodeId, bool), b: (NodeId, bool), span: Span) {
+        let rank = |n: NodeId| self.ty(n).rank();
+        let (la, lb) = (rank(a.0) - 1, rank(b.0) - 1);
+        let (ka, kb) = (la - usize::from(a.1), lb - usize::from(!b.1));
+        // The other of the last two axes.
+        let (oa, ob) = (2 * la - 1 - ka, 2 * lb - 1 - kb);
+        let square = |n: NodeId, k: usize| {
+            let s = &self.ty(n).shape;
+            s[k] == s[k - 1]
+        };
+        let (sa, sb) = (square(a.0, la), square(b.0, lb));
+        if !sa && !sb {
+            return;
+        }
+        let name = |n: NodeId, k: usize| axes::name(&self.g, &self.written, n, k);
+        let (Some(p), Some(q)) = (name(a.0, ka), name(b.0, kb)) else {
+            return;
+        };
+        if p == q {
+            return;
+        }
+        let write = match () {
+            _ if sb && name(b.0, ob).as_ref() == Some(&p) => flipped(r),
+            _ if sa && name(a.0, oa).as_ref() == Some(&q) => flipped(l),
+            _ => return,
+        };
+        let size = self.ty(a.0).shape[ka];
+        let msg = format!(
+            "`@` sums over `{p}` and `{q}`, which are both {size}, did you mean `{write}`?"
+        );
+        let d = Diagnostic::new(span, msg);
+        // A loop or a second call lowers the same `@` again.
+        if !self.warnings.contains(&d) {
+            self.warnings.push(d);
+        }
     }
 
     fn field(&mut self, v: Val, vspan: Span, name: &Ident, span: Span) -> R<Val> {

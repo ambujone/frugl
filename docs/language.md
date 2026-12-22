@@ -385,6 +385,10 @@ shared across the other side's batch. `x.T` swaps the last two axes, at any
 rank. As an operand of `@` it costs nothing: the compiler sets a flag on
 the matmul and makes no transposed copy.
 
+If two constants have the same value, a square param such as `f32[Vp, C]`
+fits with and without its `.T`. `frugl train` and `frugl check` warn you when
+the names of the axes say that a `.T` is missing or too many.
+
 ```
 fn scores(q: f32[8, 4, 16, 8], k: f32[8, 4, 16, 8]) -> f32[8, 4, 16, 16] {
   return q @ k.T * (1.0 / sqrt(8));
