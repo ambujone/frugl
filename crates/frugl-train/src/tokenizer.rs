@@ -1016,6 +1016,10 @@ impl Normalizer {
     }
 }
 
+/// The most tokens that a `TemplateProcessing` puts around a text. Models
+/// have one or two.
+const MOST_AROUND: usize = 1024;
+
 /// The tokens that the post-processor `p` of a `tokenizer.json` puts
 /// before and after a single text, or its type if frugl does not know it.
 /// The tokens are below `n`.
@@ -1060,6 +1064,11 @@ fn post_processor(p: Option<&Json>, n: usize) -> Result<(Vec<u32>, Vec<u32>), St
                 let Some(Json::Arr(ids)) = ids.and_then(|t| t.get("ids")) else {
                     return Err(unknown());
                 };
+                // A token of a few bytes can stand for a long list, so a
+                // small file could ask for more than fits in memory.
+                if before.len() + after.len() + ids.len() > MOST_AROUND {
+                    return Err(format!("{kind} with more than {MOST_AROUND} tokens"));
+                }
                 for id in ids {
                     let id = id.as_u64().filter(|&id| id < n as u64);
                     let id = id.ok_or_else(unknown)? as u32;
@@ -2712,7 +2721,13 @@ mod tests {
                 "trim_offsets": false, "use_regex": true}}, {bos}]}}"#
         );
         let roberta = r#"{"type": "RobertaProcessing", "sep": ["</s>", 2], "cls": ["<s>", 0]}"#;
-        let cases: [(&str, &[u32], Option<&str>); 7] = [
+        let many = template(&[&vec![token("0"); MOST_AROUND + 1].join(", "), text]);
+        let cases: [(&str, &[u32], Option<&str>); 8] = [
+            (
+                &many,
+                &[0, 7],
+                Some("TemplateProcessing with more than 1024 tokens"),
+            ),
             ("null", &[7], None),
             (
                 r#"{"type": "ByteLevel", "trim_offsets": false}"#,
