@@ -361,6 +361,11 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         // One line may name a source twice, as it always could.
         sources.extend(line);
     }
+    // The batch sizes as the first source writes them.
+    let sizes: Vec<&Expr> = match &sources[0].1.kind {
+        ExprKind::Call(_, args) => args.iter().skip(1).map(|a| &a.value).collect(),
+        _ => Vec::new(),
+    };
     let mut files = Vec::new();
     let mut shape: Option<(Vec<usize>, Span)> = None;
     let mut answers: Option<(Option<String>, Span)> = None;
@@ -396,6 +401,9 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     lw.image = shape.get(2).copied();
     let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
     let tgt = lw.input("tgt", TensorType::new(DType::I32, bt.clone()), data.span)?;
+    for n in [idx, tgt] {
+        lw.write_sizes(n, 0, &sizes[..2]);
+    }
     lw.bind("model", Val::Model(mi), Binding::Train);
     lw.bind(
         "batch",
