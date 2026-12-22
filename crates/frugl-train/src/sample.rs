@@ -374,12 +374,12 @@ impl Trainer {
             }
             // A row without a prompt reads one token and is never live.
             let spare = &tokens[0][..1];
-            let windows: Vec<&[u32]> = (0..rows)
-                .map(|r| tokens.get(r).map_or(spare, |k| &k[first[r]..]))
+            let windows: Vec<(&[u32], usize)> = (0..rows)
+                .map(|r| (tokens.get(r).map_or(spare, |k| &k[first[r]..]), 0))
                 .collect();
             let mut feeds: Vec<(u32, usize)> = windows
                 .iter()
-                .map(|w| (w[w.len() - 1], w.len() - 1))
+                .map(|(w, _)| (w[w.len() - 1], w.len() - 1))
                 .collect();
             let mut out = logits(Feeds::Windows(&windows))?;
             loop {
@@ -428,7 +428,7 @@ impl Trainer {
         each: &mut Each,
     ) -> Result<(), String> {
         let mut row = |feeds: Feeds| match feeds {
-            Feeds::Windows(w) => logits.logits(Feed::Window(w[0], 0)),
+            Feeds::Windows(w) => logits.logits(Feed::Window(w[0].0, w[0].1)),
             Feeds::Next(n) => logits.logits(Feed::Next(n[0].0, n[0].1)),
         };
         self.decode_rows(s, 1, &mut row, each)
@@ -686,7 +686,7 @@ fn sampling_graphs<'a>(fwd: &'a Graph, kv: &'a Result<Kv, String>) -> Vec<(Strin
 /// `weights`. The forward graph counts too, so that a param that the
 /// prefill gathers a chunk of, such as a position embedding, stays bf16
 /// as the forward graph reads it.
-fn stored_dtypes(fwd: &Graph, kv: &Result<Kv, String>, weights: Weights) -> Vec<DType> {
+pub(crate) fn stored_dtypes(fwd: &Graph, kv: &Result<Kv, String>, weights: Weights) -> Vec<DType> {
     let mut graphs: Vec<&Graph> = sampling_graphs(fwd, kv).into_iter().map(|g| g.1).collect();
     graphs.push(fwd);
     weights.dtypes(&graphs)
@@ -923,9 +923,10 @@ pub type Logits<'a> = dyn Predict + 'a;
 /// of its rows.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum Feeds<'a> {
-    /// For each row, at most `T` tokens, from position 0. The model keeps
-    /// what it computed for them in the row's KV cache.
-    Windows(&'a [&'a [u32]]),
+    /// For each row, at most `T` tokens from position 0, of which the
+    /// row's KV cache holds the first so many. The row reads the others,
+    /// at least one, and keeps what it computed for them in its cache.
+    Windows(&'a [(&'a [u32], usize)]),
     /// For each row, one token and its position, after the tokens that
     /// the row was fed before. Rows can be at different positions.
     Next(&'a [(u32, usize)]),

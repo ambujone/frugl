@@ -193,8 +193,8 @@ pub fn row_scores(
     for (k, group) in sorted.chunks(rows).enumerate() {
         // A row without an item reads the first token of the first window.
         let spare = &group[0].0[..1];
-        let windows: Vec<&[u32]> = (0..rows)
-            .map(|r| group.get(r).map_or(spare, |g| g.0))
+        let windows: Vec<(&[u32], usize)> = (0..rows)
+            .map(|r| (group.get(r).map_or(spare, |g| g.0), 0))
             .collect();
         let row = |all: &[f64], r: usize| -> Vec<f64> {
             let width = all.len() / rows;
@@ -521,7 +521,7 @@ mod tests {
         // In rows of a model, two at a time, with a row left over.
         let mut rows = |feeds: Feeds| -> Result<Vec<f64>, String> {
             let lasts: Vec<u32> = match feeds {
-                Feeds::Windows(w) => w.iter().map(|w| *w.last().unwrap()).collect(),
+                Feeds::Windows(w) => w.iter().map(|(w, _)| *w.last().unwrap()).collect(),
                 Feeds::Next(n) => n.iter().map(|x| x.0).collect(),
             };
             let mut out = Vec::new();
