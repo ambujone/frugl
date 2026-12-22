@@ -291,6 +291,72 @@ fn concat_arguments() {
 }
 
 #[test]
+fn conv2d_arguments() {
+    let f = |body: &str| {
+        format!(
+            "fn f(x: f32[2, 3, 8, 6], w: f32[4, 3, 3, 3], b: f32[4], g: f32[2, 8, 6]) {{ return {body}; }}"
+        )
+    };
+    compile(&f("conv2d(x, w)")).unwrap();
+    compile(&f("x.conv2d(w, b, stride = 2, padding = 1)")).unwrap();
+    fails(
+        &f("conv2d(g, w)"),
+        "g, w",
+        "`conv2d` needs images of shape [N, C, H, W], got f32[2,8,6]: for one channel write `reshape(x, 2, 1, 8, 6)`",
+    );
+    fails(
+        &f("conv2d(x, g)"),
+        "g); }",
+        "`conv2d` needs a weight of shape [O, C, KH, KW], got f32[2,8,6]",
+    );
+    fails(
+        &f("conv2d(x, w[:, :2])"),
+        "w[:, :2]",
+        "the images f32[2,3,8,6] have 3 channels and the weight f32[4,2,3,3] reads 2: a weight for these images is [4, 3, 3, 3]",
+    );
+    fails(
+        &f("conv2d(permute(x, 0, 2, 3, 1), w)"),
+        "w); }",
+        "the images f32[2,8,6,3] have 8 channels and the weight f32[4,3,3,3] reads 3. If the channels of the images come last, write `permute(x, 0, 3, 1, 2)`",
+    );
+    fails(
+        &f("conv2d(x, w as bf16)"),
+        "w as bf16",
+        "dtype mismatch in `conv2d`: f32[2,3,8,6] and bf16[4,3,3,3], convert one with `as`",
+    );
+    fails(
+        &f("conv2d(x[:, :, :1], w)"),
+        "conv2d(x[:, :, :1], w)",
+        "the filter of 3 x 3 is larger than the image of 1 x 6 with padding = 0: use a smaller filter or padding = 1",
+    );
+    fails(
+        &f("conv2d(x, w, b[1:])"),
+        "b[1:]",
+        "the bias of `conv2d` has one number for each of the 4 output channels, f32[4], got f32[3]",
+    );
+    fails(
+        &f("conv2d(x, w, stride = 0)"),
+        "0); }",
+        "stride = 0 must be at least 1",
+    );
+    fails(
+        &f("conv2d(x, w, padding = -1)"),
+        "-1",
+        "padding = -1 must be at least 0",
+    );
+    fails(
+        &f("conv2d(x, w, dilation = 2)"),
+        "dilation",
+        "`conv2d` has no argument named `dilation`",
+    );
+    fails(
+        "optimizer O(lr: f32) { step(p, g, t) { p = conv2d(p, g); } }",
+        "conv2d",
+        "`conv2d` cannot be used in `step`",
+    );
+}
+
+#[test]
 fn shift_and_decay_arguments() {
     let f = |body: &str| {
         format!(

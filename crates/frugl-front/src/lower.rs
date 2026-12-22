@@ -1416,7 +1416,7 @@ impl<'a> Lowerer<'a> {
                     .map(Val::Tensor)
             }
             "concat" => self.concat(f, args, span),
-            "shift" | "decay_mul" | "decay_solve" if self.phase == Phase::Update => {
+            "shift" | "decay_mul" | "decay_solve" | "conv2d" if self.phase == Phase::Update => {
                 err(f.span, format!("`{name}` cannot be used in `step`"))
             }
             "shift" => {
@@ -1491,6 +1491,7 @@ impl<'a> Lowerer<'a> {
                 };
                 self.emit(op, &xs, None, span).map(Val::Tensor)
             }
+            "conv2d" => self.conv2d(f, args, span),
             "arange" => {
                 self.arity(f, args, 1, 1, &[])?;
                 let n = self.dim(pos[0])?;
@@ -1515,6 +1516,101 @@ impl<'a> Lowerer<'a> {
                 crate::check::unknown_fn(name, self.cx.fns.keys().copied()),
             ),
         }
+    }
+
+    /// `conv2d(x, w, b, stride = S, padding = P)`. The bias `b` and both
+    /// numbers are optional. The padding is a pad of its own, so the op
+    /// itself has none, and the bias is an add.
+    fn conv2d(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        self.arity(f, args, 2, 3, &["stride", "padding"])?;
+        let pos: Vec<&Expr> = (args.iter().filter(|a| a.name.is_none()))
+            .map(|a| a.value)
+            .collect();
+        let mut x = self.float_tensor(pos[0], "`conv2d`")?;
+        let w = self.float_tensor(pos[1], "`conv2d`")?;
+        let (xt, wt) = (self.ty(x).clone(), self.ty(w).clone());
+        let [n, c, h, width] = xt.shape[..] else {
+            let hint = match xt.shape[..] {
+                [n, h, w] => format!(": for one channel write `reshape(x, {n}, 1, {h}, {w})`"),
+                _ => String::new(),
+            };
+            return err(
+                pos[0].span,
+                format!("`conv2d` needs images of shape [N, C, H, W], got {xt}{hint}"),
+            );
+        };
+        let [o, wc, kh, kw] = wt.shape[..] else {
+            return err(
+                pos[1].span,
+                format!("`conv2d` needs a weight of shape [O, C, KH, KW], got {wt}"),
+            );
+        };
+        if wt.dtype != xt.dtype {
+            return err(
+                pos[1].span,
+                format!("dtype mismatch in `conv2d`: {xt} and {wt}, convert one with `as`"),
+            );
+        }
+        if wc != c {
+            let hint = match xt.shape[3] == wc {
+                true => ". If the channels of the images come last, write `permute(x, 0, 3, 1, 2)`"
+                    .into(),
+                false => format!(": a weight for these images is [{o}, {c}, {kh}, {kw}]"),
+            };
+            return err(
+                pos[1].span,
+                format!("the images {xt} have {c} channels and the weight {wt} reads {wc}{hint}"),
+            );
+        }
+        let mut number = |name: &str, least: i64| {
+            let given = args.iter().find(|a| a.name.is_some_and(|n| n.name == name));
+            let Some(a) = given else {
+                return Ok(least as usize);
+            };
+            match self.int(a.value)? {
+                v if v >= least => Ok(v as usize),
+                v => err(
+                    a.value.span,
+                    format!("{name} = {v} must be at least {least}"),
+                ),
+            }
+        };
+        let (stride, pad) = (number("stride", 1)?, number("padding", 0)?);
+        let both = pad.saturating_mul(2);
+        let padded = [n, c, h.saturating_add(both), width.saturating_add(both)];
+        let short = (kh.saturating_sub(h)).max(kw.saturating_sub(width));
+        if short > both {
+            return err(
+                span,
+                format!(
+                    "the filter of {kh} x {kw} is larger than the image of {h} x {width} with padding = {pad}: use a smaller filter or padding = {}",
+                    short.div_ceil(2)
+                ),
+            );
+        }
+        if pad > 0 {
+            let start = vec![0, 0, pad, pad];
+            x = self.emit(Op::Pad { start }, &[x], Some(xt.with_shape(padded)), span)?;
+        }
+        let y = self.emit(Op::Conv2d { stride }, &[x, w], None, span)?;
+        let Some(e) = pos.get(2) else {
+            return Ok(Val::Tensor(y));
+        };
+        let b = self.float_tensor(e, "`conv2d`")?;
+        let (yt, bt) = (self.ty(y).clone(), self.ty(b).clone());
+        if bt != yt.with_shape([o]) {
+            return err(
+                e.span,
+                format!(
+                    "the bias of `conv2d` has one number for each of the {o} output channels, {}, got {bt}",
+                    yt.with_shape([o])
+                ),
+            );
+        }
+        let b = self.emit(Op::Reshape, &[b], Some(yt.with_shape([o, 1, 1])), span)?;
+        let b = self.broadcast_to(b, &yt.shape, span)?;
+        self.emit(Op::Binary(BinaryOp::Add), &[y, b], None, span)
+            .map(Val::Tensor)
     }
 
     /// `concat(a, b, ..., axis)` joins two or more tensors along one axis.
