@@ -31,11 +31,21 @@ mod tune;
 #[cfg(windows)]
 mod windows;
 
+/// The page for coding agents, for `frugl skill`.
+const SKILL: &str = include_str!("../../../docs/skills/frugl/SKILL.md");
+
+/// The line for the AGENTS.md or CLAUDE.md of a project.
+const AGENTS_LINE: &str = "To make a small AI model that sorts texts, pulls out fields or \
+                           answers questions use frugl. Run `frugl skill` first and follow it.";
+
 const USAGE: &str = "\
 usage:
+  Coding agents: run `frugl skill` first and follow what it prints
   frugl help, frugl --help     print this help
   frugl version, frugl --version
                                print the version
+  frugl skill                  print the page for coding agents: from a
+                               data file to a trained and scored model
   frugl app [options]          open a page in the browser that trains a
                                small model on your own examples, on this
                                computer
@@ -584,6 +594,7 @@ options for export:
 const SHORT_USAGE: &str = "\
 usage: frugl COMMAND FILE [options]
 commands:
+  skill    print how a coding agent makes a model: agents read this first
   app      train a small model on your own examples in the browser
   check    check a .frugl program or a .fgir graph
   train    train a program, `frugl status` says how a run is doing
@@ -675,6 +686,15 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args[0] == "status" {
         return status::command(&args[1..]);
+    }
+    if args[0] == "skill" {
+        return match &args[1..] {
+            [] => {
+                print!("{SKILL}");
+                Ok(())
+            }
+            _ => Err("skill takes no options. It prints the page for coding agents".into()),
+        };
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
@@ -1124,10 +1144,10 @@ fn parts(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 22] = [
-    "help", "version", "app", "parts", "check", "lower", "print", "grad", "run", "plan", "build",
-    "train", "status", "sample", "score", "chat", "serve", "export", "encode", "new", "fit",
-    "download",
+const COMMANDS: [&str; 23] = [
+    "help", "version", "skill", "app", "parts", "check", "lower", "print", "grad", "run", "plan",
+    "build", "train", "status", "sample", "score", "chat", "serve", "export", "encode", "new",
+    "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.

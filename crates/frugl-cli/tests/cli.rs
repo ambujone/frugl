@@ -72,7 +72,7 @@ fn command_help_prints_its_options() {
     );
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "score",
-        "export", "encode", "new", "fit", "download", "app",
+        "export", "encode", "new", "fit", "download", "app", "skill",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");
@@ -106,6 +106,30 @@ fn version_prints_version_and_succeeds() {
     }
 }
 
+/// `frugl skill` prints the page for coding agents as it is in the docs, and
+/// the first lines of the help name it.
+#[test]
+fn skill_prints_the_page_for_agents() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let page = read("docs/skills/frugl/SKILL.md");
+    assert_eq!(stdout(frugl(&["skill"])), page);
+    assert!(!frugl(&["skill", "x"]).status.success());
+    let help = stdout(frugl(&["help"]));
+    let line = help.lines().nth(1).unwrap();
+    assert!(
+        line.contains("Coding agents") && line.contains("`frugl skill`"),
+        "{line}"
+    );
+    // Agents load a skill by its description, of at most 1,024 characters.
+    let about = page.lines().find_map(|l| l.strip_prefix("description: "));
+    let about = about.unwrap();
+    assert!(about.chars().count() < 1024 && !about.contains(": "));
+    for word in ["sort", "classify", "extract", "fields", "questions"] {
+        assert!(about.contains(word), "{word}");
+    }
+}
+
 /// Plain `frugl` lists the commands and says where the options are.
 #[test]
 fn no_command_lists_the_commands() {
@@ -124,7 +148,7 @@ fn no_command_lists_the_commands() {
         ),
         "{stderr}"
     );
-    assert!(stderr.lines().count() < 15, "{stderr}");
+    assert!(stderr.lines().count() < 20, "{stderr}");
 }
 
 /// An unknown command gets a short error with the closest command, not
@@ -5414,6 +5438,11 @@ fn new_job_labels_trains_and_answers() {
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
     }
+    let line = "\n".to_string() + said.lines().last().unwrap() + "\n";
+    assert!(line.contains("`frugl skill`"), "{said}");
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = std::fs::read_to_string(readme).unwrap();
+    assert!(readme.replace('\r', "").contains(&line), "{line}");
     let score = command_of(&said, "score");
     assert_eq!(
         score,

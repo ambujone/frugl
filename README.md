@@ -147,11 +147,22 @@ coding agent. It needs Node.js:
 npx skills add ambujone/frugl
 ```
 
+Or put this line in the `AGENTS.md` or `CLAUDE.md` of your project:
+
+```
+To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.
+```
+
 Ask your agent: "Make me a small AI that answers the questions in questions.csv."
 It trains the AI on your computer, asks it every question and shows you the wrong
 answers. With 24 questions the training took 15 seconds on a MacBook Air and every answer
 was right. This tiny AI knows only the questions in your file. For questions in other
 words ask your agent to teach a small open model.
+
+It can also learn to sort your support tickets or pull the fields out of your
+receipts from a table with examples. Then your agent tests it on rows that it never
+saw. It shows you how many are right and how many you get right by always giving the
+most common answer.
 
 The training sends your data nowhere, but the company behind your agent gets what the
 agent reads.
