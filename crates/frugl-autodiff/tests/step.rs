@@ -462,3 +462,39 @@ fn a_table_with_too_many_rows_for_layers_is_not_split() {
         assert_eq!(step.grads.len(), 1);
     }
 }
+
+/// Each tensor of the forward graph is small enough, but the gradient of the
+/// shared operand has a matrix for every batch before they are added up.
+#[test]
+fn a_gradient_too_large_for_a_tensor_is_an_error() {
+    let n = 1usize << 21;
+    let batched = format!("f32[{n},1,{n}]");
+    let cases = [
+        (
+            format!("f32[{n},{n}]"),
+            format!("f32[{n},{n},1]"),
+            format!("matmul(%a, %b) : f32[{n},{n},1]"),
+        ),
+        (
+            format!("f32[{n},{n},1]"),
+            format!("f32[{n},{n}]"),
+            format!("matmul(%a, %b, ta) : {batched}"),
+        ),
+    ];
+    for (a, b, y) in cases {
+        let g = text::parse(&format!(
+            "param a: {a} = zeros\nparam b: {b} = zeros\n%a = param(a) : {a}\n\
+             %b = param(b) : {b}\n%y = {y}\n%l = reduce_sum(%y, axes=[0,1,2]) : f32[]\n\
+             output loss = %l\n"
+        ))
+        .unwrap();
+        let e = build_step(&g, "loss", Optimizer::Sgd).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "%2: the gradient of a matmul operand for every batch: f32[{n},{n},{n}] is \
+                 too large: a tensor has at most 2^60 elements"
+            )
+        );
+    }
+}
