@@ -1611,6 +1611,55 @@ tokens, 128 here, so a chat with the tuned model holds a few short
 exchanges before it leaves out the oldest. A larger `T` makes each step
 slower, since every row is that long.
 
+### Did it learn?
+
+`frugl score` asks the trained model the questions of `val.jsonl`, which it
+did not train on, and counts its right answers:
+
+```
+frugl score job.frugl --load learned.safetensors
+```
+
+```
+49 of 54 right
+always "play": 8 of 54
+untrained model: 0 of 54
+Most frequent mistakes, as right answer -> given answer:
+  question -> news: 1
+  news -> question: 1
+  question -> calendar: 1
+  email -> question: 1
+  play -> home: 1
+It learned: 41 more right than always answering "play" and 49 more right than the model before training.
+```
+
+That is SmolLM2-135M-Instruct after 200 steps with `--lora 16` on 200 of the
+[254 requests](../examples/requests) to a home assistant. The other 54 were its
+test. It is one run with one seed.
+
+- `always` is the count of a model that gives the most common answer of
+  `train.jsonl` to everything. If yours is not clearly better it has not learned
+  the job. `frugl score` says so.
+- `untrained model` is the model before your training. `--no-untrained` leaves
+  it out and takes about half the time.
+- An answer is right if it is the same as in the file but for capitals, the
+  spaces around it and a period at its end. JSON objects are compared by their
+  values and each field also gets a count of its own.
+- Questions that are also in the training file get a warning and a count without
+  them. A question that is too long for the model counts as wrong and is named
+  with its line.
+- If most right answers are sentences you see the first five to read, as the same
+  answer in other words counts as wrong.
+- `--test FILE` takes other questions and `-o FILE` writes every question with its
+  answers as JSON lines.
+
+A tiny model that learned from [`lines`](from-questions-to-chat.md) is scored
+the same way with a `.txt` file. If its program keeps no lines back it is asked the
+lines it trained on. That shows if it learned its file and says nothing on other
+questions. A program that learned running text with `tokens` has no right answers.
+For that `frugl score` prints the loss on its `val` text next to the loss of a
+table that guesses each letter from the one before it.
+
 ### Teach a model facts from your own text
 
 The pirate learns a style and 100 steps are enough for that. Facts need more. These
