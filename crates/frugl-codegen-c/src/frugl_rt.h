@@ -634,8 +634,14 @@ static inline double frugl_rng_normal(frugl_rng *r)
  * Each element of C is accumulated in increasing k from 0 (or from
  * beta * C), one multiply and one add per k, so with alpha = 1 and beta = 0
  * the result equals a naive sequential dot product. It does not depend on
- * the tiles or the thread count. */
+ * the tiles or the thread count. FRUGL_MC must be a multiple of FRUGL_MR.
+ *
+ * A build for another processor may define FRUGL_MR to keep fewer rows of C
+ * in registers, and FRUGL_GEMM_KERNEL as a function that adds the products
+ * itself, such as with an instruction that C has no name for. */
+#if !defined(FRUGL_MR)
 #define FRUGL_MR 6
+#endif
 #define FRUGL_NR 8
 #define FRUGL_KC 256
 #define FRUGL_MC 60
@@ -733,10 +739,14 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
             }
             acc[r][jj] = v;
         }
+#if defined(FRUGL_GEMM_KERNEL)
+    FRUGL_GEMM_KERNEL(kc, ap, bp, acc);
+#else
     for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR)
         FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
             FRUGL_UNROLL for (jj = 0; jj < FRUGL_NR; jj++)
                 acc[r][jj] = acc[r][jj] + ap[r] * bp[jj];
+#endif
     for (r = 0; r < mr; r++)
         for (jj = 0; jj < nr; jj++)
             c[(ptrdiff_t)r * g->ldc + jj] = acc[r][jj];
