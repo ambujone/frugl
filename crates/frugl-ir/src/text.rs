@@ -350,6 +350,13 @@ fn lex(src: &str) -> Result<Vec<(Tok, u32, u32)>, ParseError> {
     Ok(out)
 }
 
+/// The token `k` after the one at `pos`. Past the end it is the last token,
+/// which marks the end of input, so a lookahead is safe in a file that is cut
+/// anywhere. The parser of `.frugl` files uses it too.
+pub fn peek_at<T>(toks: &[T], pos: usize, k: usize) -> &T {
+    &toks[(pos + k).min(toks.len() - 1)]
+}
+
 struct Parser {
     toks: Vec<(Tok, u32, u32)>,
     pos: usize,
@@ -359,11 +366,15 @@ type PResult<T> = Result<T, ParseError>;
 
 impl Parser {
     fn peek(&self) -> &Tok {
-        &self.toks[self.pos].0
+        self.peek_at(0)
+    }
+
+    fn peek_at(&self, k: usize) -> &Tok {
+        &peek_at(&self.toks, self.pos, k).0
     }
 
     fn error<T>(&self, message: impl Into<String>) -> PResult<T> {
-        let (_, line, col) = self.toks[self.pos];
+        let (_, line, col) = *peek_at(&self.toks, self.pos, 0);
         Err(ParseError {
             line,
             col,
@@ -372,7 +383,7 @@ impl Parser {
     }
 
     fn bump(&mut self) -> Tok {
-        let t = self.toks[self.pos].0.clone();
+        let t = self.peek().clone();
         if t != Tok::Eof {
             self.pos += 1;
         }
@@ -488,13 +499,11 @@ impl Parser {
         }
         self.pos += 1;
         self.expect('(')?;
-        match self.bump() {
+        match self.peek().clone() {
             Tok::Str(s) => o.scope = s,
-            t => {
-                self.pos -= 1;
-                return self.error(format!("expected a scope string, found {t}"));
-            }
+            t => return self.error(format!("expected a scope string, found {t}")),
         }
+        self.pos += 1;
         while self.eat(',') {
             match self.ident()?.as_str() {
                 "layer" => {
@@ -513,10 +522,10 @@ impl Parser {
                     let file = self.usize()? as u32;
                     self.expect(':')?;
                     let lo = self.usize()? as u32;
-                    if self.bump() != Tok::DotDot {
-                        self.pos -= 1;
+                    if *self.peek() != Tok::DotDot {
                         return self.error("expected `..` in span");
                     }
+                    self.pos += 1;
                     let hi = self.usize()? as u32;
                     o.span = Some(Span { file, lo, hi });
                 }
@@ -556,7 +565,7 @@ pub fn parse(src: &str) -> Result<Graph, ParseError> {
                     p.expect(':')?;
                     let ty = p.ty()?;
                     p.expect('=')?;
-                    let source = match (p.peek().clone(), &p.toks[p.pos + 1].0) {
+                    let source = match (p.peek().clone(), p.peek_at(1)) {
                         (Tok::Ident(parent), Tok::Punct('['))
                             if !matches!(parent.as_str(), "zeros" | "ones" | "normal") =>
                         {

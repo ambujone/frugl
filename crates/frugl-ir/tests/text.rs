@@ -291,3 +291,22 @@ fn shape_rules() {
     );
     assert!(infer_type(&Op::Reshape, &[&f(&[2, 3])], None).is_err());
 }
+
+#[test]
+fn a_cut_file_never_panics() {
+    let e = parse_err("param w: f32[2] =");
+    assert_eq!(e, "1:18: expected a name, found end of input");
+    let e = parse_err("scalar a\n%a = scalar(a) : f32[] loc(");
+    assert_eq!(e, "2:28: expected a scope string, found end of input");
+    let e = parse_err("scalar a\n%a = scalar(a) : f32[] loc(\"s\", span=0:1");
+    assert_eq!(e, "2:41: expected `..` in span");
+    // Cuts at every character are also cuts at every token.
+    for src in [ALL_OPS, MLP] {
+        let lines = src.lines().count() as u32;
+        for (end, _) in src.char_indices() {
+            if let Err(e) = text::parse(&src[..end]) {
+                assert!((1..=lines).contains(&e.line), "cut at {end}: {e}");
+            }
+        }
+    }
+}
