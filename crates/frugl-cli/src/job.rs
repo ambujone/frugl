@@ -887,7 +887,7 @@ fn report(o: &Options, next: &Next) {
     println!("  frugl score {program} --load {saved}{tokenizer}");
     let agents = format!(
         "\nWork with a coding agent? Put this line in your AGENTS.md or CLAUDE.md:\n{}",
-        crate::AGENTS_LINE
+        crate::skill::AGENTS_LINE
     );
     if !next.answers {
         println!("Then let it write:");

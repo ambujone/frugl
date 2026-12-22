@@ -28,17 +28,11 @@ mod right;
 mod score;
 mod serve;
 mod sha256;
+mod skill;
 mod status;
 mod tune;
 #[cfg(windows)]
 mod windows;
-
-/// The page for coding agents, for `frugl skill`.
-const SKILL: &str = include_str!("../../../docs/skills/frugl/SKILL.md");
-
-/// The line for the AGENTS.md or CLAUDE.md of a project.
-const AGENTS_LINE: &str = "To make a small AI model that sorts texts, pulls out fields or \
-                           answers questions use frugl. Run `frugl skill` first and follow it.";
 
 /// Training frees the params it starts from once they are in the step's
 /// arena. This gives their memory back to the system.
@@ -119,13 +113,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return status::command(&args[1..]);
     }
     if args[0] == "skill" {
-        return match &args[1..] {
-            [] => {
-                print!("{SKILL}");
-                Ok(())
-            }
-            _ => Err("skill takes no options. It prints the page for coding agents".into()),
-        };
+        return skill::command(&args[1..]);
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
