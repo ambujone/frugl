@@ -8,10 +8,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: *pages
+  # The full macOS suite alone, by hand on any branch or tag:
+  # gh workflow run test.yml --ref main
+  workflow_dispatch:
 
-# A new push to a pull request cancels the run of its old commit.
+# A new push to a pull request cancels the run of its old commit. A run by hand
+# has its own group, so that a push to main does not cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -22,16 +26,19 @@ jobs:
   test:
     strategy:
       fail-fast: false
-      matrix:
-        # Linux and Windows run a share of the tests in each of six jobs.
-        # macOS runs them in one job because free macOS runners are scarce,
-        # and a second job often waited for one until GitHub cancelled it.
-        # A draft runs on Linux alone, which leaves the runners to the pull
-        # requests that are ready. Marking it ready runs the rest.
-        os: ${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-        part: [1, 2, 3, 4, 5, 6]
-        parts: [6]
-        include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"os":"macos-latest","part":1,"parts":1}]') }}
+      # Linux and Windows run a share of the tests in each of six jobs.
+      # macOS runs them in one job because free macOS runners are scarce,
+      # and a second job often waited for one until GitHub cancelled it.
+      # A draft runs on Linux alone, which leaves the runners to the pull
+      # requests that are ready. Marking it ready runs the rest.
+      matrix: >-
+        ${{ fromJSON(
+          github.event_name == 'workflow_dispatch'
+            && '{"include":[{"os":"macos-latest","part":1,"parts":1}]}'
+          || github.event.pull_request.draft
+            && '{"os":["ubuntu-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
+          || '{"os":["ubuntu-latest","windows-latest"],"part":[1,2,3,4,5,6],"parts":[6],"include":[{"os":"macos-latest","part":1,"parts":1}]}'
+        ) }}
     runs-on: ${{ matrix.os }}
     env:
       MINGW: C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages
@@ -97,8 +104,8 @@ jobs:
         shell: bash
         env:
           FRUGL_REQUIRE_TOOLS: 1
-          # On a pull request macOS runs only the tests with Metal. The push
-          # to main runs all of them there.
+          # On a pull request macOS runs only the tests with Metal. Every other
+          # run has all of them there.
           ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
       # nextest does not run doc tests.
       - if: matrix.part == 5 || matrix.parts == 1
@@ -109,6 +116,7 @@ jobs:
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
   portable-gemm:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
