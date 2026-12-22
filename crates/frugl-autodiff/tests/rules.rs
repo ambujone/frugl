@@ -197,6 +197,26 @@ fn binary_ops() {
     );
 }
 
+/// `x^z` is 1 for `z` = 0 whatever `x` is, so its slope there is 0 and not
+/// the NaN of `0 * 0^-1`.
+#[test]
+fn pow_of_zero_to_the_zero_is_flat() {
+    let src = graph(
+        &[("a", "f32[4]"), ("b", "f32[4]")],
+        "%p = pow(%a, %b) : f32[4]\n%y = reduce_sum(%p, axes=[0]) : f32[]",
+    );
+    let mut g = text::parse(&src).unwrap();
+    let y = g.output("y").unwrap();
+    let d = grad(&mut g, y, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+    let mut env = Env::<f64>::new(&g, 1);
+    env.set(&g, "a", Tensor::from_f64([4], &[0.0, 0.0, 2.0, 3.0]))
+        .unwrap();
+    env.set(&g, "b", Tensor::from_f64([4], &[0.0, 1.0, 0.0, 2.0]))
+        .unwrap();
+    let vals = eval_nodes(&g, &env).unwrap();
+    assert_eq!(vals[d.index()].to_f64(), [0.0, 1.0, 0.0, 6.0]);
+}
+
 #[test]
 fn where_and_cast() {
     let ab = [("a", "f32[2,3]"), ("b", "f32[2,3]")];

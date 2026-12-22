@@ -292,13 +292,22 @@ fn binary(
             }
         }
         BinaryOp::Pow => {
-            // d/dx x^z = z * x^(z-1)
+            // d/dx x^z = z * x^(z-1), and 0 for z = 0 also at x = 0, where
+            // the product is 0 * inf.
             if want[0] {
                 let one = e.konst_like(1.0, z);
                 let zm1 = e.sub(z, one);
                 let p = e.bin(BinaryOp::Pow, x, zm1);
                 let s = e.mul(z, p);
-                out[0] = Some(e.mul(dy, s));
+                let d = e.mul(dy, s);
+                out[0] = Some(match e.g.node(z).op {
+                    Op::Const(c) if c != 0.0 => d,
+                    _ => {
+                        let zero = e.konst_like(0.0, z);
+                        let flat = e.bin(BinaryOp::Eq, z, zero);
+                        e.select(flat, zero, d)
+                    }
+                });
             }
             // d/dz x^z = y * ln(x), taken as 0 where x <= 0.
             if want[1] {
