@@ -2178,7 +2178,8 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
 }
 
 /// The file of a downloaded model says that it reads tokens when there is
-/// no tokenizer next to it.
+/// no tokenizer next to it. `check` and `plan` give the error of `train`.
+/// A model that learned characters may start a run on `lines`.
 #[test]
 fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-lines-{}", std::process::id()));
@@ -2213,10 +2214,28 @@ fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
         let what = "this model reads tokens and `lines` gives it characters\n";
         assert!(e.contains(what), "{weights}: {e}");
         assert!(e.contains("`frugl new --chat` writes"), "{weights}: {e}");
+        for args in [
+            &["check", &prog][..],
+            &["plan", &prog],
+            &["plan", &prog, "--sample"],
+        ] {
+            assert_eq!(fails(args), e, "{weights}: {args:?}");
+        }
         write(weights, "tokens(\"notes.txt\", B, T)");
         let e = fails(&["train", &prog, "--backend", "interp"]);
         let what = "learns from tokens and not from a .txt file";
         assert!(e.contains(what), "{weights}: {e}");
+    }
+
+    std::fs::write(path("tokenizer.json"), TOKENIZER_JSON).unwrap();
+    safetensors(
+        "own.safetensors",
+        r#"{"__metadata__": {"frugl.vocab": "97 98"}}"#,
+    );
+    write("own.safetensors", lines);
+    for cmd in ["check", "plan"] {
+        let out = frugl(&[cmd, &prog]);
+        assert!(out.status.success(), "{out:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
