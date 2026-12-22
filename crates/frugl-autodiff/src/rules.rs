@@ -130,7 +130,7 @@ pub(crate) fn vjp(
                 }
             });
         }
-        Op::MatMul { ta, tb } => matmul(e, a[0], a[1], *ta, *tb, dy, want, &mut out),
+        Op::MatMul { ta, tb } => matmul(e, a[0], a[1], *ta, *tb, dy, want, &mut out)?,
         Op::Gather { axis } => {
             let table = e.ty(a[0]);
             let op = Op::ScatterAdd {
@@ -512,7 +512,8 @@ fn sum_from(e: &mut Emit, x: NodeId, reverse: bool) -> NodeId {
 /// `op(a) @ op(b)` with `dc = d(a @ b)`:
 /// `d op(a) = dc @ op(b)^T` and `d op(b) = op(a)^T @ dc`, expressed with
 /// transpose flags so that no operand is transposed in memory. A rank-2
-/// operand shared across a batch gets the sum over the batch.
+/// operand shared across a batch gets the sum over the batch. Fails if the
+/// gradients of a shared operand for every batch are too large for a tensor.
 #[allow(clippy::too_many_arguments)]
 fn matmul(
     e: &mut Emit,
@@ -523,11 +524,18 @@ fn matmul(
     dc: NodeId,
     want: &[bool],
     out: &mut [Option<NodeId>],
-) {
+) -> Result<(), String> {
     let mm = |ta, tb| Op::MatMul { ta, tb };
     let (at, bt, ct) = (e.ty(a), e.ty(b), e.ty(dc));
     let batch = ct.rank() - 2;
+    let check = |t: &TensorType| {
+        let own = &t.shape[t.rank() - 2..];
+        let all = ct.with_shape([&ct.shape[..batch], own].concat());
+        let why = |m| format!("the gradient of a matmul operand for every batch: {m}");
+        all.check_size().map_err(why)
+    };
     if want[0] {
+        check(&at)?;
         let d = if ta {
             e.op(mm(tb, true), &[b, dc])
         } else {
@@ -549,6 +557,7 @@ fn matmul(
                 e.op(mm(true, false), &[a2, d2])
             }
         } else {
+            check(&bt)?;
             let d = if tb {
                 e.op(mm(true, ta), &[dc, a])
             } else {
@@ -557,6 +566,7 @@ fn matmul(
             sum_batch(e, d, &bt, batch)
         });
     }
+    Ok(())
 }
 
 /// Reduces a per-batch gradient `d` to `target`, summing over the leading
