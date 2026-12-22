@@ -24,6 +24,36 @@ impl fmt::Display for IrError {
 
 impl std::error::Error for IrError {}
 
+/// The type of the convolution of `x` with `w`.
+fn conv2d(op: &Op, x: &TensorType, w: &TensorType, stride: usize) -> Result<TensorType, String> {
+    float(op, x)?;
+    let ([n, c, h, width], [o, wc, kh, kw]) = (&x.shape[..], &w.shape[..]) else {
+        return Err(format!(
+            "{} needs x [N, C, H, W] and w [O, C, KH, KW], got {x} and {w}",
+            op.name()
+        ));
+    };
+    if x.dtype != w.dtype || c != wc || kh > h || kw > width || stride == 0 {
+        return Err(format!(
+            "{} cannot apply the filter {w} to {x} with stride {stride}",
+            op.name()
+        ));
+    }
+    let places = |len: &usize, k: &usize| (len - k) / stride + 1;
+    let (oh, ow) = (places(h, kh), places(width, kw));
+    // Tensors within their limit can need more products than 64 bits count.
+    let products = [*n, *o, oh, ow, *c, *kh, *kw]
+        .iter()
+        .try_fold(1usize, |all, &d| all.checked_mul(d));
+    if products.is_none_or(|all| all > 1 << 60) {
+        return Err(format!(
+            "{} of {x} with the filter {w} needs more than 2^60 multiply-adds",
+            op.name()
+        ));
+    }
+    Ok(x.with_shape(vec![*n, *o, oh, ow]))
+}
+
 fn float(op: &Op, t: &TensorType) -> Result<(), String> {
     if t.dtype.is_float() {
         Ok(())
@@ -306,6 +336,19 @@ pub fn infer_type(
                 ));
             }
             x.clone()
+        }
+        Op::Conv2d { stride } => conv2d(op, args[0], args[1], *stride)?,
+        Op::Conv2dInputBwd { stride } | Op::Conv2dWeightBwd { stride } => {
+            let t = need(op, declared)?;
+            let (x, w) = match op {
+                Op::Conv2dInputBwd { .. } => (t, args[1]),
+                _ => (args[1], t),
+            };
+            let y = conv2d(op, x, w, *stride)?;
+            if *args[0] != y {
+                return Err(format!("{} needs dy {y}, got {}", op.name(), args[0]));
+            }
+            t.clone()
         }
         Op::Gather { axis: ax } => {
             let (table, idx) = (args[0], args[1]);

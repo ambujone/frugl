@@ -135,6 +135,7 @@ fn work(g: &Graph) -> usize {
             * match (&n.op, x) {
                 (Op::MatMul { ta, .. }, Some(x)) => x[x.len() - 1 - *ta as usize],
                 (Op::DecayMul { .. } | Op::DecaySolve { .. }, Some(x)) => x[x.len() - 1],
+                (Op::Conv2d { .. }, _) => g.ty(n.args[1]).shape[1..].iter().product(),
                 _ => 1,
             }
     };

@@ -442,6 +442,18 @@ fn tied_table_gradient_is_one_scatter_add() {
     );
 }
 
+/// The last row and column of `x` are in no window with a stride of 2.
+#[test]
+fn conv2d() {
+    for (stride, ty) in [(1, "f32[2,3,4,3]"), (2, "f32[2,3,2,2]")] {
+        let src = graph(
+            &[("x", "f32[2,2,6,4]"), ("w", "f32[3,2,3,2]")],
+            &format!("%y = conv2d(%x, %w, stride={stride}) : {ty}"),
+        );
+        check(&format!("conv2d stride {stride}"), &src, &[]);
+    }
+}
+
 #[test]
 fn scans() {
     let args = [

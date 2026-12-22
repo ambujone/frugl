@@ -1,0 +1,18 @@
+// Two convolutions of a batch, the second one with a stride that leaves the
+// last column of its input in no window.
+param w1: f32[4,2,3,3] = normal(0.5)
+param w2: f32[3,4,2,3] = normal(0.5)
+input x: f32[3,2,11,16]
+
+%x = input(x) : f32[3,2,11,16]
+%w1 = param(w1) : f32[4,2,3,3]
+%w2 = param(w2) : f32[3,4,2,3]
+%px = pad(%x, start=[0,0,1,1]) : f32[3,2,13,18] loc("fwd/one")
+%h = conv2d(%px, %w1, stride=1) : f32[3,4,11,16] loc("fwd/one")
+%t = tanh(%h) : f32[3,4,11,16] loc("fwd/one")
+%y = conv2d(%t, %w2, stride=2) : f32[3,3,5,7] loc("fwd/two")
+%yy = mul(%y, %y) : f32[3,3,5,7] loc("fwd/loss")
+%loss = reduce_sum(%yy, axes=[0,1,2,3]) : f32[] loc("fwd/loss")
+
+output y = %y
+output loss = %loss

@@ -18,8 +18,8 @@ fn every_op_round_trips() {
     let mut names: Vec<&str> = g.nodes.iter().map(|n| n.op.name()).collect();
     names.sort();
     names.dedup();
-    // 4 leaves, const, iota, 10 unary, 13 binary and 22 others.
-    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 22);
+    // 4 leaves, const, iota, 10 unary, 13 binary and 25 others.
+    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 25);
     assert_eq!(
         g.nodes.last().unwrap().op,
         Op::Dropout {
@@ -265,6 +265,24 @@ fn shape_rules() {
         |axis, t: &[usize], ix: &[usize]| infer_type(&Op::Gather { axis }, &[&f(t), &i(ix)], None);
     assert_eq!(g(0, &[10, 4], &[2, 3]), Ok(f(&[2, 3, 4])));
     assert_eq!(g(1, &[10, 4], &[2, 3]), Ok(f(&[10, 2, 3])));
+    let conv = |stride, x: &[usize], w: &[usize]| {
+        infer_type(&Op::Conv2d { stride }, &[&f(x), &f(w)], None)
+    };
+    assert_eq!(conv(1, &[2, 3, 8, 6], &[4, 3, 3, 1]), Ok(f(&[2, 4, 6, 6])));
+    assert_eq!(conv(2, &[2, 3, 8, 6], &[4, 3, 3, 2]), Ok(f(&[2, 4, 3, 3])));
+    assert!(conv(0, &[2, 3, 8, 6], &[4, 3, 3, 3]).is_err());
+    assert!(conv(1, &[2, 3, 8, 6], &[4, 2, 3, 3]).is_err());
+    assert!(conv(1, &[2, 3, 2, 6], &[4, 3, 3, 3]).is_err());
+    assert!(conv(1, &[3, 8, 6], &[4, 3, 3, 3]).is_err());
+    // Every tensor is small enough but the products are not.
+    let side = 1 << 20;
+    assert!(conv(1, &[1, 1, side, side], &[4, 1, 1 << 10, 1 << 10]).is_err());
+    let bwd = |dy: &[usize], x: &[usize]| {
+        let op = Op::Conv2dInputBwd { stride: 2 };
+        infer_type(&op, &[&f(dy), &f(&[4, 3, 3, 2])], Some(&f(x)))
+    };
+    assert!(bwd(&[2, 4, 3, 3], &[2, 3, 8, 6]).is_ok());
+    assert!(bwd(&[2, 4, 3, 3], &[2, 3, 9, 6]).is_err());
     let red = |axes: Vec<usize>, keep| {
         infer_type(
             &Op::Reduce {

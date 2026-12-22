@@ -234,6 +234,45 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
         }
         Op::DecayMul { reverse } => decay(a, false, *reverse),
         Op::DecaySolve { reverse } => decay(a, true, *reverse),
+        Op::Conv2d { stride } => {
+            let mut y = Tensor::full(shape, F::ZERO);
+            conv2d(
+                &a[0].shape,
+                &a[1].shape,
+                &y.shape.clone(),
+                *stride,
+                |x, w, o| {
+                    y.data[o] = y.data[o] + a[0].data[x] * a[1].data[w];
+                },
+            );
+            y
+        }
+        Op::Conv2dInputBwd { stride } => {
+            let mut dx = Tensor::full(shape, F::ZERO);
+            conv2d(
+                &dx.shape.clone(),
+                &a[1].shape,
+                &a[0].shape,
+                *stride,
+                |x, w, o| {
+                    dx.data[x] = dx.data[x] + a[0].data[o] * a[1].data[w];
+                },
+            );
+            dx
+        }
+        Op::Conv2dWeightBwd { stride } => {
+            let mut dw = Tensor::full(shape, F::ZERO);
+            conv2d(
+                &a[1].shape,
+                &dw.shape.clone(),
+                &a[0].shape,
+                *stride,
+                |x, w, o| {
+                    dw.data[w] = dw.data[w] + a[0].data[o] * a[1].data[x];
+                },
+            );
+            dw
+        }
         Op::Gather { axis } => {
             let (t, idx) = (a[0], a[1]);
             let outer: usize = t.shape[..*axis].iter().product();
@@ -354,6 +393,43 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             Tensor::new(shape, data.collect())
         }
     })
+}
+
+/// Calls `f` with the flat indices in `x`, `w` and `y` of every product of
+/// the convolution `y` of `x` with `w`. The nest visits the products of each
+/// element of `x`, `w` and `y` in the order that `Op::Conv2d` and its
+/// gradients add them.
+fn conv2d(
+    x: &[usize],
+    w: &[usize],
+    y: &[usize],
+    stride: usize,
+    mut f: impl FnMut(usize, usize, usize),
+) {
+    let (xs, ws, ys) = (
+        contiguous_strides(x),
+        contiguous_strides(w),
+        contiguous_strides(y),
+    );
+    let [channels, kh, kw] = w[1..] else {
+        unreachable!("a filter has 4 axes")
+    };
+    for (n, o, c) in triples(y[0], y[1], channels) {
+        for (p, q, i) in triples(kh, kw, y[2]) {
+            for j in 0..y[3] {
+                f(
+                    ravel(&[n, c, i * stride + p, j * stride + q], &xs),
+                    ravel(&[o, c, p, q], &ws),
+                    ravel(&[n, o, i, j], &ys),
+                );
+            }
+        }
+    }
+}
+
+/// The indices of three nested loops.
+fn triples(a: usize, b: usize, c: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..a).flat_map(move |i| (0..b).flat_map(move |j| (0..c).map(move |k| (i, j, k))))
 }
 
 /// `Op::DecayMul`, or `Op::DecaySolve` with `solve`, as the scan that their
