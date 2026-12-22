@@ -28,7 +28,6 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
             ..Graph::default()
         },
         vals: Vec::with_capacity(g.nodes.len()),
-        keeps: Vec::new(),
         lasts: Vec::new(),
     };
     for i in &g.inputs {
@@ -76,9 +75,6 @@ struct Rows {
     /// The new node of each node of the graph, and whether it has the row
     /// axis.
     vals: Vec<(NodeId, bool)>,
-    /// The masks of [`Rows::mask_last`] made so far: for the position of
-    /// one row and a shape, the keys up to the last position of all rows.
-    keeps: Vec<(NodeId, TensorType, NodeId)>,
     /// For the position of one row of a mask of attention over a cache,
     /// the last position of all rows.
     lasts: Vec<(NodeId, NodeId)>,
@@ -250,20 +246,19 @@ impl Rows {
         fill: NodeId,
         o: &Origin,
     ) -> Result<NodeId, String> {
+        // Each mask makes its own keys, so that none as large as the
+        // scores stays in memory from one layer to the next.
         let bty = self.wide(b);
-        if let Some(&(.., keep)) = self.keeps.iter().find(|k| k.0 == p && k.1 == bty) {
-            return self.push(Op::Where, &[keep, v, fill], None, o);
-        }
         let Some(&(_, last)) = self.lasts.iter().find(|l| l.0 == p) else {
             return Ok(v);
         };
         let last = self.push(Op::Broadcast, &[last], Some(bty.clone()), o)?;
-        let iota = Op::Iota {
-            axis: bty.rank() - 1,
-        };
-        let keys = self.push(iota, &[], Some(bty.clone()), o)?;
+        // One small iota of the keys, as a graph of one row has, and not
+        // one as large as the scores.
+        let t = TensorType::new(DType::I32, [bty.shape[bty.rank() - 1]]);
+        let keys = self.push(Op::Iota { axis: 0 }, &[], Some(t), o)?;
+        let keys = self.push(Op::Broadcast, &[keys], Some(bty.clone()), o)?;
         let keep = self.push(Op::Binary(BinaryOp::Le), &[keys, last], None, o)?;
-        self.keeps.push((p, bty, keep));
         self.push(Op::Where, &[keep, v, fill], None, o)
     }
 
