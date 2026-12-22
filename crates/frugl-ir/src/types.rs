@@ -137,6 +137,23 @@ impl TensorType {
         self.shape.len()
     }
 
+    /// Checks that the type has at most 2^60 elements, so that its size in
+    /// bytes and its strides fit in 64 bits. [`TensorType::elems`] and
+    /// [`TensorType::bytes`] are safe to call after this. The limit is the
+    /// same on every target.
+    pub fn check_size(&self) -> Result<(), String> {
+        let elems = self
+            .shape
+            .iter()
+            .try_fold(1u64, |n, &d| n.checked_mul(d as u64));
+        match elems {
+            Some(n) if n <= 1 << 60 => Ok(()),
+            _ => Err(format!(
+                "{self} is too large: a tensor has at most 2^60 elements"
+            )),
+        }
+    }
+
     /// Number of elements (1 for a scalar).
     pub fn elems(&self) -> usize {
         self.shape.iter().product()

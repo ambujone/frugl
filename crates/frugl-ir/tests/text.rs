@@ -310,3 +310,101 @@ fn a_cut_file_never_panics() {
         }
     }
 }
+
+#[test]
+fn huge_shapes_get_an_error_with_the_line() {
+    let big = 1usize << 60;
+    let max = usize::MAX;
+    let too_many = "is too large: a tensor has at most 2^60 elements";
+    let cases = [
+        (
+            format!("scalar t\ninput x: f32[{big},16]\n"),
+            format!("2:10: f32[{big},16] {too_many}"),
+        ),
+        (
+            format!("scalar t\nparam w: f32[{max},2] = [1]\n"),
+            format!("2:10: f32[{max},2] {too_many}"),
+        ),
+        (
+            format!("scalar t\nstate s: q8[{max},32] = zeros\n"),
+            format!("2:10: q8[{max},32] {too_many}"),
+        ),
+        (
+            format!("input x: f32[2]\n%a = input(x) : f32[2]\n%b = reshape(%a) : f32[{max},4]\n"),
+            format!("3:20: f32[{max},4] {too_many}"),
+        ),
+        (
+            "input x: f32[99999999999999999999]\n".into(),
+            "1:14: `99999999999999999999` is too large".into(),
+        ),
+        (
+            format!(
+                "input x: f32[2]\n%a = input(x) : f32[2]\n%b = pad(%a, start=[{max}]) : f32[4]\n"
+            ),
+            format!("3:1: cannot pad f32[2] at [{max}] into f32[4]"),
+        ),
+        (
+            format!(
+                "input x: f32[{big}]\n%a = input(x) : f32[{big}]\n%b = concat({}, axis=0) : f32[1]\n",
+                ["%a"; 16].join(", ")
+            ),
+            "3:1: the sizes of the concat operands on axis 0 add up to too much".into(),
+        ),
+        (
+            format!(
+                "input x: f32[{big},1]\n%a = input(x) : f32[{big},1]\n%b = matmul(%a, %a, tb) : f32[1]\n"
+            ),
+            format!("3:1: f32[{big},{big}] {too_many}"),
+        ),
+        (
+            "scalar a\n%a = scalar(a) : f32[] loc(\"s\", span=4294967296:0..1)\n".into(),
+            "2:38: span out of range".into(),
+        ),
+    ];
+    let mut wrong = String::new();
+    for (src, want) in cases {
+        let got = std::panic::catch_unwind(|| text::parse(&src).map_err(|e| e.to_string()));
+        if !matches!(&got, Ok(Err(e)) if *e == want) {
+            wrong += &format!("{src}want {want}\ngot  {got:?}\n\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn a_built_graph_with_a_huge_shape_is_invalid() {
+    let mut g = Graph::default();
+    let ty = TensorType::new(DType::F32, [usize::MAX, 2]);
+    g.add_param("w", ty, Init::Values(vec![1.0]));
+    let errs = g.validate().unwrap_err();
+    assert!(errs[0].message.starts_with("`w`: f32["), "{}", errs[0]);
+}
+
+/// Replaces each token of a graph that uses every op with others that fit
+/// in few places, among them the largest sizes.
+#[test]
+fn a_changed_token_never_panics() {
+    let words: Vec<&str> = ALL_OPS
+        .split_inclusive([' ', ',', '[', ']', '(', ')', '=', '\n'])
+        .collect();
+    let others = [
+        "",
+        "0",
+        "1",
+        "18446744073709551615",
+        "1152921504606846976",
+        "%w",
+        "[",
+        "]",
+        ")",
+        "=",
+        "keep",
+    ];
+    for k in 0..words.len() {
+        let (word, end) = words[k].split_at(words[k].len() - 1);
+        for other in others.into_iter().filter(|o| *o != word) {
+            let (before, after) = (words[..k].concat(), words[k + 1..].concat());
+            let _ = text::parse(&format!("{before}{other}{end}{after}"));
+        }
+    }
+}
