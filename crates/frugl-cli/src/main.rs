@@ -1435,6 +1435,16 @@ impl<'a> Common<'a> {
         t.build_native(&opts, self.device(), || self.compiling(&opts))
     }
 
+    /// The step that a training run of `t` needs: [`Common::build`], or
+    /// [`Common::build_rows`] for GRPO, which draws the replies to every
+    /// prompt of a step at once, in the step's arena.
+    fn build_for(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
+        match t.grpo {
+            Some(_) => self.build_rows(t, t.accumulate * t.shape[0]),
+            None => self.build(t),
+        }
+    }
+
     /// As [`Common::build`], with models that sample `rows` rows at once
     /// in the step's arena.
     fn build_rows(
@@ -1742,60 +1752,69 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         Some(p) if file.is_none() => Some(t.learned(p, None)?),
         _ => None,
     };
-    let resume = o.checkpoint()?;
-    let from = match file {
-        Some(file) => {
-            let file = program_dir(path).join(file);
-            let mut params = t.open_from(&file)?;
-            if let Some(p) = small {
-                learned = Some(t.learned(p, Some(&mut params))?);
-            }
-            println!("starting from {}", file.display());
-            if let Some(line) = missing_line(&t, &params) {
-                println!("{line}");
-            }
-            Some(params)
-        }
-        _ => None,
-    };
-    let engine = if o.backend != Some(Backend::Interp) {
-        Engine::Native(&o)
-    } else if f32 {
-        Engine::F32
-    } else {
-        Engine::F64
-    };
-    // A fine-tune shows the held-out loss of the model it starts from.
-    let run = frugl_train::RunOptions {
-        steps,
-        seed: o.seed,
-        resume,
-        eval_first: from.is_some(),
-        sample: (every_eval && sample > 0).then_some(&s),
-        ..Default::default()
-    };
-    let again = save.filter(|_| t.can_sample() && !t.has_chats());
-    let again = again.map(|load| match t.sources[0].1 {
-        frugl_train::Source::Lines(_) => {
-            format!("talk to it: {}", saved_command("chat", path, load, &o))
-        }
-        // Another seed gives another text.
-        _ => format!(
-            "more text: {} --seed 7",
-            saved_command("sample", path, load, &o)
-        ),
-    });
-    let save = save.map(|path| Save { path, learned });
     // Open the log before the long part, so that a bad path fails first.
     let log = log
         .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
         .transpose()?;
     let report = Report { warmup, log };
-    train_with(&t, &engine, run, from, &report, &s, save)?;
-    if let Some(again) = again {
-        println!("{again}");
-    }
-    Ok(())
+    // The compiled step takes seconds, so the weights are read meanwhile.
+    let native = o.backend != Some(Backend::Interp);
+    std::thread::scope(|scope| {
+        let built = native.then(|| {
+            let start = Instant::now();
+            let job = scope.spawn(|| o.build_for(&t));
+            Built { job, start }
+        });
+        let resume = o.checkpoint()?;
+        let from = match file {
+            Some(file) => {
+                let file = program_dir(path).join(file);
+                let mut params = t.open_from(&file)?;
+                if let Some(p) = small {
+                    learned = Some(t.learned(p, Some(&mut params))?);
+                }
+                println!("starting from {}", file.display());
+                if let Some(line) = missing_line(&t, &params) {
+                    println!("{line}");
+                }
+                Some(params)
+            }
+            _ => None,
+        };
+        let engine = if native {
+            Engine::Native(&o)
+        } else if f32 {
+            Engine::F32
+        } else {
+            Engine::F64
+        };
+        // A fine-tune shows the held-out loss of the model it starts from.
+        let run = frugl_train::RunOptions {
+            steps,
+            seed: o.seed,
+            resume,
+            eval_first: from.is_some(),
+            sample: (every_eval && sample > 0).then_some(&s),
+            ..Default::default()
+        };
+        let again = save.filter(|_| t.can_sample() && !t.has_chats());
+        let again = again.map(|load| match t.sources[0].1 {
+            frugl_train::Source::Lines(_) => {
+                format!("talk to it: {}", saved_command("chat", path, load, &o))
+            }
+            // Another seed gives another text.
+            _ => format!(
+                "more text: {} --seed 7",
+                saved_command("sample", path, load, &o)
+            ),
+        });
+        let save = save.map(|path| Save { path, learned });
+        train_with(&t, &engine, built, run, from, &report, &s, save)?;
+        if let Some(again) = again {
+            println!("{again}");
+        }
+        Ok(())
+    })
 }
 
 /// The `frugl {cmd}` command for the model that a run of program `path` with
@@ -1893,6 +1912,12 @@ impl Save<'_> {
     }
 }
 
+/// A step that another thread compiles, and when it started.
+struct Built<'scope> {
+    job: std::thread::ScopedJoinHandle<'scope, Result<frugl_train::Compiled, String>>,
+    start: Instant,
+}
+
 enum Engine<'a> {
     F32,
     F64,
@@ -1904,9 +1929,11 @@ enum Engine<'a> {
 /// writes the trained model to `save` if it is given, then prints the time
 /// and a sample of `s.tokens` tokens. The file comes first so that a
 /// failed sample does not lose the run.
+#[allow(clippy::too_many_arguments)]
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
+    built: Option<Built<'_>>,
     mut o: frugl_train::RunOptions,
     from: Option<frugl_train::Params>,
     report: &Report,
@@ -1983,12 +2010,12 @@ fn train_with(
     }
     let compiled = match engine {
         Engine::Native(o) => {
-            let start = Instant::now();
-            // GRPO draws the replies to every prompt of a step at once, in
-            // the step's arena.
-            let c = match t.grpo {
-                Some(_) => o.build_rows(t, t.accumulate * b)?,
-                None => o.build(t)?,
+            let (c, start) = match built {
+                Some(Built { job, start }) => {
+                    let c = job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                    (c?, start)
+                }
+                None => (o.build_for(t)?, Instant::now()),
             };
             let how = if c.cached { "loaded" } else { "compiled" };
             // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or
