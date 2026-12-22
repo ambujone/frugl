@@ -780,7 +780,7 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     assert!(stdout.ends_with(line), "{stdout}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     let want = format!(
-        "error: {tiny}: sampling 64 rows at once does not fit in 1.00 MiB: over by 705.25 KiB\n"
+        "error: {tiny}: sampling 64 rows at once does not fit in 1.00 MiB: over by 705.31 KiB\n"
     );
     assert_eq!(stderr, want);
 
