@@ -338,7 +338,8 @@ pub(crate) fn finish(
 /// matmul does 2 per multiply-add, a softmax 5 per element, a reduction one
 /// per element it reads and other elementwise ops, masks and the
 /// cross-entropy ops one per element they write. Leaves, constants, views
-/// and ops that only move data (pad, gather, scatter_add, iota) count 0.
+/// and ops that only move data (pad, gather, scatter_add, iota) count 0. A
+/// count that does not fit in 64 bits is `u64::MAX`.
 pub fn node_flops(g: &Graph, n: &Node) -> u64 {
     let out = n.ty.elems() as u64;
     let arg = |k: usize| g.ty(n.args[k]).elems() as u64;
@@ -347,12 +348,12 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
             let a = g.ty(n.args[0]);
             let r = a.rank();
             let k = if *ta { a.shape[r - 2] } else { a.shape[r - 1] };
-            2 * out * k as u64
+            (2 * out).saturating_mul(k as u64)
         }
         // Each step decays the state, adds to it and multiplies it.
         Op::DecayMul { .. } | Op::DecaySolve { .. } => {
             let k = *g.ty(n.args[0]).shape.last().unwrap();
-            5 * out * k as u64
+            (5 * out).saturating_mul(k as u64)
         }
         Op::Softmax | Op::SoftmaxBwd => 5 * out,
         Op::Reduce { .. } => arg(0),
@@ -370,5 +371,5 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
 
 /// The floating-point operations of a whole step, by [`node_flops`].
 pub fn flops(g: &Graph) -> u64 {
-    g.nodes.iter().map(|n| node_flops(g, n)).sum()
+    (g.nodes.iter()).fold(0, |sum: u64, n| sum.saturating_add(node_flops(g, n)))
 }
