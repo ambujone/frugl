@@ -20,7 +20,9 @@ mod program;
 #[path = "../../frugl-codegen-c/tests/differential/run.rs"]
 mod run;
 
-use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_autodiff::{
+    Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
+};
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::{
     EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, launches, link_kernels, wide_bytes,
@@ -663,6 +665,40 @@ fn mlp_trains_like_the_interpreter() {
         scalars: &[("lr", 0.1)],
     });
     assert_eq!(n.serial, 0);
+    assert!(n.gemm > 0);
+}
+
+/// The step of examples/muon, whose update of the weight matrices
+/// multiplies matrices. The threads of a block add the terms of a
+/// reduction in another order than the interpreter, and Newton-Schulz
+/// scales the small singular values of the update up by about 3.4 in each
+/// of its 5 iterations, so the bound is wider than [`TOL`].
+#[test]
+fn muon_trains_like_the_interpreter() {
+    let m = frugl_front::compile(include_str!("../../../examples/muon/muon.frugl")).unwrap();
+    let opt = m.step.unwrap();
+    let group = &opt.groups[0];
+    let muon = Template::At {
+        name: &group.optimizer,
+        steps: &group.at,
+    };
+    let groups = [(&group.params[..], muon)];
+    let each = Template::Each(&opt.graph);
+    let step = build_template_step_with(&m.graph, "loss", each, &groups, &StepOptions::default())
+        .unwrap()
+        .graph;
+    let n = check_for(
+        Case {
+            name: "muon",
+            src: Box::leak(text::print(&step).into_boxed_str()),
+            steps: 4,
+            seed: 5,
+            int_bounds: &[("idx", 30), ("tgt", 30)],
+            scalars: &[("lr", 3e-3), ("lr.1", 0.02), ("t", 1.0)],
+        },
+        Target::Cuda,
+        5e-3,
+    );
     assert!(n.gemm > 0);
 }
 

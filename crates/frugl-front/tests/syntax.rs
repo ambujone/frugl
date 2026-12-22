@@ -102,6 +102,11 @@ fn optimizer_groups_round_trip() {
 }
 
 #[test]
+fn muon_round_trips() {
+    golden("examples/muon/muon.frugl", "muon.frugl");
+}
+
+#[test]
 fn groups_with_another_optimizer_round_trip() {
     let src = "train t {\n  optimizer AdamW(lr = 0.003) with Muon(lr = 0.02, mu = 0.9) for *_w with wd = 0 for *_b;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);
