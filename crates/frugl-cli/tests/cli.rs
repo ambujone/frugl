@@ -3719,6 +3719,23 @@ fn chat_answers_what_a_fine_tune_taught() {
     let err = String::from_utf8(run.stderr).unwrap();
     assert!(err.contains("note: the reply stopped at 2 tokens"), "{err}");
 
+    // A message too long for the context gets an empty line and the
+    // messages after it get their answers.
+    let long = "sea ".repeat(20);
+    let run = chat(
+        &[m, "--context", "64", "--temperature", "0"],
+        &format!("ping\n{long}\n\nsea\n"),
+    );
+    assert!(!run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "pong\n\nsalt\n");
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains("error: line 2: the message takes "), "{err}");
+    assert!(err.contains("--context with a model's directory"), "{err}");
+    assert!(
+        err.ends_with("error: 1 of 3 messages got no answer (lines 2)\n"),
+        "{err}"
+    );
+
     // The error names the line, counting the blank one.
     let bad = format!(
         "{}\n\n{{\"messages\": 3}}\n",

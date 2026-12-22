@@ -3103,7 +3103,9 @@ impl ChatModel {
 
 /// Reads messages from stdin, a line each, and writes the replies of
 /// `dialog` to stdout as they come. `look` reads the pictures to show. At a
-/// terminal it shows a prompt and how to stop.
+/// terminal it shows a prompt and how to stop. From a pipe a message that
+/// gets no answer, such as one too long for the model, gets an empty line
+/// and the error is returned after the last message.
 fn talk(
     dialog: &mut dyn partner::Partner,
     logits: &mut frugl_train::Logits,
@@ -3122,6 +3124,7 @@ fn talk(
         );
     }
     let mut lines = stdin.lock().lines();
+    let (mut at, mut asked, mut unanswered) = (0, 0, Vec::new());
     loop {
         if terminal {
             print!("> ");
@@ -3129,6 +3132,7 @@ fn talk(
         }
         let Some(line) = lines.next() else { break };
         let line = line.map_err(|e| format!("stdin: {}", frugl_train::io_message(&e)))?;
+        at += 1;
         let line = line.trim();
         match line {
             "" => continue,
@@ -3150,7 +3154,10 @@ fn talk(
                 Err(e) => return Err(e),
             }
         }
+        asked += 1;
+        let mut wrote = false;
         let mut write = |s: &str| {
+            wrote |= !s.is_empty();
             print!("{s}");
             let _ = out.flush();
         };
@@ -3159,6 +3166,14 @@ fn talk(
             // A message too long for the context ends no conversation.
             Err(e) if terminal => {
                 eprintln!("error: {e}");
+                continue;
+            }
+            // Nor the messages after it in a pipe. Its empty line keeps
+            // each answer on the line of its message.
+            Err(e) if !wrote => {
+                eprintln!("error: line {at}: {e}");
+                println!();
+                unanswered.push(at);
                 continue;
             }
             Err(e) => return Err(e),
@@ -3183,6 +3198,13 @@ fn talk(
         if terminal {
             println!();
         }
+    }
+    if !unanswered.is_empty() {
+        return Err(format!(
+            "{} of {asked} messages got no answer (lines {})",
+            unanswered.len(),
+            first_lines(&unanswered)
+        ));
     }
     Ok(())
 }
