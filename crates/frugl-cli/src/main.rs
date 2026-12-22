@@ -11,6 +11,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 mod app;
+mod datafile;
 mod fit;
 mod http;
 mod hub;
