@@ -317,6 +317,21 @@ fn decay_scans() {
     assert_eq!((n.scans, n.serial), (7, 0));
 }
 
+/// The first step of a scan loads the state before any step stored it.
+/// gcc 11 warns about that if the array is this short and nothing set it.
+#[test]
+fn decay_scans_with_a_short_state() {
+    let n = check(Case {
+        name: "short_state",
+        src: include_str!("graphs/short_state.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.scans, n.serial), (3, 0));
+}
+
 #[test]
 fn concat() {
     let n = check(Case {

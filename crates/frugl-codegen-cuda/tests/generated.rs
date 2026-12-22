@@ -1,8 +1,9 @@
 //! Pins the CUDA kernels of a step whose update kernels merge, of small
-//! kernels that run as one and of a norm that runs as one, so that a
-//! change to the passes that produce them shows up as a change to the
-//! text. The golden files start at the first generated kernel, so they
-//! leave out the host code before it. Set `FRUGL_BLESS=1` to rewrite them.
+//! kernels that run as one, of a norm that runs as one and of scans with a
+//! short state, so that a change to the passes that produce them shows up
+//! as a change to the text. The golden files start at the first generated
+//! kernel, so they leave out the host code before it. Set `FRUGL_BLESS=1`
+//! to rewrite them.
 
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
@@ -55,4 +56,9 @@ fn small_kernels_source_is_unchanged() {
 #[test]
 fn norm_source_is_unchanged() {
     golden("norm", include_str!("graphs/norm.fgir"));
+}
+
+#[test]
+fn short_state_source_is_unchanged() {
+    golden("short_state", include_str!("graphs/short_state.fgir"));
 }
