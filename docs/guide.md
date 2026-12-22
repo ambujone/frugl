@@ -3598,19 +3598,23 @@ weight below 2^-17 keeps fewer bits than in bf16 and one above 65504
 becomes infinity. `--weights bf16` keeps bf16.
 
 A model whose weights all train multiplies in f32. `--matmul f16` runs its
-large matmuls in f16, those of 2^27 products or more. The sums, the weights
-and the gradients stay in f32 and training needs no loss scaling. On a Tesla
-T4 a GPT-2 124M step took 50.7 ms against 75.8 in f32 at batch 4x64 and 909 ms
-against 1,804 at 6x1024. The GPU peaked at 2,011 MiB against 1,975 and at
-12,173 against 11,573. A 3.2M-param GPT took 7.3 ms against 9.6. These are
-medians of 3 rounds in one session (2 for f32 at 6x1024). The loss of GPT-2
-124M differed by at most 0.0002 in the first 30 steps. Later the two runs
-drift apart, as do two f32 runs that start one rounding apart. After 2,000
-steps the held-out loss of the 3.2M-param GPT was 0.3% higher than in f32 on
-average over 24 seeds and from 1.3% lower to 4.4% higher for single seeds.
-With 8 of these seeds two f32 runs ended between 0.6% lower and 4.7% higher.
-The plan and `--budget` count the extra memory. A weight above 65504 stops the
-step with an error before the model changes.
+large matmuls in f16, those of 2^27 products or more. What these matmuls read
+stays in f16 between kernels. The outputs of norms and gelu are stored only in
+f16. A gradient gets one f16 copy with a scale of its own, so it needs no loss
+scaling. The update of a weight writes its f16 copy for the next step. The
+sums, the weights and the gradients of the weights stay in f32. On a Tesla T4
+a GPT-2 124M step at batch 4x64 took 36.85 ms against 74.6 in f32 and 41.3
+with PyTorch 2.16 (`torch.compile` with `reduce-overhead` and autocast to
+f16). The GPU peaked at 2,083 MiB against 1,903 in f32 and 2,607 with PyTorch.
+A 3.2M-param GPT at batch 16x64 took 5.1 ms against 8.8 in f32 and 3.1 with
+PyTorch. These are medians of 3 rounds in turns in one session. The loss of
+GPT-2 124M differed by at most 0.0002 in the first 30 steps. After 2,000 steps
+the held-out loss of the 3.2M-param GPT was 0.5% higher than in f32 on average
+over 24 seeds and from 2.3% lower to 4.3% higher for single seeds. With 8 of
+these seeds two f32 runs that start one rounding apart ended between 0.4% lower
+and 0.3% higher. The plan and `--budget` count the extra memory. A weight or a
+forward value above 65504 stops the step with an error before the model
+changes.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
