@@ -38,6 +38,7 @@ pub fn have_metal() -> bool {
     unsafe extern "C" {
         fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
     }
+    // SAFETY: the function takes nothing and may be called at any time.
     !unsafe { MTLCreateSystemDefaultDevice() }.is_null() || missing("Metal device")
 }
 
