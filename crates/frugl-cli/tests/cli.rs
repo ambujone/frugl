@@ -5270,6 +5270,55 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "Line 3: there is no list called \"messages\"",
             ],
         ),
+        // What an OpenAI fine-tuning file may have and frugl refuses.
+        (
+            "a.jsonl",
+            [
+                chat.replace("\"a\"}", "\"a\", \"name\": \"x\"}"),
+                chat.replace("\"user\"", "\"developer\""),
+                chat.replace("\"a\"", r#"[{"type": "text", "text": "a"}]"#),
+                chat.replace("\"a\"", r#"[{"type": "image_url", "image_url": {}}]"#),
+                chat.replace("\"b\"", "\"b\", \"weight\": 2"),
+                chat.replace("\"b\"", "\"b\", \"weight\": 0"),
+            ]
+            .join("\n")
+            .into(),
+            "answers",
+            &[
+                "6 rows have a problem in a.jsonl, so nothing was written:",
+                "Line 1: message 1: \"name\" is not supported in a message of the role \"user\". \
+                 Remove it.",
+                "Line 2: message 1: the role \"developer\" is not system, user, assistant or tool. \
+                 Write it as \"system\".",
+                "Line 3: message 1: \"content\" is a list of parts. Write their text as one string.",
+                "Line 4: message 1: \"content\" has a part of the type \"image_url\" and frugl \
+                 learns only from text. Leave this conversation out.",
+                "Line 5: message 2: \"weight\" must be 0 or 1: 0 for a reply that is only context",
+                "\n  frugl new a.jsonl --job answers -o out --skip-bad\n",
+            ],
+        ),
+        (
+            "a.jsonl",
+            chat.replace("{\"messages\"", "{\"tools\": [{}], \"messages\"")
+                .into(),
+            "labels",
+            &[
+                "Line 1: \"tools\", \"tool_calls\" and the role \"tool\" do not go with --job \
+                 labels. Leave this conversation out.",
+                " --skip-bad\n",
+            ],
+        ),
+        (
+            "a.jsonl",
+            r#"{"input": {"messages": []}, "preferred_output": [], "non_preferred_output": []}"#
+                .into(),
+            "answers",
+            &[
+                "a.jsonl is a preference (DPO) file: its lines have \"preferred_output\"",
+                "\n  jq -c 'select(.preferred_output) | {messages: (.input.messages + \
+                 .preferred_output)}' a.jsonl > chats.jsonl\n",
+            ],
+        ),
         (
             "a.csv",
             (good.clone() + "dog number 3 barks,cat\n").into(),
@@ -5661,6 +5710,28 @@ fn new_job_fields_and_answers_write_the_rows() {
     let chats: String = (0..20)
         .map(|i| format!(r#"{{"messages": [{{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a"}}]}}"#) + "\n")
         .collect();
+    // The template of this model writes no tools.
+    let call = r#"{"messages": [{"role": "user", "content": "t"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}], "tools": [{"type": "function"}], "parallel_tool_calls": false}"#;
+    let mixed = format!("{chats}{call}\n");
+    let run = new("t.jsonl", &mixed, "answers", "tools", &[]);
+    // On Windows a name with a slash has quotes in a command.
+    let e = String::from_utf8(run.stderr).unwrap().replace('\'', "");
+    for want in [
+        "t.jsonl has 1 row (line 21) with \"tools\", \"tool_calls\" or the role \"tool\", which \
+         model does not read, so nothing was written.",
+        "\n  frugl new t.jsonl --job answers --model model -o tools --skip-bad\n",
+        "\n  frugl new t.jsonl --job answers --model Qwen/Qwen3-0.6B -o tools\n",
+    ] {
+        assert!(e.contains(want), "{want}: {e}");
+    }
+    assert!(!dir.join("tools").exists());
+    let said = stdout(new("t.jsonl", &mixed, "answers", "tools", &["--skip-bad"]));
+    assert!(
+        said.contains("Left out 1 row (line 21) with tools"),
+        "{said}"
+    );
+    assert_eq!(all("tools").len(), 20);
+
     std::fs::remove_file(dir.join("model/model.safetensors")).unwrap();
     std::fs::create_dir(dir.join("empty")).unwrap();
     for out in ["none", "empty"] {

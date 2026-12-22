@@ -59,11 +59,17 @@ pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The tokenizer at `path` and its chat template.
+pub fn template(path: &Path) -> Result<(Tokenizer, Template), String> {
+    let tk = Tokenizer::read(path)?;
+    let template = Template::find(path, &tk)?;
+    Ok((tk, template))
+}
+
 /// The tokens of each of `chats` with the chat template of the tokenizer at
 /// `path`.
 pub fn lengths(path: &Path, chats: &[Conversation]) -> Result<Vec<usize>, String> {
-    let tk = Tokenizer::read(path)?;
-    let template = Template::find(path, &tk)?;
+    let (tk, template) = template(path)?;
     (chats.iter())
         .map(|c| Ok(template.tokens(&tk, &c.messages, &c.tools, false)?.0.len()))
         .collect()

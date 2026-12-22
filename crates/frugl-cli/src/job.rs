@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 /// The model that learns a job without `--model`.
 const MODEL: &str = "HuggingFaceTB/SmolLM2-135M-Instruct";
 
+/// A small model whose chat template writes tools.
+const WITH_TOOLS: &str = "Qwen/Qwen3-0.6B";
+
 /// The rows kept back for a score: a tenth, at least the first number if
 /// that is no more than a fifth and at most the second.
 const KEPT: (usize, usize) = (20, 200);
@@ -606,6 +609,28 @@ fn task(o: &Options, found: &Found) -> Option<String> {
     }
 }
 
+/// The error for the rows on the lines `at` with tools, which `model` does
+/// not read.
+fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
+    let skip = Options {
+        skip: true,
+        ..o.clone()
+    };
+    let other = Options {
+        model: Some(WITH_TOOLS.into()),
+        ..o.clone()
+    };
+    format!(
+        "{} has {} with \"tools\", \"tool_calls\" or the role \"tool\", which {model} does not read, \
+         so nothing was written. Leave them out:\n  {}\n{WITH_TOOLS} learns them but frugl score \
+         does not compare replies with tools yet:\n  {}",
+        o.data,
+        rows_on(at),
+        skip.command(),
+        other.command()
+    )
+}
+
 /// Writes the folder of a job for an open model.
 fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let mut say = clean(o, &mut found)?;
@@ -643,6 +668,25 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         return Err(format!(
             "--context {t} is more than the {most} tokens that {model} reads"
         ));
+    }
+    let tools: Vec<usize> = (found.rows.iter())
+        .filter(|r| r.tools)
+        .map(|r| r.line)
+        .collect();
+    if !tools.is_empty()
+        && !tune::template(&dir.join("tokenizer.json"))?
+            .1
+            .writes_tools()
+    {
+        if !o.skip {
+            return Err(no_tools(o, model, &tools));
+        }
+        found.rows.retain(|r| !r.tools);
+        say.push(format!(
+            "Left out {} with tools, which {model} does not read.",
+            rows_on(&tools)
+        ));
+        enough(o, &found.rows, FEWEST)?;
     }
     let chats: Vec<String> = found.rows.iter().map(line).collect();
     let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())

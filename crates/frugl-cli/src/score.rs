@@ -179,7 +179,11 @@ fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
                 }
             };
             if !right.tool_calls.is_empty() || !c.tools.is_empty() {
-                return Err(at("frugl score does not compare replies with tools yet"));
+                return Err(at(
+                    "this conversation has `tools` or `tool_calls` and frugl score does not \
+                     compare replies with tools yet. Leave it out of the file, or test with \
+                     another one: --test FILE",
+                ));
             }
             if right.content.trim().is_empty() {
                 return Err(at("the right answer is empty"));

@@ -58,6 +58,9 @@ pub struct Row {
     pub key: String,
     /// The line itself if it is a conversation to learn as it is.
     pub chat: Option<String>,
+    /// Whether it has tools, their calls or their results, which only some
+    /// models read.
+    pub tools: bool,
 }
 
 impl Row {
@@ -68,6 +71,7 @@ impl Row {
             question,
             answer,
             chat: None,
+            tools: false,
         }
     }
 }
@@ -121,6 +125,16 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                     }),
                     Err(what) => bad.push(Bad { line: i + 1, what }),
                 }
+            }
+            if lines.iter().any(|l| l.2.get("preferred_output").is_some()) {
+                return Err(format!(
+                    "{} is a preference (DPO) file: its lines have \"preferred_output\". frugl does \
+                     not learn from preferences. This writes conversations that end with the \
+                     preferred reply:\n  jq -c 'select(.preferred_output) | {{messages: \
+                     (.input.messages + .preferred_output)}}' {} > chats.jsonl",
+                    o.data,
+                    shell_arg(&o.data)
+                ));
             }
             if lines.iter().any(|l| l.2.get("messages").is_some()) {
                 return chats(o, lines, bad);
@@ -176,6 +190,7 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
                 row.answer = format!("{answer:?}");
             }
             row.chat = Some(json.to_string());
+            row.tools = has_tools(&messages, &value);
         }
         rows.push(row);
         all.push(messages);
@@ -189,6 +204,12 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
     })
 }
 
+/// Whether the conversation `value` with `messages` has something of tools.
+fn has_tools(messages: &[Message], value: &Json) -> bool {
+    matches!(value.get("tools"), Some(Json::Arr(tools)) if !tools.is_empty())
+        || (messages.iter()).any(|m| m.role == Role::Tool || !m.tool_calls.is_empty())
+}
+
 /// `messages` if `job` can learn them.
 fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>, String> {
     let empty = |m: &Message| m.content.trim().is_empty() && m.tool_calls.is_empty();
@@ -198,9 +219,15 @@ fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>,
             role => format!("a message of the {} is empty", role.name()),
         });
     }
+    if job != Job::Answers && has_tools(&messages, value) {
+        return Err(format!(
+            "\"tools\", \"tool_calls\" and the role \"tool\" do not go with --job {}. Leave this \
+             conversation out",
+            job.name()
+        ));
+    }
     let turns = messages.iter().filter(|m| m.role != Role::System).count();
-    let plain = turns == 2 && value.get("tools").is_none();
-    let plain = plain && messages[messages.len() - 2].role == Role::User;
+    let plain = turns == 2 && messages[messages.len() - 2].role == Role::User;
     if job != Job::Answers && !plain {
         return Err(format!(
             "--job {} needs one message of the user and one answer in a conversation",
