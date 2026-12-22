@@ -102,8 +102,8 @@ jobs:
       - if: runner.os == 'Windows'
         run: (Resolve-Path "$env:MINGW\*LLVM-MinGW*\*\bin").Path >> $env:GITHUB_PATH
       # Most of the test time is `cc` compiling the generated C. ccache keeps
-      # what it compiled from the same C with the same compiler and flags on
-      # the same processor.
+      # what it compiled from the same C with the same compiler and flags. With
+      # -march=native it is kept for a processor with the same features.
       - uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
