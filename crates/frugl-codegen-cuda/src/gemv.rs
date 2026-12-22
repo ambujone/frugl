@@ -58,6 +58,15 @@ const COLS: usize = 32;
 /// column of C, instead of a lane for each chunk.
 const ALONE: usize = 32;
 
+/// Most lanes of a column of C times its rows, for a C of several rows
+/// whose lanes take one column each. The lanes of a warp then take
+/// several columns and load the same elements of A, which the GPU loads
+/// once for all of them, and there are fewer sums to add up. With 128
+/// lanes a column, as one row has, a lane loads 16 times as many bytes of
+/// A as of B for 8 rows, and the decode step of Qwen3-0.6B on 8 rows took
+/// 5.6 times as long in its GEMVs as on one row on a Tesla T4.
+const ROW_LANES: usize = 64;
+
 /// The fewest blocks of a GEMV whose lanes share the loads of A between
 /// columns of C, so that it still spreads over the GPU.
 const MIN_GRID: usize = 32;
@@ -334,6 +343,12 @@ fn along_rows(
         return alone(w, addr, g, offsets, vec);
     }
     let share = if quantized { shared(g, lanes) } else { 1 };
+    // Rows of C whose lanes take one column each share a warp between
+    // columns (see [`ROW_LANES`]).
+    let lanes = match share {
+        1 if m > 1 => lanes.min(ROW_LANES / m.next_power_of_two()),
+        _ => lanes,
+    };
     // Groups of lanes of a block.
     let mut cols = (BLOCK / lanes).min(outs.div_ceil(share).next_power_of_two());
     while cols > 1 && outs.div_ceil(cols * share) < GRID {
