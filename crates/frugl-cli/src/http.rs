@@ -29,18 +29,32 @@ impl Request {
         }
     }
 
-    /// What says that the request was not meant for the server on `port` of
-    /// this computer or that a page of another website sent it, if anything
-    /// does. A program sends no `Origin`, so only a wrong one counts.
+    /// What says that the request was not meant for a server of this
+    /// computer or that a page of another website than the one on `port`
+    /// sent it, if anything does. The name in `Host` is enough to stop a
+    /// website whose name was pointed at this computer, so any port is ours
+    /// there, as a forwarded one is. A program sends no `Origin`, so only a
+    /// wrong one counts.
     pub fn foreign(&self, port: u16) -> Option<Foreign> {
+        let names = ["127.0.0.1", "localhost", "[::1]"];
+        let named = |host: &str| {
+            let name = match host.rsplit_once(':') {
+                // The colons of [::1] are not before a port.
+                _ if host.ends_with(']') => host,
+                Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+                Some(_) => return false,
+                None => host,
+            };
+            names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        };
         let ours = |host: &str| {
-            ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+            names.iter().any(|name| {
                 // Clients leave out port 80, the one of http.
                 host.eq_ignore_ascii_case(&format!("{name}:{port}"))
                     || port == 80 && host.eq_ignore_ascii_case(name)
             })
         };
-        if !self.header("host").is_some_and(ours) {
+        if !self.header("host").is_some_and(named) {
             return Some(Foreign::Host);
         }
         let mut origins = self.headers.iter().filter(|h| h.0 == "origin");
@@ -316,13 +330,14 @@ mod tests {
         for host in ["127.0.0.1", "localhost", "[::1]", "LocalHost"] {
             let own = format!("HOST: {host}:8080\r\n");
             assert_eq!(foreign(&own, 8080), None, "{host}");
-            assert_eq!(foreign(&own, 80), Some(Foreign::Host), "{host}");
+            // A forwarded port.
+            assert_eq!(foreign(&own, 9000), None, "{host}");
             let page = format!("{own}Origin: http://{host}:8080\r\n");
             assert_eq!(foreign(&page, 8080), None, "{host}");
             // Clients leave out the port of http.
             let bare = format!("Host: {host}\r\nOrigin: HTTP://{host}\r\n");
             assert_eq!(foreign(&bare, 80), None, "{host}");
-            assert_eq!(foreign(&bare, 8080), Some(Foreign::Host), "{host}");
+            assert_eq!(foreign(&bare, 8080), Some(Foreign::Origin), "{host}");
         }
         let own = "Host: 127.0.0.1:8080\r\n";
         for bad in [
@@ -332,6 +347,9 @@ mod tests {
             "Host: localhost.evil.example:8080\r\n",
             "Host: evil.example@localhost:8080\r\n",
             "Host: 127.0.0.1:8080, evil.example\r\n",
+            "Host: localhost:x\r\n",
+            "Host: [::1]evil\r\n",
+            "Host: ::1:8080\r\n",
             "Host: 127.0.0.1:8080\r\nhost: evil.example\r\n",
             "Host: 127.0.0.1:8080\r\nHost: 127.0.0.1:8080\r\n",
         ] {
