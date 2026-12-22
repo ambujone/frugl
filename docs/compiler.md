@@ -118,7 +118,7 @@ times `1 - y*y`, where `y` is the output `%4`. The rule for `gather` is `scatter
 `out_w`.
 
 `frugl build bigram.frugl -o out` plans the memory, schedules the step and
-writes `out/bigram.c`. Each kernel starts with a comment:
+writes `out/bigram.c`. Each kernel has a comment:
 
 ```
 /* k0 fwd/forward (fwd): gather f32[2,3,4], node %8 */
@@ -132,9 +132,9 @@ writes `out/bigram.c`. Each kernel starts with a comment:
 /* k8 bwd/forward (bwd): matmul f32[2,3,4], node %21 */
 /* k9 bwd/forward (bwd): matmul f32[8,4], node %24 */
 /* k10 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
+/* k13 update/emb (update): mul+sub f32[8,4], node %32 %33 */
 /* k11 bwd/forward (bwd): mul+sub+mul f32[2,3,4], node %28 %29 %30 */
 /* k12 bwd/forward (bwd): scatter_add f32[8,4], node %31 */
-/* k13 update/emb (update): mul+sub f32[8,4], node %32 %33 */
 ```
 
 The 34 nodes became 14 kernels. Reshapes, broadcasts and constants turned
@@ -146,25 +146,37 @@ reads the old weight:
 
 ```c
 /* k10 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
-FRUGL_KERNEL void k10(uint8_t *A_)
+/* k13 update/emb (update): mul+sub f32[8,4], node %32 %33 */
+FRUGL_KERNEL void k10_loops(float *restrict b0, const float *restrict b1, const float *restrict b2)
 {
-    float *restrict b1 = (float *)(A_ + 192);
-    const float *restrict b4 = (const float *)(A_ + 1024);
-    const float *restrict b14 = (const float *)(A_ + 832);
     for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
         for (ptrdiff_t i1 = 0; i1 < 4; i1++) {
-            float r0 = b1[i0 * 4 + i1];
-            float r1 = b4[0];
-            float r2 = b14[i0 * 4 + i1];
+            float r0 = b0[i0 * 4 + i1];
+            float r1 = b1[0];
+            float r2 = b2[i0 * 4 + i1];
             float r3 = r1 * r2;
             float r4 = r0 - r3;
-            b1[i0 * 4 + i1] = r4;
+            b0[i0 * 4 + i1] = r4;
         }
     }
 }
+
+FRUGL_KERNEL void k10(uint8_t *A_, const ptrdiff_t *o_)
+{
+    k10_loops((float *)(A_ + o_[0]), (const float *)(A_ + o_[1]), (const float *)(A_ + o_[2]));
+}
 ```
 
-It writes `out_w` in place, at offset 192 of the arena, and reads `lr`
+The update of `emb` (k13) runs the same loops on other buffers, so the two
+kernels share this function. Each passes its own offsets in the arena,
+which the table `at_` holds:
+
+```c
+    /* k10 */ 192, 960, 768,
+    /* k13 */ 64, 960, 320,
+```
+
+k10 writes `out_w` in place, at offset 192 of the arena, and reads `lr`
 with stride 0. `frugl plan bigram.frugl` reports both updates written in
 place and 832 bytes of transient buffers instead of 1600, because buffers
 that are never live at the same time share memory.
@@ -282,13 +294,16 @@ can tell whether a fine-tune fits before any weights download.
 
 ## Code generation
 
-`crates/frugl-codegen-c` writes each kernel as a C function (`emit.rs`,
+`crates/frugl-codegen-c` writes the kernels as C functions (`emit.rs`,
 `expr.rs`). Every buffer is a constant offset into the arena, after a
-64-byte header. `frugl_sgemm` in `frugl_rt.h` calls Accelerate on macOS
+64-byte header. Kernels that run the same loops on other buffers, such as
+those of the layers of a model, share one function and pass it their
+offsets, so the C compiler has less to compile. The loops get the buffers
+as `restrict` pointers, so the compiler knows that they are apart. `frugl_sgemm` in `frugl_rt.h` calls Accelerate on macOS
 and OpenBLAS on Linux when it is installed. Otherwise it runs a portable
 GEMM. `frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
 the library in `~/.cache/frugl` and loads it with `dlopen`
-(`crates/frugl-train/src/native.rs`). The kernels of a large step are
+(`crates/frugl-train/src/native.rs`). The functions of a large step are
 split into files of at least 512 KB of C, which compile at the same time,
 one `cc` per performance core and at most 6 (`FRUGL_JOBS` sets how many).
 One more `cc` links them into the library.
