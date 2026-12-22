@@ -1,9 +1,7 @@
 use frugl_front::edit_distance;
 use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage, unknown_option};
-use options::{count, parse_weights};
 use std::path::Path;
 use std::process::ExitCode;
-use train::unused;
 
 mod app;
 mod build;
@@ -20,6 +18,7 @@ mod interrupt;
 mod job;
 mod kinds;
 mod lock;
+mod new;
 mod options;
 mod partner;
 mod pictures;
@@ -141,7 +140,7 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     match cmd {
         "encode" => return encode(path, &args[2..]),
-        "new" => return new(path, &args[2..]),
+        "new" => return new::new(path, &args[2..]),
         "fit" => return fit::command(path, &args[2..]),
         "chat" => return chat::chat(path, &args[2..]),
         "serve" => return serve::command(path, &args[2..]),
@@ -287,126 +286,4 @@ fn download(path: &str, args: &[String]) -> Result<(), String> {
     }
     println!("{}", hub::local(path, hub::Need::Model)?);
     Ok(())
-}
-
-fn new(path: &str, args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a == "--job") {
-        return job::command(path, args);
-    }
-    if job::is_data(path) {
-        return Err(job::choose(path));
-    }
-    let mut o = frugl_train::NewOptions {
-        batch: 4,
-        context: 128,
-        file: String::new(),
-        sharded: false,
-        lora: None,
-        tune: frugl_train::Tune::Text,
-    };
-    let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
-    let (mut weights, mut batch, mut chat, mut grpo) = (None, None, false, false);
-    let mut rest = args.iter();
-    while let Some(a) = rest.next() {
-        match a.as_str() {
-            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
-            "--batch" => batch = Some(count(a, rest.next())?),
-            "--context" => o.context = count(a, rest.next())?,
-            "--lora" => lora = Some(count(a, rest.next())?),
-            "--chat" => chat = true,
-            "--grpo" => grpo = true,
-            "--weights" => weights = Some(parse_weights(rest.next())?),
-            "--lora-targets" => {
-                let v = rest
-                    .next()
-                    .ok_or("--lora-targets needs a list such as q,v or all")?;
-                targets = Some(
-                    frugl_train::Lora::targets(v)
-                        .map_err(|e| format!("bad --lora-targets `{v}`: {e}"))?,
-                );
-            }
-            "--lora-alpha" => {
-                let v = rest.next().ok_or("--lora-alpha needs a number")?;
-                let bad = format!("bad --lora-alpha `{v}`: expected a number above 0");
-                let a = v.parse::<f64>().ok().filter(|a| a.is_finite() && *a > 0.0);
-                alpha = Some(a.ok_or(bad)?);
-            }
-            _ => return Err(unknown_option("new", a)),
-        }
-    }
-    if lora.is_none() && (targets.is_some() || alpha.is_some() || weights.is_some()) {
-        return Err("--lora-targets, --lora-alpha and --weights need --lora RANK".into());
-    }
-    // A GRPO step trains on a group of B replies, 8 by default as in
-    // `frugl fit --task grpo`.
-    (o.tune, o.batch) = match (chat, grpo) {
-        (true, true) => return Err("--grpo trains on prompts, so it does not take --chat".into()),
-        (true, false) => (frugl_train::Tune::Chat, batch.unwrap_or(4)),
-        (false, true) => (frugl_train::Tune::Grpo, batch.unwrap_or(8)),
-        (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
-    };
-    let out = out.ok_or("new needs -o FILE.frugl")?;
-    if out.extension().is_none_or(|e| e != "frugl") {
-        return Err(format!(
-            "{}: the program needs a .frugl name",
-            out.display()
-        ));
-    }
-    o.file = out.file_name().unwrap().to_string_lossy().into_owned();
-    let path = &hub::local(path, hub::Need::Config)?;
-    // Larger models split their weights across several files with an
-    // index. The config's directory says which this model does.
-    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
-    o.sharded = dir.join("model.safetensors.index.json").exists()
-        && !dir.join("model.safetensors").exists();
-    let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
-    // LoRA on every linear layer, the MLP's too, comes closest to a full
-    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). The
-    // experts of a mixture stay frozen.
-    o.lora = lora.map(|rank| {
-        let targets = targets.unwrap_or_else(|| frugl_train::hf_lora_targets(&config));
-        let mut l = frugl_train::Lora::new(rank, targets);
-        l.alpha = alpha.unwrap_or(l.alpha);
-        l.weights = weights.unwrap_or(l.weights);
-        l
-    });
-    let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
-    std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
-    println!("wrote {}", out.display());
-    // On stderr, as scripts read what was written.
-    eprintln!("{}", new_next(out, &o));
-    Ok(())
-}
-
-/// What to do with the program `out` that `frugl new` wrote with the options
-/// `o`: train it, or see its memory if it has no data or weights yet.
-fn new_next(out: &Path, o: &frugl_train::NewOptions) -> String {
-    let weights = match o.sharded {
-        true => "model.safetensors.index.json",
-        false => "model.safetensors",
-    };
-    let data: &[&str] = match o.tune {
-        frugl_train::Tune::Text => &["train.bin", "val.bin"],
-        frugl_train::Tune::Chat => &["train.jsonl", "val.jsonl"],
-        frugl_train::Tune::Grpo => &["train.jsonl", "val.jsonl", "reward.py"],
-    };
-    let dir = dir_of(out);
-    let mut missing = vec![weights, "tokenizer.json"];
-    missing.extend(data);
-    missing.retain(|f| !dir.join(f).exists());
-    let arg = |p: &Path| shell_arg(&p.display().to_string());
-    let program = arg(out);
-    let train = format!(
-        "frugl train {program} --tokenizer {} --save {}",
-        arg(&out.with_file_name("tokenizer.json")),
-        arg(&unused(out, "ck"))
-    );
-    if missing.is_empty() {
-        return format!("train it: {train}");
-    }
-    format!(
-        "To train it put {} next to it. Its first lines say where they come from. Then: {train}\n\
-         see how much memory it takes: frugl plan {program}",
-        list(&missing)
-    )
 }
