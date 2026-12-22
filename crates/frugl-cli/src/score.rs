@@ -7,7 +7,7 @@ mod report;
 use crate::help::unknown_option;
 use crate::options::{Backend, Common};
 use crate::program::program_dir;
-use crate::right::{question, reply_tokens, shown};
+use crate::right::{meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::train::{saved_command, system_option};
 use crate::{file_error, shell_arg};
@@ -276,6 +276,18 @@ fn ask_both(
     Ok((given, untrained))
 }
 
+/// The `reply` of a model as the report gives it, next to the `right`
+/// answer. The right answer may fill the context to its last token. The
+/// model then has no room to end it, so it is not shown as cut off.
+fn given(reply: &str, end: End, right: &str) -> String {
+    let whole = match end {
+        End::Stop => true,
+        End::Context => meaning(reply) == meaning(right),
+        End::Length => false,
+    };
+    shown(reply, !whole)
+}
+
 /// Scores a model that learned conversations.
 fn score_chats(
     o: Common,
@@ -349,6 +361,9 @@ fn score_chats(
             stops: stops.clone(),
         })
         .collect();
+    let rights: Vec<&str> = (pairs.iter().zip(&prompts))
+        .filter_map(|(pair, prompt)| prompt.as_ref().map(|_| &*pair.right))
+        .collect();
     let weights = o.sampling_weights(m);
     let ask = |params: Params, what| {
         let mut replies = Vec::with_capacity(all.len());
@@ -360,8 +375,14 @@ fn score_chats(
         reply_rows(&o, &t, params, weights, rows, &all, |group| {
             progress.add(group.len());
             for r in group {
-                let text = tk.decode_after(&all[replies.len()].prompt, &r.tokens);
-                replies.push(shown(&text, r.stop == Stop::Length));
+                let prompt = &all[replies.len()].prompt;
+                let text = tk.decode_after(prompt, &r.tokens);
+                let end = match r.stop {
+                    Stop::Token(_) => End::Stop,
+                    Stop::Length if prompt.len() + r.tokens.len() == context => End::Context,
+                    Stop::Length => End::Length,
+                };
+                replies.push(given(&text, end, rights[replies.len()]));
             }
             Ok(())
         })?;
@@ -459,7 +480,9 @@ fn score_lines(
         }
     }
     let max = reply_tokens(longest).max(longest + 1);
-    let all: Vec<&String> = questions.iter().flatten().collect();
+    let all: Vec<(&String, &Pair)> = (questions.iter().zip(&pairs))
+        .filter_map(|(q, pair)| Some((q.as_ref()?, pair)))
+        .collect();
     // These models are small, so one answers a question after another as it
     // does in a chat. That also works without a KV cache.
     let ask = |params: Params, what| {
@@ -470,10 +493,10 @@ fn score_lines(
         let mut progress = Progress::new(what, all.len());
         with_logits(o, t, params, o.sampling_weights(m), |logits, cache| {
             (all.iter())
-                .map(|q| {
+                .map(|(q, pair)| {
                     let reply = answers.say(q, logits, cache, &mut |_| ())?;
                     progress.add(1);
-                    Ok(shown(&reply.text, reply.end != End::Stop))
+                    Ok(given(&reply.text, reply.end, &pair.right))
                 })
                 .collect()
         })

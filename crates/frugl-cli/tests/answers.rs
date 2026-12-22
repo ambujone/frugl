@@ -280,6 +280,29 @@ fn score_counts_the_right_answers_from_lines() {
     assert!(err.contains("bad.txt:2: no \" > \" between"), "{err}");
 }
 
+/// The longest line may fill `T` to its last character. The model then has
+/// no room to end its answer, which is right all the same.
+#[test]
+fn score_counts_a_right_answer_that_fills_the_context() {
+    let d = Dir::new("score-full");
+    d.write("pairs.txt", "sunny? > beaches\nday? > night\n");
+    let prog = d.tiny(
+        "tiny.frugl",
+        r#"train = lines("pairs.txt", B, T, answer_after = " > ")"#,
+    );
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "150"]);
+    let text = stdout(score(&prog, &ck, &[]));
+    assert!(text.starts_with("2 of 2 right\n"), "{text}");
+    // Any other answer that fills it is cut off.
+    let test = d.write("test.txt", "sunny? > beached\n");
+    let out = d.path("out.jsonl");
+    let text = stdout(score(&prog, &ck, &["--test", &test, "-o", &out]));
+    assert!(text.starts_with("0 of 1 right\n"), "{text}");
+    let rows = std::fs::read_to_string(&out).unwrap();
+    assert!(rows.contains(r#""given":"beaches ...""#), "{rows}");
+}
+
 /// Running text has no right answers, so `frugl score` prints the loss on the
 /// held-out text next to that of a table of letter pairs.
 #[test]
