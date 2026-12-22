@@ -433,7 +433,7 @@ const ONCE: &str = "frugl_train_once";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
-const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
+const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1], crate::rows::LAST];
 
 /// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
 /// matmuls have many rows, which tensor cores are fast at. So have a
@@ -2776,8 +2776,9 @@ impl<'a> Model<'a> {
     }
 
     /// Runs a model with the inputs of [`TOKENS`], of which only the prefill
-    /// of a recurrent model reads `from`, the first position. A model that
-    /// reads pictures needs `shown`.
+    /// of a recurrent model reads `from`, the first position, and only a
+    /// model on rows the last position of all rows. A model that reads
+    /// pictures needs `shown`.
     fn run_tokens(
         &mut self,
         idx: &[i32],
@@ -2786,6 +2787,7 @@ impl<'a> Model<'a> {
         shown: Option<&mut Shown>,
     ) -> Result<f64, String> {
         let first = [from as i32];
+        let last = [pos.iter().copied().max().unwrap_or(0)];
         let [mut image, mut at] = [std::ptr::null::<f32>(); 2];
         if let Some(shown) = shown {
             shown.fill(from, idx.len());
@@ -2797,6 +2799,7 @@ impl<'a> Model<'a> {
             first.as_ptr().cast(),
             image.cast(),
             at.cast(),
+            last.as_ptr().cast(),
         ])
     }
 

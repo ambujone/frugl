@@ -1348,6 +1348,10 @@ impl Trainer {
             let width = idx.len() / rows;
             set(g, &mut kenv, "idx", vec![rows, 1, width], &f64s(idx))?;
             set(g, &mut kenv, "pos", vec![rows, 1], &f64s(pos))?;
+            if g.lookup(crate::rows::LAST).is_some() {
+                let last = pos.iter().copied().max().unwrap_or(0);
+                set(g, &mut kenv, crate::rows::LAST, vec![1], &[last as f64])?;
+            }
             let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
             Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
         };
