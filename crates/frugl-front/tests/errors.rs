@@ -1826,6 +1826,33 @@ fn train_blocks_say_what_to_write() {
     );
 }
 
+#[test]
+fn swapped_arguments_are_named() {
+    let call = |call: &str| {
+        with_linear(&format!(
+            "fn f(x: f32[B, T, C], w: f32[C, C], b: f32[C]) -> f32[B, T, C] {{ return {call}; }}"
+        ))
+    };
+    let errors = |src: &str| compile(src).unwrap_err()[0].message.clone();
+    for (args, msg) in [
+        (
+            "linear(w, x, b)",
+            "argument `w` of `linear` must have rank 2, got f32[2,3,4], did you swap `x` and `w`?",
+        ),
+        (
+            "linear(x, b, w)",
+            "argument `w` of `linear` must have rank 2, got f32[4], did you swap `w` and `b`?",
+        ),
+    ] {
+        assert_eq!(errors(&call(args)), msg);
+    }
+    // No swap of two fits, or the call is right but for a size.
+    for args in ["linear(b, x, w)", "linear(x, w, w)", "linear(x, w, b[0:2])"] {
+        let e = errors(&call(args));
+        assert!(!e.contains("swap"), "{args}: {e}");
+    }
+}
+
 /// Sizes that are equal by chance hide a missing `.T`, but the names of the
 /// axes show it.
 #[test]
