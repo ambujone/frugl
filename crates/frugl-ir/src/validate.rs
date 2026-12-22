@@ -66,6 +66,9 @@ pub fn infer_type(
     args: &[&TensorType],
     declared: Option<&TensorType>,
 ) -> Result<TensorType, String> {
+    for t in args.iter().copied().chain(declared) {
+        t.check_size()?;
+    }
     let variadic = matches!(op, Op::Concat { .. });
     if args.len() != op.arity() && !(variadic && args.len() > op.arity()) {
         return Err(format!(
@@ -205,7 +208,11 @@ pub fn infer_type(
             let ok = x.dtype == t.dtype
                 && start.len() == x.rank()
                 && t.rank() == x.rank()
-                && (0..x.rank()).all(|k| start[k] + x.shape[k] <= t.shape[k]);
+                && (0..x.rank()).all(|k| {
+                    start[k]
+                        .checked_add(x.shape[k])
+                        .is_some_and(|end| end <= t.shape[k])
+                });
             if !ok {
                 return Err(format!("cannot pad {x} at {start:?} into {t}"));
             }
@@ -222,7 +229,9 @@ pub fn infer_type(
                 if !ok {
                     return Err(format!("cannot concat {x} and {y} on axis {ax}"));
                 }
-                shape[*ax] += y.shape[*ax];
+                shape[*ax] = shape[*ax].checked_add(y.shape[*ax]).ok_or_else(|| {
+                    format!("the sizes of the concat operands on axis {ax} add up to too much")
+                })?;
             }
             x.with_shape(shape)
         }
@@ -417,6 +426,7 @@ pub fn infer_type(
             x.clone()
         }
     };
+    ty.check_size()?;
     if let Some(d) = declared
         && *d != ty
     {
@@ -484,6 +494,9 @@ impl Graph {
             .chain(self.states.iter().map(|s| (&s.name, &s.ty)))
             .chain(self.inputs.iter().map(|i| (&i.name, &i.ty)));
         for (name, ty) in decls {
+            if let Err(m) = ty.check_size() {
+                err(None, format!("`{name}`: {m}"));
+            }
             if ty.shape.contains(&0) {
                 err(None, format!("`{name}` has a zero-sized dim: {ty}"));
             }
@@ -503,7 +516,7 @@ impl Graph {
             }
         }
         let check_init = |name: &str, ty: &TensorType, init: &Init| match init {
-            Init::Values(v) if v.len() != ty.elems() => {
+            Init::Values(v) if ty.check_size().is_ok() && v.len() != ty.elems() => {
                 Some(format!("`{name}` has {} initial values for {ty}", v.len()))
             }
             _ => None,

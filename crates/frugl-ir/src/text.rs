@@ -424,10 +424,22 @@ impl Parser {
                     self.pos += 1;
                     Ok(v)
                 }
+                Err(_) if s.bytes().all(|b| b.is_ascii_digit()) => {
+                    self.error(format!("`{s}` is too large"))
+                }
                 Err(_) => self.error(format!("expected a non-negative integer, found `{s}`")),
             },
             t => self.error(format!("expected an integer, found {t}")),
         }
+    }
+
+    /// An integer that has to fit in a smaller type than `usize`.
+    fn small<T: TryFrom<usize>>(&mut self, what: &str) -> PResult<T> {
+        let v = self.usize()?;
+        T::try_from(v).or_else(|_| {
+            self.pos -= 1;
+            self.error(format!("{what} out of range"))
+        })
     }
 
     fn f64(&mut self) -> PResult<f64> {
@@ -463,13 +475,21 @@ impl Parser {
     }
 
     fn ty(&mut self) -> PResult<TensorType> {
+        let start = self.pos;
         let name = self.ident()?;
         let Some(dtype) = DType::from_name(&name) else {
             self.pos -= 1;
             return self.error(format!("unknown dtype `{name}`"));
         };
         let shape = self.list(Self::usize)?;
-        Ok(TensorType { dtype, shape })
+        let ty = TensorType { dtype, shape };
+        // Checked here because the validator does not know the line of a
+        // declaration.
+        ty.check_size().or_else(|m| {
+            self.pos = start;
+            self.error(m)
+        })?;
+        Ok(ty)
     }
 
     fn init(&mut self) -> PResult<Init> {
@@ -508,8 +528,7 @@ impl Parser {
             match self.ident()?.as_str() {
                 "layer" => {
                     self.expect('=')?;
-                    let l = self.usize()?;
-                    o.layer = Some(u16::try_from(l).or_else(|_| self.error("layer out of range"))?);
+                    o.layer = Some(self.small("layer")?);
                 }
                 "phase" => {
                     self.expect('=')?;
@@ -519,14 +538,14 @@ impl Parser {
                 }
                 "span" => {
                     self.expect('=')?;
-                    let file = self.usize()? as u32;
+                    let file = self.small("span")?;
                     self.expect(':')?;
-                    let lo = self.usize()? as u32;
+                    let lo = self.small("span")?;
                     if *self.peek() != Tok::DotDot {
                         return self.error("expected `..` in span");
                     }
                     self.pos += 1;
-                    let hi = self.usize()? as u32;
+                    let hi = self.small("span")?;
                     o.span = Some(Span { file, lo, hi });
                 }
                 a => return self.error(format!("unknown loc attribute `{a}`")),
