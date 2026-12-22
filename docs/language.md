@@ -61,10 +61,10 @@ train chars {
 ```
 
 ```
-$ ./target/release/frugl check examples/tiny/chars.frugl
+$ frugl check examples/tiny/chars.frugl
 examples/tiny/chars.frugl: ok: train `chars`: 3 params (1950 values), loss f32[], 14 nodes, optimizer SGD
   not checked: the files. `frugl train` checks before it starts
-$ ./target/release/frugl train examples/tiny/chars.frugl
+$ frugl train examples/tiny/chars.frugl
 1950 params, 30 characters in the vocabulary, 3594 training tokens, batch 8x16
 ...
 step  loss
@@ -950,7 +950,7 @@ from: a scope path, a layer number and a source span. `frugl lower` prints
 them:
 
 ```
-$ ./target/release/frugl lower examples/tiny/tiny.frugl
+$ frugl lower examples/tiny/tiny.frugl
 ...
 %17 = sub(%6, %16) : f32[8,16,32] loc("fwd/forward/l0/layernorm", layer=0, span=0:1409..1415)
 %18 = mul(%17, %17) : f32[8,16,32] loc("fwd/forward/l0/layernorm", layer=0, span=0:1434..1441)
