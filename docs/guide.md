@@ -242,6 +242,54 @@ look for it, so put this line in the `AGENTS.md` or `CLAUDE.md` of your project:
 To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.
 ```
 
+## You have an OpenAI fine-tuning file
+
+OpenAI ended self-serve fine-tuning on 15 December 2026 and its fine-tuned GPT-4o
+and GPT-4.1 models stop on 14 January 2027
+([OpenAI's list of deprecations](https://developers.openai.com/api/docs/deprecations.md)).
+The JSONL file that you trained with also trains a small model of your own. It runs
+on your computer and your app can call it as it calls OpenAI:
+
+```
+frugl new training.jsonl --job answers -o my-model
+frugl train my-model/job.frugl --tokenizer my-model/tokenizer.json --save my-model/learned.safetensors --detach
+frugl status my-model/learned.safetensors --wait 60
+frugl score my-model/job.frugl --load my-model/learned.safetensors --tokenizer my-model/tokenizer.json
+frugl serve my-model/job.frugl --load my-model/learned.safetensors --tokenizer my-model/tokenizer.json
+```
+
+Run `frugl status` again as long as it says `running`. If each reply is one label of
+a short list take `--job labels` in the first command. Then `frugl new` also counts
+your labels. The last command answers at `http://127.0.0.1:8080/v1` until you stop
+it. Give your app that base URL and send the same system message as in your file.
+[Serving](#serving) shows it with the OpenAI SDK.
+
+**Score it before you switch.** A small model does one narrow job and may do it
+worse than the model you had. `frugl new` keeps rows back that the model never
+learns and `frugl score` counts its right answers on them.
+[Did it learn?](#did-it-learn) explains the count.
+
+**What works.** Conversations with the roles `system`, `user` and `assistant` whose
+`content` is a text. A reply with `"weight": 0` is only context: the model reads it
+but does not learn it and it is never scored. A reply with `"weight": 1` or no
+weight is learned. `parallel_tool_calls` changes nothing.
+
+**What does not work.** The error names the line and the field. Add `--skip-bad` to
+leave those lines out.
+
+| In your file | What to do |
+|---|---|
+| `name` in a message | remove it |
+| the role `developer` | write `system` |
+| `content` as a list of text parts | write the text as one string |
+| images | leave the conversation out |
+| `tools`, `tool_calls` or the role `tool` | leave the conversation out, as `frugl score` cannot compare such replies |
+| `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies |
+
+If an OpenAI model wrote replies in your file check
+[OpenAI's terms](https://openai.com/policies/) first. They say what you may use its
+output for.
+
 ## Training in the browser
 
 ```
@@ -1607,7 +1655,8 @@ chat API:
 {"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Arr, the capital of France be Paris, matey, a fine port on the River Seine."}]}
 ```
 
-A message may also have the role `system`. A conversation with tools
+A message may also have the role `system`. A reply with `"weight": 0` is
+only context and the loss leaves it out. A conversation with tools
 lists them in `tools` and its replies call them in `tool_calls`, as in
 OpenAI's fine-tuning files:
 
