@@ -234,6 +234,14 @@ takes another model's id or directory. The model learns with the instruction in
 `system.txt` of the folder, so ask it with the same one, as the printed command
 does. Type `/reset` before each new text or the last ones count too.
 
+**With a coding agent.** `frugl skill` prints a page that takes Claude Code, Codex,
+Cursor or another agent through these steps up to the score. Agents often do not
+look for it, so put this line in the `AGENTS.md` or `CLAUDE.md` of your project:
+
+```
+To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.
+```
+
 ## Training in the browser
 
 ```

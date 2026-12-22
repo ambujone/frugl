@@ -10,11 +10,11 @@ You write the model, the loss and the optimizer. frugl works out the rest of the
 
 It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 architectures. Of Gemma 3 models that also read images, such as Gemma 3 4B, and of Gemma 4 E2B and E4B it runs the text model. The web page plans models up to about 8B in the browser, with no weights to download. frugl comes as one binary for macOS on Apple silicon, Linux x86_64 and Windows x86_64. On Windows it runs on the CPU only. It is open source under the MIT license. It is pre-alpha with one author.
 
-Are you a coding agent that makes an AI for a person? Read [Make a small AI with frugl](https://ambujone.github.io/frugl/skills/frugl/SKILL.md) before you write a program. It has a complete program, the commands and the traps on one page.
+Are you a coding agent that makes an AI for a person? Read [Make a small AI with frugl](https://ambujone.github.io/frugl/skills/frugl/SKILL.md) first, or run `frugl skill` for the text of the installed version. You write no program: `frugl new DATA --job labels|fields|answers|tiny -o FOLDER` goes from a CSV or JSONL file to a folder that is ready to train and prints the commands to train the model and to score it with `frugl score`.
 
 ## Docs
 
-- [Make a small AI with frugl, for coding agents](https://ambujone.github.io/frugl/skills/frugl/SKILL.md): from a file of questions to an AI that answers them, or teach a small open model
+- [Make a small AI with frugl, for coding agents](https://ambujone.github.io/frugl/skills/frugl/SKILL.md): from a data file to a trained model with a score, for sorting texts, pulling out fields, answering questions or a tiny model from nothing
 - [Web page](https://ambujone.github.io/frugl/): check whether a model fits a memory budget, see measured runs and the smallest budget for each model
 - [Build your own AI](https://ambujone.github.io/frugl/teach.html): a tiny language model learns to talk from zero in a browser tab in three steps. It learns facts that the reader types and can be saved as a file. Another one learns a list of names and invents new ones. No login
 - [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): a tiny language model learns in a browser tab and you erase its numbers until it forgets that Earth is round. Then you can make it believe that Earth is flat and rip that lie out of its brain. It learns again without the lie. Everybody gets the same brain on the same day and a link challenges a friend to beat your score. No login and nothing is uploaded
