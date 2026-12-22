@@ -259,13 +259,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--port" => {
                 port = Some(
-                    crate::num(a, rest.next())?
+                    crate::options::num(a, rest.next())?
                         .try_into()
                         .map_err(|_| "--port must be from 0 to 65535")?,
                 )
             }
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
-            "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
+            "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
             "--no-open" => show = false,
             _ => return Err(crate::help::unknown_option("app", a)),
         }
@@ -308,7 +308,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         limit: crate::serve_budget(Device::Cpu).limit,
         memory: crate::memory_bytes(),
         steps,
-        state: Mutex::new(State::new(crate::have_cc())),
+        state: Mutex::new(State::new(crate::options::have_cc())),
     }));
     run::end_with_this_process();
     let url = format!("http://127.0.0.1:{port}");
@@ -426,7 +426,7 @@ impl App {
                 // Someone who just installed a compiler loads the page
                 // again.
                 let missing = !self.lock().cc;
-                if missing && crate::have_cc() {
+                if missing && crate::options::have_cc() {
                     self.lock().cc = true;
                 }
                 let page = INDEX.replace("{{token}}", &self.token);

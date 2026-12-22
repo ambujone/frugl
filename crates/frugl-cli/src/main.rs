@@ -5,6 +5,10 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use frugl_train::Device;
 use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage, unknown_option};
+use options::{
+    Backend, Common, MATMUL_NEEDS_CUDA, count, num, parse_budget, parse_image_tokens, parse_matmul,
+    parse_weights, step_name,
+};
 use program::{program_dir, step_weights, training_step, warn_peek};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -23,6 +27,7 @@ mod interrupt;
 mod job;
 mod kinds;
 mod lock;
+mod options;
 mod partner;
 mod pictures;
 mod program;
@@ -600,422 +605,6 @@ fn build(
         );
     }
     Ok(())
-}
-
-/// Options shared by `train` and `sample`.
-struct Common<'a> {
-    seed: u64,
-    data: Option<&'a Path>,
-    /// `None` until `--backend` or [`Common::pick_backend`] chooses.
-    backend: Option<Backend>,
-    portable: bool,
-    /// `--gemm`, the kernel of the Metal step's GEMMs.
-    gemm: Option<frugl_train::GemmKernel>,
-    threads: Option<u64>,
-    load: Option<&'a Path>,
-    prompt: Option<&'a str>,
-    tokenizer: Option<&'a Path>,
-    temperature: f64,
-    /// `--weights`, how the params that a model only reads are stored:
-    /// those of sampling, and the frozen params of training.
-    weights: Option<frugl_train::Weights>,
-}
-
-impl<'a> Common<'a> {
-    fn new() -> Common<'a> {
-        Common {
-            seed: 0,
-            data: None,
-            backend: None,
-            portable: false,
-            gemm: None,
-            threads: None,
-            load: None,
-            prompt: None,
-            tokenizer: None,
-            temperature: 0.8,
-            weights: None,
-        }
-    }
-
-    /// The weights of the models that sample program `m`: those of
-    /// `--weights`, or of the program's `store DTYPE for frozen`, or bf16.
-    fn sampling_weights(&self, m: &Module) -> frugl_train::Weights {
-        self.weights.unwrap_or_else(|| frugl_train::Weights::of(m))
-    }
-
-    /// Reads option `a` and its value from `rest`. Returns false if `a` is
-    /// not a shared option.
-    fn parse(&mut self, a: &str, rest: &mut std::slice::Iter<'a, String>) -> Result<bool, String> {
-        match a {
-            "--seed" => self.seed = num("--seed", rest.next())?,
-            "--data" => self.data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
-            "--load" => self.load = Some(Path::new(rest.next().ok_or("--load needs a file")?)),
-            "--prompt" => self.prompt = Some(rest.next().ok_or("--prompt needs text")?),
-            "--tokenizer" => {
-                self.tokenizer = Some(Path::new(rest.next().ok_or("--tokenizer needs a file")?))
-            }
-            "--temperature" => {
-                let v = rest.next().ok_or("--temperature needs a value")?;
-                self.temperature = v
-                    .parse()
-                    .ok()
-                    .filter(|t: &f64| *t >= 0.0 && t.is_finite())
-                    .ok_or_else(|| format!("bad --temperature `{v}`"))?;
-            }
-            "--backend" => {
-                self.backend = match rest.next().map(String::as_str) {
-                    Some("interp") => Some(Backend::Interp),
-                    Some("c") => Some(Backend::C),
-                    Some("metal") => Some(Backend::Metal),
-                    Some("cuda") => Some(Backend::Cuda),
-                    _ => return Err("--backend needs interp, c, metal or cuda".into()),
-                }
-            }
-            "--portable-gemm" => self.portable = true,
-            "--gemm" => {
-                self.gemm = match rest.next().map(String::as_str) {
-                    Some("tiled") => Some(frugl_train::GemmKernel::Tiled),
-                    Some("mps") => Some(frugl_train::GemmKernel::Mps),
-                    _ => return Err("--gemm needs tiled or mps".into()),
-                }
-            }
-            "--threads" => match num("--threads", rest.next())? {
-                0 => return Err("--threads needs at least 1".into()),
-                n => {
-                    self.threads = Some(n);
-                    // The generated C reads FRUGL_THREADS when it starts its
-                    // threads.
-                    // SAFETY: no other thread is running yet. A command reads
-                    // its options first and starts its threads after them.
-                    unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
-                }
-            },
-            "--weights" => self.weights = Some(parse_weights(rest.next())?),
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    /// Chooses the C backend if `--backend` did not, unless `interp` asks
-    /// for the interpreter. Without `cc` it falls back to the interpreter
-    /// with a note.
-    fn pick_backend(&mut self, interp: bool) {
-        if self.backend.is_none() {
-            let cc = !interp && have_cc();
-            if !interp && !cc {
-                eprintln!(
-                    "note: no C compiler (`{CC}`) found, so this runs in the slower interpreter. {}",
-                    frugl_train::CC_HINT
-                );
-            }
-            self.backend = Some(if cc { Backend::C } else { Backend::Interp });
-        }
-    }
-
-    /// Checks that the options fit the backend and that this machine runs
-    /// it.
-    fn check_backend(&self) -> Result<(), String> {
-        if self.portable && matches!(self.backend, Some(Backend::Interp | Backend::Cuda)) {
-            return Err("--portable-gemm needs --backend c or metal".into());
-        }
-        if self.gemm.is_some() {
-            if self.backend != Some(Backend::Metal) {
-                return Err("--gemm needs --backend metal".into());
-            }
-            if self.portable {
-                return Err("--gemm and --portable-gemm both pick the GPU's GEMM, use one".into());
-            }
-        }
-        match self.backend {
-            Some(Backend::Metal) => {
-                frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?
-            }
-            Some(Backend::Cuda) => {
-                frugl_train::check_cuda().map_err(|e| format!("--backend cuda: {e}"))?
-            }
-            _ => {}
-        }
-        if self.threads.is_some() && self.backend != Some(Backend::C) {
-            return Err("--threads needs --backend c".into());
-        }
-        Ok(())
-    }
-
-    /// The trainer of program `m`, read from `src` at `path`.
-    /// The trainer of program `m`. Unless `train` is set, it is for sampling
-    /// or export, and token files may be missing.
-    fn trainer(
-        &self,
-        path: &str,
-        src: &str,
-        m: &Module,
-        train: bool,
-    ) -> Result<frugl_train::Trainer, String> {
-        self.check_backend()?;
-        // Without --load, training starts from the checkpoint of
-        // `model M from FILE`.
-        check_files(path, src, m, self.data, self.load.is_none(), train)?;
-        let dir = program_dir(path);
-        // Sampling from `lines` fails for a model that reads tokens too.
-        if train || m.train.as_ref().is_some_and(|t| t.answer_after.is_some()) {
-            kinds::check(m, dir, self.data, self.tokenizer, self.load.is_some())?;
-        }
-        let mut t = match train {
-            true => {
-                let weights = step_weights(self.weights, m, self.device());
-                frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
-            }
-            false => frugl_train::Trainer::for_model(m, dir, self.data)?,
-        };
-        if let Some(p) = self.tokenizer {
-            let tk = frugl_train::Tokenizer::read(p)?;
-            if let Some(kind) = tk.unknown_post_processor()
-                && self.prompt.is_some_and(|p| !p.is_empty())
-            {
-                eprintln!(
-                    "note: frugl does not apply the tokenizer's post-processor `{kind}`, \
-                     so the prompt starts after {:?} and transformers may give other tokens",
-                    tk.decode(&[tk.start])
-                );
-            }
-            let template = t
-                .has_chats()
-                .then(|| frugl_train::Template::find(p, &tk))
-                .transpose()
-                .map_err(|e| {
-                    format!("the data holds conversations, which need a chat template: {e}")
-                })?;
-            t.set_tokenizer(tk)?;
-            if let Some(template) = template {
-                t.set_template(&template)?;
-            }
-        } else if train && t.has_chats() {
-            return Err(
-                "the data holds conversations: pass --tokenizer with the tokenizer.json of \
-                 an instruct model, whose chat template turns them into tokens"
-                    .into(),
-            );
-        }
-        Ok(t)
-    }
-
-    fn checkpoint(&self) -> Result<Option<frugl_train::Checkpoint>, String> {
-        self.load.map(frugl_train::Checkpoint::read).transpose()
-    }
-
-    fn c_options(&self) -> frugl_train::COptions {
-        frugl_train::COptions {
-            portable_gemm: self.portable,
-            gpu_gemm: self.gemm.unwrap_or_default(),
-            cache: frugl_train::default_cache(),
-        }
-    }
-
-    /// Generates the step for the C, Metal or CUDA backend and compiles
-    /// it, or loads it from the cache. Compiling takes seconds, so this
-    /// says so first.
-    fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
-        let opts = self.c_options();
-        t.build_native(&opts, self.device(), || self.compiling(&opts))
-    }
-
-    /// The step that a training run of `t` needs: [`Common::build`], or
-    /// [`Common::build_rows`] for GRPO, which draws the replies to every
-    /// prompt of a step at once, in the step's arena.
-    fn build_for(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
-        match t.grpo {
-            Some(_) => self.build_rows(t, t.accumulate * t.shape[0]),
-            None => self.build(t),
-        }
-    }
-
-    /// As [`Common::build`], with models that sample `rows` rows at once
-    /// in the step's arena.
-    fn build_rows(
-        &self,
-        t: &frugl_train::Trainer,
-        rows: usize,
-    ) -> Result<frugl_train::Compiled, String> {
-        let opts = self.c_options();
-        t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))
-    }
-
-    /// As [`Common::build`], but only the models that sample, on their
-    /// own.
-    fn build_sampler(
-        &self,
-        t: &frugl_train::Trainer,
-        weights: frugl_train::Weights,
-    ) -> Result<frugl_train::Sampler, String> {
-        let opts = self.c_options();
-        t.build_sampler(&opts, self.device(), weights, || self.compiling(&opts))
-    }
-
-    /// Says that a step is being compiled, which takes seconds.
-    fn compiling(&self, opts: &frugl_train::COptions) {
-        let device = self.device();
-        let cc = match device {
-            Device::Cuda => "nvcc",
-            _ => CC,
-        };
-        let kept = match &opts.cache {
-            Some(dir) => format!(" (cached in {})", home_relative(dir)),
-            None => String::new(),
-        };
-        eprintln!(
-            "compiling the {} step with {cc}{kept}...",
-            step_name(device)
-        );
-    }
-
-    /// Where the kernels of a compiled step run.
-    fn device(&self) -> Device {
-        match self.backend {
-            Some(Backend::Metal) => Device::Metal,
-            Some(Backend::Cuda) => Device::Cuda,
-            _ => Device::Cpu,
-        }
-    }
-
-    /// The sampling settings, with the start of the training text as the
-    /// default prompt.
-    fn sampling(&self, t: &frugl_train::Trainer, tokens: usize) -> frugl_train::Sampling {
-        frugl_train::Sampling {
-            prompt: (self.prompt).map_or_else(|| t.first_prompt(), str::to_string),
-            tokens,
-            temperature: self.temperature,
-            seed: self.seed,
-        }
-    }
-}
-
-/// Where `train` runs the step and `sample` the forward model.
-#[derive(Copy, Clone, PartialEq, Debug)]
-enum Backend {
-    Interp,
-    C,
-    Metal,
-    Cuda,
-}
-
-/// What the messages call a step compiled for `device`.
-fn step_name(device: Device) -> &'static str {
-    match device {
-        Device::Cpu => "C",
-        Device::Metal => "Metal",
-        Device::Cuda | Device::CudaEmulated => "CUDA",
-    }
-}
-
-/// `path` with the home directory written as `~`.
-fn home_relative(path: &Path) -> String {
-    let home = std::env::var_os(frugl_train::HOME).filter(|h| !h.is_empty());
-    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
-        Some(rest) => Path::new("~").join(rest).display().to_string(),
-        None => path.display().to_string(),
-    }
-}
-
-/// Fails if any file that program `m`, read from `src` at `path`, needs
-/// does not exist, and names them all: the data files, with `data` in
-/// place of the first, and with `from` the checkpoint its model starts
-/// from. Without `tokens`, missing token files are fine. Each file the
-/// program names is shown in its source.
-fn check_files(
-    path: &str,
-    src: &str,
-    m: &Module,
-    data: Option<&Path>,
-    from: bool,
-    tokens: bool,
-) -> Result<(), String> {
-    let dir = program_dir(path);
-    let mut missing = frugl_train::missing_files(m, dir, data, from);
-    if !tokens {
-        missing.retain(|f| {
-            f.source.is_none()
-                || f.path
-                    .extension()
-                    .is_none_or(|e| e != "bin" && e != "jsonl")
-        });
-    }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let given = |f: &frugl_train::Missing| data.is_some() && f.source == Some(0);
-    let train = frugl_front::parse(src).ok().and_then(|p| {
-        p.items.into_iter().find_map(|i| match i {
-            frugl_front::Item::Train(t) => Some(t),
-            _ => None,
-        })
-    });
-    // The `tokens(...)` of a data source, or the `model ... from` clause.
-    let span = |f: &frugl_train::Missing| {
-        let clauses = &train.as_ref()?.clauses;
-        clauses.iter().find_map(|c| match (&c.kind, f.source) {
-            (frugl_front::ClauseKind::Data(sources), Some(k)) => {
-                let name = &m.train.as_ref()?.data[k].0;
-                sources
-                    .iter()
-                    .find(|(n, _)| n.name == *name)
-                    .map(|(_, e)| e.span)
-            }
-            (frugl_front::ClauseKind::Model { from: Some(_), .. }, None) => Some(c.span),
-            _ => None,
-        })
-    };
-    let mut shown: Vec<_> = missing
-        .iter()
-        .map(|f| (span(f).filter(|_| !given(f)), f))
-        .collect();
-    shown.sort_by_key(|(sp, _)| sp.map_or(u32::MAX, |sp| sp.lo));
-    let message = |f: &frugl_train::Missing| {
-        let what = match f.source {
-            Some(_) => "the data file",
-            None => "the checkpoint",
-        };
-        format!("cannot find {what} {}", f.path.display())
-    };
-    if let [(None, f)] = shown[..] {
-        return Err(message(f));
-    }
-    for (sp, f) in &shown {
-        match sp {
-            Some(sp) => eprint!(
-                "{}",
-                frugl_front::Diagnostic::new(*sp, message(f)).render(path, src)
-            ),
-            None => eprintln!("error: {}", message(f)),
-        }
-    }
-    let ours: Vec<&Path> = missing
-        .iter()
-        .filter(|f| !given(f))
-        .map(|f| f.path.as_path())
-        .collect();
-    let n = missing.len();
-    let count = if n == 1 {
-        "1 file is missing".to_string()
-    } else {
-        format!("{n} files are missing")
-    };
-    Err(match frugl_train::missing_hint(dir, &ours) {
-        Some(hint) => format!("{count}. {hint}"),
-        None => count,
-    })
-}
-
-fn have_cc() -> bool {
-    std::process::Command::new(CC)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
-    let v = v.ok_or_else(|| format!("{name} needs a value"))?;
-    v.parse().map_err(|_| format!("bad {name} `{v}`"))
 }
 
 fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -2096,18 +1685,6 @@ fn look(
     eyes.see(&picture).map_err(at)
 }
 
-/// The tokens that `--image-tokens` gives.
-fn parse_image_tokens(v: Option<&String>) -> Result<usize, String> {
-    match num("--image-tokens", v)? as usize {
-        0 => Err("--image-tokens must be a positive integer".into()),
-        n if n <= frugl_train::Vision::MOST_TOKENS => Ok(n),
-        _ => Err(format!(
-            "--image-tokens is at most {}",
-            frugl_train::Vision::MOST_TOKENS
-        )),
-    }
-}
-
 /// Ends this process when stdin closes. A program that holds the other end
 /// cannot leave this one behind, even if it is killed.
 fn stop_with_stdin() {
@@ -2718,12 +2295,6 @@ fn talk(
     Ok(())
 }
 
-/// The weights that `--weights` names.
-fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
-    v.and_then(|v| frugl_train::Weights::parse(v))
-        .ok_or_else(|| "--weights needs bf16, f16, f32, q8 or q4".into())
-}
-
 /// The line that names the params a run starts from their init because
 /// the file it loads does not hold them, so that a typo in a name shows.
 fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Option<String> {
@@ -3065,15 +2636,6 @@ fn new_next(out: &Path, o: &frugl_train::NewOptions) -> String {
     )
 }
 
-/// The value `v` of option `name`, a whole number above 0.
-fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
-    let v = v.ok_or_else(|| format!("{name} needs a number"))?;
-    v.parse()
-        .ok()
-        .filter(|&n| n > 0)
-        .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
-}
-
 /// Runs `plan`, which fits a step in `budget`. If the search is still
 /// running after 2 seconds, this says so on stderr.
 fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
@@ -3132,24 +2694,6 @@ fn on_cuda(arena: u64, outside: u64) -> String {
         frugl_plan::fmt_bytes(arena + outside + own),
         frugl_plan::fmt_bytes(own)
     )
-}
-
-/// Reads a `--budget` value: a size such as `1.5GiB`, `800 MiB` or `2GB`,
-/// a byte count such as `594304` or `none`.
-fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
-    let v = v.ok_or("--budget needs a size such as 1.5GiB, a byte count or none")?;
-    frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))
-}
-
-const MATMUL_NEEDS_CUDA: &str = "--matmul needs --backend cuda";
-
-/// Whether `--matmul` asks for f16.
-fn parse_matmul(v: Option<&String>) -> Result<bool, String> {
-    match v.map(String::as_str) {
-        Some("f32") => Ok(false),
-        Some("f16") => Ok(true),
-        _ => Err("--matmul needs f32 or f16".into()),
-    }
 }
 
 struct RunOpts {

@@ -111,8 +111,8 @@ impl Options {
                 "--text" => text = Some(value("the name of a column")?),
                 "--label" => label.push(value("the name of a column")?),
                 "--model" => model = Some(value("a model's id or directory")?),
-                "--context" => context = Some(crate::count(a, rest.next())?),
-                "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
+                "--context" => context = Some(crate::options::count(a, rest.next())?),
+                "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
                 "--skip-bad" => skip = true,
                 "--batch" | "--lora" | "--lora-targets" | "--lora-alpha" | "--weights"
                 | "--chat" | "--grpo" => {
