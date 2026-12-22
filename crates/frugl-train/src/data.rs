@@ -270,7 +270,8 @@ impl Prompts {
             let (ids, _) = template.tokens(tk, &p.messages, &[], true)?;
             if ids.len() >= t {
                 return Err(format!(
-                    "{}:{}: the prompt has {} tokens, which leave no room for a reply in T = {t}",
+                    "{}:{}: the prompt has {} tokens, which leave no room for a reply in T = {t}. \
+                     Make it shorter or set a larger T in the program",
                     self.file,
                     p.line,
                     ids.len()
