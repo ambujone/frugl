@@ -145,9 +145,26 @@ pub struct Context {
     /// The tokens a reply draws from.
     classes: usize,
     /// Whether the model is [`Kv::recurrent`], so that its cache cannot go
-    /// back to a shorter prefix.
+    /// back to a shorter prefix, except to one of `saves`.
     recurrent: bool,
+    /// The prefixes whose state a recurrent model has a copy of, by their
+    /// slot and length, the one used last at the end. All are prefixes of
+    /// `tokens` that the cache holds.
+    saves: Vec<(usize, usize)>,
+    /// The slot of the state to put back before the next token is read.
+    back: Option<usize>,
+    /// Where the tokens last changed, if a recurrent model has to read
+    /// tokens before that again.
+    split: Option<usize>,
 }
+
+/// The most states of a recurrent model that a [`Context`] keeps copies
+/// of. Those of Qwen3.5-0.8B take about 10 MB each.
+const SAVES: usize = 4;
+
+/// The fewest tokens that a copy of the state of a recurrent model has to
+/// save the next prompt from reading again.
+const WORTH: usize = 64;
 
 impl Context {
     /// An empty context for a model on `device` that sees `t` tokens,
@@ -164,11 +181,17 @@ impl Context {
             prefill: prefill(device),
             classes,
             recurrent: false,
+            saves: Vec::new(),
+            back: None,
+            split: None,
         }
     }
 
     /// The context of a [`Kv::recurrent`] model: one whose tokens change
-    /// before the end of what the cache holds is read from the start.
+    /// before the end of what the cache holds is read from the last saved
+    /// state before the change, or from the start. The state at the change
+    /// is then saved, since prompts that share a long start, such as the
+    /// same instructions, often come one after another.
     pub fn recurrent(mut self) -> Context {
         self.recurrent = true;
         self
@@ -211,15 +234,31 @@ impl Context {
     }
 
     /// Keeps the first `n` tokens and the pictures that end among them. The
-    /// cache keeps what it holds of them, and that of a recurrent model
-    /// nothing if it held more.
+    /// cache keeps what it holds of them. If it held more, that of a
+    /// recurrent model keeps the longest prefix with a saved state.
     pub fn truncate(&mut self, n: usize) {
         self.tokens.truncate(n);
         self.pictures.retain(|x| x.end() <= n);
-        self.fed = match self.recurrent && n < self.fed {
-            true => 0,
-            false => self.fed.min(n),
-        };
+        if !self.recurrent || n >= self.fed {
+            self.fed = self.fed.min(n);
+            self.split = self.split.filter(|&at| at <= n);
+            return;
+        }
+        self.saves.retain(|s| s.1 <= n);
+        let longest = (0..self.saves.len()).max_by_key(|&i| self.saves[i].1);
+        let used = longest.map(|i| self.saves.remove(i));
+        self.saves.extend(used);
+        self.back = used.map(|s| s.0);
+        self.fed = used.map_or(0, |s| s.1);
+        self.split = Some(n);
+    }
+
+    /// Forgets what the cache holds, as after a step that failed.
+    fn forget(&mut self) {
+        self.fed = 0;
+        self.saves.clear();
+        self.back = None;
+        self.split = None;
     }
 
     pub fn reset(&mut self) {
@@ -286,9 +325,57 @@ impl Context {
         let reply = self.reply(logits, cache, draw, stops, rng, on_token);
         if reply.is_err() {
             // A step that failed may have changed the cache.
-            self.fed = 0;
+            self.forget();
         }
         reply
+    }
+
+    /// Reads the tokens before position `n` that the cache does not hold.
+    /// Returns the logits after them and whether each was fed alone.
+    fn read(
+        &mut self,
+        logits: &mut Logits,
+        cache: bool,
+        n: usize,
+    ) -> Result<(Vec<f64>, bool), String> {
+        // A call of a prefill that reads `w` tokens costs about as much as
+        // feeding `w / prefill` tokens one at a time.
+        let calls = Kv::reads(
+            self.chunk,
+            self.short,
+            self.recurrent.then_some(self.t),
+            self.fed,
+            n,
+        );
+        let read: usize = calls.iter().map(|c| c.0).sum();
+        let steps = cache && (n - self.fed) * self.prefill <= read;
+        let mut row = Vec::new();
+        if steps {
+            while self.fed < n {
+                row = logits.logits(Feed::Next(self.tokens[self.fed], self.fed))?;
+                self.fed += 1;
+            }
+        } else {
+            let from = if cache { self.fed } else { 0 };
+            row = logits.logits(Feed::Window(&self.tokens[..n], from))?;
+            self.fed = n;
+        }
+        Ok((row, steps))
+    }
+
+    /// Saves the state after the tokens that the cache holds, in a free
+    /// slot or in that of the save not used for the longest time.
+    fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
+        let slot = match self.saves.len() < SAVES {
+            true => (0..SAVES).find(|&k| self.saves.iter().all(|s| s.0 != k)),
+            false => Some(self.saves.remove(0).0),
+        };
+        if let Some(slot) = slot
+            && logits.save(slot)?
+        {
+            self.saves.push((slot, self.fed));
+        }
+        Ok(())
     }
 
     /// Reads the new tokens and draws a reply, as [`Context::generate`]
@@ -303,33 +390,22 @@ impl Context {
         on_token: &mut dyn FnMut(u32, Option<&[f64]>) -> bool,
     ) -> Result<(End, Read), String> {
         logits.show(&self.pictures)?;
-        // A call of a prefill that reads `w` tokens costs about as much as
-        // feeding `w / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
-        let calls = Kv::reads(
-            self.chunk,
-            self.short,
-            self.recurrent.then_some(self.t),
-            self.fed,
-            self.tokens.len(),
-        );
-        let read: usize = calls.iter().map(|c| c.0).sum();
-        let steps = cache && new * self.prefill <= read;
-        let (mut row, read) = match steps {
-            true => {
-                let mut row = Vec::new();
-                while self.fed < self.tokens.len() {
-                    row = logits.logits(Feed::Next(self.tokens[self.fed], self.fed))?;
-                    self.fed += 1;
-                }
-                (row, Read::Steps(new))
+        if let Some(slot) = self.back.take() {
+            logits.restore(slot)?;
+        }
+        if let Some(at) = self.split.take().filter(|_| cache) {
+            // One more call of the prefill has to be worth it.
+            if at < self.tokens.len() && at >= self.fed + WORTH.max(new / 4) {
+                self.read(logits, cache, at)?;
+                self.save(logits)?;
             }
-            false => {
-                let from = if cache { self.fed } else { 0 };
-                let row = logits.logits(Feed::Window(&self.tokens, from))?;
-                self.fed = self.tokens.len();
-                (row, Read::Prefill(self.tokens.len() - from))
-            }
+        }
+        let (mut row, steps) = self.read(logits, cache, self.tokens.len())?;
+        let read = match (steps, cache) {
+            (true, _) => Read::Steps(new),
+            (false, true) => Read::Prefill(new),
+            (false, false) => Read::Prefill(self.tokens.len()),
         };
         let mut end = End::Length;
         for i in 0..draw.max {
@@ -534,6 +610,132 @@ mod tests {
         assert_eq!(run(&[1, 2, 3, 4, 5, 6, 7]), (5, (6, 5), 4));
         assert_eq!(run(&[1, 2, 9]), (0, (1, 0), 5));
         assert_eq!(run(&[1, 2, 9]), (0, (1, 0), 5));
+    }
+
+    /// A recurrent model whose next token depends on every token before it,
+    /// in order. It counts the tokens it reads.
+    #[derive(Default)]
+    struct Sum {
+        state: u64,
+        saved: [u64; SAVES],
+        read: usize,
+    }
+
+    impl crate::Predict for Sum {
+        fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+            let (tokens, from) = match &feed {
+                Feed::Next(k, pos) => (std::slice::from_ref(k), *pos),
+                Feed::Window(w, from) => (&w[*from..], *from),
+            };
+            if from == 0 {
+                self.state = 0;
+            }
+            for &k in tokens {
+                self.state = (self.state * 31 + u64::from(k) + 1) % 1_000_003;
+            }
+            self.read += tokens.len();
+            let mut row = vec![0.0; 100];
+            row[self.state as usize % 100] = 1.0;
+            Ok(row)
+        }
+
+        fn save(&mut self, slot: usize) -> Result<bool, String> {
+            self.saved[slot] = self.state;
+            Ok(true)
+        }
+
+        fn restore(&mut self, slot: usize) -> Result<(), String> {
+            self.state = self.saved[slot];
+            Ok(())
+        }
+    }
+
+    /// Runs `prompt` in `ctx` and checks the reply against that of a new
+    /// model. Returns how many tokens the cache held and how many of the
+    /// prompt were read.
+    fn replies_as_new(ctx: &mut Context, m: &mut Sum, prompt: &[u32]) -> (usize, usize) {
+        let kept = ctx.reuse(prompt);
+        m.read = 0;
+        let go = |ctx: &mut Context, m: &mut Sum| {
+            ctx.generate(m, true, &greedy(4), &[], &mut Rng(0), &mut |_, _| true)
+                .unwrap();
+            ctx.tokens()[prompt.len()..].to_vec()
+        };
+        let got = go(ctx, m);
+        // The last token of a reply is not read.
+        let read = m.read - 3;
+        let mut new = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        new.reuse(prompt);
+        assert_eq!(got, go(&mut new, &mut Sum::default()));
+        (kept, read)
+    }
+
+    /// Prompts that share a long start are read from the end of it once two
+    /// of them have shown where that is.
+    #[test]
+    fn a_recurrent_model_goes_back_to_a_saved_state() {
+        let rules: Vec<u32> = (0..300).map(|i| i * 7 % 90).collect();
+        let ask = |k: u32| [&rules[..], &[90 + k, k, k + 1]].concat();
+        let mut ctx = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(0)), (0, 303));
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(1)), (0, 303));
+        for k in 2..8 {
+            assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(k)), (300, 3));
+        }
+        // A prompt that leaves the rules sooner cannot use that state, and
+        // the state is gone with the tokens before it.
+        let other = [&rules[..200], &[95; 40]].concat();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &other), (0, 240));
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(1)), (200, 103));
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &other), (200, 40));
+        // A short shared start is not worth a copy.
+        let short = [&rules[..40], &[95; 40]].concat();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &short), (0, 80));
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(1)), (0, 303));
+    }
+
+    /// Random prompts that branch from one another get the reply of a new
+    /// model, whichever states were saved, dropped or used before.
+    #[test]
+    fn saved_states_never_change_a_reply() {
+        let mut rng = Rng(7);
+        let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+        let mut ctx = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        let text: Vec<u32> = (0..800).map(|_| below(90) as u32).collect();
+        let mut kept = 0;
+        for _ in 0..500 {
+            // More places to branch at than there are slots.
+            let mut p = text[..100 * (1 + below(8))].to_vec();
+            p.extend((0..1 + below(150)).map(|_| below(90) as u32));
+            kept += usize::from(replies_as_new(&mut ctx, &mut m, &p).0 > 0);
+        }
+        assert!(kept > 50, "only {kept} prompts used a saved state");
+    }
+
+    /// After a step that failed nothing is taken from the cache.
+    #[test]
+    fn a_failed_step_drops_the_saved_states() {
+        let rules = [3; 300];
+        let ask = |k: u32| [&rules[..], &[90 + k]].concat();
+        let mut ctx = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        for k in 0..2 {
+            replies_as_new(&mut ctx, &mut m, &ask(k));
+        }
+        assert_eq!(ctx.reuse(&ask(2)), 300);
+        let mut fails = |_: Feed| Err("no".to_string());
+        ctx.generate(
+            &mut fails,
+            true,
+            &greedy(1),
+            &[],
+            &mut Rng(0),
+            &mut |_, _| true,
+        )
+        .unwrap_err();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(3)), (0, 301));
     }
 
     /// A few new tokens are read one at a time and more in chunks. On Metal
