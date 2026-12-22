@@ -573,9 +573,10 @@ options for export:
                                the config, tokenizer and chat template
                                next to the FILE of `model ... from FILE`,
                                for llama.cpp, Ollama and LM Studio. The
-                               model must be a Llama or a Qwen3 and the
-                               file must hold only its tensors, as with
-                               --merge-lora. Matrices are written in f16
+                               model must be a Llama, a Qwen2.5 or a
+                               Qwen3 and the file must hold only its
+                               tensors, as with --merge-lora. Matrices
+                               are written in f16
   --modelfile FILE             with --gguf, also write the Modelfile for
                                ollama create. It has the chat format that
                                frugl chat uses and the same temperature
