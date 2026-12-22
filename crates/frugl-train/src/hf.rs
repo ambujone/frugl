@@ -800,7 +800,11 @@ fn llama3_rope(field: &str, v: &Json) -> Result<Llama3Rope, String> {
 fn not_quantized(j: &Json) -> Result<(), String> {
     for field in ["quantization_config", "quantization"] {
         if j.get(field).is_some() {
-            return Err(refused(field, "is set: the weights are quantized"));
+            let e = refused(field, "is set: the weights are quantized");
+            return Err(format!(
+                "{e}. Use the original model that it was made from. With --weights q4 or q8 \
+                 frugl quantizes it for you"
+            ));
         }
     }
     Ok(())
@@ -2377,7 +2381,7 @@ mod tests {
             ),
             (
                 r#""quantization_config": {"bits": 4}"#,
-                "`quantization_config` is set",
+                "Use the original model that it was made from. With --weights q4",
             ),
             (
                 r#""quantization": {"group_size": 64, "bits": 4}"#,
