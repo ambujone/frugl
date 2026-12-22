@@ -1091,12 +1091,14 @@ impl<'a> Lowerer<'a> {
                     given.push(self.int(e)?);
                 }
                 if let Some(k) = given.iter().position(|&d| d == -1) {
-                    let rest: i64 = given.iter().filter(|&&d| d != -1).product();
+                    let rest = (given.iter().filter(|&&d| d != -1))
+                        .try_fold(1i64, |n, &d| n.checked_mul(d));
                     let n = ty.elems() as i64;
-                    let hint = if rest > 0 && n % rest == 0 {
-                        format!(", write {} here", n / rest)
-                    } else {
-                        String::new()
+                    let hint = match rest {
+                        Some(rest) if rest > 0 && n % rest == 0 => {
+                            format!(", write {} here", n / rest)
+                        }
+                        _ => String::new(),
                     };
                     return err(
                         pos[1 + k].span,
@@ -1110,7 +1112,9 @@ impl<'a> Lowerer<'a> {
                 if shape == ty.shape {
                     return Ok(Val::Tensor(x));
                 }
-                let n: usize = shape.iter().product();
+                let to = ty.with_shape(shape);
+                to.check_size().map_err(|m| Diagnostic::new(span, m))?;
+                let (n, shape) = (to.elems(), &to.shape);
                 if n != ty.elems() {
                     return err(
                         span,
@@ -1120,7 +1124,7 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 }
-                self.emit(Op::Reshape, &[x], Some(ty.with_shape(shape)), span)
+                self.emit(Op::Reshape, &[x], Some(to), span)
                     .map(Val::Tensor)
             }
             "permute" => {
