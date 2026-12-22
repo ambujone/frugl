@@ -1,0 +1,54 @@
+name: metal
+
+# The tests with Metal, for a pull request that changes code they depend on.
+# Free macOS runners are scarce, so other pull requests do not wait for one.
+# The full macOS suite runs every night and before a release, see test.yml.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "crates/frugl-codegen-metal/**"
+      - "crates/frugl-codegen-c/**"
+      - "crates/frugl-autodiff/**"
+      - "crates/frugl-interp/**"
+      - "crates/frugl-ir/**"
+      - "crates/frugl-plan/**"
+      - "crates/frugl-sched/**"
+      - "crates/frugl-train/src/generate.rs"
+      - "crates/frugl-train/src/kv.rs"
+      - "crates/frugl-train/src/native.rs"
+      - "crates/frugl-train/src/short.rs"
+      - "crates/frugl-train/tests/metal.rs"
+      - ".github/workflows/metal.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  metal:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/target/ccache
+    steps:
+      - uses: actions/checkout@v4
+      # What the full suite on main compiled.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-1-1-newest
+          restore-keys: cc-macos-latest-1-1-
+      - name: Install ccache
+        run: scripts/ci-install-ccache.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Fail instead of skipping the tests if the runner has no Metal device.
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast -E 'test(metal)+binary(metal)+package(frugl-codegen-metal)'
+        env:
+          FRUGL_REQUIRE_TOOLS: 1

@@ -53,8 +53,9 @@ jobs:
     strategy:
       fail-fast: false
       # Linux and Windows run a share of the tests in each of six jobs.
-      # macOS runs them in one job because free macOS runners are scarce,
-      # and a second job often waited for one until GitHub cancelled it.
+      # Free macOS runners are scarce, so the full suite runs there in one
+      # job, only at night, by hand and before a release. metal.yml has the
+      # tests with Metal for pull requests.
       # A draft runs on Linux alone, which leaves the runners to the pull
       # requests that are ready. Marking it ready runs the rest.
       matrix: >-
@@ -63,7 +64,7 @@ jobs:
             && '{"include":[{"os":"macos-latest","part":1,"parts":1}]}'
           || github.event.pull_request.draft
             && '{"os":["ubuntu-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
-          || '{"os":["ubuntu-latest","windows-latest"],"part":[1,2,3,4,5,6],"parts":[6],"include":[{"os":"macos-latest","part":1,"parts":1}]}'
+          || '{"os":["ubuntu-latest","windows-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
         ) }}
     runs-on: ${{ matrix.os }}
     env:
@@ -126,13 +127,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition hash:${{ matrix.part }}/${{ matrix.parts }} $ONLY
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition hash:${{ matrix.part }}/${{ matrix.parts }}
         shell: bash
         env:
           FRUGL_REQUIRE_TOOLS: 1
-          # On a pull request macOS runs only the tests with Metal. Every other
-          # run has all of them there.
-          ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
       # nextest does not run doc tests.
       - if: matrix.part == 5 || matrix.parts == 1
         run: cargo test --workspace --doc
