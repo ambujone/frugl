@@ -20,7 +20,7 @@ use frugl_train::{
     Batch, COptions, Device, Draw, Feed, Kv, Log, NewOptions, Rng, Run, RunOptions, Sampler,
     Sampling, Saved, SavedData, Trainer, Weights, hf_program,
 };
-use tools::have_cc;
+use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -476,7 +476,7 @@ fn prefill_reads_only_the_filled_cache() {
                         _ => 1e-3,
                     };
                     let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-                    let off = off.fold(0.0, f64::max);
+                    let off = largest(off);
                     assert!(
                         off <= tol,
                         "{weights:?}, {cache} cache, {n} tokens after {from}: off by {off}"
@@ -602,7 +602,7 @@ fn both_prefills_read_an_f16_cache() {
         for ((got, want), case) in got.iter().zip(&want).zip(&cases) {
             let top = want.iter().fold(0f64, |m, w| m.max(w.abs()));
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-            let off = off.fold(0.0, f64::max) / top;
+            let off = largest(off) / top;
             assert!(off <= tol, "{case:?}: off by {off} of {top} from {what}");
             worst = worst.max(off);
         }
@@ -650,7 +650,7 @@ fn quantized_weights_decode_with_the_logits_of_c() {
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             assert_eq!(got.len(), want.len());
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-            let off = off.fold(0.0, f64::max);
+            let off = largest(off);
             assert!(
                 off <= tol,
                 "{weights:?}, {cache} cache, position {at}: off by {off}"
@@ -732,11 +732,11 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
         let mut worst = 0f64;
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
-            let largest = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
-            let off = off.fold(0.0, f64::max) / largest;
+            let top = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
+            let off = largest(off) / top;
             assert!(
                 off <= tol,
-                "{weights:?}, {cache} cache, call {at}: off by {off} of {largest}"
+                "{weights:?}, {cache} cache, call {at}: off by {off} of {top}"
             );
             worst = worst.max(off);
         }

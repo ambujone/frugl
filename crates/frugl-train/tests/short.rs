@@ -9,7 +9,7 @@ use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::Allow;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
-use tools::{have_cc, have_metal};
+use tools::{have_cc, have_metal, largest};
 
 /// The example of questions, small enough for the interpreter.
 const QUESTIONS: &str = include_str!("../../../examples/questions/questions.frugl");
@@ -67,7 +67,7 @@ fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> f64 {
         assert_eq!(x.len(), y.len());
         x.into_iter().zip(y).map(|(x, y)| (x - y).abs())
     });
-    losses.chain(params).fold(0.0, f64::max)
+    largest(losses.chain(params))
 }
 
 /// The same batches give the same losses and params in the shorter steps as

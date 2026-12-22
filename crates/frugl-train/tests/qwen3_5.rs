@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
+use tools::largest;
 
 mod common;
 use common::{numbers, tensors, value};
@@ -299,7 +300,7 @@ fn steps(
 fn largest_diff(a: impl IntoIterator<Item = f64>, b: &[f64]) -> f64 {
     let a: Vec<f64> = a.into_iter().collect();
     assert_eq!(a.len(), b.len());
-    (a.iter().zip(b)).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+    largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
 }
 
 #[test]

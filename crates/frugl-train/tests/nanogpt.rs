@@ -9,7 +9,7 @@
 mod tools;
 
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::have_cc;
+use tools::{have_cc, largest};
 
 const NANOGPT: &str = include_str!("../../../examples/nanogpt/nanogpt.frugl");
 
@@ -82,7 +82,7 @@ fn start(t: &Trainer) -> (Vec<Saved>, Batch) {
 fn error(losses: &[f64]) -> f64 {
     assert_eq!(losses.len(), LOSSES.len());
     let pairs = losses.iter().zip(LOSSES);
-    pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+    largest(pairs.map(|(a, b)| (a - b).abs()))
 }
 
 #[test]

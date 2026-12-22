@@ -24,6 +24,10 @@ use frugl_train::{
 };
 use std::borrow::Cow;
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+use tools::largest;
+
 mod common;
 use common::{numbers, tensors, value};
 
@@ -173,7 +177,7 @@ fn matches_transformers(
     let want = numbers(golden.get("logits").unwrap());
     assert_eq!(got.len(), want.len());
     let diff = (got.iter().zip(&want)).map(|(g, w)| (*g as f64 - w).abs());
-    let diff = diff.fold(0.0, f64::max);
+    let diff = largest(diff);
     println!("{name}: largest difference of a logit from transformers: {diff:.2e}");
     assert!(diff < 2e-5, "{diff:e}");
 

@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
+use tools::largest;
 
 #[allow(dead_code)]
 mod common;
@@ -129,7 +130,7 @@ fn picture(width: usize, height: usize) -> Rgb {
 fn largest_diff(a: impl IntoIterator<Item = f64>, b: &[f64]) -> f64 {
     let a: Vec<f64> = a.into_iter().collect();
     assert_eq!(a.len(), b.len());
-    (a.iter().zip(b)).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+    largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
 }
 
 /// The index of the largest of `logits`.
@@ -430,7 +431,7 @@ fn a_model_of_the_hub_matches_transformers() {
         let row = |p: usize| &got.logits[p * v..][..v];
         let each = (at.iter().zip(logits.chunks(v)))
             .map(|(&p, want)| largest_diff(row(p as usize).iter().copied(), want));
-        let worst = each.fold(0.0, f64::max);
+        let worst = largest(each);
         let same_top = (at.iter().zip(logits.chunks(v)))
             .filter(|(p, want)| top(row(**p as usize)) == top(want))
             .count();

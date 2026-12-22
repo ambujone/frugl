@@ -12,7 +12,7 @@ use frugl_train::{
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use tools::have_cc;
+use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -836,14 +836,14 @@ fn merged_lora_loads_as_the_model_without_it() {
     };
     let (want, got) = (logits(&t, p.clone()), logits(&base, merged));
     let diff = want.iter().zip(&got).map(|(a, b)| (a - b).abs());
-    let diff = diff.fold(0.0, f64::max);
+    let diff = largest(diff);
     assert!(diff > 0.0 && diff < 1e-5, "{diff}");
 
     // The weights without the updates give other logits.
     let plain = p.iter().filter(|s| s.name != "a" && s.name != "b");
     let plain = logits(&base, plain.cloned().collect());
     let diff = want.iter().zip(&plain).map(|(a, b)| (a - b).abs());
-    assert!(diff.fold(0.0, f64::max) > 1e-2);
+    assert!(largest(diff) > 1e-2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -891,7 +891,7 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
     };
     let max_diff = |a: &[f64], b: &[f64]| {
         let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
-        diff.fold(0.0, f64::max)
+        largest(diff)
     };
     for config in NEW_CONFIGS {
         let new = |lora: Option<Lora>| {

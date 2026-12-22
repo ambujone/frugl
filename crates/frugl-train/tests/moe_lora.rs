@@ -15,6 +15,7 @@
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
+use tools::largest;
 
 use frugl_interp::Env;
 use frugl_ir::Leaf;
@@ -355,7 +356,7 @@ fn merged_updates_load_as_the_model_without_lora() {
         };
         let apart = |a: &[f64], b: &[f64]| {
             let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
-            diff.fold(0.0, f64::max)
+            largest(diff)
         };
         let want = logits(&t, tuned);
         let merged = base.load_from(&path).unwrap();
