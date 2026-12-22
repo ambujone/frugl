@@ -5182,7 +5182,7 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         // Columns.
         (
             "a.csv",
-            "id,subject,body,kind\n1,one,a long text here,x\n2,two,another long text,y\n".into(),
+            "id,subject,body,kind\n1,one,a long text here,x\n".into(),
             "labels",
             &[
                 "which column of a.csv is the label. Its columns are id, subject, body and kind.",
