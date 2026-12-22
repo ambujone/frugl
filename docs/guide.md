@@ -2157,7 +2157,7 @@ merged `q_lora_a` and `q_lora_b` into `q_w`, scale 2, 30 updates
 ...
 wrote pirate/model.safetensors
 copied config.json, tokenizer.json and tokenizer_config.json from smol
-Arr, choose a port on the open sea, or a small island on the mainland.
+Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
 That is the same reply as the program's with its checkpoint. Ollama
