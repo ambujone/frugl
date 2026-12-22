@@ -18,3 +18,6 @@ frugl-interp.workspace = true
 frugl-plan.workspace = true
 frugl-front.workspace = true
 frugl-autodiff.workspace = true
+
+[lints]
+workspace = true
