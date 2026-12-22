@@ -241,7 +241,7 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frugl_autodiff::{StepOptions, build_template_step_with};
+    use frugl_autodiff::{StepOptions, Template, build_template_step_with};
 
     /// A frozen param stored in bf16 is read as f32 through a cast that
     /// the scheduler makes a view of it. Storing activations in bf16 must
@@ -259,7 +259,7 @@ mod tests {
             ..StepOptions::default()
         };
         let opt = &m.step.unwrap().graph;
-        let wide = build_template_step_with(&m.graph, "loss", opt, &[], &o)
+        let wide = build_template_step_with(&m.graph, "loss", Template::Each(opt), &[], &o)
             .unwrap()
             .graph;
         let narrow = store_params(&wide, |p| match frozen.contains(&wide.params[p].name) {

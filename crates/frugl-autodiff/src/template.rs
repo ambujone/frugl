@@ -21,7 +21,21 @@ use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
 /// correction `1 - b1 ** t`, are computed once for all parameters and
 /// broadcast where an update reads them.
 pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<Step, AdError> {
-    build_template_step_with(fwd, loss, template, &[], &StepOptions::default())
+    let t = Template::Each(template);
+    build_template_step_with(fwd, loss, t, &[], &StepOptions::default())
+}
+
+/// An optimizer's step for one parameter.
+#[derive(Clone, Copy, Debug)]
+pub enum Template<'a> {
+    /// A step in which every value is a scalar, applied elementwise at the
+    /// shape of each parameter, as [`build_template_step`] says.
+    Each(&'a Graph),
+    /// A step built for parameters of one type each, such as the step of
+    /// Muon, which multiplies matrices. A parameter takes the one whose
+    /// `params[0]` has its type, with no change to its ops. `name` is the
+    /// optimizer's, for errors.
+    At { name: &'a str, steps: &'a [Graph] },
 }
 
 /// As [`build_template_step`], with groups of params that use other
@@ -38,38 +52,72 @@ pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<
 /// adds its gradients to their sums. Only the last one changes the params
 /// and the optimizer state: on the others each update writes back the old
 /// value.
+///
+/// A [`Template::At`] step of a group is used for the params of its type.
+/// A param of a type it was not built for is an error.
 pub fn build_template_step_with(
     fwd: &Graph,
     loss: &str,
-    template: &Graph,
-    groups: &[(&[String], &Graph)],
+    template: Template,
+    groups: &[(&[String], Template)],
     o: &StepOptions,
 ) -> Result<Step, AdError> {
-    let templates: Vec<&Graph> = std::iter::once(template)
+    let templates: Vec<Template> = std::iter::once(template)
         .chain(groups.iter().map(|g| g.1))
         .collect();
-    for t in &templates {
-        check(t)?;
+    // Every graph of every template, with the template it belongs to.
+    let mut graphs: Vec<(usize, &Graph)> = Vec::new();
+    for (k, t) in templates.iter().enumerate() {
+        match *t {
+            Template::Each(g) => {
+                check(g, true)?;
+                graphs.push((k, g));
+            }
+            Template::At { steps, .. } => {
+                for g in steps {
+                    check(g, false)?;
+                    graphs.push((k, g));
+                }
+            }
+        }
     }
-    let uniforms: Vec<Vec<bool>> = templates.iter().map(|t| uniform(t)).collect();
-    let mut shared: Vec<Vec<Option<NodeId>>> = templates
+    let uniforms: Vec<Vec<bool>> = graphs.iter().map(|(_, t)| uniform(t)).collect();
+    let mut shared: Vec<Vec<Option<NodeId>>> = graphs
         .iter()
-        .map(|t| vec![None; t.nodes.len()])
+        .map(|(_, t)| vec![None; t.nodes.len()])
         .collect();
     let mut step = differentiate(fwd, loss, &o.frozen)?;
     let (ds, last) = gather(&mut step, o)?;
     for (&(p, _), d) in step.grads.iter().zip(ds) {
         let g = &step.graph;
         let name = &g.params[root(g, p) as usize].name;
+        let ty = &g.params[p as usize].ty;
         let k = groups
             .iter()
             .position(|(params, _)| params.contains(name))
             .map_or(0, |i| i + 1);
+        let each = matches!(templates[k], Template::Each(_));
+        let found = (graphs.iter()).position(|&(j, t)| j == k && (each || t.params[0].ty == *ty));
+        let Some(i) = found else {
+            let Template::At { name: opt, steps } = templates[k] else {
+                unreachable!("an elementwise step takes every param")
+            };
+            let built: Vec<String> = steps.iter().map(|t| t.params[0].ty.to_string()).collect();
+            let pname = &g.params[p as usize].name;
+            return Err(AdError::new(
+                None,
+                format!(
+                    "optimizer `{opt}` has no step for param `{pname}` of type {ty}, only for {}: leave `{name}` out of the params of `{opt}` to update it with another optimizer",
+                    built.join(", ")
+                ),
+            ));
+        };
         Instance {
             g: &mut step.graph,
-            t: templates[k],
-            uniform: &uniforms[k],
-            shared: &mut shared[k],
+            t: graphs[i].1,
+            each,
+            uniform: &uniforms[i],
+            shared: &mut shared[i],
             last,
         }
         .param(p, d)?;
@@ -77,7 +125,9 @@ pub fn build_template_step_with(
     Ok(step)
 }
 
-fn check(t: &Graph) -> Result<(), AdError> {
+/// Checks a template: elementwise with every value a scalar if `each`,
+/// else with the param, its gradient and its states of one type.
+fn check(t: &Graph, each: bool) -> Result<(), AdError> {
     let bad = |m: &str| Err(AdError::new(None, format!("invalid optimizer step: {m}")));
     if t.params.len() != 1 || t.inputs.len() != 1 {
         return bad("it needs one param and one gradient input");
@@ -85,8 +135,12 @@ fn check(t: &Graph) -> Result<(), AdError> {
     if t.states.iter().any(|s| s.param != Some(0)) {
         return bad("every state must belong to the param");
     }
-    if t.nodes.iter().any(|n| n.ty.rank() != 0) {
+    let ty = &t.params[0].ty;
+    if each && t.nodes.iter().any(|n| n.ty.rank() != 0) {
         return bad("every value must be a scalar");
+    }
+    if !each && (t.inputs[0].ty != *ty || t.states.iter().any(|s| s.ty != *ty)) {
+        return bad("the gradient and the states need the type of the param");
     }
     if let Err(e) = t.validate() {
         let msgs: Vec<String> = e.iter().map(|e| e.to_string()).collect();
@@ -112,6 +166,8 @@ fn uniform(t: &Graph) -> Vec<bool> {
 struct Instance<'a> {
     g: &'a mut Graph,
     t: &'a Graph,
+    /// Whether `t` is elementwise, rather than built for the param's type.
+    each: bool,
     uniform: &'a [bool],
     /// The step graph's node for each uniform template node, once built.
     shared: &'a mut [Option<NodeId>],
@@ -226,8 +282,14 @@ impl Instance<'_> {
             })
             .collect::<Result<Vec<u32>, _>>()?;
         let mut vals: Vec<Option<NodeId>> = vec![None; t.nodes.len()];
+        // A step built for this type is copied with its ops and its types.
+        // An elementwise one is applied at the param's shape.
+        let each = self.each;
         for (i, node) in t.nodes.iter().enumerate() {
             if self.uniform[i] {
+                if !each {
+                    vals[i] = Some(self.shared(i)?);
+                }
                 continue;
             }
             let origin = self.origin(i, &scope);
@@ -235,6 +297,12 @@ impl Instance<'_> {
                 Op::Param(_) => self.push(Op::Param(p), &[], None, origin)?,
                 Op::Input(_) => d,
                 Op::State(s) => self.push(Op::State(states[s as usize]), &[], None, origin)?,
+                _ if !each => {
+                    let args: Vec<NodeId> =
+                        node.args.iter().map(|a| vals[a.index()].unwrap()).collect();
+                    let declared = node.op.is_declared().then(|| node.ty.clone());
+                    self.push(node.op.clone(), &args, declared, origin)?
+                }
                 Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                     let args = node
                         .args

@@ -28,7 +28,7 @@ pub use gather::{ACCUM, MICRO, StepOptions};
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
 pub use sweep::{grad, hvp, vjp};
-pub use template::{build_template_step, build_template_step_with};
+pub use template::{Template, build_template_step, build_template_step_with};
 
 use frugl_ir::NodeId;
 use std::fmt;

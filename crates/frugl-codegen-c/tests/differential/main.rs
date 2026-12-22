@@ -45,7 +45,9 @@ mod support;
 mod program;
 mod run;
 
-use frugl_autodiff::{Optimizer, StepOptions, build_step, build_template_step_with, grad};
+use frugl_autodiff::{
+    Optimizer, StepOptions, Template, build_step, build_template_step_with, grad,
+};
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_interp::{Env, eval_nodes};
 use frugl_ir::{DType, Graph, Leaf, NodeId, Op, TensorType, text};
@@ -129,7 +131,7 @@ fn train(p: &Program, rng: &mut Rng, how: &mut String) -> Result<Graph, Failure>
                 accumulate: 1 + rng.pick(2) as u64,
             };
             *how += &format!("{} with {o:?}, ", ["SGD", "AdamW"][k]);
-            build_template_step_with(&p.graph, "loss", &templates[k], &[], &o)
+            build_template_step_with(&p.graph, "loss", Template::Each(&templates[k]), &[], &o)
         }
     };
     let mut g = step.map_err(bad)?.graph;

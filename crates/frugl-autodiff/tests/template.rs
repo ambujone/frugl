@@ -1,7 +1,7 @@
 //! A program's own optimizer, instantiated for every parameter.
 
 use frugl_autodiff::{
-    Optimizer, StepOptions, build_step, build_template_step, build_template_step_with,
+    Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
 };
 use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
@@ -83,8 +83,8 @@ fn params_of_a_group_use_its_step() {
     let ours = build_template_step_with(
         &m.graph,
         "loss",
-        &step.graph,
-        &[(&group.params, &group.graph)],
+        Template::Each(&step.graph),
+        &[(&group.params, Template::Each(&group.graph))],
         &StepOptions::default(),
     )
     .unwrap();
@@ -208,7 +208,8 @@ fn frozen_params_keep_their_values() {
         frozen: train_block.frozen.clone(),
         ..StepOptions::default()
     };
-    let frozen = build_template_step_with(&m.graph, "loss", &step.graph, &[], &o).unwrap();
+    let frozen =
+        build_template_step_with(&m.graph, "loss", Template::Each(&step.graph), &[], &o).unwrap();
     let full = build_template_step(&m.graph, "loss", &step.graph).unwrap();
     let g = &frozen.graph;
     g.validate().unwrap();

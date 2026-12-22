@@ -84,7 +84,9 @@ pub use sample::{
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
-use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
+use frugl_autodiff::{
+    AdError, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
+};
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
@@ -461,12 +463,13 @@ pub fn build_step(
     o: &StepOptions,
     weights: Weights,
 ) -> Result<Graph, AdError> {
-    let groups: Vec<(&[String], &Graph)> = opt
+    let groups: Vec<(&[String], StepTemplate)> = opt
         .groups
         .iter()
-        .map(|g| (&g.params[..], &g.graph))
+        .map(|g| (&g.params[..], StepTemplate::Each(&g.graph)))
         .collect();
-    let step = build_template_step_with(fwd, loss, &opt.graph, &groups, o)?.graph;
+    let step =
+        build_template_step_with(fwd, loss, StepTemplate::Each(&opt.graph), &groups, o)?.graph;
     let dtypes = frozen_dtypes(&[&step], &o.frozen, weights);
     Ok(store_frozen(step, &dtypes))
 }
@@ -689,12 +692,13 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let groups: Vec<(&[String], &Graph)> = opt
+        let groups: Vec<(&[String], StepTemplate)> = opt
             .groups
             .iter()
-            .map(|g| (&g.params[..], &g.graph))
+            .map(|g| (&g.params[..], StepTemplate::Each(&g.graph)))
             .collect();
-        let step = build_template_step_with(&module.graph, "loss", &opt.graph, &groups, &options)
+        let each = StepTemplate::Each(&opt.graph);
+        let step = build_template_step_with(&module.graph, "loss", each, &groups, &options)
             .map_err(|e| format!("cannot build the training step: {e}"))?
             .graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
