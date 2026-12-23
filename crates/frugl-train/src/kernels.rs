@@ -58,8 +58,9 @@ impl Pieces {
         for var in ["NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS"] {
             toolkit.write(std::env::var_os(var).unwrap_or_default().as_encoded_bytes());
         }
-        for header in [frugl_codegen_cuda::HOST, frugl_codegen_c::RUNTIME] {
-            toolkit.write(header.as_bytes());
+        let headers = [HEADER, "frugl_rt.h"];
+        for (_, text) in files.iter().filter(|f| headers.contains(&f.0.as_str())) {
+            toolkit.write(text.as_bytes());
         }
         let toolkit = toolkit.0;
         let mut kernels = vec![(HEADER, "")];
@@ -227,6 +228,30 @@ mod tests {
         assert_eq!(found(&dir, 3, "a"), (vec![], "a".into()));
         assert_eq!(found(&dir.join("none"), 1, "a"), (vec![], "a".into()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Kernels include both headers of frugl, so a new version of one of them
+    /// compiles every kernel again. The header of the step is for its host.
+    #[test]
+    fn a_new_header_compiles_every_kernel() {
+        let cache = new_temp_dir("test").unwrap();
+        let new = |changed: &str| {
+            let files = ["frugl_rt.h", "step.h", "frugl_cuda.h", "step.cu"].map(|name| {
+                let text = if name == changed { "new" } else { "" };
+                (name.to_string(), text.to_string())
+            });
+            let dir = new_temp_dir("test").unwrap();
+            let pieces = Pieces::write(&dir, Some(&cache), &files, b"1").unwrap();
+            for name in pieces.new_names() {
+                std::fs::write(dir.join(format!("{name}.fatbin")), "code").unwrap();
+            }
+            pieces.keep(&dir, &cache);
+            std::fs::remove_dir_all(&dir).unwrap();
+            pieces.new_names().count()
+        };
+        assert_eq!(["", "", "step.h"].map(new), [1, 0, 0]);
+        assert_eq!(["frugl_rt.h", "frugl_cuda.h"].map(new), [1, 1]);
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 
     /// A piece cut at any length, with any byte changed or not renamed yet
