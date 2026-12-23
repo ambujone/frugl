@@ -3027,44 +3027,64 @@ int main(void)
 /// The portable GEMM does what `frugl_rt.h` says for every alpha and beta,
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
-/// beta of 0 it does not read C, and it writes nothing past a row of C.
+/// beta of 0 it does not read C, and it writes nothing past a row of C. The
+/// sizes end inside a panel, a tile and a packed block. The bits are the same
+/// on a pool, with the vectors of this processor, without memory to pack in and
+/// with a malloc that has one block, as in a web page.
 #[test]
 fn portable_gemm_with_alpha_and_beta() {
     const MAIN: &str = r#"
+#include <stdlib.h>
+#if defined(NO_MEMORY)
+#define malloc(size) ((void)(size), NULL)
+#elif defined(ONE_BLOCK)
+static float block[1100 * 256];
+#define malloc(size) ((size) <= sizeof block ? (void *)block : NULL)
+#define free(p) ((void)(p))
+#endif
 #include "frugl_rt.h"
-enum { LDA = 310, LDB = 310, LDC = 310 };
-static float a[LDA * 310], b[LDB * 310], c[LDC * 70], want[LDC * 70];
+#undef malloc
+#undef free
+FRUGL_POOL(pool)
+enum { LD = 1070, ROWS = 90, SIZES = 11 };
+static float a[LD * LD], b[LD * LD], c[LD * ROWS], want[LD * ROWS];
 int main(void)
 {
-    static const int size[4][3] = {{1, 1, 1}, {7, 9, 3}, {61, 17, 300}, {13, 260, 5}};
+    static const int size[SIZES][3] = {{1, 1, 1},   {7, 9, 3},    {61, 17, 300},  {13, 260, 5},
+                                       {2, 33, 7},  {3, 31, 256}, {5, 64, 257},   {8, 40, 2},
+                                       {12, 32, 9}, {86, 45, 30}, {15, 1061, 11}};
     static const float alpha[3] = {1.0f, 0.3f, -1.5f}, beta[3] = {0.0f, 1.0f, 0.7f};
     uint32_t x = 1;
     int s, t, p, i, j, l;
-    for (i = 0; i < LDA * 310; i++) {
+    for (i = 0; i < LD * LD; i++) {
         x = x * 1664525u + 1013904223u;
         a[i] = (float)(int32_t)x / 1e9f;
         x = x * 1664525u + 1013904223u;
         b[i] = (float)(int32_t)x / 1e9f;
     }
-    for (s = 0; s < 4; s++)
-        for (t = 0; t < 4; t++)
+    for (s = 0; s < SIZES; s++)
+        for (t = 0; t < 8; t++)
             for (p = 0; p < 9; p++) {
-                int ta = t & 1, tb = t >> 1, m = size[s][0], n = size[s][1], k = size[s][2];
+                int ta = t & 1, tb = t >> 1 & 1, m = size[s][0], n = size[s][1], k = size[s][2];
                 float al = alpha[p % 3], be = beta[p / 3];
-                for (i = 0; i < LDC * 70; i++)
+                for (i = 0; i < LD * ROWS; i++)
                     want[i] = c[i] = be == 0.0f ? NAN : b[i];
                 for (i = 0; i < m; i++)
                     for (j = 0; j < n; j++) {
-                        float sum = be == 0.0f ? 0.0f : be * c[i * LDC + j];
+                        float sum = be == 0.0f ? 0.0f : be * c[i * LD + j];
                         for (l = 0; l < k; l++) {
-                            float v = al * (ta ? a[l * LDA + i] : a[i * LDA + l]);
-                            sum = sum + v * (tb ? b[j * LDB + l] : b[l * LDB + j]);
+                            float v = al * (ta ? a[l * LD + i] : a[i * LD + l]);
+                            sum = sum + v * (tb ? b[j * LD + l] : b[l * LD + j]);
                         }
-                        want[i * LDC + j] = sum;
+                        want[i * LD + j] = sum;
                     }
-                frugl_sgemm(ta, tb, m, n, k, al, a, LDA, b, LDB, be, c, LDC);
+                if (t < 4)
+                    frugl_sgemm(ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
+                else
+                    frugl_sgemm_split(&pool, ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
                 if (memcmp(c, want, sizeof c)) {
-                    printf("size %d, ta %d, tb %d, alpha %g, beta %g\n", s, ta, tb, al, be);
+                    printf("size %d, ta %d, tb %d, alpha %g, beta %g, pool %d\n", s, ta, tb, al,
+                           be, t >> 2);
                     return 1;
                 }
             }
@@ -3080,8 +3100,19 @@ int main(void)
     std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
     std::fs::write(dir.join("gemm.c"), MAIN).unwrap();
     let _slot = slot();
-    build_model(&dir, &[], &["gemm.c"], "gemm", &GemmLib::Portable);
-    run(&mut Command::new(dir.join("gemm")));
+    let native: &[&str] = match cfg!(target_arch = "x86_64") {
+        true => &["-march=native", "-ffp-contract=off"],
+        false => &["-ffp-contract=off"],
+    };
+    for (exe, flags) in [
+        ("gemm", &[][..]),
+        ("native", native),
+        ("no_memory", &["-DNO_MEMORY"]),
+        ("one_block", &["-DONE_BLOCK", "-DFRUGL_NO_THREADS"]),
+    ] {
+        build_model(&dir, flags, &["gemm.c"], exe, &GemmLib::Portable);
+        run(Command::new(dir.join(exe)).env("FRUGL_THREADS", "3"));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
