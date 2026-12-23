@@ -584,6 +584,29 @@ fn backward_ops() {
     }
 }
 
+/// At 0 the derivative of `sqrt` is 0 and not infinite. So a sum of squares
+/// that is 0 has the gradient 0 and not NaN, and the first and second
+/// derivatives elsewhere are the usual ones.
+#[test]
+fn sqrt_at_zero() {
+    let src = graph(
+        &[("x", "f32[3]")],
+        "%s = mul(%x, %x) : f32[3]\n%y = sqrt(%s) : f32[3]",
+    );
+    let mut g = text::parse(&src).unwrap();
+    let y = g.output("y").unwrap();
+    let one = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let x = [Leaf::Input(0)];
+    let d = vjp(&mut g, y, one, &x).unwrap()[0].unwrap();
+    let dd = vjp(&mut g, d, one, &x).unwrap()[0].unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(&g, "x", Tensor::from_f64([3], &[-2.0, 0.0, 0.5]))
+        .unwrap();
+    let vals = eval_nodes(&g, &env).unwrap();
+    assert_eq!(vals[d.index()].to_f64(), [-1.0, 0.0, 1.0]);
+    assert_eq!(vals[dd.index()].to_f64(), [0.0, 0.0, 0.0]);
+}
+
 #[test]
 fn errors() {
     let src = graph(
