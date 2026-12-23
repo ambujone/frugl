@@ -297,7 +297,13 @@ fn score_counts_a_right_answer_that_fills_the_context() {
     );
     let ck = d.path("tiny.ck");
     train(&prog, &ck, &["--steps", "150"]);
-    let text = stdout(score(&prog, &ck, &[]));
+    let run = score(&prog, &ck, &[]);
+    let progress = String::from_utf8_lossy(&run.stderr).into_owned();
+    for asked in ["the trained model", "the model before training"] {
+        let line = format!("asked {asked} 2 of 2 questions\n");
+        assert!(progress.contains(&line), "{progress}");
+    }
+    let text = stdout(run);
     assert!(text.starts_with("2 of 2 right\n"), "{text}");
     // Nor does chat say that the answer was cut off.
     let run = chat(&prog, &ck, &[], "sunny?\n");
