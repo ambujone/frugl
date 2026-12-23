@@ -1,0 +1,22 @@
+// Matmuls with a few rows of C, as the model that generates the next token
+// has them. With a CBLAS library and a transposed B frugl_rt.h computes
+// them itself, as dot products. The sizes leave a rest after the 16
+// partial sums of a dot product. The large ones are split over the pool.
+input x: f32[1,300]
+input y: f32[3,40]
+input w: f32[400,300]
+input u: f32[300,400]
+input t: f32[70,40]
+
+%x = input(x) : f32[1,300]
+%y = input(y) : f32[3,40]
+%w = input(w) : f32[400,300]
+%u = input(u) : f32[300,400]
+%t = input(t) : f32[70,40]
+%dot_large = matmul(%x, %w, tb) : f32[1,400] loc("few/dot_large")
+%dot_small = matmul(%y, %t, tb) : f32[3,70] loc("few/dot_small")
+%library = matmul(%x, %u) : f32[1,400] loc("few/library")
+
+output dot_large = %dot_large
+output dot_small = %dot_small
+output library = %library

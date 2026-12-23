@@ -1087,10 +1087,66 @@ static inline ptrdiff_t frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, in
     return g->tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
 }
 
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+/* A GEMM of at most FRUGL_F32_DOT_ROWS rows of C with a transposed B, a
+ * param as PyTorch stores it, does not go to the library. The next token
+ * of a sampler has one row and OpenBLAS packs all of B for each call,
+ * which took most of the time of a token. Each element of C is computed
+ * here instead, as the dot product of a row of A and a row of B in
+ * FRUGL_F32_DOT_LANES partial sums, which compilers vectorize, and the pool
+ * splits the columns of C. The sums differ in their last bits from those
+ * of the library, whose sums no caller may rely on. They depend neither on
+ * the thread count nor on the other rows of A. */
+#define FRUGL_F32_DOT_ROWS 8
+#define FRUGL_F32_DOT_LANES 16
+
+/* Whether g is computed by frugl_f32_dot_cols. */
+static inline int frugl_f32_few_rows(const frugl_gemm *g)
+{
+    return g->m <= FRUGL_F32_DOT_ROWS && !g->ta && g->tb;
+}
+
+/* Columns [lo, hi) of C = alpha * A * B' + beta * C. */
+static inline void frugl_f32_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    int k4 = g->k / FRUGL_F32_DOT_LANES * FRUGL_F32_DOT_LANES, i, l, r;
+    ptrdiff_t j;
+    (void)status;
+    for (j = lo; j < hi; j++) {
+        const float *b = g->b + j * g->ldb;
+        for (i = 0; i < g->m; i++) {
+            const float *a = g->a + (ptrdiff_t)i * g->lda;
+            float *c = g->c + (ptrdiff_t)i * g->ldc + j;
+            float acc[FRUGL_F32_DOT_LANES], sum = 0.0f;
+            for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
+                acc[r] = 0.0f;
+            for (l = 0; l < k4; l += FRUGL_F32_DOT_LANES)
+                for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
+                    acc[r] = acc[r] + a[l + r] * b[l + r];
+            for (l = k4; l < g->k; l++)
+                acc[l - k4] = acc[l - k4] + a[l] * b[l];
+            for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
+                sum = sum + acc[r];
+            sum = g->alpha * sum;
+            *c = g->beta != 0.0f ? sum + g->beta * *c : sum;
+        }
+    }
+}
+#endif
+
 FRUGL_GEMM_FN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
                                const float *a, int lda, const float *b, int ldb, float beta,
                                float *c, int ldc)
 {
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+    frugl_gemm g;
+    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    if (frugl_f32_few_rows(&g)) {
+        frugl_f32_dot_cols((uint8_t *)&g, 0, n, &g.status);
+        return;
+    }
+#endif
 #if defined(FRUGL_GEMM_BLAS)
 #if defined(FRUGL_CBLAS_ONE_THREAD)
     frugl_cblas_one_thread();
@@ -1134,6 +1190,10 @@ FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
     frugl_gemm g;
     ptrdiff_t blocks = m / FRUGL_CBLAS_MIN_ROWS, threads = frugl_pool_threads(pool);
     frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    if (frugl_f32_few_rows(&g)) {
+        frugl_parallel(pool, frugl_f32_dot_cols, (uint8_t *)&g, n);
+        return;
+    }
     g.tiles_m = blocks < 1 ? 1 : blocks > threads ? threads : blocks;
     frugl_parallel(pool, frugl_cblas_rows, (uint8_t *)&g, g.tiles_m);
 #elif defined(FRUGL_GEMM_BLAS)
