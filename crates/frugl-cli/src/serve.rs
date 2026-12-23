@@ -3024,6 +3024,10 @@ mod tests {
         assert_eq!(t.push("aE"), "a");
         assert_eq!(t.finish(), "E");
         assert!(!t.hit);
+        // The text ends at the first stop string, in whichever order the
+        // request lists them.
+        let mut t = StopText::new(vec![")".into(), "(".into()]);
+        assert_eq!(t.push("a()"), "a");
         // Characters are kept back whole.
         let stops = ["é!".to_string()];
         let mut t = StopText::new(stops.to_vec());
@@ -3215,8 +3219,13 @@ mod tests {
     /// What `calls` groups of requests in `rows` rows feed the model: for each
     /// call the tokens that each row reads and their first position. The
     /// model writes only `a`. Checks that the cache of each row holds its
-    /// conversation in the end.
-    fn fed(rows: usize, groups: &[&[(&str, usize)]]) -> Vec<Vec<(usize, usize)>> {
+    /// conversation in the end. Call number `fails` fails and leaves the
+    /// caches empty.
+    fn fed(
+        rows: usize,
+        groups: &[&[(&str, usize)]],
+        fails: Option<usize>,
+    ) -> Vec<Vec<(usize, usize)>> {
         let tk = byte_tokenizer();
         let template = Template::Qwen3;
         let model = Model {
@@ -3255,6 +3264,10 @@ mod tests {
                         cache[pos] = k;
                     }
                 }
+            }
+            if fails == Some(fed.len()) {
+                cache.iter_mut().for_each(|c| c.fill(0));
+                return Err("no memory".into());
             }
             let mut row = vec![0.0; tk.len()];
             row[usize::from(b'a')] = 1.0;
@@ -3295,13 +3308,25 @@ mod tests {
     #[test]
     fn a_row_without_a_request_stays_at_its_start() {
         let long = "long ".repeat(200);
-        let calls = fed(2, &[&[(&long, 1), ("Hi", 30)], &[(&"b".repeat(100), 5)]]);
+        let other = "b".repeat(100);
+        let calls = fed(2, &[&[(&long, 1), ("Hi", 30)], &[(&other, 5)]], None);
         // The first call reads both prompts.
         assert!(calls[0].iter().any(|c| c.0 > 1000), "{calls:?}");
         assert!(calls.len() > 30);
         for call in &calls[1..] {
             assert!(call.iter().all(|&(n, from)| from + n < 400), "{call:?}");
         }
+    }
+
+    /// The next request reads all of its prompt after a step that failed.
+    #[test]
+    fn a_failed_step_leaves_nothing_in_the_rows() {
+        let calls = fed(2, &[&[("Hi", 5)], &[("Hi", 5)]], Some(3));
+        let start = calls[0].iter().map(|c| c.0).max();
+        assert!(
+            calls[3].iter().any(|c| c.1 == 0 && Some(c.0) == start),
+            "{calls:?}"
+        );
     }
 
     /// In rows, each reply keeps to what its own request asks, also with a
@@ -3317,7 +3342,11 @@ mod tests {
             tk: &tk,
             template: &template,
             stops: template.stops(&tk).unwrap(),
-            draw: Draw::new(0.0, 200),
+            // The top-p of the model leaves only the likeliest token.
+            draw: Draw {
+                top_p: 0.001,
+                ..Draw::new(1.0, 200)
+            },
             seed: 0,
             longest: usize::MAX,
             eyes: Err("no pictures".into()),
