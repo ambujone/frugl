@@ -276,8 +276,9 @@ budget makes the step compute again, only the first products are joined.
 `crates/frugl-plan` places every buffer in one arena. `fit.rs` runs the
 passes in this order:
 
-1. `cut.rs` picks which forward values to keep for the backward pass by a
-   minimum cut, when the budget calls for recomputation.
+1. When the budget calls for it, `pieces.rs` computes the head and the loss
+   for a few rows of tokens at a time and `cut.rs` picks which forward values
+   to keep for the backward pass by a minimum cut.
 2. `remat.rs` rewrites the graph with those recomputations and moves each
    optimizer update up to just after its gradient is complete. For CUDA it
    waits for the gradients that one GEMM computes together with its own.

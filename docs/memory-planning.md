@@ -16,20 +16,25 @@ You can give a training step a memory budget. A train block sets it with a
 line such as `budget 64 MiB;`, and `frugl plan`, `frugl build` and
 `frugl train` take `--budget SIZE` to override it.
 
-If the step does not fit, the compiler has three ways to make it smaller:
+If the step does not fit, the compiler has four ways to make it smaller:
 
+- It computes the LM head and the loss for a few rows of tokens at a time,
+  so the logits of the whole batch are never in memory. This takes no extra
+  FLOPs and is always allowed. The smallest plan of GPT-2 124M at batch
+  16x256 is 501 MiB smaller that way. [Logits in pieces](#logits-in-pieces)
+  says more.
 - It recomputes activations in the backward pass instead of keeping them
   from the forward pass. This is always allowed. On the CPU the step still
   gives the same losses and params, bit for bit, and on an NVIDIA GPU some
-  LoRA losses can differ slightly. GPT-2 124M at batch 4x64 fits in
-  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 6.28 GiB
-  to 2.48 GiB with 16% more.
+  LoRA losses can differ slightly. GPT-2 at batch 4x64 then fits in
+  1.57 GiB with 15% more FLOPs and at batch 16x256 in 1.99 GiB with 15%
+  more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
   a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
-  fits in 2.40 GiB.
+  fits in 1.91 GiB.
 - It stores optimizer state in int8, with one scale for each block of 256
-  values. GPT-2 at batch 4x64 then fits in 924 MiB, and at batch 16x256 in
-  1.71 GiB with bf16 activations as well.
+  values. GPT-2 at batch 4x64 then fits in 900 MiB, and at batch 16x256 in
+  1.22 GiB with bf16 activations as well.
 
 The last two change results a little. The compiler uses them only where
 the train block has an `allow` line and only when no plan with as little
@@ -48,7 +53,7 @@ A smaller budget takes more computing:
   <img src="img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. With a budget of 3.1 GiB the measured peak is 3.13 GiB.">
 </picture>
 
-*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peak is for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before two changes: the gradient of the loss is now written over the logits and the steps of a gelu are no longer kept. The plan without a budget is now 6.28 GiB and the smallest one 2.48 GiB.*
+*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peak is for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before three changes: the gradient of the loss is now written over the logits, the steps of a gelu are no longer kept and a budget can cut the logits into pieces. The plan without a budget is now 6.28 GiB and the smallest one 1.99 GiB.*
 
 ## Packing buffers
 
@@ -75,6 +80,32 @@ side.
 On CUDA one GEMM can compute the gradients of several LoRA matrices. Their
 updates then run after it.
 
+## Logits in pieces
+
+The logits of a language model hold batch x tokens x vocabulary numbers.
+With Qwen3's 151,936 tokens and a batch of 4x512 that is 1.16 GiB, often the
+largest buffer of the step. If the step does not fit, the planner cuts the
+rows of tokens into up to 16 pieces of 128 rows or more. For each piece the
+step computes the logits, the losses and the gradients that come from them,
+then goes on to the next piece in the same memory. What stays is the loss of each token, the gradient
+of the hidden states and the gradient of the head, if it trains.
+
+You do not have to write anything for it. It works for tied heads, heads of
+their own, heads with LoRA and frozen heads in any type, with `batch.mask`,
+with `accumulate` and with more than one use of the losses. The planner cuts
+logits of 16 MiB and more that only the losses read.
+
+The gradient of the head is a sum over all tokens. Each piece goes on with
+the sums of the piece before (`matmul_add`), in the order in which one GEMM
+adds them. So with the portable GEMM the losses and the params have the same
+bits as with whole logits. A library such as OpenBLAS picks its order by the
+size of the matrices, so there the last digits can differ.
+
+An evaluation during training runs in the memory of the step and computes
+its logits in pieces as well if they do not fit there whole. A model that
+frugl runs without a KV cache writes its text from whole logits. If they do
+not fit in the budget, `--sample 0` trains without the text.
+
 ## Recomputation
 
 Which values the backward pass recomputes is a minimum cut between the
@@ -84,15 +115,17 @@ ops it may repeat. The budget search tries plans in order of extra work.
 First it recomputes cheap ops in layer 0, then layers 0 and 1 and so on.
 Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
 and variance, masks and views: everything but matmuls, softmax and ops like
-`exp` and `tanh`. Then it recomputes whole layers from their input, which
-keeps only the residual stream at layer boundaries. Each plan is scheduled
+`exp` and `tanh`. Then it recomputes whole layers from their input, which keeps
+only the residual stream at layer boundaries. If the logits are large, it tries
+all of this with the logits in [pieces](#logits-in-pieces) too. The planner
+counts the pieces as extra work when it orders its plans: half the work of the
+head with pieces of 128 rows and less with larger ones. Each plan is scheduled
 and packed. The first one whose real planned size fits is used. A plan is
-skipped when a lower bound on its size shows that it is over the budget
-and bigger than a plan already made, so that it can neither fit nor be the
-smallest. The bound adds up the values that must be alive at once between
-two nodes, without scheduling the step. A short
-chain of arithmetic ops is recomputed inside each kernel that reads it, so
-it needs no memory of its own.
+skipped when a lower bound on its size shows that it is over the budget and
+bigger than a plan already made, so that it can neither fit nor be the
+smallest. The bound adds up the values that must be alive at once between two
+nodes, without scheduling the step. A short chain of arithmetic ops is
+recomputed inside each kernel that reads it, so it needs no memory of its own.
 
 Some values are not kept even without a budget. The backward pass of a
 SwiGLU layer reads the gate `z`, `t = tanh(z / 2)`, `s = t / 2 + 1 / 2` and
@@ -181,14 +214,16 @@ searching.
 
 ```
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
-error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.57 GiB, over by 72.08 MiB
   recomputing cheap ops outside the layers, every op in layers 0-11
+  computing the head and the loss in 2 pieces, with 24.56 MiB of logits at a time in place of 49.12 MiB
   persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
-  transient planned  207.75 MiB
-  peak live          207.75 MiB  at k392 (matmul f32[50304,768], bwd/forward)
+  transient planned  183.57 MiB
+  peak live          183.57 MiB  at k389 (matmul f32[50304,768], bwd/forward)
   live at the peak:
-    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k392..k1783
-     49.12 MiB  n3659 f32[12877824]  bwd  live k387..k392
+    147.38 MiB  n3672 f32[38633472]  bwd/forward  live k389..k1789
+     24.56 MiB  n3667 f32[6438912]  bwd  live k387..k389
+    768.00 KiB  n2237 f32[196608]  fwd/forward  live k3..k1772
 ...
 ```
 
@@ -204,7 +239,7 @@ How to read the report:
   kernel where that happens. The arena cannot be smaller than this. It is
   a little larger when packing leaves gaps.
 - `live at the peak` lists the largest buffers in use at that kernel. A
-  line gives the size, the graph node the buffer holds (`n3674`), its type
+  line gives the size, the graph node the buffer holds (`n3672`), its type
   and number of elements, where it comes from in the program
   (`bwd/forward` is the backward pass of `forward` and `l0` is layer 0)
   and the first and last kernel that use it. The lines add up to the peak.
@@ -218,11 +253,11 @@ counts the updates of params and optimizer state. An update written in
 place goes straight into its persistent buffer. The others go through a
 temporary buffer, which the plan counts.
 
-GPT-2 at batch 4x64 cannot go below 1.59 GiB this way. The peak is where
-the LM head's GEMM computes its part of the gradient of the tied embedding
-`wte`, 147 MiB, from the 49 MiB gradient of the logits. The 147 MiB buffer
-stays live for the whole backward pass. At the end, the gradient of the
-embedding's gather is added into the same buffer, so `wte` needs only one
+GPT-2 at batch 4x64 cannot go below 1.57 GiB this way. The peak is where
+the LM head's GEMM adds the part of one piece to the gradient of the tied
+embedding `wte`, 147 MiB, from the 25 MiB gradient of its logits. The
+147 MiB buffer stays live for the whole backward pass. At the end, the
+gradient of the embedding's gather is added into the same buffer, so `wte` needs only one
 gradient buffer. `examples/gpt2-124m/gpt2_16x256.frugl` is `gpt2.frugl`
 with `const B = 16;` and `const T = 256;`. There activations dominate and
 recomputation matters more:
@@ -232,14 +267,15 @@ recomputation matters more:
 | nothing for a budget | 6.28 GiB | 0 | `none` |
 | cheap ops in every layer | 4.87 GiB | 0.04% | `4.9GiB` |
 | also every op in every layer | 2.48 GiB | 16% | `2.5GiB` |
-| also activations in bf16 | 2.40 GiB | 26% | `1.7GiB` (fails) |
-| also optimizer state in int8 | 1.71 GiB | 27% | `1.7GiB` (fails) |
+| also the logits in pieces | 1.99 GiB | 15% | `2GiB` |
+| also activations in bf16 | 1.91 GiB | 15% | `1.2GiB` (fails) |
+| also optimizer state in int8 | 1.22 GiB | 15% | `1.2GiB` (fails) |
 
 Each row is `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`.
 The file has no `allow` line, so the last two rows come from the failure
-report at `1.7GiB`. They need `allow store bf16 for activations;` and
+report at `1.2GiB`. They need `allow store bf16 for activations;` and
 `allow store int8 for optimizer;` in the train block. With int8 state and
-f32 activations, the smallest plan is 1.79 GiB. With the bf16 line, the
+f32 activations, the smallest plan is 1.30 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
 `--budget 4GiB` it recomputes cheap ops in layers 0-8 and stores 113
 values in bf16, 4.00 GiB with 0.16% more work. The f32 plan also recomputes
@@ -256,27 +292,27 @@ stored in bf16 for the backward pass: 113 values in layers 0-11 and outside the 
 ```
 
 Without the `allow` line, the failure report ends with what bf16 and int8
-would give. At `--budget 2.45GiB`:
+would give. At `--budget 1.95GiB`:
 
 ```
-  with `allow store bf16 for activations` it fits: 2.40 GiB, recomputing every op in layers 0-11 and outside the layers
-  with `allow store int8 for optimizer` it fits: 2.38 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  with `allow store bf16 for activations` it fits: 1.92 GiB, recomputing cheap ops in layers 10-11 and outside the layers, every op in layers 0-9
+  with `allow store int8 for optimizer` it fits: 1.79 GiB, recomputing cheap ops outside the layers, every op in layers 0-11
 ```
 
-At batch 4x64, bf16 barely lowers the floor. Its smallest plan stores 14
-values in bf16 and is 4.88 MiB smaller, still 1.59 GiB. Going lower needs
-the 950 MiB of optimizer state in lower precision. The failure report at
+At batch 4x64, bf16 barely lowers the floor. Its smallest plan is
+4.50 MiB smaller. Going lower needs the 950 MiB of optimizer state in lower
+precision. The failure report at
 `--budget 1.5GiB` above ends with what int8 would give:
 
 ```
-  with `allow store bf16 for activations` the smallest plan is 1.59 GiB, still over by 91.39 MiB
+  with `allow store bf16 for activations` the smallest plan is 1.57 GiB, still over by 67.58 MiB
   with `allow store int8 for optimizer` it fits: 1.11 GiB, recomputing nothing
 ```
 
 With `allow store int8 for optimizer;` the state takes 241 MiB instead of
 950 MiB. The step needs no recomputation down to 1.11 GiB, at 8.85% more
 work: at batch 4x64 the step does little work per param and the int8
-update reads each state value several times. The smallest plan is 924 MiB,
+update reads each state value several times. The smallest plan is 900 MiB,
 which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 1018 MiB.
 
@@ -285,9 +321,10 @@ which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 These runs check the plans against real processes and against PyTorch tuned by
 hand. Each trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on
 the CPU of an Apple M4 with 16 GB, from random weights and without evaluation.
-They are from before the gradient of the loss was written over the logits
-and before the steps of a gelu were no longer kept. frugl now plans 6.28 GiB
-without a budget and 2.48 GiB at the smallest.
+They are from before the gradient of the loss was written over the logits,
+before the steps of a gelu were no longer kept and before a budget could cut
+the logits into pieces. frugl now plans 6.28 GiB without a budget and
+1.99 GiB at the smallest.
 
 Memory is that of the
 whole process as `/usr/bin/time -l` reports it, so it includes the runtime
