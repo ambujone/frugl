@@ -352,7 +352,7 @@ impl Parser {
                 "fn" => true,
                 "const" => next(2, "="),
                 "model" | "train" => next(2, "{"),
-                "optimizer" => next(2, "(") && (next(3, ")") || next(4, ":")),
+                "optimizer" => next(2, "(") && (next(3, ")") && next(4, "{") || next(4, ":")),
                 _ => false,
             }
     }

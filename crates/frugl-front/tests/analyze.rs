@@ -87,6 +87,17 @@ fn lines_before_and_after_a_mistake_keep_their_values() {
     assert_eq!(at(&src, "m.w").len(), 1);
 }
 
+/// The clause of an optimizer without arguments starts no item.
+#[test]
+fn an_optimizer_without_arguments_has_no_error() {
+    let src = "model M { param w: f32[2] = ones; }\n\
+               optimizer Sgd() { step(p, g, t) { p = p - 0.1 * g; } }\n\
+               train t {\n  model M;\n  data train = tokens(\"a\", 1, 2);\n  loss sum(model.w);\n  \
+               optimizer Sgd();\n  steps 1;\n}\n";
+    assert!(compile(src).is_ok());
+    assert_eq!(messages(src), [""; 0]);
+}
+
 #[test]
 fn every_item_with_an_error_in_its_text_is_named() {
     let src = "const A = ;\nfn f(x: f32[2]) -> f32[2] {\n  let a = x +;\n  return a;\n\
