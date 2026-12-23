@@ -53,6 +53,12 @@ const MEAN: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
 /// The same loss from logits with one axis for the rows and their tokens.
 const FLAT: &str = "mean(cross_entropy(forward(model, batch.idx).reshape(B * T, V), \
                     batch.tgt.reshape(B * T)))";
+/// As [`FLAT`], with the rows of all first tokens before those of all second
+/// ones.
+const TURNED: &str = "mean(cross_entropy(forward(model, batch.idx).permute(1, 0, 2) \
+                      .reshape(B * T, V), batch.tgt.permute(1, 0).reshape(B * T)))";
+/// A loss that reads the logits of the last tokens only.
+const LAST: &str = "mean(cross_entropy(forward(model, batch.idx)[:, T-1], batch.tgt[:, T-1]))";
 const MASKED: &str = "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) \
                       / sum(batch.mask)";
 
@@ -123,7 +129,7 @@ fn check(dir: &Path, name: &str, other: &str, about: &str) -> String {
 
 /// Resuming, seeds, refused files and predictions of small programs with a
 /// mask, with dropout, with attention that has no model of one row and with
-/// logits of two axes.
+/// logits of two axes in either order.
 #[test]
 fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     let dir = temp_dir();
@@ -132,6 +138,7 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
         ("dropped", small(SOFTMAX, "0.2", MEAN)),
         ("sums", small(SUMS, "0.0", MEAN)),
         ("flat", small(SOFTMAX, "0.0", FLAT)),
+        ("turned", small(SOFTMAX, "0.0", TURNED)),
     ];
     for (name, src) in &programs {
         let p = dir.0.join(format!("{name}.frugl"));
@@ -147,6 +154,22 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     check(&dir.0, "dropped", "masked", &about(false, true));
     check(&dir.0, "sums", "masked", &about(false, false));
     check(&dir.0, "flat", "masked", &about(false, false));
+    check(&dir.0, "turned", "masked", &about(false, false));
+}
+
+/// A page can ask a model for its next token, so the loss has to read the
+/// logits of every token. The error comes before a compiler is looked for.
+#[test]
+fn a_loss_of_the_last_tokens_names_the_one_to_write() {
+    let dir = temp_dir();
+    let p = dir.0.join("last.frugl");
+    std::fs::write(&p, small(SOFTMAX, "0.0", LAST)).unwrap();
+    let out = build(&p, &dir.0);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("logits of shape [3, 13]"), "{stderr}");
+    let instead = "as in `cross_entropy(forward(model, batch.idx), batch.tgt)`\n";
+    assert!(stderr.ends_with(instead), "{stderr}");
 }
 
 /// The params of [`SMALL`] with their shapes.
