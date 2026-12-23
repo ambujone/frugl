@@ -282,6 +282,21 @@ fn updates_in_place_and_copied() {
     });
 }
 
+/// An update that reads other elements of its param than those it writes
+/// goes through a copy. A matmul reads the new value of a slice of a param
+/// where the slice lies in it.
+#[test]
+fn updates_of_moved_elements() {
+    check(Case {
+        name: "moved",
+        src: include_str!("graphs/moved.fgir"),
+        steps: 3,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[("lr", 0.25)],
+    });
+}
+
 #[test]
 fn matmul_flags_batches_and_views() {
     check(Case {
