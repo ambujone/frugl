@@ -9,12 +9,18 @@
 //! model itself, on the val file with the rules' batches after the last
 //! step, and prints one line with the val loss, the compute and a hash of
 //! what made it.
+//!
+//! A program can hold what its writer read in the val file, as numbers or as
+//! the shape of its code, and no check of the program tells that from a
+//! model. So with `--test FILE` the run scores on a file that the writer of
+//! the program never saw. The line says which of the two scores it holds.
 
 use crate::options::Common;
 use crate::program::{program_dir, training_step};
 use crate::sha256::{self, Sha256};
 use frugl_front::{Eval, Module};
 use frugl_ir::{Graph, NodeId, Op, chain};
+use frugl_train::Source;
 use std::path::{Path, PathBuf};
 
 /// What a rules file fixes. Its lines are `key value`. `#` starts a
@@ -120,7 +126,12 @@ impl Rules {
                 "params" => params = Some(n()?),
                 "flops" => flops = Some(n()?),
                 "seed" => seed = n()?,
-                "eval_batches" => eval_batches = n()?.max(1),
+                "eval_batches" => {
+                    eval_batches = match n()? {
+                        0 => return Err(at("`eval_batches` needs at least 1".into())),
+                        n => n,
+                    }
+                }
                 _ => return Err(at(format!("unknown rule `{key}`"))),
             }
         }
@@ -139,6 +150,52 @@ impl Rules {
             eval_batches,
         })
     }
+}
+
+impl Rules {
+    /// The file `p` of `--test`, if it can test a program that these rules
+    /// allow.
+    fn test_file(&self, p: &Path) -> Result<PathBuf, String> {
+        let file = |e: std::io::Error| crate::file_error(p, &e);
+        if !p.metadata().map_err(file)?.is_file() {
+            return Err(format!(
+                "--test {}: this is not a file. Write the text to a file and give its name",
+                p.display()
+            ));
+        }
+        let path = p.canonicalize().map_err(file)?;
+        for f in [&self.train, &self.val] {
+            if shares_text(&f.path, &path)? {
+                return Err(format!(
+                    "--test {}: this text and {} hold the same text, which the writer of the \
+                     program saw. Give a text that is new to them",
+                    p.display(),
+                    f.path.display()
+                ));
+            }
+        }
+        if !self.test.is_empty() && !self.test.iter().any(|f| f.path == path) {
+            return Err(format!(
+                "--test {}: the rules name another test file. Add the line `test {}` to them",
+                p.display(),
+                path.display()
+            ));
+        }
+        Ok(path)
+    }
+}
+
+/// Whether one of the two files holds the whole text of the other one. Token
+/// files are only compared as a whole.
+fn shares_text(a: &Path, b: &Path) -> Result<bool, String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| crate::file_error(p, &e));
+    if a.extension().is_some_and(|e| e == "bin") {
+        let size = |p: &Path| p.metadata().map(|m| m.len()).ok();
+        return Ok(size(a) == size(b) && read(a)? == read(b)?);
+    }
+    let text = |p: &Path| Ok::<_, String>(String::from_utf8_lossy(&read(p)?).trim().to_string());
+    let (a, b) = (text(a)?, text(b)?);
+    Ok(!a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a)))
 }
 
 /// A count such as `200`, `25_000` or `2e9`.
@@ -168,6 +225,9 @@ pub struct Seal {
     steps: u64,
     /// The name of the program's source of the val file.
     val: String,
+    /// The file of `--test`, which gives the score in the place of the val
+    /// file.
+    test: Option<PathBuf>,
     /// The FLOPs of one batch of the step that was checked.
     step_flops: u64,
     compute: Compute,
@@ -177,7 +237,15 @@ pub struct Seal {
 pub struct Asked<'a> {
     pub common: &'a Common<'a>,
     pub steps: u64,
+    /// The file of `--test`.
+    pub test: Option<&'a Path>,
+    /// The files that `--save` and `--log` write.
+    pub writes: [Option<&'a Path>; 2],
 }
+
+/// The name of the data source of the `--test` file, which no program can
+/// give to one of its own.
+const TEST: &str = "the test file";
 
 impl Seal {
     /// Checks the program `m` at `path` and the options against `rules`,
@@ -228,6 +296,21 @@ impl Seal {
         }
         for f in [&rules.train, &rules.val].into_iter().chain(&rules.test) {
             f.check()?;
+        }
+        let test = a.test.map(|p| rules.test_file(p)).transpose()?;
+        for p in a.writes.into_iter().flatten() {
+            let read = [&rules.train.path, &rules.val.path];
+            let mut read = read
+                .into_iter()
+                .chain(rules.test.iter().map(|f| &f.path))
+                .chain(&test);
+            if p.canonicalize().is_ok_and(|p| read.any(|f| *f == p)) {
+                return Err(format!(
+                    "{} holds a text of this run, which --save or --log would overwrite. Give \
+                     another file",
+                    p.display()
+                ));
+            }
         }
         for (name, p) in &sources {
             if rules.test.iter().any(|f| f.path == *p) {
@@ -342,6 +425,7 @@ impl Seal {
             rules,
             steps: a.steps,
             val,
+            test,
             step_flops: frugl_plan::flops(&step),
             compute,
         })
@@ -357,23 +441,37 @@ impl Seal {
             );
         }
         t.score_finite()?;
-        t.eval = Some(Eval {
+        let mut eval = Eval {
             every: self.steps,
             on: self.val.clone(),
             batches: self.rules.eval_batches,
-        });
+        };
+        if let Some(p) = &self.test {
+            let tokens = t.read_held_out(p)?;
+            // Rows enough for the whole text, which gives the best answer.
+            eval.batches = (tokens.len() as u64).div_ceil(t.shape.iter().product::<usize>() as u64);
+            eval.on = TEST.into();
+            t.sources.push((TEST.into(), Source::Tokens(tokens)));
+        }
+        t.eval = Some(eval);
         Ok(&self.compute)
     }
 
-    /// The line of the result: the val loss after `steps`, the compute and
-    /// the hash of the rules, the program, the data and the settings.
+    /// The line of the result: the `loss` after `steps` on the test file, or
+    /// on the val file without one, the compute and the hash of the rules,
+    /// the program, the data and the settings.
     pub fn result(
         &self,
         src: &str,
         c: &Compute,
         backend: &str,
-        val: f64,
+        loss: f64,
     ) -> Result<String, String> {
+        if !loss.is_finite() {
+            return Err(format!(
+                "the loss is {loss}, so the sealed run has no result. Lower `lr` in the optimizer"
+            ));
+        }
         let settings = format!(
             "frugl {} steps {} seed {} backend {backend}\n",
             env!("CARGO_PKG_VERSION"),
@@ -389,13 +487,20 @@ impl Seal {
             h.update(&(part.len() as u64).to_le_bytes());
             h.update(part);
         }
-        for p in [&self.rules.train.path, &self.rules.val.path] {
+        let score = match self.test {
+            Some(_) => format!("test_loss {loss:.6}"),
+            None => format!("val_loss {loss:.6} test_loss none"),
+        };
+        for p in [&self.rules.train.path, &self.rules.val.path]
+            .into_iter()
+            .chain(&self.test)
+        {
             let bytes = std::fs::read(p).map_err(|e| crate::file_error(p, &e))?;
             h.update(&(bytes.len() as u64).to_le_bytes());
             h.update(&bytes);
         }
         Ok(format!(
-            "sealed result: val_loss {val:.6} steps {} tokens {} flops {} params {} seed {} \
+            "sealed result: {score} steps {} tokens {} flops {} params {} seed {} \
              backend {backend} sha256 {}",
             self.steps,
             c.tokens,

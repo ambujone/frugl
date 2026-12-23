@@ -21,7 +21,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let (mut f32, mut f64, mut detach) = (false, false, false);
-    let mut sealed = None;
+    let (mut sealed, mut test) = (None, None);
     // Where each option starts, since a value can look like an option.
     let mut starts = Vec::new();
     let mut rest = args.iter();
@@ -48,6 +48,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--sealed" => {
                 sealed = Some(Path::new(rest.next().ok_or("--sealed needs a rules file")?))
             }
+            "--test" => test = Some(Path::new(rest.next().ok_or("--test needs a file")?)),
             _ => return Err(unknown_option("train", a)),
         }
     }
@@ -75,8 +76,20 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let seal = match sealed {
         Some(rules) => {
             let rules = seal::Rules::read(rules)?;
-            let asked = seal::Asked { common: &o, steps };
+            let asked = seal::Asked {
+                common: &o,
+                steps,
+                test,
+                writes: [save, log],
+            };
             Some(seal::Seal::check(path, src, m, rules, &asked)?)
+        }
+        None if test.is_some() => {
+            return Err(
+                "--test needs --sealed RULES here. `frugl score` tests a saved model with --test \
+                 FILE"
+                    .into(),
+            );
         }
         None => None,
     };

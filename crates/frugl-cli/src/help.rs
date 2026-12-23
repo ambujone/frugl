@@ -282,6 +282,10 @@ options for train:
                                After the last step the run scores on the val
                                file and prints a `sealed result` line with a
                                hash. See docs/sealed.md
+  --test FILE                  with --sealed, score on this text in the
+                               place of the val file. Give one that the
+                               writer of the program never saw: a program
+                               can hold the val text
   --log FILE                   write a JSON line to FILE after each step,
                                with its `step` and `loss`, the held-out
                                loss `val` if the step was evaluated (else
