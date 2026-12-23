@@ -735,6 +735,16 @@ fn split_weights_load_from_their_index() {
         &map.replace(r#""out": "model-2.safetensors","#, ""),
         "model-2.safetensors holds `out`, which the index does not list",
     );
+    // An old file may hold a tensor that is in another file now.
+    write_hf(
+        &dir.join("model-1.safetensors"),
+        &[&file[..2], &file[3..]].concat(),
+    );
+    bad(
+        map,
+        "model-1.safetensors holds `out`, which the index does not list",
+    );
+    write_hf(&dir.join("model-1.safetensors"), &file[..2]);
     bad(
         &map.replace(r#""model-1.safetensors""#, "1"),
         "bad safetensors index: the file of `layers.1.w` is not a string",
@@ -837,6 +847,14 @@ fn merged_lora_loads_as_the_model_without_it() {
         .collect();
     assert_eq!(values(&small), rounded);
     assert_eq!(SafeTensors::open(&small).unwrap().tensors[0].dtype, "BF16");
+
+    // Constants on either side of the update make its scale.
+    let update = "(h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0";
+    let other = "4.0 * ((h @ m.a[l].T) @ m.b[l].T) / 2.0";
+    let same = dir.join("same.safetensors");
+    let t2 = edited(&dir, LORA, &[(update, other)]).unwrap();
+    t2.write_merged(&p, &same, false).unwrap();
+    assert_eq!(values(&same), values(&path));
 
     // One tensor for all layers holds what the two hold.
     let stacked = dir.join("stacked.safetensors");
