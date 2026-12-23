@@ -234,12 +234,7 @@ impl Guide {
     /// most `most` more tokens fit, and those that still let the reply end
     /// within them may follow. Every byte is a token, so a reply that
     /// needs `n` bytes to end can end in `n` tokens.
-    pub(crate) fn keep(
-        &mut self,
-        row: &[f64],
-        stops: &[u32],
-        most: usize,
-    ) -> Result<Vec<f64>, String> {
+    pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
         let at = self.at as usize;
         if self.sets[at].next.is_none() {
             self.sets[at].next = Some(self.next(self.at, usize::MAX));
@@ -274,7 +269,7 @@ impl Guide {
 
     /// Adds token `k`, one that may follow, to the reply. Returns whether
     /// more may follow.
-    pub(crate) fn push(&mut self, k: u32) -> bool {
+    pub fn push(&mut self, k: u32) -> bool {
         let pieces = self.pieces.clone();
         for &b in &pieces.bytes[k as usize] {
             self.at = self.step(self.at, b);
