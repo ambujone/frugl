@@ -546,6 +546,33 @@ fn a_text_that_changes_during_the_run_is_refused() {
     assert!(!rest.iter().any(|l| l.contains("sealed result")));
 }
 
+/// Two runs that round differently have different lines.
+#[test]
+fn the_line_names_the_options_that_change_the_rounding() {
+    let d = Dir::new("round");
+    let p = d.program("steps     200;", "steps     4;\n  freeze wte;");
+    let line = |args: &[&str]| {
+        let out = d.train(&p, args);
+        let text = String::from_utf8(out.stdout).unwrap();
+        text.lines().last().unwrap().to_string()
+    };
+    let (plain, small) = (line(&[]), line(&["--weights", "q4"]));
+    assert!(plain.contains(" backend interp-f32 sha256 "), "{plain}");
+    let named = " backend interp-f32 --weights q4 sha256 ";
+    assert!(small.contains(named), "{small}");
+    let hash = |l: &str| l.rsplit(' ').next().unwrap().to_string();
+    assert_ne!(hash(&plain), hash(&small));
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &p, "--sealed", &d.rules()])
+        .args(["--backend", "interp", "--f32", "--sample", "0"])
+        .env("FRUGL_BLAS", "portable")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let named = " backend interp-f32 FRUGL_BLAS=portable sha256 ";
+    assert!(text.lines().last().unwrap().contains(named), "{text}");
+}
+
 /// The C backend, which overnight.sh and the kill test use, gives the same
 /// line again too.
 #[test]
