@@ -1204,6 +1204,26 @@ fn losses_of_some_tokens_train_without_text() {
     trains_without_text("x[0]", "batch.tgt[0]");
 }
 
+/// With a second loss on some of the tokens the model samples as without it,
+/// whichever comes first.
+#[test]
+fn a_second_loss_of_some_tokens_keeps_the_text() {
+    let all = "cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)";
+    let last = loss("x[:, T-1]", "batch.tgt[:, T-1]")[0].1.clone();
+    let mean = format!("mean({all})");
+    let (s, plain) = (sampling(20, 0.8, 1), tiny());
+    let env = Env::<f32>::new(&plain.step, 1);
+    let want = plain.sample(&env, &s).unwrap();
+    for new in [
+        format!("mean({last}) + {mean}"),
+        format!("{mean} + mean({last})"),
+    ] {
+        let t = trainer(TINY, &[(&mean, &new)]);
+        assert!(t.kv.is_ok(), "{new}");
+        assert_eq!(t.sample(&env, &s).unwrap(), want, "{new}");
+    }
+}
+
 /// Logits with a single axis, those of one token, have no axis of tokens.
 #[test]
 fn losses_of_one_token_train_without_text() {

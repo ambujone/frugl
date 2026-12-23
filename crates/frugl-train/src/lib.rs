@@ -210,6 +210,9 @@ fn forward_model(
     cache: DType,
 ) -> Result<(Graph, usize, Result<Kv, String>), String> {
     let mut fwd = graph.eval_mode();
+    let [b, t] = sample::context(&fwd);
+    // Of the losses with the fewest classes, the first that reads the logits
+    // of every token, as sampling does.
     let (logits, classes) = fwd
         .nodes
         .iter()
@@ -217,7 +220,7 @@ fn forward_model(
             Op::SoftmaxXent { classes } => Some((n.args[0], classes)),
             _ => None,
         })
-        .min_by_key(|x| x.1)
+        .min_by_key(|&(n, classes)| (classes, sample::rows(fwd.ty(n)) != b * t))
         .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
     if fwd.outputs.iter().any(|o| o.name == LOGITS) {
         return Err(format!(
@@ -228,7 +231,6 @@ fn forward_model(
         name: LOGITS.into(),
         node: logits,
     });
-    let t = sample::context(&fwd)[1];
     let kv = Kv::new(
         &fwd,
         logits,
