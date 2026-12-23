@@ -226,7 +226,7 @@ The model learns to read a support chat and write the next step for the agent, s
 
 **To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
 
-It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a small programming language and compiler for AI models.
+It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
 In our own run on free Colab it took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
 
 The shop is made up. The chats are from [ABCD](https://github.com/asappresearch/abcd), a public dataset by ASAPP Research under the MIT licence.
@@ -320,7 +320,7 @@ print(ask([test[0]["messages"][0], {"role": "user", "content": chat}]))
 START_TEXT = """
 **To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
 
-It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a small programming language and compiler for AI models.
+It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
 """
 
 PIP = '''
