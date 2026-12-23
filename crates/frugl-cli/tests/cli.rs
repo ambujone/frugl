@@ -3311,6 +3311,88 @@ fn train_with_a_reward_runs_grpo() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The `frugl sample MODEL --prompts FILE` that a tied run offers runs on
+/// that run's own model and prompts, and draws a group of replies to each
+/// prompt for the reward command to score by hand.
+///
+/// That scoring is what tells the line's two causes apart. A reply the
+/// model drew and a reply that is plainly wrong score the same here, so
+/// the reward never reads the reply and the model is not at the top of it.
+#[test]
+fn the_sample_command_a_tied_grpo_run_offers_draws_its_replies() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-grpo-draw-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let prompts = path("prompts.jsonl");
+    std::fs::write(&prompts, "{\"prompt\": \"ping\"}\n{\"prompt\": \"sea\"}\n").unwrap();
+    // A reward that never reads the reply, so every group ties at 1.
+    let tie = "while read -r l; do echo '{\"rewards\": [1, 1]}'; done\n";
+    std::fs::write(path("tie.sh"), tie).unwrap();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh tie.sh\";\n  \
+                   sample    group 2, tokens 6, temperature 1.0;";
+    let prog = path("tie.frugl");
+    std::fs::write(
+        &prog,
+        src.replace(r#"Llama from "model.safetensors""#, "Llama")
+            .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+            .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+            .replace("* batch.mask) / sum", "* batch.adv) / sum")
+            .replace("AdamW(lr = 1e-5);", clauses)
+            .replace("every 50 on val batches 10", "every 2 on val batches 1"),
+    )
+    .unwrap();
+    let (tk, ck) = (path("tokenizer.json"), path("tie.ck"));
+    let args = ["train", &prog, "--tokenizer", &tk, "--steps", "2"];
+    let out = frugl(&[&args[..], &["--backend", "interp", "--save", &ck]].concat());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{text}{err}");
+    let tied = (text.lines())
+        .find(|l| l.starts_with("every group of all"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        tied.contains("`frugl sample MODEL --prompts FILE` draws replies"),
+        "{tied}"
+    );
+
+    // The command the line offers, with the model and the prompts file of
+    // the run and the group and temperature of its `sample` clause.
+    let replies = path("replies.jsonl");
+    let out = frugl(&[
+        "sample",
+        &prog,
+        "--load",
+        &ck,
+        "--tokenizer",
+        &tk,
+        "--prompts",
+        &prompts,
+        "--samples",
+        "2",
+        "--temperature",
+        "1.0",
+        "--tokens",
+        "6",
+        "--backend",
+        "interp",
+        "-o",
+        &replies,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let drawn = std::fs::read_to_string(&replies).unwrap();
+    let rows: Vec<Json> = (drawn.lines())
+        .map(|l| Json::parse(l.as_bytes()).unwrap())
+        .collect();
+    // A reply a row: the two prompts of the file, a group of 2 to each.
+    assert_eq!(rows.len(), 4, "{drawn}");
+    let at: Vec<Option<u64>> = (rows.iter())
+        .map(|r| r.get("line").and_then(Json::as_u64))
+        .collect();
+    assert_eq!(at, [Some(1), Some(1), Some(2), Some(2)], "{drawn}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A `reward` clause reads prompts from .jsonl files, not conversations,
 /// so the errors about the tokenizer and the chat template name the clause
 /// and say what each is for. Before, both blamed conversations that such a
