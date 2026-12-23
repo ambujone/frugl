@@ -315,6 +315,17 @@ fn reductions() {
     });
 }
 
+/// A sum over the leading axes of a product adds each column in the order
+/// of the interpreter.
+#[test]
+fn column_sums_of_products() {
+    let src = "input x: f32[6,5,7]\ninput w: f32[7]\n%x = input(x) : f32[6,5,7]\n\
+               %w = input(w) : f32[7]\n%b = broadcast(%w) : f32[6,5,7]\n\
+               %m = mul(%x, %b) : f32[6,5,7]\n%s = reduce_sum(%m, axes=[0,1]) : f32[7]\n\
+               output s = %s\n";
+    same_bits_each_step("column_sums", &text::parse(src).unwrap(), 1, &[]);
+}
+
 #[test]
 fn softmax_and_causal_mask() {
     check(Case {

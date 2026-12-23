@@ -533,13 +533,33 @@ fn scan_column(
 
 /// True if the dim of `x` with the smallest stride is kept by a reduction
 /// over `axes`, so that a loop over the reduced axes inside the kept ones
-/// would stride through memory.
+/// would stride through memory. A value of elementwise ops fused into the
+/// reduction, as the gradient of a norm's weight is, does so if one of the
+/// values it loads does.
 fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
-    let Val::View(w) = x else { return false };
-    (0..shape.len())
-        .filter(|&k| shape[k] > 1 && w.strides[k] != 0)
-        .min_by_key(|&k| w.strides[k].abs())
-        .is_some_and(|k| !axes.contains(&k))
+    match x {
+        Val::View(w) => (0..shape.len())
+            .filter(|&k| shape[k] > 1 && w.strides[k] != 0)
+            .min_by_key(|&k| w.strides[k].abs())
+            .is_some_and(|k| !axes.contains(&k)),
+        Val::Fused(f) => elementwise(x) && f.args.iter().any(|(a, _)| walks_kept(a, shape, axes)),
+        _ => false,
+    }
+}
+
+/// True if `x` is a view, a constant or elementwise ops on such values,
+/// whose loads follow the loops of a kernel in any order.
+fn elementwise(x: &Val) -> bool {
+    match x {
+        Val::View(_) | Val::Const(_) => true,
+        Val::Fused(f) => {
+            matches!(
+                f.op,
+                EwOp::Unary(_) | EwOp::Binary(_) | EwOp::Where | EwOp::Cast
+            ) && f.args.iter().all(|(a, _)| elementwise(a))
+        }
+        Val::Picked(_) => false,
+    }
 }
 
 /// Splits `shape` into the outer (parallel) loop and the inner loops of an
