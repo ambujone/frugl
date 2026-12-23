@@ -237,7 +237,8 @@ impl Guide {
     /// `row`, the logits of the next token, with those that may not follow
     /// at minus infinity. `stops` may follow where the reply may end. At
     /// most `most` more tokens fit, and those that still let the reply end
-    /// within them may follow. Every byte is a token, so a reply that
+    /// within them may follow, or none but `stops` if the reply may end now
+    /// and nothing else fits. Every byte is a token, so a reply that
     /// needs `n` bytes to end can end in `n` tokens.
     pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
         let at = self.at as usize;
@@ -253,7 +254,9 @@ impl Guide {
             _ => None,
         };
         let all = self.sets[at].next.as_ref().unwrap();
-        let next = near.as_ref().filter(|n| n.count > 0).unwrap_or(all);
+        let next = (near.as_ref())
+            .filter(|n| n.count > 0 || left == 0)
+            .unwrap_or(all);
         let mut kept = vec![f64::NEG_INFINITY; row.len()];
         for (k, (kept, &l)) in kept.iter_mut().zip(row).enumerate() {
             if next.may.get(k / 64).is_some_and(|b| b >> (k % 64) & 1 == 1) {
@@ -533,6 +536,23 @@ mod tests {
                     // JSON lets a name come twice.
                     Err(e) => assert!(e.contains("is given twice"), "{e}: {text}"),
                 }
+            }
+        }
+    }
+
+    /// A number that ends with the last token that fits is one, even if the
+    /// model wants to go on.
+    #[test]
+    fn a_number_ends_before_what_does_not_fit() {
+        let shape = Shape {
+            schema: Some(json(r#"{"type": "number"}"#)),
+            ..Shape::default()
+        };
+        for max in 1..12 {
+            for seed in 0..100 {
+                let (text, _) = reply(&Template::Qwen3, &[], &shape, max, seed);
+                let v = Json::parse(text.as_bytes());
+                assert!(matches!(v, Ok(Json::Num(_))), "{max}: {text}");
             }
         }
     }
