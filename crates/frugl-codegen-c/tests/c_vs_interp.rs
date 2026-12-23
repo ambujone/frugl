@@ -1824,24 +1824,24 @@ fn sums_in_chunks_give_the_same_bits() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _slot = slot();
+    // The last one has all flags of a step, with its size of a chunk.
     let dumps = [
-        ("one", ""),
-        ("five", "-DFRUGL_CHUNK=5"),
-        ("many", "-DFRUGL_CHUNK=16"),
-        ("step", frugl_codegen_c::CHUNK_FLAG),
+        ("one", vec![]),
+        ("five", vec!["-DFRUGL_CHUNK=5"]),
+        ("many", vec!["-DFRUGL_CHUNK=16"]),
+        ("step", step_flags()),
     ]
     .map(|(exe, chunk)| {
-        let more = ["-DFRUGL_NO_THREADS", chunk];
-        let more = &more[..if chunk.is_empty() { 1 } else { 2 }];
+        let more = [&["-DFRUGL_NO_THREADS"], &chunk[..]].concat();
         let sources = ["chunks.c", "chunks_main.c"];
-        build_model(&dir, more, &sources, exe, &GemmLib::Portable);
+        build_model(&dir, &more, &sources, exe, &GemmLib::Portable);
         dump_of(&dir, exe, steps, None)
     });
     assert!(dumps[1] == dumps[0], "chunks of 5 give other results");
     assert!(dumps[2] == dumps[0], "chunks of 16 give other results");
     assert!(
         dumps[3] == dumps[0],
-        "the chunks of a step give other results"
+        "the flags of a step give other results"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2146,7 +2146,7 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `exp` gives the interpreter's bits: on NaN, infinities, zeros, the ends
+/// `exp` gives the interpreter's bits with the flags of a step: on NaN, infinities, zeros, the ends
 /// of its range, where the result overflows or becomes subnormal, on random
 /// bit patterns and on values spread over the range.
 #[test]
@@ -2211,7 +2211,8 @@ fn exp_has_the_interpreters_bits() {
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
         let _slot = slot();
-        build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
+        let gemm = GemmImpl::Portable;
+        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!((got.len(), got[0].len()), (1, n));
