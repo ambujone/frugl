@@ -12,6 +12,13 @@ frugl app
 
 No Homebrew? See [other ways to install](docs/guide.md#install).
 
+Or paste this into your coding agent:
+
+```
+Set up frugl from https://github.com/ambujone/frugl and read its skill.
+Then make me a small AI that answers the questions in questions.csv.
+```
+
 **Start from a spreadsheet.** `frugl app` opens a page on your computer. Give it a CSV
 file with a question and the right answer in each row, train with a few clicks and see
 the answers before and after. In our run a small model sorted 0 of 31 new requests
@@ -20,7 +27,8 @@ cores. [Watch that run](https://ambujone.github.io/frugl/app.html).
 
 You pay nothing for a call. On 187 real receipts a tiny AI on a laptop got 154 fully
 right and Claude Opus got 169. For a million receipts Claude Opus costs about $9,000 at
-list price without discounts. [See the receipts](https://ambujone.github.io/frugl/receipts.html).
+list price without discounts. [Check every answer
+yourself](https://ambujone.github.io/frugl/receipts.html).
 
 It can also learn a style:
 
