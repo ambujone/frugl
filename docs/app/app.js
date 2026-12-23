@@ -111,8 +111,8 @@ async function pick(id) {
   now.pick = id;
   show();
   try {
-    now = await ask("/api/pick", { method: "POST", body: JSON.stringify({ model: id }) });
-    show();
+    await ask("/api/pick", { method: "POST", body: JSON.stringify({ model: id }) });
+    await refresh();
   } catch (e) {
     showFindBad(e.message);
   }
@@ -125,7 +125,6 @@ async function look(id) {
   $("hits").hidden = true;
   showFindBad("");
   await pick(id);
-  refresh();
   $("found").scrollIntoView({ block: "nearest" });
 }
 

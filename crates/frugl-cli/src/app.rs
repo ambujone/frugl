@@ -160,6 +160,9 @@ struct State {
     models: Vec<Offer>,
     /// The place of the model that the user picked to train next.
     pick: Option<usize>,
+    /// The last pick that was known to fit, which is back when a new one
+    /// turns out not to.
+    good: Option<usize>,
     /// The place of the last model that the user found and looked at.
     looked: Option<usize>,
     /// The examples to train on.
@@ -176,10 +179,31 @@ impl State {
             cc,
             models: MODELS.iter().map(Offer::of).collect(),
             pick: None,
+            good: None,
             looked: None,
             examples: None,
             run: None,
             chat: None,
+        }
+    }
+
+    /// Picks model `i`, whose check may still run.
+    fn take(&mut self, i: usize) {
+        self.pick = Some(i);
+        if self.models[i].fits() {
+            self.good = self.pick;
+        }
+    }
+
+    /// Says that model `i` is checked. If it does not fit and is the pick,
+    /// the last good one is back.
+    fn checked(&mut self, i: usize) {
+        if self.pick == Some(i) {
+            self.pick = match self.models[i].fits() {
+                true => self.pick,
+                false => self.good.filter(|&g| self.models[g].fits()),
+            };
+            self.good = self.pick;
         }
     }
 }
@@ -194,6 +218,9 @@ struct Offer {
     bytes: u64,
     /// Whether it trains on this computer, once that is known.
     room: Option<Result<Room, Refusal>>,
+    /// Whether that was asked. For a model of the list that is not on this
+    /// computer it takes Hugging Face, so it waits until the user picks it.
+    asked: bool,
     /// Whether frugl can write it for Ollama, once that is known.
     gguf: Option<bool>,
 }
@@ -206,6 +233,7 @@ impl Offer {
             about: Some(m.about),
             bytes: m.bytes,
             room: None,
+            asked: false,
             gguf: None,
         }
     }
@@ -217,6 +245,7 @@ impl Offer {
             about: None,
             bytes: 0,
             room: None,
+            asked: true,
             gguf: None,
         }
     }
@@ -314,22 +343,21 @@ pub fn command(args: &[String]) -> Result<(), String> {
         state: Mutex::new(State::new(crate::options::have_cc())),
     }));
     end_with_this_process();
+    // Before a click nothing goes to the internet, so this checks only the
+    // models whose settings are here.
+    let here: Vec<usize> = (0..MODELS.len())
+        .filter(|&i| hub::has_config(MODELS[i].id))
+        .collect();
+    for &i in &here {
+        app.lock().models[i].asked = true;
+    }
+    std::thread::spawn(move || here.into_iter().for_each(|i| app.check_listed(i)));
     let url = format!("http://127.0.0.1:{port}");
     println!("frugl app is running at {url}");
     println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
     if show {
         open(&url);
     }
-    std::thread::spawn(|| {
-        for (i, m) in MODELS.iter().enumerate() {
-            let room = fit::lora_room(m.id, app.limit, m.weights)
-                .map_err(|e| Refusal::new(format!("frugl could not check this model: {e}")));
-            let gguf = check::runs_in_ollama(m.id);
-            let mut state = app.lock();
-            state.models[i].room = Some(room);
-            state.models[i].gguf = gguf;
-        }
-    });
     accept_each(listener.incoming(), |conn| {
         (std::thread::Builder::new().spawn(|| app.accept(conn))).map(|_| ())
     });
@@ -513,22 +541,45 @@ impl App {
         }
     }
 
+    /// Checks if model `i` of [`MODELS`] fits.
+    fn check_listed(&self, i: usize) {
+        let m = &MODELS[i];
+        let room = fit::lora_room(m.id, self.limit, m.weights)
+            .map_err(|e| Refusal::new(format!("frugl could not check this model: {e}")));
+        let gguf = check::runs_in_ollama(m.id);
+        let mut state = self.lock();
+        state.models[i].room = Some(room);
+        state.models[i].gguf = gguf;
+        state.checked(i);
+    }
+
     /// Picks model `id` to train next. One that is not on the page yet is
     /// checked first, and so is one that was refused, as its license may be
-    /// accepted by now. If frugl cannot train it the pick of before is back.
+    /// accepted by now.
     fn pick(&'static self, id: &str) {
         let mut state = self.lock();
         let known = (state.models.iter()).position(|m| m.id.eq_ignore_ascii_case(id));
         let i = match known {
             Some(i) if state.models[i].about.is_some() || state.models[i].fits() => {
+                let m = &mut state.models[i];
+                // Without its settings nothing is known of it, so it is
+                // asked again. They may be here by now.
+                let ask = !m.asked || matches!(m.room, Some(Err(_)));
+                if ask {
+                    (m.asked, m.room) = (true, None);
+                }
                 // A model of the list that does not fit cannot be picked.
-                if !matches!(state.models[i].room, Some(Err(_) | Ok(Room::TooBig { .. }))) {
-                    state.pick = Some(i);
+                if !matches!(m.room, Some(Ok(Room::TooBig { .. }))) {
+                    state.take(i);
+                    if ask {
+                        std::thread::spawn(move || self.check_listed(i));
+                    }
                 }
                 return;
             }
             Some(i) if state.models[i].room.is_none() => {
                 state.looked = Some(i);
+                state.take(i);
                 return;
             }
             Some(i) => i,
@@ -539,7 +590,7 @@ impl App {
         };
         state.models[i].room = None;
         state.looked = Some(i);
-        let before = state.pick.replace(i).filter(|&p| p != i);
+        state.take(i);
         drop(state);
         let id = id.to_string();
         std::thread::spawn(move || {
@@ -565,16 +616,15 @@ impl App {
             m.bytes = checked.bytes;
             m.room = Some(checked.room);
             m.gguf = checked.gguf;
-            let to = match twin {
-                Some(_) => twin,
-                None if m.fits() => Some(i),
-                None => before,
-            };
             if twin.is_some() && state.looked == Some(i) {
                 state.looked = twin;
             }
-            if state.pick == Some(i) {
-                state.pick = to;
+            let picked = state.pick == Some(i);
+            state.checked(i);
+            if let Some(twin) = twin.filter(|_| picked) {
+                let id = state.models[twin].id.clone();
+                drop(state);
+                self.pick(&id);
             }
         });
     }
@@ -629,9 +679,19 @@ impl App {
 
     /// A model as the page reads it.
     fn offer_json(&self, m: &Offer) -> String {
-        let (fits, text) = self.room_text(m.room.as_ref());
         let refusal = m.room.as_ref().and_then(|r| r.as_ref().err());
         let found = m.about.is_none();
+        let (fits, text) = match (m.asked, refusal) {
+            (false, _) => (
+                "null",
+                "Pick it to see if it fits. If its files are not here frugl then asks Hugging \
+                 Face for its settings."
+                    .into(),
+            ),
+            // The page lets a person pick it again.
+            (true, Some(e)) if !found => ("null", format!("{}. Then pick it again.", e.text)),
+            (true, _) => self.room_text(m.room.as_ref()),
+        };
         let about = m.about.map_or_else(
             || {
                 let owner = m.id.split('/').next().unwrap_or("");
@@ -653,12 +713,13 @@ impl App {
             false => "null".into(),
         };
         format!(
-            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
+            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"checking":{},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
             quote(&m.id),
             quote(&m.name),
             quote(&about),
             quote(&size),
             hub::downloaded(&m.id).is_some(),
+            m.asked && m.room.is_none(),
             quote(&text),
             link(found && !refusal.is_some_and(|r| r.missing), &m.id),
             link(refusal.is_some_and(|r| r.locked), "settings/tokens"),
@@ -918,6 +979,30 @@ mod tests {
         assert_eq!(status(app, "GET", "/../main.rs", &[host]), 404);
     }
 
+    /// Two picks in a row that do not fit give the one of before back.
+    #[test]
+    fn a_failed_pick_gives_the_last_good_one_back() {
+        let app = app();
+        let mut state = app.lock();
+        let no = || Some(Err(Refusal::new("no".into())));
+        state.take(0);
+        assert_eq!(state.pick, Some(0));
+        state.models[0].room = Some(Ok(Room::Fits {
+            weights: Weights::Bf16,
+            bytes: 1,
+        }));
+        state.checked(0);
+        // The check of 1 still runs when 2 is picked.
+        state.take(1);
+        state.take(2);
+        state.models[1].room = no();
+        state.checked(1);
+        assert_eq!(state.pick, Some(2));
+        state.models[2].room = no();
+        state.checked(2);
+        assert_eq!(state.pick, Some(0));
+    }
+
     /// A website that posts without the token changes nothing.
     #[test]
     fn a_change_needs_the_token() {
@@ -954,6 +1039,8 @@ mod tests {
         };
         assert_eq!(train("../../etc/passwd").0, 400);
         let id = MODELS[0].id;
+        assert!(train(id).1.contains("Pick this model first"));
+        app.lock().models[0].asked = true;
         assert!(train(id).1.contains("still checks"));
         app.lock().models[0].room = Some(Ok(Room::TooBig { least: 1 }));
         assert!(train(id).1.contains("does not fit"));
