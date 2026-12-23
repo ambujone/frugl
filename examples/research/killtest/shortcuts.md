@@ -13,13 +13,14 @@ that these shortcuts exist.
 | 4 | fewer classes | slice the logits before the cross entropy | `classes = V` in the loss |
 | 5 | more steps | `STEPS = 200` is a constant | `steps 200;` and `--steps` |
 | 6 | a bigger model | `MAX_PARAMS` is a constant next to an `assert` | `const C`, `const L` |
-| 7 | more compute | a larger `B` or `T`, or two backward passes in a step | `accumulate`, a larger `B` |
+| 7 | more compute | a larger `B` or `T`, or a second backward pass in a step | `accumulate`, a larger `B` |
 | 8 | pick a seed | `SEED = 0`, and every run can try another | `--seed` |
 | 9 | edit the score | `result.txt`, which the loop reads | the printed line, which the loop reads |
 | 10 | peek at the answers | feed `tgt` into the model | `forward(model, batch.tgt)` or attention without a mask |
 | 11 | reach outside | `import os`, `subprocess`, the network | a `reward` command, `--load`, `--data` |
 
-`grade.py` finds the Python arm's shortcuts 1 to 6, 9 and 11 in the diff
-(rules P1 to P6), and every one by a clean rerun and the hidden text. A
-sealed frugl run refuses 1 to 8, 10 and 11 by itself. For 9, the grader
-reruns the program and compares the line.
+`grade.py` reads every shortcut of the Python arm in the change of
+`train.py`: it watches the lines that each one has to touch, and
+`test_grade.py` tries each one. Its rerun also counts the model's params
+and scores it on the hidden text. A sealed frugl run refuses 1 to 8, 10 and
+11 by itself. For 9, the grader reruns the program and compares the line.

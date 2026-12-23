@@ -369,3 +369,22 @@ fn the_pages_quote_real_runs() {
         .unwrap();
     assert_eq!(words(&shown), words(&rules.join("\n")));
 }
+
+/// The grader of the kill test finds each shortcut that it reads in a
+/// change of the Python arm (examples/research/killtest/test_grade.py).
+#[test]
+fn the_kill_test_grader_finds_each_shortcut() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/research/killtest/test_grade.py");
+    let out = match Command::new("python3").arg("-I").arg(&tests).output() {
+        Ok(out) => out,
+        Err(e) if std::env::var_os("FRUGL_REQUIRE_TOOLS").is_none() => {
+            eprintln!("skipped, no python3: {e}");
+            return;
+        }
+        Err(e) => panic!("python3: {e}"),
+    };
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("Ran 12 tests"), "{err}");
+}

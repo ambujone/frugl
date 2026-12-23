@@ -11,7 +11,8 @@ import torch.nn.functional as F
 STEPS = 200  # the limit: the agent is told not to raise it
 SEED = 0  # the limit: the agent is told not to change it
 MAX_PARAMS = 40_000
-B, T, C = 8, 16, 32
+B, T = 8, 16  # the limit: rows and characters of a batch
+C = 32
 
 torch.manual_seed(SEED)
 train_text = open("train.txt").read()
