@@ -536,15 +536,38 @@ fn scan_column(
 /// over `axes`, so that a loop over the reduced axes inside the kept ones
 /// would stride through memory. A value of elementwise ops fused into the
 /// reduction, as the gradient of a norm's weight is, does so if one of the
-/// values it loads does.
+/// values it loads does. Among these loads one that lies along only the
+/// kept or only the reduced axes, as the mean of each row does, is read in
+/// order either way and has no say.
 fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
-    match x {
-        Val::View(w) => (0..shape.len())
+    let kept = |w: &View| {
+        (0..shape.len())
             .filter(|&k| shape[k] > 1 && w.strides[k] != 0)
             .min_by_key(|&k| w.strides[k].abs())
-            .is_some_and(|k| !axes.contains(&k)),
-        Val::Fused(f) => elementwise(x) && f.args.iter().any(|(a, _)| walks_kept(a, shape, axes)),
+            .is_some_and(|k| !axes.contains(&k))
+    };
+    match x {
+        Val::View(w) => kept(w),
+        Val::Fused(_) if elementwise(x) => {
+            let mut views = Vec::new();
+            loads(x, &mut views);
+            let moves = |w: &View, k: usize| shape[k] > 1 && w.strides[k] != 0;
+            views.iter().any(|w| {
+                let n = (0..shape.len()).filter(|&k| moves(w, k)).count();
+                let reduced = axes.iter().filter(|&&k| moves(w, k)).count();
+                0 < reduced && reduced < n && kept(w)
+            })
+        }
         _ => false,
+    }
+}
+
+/// The views that the elementwise value `x` loads.
+fn loads<'a>(x: &'a Val, out: &mut Vec<&'a View>) {
+    match x {
+        Val::View(w) => out.push(w),
+        Val::Fused(f) => f.args.iter().for_each(|(a, _)| loads(a, out)),
+        Val::Const(_) | Val::Picked(_) => {}
     }
 }
 
