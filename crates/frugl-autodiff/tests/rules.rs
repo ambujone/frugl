@@ -213,14 +213,14 @@ fn binary_ops() {
     )
     .unwrap();
     let vals = eval_nodes(&g, &env).unwrap();
-    // Ties go to a. Where both are NaN, b gets it.
+    // Each gets half on a tie. Where both are NaN, a gets it, as in PyTorch.
     assert_eq!(
         vals[d[0].unwrap().index()].to_f64(),
-        [0.0, 1.0, 1.0, 0.0, 1.0, 0.0]
+        [0.0, 1.0, 0.5, 0.0, 1.0, 1.0]
     );
     assert_eq!(
         vals[d[1].unwrap().index()].to_f64(),
-        [1.0, 0.0, 0.0, 1.0, 0.0, 1.0]
+        [1.0, 0.0, 0.5, 1.0, 0.0, 0.0]
     );
 }
 

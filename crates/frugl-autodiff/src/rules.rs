@@ -318,16 +318,22 @@ fn binary(
                 out[1] = Some(e.neg(d));
             }
         }
-        // The gradient goes to the operand that was returned. `y == x` also
-        // holds on ties, which go to `x`, and when only `z` is NaN.
+        // The gradient goes to the operand that was returned and on a tie
+        // half to each, as in PyTorch. `y == z` also holds when only `x` is
+        // NaN. If both are, `x` gets the gradient.
         BinaryOp::Max | BinaryOp::Min => {
-            let took_x = e.bin(BinaryOp::Eq, y, x);
+            let tie = e.bin(BinaryOp::Eq, x, z);
+            let took_z = e.bin(BinaryOp::Eq, y, z);
             let zero = e.konst_like(0.0, dy);
+            let half = e.konst_like(0.5, dy);
+            let half = e.mul(dy, half);
             if want[0] {
-                out[0] = Some(e.select(took_x, dy, zero));
+                let d = e.select(took_z, zero, dy);
+                out[0] = Some(e.select(tie, half, d));
             }
             if want[1] {
-                out[1] = Some(e.select(took_x, zero, dy));
+                let d = e.select(took_z, dy, zero);
+                out[1] = Some(e.select(tie, half, d));
             }
         }
         BinaryOp::Pow => {
