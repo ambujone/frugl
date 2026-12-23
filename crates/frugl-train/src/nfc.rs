@@ -982,6 +982,7 @@ mod tests {
             // Hangul letters compose by formula.
             ("\u{1100}\u{1161}\u{11a8}", "\u{ac01}"),
             ("\u{ac00}\u{11a8}", "\u{ac01}"),
+            ("\u{ac00}\u{11c2}", "\u{ac1b}"),
             // An excluded character decomposes and does not compose again.
             ("\u{958}", "\u{915}\u{93c}"),
             ("\u{301}a", "\u{301}a"),
