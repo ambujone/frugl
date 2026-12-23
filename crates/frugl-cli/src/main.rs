@@ -120,7 +120,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return status::command(&args[1..]);
     }
     if args[0] == "fmt" {
-        return fmt::command(&args[1..]);
+        return deep(|| fmt::command(&args[1..]));
     }
     if args[0] == "skill" {
         return skill::command(&args[1..]);
@@ -183,6 +183,16 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
     }
+}
+
+/// Runs `work` on a stack that is deep enough for any program.
+fn deep(work: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
+        let run = thread.spawn_scoped(s, work);
+        let run = run.map_err(|e| format!("cannot start a thread: {e}"))?;
+        (run.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// `path` and what went wrong reading or writing it.

@@ -26,11 +26,12 @@ mod print;
 mod train;
 
 pub use ast::*;
-pub use check::{Function, tensor_names};
+pub use check::{Analysis, Function, tensor_names};
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use fmt::format;
+pub use lower::Value;
 pub use near::edit_distance;
-pub use parse::parse;
+pub use parse::{STACK, parse};
 pub use parts::PARTS;
 pub use print::print;
 pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size};
@@ -39,6 +40,13 @@ pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size
 /// returns every error found.
 pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
     compile_program(src, parse(src).map_err(|d| vec![d])?)
+}
+
+/// Checks a program that is still being typed: what is wrong with it and the
+/// value of each expression that has one.
+pub fn analyze(src: &str) -> Analysis {
+    let (prog, syntax) = parse::recover(src);
+    check::analyze(src, parts::add(prog), syntax)
 }
 
 /// Compiles a program parsed from `src`, as [`compile`] does.

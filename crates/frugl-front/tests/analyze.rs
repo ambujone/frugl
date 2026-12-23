@@ -1,0 +1,274 @@
+//! What an editor asks of a program that is still being typed.
+
+mod common;
+
+use common::{Rng, repo};
+use frugl_front::{Item, Span, StmtKind, Value, analyze, compile, format, render_all};
+
+const TINY: &str = "\
+const B = 2;
+const T = 3;
+const C = 4;
+model M {
+  param w: f32[C, 2*C] = ones;
+}
+fn half[..N, I](x: f32[..N, I]) -> f32[..N, I] {
+  let y = x * 0.5;
+  return y;
+}
+fn f(m: M, x: f32[B, T, C]) -> f32[B, T, 2*C] {
+  let h = x @ m.w;
+  let g = half(h);
+  let s = half(x);
+  let n = C / 2;
+  return g;
+}
+";
+
+/// The values at the first `text` of `src`, as `f32[B = 2, 3]`.
+fn at(src: &str, text: &str) -> Vec<String> {
+    let lo = src.find(text).unwrap();
+    let a = analyze(src);
+    let shown = a
+        .values(Span::new(lo, lo + text.len()))
+        .iter()
+        .map(|v| match v {
+            Value::Number(n) => n.clone(),
+            Value::Tensor { ty, names } => {
+                let dims: Vec<String> = (ty.shape.iter().zip(names))
+                    .map(|(d, n)| n.as_ref().map_or(d.to_string(), |n| format!("{n} = {d}")))
+                    .collect();
+                format!("{}[{}]", ty.dtype, dims.join(", "))
+            }
+        });
+    shown.collect()
+}
+
+fn messages(src: &str) -> Vec<String> {
+    analyze(src).errors.into_iter().map(|d| d.message).collect()
+}
+
+#[test]
+fn values_have_the_names_of_their_sizes() {
+    assert_eq!(messages(TINY), [""; 0]);
+    assert_eq!(at(TINY, "h"), [""; 0]);
+    assert_eq!(at(TINY, "x @ m.w"), ["f32[B = 2, T = 3, 2*C = 8]"]);
+    assert_eq!(at(TINY, "C / 2"), ["2"]);
+    assert_eq!(at(TINY, "w"), ["f32[C = 4, 2*C = 8]"]);
+    // A function has the values of all its calls.
+    let both = ["f32[B = 2, T = 3, 2*C = 8]", "f32[B = 2, T = 3, C = 4]"];
+    assert_eq!(at(TINY, "x * 0.5"), both);
+}
+
+#[test]
+fn lines_before_and_after_a_mistake_keep_their_values() {
+    // A line that is half typed gives one error and the rest its shapes.
+    for typed in [
+        "let g = ",
+        "let g",
+        "let g = half(",
+        "let g = half(h)",
+        "let g = h.",
+        "'",
+        "x.",
+    ] {
+        let src = TINY.replace("let g = half(h);", typed);
+        assert_eq!(messages(&src).len(), 1, "{typed}: {:?}", messages(&src));
+        assert_eq!(at(&src, "x @ m.w").len(), 1, "{typed}");
+        assert_eq!(at(&src, "half(x)").len(), 1, "{typed}");
+    }
+    // So does a name that does not exist.
+    let src = TINY.replace("half(h)", "half(hh)");
+    assert_eq!(messages(&src), ["unknown name `hh`, did you mean `h`?"]);
+    assert_eq!(at(&src, "x @ m.w").len(), 1);
+    // A shape error ends the function that it is in.
+    let src = TINY.replace("x @ m.w", "x @ m.w.T");
+    assert_eq!(messages(&src).len(), 1);
+    assert_eq!(at(&src, "m.w").len(), 1);
+}
+
+#[test]
+fn every_item_with_an_error_in_its_text_is_named() {
+    let src = "const A = ;\nfn f(x: f32[2]) -> f32[2] {\n  let a = x +;\n  return a;\n\
+               fn g(x f32[2]) -> f32[2] { return x; }\nconst B = 1 # no\ntrain t {\n  steps;\n}\n";
+    let lines: Vec<usize> = (analyze(src).errors.iter())
+        .map(|d| src[..d.span.lo as usize].matches('\n').count() + 1)
+        .collect();
+    assert_eq!(lines, [6, 1, 3, 5, 8]);
+}
+
+/// The errors of a program that parses are those of `frugl check`.
+#[test]
+fn the_errors_are_those_of_the_compiler() {
+    let mut wrong = 0;
+    for (k, (path, src)) in repo().into_iter().enumerate() {
+        let mut rng = Rng(k as u64);
+        for seed in 0..20 {
+            let src = if seed == 0 {
+                src.clone()
+            } else {
+                mutate(&src, &mut rng)
+            };
+            let want = match compile(&src) {
+                Ok(_) => Vec::new(),
+                Err(errs) => errs,
+            };
+            let a = analyze(&src);
+            if frugl_front::parse(&src).is_ok() {
+                let show = |e: &[_]| render_all(e, "a.frugl", &src);
+                assert_eq!(show(&a.errors), show(&want), "{}", path.display());
+            } else {
+                assert!(!a.errors.is_empty(), "{}\n{src}", path.display());
+            }
+            wrong += usize::from(!want.is_empty());
+        }
+    }
+    assert!(wrong > 100, "{wrong}");
+}
+
+/// Every `let` of the examples in code that the loss reaches has a shape.
+#[test]
+fn every_let_of_the_examples_has_a_value() {
+    for (path, src) in repo() {
+        let a = analyze(&src);
+        if !path.to_string_lossy().contains("examples/") {
+            continue;
+        }
+        for item in &a.program.items {
+            let Item::Fn(f) = item else { continue };
+            for s in f.body.stmts.iter().filter(|_| !f.name.span.in_part()) {
+                if let StmtKind::Let { name, .. } = &s.kind {
+                    let n = a.values(name.span).len();
+                    assert!(
+                        n > 0,
+                        "{}: {} in {}",
+                        path.display(),
+                        name.name,
+                        f.name.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Cuts, copies, swaps or replaces a piece of `src`.
+fn mutate(src: &str, rng: &mut Rng) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let n = chars.len() as u64;
+    let at = rng.below(n + 1) as usize;
+    let end = (at + 1 + rng.below(12) as usize).min(chars.len());
+    let to = rng.below(n + 1) as usize;
+    let text = |c: &[char]| c.iter().collect::<String>();
+    let (head, cut, tail) = (
+        text(&chars[..at]),
+        text(&chars[at..end]),
+        text(&chars[end..]),
+    );
+    match rng.below(7) {
+        0 => head,
+        1 => head + &tail,
+        2 => head + &cut + &cut + &tail,
+        3 => head + &text(&chars[to.min(n as usize)..]),
+        4 => {
+            let new = [
+                "{", "}", "(", ")", ";", "\"", "fn ", "let ", "..", "'", "é", "[", "**", "x",
+            ];
+            head + rng.pick(&new) + &tail
+        }
+        5 => {
+            let new = [
+                "0",
+                "9",
+                "-1",
+                "99999999999",
+                "4000000000",
+                "1e300",
+                "T",
+                "0..L",
+                "C",
+            ];
+            // In place of a number or a constant.
+            let digit = |c: &char| c.is_ascii_digit() || c.is_ascii_uppercase();
+            let k = chars[at..].iter().position(digit).map_or(at, |k| at + k);
+            text(&chars[..k]) + rng.pick(&new) + &text(&chars[(k + 1).min(chars.len())..])
+        }
+        _ => {
+            // A line in another place.
+            let mut lines: Vec<&str> = src.lines().collect();
+            let (a, b) = (rng.below(lines.len() as u64), rng.below(lines.len() as u64));
+            let line = lines.remove(a as usize);
+            lines.insert((b as usize).min(lines.len()), line);
+            lines.join("\n")
+        }
+    }
+}
+
+/// Nothing that is typed stops the server. For a longer search set
+/// `FRUGL_FUZZ_COUNT` to the number of tries for each file and
+/// `FRUGL_FUZZ_SEED` to the first seed.
+#[test]
+fn no_text_stops_the_analysis() {
+    let var = |name: &str| std::env::var(name).ok().map(|v| v.parse::<u64>().unwrap());
+    let count = var("FRUGL_FUZZ_COUNT").unwrap_or(40);
+    let first = var("FRUGL_FUZZ_SEED").unwrap_or(0);
+    for (k, (path, src)) in repo().into_iter().enumerate() {
+        for seed in first..first + count {
+            let mut rng = Rng(seed * 1000 + k as u64);
+            let mut src = src.clone();
+            for _ in 0..1 + rng.below(4) {
+                if !src.is_empty() {
+                    src = mutate(&src, &mut rng);
+                }
+            }
+            let begin = std::time::Instant::now();
+            let tried = std::panic::catch_unwind(|| {
+                analyze(&src);
+                let _ = format(&src);
+            });
+            let took = begin.elapsed().as_secs();
+            let name = path.display();
+            assert!(
+                tried.is_ok() && took < 20,
+                "{name}, seed {seed}, {took} s\n{src}"
+            );
+        }
+    }
+}
+
+/// Text that nests as deep as a tree gets and loops that would not end.
+#[test]
+fn deep_and_endless_programs() {
+    let long = |a: &str, b: &str, c: &str| format!("{}{b}{}", a.repeat(20_000), c.repeat(20_000));
+    let body =
+        |text: &str| format!("fn f(x: f32[2]) -> f32[2] {{ var y = x;\n{text}\nreturn y; }}\n");
+    let texts = [
+        format!("const A = {};", long("(", "1", ")")),
+        format!("const A = {};", long("-", "1", "")),
+        format!("const A = {};", long("1 + ", "1", "")),
+        body(&format!("y = {};", long("sum(", "x", ")"))),
+        body(&format!("y = {};", long("", "x", ".T"))),
+        body(&format!("y = {};", long("", "x", " as f32"))),
+        body(&format!("y = {};", long("x[", "1", "]"))),
+        body(&long("for l in 0..1 {", "", "}")),
+        body("for l in 0..4000000000 { y = y * 0.5 + x; }"),
+        body("for l in 0..4000000000 { }"),
+        // As deep as it may be.
+        body(&format!("y = {}x{};", "(".repeat(4990), ")".repeat(4990))),
+        body(&format!("y = x{};", " * 1.0".repeat(4990))),
+        body(&format!(
+            "{}{}",
+            "for l in 0..1 {".repeat(199),
+            "}".repeat(199)
+        )),
+    ];
+    for (k, src) in texts.into_iter().enumerate() {
+        let work = move || {
+            let errors = analyze(&src).errors.len();
+            assert_eq!(errors, usize::from(k < 8), "{k}: {}", &src[..60]);
+            assert_eq!(format(&src).is_ok(), k >= 8, "{k}");
+        };
+        let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
+        thread.spawn(work).unwrap().join().unwrap();
+    }
+}
