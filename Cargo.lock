@@ -129,6 +129,7 @@ dependencies = [
  "frugl-image",
  "frugl-interp",
  "frugl-ir",
+ "frugl-kernels",
  "frugl-plan",
  "frugl-sched",
 ]

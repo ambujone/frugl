@@ -718,6 +718,16 @@ fn the_line_names_the_options_that_change_the_rounding() {
     let text = String::from_utf8(out.stdout).unwrap();
     let named = " backend interp-f32 FRUGL_BLAS=portable sha256 ";
     assert!(text.lines().last().unwrap().contains(named), "{text}");
+    // Without a C compiler frugl's own kernels run.
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &p, "--sealed", &d.rules(), "--sample", "0"])
+        .env("PATH", "")
+        .env_remove("FRUGL_BLAS")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let named = " backend own sha256 ";
+    assert!(text.lines().last().unwrap().contains(named), "{text}");
 }
 
 /// An error can quote a program that holds a line like a result and a run

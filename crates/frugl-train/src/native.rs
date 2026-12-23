@@ -20,7 +20,8 @@
 //! [`Trainer::build_sampler`] compiles the models that sample on their own,
 //! for sampling from a checkpoint with no training step. Their arena holds
 //! the params, the KV cache and their transient memory, and no optimizer
-//! state.
+//! state. With [`COptions::own_kernels`] the same programs run on
+//! `frugl_kernels` in place of a compiled library.
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
 use crate::encoder::Values;
@@ -29,6 +30,7 @@ use crate::kernels::Pieces;
 use crate::kv::{CLASSES, Cache, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
+use crate::own;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
@@ -46,6 +48,7 @@ use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
+use frugl_kernels::Step;
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{
     ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
@@ -73,6 +76,9 @@ use cards::{Second, Wire};
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct COptions {
+    /// Run the kernels of a CPU step in frugl itself, for a computer without
+    /// a C compiler. The results are those of the C with `portable_gemm`.
+    pub own_kernels: bool,
     /// Use the portable GEMM instead of the one [`GemmLib::from_env`] picks:
     /// Accelerate on macOS, a CBLAS library such as OpenBLAS elsewhere if
     /// there is one. With it the losses match the f32 interpreter exactly.
@@ -888,10 +894,8 @@ impl Trainer {
         let sends = if exchange { sums.clone() } else { Vec::new() };
         let (mut lib, cached, gemm) =
             load(opts, device, f16_matmuls, copies, &sends, models, compiling)?;
-        let copies = std::mem::take(&mut lib.copies);
-        // SAFETY: the generated header declares this type and the function only
-        // returns a constant.
-        let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
+        let copies = lib.take_copies();
+        let bytes = |name| lib.arena_bytes(name);
         let host_bytes = step_plan.layout.host_bytes as usize;
         let step_arena_bytes = match host_bytes {
             0 => bytes(STEP)?,
@@ -1322,10 +1326,7 @@ impl Trainer {
             .map(|n| n.0)
             .chain(row_names)
         {
-            // SAFETY: the generated header declares this type and the function
-            // only returns a constant.
-            let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
-            arena_bytes = arena_bytes.max(bytes);
+            arena_bytes = arena_bytes.max(lib.arena_bytes(name)?);
         }
         Ok(Sampler {
             models,
@@ -2402,6 +2403,7 @@ struct Feeding<'a> {
     m: Model<'a>,
     queue: QueueFn,
     finish: QueueFn,
+    error: ErrorFn,
     /// The states `idx`, `pos` and [`CLASSES`], of one i32 each.
     idx: *mut i32,
     pos: *mut i32,
@@ -2440,11 +2442,12 @@ impl<'a> Feeding<'a> {
         let (picked, context) = state(PICKED, None)?;
         let at = |name: &str| (p.persistent.iter()).position(|&b| p.buffer(b).name == name);
         let draws = at(DRAWN).or_else(|| at(SORTS)).zip(at(UNIFORM));
-        // SAFETY: the backends give `queue` and `finish` this type.
+        // SAFETY: the backends give `queue`, `finish` and `error` this type.
         unsafe {
             Ok(Feeding {
                 queue: lib.sym(name, "queue")?,
                 finish: lib.sym(name, "finish")?,
+                error: lib.sym(name, "error")?,
                 copied: m.arena.device_copy.get().is_some(),
                 draws,
                 m,
@@ -2580,7 +2583,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
         self.pos += 1;
         failure(gpu)?;
         // SAFETY: as in `queue`.
-        failure(unsafe { (self.g.m.error)(m) })?;
+        failure(unsafe { (self.g.error)(m) })?;
         // SAFETY: `queue` takes only positions below `context`, the length of
         // `picked`.
         let slot = unsafe { self.g.picked.add(self.pos - 1) };
@@ -2744,10 +2747,7 @@ pub(crate) fn run_once(
         [(ONCE, &p, &plan.layout)].into_iter(),
         compiling,
     )?;
-    // SAFETY: the generated header declares this type and the function only
-    // returns a constant.
-    let bytes = unsafe { lib.sym::<ArenaBytesFn>(ONCE, "arena_bytes")?() };
-    let arena = Rc::new(Arena::new(bytes)?);
+    let arena = Rc::new(Arena::new(lib.arena_bytes(ONCE)?)?);
     let names: Vec<&str> = inputs.iter().map(|i| i.0).collect();
     let mut m = Model::new(&lib, device, ONCE, &p, &arena, &names)?;
     for (i, (x, ty, _)) in persistents(&g).enumerate() {
@@ -2766,13 +2766,13 @@ pub(crate) fn run_once(
 
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the
-/// cache, with `copies` copies of it (see [`Library::open_with`]). The
+/// cache, with `copies` copies of it (see [`Loaded::open_with`]). With
+/// [`COptions::own_kernels`] it prepares them to run in frugl. The
 /// steps send the sums of their gradients, the persistent tensors `sums`, to
 /// the other devices if that is not empty (see
 /// [`frugl_codegen_cuda::emit_sending`]). `f16_matmuls` is
-/// [`Trainer::f16_matmuls`]. Gives the library,
-/// whether it came from the cache and the GEMM of its C. Calls `compiling`
-/// just before it compiles.
+/// [`Trainer::f16_matmuls`]. Gives the library, whether it came from the
+/// cache and the GEMM of its C. Calls `compiling` just before it compiles.
 fn load<'p>(
     opts: &COptions,
     device: Device,
@@ -2783,6 +2783,11 @@ fn load<'p>(
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
     let models: Vec<_> = models.collect();
+    // A step on several devices needs copies of a library.
+    if opts.own_kernels && device == Device::Cpu && copies == 0 {
+        let programs = own::Programs::new(&models, threads());
+        return Ok((Library::Own(programs), false, GemmLib::Portable));
+    }
     let names: Vec<_> = models.iter().map(|m| m.0).collect();
     // The C of a CUDA step runs no GEMM.
     let portable = opts.portable_gemm || device == Device::Cuda;
@@ -2808,11 +2813,11 @@ fn load<'p>(
         .key;
         let path = kept(dir, key);
         if path.exists()
-            && let Ok(mut lib) = Library::open_with(&path, copies)
+            && let Ok(mut lib) = Loaded::open_with(&path, copies)
         {
             sys::touch(&path);
             lib.find_pools(&names);
-            return Ok((lib, true, gemm_lib));
+            return Ok((Library::Loaded(lib), true, gemm_lib));
         }
     }
     let nvrtc = match device {
@@ -2851,7 +2856,7 @@ fn load<'p>(
         // One that does not load compiles again: an update of cuBLAS or of a
         // CBLAS library can remove the file that it links to.
         let old = (kept.as_ref().filter(|path| path.exists() && found()))
-            .and_then(|path| Some((path, Library::open_with(path, copies).ok()?)));
+            .and_then(|path| Some((path, Loaded::open_with(path, copies).ok()?)));
         let built = match old {
             Some((path, lib)) => {
                 // Mark it as used, so that pruning keeps it longer.
@@ -2889,7 +2894,7 @@ fn load<'p>(
         gemm_lib.remember(dir);
     }
     built.0.find_pools(&names);
-    Ok((built.0, built.1, gemm_lib))
+    Ok((Library::Loaded(built.0), built.1, gemm_lib))
 }
 
 /// How the error of a library starts that compiled and does not load.
@@ -3162,7 +3167,7 @@ fn compile(
     keep: Option<&Path>,
     copies: usize,
     wanted: &dyn Fn() -> bool,
-) -> Result<Library, String> {
+) -> Result<Loaded, String> {
     let dir = frugl_codegen_c::new_temp_dir("train")
         .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
     let mut lib = compile_in(&dir, files, cc, keep, copies, wanted);
@@ -3404,7 +3409,7 @@ fn compile_in(
     keep: Option<&Path>,
     copies: usize,
     wanted: &dyn Fn() -> bool,
-) -> Result<Library, String> {
+) -> Result<Loaded, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     let mut sources = Vec::new();
     for (name, text) in files {
@@ -3533,7 +3538,7 @@ fn compile_in(
         return Err("internal error: compiled with another CBLAS library".into());
     }
     let Some(keep) = keep else {
-        return Library::open_with(&lib, copies);
+        return Loaded::open_with(&lib, copies);
     };
     // Copy, then rename within the cache, so that no process ever loads a
     // partly written library.
@@ -3557,10 +3562,10 @@ fn compile_in(
                     crate::io_message(&e)
                 )
             });
-            return Library::open_with(&lib, copies);
+            return Loaded::open_with(&lib, copies);
         }
     }
-    Library::open_with(keep, copies)
+    Loaded::open_with(keep, copies)
 }
 
 /// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
@@ -3596,6 +3601,13 @@ fn jobs() -> usize {
         Some(n) if n > 0 => n,
         _ => performance_cores().min(MAX_JOBS),
     }
+}
+
+/// The threads for large kernels, chosen as `frugl_rt.h` does.
+fn threads() -> usize {
+    let asked = std::env::var("FRUGL_THREADS").ok();
+    let asked = asked.and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0);
+    asked.unwrap_or_else(performance_cores).min(64)
 }
 
 /// The performance cores of a Mac, or the CPUs this process may use
@@ -4711,12 +4723,7 @@ struct Reads {
 /// One generated model in an arena, which other models may share.
 struct Model<'a> {
     arena: Rc<Arena>,
-    step_v: StepFn,
-    error: ErrorFn,
-    data: DataFn,
-    /// For a CUDA step, `data` for a caller that only reads the tensor.
-    read: DataFn,
-    output: OutputFn,
+    code: Code<'a>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
@@ -4735,7 +4742,21 @@ struct Model<'a> {
     crosses: bool,
     /// How it does, once [`Native::connect`] has set it.
     wire: Option<Arc<Wire>>,
-    _lib: PhantomData<&'a Library>,
+}
+
+/// What runs a model.
+enum Code<'a> {
+    /// The functions of a compiled step.
+    C {
+        step_v: StepFn,
+        error: ErrorFn,
+        data: DataFn,
+        /// For a CUDA step, `data` for a caller that only reads the tensor.
+        read: DataFn,
+        output: OutputFn,
+        _lib: PhantomData<&'a Library>,
+    },
+    Own(&'a Step),
 }
 
 impl<'a> Model<'a> {
@@ -4773,12 +4794,30 @@ impl<'a> Model<'a> {
         // these names. The arena is checked to be large enough before a
         // function gets it. A new one holds zeros, as they need.
         unsafe {
-            if lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() > arena.bytes {
+            if lib.arena_bytes(name)? > arena.bytes {
                 return Err(format!(
                     "internal error: the arena is too small for `{name}`"
                 ));
             }
-            lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast());
+            let code = match lib {
+                Library::Loaded(lib) => {
+                    lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast());
+                    Code::C {
+                        step_v: lib.sym(name, "step_v")?,
+                        error: lib.sym(name, "error")?,
+                        data: lib.sym(name, "persistent_data")?,
+                        read: match device {
+                            Device::Cuda | Device::CudaEmulated => {
+                                lib.sym(name, "persistent_read")?
+                            }
+                            _ => lib.sym(name, "persistent_data")?,
+                        },
+                        output: lib.sym(name, "output")?,
+                        _lib: PhantomData,
+                    }
+                }
+                Library::Own(programs) => Code::Own(&programs.get(name)?.step),
+            };
             // The first model makes the CUDA copy of the arena as large as
             // the largest model takes, so that a larger model that shares it later does
             // not grow it, which would hold two copies at once.
@@ -4796,14 +4835,7 @@ impl<'a> Model<'a> {
             }
             Ok(Model {
                 arena: Rc::clone(arena),
-                step_v: lib.sym(name, "step_v")?,
-                error: lib.sym(name, "error")?,
-                data: lib.sym(name, "persistent_data")?,
-                read: match device {
-                    Device::Cuda | Device::CudaEmulated => lib.sym(name, "persistent_read")?,
-                    _ => lib.sym(name, "persistent_data")?,
-                },
-                output: lib.sym(name, "output")?,
+                code,
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -4832,7 +4864,6 @@ impl<'a> Model<'a> {
                 scalars: vec![0.0; p.scalars.len()],
                 crosses: !p.crossings().is_empty(),
                 wire: None,
-                _lib: PhantomData,
             })
         }
     }
@@ -4870,8 +4901,11 @@ impl<'a> Model<'a> {
     /// The persistent tensor `i` for reading only. A CUDA step does not
     /// upload it again, as it does after [`Model::persistent`].
     fn bytes(&self, i: usize) -> &[u8] {
-        // SAFETY: as in `persistent`.
-        let p = unsafe { (self.read)(self.arena.ptr.cast(), i as c_int) };
+        let p = match &self.code {
+            // SAFETY: as in `persistent`.
+            Code::C { read, .. } => unsafe { read(self.arena.ptr.cast(), i as c_int) },
+            Code::Own(step) => self.arena.at(step.persistent()[i]),
+        };
         self.arena.check(p, self.persistent[i]);
         // SAFETY: as in `persistent`.
         unsafe { std::slice::from_raw_parts(p.cast(), self.persistent[i]) }
@@ -4884,8 +4918,11 @@ impl<'a> Model<'a> {
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
-        // SAFETY: the function is one of the model's, whose arena this is.
-        let p = unsafe { (self.data)(self.arena.ptr.cast(), i as c_int) };
+        let p = match &self.code {
+            // SAFETY: the function is one of the model's, whose arena this is.
+            Code::C { data, .. } => unsafe { data(self.arena.ptr.cast(), i as c_int) },
+            Code::Own(step) => self.arena.at(step.persistent()[i]),
+        };
         self.arena.check(p, self.persistent[i]);
         // SAFETY: the bytes lie in the arena, which starts as zeros and lives
         // as long as the model. The models of an arena run one at a time. No
@@ -5022,8 +5059,11 @@ impl<'a> Model<'a> {
     /// The values of output `i` after the last step.
     fn output_data(&self, i: usize) -> &[f32] {
         let bytes = self.outputs[i].2;
-        // SAFETY: the function is one of the model's, whose arena this is.
-        let p = unsafe { (self.output)(self.arena.ptr.cast(), i as c_int) };
+        let p = match &self.code {
+            // SAFETY: the function is one of the model's, whose arena this is.
+            Code::C { output, .. } => unsafe { output(self.arena.ptr.cast(), i as c_int) },
+            Code::Own(step) => self.arena.at(step.outputs()[i]),
+        };
         self.arena.check(p, bytes);
         // SAFETY: the bytes lie in the arena, aligned. Any four are an f32.
         // The callers copy them before another model of the arena runs.
@@ -5105,11 +5145,19 @@ impl<'a> Model<'a> {
             None if self.crosses => return Err("internal error: half a model runs alone".into()),
             None => {}
         }
-        // SAFETY: the functions are the model's, whose arena this is. Each
-        // input has the values that the step reads, and after them comes how
-        // a step passes values to another card. `scalars` has one value
-        // for each scalar of the program.
+        // SAFETY: the code is the model's, whose arena this is. Each input
+        // has the values that the step reads, and after them comes how a step
+        // passes values to another card. `scalars` has one value for each
+        // scalar of the program.
         unsafe {
+            let (step_v, error) = match &self.code {
+                Code::C { step_v, error, .. } => (step_v, error),
+                Code::Own(step) => {
+                    return (step.run(self.arena.ptr, &inputs, &self.scalars))
+                        .map(|loss| loss as f64)
+                        .map_err(|_| "the step failed: a token index is out of range".into());
+                }
+            };
             let m = self.arena.ptr.cast();
             if let Some((clock, set)) = &mut self.clock {
                 clock.start();
@@ -5117,11 +5165,11 @@ impl<'a> Model<'a> {
                 // nothing else uses the clock until then.
                 set(Clock::watch, std::ptr::from_mut(clock).cast());
             }
-            let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());
+            let loss = step_v(m, inputs.as_ptr(), self.scalars.as_ptr());
             if let Some((clock, _)) = &mut self.clock {
                 clock.lap(0);
             }
-            failure((self.error)(m)).map(|()| loss as f64)
+            failure(error(m)).map(|()| loss as f64)
         }
     }
 }
@@ -5313,6 +5361,11 @@ impl Arena {
         })
     }
 
+    /// The address of the byte `at` of the arena, for [`Arena::check`].
+    fn at(&self, at: u64) -> *mut c_void {
+        self.ptr.wrapping_add(at as usize).cast()
+    }
+
     /// Panics unless the `bytes` bytes at `p`, which a model says hold one of
     /// its tensors, lie in the arena and are aligned as an f32 or i32.
     fn check(&self, p: *const c_void, bytes: usize) {
@@ -5437,8 +5490,50 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
     }
 }
 
+/// The code of some models.
+enum Library {
+    Loaded(Loaded),
+    /// Programs that frugl's own kernels run.
+    Own(own::Programs),
+}
+
+impl Library {
+    /// The function `<model>_<name>` of the compiled step.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Loaded::sym`].
+    unsafe fn sym<F: Copy>(&self, model: &str, name: &str) -> Result<F, String> {
+        match self {
+            // SAFETY: the caller vouches for the type.
+            Library::Loaded(lib) => unsafe { lib.sym(model, name) },
+            Library::Own(_) => Err(format!("internal error: `{model}` has no `{name}`")),
+        }
+    }
+
+    /// Its copies, each for a device of its own.
+    fn take_copies(&mut self) -> Vec<Library> {
+        match self {
+            Library::Loaded(lib) => (lib.copies.drain(..)).map(Library::Loaded).collect(),
+            Library::Own(_) => Vec::new(),
+        }
+    }
+
+    /// The size of the arena that the model `name` needs.
+    fn arena_bytes(&self, name: &str) -> Result<usize, String> {
+        match self {
+            // SAFETY: the generated header declares this type and the function
+            // only returns a constant.
+            Library::Loaded(lib) => unsafe {
+                lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f())
+            },
+            Library::Own(programs) => Ok(programs.get(name)?.arena_bytes),
+        }
+    }
+}
+
 /// A compiled step, loaded as a shared library.
-struct Library {
+struct Loaded {
     handle: *mut c_void,
     /// Stop the threads of the models' pools. Only a step on Windows has
     /// them: elsewhere a destructor of the library does it.
@@ -5448,24 +5543,24 @@ struct Library {
     /// Copies of the library, each loaded from a file of its own, with
     /// statics of its own: the thread pools of a C step, and the cuBLAS
     /// handle and the kernels of a CUDA step, which belong to one GPU.
-    copies: Vec<Library>,
+    copies: Vec<Loaded>,
 }
 
 // SAFETY: any thread may call the functions of a library and unload it.
-unsafe impl Send for Library {}
+unsafe impl Send for Loaded {}
 // SAFETY: a shared library only finds symbols, which dlsym and
 // GetProcAddress do on any thread, and nothing in it changes once it is
 // open. Whoever calls a function it finds decides whether other threads
 // may call it at the same time.
-unsafe impl Sync for Library {}
+unsafe impl Sync for Loaded {}
 
-impl Library {
-    fn open(path: &Path) -> Result<Library, String> {
+impl Loaded {
+    fn open(path: &Path) -> Result<Loaded, String> {
         // SAFETY: frugl generated and compiled this library or kept it in the
         // user's cache. Loading it runs only the start code of the system
         // libraries that it links.
         let h = unsafe { sys::open(path) }.map_err(|e| format!("{NOT_LOADED}: {e}"))?;
-        Ok(Library {
+        Ok(Loaded {
             handle: h,
             stop_pools: Vec::new(),
             dir: None,
@@ -5476,15 +5571,15 @@ impl Library {
     /// Opens the library at `path` with `copies` copies of it. A copy is
     /// loaded from a file of its own, since loading the same file again
     /// gives the same library.
-    fn open_with(path: &Path, copies: usize) -> Result<Library, String> {
-        let mut lib = Library::open(path)?;
+    fn open_with(path: &Path, copies: usize) -> Result<Loaded, String> {
+        let mut lib = Loaded::open(path)?;
         for _ in 0..copies {
             let dir = frugl_codegen_c::new_temp_dir("copy")
                 .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
             let to = dir.join("step.so");
             let copy = std::fs::copy(path, &to)
                 .map_err(|e| format!("{}: {}", to.display(), crate::io_message(&e)));
-            let mut copy = copy.and_then(|_| Library::open(&to));
+            let mut copy = copy.and_then(|_| Loaded::open(&to));
             // As in `compile`, Windows removes the file only once the copy
             // is unloaded.
             if std::fs::remove_dir_all(&dir).is_err()
@@ -5528,7 +5623,7 @@ impl Library {
     }
 }
 
-impl Drop for Library {
+impl Drop for Loaded {
     fn drop(&mut self) {
         for stop in &self.stop_pools {
             // SAFETY: the library is still loaded and no model runs any more,
@@ -5875,9 +5970,12 @@ mod tests {
         let mut run = t.train_c(&c, RunOptions::new(2, 1), |_| {}).unwrap();
         assert!(!run.is_broken());
         let m = &run.engine.step;
+        let Code::C { read, .. } = &m.code else {
+            unreachable!("a CUDA step is compiled");
+        };
         // SAFETY: the arena is this test's and nothing else reads it now.
         unsafe {
-            let p = (m.read)(m.arena.ptr.cast(), 0);
+            let p = read(m.arena.ptr.cast(), 0);
             p.cast::<f32>().write(f32::NAN);
         }
         assert!(!run.is_broken());
