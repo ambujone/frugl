@@ -144,6 +144,7 @@ change them in the entry too.
 | `frugl-sched` | scheduling and fusing Graph IR into Kernel IR |
 | `frugl-plan` | memory planning: liveness, packing, recomputation, budgets |
 | `frugl-codegen-c` | the C99 backend |
+| `frugl-kernels` | kernels that run Kernel IR on the CPU without a C compiler |
 | `frugl-codegen-metal` | the Metal backend |
 | `frugl-codegen-cuda` | the CUDA backend |
 | `frugl-image` | reading PNG and JPEG files and resizing pictures |

@@ -80,8 +80,8 @@ what you can rely on:
   cuBLAS.
 - **The generated code.** Apart from token numbers it has no bounds checks. Our
   tests do not run it under a memory checker such as AddressSanitizer.
-- **Unsafe Rust.** Three of the 13 crates use it: `frugl-cli`, `frugl-train`
-  and `frugl-web`. The Rust compiler cannot check those parts.
+- **Unsafe Rust.** Four of the 14 crates use it: `frugl-cli`, `frugl-kernels`,
+  `frugl-train` and `frugl-web`. The Rust compiler cannot check those parts.
 - **The program you run.** A `.frugl` file can have a `reward` line and
   `frugl train` runs it as a command on your computer. Read a file from a
   stranger before you train with it.
