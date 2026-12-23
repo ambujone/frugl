@@ -1,6 +1,6 @@
 //! What [`peek`] says of small programs, right and broken ones.
 
-use frugl_train::peek;
+use frugl_train::{peek, peek_every};
 
 const B: usize = 3;
 const T: usize = 6;
@@ -417,4 +417,36 @@ fn programs_need_their_mask() {
         let got = at(&src.replace("causal_mask(", "abs(")).unwrap_or_default();
         assert!(got.starts_with(softmax), "{file}: {got}");
     }
+}
+
+/// The code that [`peek_every`] points at for `src`, or its error.
+fn every(src: &str) -> Result<Option<String>, String> {
+    let m = frugl_front::compile(src).unwrap();
+    Ok(peek_every(&m, src)?.map(|d| d.span.text(src).to_string()))
+}
+
+/// The check of a sealed run finds what [`peek`] finds, and a model that
+/// reads only the first target, which none of the three places of [`peek`]
+/// shows.
+#[test]
+fn a_sealed_run_changes_every_place() {
+    for (name, body, want) in CASES {
+        let src = program(body, &format!("mean({LOSS})"));
+        assert_eq!(every(&src).unwrap().as_deref(), *want, "{name}");
+    }
+    let src = program("let y = x + m.wte[idx[:, 1:2]];", &format!("mean({LOSS})"));
+    assert_eq!(at(&src), None);
+    assert!(every(&src).unwrap().is_some());
+}
+
+/// A sealed run is refused when its model is too large to check, where
+/// [`peek`] runs a smaller one or says nothing.
+#[test]
+fn a_sealed_run_needs_the_check_to_run() {
+    let masked = "let y = x + whole(softmax(s + (1.0 - tril()) * -1e9, -1) @ v);";
+    let src = program(masked, &format!("mean({LOSS})"));
+    assert_eq!(every(&src), Ok(None));
+    let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 4096;");
+    let err = every(&large).unwrap_err();
+    assert!(err.contains("too large to run"), "{err}");
 }

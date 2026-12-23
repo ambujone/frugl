@@ -33,24 +33,48 @@ const SMALL: [([i64; 2], usize); 2] = [([2, 7], MOST), ([1, 2], 700_000_000)];
 /// this holds for text, token files, conversations and the prompts of GRPO.
 /// Gives nothing if the model is too large to run or its run fails.
 pub fn peek(m: &Module, src: &str) -> Option<Diagnostic> {
-    let train = m.train.as_ref()?;
+    check(m, src, false).ok().flatten()
+}
+
+/// [`peek`] for a run whose score has to hold: when the proof does not
+/// settle the model, the run changes the token at every place, with the
+/// batch and context of the program. Fails when that run cannot be made.
+pub fn peek_every(m: &Module, src: &str) -> Result<Option<Diagnostic>, String> {
+    check(m, src, true)
+}
+
+/// [`peek`], or with `every` [`peek_every`].
+fn check(m: &Module, src: &str, every: bool) -> Result<Option<Diagnostic>, String> {
     let g = m.graph.eval_mode();
-    let need = kv::needed(&g, [g.output("loss")?]);
+    let (Some(train), Some(loss)) = (&m.train, g.output("loss")) else {
+        return Ok(None);
+    };
+    let need = kv::needed(&g, [loss]);
     let mut guesses = (g.nodes.iter().zip(&need))
         .filter(|(n, need)| **need && matches!(n.op, Op::SoftmaxXent { .. }));
     if guesses.all(|(n, _)| input(&g, n.args[1]) == Some("tgt") && kv::causal(&g, n.args[0])) {
-        return None;
+        return Ok(None);
     }
-    let small = SMALL
-        .iter()
+    let cannot = |why: &str| {
+        Err(format!(
+            "the model cannot be checked for later tokens: {why}"
+        ))
+    };
+    let small = (SMALL.iter())
+        .filter(|_| !every)
         .filter_map(|&(size, most)| Some((resized(src, size)?, most)));
     let mut runs = std::iter::once((g, MOST)).chain(small);
-    let (g, _) = runs.find(|(g, most)| work(g) <= *most)?;
+    let Some((g, _)) = runs.find(|(g, most)| work(g) <= *most) else {
+        return cannot("it is too large to run");
+    };
     let token = match train.data.iter().all(|(_, file)| file.ends_with(".txt")) {
         true => "letter",
         false => "token",
     };
-    Some(warning(&g, leak(&g)?, token))
+    match leak(&g, every) {
+        Some(found) => Ok(found.map(|n| warning(&g, n, token))),
+        None => cannot("its run fails"),
+    }
 }
 
 /// The warning for a leak through node `n`: the cross entropy that asks for
@@ -144,13 +168,14 @@ fn work(g: &Graph) -> usize {
 
 /// The place where the model of `g` sees a token that it has to guess: the
 /// first softmax that gives weight to a later place, or else the cross
-/// entropy. `None` if it sees none or if the run fails.
+/// entropy. `Some(None)` if it sees none and `None` if the run fails.
 ///
 /// Every node has a value for each text: the text as it is, the text with
 /// one token of its first row changed, for each place in `changed`, and the
 /// text as it is with another loss for each guess that saw too much. The
-/// last one tells whether such a guess counts.
-fn leak(g: &Graph) -> Option<NodeId> {
+/// last one tells whether such a guess counts. The places are three, or with
+/// `every` all but the first, which no guess has as its target.
+fn leak(g: &Graph, every: bool) -> Option<Option<NodeId>> {
     let loss = g.output("loss")?;
     let need = kv::needed(g, [loss]);
     let nodes = || g.nodes.iter().enumerate().filter(|(i, _)| need[*i]);
@@ -162,7 +187,10 @@ fn leak(g: &Graph) -> Option<NodeId> {
         _ => None,
     });
     let vocab = classes.min()?;
-    let mut changed = vec![t / 2, t - 1, t];
+    let mut changed = match every {
+        true => (1..=t).collect(),
+        false => vec![t / 2, t - 1, t],
+    };
     changed.dedup();
     let texts = changed.len() + 2;
     let mut last = vec![0; need.len()];
@@ -227,7 +255,10 @@ fn leak(g: &Graph) -> Option<NodeId> {
         }
     }
     let out = &vals[loss.index()];
-    differ(&out[0].data, &out[texts - 1].data).then_some(softmax.or(guess)?)
+    if !differ(&out[0].data, &out[texts - 1].data) {
+        return Some(None);
+    }
+    Some(Some(softmax.or(guess)?))
 }
 
 /// Whether the numbers differ by more than rounding does. Numbers far below
