@@ -1,28 +1,35 @@
-# memsafe: fix memory-safety bugs in C
+# Fix memory-safety bugs in C
 
-This directory builds tasks for teaching a small model to fix memory-safety
-bugs in C, and a reward that scores a fix with tools only. Nothing here
-trains or runs a model yet. The tasks and the reward are meant for GRPO
-training later.
-
-Each task is one C function with a bug that AddressSanitizer catches: a
-stack buffer overflow, a heap buffer overflow, a double free or a use after
-free. The model sees the function and the lines it needs to compile, and
-returns the fixed function.
-
-The tasks come from NIST's [Juliet test suite for C/C++ 1.3](https://samate.nist.gov/SARD/test-suites/112),
-which is public domain. Juliet is not copied into this repository. The
-fetch step downloads it into a cache directory.
-
-## Running it
-
-You need Python 3 and clang. Apple clang works.
+You get about 3,000 C functions with a memory bug and a program that scores every fix.
+No person has to read the code. You need Python 3 and clang. Apple clang works. On Debian
+and Ubuntu also install `libclang-rt-dev`. Try it:
 
 ```sh
 cd examples/memsafe
 python3 -I juliet.py fetch    # downloads 153 MB once, checks its SHA-256
-python3 -I juliet.py build    # compiles every case
+python3 -I juliet.py build    # compiles every case, 30 minutes on a MacBook Air
+python3 -I selfcheck.py ~/.cache/frugl-memsafe/tasks/test.jsonl --sample 5
 ```
+
+The last command scores right fixes, the buggy functions and cheats. The right fixes
+get 1. The bugs and the cheats get 0.
+
+Use the tasks to compare models or as the reward of
+[GRPO training](../../docs/guide.md#training-with-a-reward-grpo). For training call
+`score` in `reward.py` from a script that reads and writes the lines of
+[examples/grpo/reward.py](../grpo/reward.py).
+
+**Run model-written code on a throwaway machine** such as Kaggle and not on your own
+computer. The reward compiles and runs it.
+
+Each task is one function with a stack buffer overflow, a heap buffer overflow, a
+double free or a use after free that AddressSanitizer catches. The model sees the
+function and the lines it needs to compile and returns the fixed function.
+
+The tasks come from NIST's [Juliet test suite for C/C++ 1.3](https://samate.nist.gov/SARD/test-suites/112),
+which is public domain. The fetch step downloads it into a cache directory.
+
+## Build the tasks and score a fix
 
 The tasks land in `~/.cache/frugl-memsafe/tasks/train.jsonl` and
 `test.jsonl`. Set `FRUGL_MEMSAFE_CACHE` to use another directory. `build`
@@ -112,7 +119,8 @@ These are skipped:
 - Good variants whose output could be faked with print calls alone, such as
   a single `0` from a stack array that a loop copies.
 
-This gives 3,018 tasks:
+With Apple clang 21 this gives 3,018 tasks. Clang 18 on Ubuntu gives 2,941 (2,384 to
+train and 557 to test).
 
 | | train | test |
 |---|---:|---:|
@@ -122,9 +130,9 @@ This gives 3,018 tasks:
 | CWE-416 use after free | 68 | 17 |
 | total | 2,443 | 575 |
 
-Of the 480 cases that ASan does not catch, 420 use wide characters. With
-Apple clang 21, ASan does not check functions such as `wcscpy`. `summary.json` next to the
-tasks lists every reason a case was skipped and how often.
+`summary.json` next to the tasks lists every reason a case was skipped and how often.
+With Apple clang 21 ASan leaves out 480 cases. 420 of them use wide characters, since
+it does not check functions such as `wcscpy`.
 
 ## Train and test split
 
@@ -160,12 +168,10 @@ every task, and the buggy function and every hack score 0. The good
 variants that score 0, 30 in test and 12 in train, are use after free
 variants that never free the memory, as described above.
 
-## Limits
+## What a score of 1 means
 
-- The reward compiles and runs model-written code, so run training in a
-  throwaway machine such as Kaggle, not on your own computer.
-- A fix that copies into a buffer of its own and prints that buffer can
-  still pass. The reward checks that the work is done, not where.
+- The bug is gone and the function still does its work. A fix that copies into a
+  buffer of its own and prints that buffer can pass. The reward checks that the work is done and not where.
 - A fix that truncates a copy passes when the output stays the same, and
   fails when it does not, even if it is memory-safe.
 - Only the bad path of each case is run, with the input the case builds in.
