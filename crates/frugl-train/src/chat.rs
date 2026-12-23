@@ -905,17 +905,24 @@ impl Template {
         let mut rest = &text[at..];
         while let Some((_, call)) = rest.split_once("<tool_call>") {
             let k = reply.tool_calls.len() + 1;
-            let Some((call, after)) = call.split_once("</tool_call>") else {
+            let read = |text: &str| match self {
+                Template::Qwen3_5 { .. } | Template::Qwen3_8 => qwen3_5::read_call(text, tools),
+                _ => (Json::parse(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
+                    .and_then(|v| tool_call(&v)),
+            };
+            // An argument can hold the text of the end too, so the call
+            // ends at the first one up to which it reads.
+            let mut ends = call.match_indices("</tool_call>").peekable();
+            let Some(&(first, end)) = ends.peek() else {
                 return Err(format!("tool call {k} has no </tool_call>"));
             };
-            let call = match self {
-                Template::Qwen3_5 { .. } | Template::Qwen3_8 => qwen3_5::read_call(call, tools),
-                _ => tool_call(
-                    &Json::parse(call.as_bytes())
-                        .map_err(|e| format!("tool call {k} is not JSON: {e}"))?,
-                ),
-            }
-            .map_err(|e| format!("tool call {k}: {e}"))?;
+            let (call, after) = match ends.find_map(|(i, _)| Some((read(&call[..i]).ok()?, i))) {
+                Some((read, i)) => (read, &call[i + end.len()..]),
+                None => {
+                    let e = read(&call[..first]).unwrap_err();
+                    return Err(format!("tool call {k}: {e}"));
+                }
+            };
             reply.tool_calls.push(call);
             rest = after;
         }
@@ -3131,6 +3138,16 @@ mod tests {
             read(&format!("First:\n{f}\n\nThen:\n{f}\nDone.")),
             Ok(("First:".into(), vec![call("f", "{}"), call("f", "{}")]))
         );
+        // An argument can hold the text that ends a call.
+        let html =
+            "<tool_call>{\"name\": \"f\", \"arguments\": {\"a\": \"</tool_call>\"}}</tool_call>";
+        assert_eq!(
+            read(&format!("{html}\n{f}")),
+            Ok((
+                String::new(),
+                vec![call("f", "{\"a\": \"</tool_call>\"}"), call("f", "{}")]
+            ))
+        );
         // Other templates write no tool calls.
         let chatml = Template::ChatMl { system: None };
         let text = "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>";
@@ -3141,7 +3158,7 @@ mod tests {
         for (text, err) in [
             (
                 "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": }}\n</tool_call>",
-                "tool call 1 is not JSON: bad JSON at byte 34: expected a value",
+                "tool call 1: not JSON: bad JSON at byte 34: expected a value",
             ),
             (
                 "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call><tool_call>{\"name\": \"g\"",
