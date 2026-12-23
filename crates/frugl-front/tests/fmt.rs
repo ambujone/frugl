@@ -18,7 +18,9 @@ fn bones(src: &str) -> String {
             blank = true;
             continue;
         }
-        let first = !line.starts_with(['}', '{', ';', ',']);
+        // `else` joins the `}` before it, but `else = ...` sets a value.
+        let joined = line.starts_with("else") && !line[4..].starts_with('=') && out.ends_with('}');
+        let first = !line.starts_with(['}', '{', ';', ',']) && !joined;
         let opens = out.is_empty() || out.ends_with('{') && !comment;
         if blank && first && !opens {
             out.push('¶');
@@ -151,7 +153,7 @@ fn expr(rng: &mut Rng, depth: u64) -> String {
         };
     }
     let e = |rng: &mut Rng| expr(rng, depth - 1);
-    match rng.below(9) {
+    match rng.below(11) {
         0 => format!("(-{})", e(rng)),
         1 => format!(
             "{} ( {} , axis = {} )",
@@ -165,8 +167,10 @@ fn expr(rng: &mut Rng, depth: u64) -> String {
         5 => format!("({}).T", e(rng)),
         6 => format!("({}*{} / {})", name(rng), name(rng), e(rng)),
         7 => format!("({} {} -{})", e(rng), rng.pick(&["<", "==", ">="]), e(rng)),
+        8 => format!("(not {})", e(rng)),
+        9 => format!("({} {} {})", e(rng), rng.pick(&["and", "or"]), e(rng)),
         _ => {
-            let op = rng.pick(&["+", "-", "*", "/", "@", "**"]);
+            let op = rng.pick(&["+", "-", "*", "/", "%", "@", "**"]);
             format!("({}) {op} ({})", e(rng), e(rng))
         }
     }
@@ -196,6 +200,17 @@ fn stmts(rng: &mut Rng, depth: u64) -> String {
                 expr(rng, 1),
                 stmts(rng, depth - 1)
             ),
+            3 if depth > 0 => {
+                let block = |rng: &mut Rng| format!("{{ {} }}", stmts(rng, depth - 1));
+                let mut s = format!("if {} {}", expr(rng, 1), block(rng));
+                for _ in 0..rng.below(3) {
+                    s += &format!(" else if {} {}", expr(rng, 1), block(rng));
+                }
+                if rng.below(2) == 0 {
+                    s += &format!(" else {}", block(rng));
+                }
+                s
+            }
             _ => format!("x = {} ;", expr(rng, 3)),
         };
         out.push(' ');
@@ -319,6 +334,24 @@ fn statements_over_several_lines() {
     formats(
         "fn f(\nx: M,\ny: M\n) {\nlet s = x\n+ y;\nlet t = g(\nx,\nh(\ny\n)\n);\nreturn max(s,\nt)\n- t;\n}\n",
         "fn f(\n  x: M,\n  y: M\n) {\n  let s = x\n        + y;\n  let t = g(\n    x,\n    h(\n      y\n    )\n  );\n  return max(s,\n             t)\n       - t;\n}\n",
+    );
+}
+
+/// `} else {` stays on one line and `and` and `or` start a line as the
+/// other operators do.
+#[test]
+fn choices() {
+    formats(
+        "fn f(x: M) {\nvar h = x;\nif L % 2 == 0 and not L == 2\n{ h = h; }\nelse if L > 1 {\nh = x;\n}\nelse { h = x; }\nlet c = L % 4 == 3\nor L == 1;\nreturn h;\n}\n",
+        "fn f(x: M) {\n  var h = x;\n  if L % 2 == 0 and not L == 2 { h = h; } else if L > 1 {\n    h = x;\n  } else { h = x; }\n  let c = L % 4 == 3\n       or L == 1;\n  return h;\n}\n",
+    );
+    // A value named `else` after a block keeps its own line.
+    let named = "fn f(x: M) {\n  var else = x;\n  for i in 0..2 {\n    else = else * 2.0;\n  }\n  else = else + x;\n  return else;\n}\n";
+    formats(named, named);
+    // A value named `or` at the start of a line is no operator.
+    formats(
+        "fn f(or: M) {\nlet a = 1 +\nor;\nreturn a;\n}\n",
+        "fn f(or: M) {\n  let a = 1 +\n          or;\n  return a;\n}\n",
     );
 }
 

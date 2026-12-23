@@ -13,9 +13,13 @@ use std::collections::HashMap;
 const CLAUSE: usize = "optimizer".len();
 
 /// The operators that can start a line inside a statement.
-const BINARY: [&str; 12] = [
-    "+", "-", "*", "/", "**", "@", "==", "!=", "<", "<=", ">", ">=",
+const BINARY: [&str; 15] = [
+    "+", "-", "*", "/", "%", "**", "@", "==", "!=", "<", "<=", ">", ">=", "and", "or",
 ];
+
+/// The words after which a value starts, so that `and` and `or` there name
+/// a value.
+const OPENING: [&str; 8] = ["return", "let", "var", "in", "if", "and", "or", "not"];
 
 /// A token, or a comment on a line of its own.
 struct Word<'a> {
@@ -204,6 +208,8 @@ fn split(src: &str) -> Result<Vec<Line<'_>>, Diagnostic> {
             ("{", _) | (_, "}") => !blocks.last().is_some_and(|b| b.inline),
             // Short constants and values share a line if the author says so.
             (";", "const" | "let") if lines.last().is_some_and(|l| l.first() == word) => broken,
+            // `} else {` and `} else if`, but not a value named `else`.
+            ("}", "else") if k + 1 < toks.len() && matches!(text(k + 1), "{" | "if") => false,
             (";" | "}", _) => true,
             _ => broken,
         };
@@ -245,7 +251,9 @@ fn split(src: &str) -> Result<Vec<Line<'_>>, Diagnostic> {
                 _ => 1,
             },
             was: space.chars().count(),
-            binary: BINARY.contains(&word) && !glued.contains(&(k + 1)),
+            binary: BINARY.contains(&word)
+                && !glued.contains(&(k + 1))
+                && !(matches!(word, "and" | "or") && !ends_value(before)),
         });
         match word {
             "(" | "[" => brackets.push((word, (at, line.words.len() - 1))),
@@ -264,6 +272,12 @@ fn split(src: &str) -> Result<Vec<Line<'_>>, Diagnostic> {
         };
     }
     Ok(lines)
+}
+
+/// Whether a value can end with the token `t`.
+fn ends_value(t: &str) -> bool {
+    let word = t.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    matches!(t, ")" | "]") || word && !OPENING.contains(&t)
 }
 
 /// Whether what comes next is the first in the file or in a block.
