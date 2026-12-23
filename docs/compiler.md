@@ -319,7 +319,8 @@ the output at a time, so a large image needs no large buffer. On macOS they run
 as GEMMs of blocks of unfolded images (im2col). So they do with compilers other
 than GCC and Clang and next to OpenBLAS if the C is compiled without FMA.
 
-`frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
+`frugl train` compiles the C with `cc -O2 -ffp-contract=off` and with flags
+that let the compiler vectorize more loops and change no result, keeps
 the library in `~/.cache/frugl` and loads it with `dlopen`
 (`crates/frugl-train/src/native.rs`). Finding OpenBLAS runs `cc` a few
 times, so the cache also remembers the library that was found. A step in

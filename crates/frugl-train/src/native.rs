@@ -2255,6 +2255,7 @@ fn sources<'a>(
         if cfg!(target_arch = "x86_64") {
             compile.extend(vector_flags(cfg!(windows)));
         }
+        compile.extend(loop_flags(gcc()));
         compile.extend(gemm_compile.iter().map(String::as_str));
         if shared_gemms {
             compile.push(GEMM_EXTERN_FLAG);
@@ -2359,6 +2360,42 @@ fn vector_flags(windows: bool) -> &'static [&'static str] {
         true => &["-march=native", "-mprefer-vector-width=256"],
         false => &["-march=native"],
     }
+}
+
+/// The flags that let the compiler turn the loops of a step into vector
+/// code and keep its results. The math functions then no longer set
+/// `errno`, which nothing reads and which keeps a loop with a square root
+/// scalar. Without `errno` a compiler turns `powf(x, 0.5f)` into a square
+/// root, which can differ from the C library's `powf` in the last bit, so
+/// `powf` stays a call of the library, which the interpreter calls too. At `-O2` GCC only vectorizes a loop that needs no check and
+/// no scalar rest, which leaves out most loops of a step, so it gets the
+/// cost model that `-O3` would give it one step short of. Clang vectorizes
+/// them at `-O2` and does not know GCC's flags.
+fn loop_flags(gcc: bool) -> &'static [&'static str] {
+    match gcc {
+        true => &[
+            "-fno-math-errno",
+            "-fno-builtin-powf",
+            "-fno-builtin-pow",
+            "-ftree-vectorize",
+            "-fvect-cost-model=cheap",
+        ],
+        false => &["-fno-math-errno", "-fno-builtin-powf", "-fno-builtin-pow"],
+    }
+}
+
+/// Whether [`CC`] is GCC, which `cc` is on most Linux systems. Clang names
+/// itself in its version. Without an answer it is taken for Clang, whose
+/// flags GCC knows too.
+fn gcc() -> bool {
+    static GCC: OnceLock<bool> = OnceLock::new();
+    *GCC.get_or_init(|| {
+        let version = Command::new(CC).arg("--version").output();
+        version.is_ok_and(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            o.status.success() && !text.contains("clang") && text.contains("free software")
+        })
+    })
 }
 
 /// The program that compiles a step and its flags.
@@ -4281,6 +4318,17 @@ mod tests {
         assert_eq!(vector_flags(false), ["-march=native"]);
         let windows = ["-march=native", "-mprefer-vector-width=256"];
         assert_eq!(vector_flags(true), windows);
+    }
+
+    #[test]
+    fn only_gcc_gets_its_own_vectorizer_flags() {
+        let all = ["-fno-math-errno", "-fno-builtin-powf", "-fno-builtin-pow"];
+        assert_eq!(loop_flags(false), all);
+        let gcc = loop_flags(true);
+        assert!(gcc.contains(&"-fno-math-errno") && gcc.contains(&"-fvect-cost-model=cheap"));
+        // No flag here may change a result.
+        let moves = |f: &&str| f.contains("fast") || f.contains("contract") || f.contains("unsafe");
+        assert!(!gcc.iter().any(moves));
     }
 
     #[test]
