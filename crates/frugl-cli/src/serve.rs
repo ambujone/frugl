@@ -1119,7 +1119,8 @@ fn prepare<'m>(
         top_k: r.top_k.unwrap_or(d.top_k),
         top_p: r.top_p.unwrap_or(d.top_p),
         min_p: r.min_p.unwrap_or(d.min_p),
-        max: r.max_tokens.unwrap_or(size),
+        // No reply is longer than the context.
+        max: r.max_tokens.map_or(size, |n| n.min(size)),
         logits: r.logprobs.is_some(),
     };
     let rng = Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()));
@@ -2459,6 +2460,30 @@ mod tests {
             assert!(out.contains("the model reads at most 3"), "{out}");
             assert_eq!(out.contains("with a larger --context"), fits, "{out}");
         }
+    }
+
+    /// A reply that may take more tokens than any computer counts ends with
+    /// the context.
+    #[test]
+    fn a_huge_max_tokens_ends_with_the_context() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let mut context = Context::new(100, 100, tk.len(), Device::Cpu);
+        let body = r#"{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 18446744073709551615}"#;
+        let long = "a".repeat(200);
+        let out = answer_with(&model, &mut context, &mut Vec::new(), body, &long);
+        assert!(out.contains(r#""finish_reason":"length""#), "{out}");
+        assert!(out.contains(r#""total_tokens":100"#), "{out}");
     }
 
     /// A reply that calls tools comes back as OpenAI's tool calls, with

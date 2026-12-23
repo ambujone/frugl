@@ -429,7 +429,7 @@ impl Context {
         let start = self.tokens.len();
         while self.tokens.len() - start < draw.max {
             // The tokens that still fit.
-            let left = (start + draw.max).min(self.t) - self.tokens.len();
+            let left = start.saturating_add(draw.max).min(self.t) - self.tokens.len();
             let drawn = &row[..self.classes.min(row.len())];
             let next = match &mut guide {
                 Some(g) => draw.pick(&g.keep(drawn, stops, left)?, rng),
@@ -591,6 +591,47 @@ mod tests {
         assert_eq!(read[..2], [(22, 22), (23, 23)]);
         ctx.reset();
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
+    }
+
+    /// However many tokens a reply may have, it ends where the context does,
+    /// and a model that takes many steps at once gets no more than fit.
+    #[test]
+    fn a_reply_without_a_limit_ends_with_the_context() {
+        struct Next;
+        impl crate::Predict for Next {
+            fn logits(&mut self, _: Feed) -> Result<Vec<f64>, String> {
+                Ok(vec![0.0, 1.0])
+            }
+
+            fn steps(
+                &mut self,
+                token: u32,
+                pos: usize,
+                classes: usize,
+                draw: &Draw,
+                rng: &mut Rng,
+                steps: usize,
+                each: &mut dyn FnMut(u32) -> bool,
+            ) -> Result<(), String> {
+                assert!(steps < 64 - pos, "{steps} steps from {pos}");
+                crate::sample::host_steps(self, token, pos, classes, draw, rng, steps, each)
+            }
+        }
+        for max in [64, usize::MAX - 2, usize::MAX] {
+            let mut c = Context::new(64, 64, 2, Device::Cpu);
+            c.append(&[0; 5]);
+            let (end, _) = c
+                .generate(
+                    &mut Next,
+                    true,
+                    &greedy(max),
+                    &[],
+                    &mut Rng(0),
+                    &mut |_, _| true,
+                )
+                .unwrap();
+            assert_eq!((end, c.tokens().len()), (End::Context, 64));
+        }
     }
 
     /// The cache keeps a prompt's tokens only up to the first picture that
