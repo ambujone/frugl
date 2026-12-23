@@ -133,14 +133,15 @@ usage:
                                other OpenAI clients can use it. On a
                                GPU it answers several requests at once
   frugl export FILE.frugl --load FILE -o OUT.safetensors
-                [--hf-gpt2 | [--merge-lora] [--gguf]]
+                [--hf-gpt2 | [--merge-lora] [--gguf | --ollama]]
                 [--weights f32|bf16] [--modelfile FILE]
                 [--check [PROMPTS.jsonl]]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
                                as a Hugging Face GPT-2 model, or with
-                               --gguf to a GGUF file
+                               --gguf to a GGUF file, or with --ollama to
+                               one that loads in Ollama with one command
   frugl encode FILE.txt --tokenizer FILE -o OUT.bin
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
@@ -598,9 +599,16 @@ options for export:
                                Qwen3 and the file must hold only its
                                tensors, as with --merge-lora. Matrices
                                are written in f16
+  --ollama                     as --gguf, also write the Modelfile next to
+                               the GGUF file and print the command that
+                               loads the model in Ollama. With
+                               -o pirate.gguf they are pirate.Modelfile
+                               and the model pirate
   --modelfile FILE             with --gguf, also write the Modelfile for
                                ollama create. It has the chat format that
-                               frugl chat uses and the same temperature
+                               frugl chat uses, the tokens that end a
+                               reply and the same temperature. With
+                               --ollama, where to write it
   --system TEXT                the system message in that Modelfile
   --check [PROMPTS.jsonl]      with --gguf, ask the file in llama.cpp, whose
                                llama-server must be on the PATH, and compare

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
+    let mut ollama = false;
     let (mut bf16, mut modelfile, mut system) = (None, None, None);
     let mut check = None;
     let mut rest = args.iter();
@@ -25,8 +26,11 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
             "--merge-lora" => merge = true,
+            "--ollama" => ollama = true,
             "--modelfile" => {
-                modelfile = Some(Path::new(rest.next().ok_or("--modelfile needs a file")?))
+                modelfile = Some(PathBuf::from(
+                    rest.next().ok_or("--modelfile needs a file")?,
+                ))
             }
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
             "--weights" => {
@@ -49,6 +53,14 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     let load = o.load.ok_or("export needs --load FILE")?;
     let out = out.ok_or("export needs -o FILE")?;
+    if ollama {
+        if hf {
+            return Err("--ollama does not go with --hf-gpt2".into());
+        }
+        gguf = true;
+        // Named after the model, so that two of them fit in a folder.
+        modelfile = modelfile.or_else(|| Some(out.with_file_name(stem(out) + ".Modelfile")));
+    }
     if hf && merge {
         return Err("--merge-lora does not go with --hf-gpt2".into());
     }
@@ -56,13 +68,16 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Err("--gguf does not go with --hf-gpt2".into());
     }
     if bf16.is_some() && (gguf || !merge) {
-        return Err("--weights goes with --merge-lora and not with --gguf".into());
+        let gguf = if ollama { "--ollama" } else { "--gguf" };
+        return Err(format!(
+            "--weights goes with --merge-lora and not with {gguf}"
+        ));
     }
     if modelfile.is_some() && !gguf {
         return Err("--modelfile goes with --gguf".into());
     }
     if system.is_some() && modelfile.is_none() {
-        return Err("--system goes with --modelfile".into());
+        return Err("--system goes with --ollama or --modelfile".into());
     }
     if check.is_some() && !gguf {
         return Err("--check goes with --gguf".into());
@@ -76,11 +91,15 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let model = source_model(path, m, merge).filter(|_| !hf);
     std::fs::create_dir_all(dir_of(out)).map_err(|e| file_error(dir_of(out), &e))?;
     if gguf {
-        let model = model.ok_or(
-            "--gguf writes the model of `model ... from FILE`, so the file needs only its \
-             tensors: the params must all be named with `from`, or LoRA ones merged with --merge-lora",
-        )?;
-        let modelfile = modelfile.map(|path| {
+        let model = model.ok_or_else(|| {
+            let option = if ollama { "--ollama" } else { "--gguf" };
+            format!(
+                "{option} writes the model of `model ... from FILE`, so the file needs only its \
+                 tensors: the params must all be named with `from`, or LoRA ones merged with \
+                 --merge-lora"
+            )
+        })?;
+        let modelfile = modelfile.as_deref().map(|path| {
             // Ollama looks for it from the folder of the Modelfile. `./`
             // works on every system, so the Modelfile can move with the
             // file. `canonicalize` would add a prefix on Windows that Ollama
@@ -106,6 +125,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if let Some((path, text)) = modelfile {
             std::fs::write(path, text).map_err(|e| file_error(path, &e))?;
             println!("wrote {}", path.display());
+            if ollama {
+                println!(
+                    "load it in Ollama: ollama create {} -f {}",
+                    ollama_name(&stem(out)),
+                    crate::app::in_terminal(path)
+                );
+            }
         }
         if let Some(check) = check {
             // The check reads the params again, for a model that samples.
@@ -132,6 +158,33 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The name of the GGUF file `out` without `.gguf`. Other dots stay, as in
+/// `qwen3-0.6b`.
+fn stem(out: &Path) -> String {
+    let name = out.file_name().unwrap_or_default().to_string_lossy();
+    name.strip_suffix(".gguf").unwrap_or(&name).to_string()
+}
+
+/// A name that Ollama takes for the model in the file `stem`: small letters,
+/// digits, dashes, dots and underscores, up to 80, with a letter or a digit
+/// first.
+fn ollama_name(stem: &str) -> String {
+    let mut name = String::new();
+    for c in stem.to_lowercase().chars() {
+        match c {
+            'a'..='z' | '0'..='9' => name.push(c),
+            '.' | '_' if !name.is_empty() => name.push(c),
+            _ if !name.is_empty() && !name.ends_with('-') => name.push('-'),
+            _ => {}
+        }
+    }
+    name.truncate(80);
+    match name.trim_end_matches('-') {
+        "" => "my-model".into(),
+        name => name.into(),
+    }
 }
 
 /// The directory of the model file of the program's `model ... from FILE`
@@ -184,4 +237,21 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         }
     }
     Ok((copied, text.is_some()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_model_for_ollama() {
+        let name = |out: &str| ollama_name(&stem(Path::new(out)));
+        assert_eq!(name("out/pirate.gguf"), "pirate");
+        assert_eq!(name("Qwen3-0.6B.gguf"), "qwen3-0.6b");
+        assert_eq!(name("qwen3-0.6b"), "qwen3-0.6b");
+        assert_eq!(name("My  pirate (2).gguf"), "my-pirate-2");
+        assert_eq!(name("-_.a_b:c.gguf"), "a_b-c");
+        assert_eq!(name("\u{6771}\u{4eac}.gguf"), "my-model");
+        assert_eq!(name(&"x".repeat(200)).len(), 80);
+    }
 }

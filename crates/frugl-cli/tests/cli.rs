@@ -4241,6 +4241,64 @@ fn serve_picks_a_context_that_fits() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--ollama` writes the GGUF file and its Modelfile and says how to load
+/// them. The Modelfile has all tokens that end a reply in `frugl chat`.
+#[test]
+fn export_writes_a_model_for_ollama() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-ollama-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let export = |more: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .current_dir(&dir)
+            .args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"])
+            .args(more)
+            .output()
+            .unwrap()
+    };
+    let quote = if cfg!(windows) { "'" } else { "" };
+    let run = export(&["-o", "Tiny-0.1.gguf"]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        format!(
+            "wrote Tiny-0.1.gguf\nwrote Tiny-0.1.Modelfile\n\
+             load it in Ollama: ollama create tiny-0.1 -f {quote}Tiny-0.1.Modelfile{quote}\n"
+        )
+    );
+    assert!(
+        std::fs::read(dir.join("Tiny-0.1.gguf"))
+            .unwrap()
+            .starts_with(b"GGUF")
+    );
+    let text = std::fs::read_to_string(dir.join("Tiny-0.1.Modelfile")).unwrap();
+    assert!(
+        text.starts_with("FROM ./Tiny-0.1.gguf\nTEMPLATE \"\"\""),
+        "{text}"
+    );
+    let stops: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("PARAMETER stop "))
+        .collect();
+    assert_eq!(
+        stops,
+        [r#""""<|endoftext|>""""#, r#""""<|im_end|>""""#],
+        "{text}"
+    );
+    // The Modelfile goes where the user says.
+    let run = export(&["-o", "a.gguf", "--modelfile", "b", "--system", "Hi."]);
+    let out = String::from_utf8(run.stdout).unwrap();
+    let last = format!("load it in Ollama: ollama create a -f {quote}b{quote}\n");
+    assert!(out.ends_with(&last), "{out}");
+    let text = std::fs::read_to_string(dir.join("b")).unwrap();
+    assert!(text.contains("\nSYSTEM \"\"\"Hi.\"\"\"\n"), "{text}");
+    let run = export(&["-o", "c.gguf", "--hf-gpt2"]);
+    assert_eq!(
+        String::from_utf8(run.stderr).unwrap(),
+        "error: --ollama does not go with --hf-gpt2\n"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl export --gguf` writes the tiny chat model as a GGUF file with
 /// the tokenizer and chat template of the model it starts from, and
 /// refuses a program whose params are not that model's.
