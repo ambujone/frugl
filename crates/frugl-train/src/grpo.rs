@@ -266,12 +266,19 @@ fn reply_len(s: &Sampled) -> usize {
 /// The advantage of each reward over its group: how far above the mean it
 /// is, in standard deviations. `None` if every reward is the same.
 fn advantages(rewards: &[f64]) -> Option<Vec<f64>> {
+    // Whether the group is tied is decided on the rewards themselves. Their
+    // variance is not 0 for every tied group: the mean of several equal
+    // rewards carries rounding error, so eight rewards of -0.1 have a mean
+    // of -0.09999999999999999 and a variance of 1.9e-34. Comparing that
+    // with 0 called such a group untied and trained it on advantages of
+    // about 1e-13, which is rounding noise and not a direction.
+    let first = *rewards.first()?;
+    if rewards.iter().all(|r| *r == first) {
+        return None;
+    }
     let n = rewards.len() as f64;
     let mean = rewards.iter().sum::<f64>() / n;
     let var = rewards.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n;
-    if var == 0.0 {
-        return None;
-    }
     let std = var.sqrt();
     Some(rewards.iter().map(|r| (r - mean) / (std + 1e-4)).collect())
 }
@@ -284,6 +291,11 @@ mod tests {
     #[test]
     fn advantages_are_standard_scores_and_ties_teach_nothing() {
         assert_eq!(advantages(&[1.0, 1.0, 1.0]), None);
+        assert_eq!(advantages(&[]), None);
+        // Ties whose variance does not come to exactly 0, as `advantages`
+        // explains.
+        assert_eq!(advantages(&[-0.1; 8]), None);
+        assert_eq!(advantages(&[0.3; 3]), None);
         let a = advantages(&[1.0, 0.0, 0.0, 1.0]).unwrap();
         let x = 0.5 / (0.5 + 1e-4);
         assert_eq!(a, [x, -x, -x, x]);
