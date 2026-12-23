@@ -135,9 +135,6 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     if state.run.as_ref().is_some_and(Run::saving) {
         return Err(busy("The last model is being saved. Wait a moment."));
     }
-    if !state.cc {
-        return Err(busy("frugl needs a C compiler first."));
-    }
     let weights = match &state.models[model].room {
         Some(Ok(Room::Fits { weights, .. })) => *weights,
         Some(Ok(Room::TooBig { .. })) => {
