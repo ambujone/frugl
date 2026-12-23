@@ -237,6 +237,8 @@ model and the compiler plans the memory and writes the code.
 **Write the model, the loss and the optimizer in one file.** frugl works out the
 gradients and compiles the training step.
 
+- **Shapes while you type.** [Set up your editor](editors/README.md) and it shows the
+  shape of every `let` and each error at its place.
 - **Your own optimizer.** [Muon takes 13 lines](docs/language.md#optimizers-that-see-the-whole-param)
   of frugl: `frugl train examples/muon/muon.frugl`
 - **Your own loss.** [Train on preference pairs with DPO](docs/guide.md#training-on-preferences-dpo).

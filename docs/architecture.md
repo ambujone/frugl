@@ -38,6 +38,8 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW,
   `examples/tiny/tiny.frugl` the same model at toy size and
   `examples/tinystories/llama.frugl` a small Llama.
+  It also formats a program and tells an editor the shapes of one that is
+  half typed, for `frugl fmt` and `frugl lsp`.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the
   vector-Jacobian product that is each op's backward step, for every
   forward op except `put_along_axis`, which fills the cache of a model that
