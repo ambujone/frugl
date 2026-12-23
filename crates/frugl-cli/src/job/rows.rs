@@ -99,6 +99,33 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                     free("chats.jsonl")
                 ));
             }
+            // The format of ShareGPT, which many public chats have.
+            let turn = |t: &Json| {
+                (t.get("from").is_some() && t.get("value").is_some())
+                    || (t.get("role").is_some() && t.get("content").is_some())
+            };
+            let shared = |l: &(usize, _, Json)| match l.2.get("conversations") {
+                Some(Json::Arr(turns)) => turns.first().is_some_and(turn),
+                _ => false,
+            };
+            if !lines.is_empty() && lines.iter().all(shared) {
+                // jq stops at a line that it cannot read and loses the rest.
+                if let Some(first) = bad.first() {
+                    return Err(format!(
+                        "{} line {}: {}. Repair the line or take it out",
+                        o.data, first.line, first.what
+                    ));
+                }
+                return Err(format!(
+                    "{} has \"conversations\" and frugl reads \"messages\". This writes them:\n  \
+                     jq -c '{{messages: [.conversations[] | (.from // .role) as $r | {{role: \
+                     ({{human: \"user\", gpt: \"assistant\"}}[$r] // $r), content: (.value // \
+                     .content)}}]}}' {} > {}",
+                    o.data,
+                    shell_arg(&o.data),
+                    free("chats.jsonl")
+                ));
+            }
             if lines.iter().any(|l| l.2.get("messages").is_some()) {
                 return chats(o, lines, bad);
             }
