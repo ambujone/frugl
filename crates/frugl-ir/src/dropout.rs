@@ -24,10 +24,14 @@ pub fn philox2x32(counter: [u32; 2], key: u32) -> [u32; 2] {
 /// lowered from a program. No name in a program has a dot.
 pub const SEED: &str = "dropout.seed";
 
-/// The value of the run seed scalar for a run with `seed`: its low 24
-/// bits, which an `f32` holds exactly.
+/// The bits of a run's seed that the run seed scalar takes: the low 24,
+/// which an `f32` holds exactly. The generated programs that take a seed
+/// print this mask.
+pub const SEED_MASK: u64 = 0xFF_FFFF;
+
+/// The value of the run seed scalar for a run with `seed`.
 pub fn run_seed(seed: u64) -> f32 {
-    (seed & 0xFF_FFFF) as f32
+    (seed & SEED_MASK) as f32
 }
 
 /// The Philox key of the dropout with `seed` in a run with the seed `run`.
@@ -87,6 +91,7 @@ mod tests {
         }
         assert_eq!(run_seed(5), 5.0);
         assert_eq!(run_seed((1 << 24) + 5), 5.0);
+        assert_eq!(run_seed((1 << 24) - 1), 16_777_215.0);
     }
 
     #[test]
