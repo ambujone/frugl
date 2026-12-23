@@ -2732,17 +2732,32 @@ Qwen3. A few things to know:
 
 ## Use your model in Ollama
 
-`frugl export --gguf` writes a GGUF file, the format Ollama reads. The
-file holds the model's tensors, its
-config, its tokenizer and its chat template, taken from the folder of the
-program's `model ... from` file. After the README's pirate fine-tune:
+`frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
+and a Modelfile next to it. Then it prints the command that loads both. After
+the README's pirate fine-tune:
 
 ```
-frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf \
-    --modelfile Modelfile
-ollama create pirate -f Modelfile
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf
+```
+
+```
+...
+wrote pirate.gguf
+wrote pirate.Modelfile
+load it in Ollama: ollama create pirate -f pirate.Modelfile
+```
+
+Run that command and talk to the model:
+
+```
+ollama create pirate -f pirate.Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
+
+The model gets the name of the file in small letters. The GGUF file holds the
+model's tensors, its config, its tokenizer and its chat template, taken from the
+folder of the program's `model ... from` file. `--gguf` in place of `--ollama`
+writes only that file.
 
 GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5 and
 Qwen3. It writes the matrices in f16 and the norms in f32, under llama.cpp's
@@ -2753,13 +2768,13 @@ Qwen2.5-0.5B-Instruct gives the same 290 tensors, tokens and merges, byte
 for byte, as `convert_hf_to_gguf.py`. In llama.cpp on a Linux CPU it
 continued two prompts with the same 40 greedy tokens as `frugl sample`.
 
-`--modelfile` writes the Modelfile that `ollama create` reads. It has the chat
-format that `frugl chat` uses and the same temperature, 0.2. `--system TEXT`
-adds a system message for every chat that has none. With only a `FROM` line
-Ollama picks the format itself and the answers differ: it leaves out the
-system message that SmolLM2's format starts with, lets Qwen3 think before it
-answers and gives Llama 3.2 today's date. The Modelfile has no format for
-tools.
+The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
+reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
+another place, also with `--gguf`. `--system TEXT` adds a system message for
+every chat that has none. With only a `FROM` line Ollama picks the format
+itself and the answers differ: it leaves out the system message that SmolLM2's
+format starts with, lets Qwen3 think before it answers and gives Llama 3.2
+today's date. The Modelfile has no format for tools.
 
 Checked with Ollama 0.40.21 on an M4 MacBook Air: given the same prompt
 text, the pirate model's greedy reply in Ollama was the same text in the
@@ -2772,7 +2787,10 @@ frugl, but the prompts were too short for the scaling to change them.
 With the Modelfile and Ollama 0.40.23 on Linux the prompts had as many tokens
 as those of `frugl serve` and the greedy replies were the same for all 51
 chats: 31 to a fine-tuned SmolLM2-135M and 10 each to Qwen3-0.6B and
-Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens.
+Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens. In build 13209
+of llama.cpp, exports of SmolLM2-135M and Qwen3-0.6B gave the greedy replies of
+frugl to 51 prompts each, up to one of Qwen3 where two tokens were about as
+likely and rounding decided.
 
 Not checked yet: other versions of Ollama, llama.cpp and LM Studio.
 

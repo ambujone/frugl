@@ -312,21 +312,17 @@ Arr, choose a port city or island, matey, where the sea be calmer.
 With an NVIDIA GPU and `nvcc` add `--backend cuda` to the `train` and `chat` lines.
 The guide has [the times](docs/guide.md#the-quick-start-in-detail).
 
-**4. Run it in Ollama.** This writes your model as one GGUF file that
-[Ollama](https://ollama.com/download) can run:
+**4. Run it in Ollama.** This writes your model as one GGUF file for
+[Ollama](https://ollama.com/download) and prints the command that loads it, which
+is the second line here:
 
 ```
-frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf
-cat > Modelfile <<'EOF'
-FROM ./pirate.gguf
-SYSTEM You are a helpful AI assistant named SmolLM, trained by Hugging Face
-PARAMETER temperature 0
-EOF
-ollama create pirate -f Modelfile
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf
+ollama create pirate -f pirate.Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
 
-It gave the same reply in Ollama 0.40.21 on an M4 MacBook Air. The guide says
+Ollama then writes the chat format that the model learned. The guide says
 [which models export this way](docs/guide.md#use-your-model-in-ollama).
 
 **5. Use your own data.** Put your chats in `smol/train.jsonl` with one on each
