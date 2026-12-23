@@ -339,6 +339,7 @@ mod tests {
             key: question.into(),
             chat: None,
             tools: false,
+            offered: String::new(),
         }
     }
 

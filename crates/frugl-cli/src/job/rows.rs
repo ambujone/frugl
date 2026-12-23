@@ -61,6 +61,9 @@ pub struct Row {
     /// Whether it has tools, their calls or their results, which only some
     /// models read.
     pub tools: bool,
+    /// The tools that the model may call. Rows that differ in them ask the
+    /// same, but the model learns from each.
+    pub offered: String,
 }
 
 impl Row {
@@ -72,6 +75,7 @@ impl Row {
             answer,
             chat: None,
             tools: false,
+            offered: String::new(),
         }
     }
 }
@@ -185,6 +189,11 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
             }
             row.chat = Some(json.to_string());
             row.tools = has_tools(&messages, &value);
+            if let Some(Json::Arr(tools)) = value.get("tools")
+                && !tools.is_empty()
+            {
+                row.offered = format!("{tools:?}");
+            }
         }
         rows.push(row);
         all.push(messages);

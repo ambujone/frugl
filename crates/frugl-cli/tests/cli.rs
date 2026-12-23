@@ -6967,12 +6967,17 @@ fn new_job_fields_and_answers_write_the_rows() {
         .collect();
     // The template of this model writes no tools.
     let call = r#"{"messages": [{"role": "user", "content": "t"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}], "tools": [{"type": "function"}], "parallel_tool_calls": false}"#;
-    let mixed = format!("{chats}{call}\n");
+    // One that differs only in its tools is another row.
+    let other = call.replace(
+        r#"[{"type": "function"}]"#,
+        r#"[{"type": "function", "n": 1}]"#,
+    );
+    let mixed = format!("{chats}{call}\n{other}\n");
     let run = new("t.jsonl", &mixed, "answers", "tools", &[]);
     // On Windows a name with a slash has quotes in a command.
     let e = String::from_utf8(run.stderr).unwrap().replace('\'', "");
     for want in [
-        "t.jsonl has 1 row (line 21) with \"tools\", \"tool_calls\" or the role \"tool\", which \
+        "t.jsonl has 2 rows (lines 21 and 22) with \"tools\", \"tool_calls\" or the role \"tool\", which \
          model does not read, so nothing was written.",
         "\n  frugl new t.jsonl --job answers --model model -o tools --skip-bad\n",
         "\n  frugl new t.jsonl --job answers --model Qwen/Qwen3-0.6B -o tools\n",
@@ -6982,7 +6987,12 @@ fn new_job_fields_and_answers_write_the_rows() {
     assert!(!dir.join("tools").exists());
     let said = stdout(new("t.jsonl", &mixed, "answers", "tools", &["--skip-bad"]));
     assert!(
-        said.contains("Left out 1 row (line 21) with tools"),
+        said.contains("Left out 2 rows (lines 21 and 22) with tools"),
+        "{said}"
+    );
+    // Both ask the same, so neither is kept back to test the other.
+    assert!(
+        said.contains("2 rows (lines 21 and 22) ask what another one asks"),
         "{said}"
     );
     assert_eq!(all("tools").len(), 20);
