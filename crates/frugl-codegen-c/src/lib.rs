@@ -46,6 +46,7 @@ pub const CC: &str = if cfg!(windows) {
 /// Without `errno` a compiler turns `powf(x, 0.5f)` into a square root,
 /// which can differ from the C library's `powf` in the last bit. So `powf`
 /// stays a call of the library, which the interpreter calls too.
+/// `frugl_powf` of the runtime computes a square itself.
 pub const LOOP_FLAGS: [&str; 4] = [
     "-fno-math-errno",
     "-fno-trapping-math",
