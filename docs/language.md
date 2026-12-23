@@ -1019,7 +1019,8 @@ Data and training:
   not its `step`.
 - No learning rate schedule beyond what `step` can compute from `t`.
 - No metrics other than the loss, or the mean reward with a `reward`
-  clause. `frugl score` counts right answers after the training.
+  clause. `frugl score` counts right answers after the training, and
+  `frugl score --choices` scores multiple-choice benchmarks such as ARC.
 - Initializers are `zeros`, `ones` and `normal(std)`.
 
 Language:
