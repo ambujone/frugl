@@ -14,8 +14,8 @@
  *                        one thread when it starts.
  *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
  *                        with GCC or Clang on a POSIX system or on Windows
- *                        with MinGW-w64, large parallel kernels split their
- *                        outer loop, and large portable GEMMs their tiles
+ *                        with MinGW-w64, large parallel kernels split one
+ *                        of their loops, and large portable GEMMs their tiles
  *                        of C, over a thread pool (link with -pthread where
  *                        needed).
  *   FRUGL_GEMM_EXTERN    only declare the GEMMs, which another file of the
