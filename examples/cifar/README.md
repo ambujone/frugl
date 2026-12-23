@@ -1,8 +1,8 @@
 # A CNN for color photos
 
-This small CNN names what is on 71.3% of the 10,000 test photos of CIFAR-10. The same
-model in PyTorch reaches 71.5%. Both numbers are the means of ten seeds with 3,000
-steps of 64 photos.
+This small CNN names what is on 71.5% of the 10,000 test photos of CIFAR-10 after
+111 seconds of training on a CPU with 4 cores. The same model in PyTorch also reaches
+71.5%. All numbers here are from ten seeds with 3,000 steps of 64 photos.
 
 [cifar.frugl](cifar.frugl) holds the whole program on one page: three convolutions, two
 linear layers, AdamW and the training. It has 554,474 weights.
@@ -10,12 +10,17 @@ linear layers, AdamW and the training. It has 554,474 weights.
 ## Against PyTorch
 
 [reference.py](reference.py) is the model in PyTorch with the same steps, batch size,
-learning rates and weight decay. Seeds 0 to 9 on each side, with 32-bit numbers on a CPU:
+learning rates and weight decay. Seeds 0 to 9 on each side, with 32-bit numbers, one run
+at a time on the same Intel Xeon at 2.10 GHz:
 
-| Right of 10,000 test photos | Mean | Lowest seed | Highest seed |
+| | Mean | Lowest seed | Highest seed |
 |---|---|---|---|
-| frugl | 7,133 | 7,053 | 7,184 |
-| PyTorch 2.15.0 | 7,146 | 7,084 | 7,301 |
+| frugl, right of 10,000 test photos | 7,148 | 7,056 | 7,232 |
+| PyTorch 2.15.0, right of 10,000 test photos | 7,146 | 7,084 | 7,301 |
+| frugl, seconds of training | 111 | 106 | 115 |
+| PyTorch 2.15.0, seconds of training | 73 | 65 | 81 |
+
+The seconds are those of the 3,000 steps. frugl multiplies its matrices with OpenBLAS.
 
 Each side draws its own random weights and batches from the seed. From the same weights
 and on the same batch both give the same losses: a
