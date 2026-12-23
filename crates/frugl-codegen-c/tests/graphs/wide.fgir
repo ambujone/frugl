@@ -1,0 +1,12 @@
+// A product whose rows and columns both take several blocks of the portable
+// GEMM, with edge tiles, so its blocks run on several threads.
+input a: f32[130,37]
+input b: f32[37,530]
+
+%a = input(a) : f32[130,37]
+%b = input(b) : f32[37,530]
+%ab = matmul(%a, %b) : f32[130,530] loc("wide/ab")
+%ba = matmul(%b, %a, ta, tb) : f32[530,130] loc("wide/ba")
+
+output ab = %ab
+output ba = %ba

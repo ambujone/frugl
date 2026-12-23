@@ -7,6 +7,9 @@
 
 mod support;
 
+#[path = "support/own.rs"]
+mod own;
+
 use frugl_autodiff::{
     Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
     hvp, split_params, vjp,
@@ -51,18 +54,21 @@ fn build_model(dir: &Path, more: &[&str], sources: &[&str], exe: &str, gemm: &Ge
     build_c(dir, &flags.concat(), sources, exe, &link.concat());
 }
 
-/// Compiles `<n>.c` and `<n>_main.c` in `dir` with one GEMM, runs `steps`
-/// steps on `feed` and returns the driver's dump.
+/// Compiles `<n>.c` and `<n>_main.c` in `dir`, the C of `p`, with one GEMM,
+/// runs `steps` steps on `feed` and returns the driver's dump. frugl's own
+/// kernels must give the same values as the portable GEMM.
+#[allow(clippy::too_many_arguments)]
 fn build_and_dump(
     dir: &Path,
     n: &str,
+    p: (&KernelProgram, &Layout),
     steps: usize,
     seed: u64,
     scalars: &[(&str, f64)],
     feed: &Path,
     gemm: GemmImpl,
 ) -> Vec<u8> {
-    build_and_dump_with(dir, n, steps, seed, scalars, feed, gemm, &[])
+    build_and_dump_with(dir, n, p, steps, seed, scalars, feed, gemm, &[])
 }
 
 /// As [`build_and_dump`], compiled with the flags `more` too.
@@ -70,6 +76,7 @@ fn build_and_dump(
 fn build_and_dump_with(
     dir: &Path,
     n: &str,
+    p: (&KernelProgram, &Layout),
     steps: usize,
     seed: u64,
     scalars: &[(&str, f64)],
@@ -90,7 +97,11 @@ fn build_and_dump_with(
         &exe,
         &lib,
     );
-    run_and_dump(dir, &exe, steps, seed, scalars, feed)
+    let dump = run_and_dump(dir, &exe, steps, seed, scalars, feed);
+    if let GemmImpl::Portable = gemm {
+        check_own(n, p, &dump, steps, feed);
+    }
+    dump
 }
 
 /// Runs `steps` steps of the driver `exe` in `dir` on `feed` and returns its
@@ -118,11 +129,32 @@ fn run_and_dump(
     std::fs::read(&dump).unwrap()
 }
 
+/// Checks that frugl's own kernels give the values of `dump`, that of
+/// `steps` steps of the C of `p` with the portable GEMM on `feed`. They ignore
+/// the limit of a pass, so past it they have the NaN of the interpreter where
+/// the C stores a zero.
+fn check_own(n: &str, p: (&KernelProgram, &Layout), dump: &[u8], steps: usize, feed: &Path) {
+    let limited = p.0.kernels.iter().any(|k| match &k.body {
+        KernelBody::Loop(l) => l.passes.iter().any(|pass| pass.limit.is_some()),
+        _ => false,
+    });
+    let (own, done) = own::own_dump(p, dump, &std::fs::read(feed).unwrap(), steps, 3);
+    done.unwrap();
+    let [own, c] = [&own, dump].map(|d| parse_dump(p.0, d, steps));
+    for (k, (own, c)) in own.iter().zip(&c).enumerate() {
+        for (i, (x, y)) in own.iter().zip(c).enumerate() {
+            let same = x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan();
+            let same = same || limited && x.is_nan() && *y == 0.0;
+            assert!(same, "{n}: tensor {k}[{i}]: own kernels {x} vs C {y}");
+        }
+    }
+}
+
 /// Builds the graph with one GEMM and returns the largest errors. With
 /// the portable GEMM each element is the interpreter's.
 fn run_c(
     dir: &Path,
-    p: &KernelProgram,
+    p: (&KernelProgram, &Layout),
     case: &Case,
     feed: &Path,
     expect: &[(String, Vec<f64>)],
@@ -130,8 +162,8 @@ fn run_c(
     library: f64,
 ) -> Errors {
     let n = case.name;
-    let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
-    let got = parse_dump(p, &dump, case.steps);
+    let dump = build_and_dump(dir, n, p, case.steps, case.seed, case.scalars, feed, gemm);
+    let got = parse_dump(p.0, &dump, case.steps);
     // The portable GEMM sums in the interpreter's order, so every element
     // must match. A library sums in its own order, which only bounds the
     // error relative to the tensor's magnitude.
@@ -200,7 +232,7 @@ fn check_library(case: Case, library: f64) {
     for gemm in gemms {
         let err = {
             let _slot = slot();
-            run_c(&dir, &p, &case, &feed, &expect, gemm, library)
+            run_c(&dir, (&p, &layout), &case, &feed, &expect, gemm, library)
         };
         eprintln!(
             "{}: {} kernels, {} steps, {gemm:?} GEMM: max relative error {:.1e} per element, {:.1e} to tensor max",
@@ -346,6 +378,18 @@ fn large_gemm_and_parallel_loops() {
     check(Case {
         name: "big",
         src: include_str!("graphs/big.fgir"),
+        steps: 1,
+        seed: 9,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
+#[test]
+fn wide_gemm() {
+    check(Case {
+        name: "wide",
+        src: include_str!("graphs/wide.fgir"),
         steps: 1,
         seed: 9,
         int_bounds: &[],
@@ -1010,6 +1054,40 @@ int main(void)
 }
 "#;
 
+/// An index out of range fails a step on frugl's own kernels too, and no
+/// kernel after the one that reads it runs.
+#[test]
+fn bad_indices_fail_a_step_on_own_kernels() {
+    for src in [
+        include_str!("graphs/gather.fgir"),
+        include_str!("graphs/picked.fgir"),
+    ] {
+        let g = text::parse(src).unwrap();
+        let p = schedule(&g).unwrap();
+        let bytes = |b: &frugl_sched::BufferId| p.buffer(*b).bytes() as usize;
+        let start = vec![0u8; p.persistent.iter().map(bytes).sum()];
+        for (last, fails) in [(4.0, false), (5.0, true), (-1.0, true)] {
+            let mut feed = Vec::new();
+            for i in &g.inputs {
+                let mut values = vec![1.0; i.ty.elems()];
+                if i.name == "idx" {
+                    *values.last_mut().unwrap() = last;
+                }
+                push_values(&mut feed, i.ty.dtype, &values);
+            }
+            for _ in &p.scalars {
+                push_values(&mut feed, DType::F32, &[0.1]);
+            }
+            let layout = Layout::no_reuse(&p);
+            for threads in [1, 3] {
+                let (dump, done) = own::own_dump((&p, &layout), &start, &feed, 1, threads);
+                assert_eq!(done.is_err(), fails, "{last}");
+                assert!(!fails || dump.ends_with(&start), "{last}");
+            }
+        }
+    }
+}
+
 /// An out-of-range gather index fails the step instead of reading outside
 /// the table. The step stops before it updates the table.
 #[test]
@@ -1225,6 +1303,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
         build_and_dump(
             &dir,
             "kv_bits",
+            (&p, &layout),
             case.steps,
             case.seed,
             &[],
@@ -1309,6 +1388,7 @@ fn a_nan_in_a_kv_cache_gives_zeros_past_the_filled_positions() {
         build_and_dump(
             &dir,
             "kv_softmax",
+            (&p, &layout),
             case.steps,
             case.seed,
             &[],
@@ -1364,6 +1444,7 @@ fn same_dumps(
         dumps.push(build_and_dump(
             &dir,
             &n,
+            (p, layout),
             steps,
             1,
             scalars,
@@ -1532,6 +1613,7 @@ fn same_bits_in(
             build_model(&dir, &flags, &files, name, &GemmLib::Portable);
             run_and_dump(&dir, name, steps, 1, &[], &feed_path)
         };
+        check_own(name, (&p, &layout), &dump, steps, &feed_path);
         let got = parse_dump(&p, &dump, steps);
         assert_eq!(got.len(), expect.len());
         for (k, (c, r)) in got.iter().zip(&expect).enumerate() {
@@ -2487,7 +2569,16 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
         let _slot = slot();
-        build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
+        build_and_dump(
+            &dir,
+            case.name,
+            (&p, &layout),
+            1,
+            0,
+            &[],
+            &feed_path,
+            GemmImpl::Portable,
+        )
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!(got.len(), expect.len());
@@ -2613,7 +2704,17 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
     let dump = {
         let _slot = slot();
         let gemm = GemmImpl::Portable;
-        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
+        build_and_dump_with(
+            &dir,
+            case.name,
+            (&p, &layout),
+            1,
+            0,
+            &[],
+            &feed_path,
+            gemm,
+            &step_flags(),
+        )
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!((got.len(), got[0].len(), got[1].len()), (2, m, m));
@@ -2730,7 +2831,17 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
     let dump = {
         let _slot = slot();
         let gemm = GemmImpl::Portable;
-        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &flags)
+        build_and_dump_with(
+            &dir,
+            case.name,
+            (&p, &layout),
+            1,
+            0,
+            &[],
+            &feed_path,
+            gemm,
+            &flags,
+        )
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!(got.len(), expect.len());
@@ -2855,7 +2966,17 @@ fn exp_sin_and_cos_have_the_interpreters_bits() {
     let dump = {
         let _slot = slot();
         let gemm = GemmImpl::Portable;
-        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
+        build_and_dump_with(
+            &dir,
+            case.name,
+            (&p, &layout),
+            1,
+            0,
+            &[],
+            &feed_path,
+            gemm,
+            &step_flags(),
+        )
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!((got.len(), got[0].len()), (3, n));
@@ -2929,7 +3050,16 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
         let _slot = slot();
-        build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
+        build_and_dump(
+            &dir,
+            case.name,
+            (&p, &layout),
+            1,
+            0,
+            &[],
+            &feed_path,
+            GemmImpl::Portable,
+        )
     };
     let got = parse_dump(&p, &dump, 1);
     assert_eq!(got.len(), expect.len());

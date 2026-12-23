@@ -7,9 +7,9 @@
 //! - the gradients of the loss with central differences, both in f64,
 //! - the step the planner rewrote with the step it was given, in the
 //!   interpreter,
-//! - the generated C with the interpreter: every output, param and state
-//!   of a few steps, with an optimizer, a schedule and a plan that the
-//!   seed picks.
+//! - the generated C and frugl's own kernels with the interpreter: every
+//!   output, param and state of a few steps, with an optimizer, a schedule
+//!   and a plan that the seed picks.
 //!
 //! The tolerances:
 //!
@@ -41,6 +41,9 @@
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
 mod support;
+
+#[path = "../support/own.rs"]
+mod own;
 
 mod program;
 mod run;
@@ -455,6 +458,9 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let portable = ["-DFRUGL_GEMM_PORTABLE".to_string()];
     let dump = run_c(dir, native, &portable, p.seed)?;
     compare("bits", &parse_dump(&kernels, &dump, STEPS), &expect, false)?;
+    let (own, done) = own::own_dump((&kernels, &layout), &dump, &feed, STEPS, 1);
+    done.or_else(|e| run::fail("own", format!("{e:?}")))?;
+    compare("own", &parse_dump(&kernels, &own, STEPS), &expect, false)?;
 
     static BLAS: OnceLock<Option<GemmLib>> = OnceLock::new();
     let products = built
