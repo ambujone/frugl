@@ -64,6 +64,11 @@ runs a few fixed seeds, on CUDA too. After a change to autodiff, the
 scheduler, the planner or the C backend, run it for longer. The top of its
 `main.rs` shows how.
 
+`crates/frugl-autodiff/tests/torch.rs` compares every op that has a backward
+rule with PyTorch in f64: its value, its gradient and the gradient of that. CI
+uses stored values, so you need no Python. After a change to autodiff, run it
+with PyTorch on new seeds. The top of the file shows how.
+
 The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
 golden files. If you change what the parser or printer outputs on purpose,
 rerun them with `FRUGL_BLESS=1` and check the diff of the golden files.
