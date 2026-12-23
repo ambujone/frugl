@@ -206,6 +206,10 @@ gradients are
 `x` is `softmax_bwd(softmax(x), u) * d` and for `d` it is the sum of
 `u * (softmax(x) - onehot(t))` over the classes.
 
+A convolution is linear in the images and in the filters, so `conv2d_input_bwd`
+and `conv2d_weight_bwd` need no new op. The gradients of each are `conv2d` and
+the other one.
+
 frugl takes the derivative of `sqrt` at 0 as 0. AdamW divides by `sqrt(v) + eps` and `v` is
 0 for a value whose gradients were all 0, such as a padding row of an
 embedding. The chain rule would multiply infinity by 0 there. With 0 the
