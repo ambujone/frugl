@@ -2840,7 +2840,13 @@ fn hints_for_lists_ranges_and_dots() {
 
 #[test]
 fn hints_for_reserved_words_and_types() {
-    hints("step + 1", "`step` is a reserved word and not a value");
+    hints("step + 1", "the number of the step is `batch.step`");
+    let src = "optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * step * g; } }";
+    fails(
+        src,
+        "step * g",
+        "unknown name `step`, the number of the step is `batch.step`",
+    );
     let src = "fn f(x: f32[2], l) -> f32[2] { return x; }";
     fails(
         src,

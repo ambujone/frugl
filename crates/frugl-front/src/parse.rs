@@ -13,8 +13,9 @@ use std::collections::HashSet;
 
 /// Words that cannot name a constant, variable or parameter. `var` is not
 /// one: it starts a statement only when a name follows, so `let var = ...`
-/// works.
-pub const RESERVED: [&str; 13] = [
+/// works. Nor are `state` and `step`, which mean something only at the start of
+/// an optimizer's body, where no other name can stand.
+pub const RESERVED: [&str; 11] = [
     "const",
     "model",
     "param",
@@ -24,8 +25,6 @@ pub const RESERVED: [&str; 13] = [
     "for",
     "in",
     "optimizer",
-    "state",
-    "step",
     "train",
     "as",
 ];
@@ -2380,14 +2379,6 @@ impl<'a> Parser<'a> {
                 return Ok(e);
             }
             Tok::Punct("[") => return Err(self.no_tuples(span)),
-            Tok::Ident(s) if s == "step" => {
-                return Err(Diagnostic::new(
-                    span,
-                    "`step` is a reserved word and not a value, the number of the step is \
-                     `batch.step` in the loss and the train block, and the `t` of \
-                     `step(p, g, t)` in an optimizer",
-                ));
-            }
             _ => {
                 // `0.1%`, as people write it.
                 if self.pos > 1

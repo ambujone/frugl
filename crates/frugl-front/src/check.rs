@@ -1415,6 +1415,10 @@ fn unknown_type(cx: &Ctx, name: &str, is_ret: bool) -> String {
 /// What to write for an infinity, which a program needs for a mask.
 const INF: &str = ", write `-1e9` for the scores that a mask hides from `softmax`";
 
+/// What to write for the number of the step where no value has the name `step`.
+pub(crate) const STEP: &str = ", the number of the step is `batch.step` in the loss and the train \
+    block and the `t` of `step(p, g, t)` in an optimizer";
+
 /// What to know about `gelu` in the place of PyTorch's.
 const GELU: &str = "`gelu(x)` is the \"tanh\" form of PyTorch's and differs from its default by up \
     to 0.0005, the exact one to copy is at \
@@ -1664,6 +1668,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                           `not (-1 < l)`"
                     .into(),
                 "inf" => INF.into(),
+                "step" => STEP.into(),
                 _ => (self.elsewhere(n).or_else(near)).unwrap_or_else(|| match n {
                     "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
                     "device" => ", `--backend` picks where the program runs".into(),
