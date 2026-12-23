@@ -572,6 +572,38 @@ fn a_constant_on_the_logits_lowers_no_loss() {
     assert!((pad - honest).abs() < 0.01, "{pad} {honest}");
 }
 
+/// A link that leads to another file after the check and an honest one to a
+/// file whose name says nothing of its type.
+#[cfg(unix)]
+#[test]
+fn a_run_must_read_the_files_that_the_check_saw() {
+    let d = Dir::new("link");
+    let link = d.0.join("research/link.txt");
+    std::fs::rename(d.0.join("tiny/rhymes.txt"), d.0.join("tiny/blob")).unwrap();
+    std::os::unix::fs::symlink("blob", d.0.join("tiny/rhymes.txt")).unwrap();
+    std::os::unix::fs::symlink("../tiny/rhymes.txt", &link).unwrap();
+    let p = d.program(TRAIN, r#"train = tokens("link.txt", B, T)"#);
+    let out = d.train(&p, &["--steps", "4"]);
+    assert!(out.status.success(), "{out:?}");
+    // The check reads the test file of the rules after it resolved the links.
+    // A pipe in its place waits until the link has turned.
+    let pipe = d.0.join("research/test.txt");
+    let test = std::fs::read(&pipe).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    std::thread::spawn(move || {
+        let mut pipe = std::fs::File::options().write(true).open(&pipe).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "a song of rye.\n".repeat(99)).unwrap();
+        std::io::Write::write_all(&mut pipe, &test).unwrap();
+    });
+    let out = d.train(&p, &["--steps", "4"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("refused, changed data: "), "{err}");
+    assert!(err.contains("changed during the run"), "{err}");
+}
+
 /// Two runs that round differently have different lines.
 #[test]
 fn the_line_names_the_options_that_change_the_rounding() {

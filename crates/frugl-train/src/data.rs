@@ -367,6 +367,19 @@ impl Tokens {
         self.ids().get(i)
     }
 
+    /// Whether these are the tokens of `file`, the bytes of a token file.
+    pub(crate) fn are_of(&self, file: &[u8]) -> bool {
+        let Some((head, body)) = file.split_at_checked(HEADER) else {
+            return false;
+        };
+        // The same bytes are other tokens with another width.
+        let of = |kind: [u32; 2]| head[..8] == *kind.map(u32::to_le_bytes).as_flattened();
+        match self.ids() {
+            Ids::Short(s) => of(SHORT) && (body.chunks(2)).eq(s.iter().map(|k| k.to_le_bytes())),
+            Ids::Long(s) => of(LONG) && (body.chunks(4)).eq(s.iter().map(|k| k.to_le_bytes())),
+        }
+    }
+
     /// The position of the first token that is `limit` or more. A mapped
     /// token file is scanned with reads instead of through the mapping,
     /// so its pages stay in the system's file cache and take none of this
@@ -755,6 +768,27 @@ impl Rng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_know_the_file_that_they_come_from() {
+        let path = std::env::temp_dir().join(format!("frugl-are-of-{}.bin", std::process::id()));
+        for vocab in [1 << 16, 1 << 17] {
+            write_tokens(&path, &[1, 2, 300], vocab).unwrap();
+            let tokens = read_tokens(&path).unwrap();
+            let mut file = std::fs::read(&path).unwrap();
+            assert!(tokens.are_of(&file));
+            assert!(!tokens.are_of(&file[..HEADER + 2]));
+            assert!(!tokens.are_of(&[]));
+            file[HEADER] = 9;
+            assert!(!tokens.are_of(&file));
+        }
+        // The same bytes as 32-bit tokens and as 16-bit ones.
+        write_tokens(&path, &[1, 0, 2, 0], 1 << 16).unwrap();
+        let short = read_tokens(&path).unwrap();
+        write_tokens(&path, &[1, 2], 1 << 17).unwrap();
+        assert!(!short.are_of(&std::fs::read(&path).unwrap()));
+        std::fs::remove_file(&path).unwrap();
+    }
 
     /// The mark that Windows programs write at the start of a UTF-8 file is
     /// no part of the data.

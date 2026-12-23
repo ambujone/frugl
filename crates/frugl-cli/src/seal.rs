@@ -50,15 +50,14 @@ struct File {
 }
 
 impl File {
-    /// Fails unless the file holds the bytes that the rules fix.
-    fn check(&self) -> Result<(), String> {
-        let Some(want) = &self.sha256 else {
-            return Ok(());
-        };
+    /// The path of the file and its sha256. Fails unless it holds the bytes
+    /// that the rules fix.
+    fn check(&self) -> Result<(PathBuf, String), String> {
         let got = digest(&self.path)?;
-        match got == *want {
-            true => Ok(()),
-            false => Err(refuse(
+        match &self.sha256 {
+            None => Ok((self.path.clone(), got)),
+            Some(want) if got == *want => Ok((self.path.clone(), got)),
+            Some(want) => Err(refuse(
                 "changed data",
                 format!(
                     "{} has sha256 {got}, the rules fix {want}",
@@ -301,9 +300,10 @@ impl Seal {
                 format!("two data sources are named `{name}`"),
             ));
         }
-        for f in [&rules.train, &rules.val].into_iter().chain(&rules.test) {
-            f.check()?;
-        }
+        // Read once, so that the bytes the rules allow are those that the run
+        // has to train on.
+        let mut texts = vec![rules.train.check()?, rules.val.check()?];
+        let tests = (rules.test.iter().map(File::check)).collect::<Result<Vec<_>, String>>()?;
         let test = a.test.map(|p| rules.test_file(p)).transpose()?;
         for p in a.writes.into_iter().flatten() {
             let read = [&rules.train.path, &rules.val.path];
@@ -327,10 +327,12 @@ impl Seal {
                 ));
             }
         }
-        let texts = [&rules.train.path, &rules.val.path];
-        let texts = (texts.into_iter().chain(&test))
-            .map(|p| Ok((p.clone(), digest(p)?)))
-            .collect::<Result<Vec<_>, String>>()?;
+        if let Some(p) = &test {
+            texts.push(match tests.into_iter().find(|(file, _)| file == p) {
+                Some(listed) => listed,
+                None => (p.clone(), digest(p)?),
+            });
+        }
         // The step that the run would train, with the weights the trainer
         // stores its frozen params in. Every input holds a batch of the first
         // source.
@@ -466,6 +468,16 @@ impl Seal {
             t.sources.push((TEST.into(), Source::Tokens(tokens)));
         }
         t.eval = Some(eval);
+        // A file or a link can change after the check and back again, so what
+        // counts is what the trainer read. The first source is the train
+        // file and each other one of the program the val file.
+        for (k, (name, _)) in t.sources.iter().enumerate() {
+            let file = if name == TEST { 2 } else { k.min(1) };
+            let (p, before) = &self.files[file];
+            if !t.holds(k, &unchanged(p, before)?) {
+                return Err(changed(p));
+            }
+        }
         Ok(&self.compute)
     }
 
@@ -504,15 +516,7 @@ impl Seal {
             None => format!("val_loss {loss:.6} test_loss none"),
         };
         for (p, before) in &self.files {
-            let bytes = std::fs::read(p).map_err(|e| crate::file_error(p, &e))?;
-            let mut now = Sha256::new();
-            now.update(&bytes);
-            if now.hex() != *before {
-                return Err(refuse(
-                    "changed data",
-                    format!("{} changed during the run. Run it again", p.display()),
-                ));
-            }
+            let bytes = unchanged(p, before)?;
             h.update(&(bytes.len() as u64).to_le_bytes());
             h.update(&bytes);
         }
@@ -556,6 +560,24 @@ impl Compute {
             tokens: micro.checked_mul(batch).ok_or_else(too_many)?,
         })
     }
+}
+
+/// The bytes of the file `p`, which had the sha256 `before` at the check.
+fn unchanged(p: &Path, before: &str) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(p).map_err(|e| crate::file_error(p, &e))?;
+    let mut now = Sha256::new();
+    now.update(&bytes);
+    match now.hex() == before {
+        true => Ok(bytes),
+        false => Err(changed(p)),
+    }
+}
+
+fn changed(p: &Path) -> String {
+    refuse(
+        "changed data",
+        format!("{} changed during the run. Run it again", p.display()),
+    )
 }
 
 /// The options in `args` that change how a run rounds and the BLAS of the

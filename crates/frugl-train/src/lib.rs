@@ -1554,6 +1554,21 @@ impl Trainer {
         }
     }
 
+    /// Whether source `k` holds the text or the tokens of `file`, the bytes of
+    /// a data file.
+    pub fn holds(&self, k: usize, file: &[u8]) -> bool {
+        let Source::Tokens(tokens) = &self.sources[k].1 else {
+            return false;
+        };
+        let Some(v) = &self.vocab else {
+            return tokens.are_of(file);
+        };
+        std::str::from_utf8(file).is_ok_and(|text| {
+            let text = text.strip_prefix(MARK).unwrap_or(text);
+            v.encode(text).is_ok_and(|ids| *tokens == ids.into())
+        })
+    }
+
     /// The tokens of `path`, a text or a token file that no source of the
     /// program names, as the model reads them.
     pub fn read_held_out(&self, path: &Path) -> Result<Tokens, String> {
