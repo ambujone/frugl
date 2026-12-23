@@ -108,6 +108,9 @@ pub struct Seal {
     steps: u64,
     /// The name of the program's source of the val file.
     val: String,
+    /// The FLOPs of one batch of the step that was checked.
+    step_flops: u64,
+    compute: Compute,
 }
 
 /// The options of `frugl train` that a sealed run checks.
@@ -165,11 +168,12 @@ impl Seal {
                 ));
             }
         }
+        // The step that the run would train, with the weights the trainer
+        // stores its frozen params in. Every input holds a batch of the first
+        // source.
+        let (step, ..) = training_step(path, m.clone(), o.step_weights(m))?;
         let (first, file) = &sources[0];
         if *file == rules.val {
-            // Every input of the step holds a batch of the first source.
-            let weights = frugl_train::Weights::of(m);
-            let (step, ..) = training_step(path, m.clone(), weights)?;
             let inputs: Vec<Leaf> = (0..step.inputs.len() as u32).map(Leaf::Input).collect();
             let why = match leak(&step, &inputs) {
                 Some(l) => format!(
@@ -225,44 +229,49 @@ impl Seal {
                 format!("--seed {}, the rules fix {}", o.seed, rules.seed),
             ));
         }
+        let compute = Compute::of(m, &step, train.accumulate, a.steps)?;
+        if compute.params > rules.params {
+            return Err(refuse(
+                "a bigger model than allowed",
+                format!(
+                    "{} params, the rules allow {}",
+                    compute.params, rules.params
+                ),
+            ));
+        }
+        if compute.flops > rules.flops {
+            return Err(refuse(
+                "more compute than allowed",
+                format!(
+                    "{} training FLOPs, the rules allow {}",
+                    compute.flops, rules.flops
+                ),
+            ));
+        }
         Ok(Seal {
             rules,
             steps: a.steps,
             val,
+            step_flops: frugl_plan::flops(&step),
+            compute,
         })
     }
 
-    /// Checks the size and the compute of the step of `t` and makes it
-    /// evaluate as the rules say, only after the last step.
-    pub fn prepare(&self, t: &mut frugl_train::Trainer) -> Result<Compute, String> {
-        let params: u64 = t.fwd.params.iter().map(|p| p.ty.elems() as u64).sum();
-        if params > self.rules.params {
-            return Err(refuse(
-                "a bigger model than allowed",
-                format!("{params} params, the rules allow {}", self.rules.params),
-            ));
-        }
-        let micro = t.accumulate as u64 * self.steps;
-        let flops = frugl_plan::flops(&t.step).saturating_mul(micro);
-        if flops > self.rules.flops {
-            return Err(refuse(
-                "more compute than allowed",
-                format!(
-                    "{flops} training FLOPs, the rules allow {}",
-                    self.rules.flops
-                ),
-            ));
+    /// Makes `t` evaluate as the rules say, only after the last step. The
+    /// size and the compute were checked on the same step before any data
+    /// was read. Returns that compute.
+    pub fn prepare(&self, t: &mut frugl_train::Trainer) -> Result<&Compute, String> {
+        if frugl_plan::flops(&t.step) != self.step_flops {
+            return Err(
+                "internal error: the sealed run checked another step than it trains".into(),
+            );
         }
         t.eval = Some(Eval {
             every: self.steps,
             on: self.val.clone(),
             batches: self.rules.eval_batches,
         });
-        Ok(Compute {
-            params,
-            flops,
-            tokens: micro * (t.shape[0] * t.shape[1]) as u64,
-        })
+        Ok(&self.compute)
     }
 
     /// The line of the result: the val loss after `steps`, the compute and
@@ -312,6 +321,22 @@ pub struct Compute {
     params: u64,
     flops: u64,
     tokens: u64,
+}
+
+impl Compute {
+    /// What `steps` steps of `step`, the training step of `m`, spend with
+    /// `accumulate` batches a step.
+    fn of(m: &Module, step: &Graph, accumulate: u64, steps: u64) -> Result<Compute, String> {
+        let params = m.graph.params.iter().map(|p| p.ty.elems() as u64).sum();
+        let idx = m.graph.inputs.iter().find(|i| i.name == "idx");
+        let batch = idx.ok_or("the program has no batch")?.ty.elems() as u64;
+        let micro = accumulate * steps;
+        Ok(Compute {
+            params,
+            flops: frugl_plan::flops(step).saturating_mul(micro),
+            tokens: micro * batch,
+        })
+    }
 }
 
 /// Fails unless the loss of the forward graph `g` is the mean cross entropy

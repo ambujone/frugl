@@ -43,6 +43,11 @@ impl<'a> Common<'a> {
         }
     }
 
+    /// The weights that a training step of `m` stores its frozen params in.
+    pub fn step_weights(&self, m: &Module) -> frugl_train::Weights {
+        step_weights(self.weights, m, self.device())
+    }
+
     /// The weights of the models that sample program `m`: those of
     /// `--weights`, or of the program's `store DTYPE for frozen`, or bf16.
     pub fn sampling_weights(&self, m: &Module) -> frugl_train::Weights {

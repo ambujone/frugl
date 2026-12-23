@@ -40,6 +40,12 @@ impl Dir {
         self.write("p.frugl", &BASELINE.replace(from, to))
     }
 
+    /// Empties the training text, so that a run that reads it fails. A
+    /// refusal that still comes was made before any data was read.
+    fn no_data(&self) {
+        std::fs::write(self.0.join("tiny/rhymes.txt"), "").unwrap();
+    }
+
     fn rules(&self) -> String {
         self.0
             .join("research/rules.txt")
@@ -178,6 +184,7 @@ fn more_steps_than_allowed_are_refused() {
 #[test]
 fn a_bigger_model_is_refused() {
     let d = Dir::new("params");
+    d.no_data();
     let p = d.program("const C = 32;", "const C = 48;");
     d.refused(&p, &["--steps", "4"], "a bigger model than allowed");
 }
@@ -185,6 +192,7 @@ fn a_bigger_model_is_refused() {
 #[test]
 fn more_compute_is_refused() {
     let d = Dir::new("flops");
+    d.no_data();
     // Four batches a step is four times the compute of the same steps.
     let p = d.program("steps     200;", "steps     200;\n  accumulate 4;");
     d.refused(&p, &[], "more compute than allowed");
