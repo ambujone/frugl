@@ -587,6 +587,69 @@ mod tests {
         }
     }
 
+    /// Tools that are too large for an automaton still get calls that read,
+    /// with any arguments. Only a strict one gives an error, and only for
+    /// its own size.
+    #[test]
+    fn tools_that_are_too_large_take_any_arguments() {
+        let pieces = Arc::new(Pieces::new(&tokenizer()));
+        let tool = |name: &str, strict: bool, parameters: &str| {
+            format!(
+                r#"{{"function": {{"name": "{name}", "strict": {strict}, "parameters": {parameters}}}}}"#
+            )
+        };
+        let four = r#"{"type": "object", "properties": {"a": {}, "b": {}, "c": {}, "d": {}}}"#;
+        let mut many: Vec<String> = (0..200)
+            .map(|i| tool(&format!("t{i}"), false, four))
+            .collect();
+        let small = r#"{"properties": {"n": {"type": "integer"}}, "required": ["n"]}"#;
+        many.push(tool("small", true, small));
+        // Each part has the four others in it.
+        let defs: Vec<String> = (0..5)
+            .map(|i| {
+                let others = (0..5).filter(|j| *j != i);
+                let others: Vec<String> = others
+                    .map(|j| format!(r##""p{j}": {{"type": "array", "items": {{"$ref": "#/$defs/{j}"}}}}, "q{j}": {{"$ref": "#/$defs/{j}"}}"##))
+                    .collect();
+                format!(r#""{i}": {{"type": "object", "properties": {{{}}}}}"#, others.join(", "))
+            })
+            .collect();
+        let tangled = format!(
+            r##"{{"type": "object", "$defs": {{{}}}, "properties": {{"a": {{"$ref": "#/$defs/0"}}}}}}"##,
+            defs.join(", ")
+        );
+        // The first of these leaves almost no room for the second.
+        let long = "x".repeat((1 << 18) - 500);
+        let long = format!(
+            r#"{{"properties": {{"a": {{"const": "{long}"}}}}, "additionalProperties": false}}"#
+        );
+        let full = |name: &str| tool(name, false, &long);
+        let auto = Shape::default();
+        let required = Shape {
+            choice: Choice::Required,
+            ..Shape::default()
+        };
+        for template in [Template::Qwen3, Template::Qwen3_5 { json: true }] {
+            let tangled_one = vec![tool("tangled", false, &tangled)];
+            for tools in [many.clone(), tangled_one, vec![full("a"), full("b")]] {
+                let guide = Guide::new(&template, &tools, &auto, &pieces);
+                assert_eq!(guide.map(|g| g.is_some()), Ok(true));
+                for seed in 0..5 {
+                    let (text, end) = reply(&template, &tools, &required, 400, seed);
+                    assert_eq!(end, End::Stop, "{text}");
+                    match template.read_reply(&text, &tools) {
+                        Ok(m) => assert_eq!(m.tool_calls.len(), 1, "{text}"),
+                        // A model may write a name twice where any may come.
+                        Err(e) => assert!(e.contains("twice"), "{e}: {text}"),
+                    }
+                }
+            }
+            let tools = [tool("tangled", true, &tangled)];
+            let e = Guide::new(&template, &tools, &auto, &pieces).unwrap_err();
+            assert!(e.starts_with("the tool tangled: "), "{e}");
+        }
+    }
+
     /// Text before a call is free, and what follows `<tool_call>` is not.
     #[test]
     fn a_call_in_free_text_keeps_to_its_tool() {
