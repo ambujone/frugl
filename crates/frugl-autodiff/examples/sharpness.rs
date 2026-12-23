@@ -7,7 +7,7 @@
 //!     cargo run --release -p frugl-autodiff --example sharpness
 
 use frugl_autodiff::{build_template_step, hvp, split_params};
-use frugl_interp::{eval_graph, eval_nodes, Env, Tensor};
+use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
 use frugl_ir::{Graph, Leaf, NodeId, Op};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
