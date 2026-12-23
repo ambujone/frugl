@@ -78,6 +78,12 @@ pub struct COptions {
 /// parts compile at the same time (see [`Options::split`]).
 const SPLIT_BYTES: usize = 512 << 10;
 
+/// As [`SPLIT_BYTES`] for a step that `cc` compiles for the CPU. `cc`
+/// starts in a few milliseconds, so small parts cost little and even a
+/// small step keeps every core busy. Only the CPU step was measured with
+/// small parts, so the other devices keep theirs.
+const CPU_SPLIT_BYTES: usize = 64 << 10;
+
 /// The most `cc` or `nvcc` that compile a step at once, unless
 /// `$FRUGL_JOBS` says.
 const MAX_JOBS: usize = 6;
@@ -1783,7 +1789,10 @@ fn load<'p>(
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
-            split: Some(SPLIT_BYTES),
+            split: Some(match device {
+                Device::Cpu => CPU_SPLIT_BYTES,
+                _ => SPLIT_BYTES,
+            }),
         };
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
