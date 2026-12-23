@@ -89,6 +89,15 @@ name = "frugl-ir"
 version = "0.5.13"
 
 [[package]]
+name = "frugl-kernels"
+version = "0.5.13"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+ "frugl-sched",
+]
+
+[[package]]
 name = "frugl-plan"
 version = "0.5.13"
 dependencies = [

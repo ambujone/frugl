@@ -1,0 +1,288 @@
+//! frugl's own kernels: runs a [`KernelProgram`] on the CPU without a C
+//! compiler. The loops of each instruction and the matrix product are
+//! compiled with frugl, and [`Step`] joins them when a program is loaded.
+//! No machine code is written at run time.
+//!
+//! A step gives the bits of the interpreter and of the generated C with the
+//! portable GEMM, on any number of threads.
+
+mod conv;
+mod gemm;
+mod loops;
+mod pool;
+mod value;
+
+use frugl_ir::DType;
+use frugl_sched::{Conv, Gemm, Kernel, KernelBody, KernelProgram, Limit};
+use gemm::Product;
+use loops::Loops;
+use pool::Pool;
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use value::Mem;
+
+/// Threads split a loop kernel from this many iterations on.
+const MIN_WORK: usize = 1 << 15;
+
+/// Threads split a matrix product or a convolution from this many
+/// multiply-adds on.
+const MIN_FLOPS: usize = 1 << 20;
+
+/// An i32 of the step was used as an index and is out of range.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct IndexError;
+
+/// A program ready to run in an arena.
+pub struct Step {
+    kernels: Vec<Ready>,
+    /// The arena offset and the bytes of each input, and the offset of each
+    /// scalar.
+    inputs: Vec<(u64, usize)>,
+    scalars: Vec<u64>,
+    /// The offsets of the persistent tensors, the outputs and the loss.
+    persistent: Vec<u64>,
+    outputs: Vec<u64>,
+    loss: Option<u64>,
+    pool: Mutex<Pool>,
+}
+
+/// A kernel with the arena offsets of what it uses.
+enum Ready {
+    Loops(Vec<Loops>),
+    Gemm(Box<Gemm>, Places),
+    Conv(Box<Conv>, [u64; 3]),
+}
+
+/// The arena offsets of the matrices of a GEMM, of the scales of B and of
+/// the numbers that it reads when it runs.
+struct Places {
+    a: u64,
+    b: u64,
+    scales: u64,
+    c: u64,
+    n_limit: Option<u64>,
+    k_limit: Option<u64>,
+    pick: Option<u64>,
+}
+
+#[derive(Copy, Clone)]
+struct Arena(*mut u8);
+
+// SAFETY: the threads of a kernel write different elements, and none reads
+// what another one writes.
+unsafe impl Sync for Arena {}
+
+impl Arena {
+    /// The address of the byte `at`.
+    ///
+    /// # Safety
+    ///
+    /// `at` lies in the arena.
+    unsafe fn at<T>(&self, at: u64) -> *mut T {
+        // SAFETY: the caller gives an offset in the arena.
+        unsafe { self.0.add(at as usize).cast() }
+    }
+}
+
+impl Step {
+    /// Prepares `p`, whose buffers are at the arena offsets `addr`, to run on
+    /// `threads` threads, the caller included.
+    pub fn new(p: &KernelProgram, addr: &[u64], threads: usize) -> Step {
+        let at = |b: &frugl_sched::BufferId| addr[b.index()];
+        let loss = p.outputs.iter().find(|(name, b)| {
+            let b = p.buffer(*b);
+            name == "loss" && b.dtype == DType::F32 && b.elems == 1
+        });
+        Step {
+            kernels: p.kernels.iter().map(|k| Ready::new(p, addr, k)).collect(),
+            inputs: (p.inputs.iter())
+                .map(|b| (at(b), p.buffer(*b).bytes() as usize))
+                .collect(),
+            scalars: p.scalars.iter().map(at).collect(),
+            persistent: p.persistent.iter().map(at).collect(),
+            outputs: p.outputs.iter().map(|(_, b)| at(b)).collect(),
+            loss: loss.map(|(_, b)| at(b)),
+            pool: Mutex::new(Pool::new(threads)),
+        }
+    }
+
+    /// The arena offset of each persistent tensor.
+    pub fn persistent(&self) -> &[u64] {
+        &self.persistent
+    }
+
+    /// The arena offset of each output.
+    pub fn outputs(&self) -> &[u64] {
+        &self.outputs
+    }
+
+    /// Runs the step and gives the output `loss`, or 0 without one. After an
+    /// index error no later kernel has run.
+    ///
+    /// # Safety
+    ///
+    /// `arena` has room for every buffer of the program, starts at a multiple
+    /// of 16 bytes and is used by nothing else during the call. Its
+    /// persistent tensors are set. Each of `inputs` has the bytes of that
+    /// input of the program, and `scalars` a value for each scalar.
+    pub unsafe fn run(
+        &self,
+        arena: *mut u8,
+        inputs: &[*const c_void],
+        scalars: &[f32],
+    ) -> Result<f32, IndexError> {
+        assert_eq!(inputs.len(), self.inputs.len());
+        assert_eq!(scalars.len(), self.scalars.len());
+        let arena = Arena(arena);
+        // SAFETY: the caller vouches for the arena and the inputs.
+        unsafe {
+            for (&(at, bytes), &from) in self.inputs.iter().zip(inputs) {
+                std::ptr::copy_nonoverlapping(from.cast::<u8>(), arena.at(at), bytes);
+            }
+            for (&at, &v) in self.scalars.iter().zip(scalars) {
+                *arena.at(at) = v;
+            }
+            for k in &self.kernels {
+                self.kernel(k, arena)?;
+            }
+            Ok(self.loss.map_or(0.0, |at| *arena.at(at)))
+        }
+    }
+
+    /// Runs `rows` on `0..count`, split over the threads if `split` is true.
+    fn rows(&self, split: bool, count: usize, rows: impl Fn(usize, usize) + Sync) {
+        // Another step on the same threads may be running. This one then
+        // runs on its own.
+        match self.pool.try_lock() {
+            Ok(mut pool) if split => pool.run(count, &rows),
+            _ => rows(0, count),
+        }
+    }
+
+    unsafe fn kernel(&self, k: &Ready, arena: Arena) -> Result<(), IndexError> {
+        let bad = AtomicBool::new(false);
+        // SAFETY: the caller keeps the rules of `Step::run`, and the program
+        // says which parts of a kernel are independent.
+        match k {
+            Ready::Loops(loops) => {
+                for l in loops {
+                    let parts = l.parts.unwrap_or(1);
+                    // SAFETY: as above.
+                    self.rows(l.parts.is_some(), parts, |lo, hi| unsafe {
+                        let arena = &arena;
+                        l.run(arena.0, lo, hi, &bad)
+                    });
+                }
+            }
+            // SAFETY: as above.
+            Ready::Gemm(g, at) => unsafe { self.gemm(g, at, arena, &bad) },
+            Ready::Conv(c, at) => {
+                let split = c.work() >= MIN_FLOPS;
+                // SAFETY: as above.
+                self.rows(split, conv::parts(c), |lo, hi| unsafe {
+                    let [a, b, out] = at.map(|at| arena.at::<f32>(at));
+                    conv::run(c, [a, b], out, lo, hi)
+                });
+            }
+        }
+        match bad.into_inner() {
+            true => Err(IndexError),
+            false => Ok(()),
+        }
+    }
+
+    unsafe fn gemm(&self, g: &Gemm, at: &Places, arena: Arena, bad: &AtomicBool) {
+        // A dimension with a limit runs only as far as the cache is filled.
+        let dim = |n: usize, limit: Option<u64>| match limit {
+            // SAFETY: the limit is an i32 in the arena.
+            Some(at) => (unsafe { *arena.at::<i32>(at) } as i64 + 1).clamp(0, n as i64) as usize,
+            None => n,
+        };
+        let batch = |p: usize| {
+            // SAFETY: the operands of batch `p` lie in the arena. An index is
+            // checked before its use.
+            unsafe {
+                let x = match (at.pick, &g.pick) {
+                    (Some(at), Some(pick)) => {
+                        let x = *arena.at::<i32>(at).add(p * pick.stride);
+                        let good = x >= 0 && (x as usize) < pick.bound;
+                        if !good {
+                            bad.store(true, Ordering::Relaxed);
+                        }
+                        if good { x as usize } else { 0 }
+                    }
+                    _ => p,
+                };
+                Product {
+                    ta: g.ta,
+                    tb: g.tb,
+                    m: g.m,
+                    n: dim(g.n, at.n_limit),
+                    k: dim(g.k, at.k_limit),
+                    alpha: g.alpha,
+                    beta: g.beta,
+                    a: arena.at::<f32>(at.a).add(p * g.a.batch_stride),
+                    lda: g.a.ld,
+                    b: Mem {
+                        dtype: g.b.dtype,
+                        data: arena.at(at.b),
+                        scales: arena.at(at.scales),
+                    },
+                    b_at: g.b.offset + x * g.b.batch_stride,
+                    ldb: g.b.ld,
+                    c: arena.at::<f32>(at.c).add(p * g.c.batch_stride),
+                    ldc: g.c.ld,
+                }
+            }
+        };
+        let split = g.work() >= MIN_FLOPS;
+        if g.batch == 1 {
+            let product = batch(0);
+            // SAFETY: threads run different tiles.
+            self.rows(split, product.tiles(), |lo, hi| unsafe {
+                product.run(lo, hi)
+            });
+        } else {
+            self.rows(split, g.batch, |lo, hi| {
+                for p in lo..hi {
+                    let product = batch(p);
+                    // SAFETY: threads run different batches.
+                    unsafe { product.run(0, product.tiles()) };
+                }
+            });
+        }
+    }
+}
+
+impl Ready {
+    fn new(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Ready {
+        let at = |b: frugl_sched::BufferId| addr[b.index()];
+        let limit = |l: &Option<Limit>| l.map(|l| at(l.buf) + 4 * l.offset as u64);
+        match &k.body {
+            KernelBody::Loop(l) => Ready::Loops(Loops::of(p, addr, l, MIN_WORK)),
+            KernelBody::Gemm(g) => {
+                let b = p.buffer(g.b.buf);
+                let codes = match b.dtype.is_quantized() {
+                    true => b.dtype.code_bytes(b.elems),
+                    false => 0,
+                };
+                let places = Places {
+                    a: at(g.a.buf) + 4 * g.a.offset as u64,
+                    b: at(g.b.buf),
+                    scales: at(g.b.buf) + codes,
+                    c: at(g.c.buf) + 4 * g.c.offset as u64,
+                    n_limit: limit(&g.n_limit),
+                    k_limit: limit(&g.k_limit),
+                    pick: g.pick.map(|i| at(i.buf) + 4 * i.offset as u64),
+                };
+                Ready::Gemm(Box::new(g.clone()), places)
+            }
+            KernelBody::Conv(c) => {
+                let [a, b] = c.args.map(|(b, i)| at(b) + 4 * i as u64);
+                Ready::Conv(Box::new(c.clone()), [a, b, at(c.out)])
+            }
+            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
+        }
+    }
+}

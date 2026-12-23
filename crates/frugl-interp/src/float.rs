@@ -27,6 +27,7 @@ pub trait Float:
     fn sin(self) -> Self;
     fn cos(self) -> Self;
     fn abs(self) -> Self;
+    /// The IR's pow, with the cases of `frugl_powf` in `frugl_rt.h`.
     fn powf(self, e: Self) -> Self;
     /// The IR's max: a NaN operand gives the other one and -0 is below
     /// +0, whatever the order of the operands.
@@ -47,6 +48,7 @@ macro_rules! impl_float {
             fn to_f64(self) -> f64 {
                 self as f64
             }
+            #[inline]
             fn exp(self) -> Self {
                 $exp(self)
             }
@@ -68,8 +70,14 @@ macro_rules! impl_float {
             fn abs(self) -> Self {
                 <$t>::abs(self)
             }
+            #[inline]
             fn powf(self, e: Self) -> Self {
-                <$t>::powf(self, e)
+                match e {
+                    2.0 => self * self,
+                    1.0 => self,
+                    -1.0 => 1.0 / self,
+                    _ => <$t>::powf(self, e),
+                }
             }
             fn max(self, o: Self) -> Self {
                 match self == o {
@@ -93,6 +101,7 @@ impl_float!(f32, tanh_f32, exp);
 
 /// The IR's exp in f32. `frugl_rt.h` uses frugl's own exp only where it was
 /// measured, on x86-64 Linux. Elsewhere both sides call the system's.
+#[inline]
 fn exp(x: f32) -> f32 {
     match cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         true => exp_f32(x),
@@ -132,6 +141,7 @@ pub fn tanh_f32(x: f32) -> f32 {
 /// the same order, so that the compiled step gives the same bits. Every
 /// result is within 1.03 ulp of the true value. `frugl_rt.h` says how it
 /// works. The interpreter uses it on x86-64 Linux, as the C does.
+#[inline]
 pub fn exp_f32(x: f32) -> f32 {
     // As written in C: a NaN compares false, so it leaves as -104.
     let z = if x > -104.0 { x } else { -104.0 };
