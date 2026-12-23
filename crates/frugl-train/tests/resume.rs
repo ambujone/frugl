@@ -278,6 +278,41 @@ fn a_checkpoint_needs_its_model_and_program() {
     let e = Checkpoint::read(&ck).unwrap_err();
     assert!(e.contains("so it needs its program"), "{e}");
 
+    // A damaged header, which must not start the frozen params from their init.
+    let good = std::fs::read(&ck).unwrap();
+    let end = good.windows(5).position(|w| w == b"\nend\n").unwrap();
+    let head = std::str::from_utf8(&good[..end]).unwrap();
+    let line = |kind: &str| head.lines().find(|l| l.starts_with(kind)).unwrap();
+    let q_w = line("frozen q_w q4 ");
+    for (from, to, want) in [
+        (format!("{}\n", line("base ")), "", "no `base` line"),
+        (
+            "frozen q_w q4 ".into(),
+            "frozen q_w i32 ",
+            "it has the line `frozen q_w i32 ",
+        ),
+        // Only whole blocks of 32 values can be quantized.
+        (
+            q_w.into(),
+            "frozen q_w q4 40",
+            "it has the line `frozen q_w q4 40`",
+        ),
+        (format!("{}\n", line("step ")), "", "no `step` line"),
+    ] {
+        let mut bad = head.replace(&from, to).into_bytes();
+        assert_ne!(bad.len(), head.len());
+        bad.extend(&good[end..]);
+        std::fs::write(&ck, bad).unwrap();
+        error(
+            &src,
+            &["the checkpoint is damaged", want, "Use another copy"],
+        );
+        let t = trainer(&dir, &src, Weights::Q4);
+        let e = t.open_from(&ck).map(|p| p.len()).unwrap_err();
+        assert!(e.contains(want), "{e}");
+    }
+    std::fs::write(&ck, &good).unwrap();
+
     // The weights of another model, and none.
     write_base(&dir, &src, &["_lora_"], 8);
     error(

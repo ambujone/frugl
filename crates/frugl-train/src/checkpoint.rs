@@ -975,13 +975,16 @@ impl Resume {
             let dims = dims.iter().map(|d| num(d).map(|d| d as usize));
             dims.collect::<Result<Vec<_>, _>>()
         };
-        let (mut step, mut vocab, mut hash) = (0, None, None);
+        let damaged = |what: &str| {
+            format!("the checkpoint is damaged, it has {what}. Use another copy of the file")
+        };
+        let (mut step, mut vocab, mut hash) = (None, None, None);
         let (mut frozen, mut params, mut states) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = header.len() as u64;
         for line in lines.take_while(|&l| l != "end") {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
-                ["step", n] => step = num(n)?,
+                ["step", n] => step = Some(num(n)?),
                 ["vocab", n, ref chars @ ..] => {
                     if num(n)? != chars.len() as u64 {
                         return Err("the vocabulary has the wrong length".into());
@@ -998,13 +1001,17 @@ impl Resume {
                 }
                 ["base", h] => hash = Some(h.to_string()),
                 ["frozen", name, stored, ref dims @ ..] => {
+                    let shape = shape(dims)?;
+                    let blocks = shape.last().is_some_and(|d| d % QBLOCK == 0);
                     let stored = stored.split(',').map(|d| {
-                        DType::from_name(d).ok_or_else(|| format!("bad header line `{line}`"))
+                        DType::from_name(d)
+                            .filter(|d| d.is_float() || d.is_quantized() && blocks)
+                            .ok_or_else(|| damaged(&format!("the line `{line}` in its header")))
                     });
                     frozen.push(Frozen {
                         name: name.to_string(),
                         stored: stored.collect::<Result<_, _>>()?,
-                        shape: shape(dims)?,
+                        shape,
                     });
                 }
                 [kind @ ("param" | "state"), name, "f32", ref dims @ ..] => {
@@ -1027,6 +1034,10 @@ impl Resume {
         if at < len {
             return Err(format!("{} bytes after the last tensor", len - at));
         }
+        if hash.is_none() && !frozen.is_empty() {
+            return Err(damaged("`frozen` lines and no `base` line in its header"));
+        }
+        let step = step.ok_or_else(|| damaged("no `step` line in its header"))?;
         let file = file.into_inner();
         let again = file.try_clone().map_err(io)?;
         let ck = Resume {
