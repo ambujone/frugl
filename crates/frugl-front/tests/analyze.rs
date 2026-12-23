@@ -291,3 +291,10 @@ fn deep_and_endless_programs() {
         thread.spawn(work).unwrap().join().unwrap();
     }
 }
+
+/// An editor gets the same help for `//` as `frugl check`.
+#[test]
+fn floor_division_is_explained() {
+    let got = messages("const L = 4;\nconst H = L // 2;\n");
+    assert!(got[0].ends_with("write `floor(L / 2)`"), "{got:?}");
+}

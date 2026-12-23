@@ -93,6 +93,83 @@ fn remainder_errors() {
         "x % 2.0",
         "`%` takes compile-time integers such as a loop index, not a tensor",
     );
+    fails(
+        "fn f(x: f32[4]) -> f32[4] { var n = 3; n %= 2; return x; }",
+        "%=",
+        "`%=` is not supported, write `n = n % ...`",
+    );
+}
+
+/// `//` of Python, which starts a comment here, gets an error that says what
+/// to write.
+#[test]
+fn floor_division_errors() {
+    let skipped = "`//` starts a comment in frugl, to divide and round down write";
+    fails(
+        &turns("  if L // 2 == 0 {\n    h = h * 2.0;\n  }"),
+        "// 2",
+        &format!("{skipped} `floor(L / 2)`"),
+    );
+    // The error is at the `//`, also where the next line starts with `let`.
+    fails(
+        &turns(
+            "  for l in 0..L {\n    if l // 2 == 0 {\n      let y = h * 2.0;\n      h = y;\n    }\n  }",
+        ),
+        "// 2",
+        &format!("{skipped} `floor(l / 2)`"),
+    );
+    fails(
+        "fn f(x: f32[4]) -> f32[4] {\n  let n = 4 // 3;\n  return x;\n}",
+        "// 3",
+        &format!("{skipped} `floor(4 / 3)`"),
+    );
+    let c =
+        |e: &str| format!("const L = 5;\nconst H = {e}\nfn f(x: f32[4]) -> f32[4] {{ return x; }}");
+    fails(
+        &c("(L + 1) // 2"),
+        "// 2",
+        &format!("{skipped} `floor((L + 1) / 2)`"),
+    );
+    fails(
+        &c("L - L // 2;"),
+        "// 2",
+        &format!("{skipped} `floor(L / 2)`"),
+    );
+    // Where Python divides more than the name before `//`, the hint is
+    // general: `2 * L // 2` is 5 and `-7 // 2` is -4.
+    for e in [
+        "2 * L // 2;",
+        "-7 // 2;",
+        "L % 3 // 2;",
+        "L // 2 ** 2;",
+        "max(L, 2) // 2;",
+    ] {
+        fails(&c(e), "//", &format!("{skipped} `floor(a / b)`"));
+    }
+    assert_eq!(value("floor(2 * 5 / 2)"), 5);
+    assert_eq!(value("floor(-7 / 2) + 5"), 1);
+    // A comment in words keeps the error of the `;` that is missing.
+    fails(
+        "fn f(x: f32[4]) -> f32[4] {\n  let n = 4 // four heads\n  return x;\n}",
+        " // four",
+        "expected `;` here, found `return`",
+    );
+    fails(
+        "fn f(x: f32[4]) -> f32[4] {\n  let y = x   // copy it;\n  return y;\n}",
+        "   // copy",
+        "expected `;` here, found `return`",
+    );
+    fails(
+        &turns("  for l in 0..L // each layer {\n    h = h;\n  }"),
+        "h = h;",
+        "expected `{`, found `h`",
+    );
+    // An `if` on one line gets the hint too.
+    fails(
+        &turns("  for l in 0..L {\n    if l // 2 == 1 { h = h * 2.0; }\n  }"),
+        "// 2",
+        &format!("{skipped} `floor(l / 2)`"),
+    );
 }
 
 /// Whether the compile-time condition `c` holds, as the error that reads
