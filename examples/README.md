@@ -107,6 +107,13 @@ a dataset first, its guide link has the download.
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).
   `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
 
+**Train on preferences**
+
+- [dpo](dpo/dpo.frugl): DPO with LoRA on SmolLM2-135M-Instruct from pairs of
+  a chosen and a rejected reply
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-on-preferences-dpo)).
+  `frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck`
+
 **Train with a reward**
 
 - [grpo](grpo/grpo.frugl): teaches SmolLM2-135M-Instruct to add two-digit
