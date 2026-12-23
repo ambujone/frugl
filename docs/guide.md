@@ -3306,6 +3306,48 @@ covers all 151,936 rows of the embedding, as transformers' loss does. The
 example leaves out the 271 padding rows past the tokenizer's 151,665
 tokens with `classes = V`, as the GPT-2 examples do.
 
+## A model of your own from PyTorch
+
+`frugl new` also takes a model that PyTorch exported. The model has to take
+tokens `[B, T]` and give logits `[B, T, V]`. Export it with the batch and the
+context that you want to train with. This needs PyTorch 2.9 or newer:
+
+```python
+import torch
+
+tokens = torch.zeros(4, 128, dtype=torch.long)
+exported = torch.export.export(model.eval(), (tokens,))
+torch.export.save(exported, "model.pt2")
+```
+
+```
+frugl new model.pt2 -o mine.frugl
+frugl plan mine.frugl --budget 4GiB
+frugl train mine.frugl --save mine.ck
+```
+
+The first command writes the program `mine.frugl` and the weights
+`mine.safetensors`. frugl runs no code from the model and reads no pickle. The
+program is one to read and to change: the layers are a loop, the params and
+most lines have the names of your model and each line shows its shape. A param
+with `requires_grad = False` stays frozen. For training put your tokens next to it in `train.bin` and `val.bin`.
+[Token files](#token-files-and-the-tokenizer) says how.
+
+For a model of transformers wrap it, so that it gives only the logits:
+
+```python
+class Logits(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, tokens):
+        return self.model(tokens, use_cache=False).logits
+```
+
+An op that frugl does not know is an error with its name, the module and the
+line of your model that calls it.
+
 ## Qwen2.5-0.5B from Hugging Face
 
 `examples/qwen2.5/qwen2.5.frugl` is
