@@ -1,9 +1,10 @@
 //! `frugl score`: asks a trained model questions with known answers and
-//! counts how many it gets right, next to the model before training and to
-//! always giving the most common answer.
+//! counts how many it gets right, next to the model before training, to
+//! always giving the most common answer and to counting words.
 
 pub mod choices;
 mod report;
+mod words;
 
 use crate::help::unknown_option;
 use crate::options::{Backend, Common};
@@ -613,6 +614,18 @@ impl Answered {
         let known: HashSet<String> = (self.train.iter())
             .map(|p| same_question(&p.question))
             .collect();
+        let train: Vec<&str> = self.train.iter().map(|p| p.right.as_str()).collect();
+        let rights: Vec<&str> = self.pairs.iter().map(|p| p.right.as_str()).collect();
+        // On the lines it learned from there is nothing to compare.
+        let labels = files.test.is_some() && report::labels(&train, &rights);
+        let words = labels.then(|| {
+            let examples: Vec<(&str, String)> = (self.train.iter())
+                .map(|p| (p.question.as_str(), meaning(&p.right)))
+                .collect();
+            let asked: Vec<&str> = self.pairs.iter().map(|p| p.question.as_str()).collect();
+            words::sort(&examples, &asked)
+        });
+        let mut words = words.flatten().into_iter().flatten();
         let untrained = self.untrained.is_some();
         let mut given = self.given.into_iter();
         let mut before = self.untrained.unwrap_or_default().into_iter();
@@ -624,13 +637,13 @@ impl Answered {
                 right: p.right.trim().to_string(),
                 given: asked.then(|| given.next()).flatten(),
                 untrained: asked.then(|| before.next()).flatten(),
+                words: words.next(),
             })
             .collect();
         if let Some(out) = opts.out {
             let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
             std::fs::write(out, lines).map_err(|e| file_error(out, &e))?;
         }
-        let train: Vec<&str> = self.train.iter().map(|p| p.right.as_str()).collect();
         let report = Report {
             rows: &rows,
             train: &train,

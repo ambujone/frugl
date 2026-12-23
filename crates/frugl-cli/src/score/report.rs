@@ -35,6 +35,8 @@ pub struct Row {
     /// it was not asked.
     pub given: Option<String>,
     pub untrained: Option<String>,
+    /// The label that counting words gives it, if the answers are labels.
+    pub words: Option<String>,
     /// Whether the training file has the same question.
     pub in_training: bool,
 }
@@ -83,6 +85,11 @@ pub struct Report<'a> {
     pub longer: Option<String>,
     /// What to try when the model has not learned the job.
     pub tips: Vec<String>,
+}
+
+/// Whether the right answers are labels, by those of the training file too.
+pub fn labels(train: &[&str], rights: &[&str]) -> bool {
+    !rights.iter().all(|r| fields(r).is_some()) && are_labels(&[train, rights].concat())
 }
 
 /// Something that the model has to beat.
@@ -180,7 +187,7 @@ impl Report<'_> {
         let all: Vec<&Row> = self.rows.iter().collect();
         let rights: Vec<&str> = all.iter().map(|r| r.right.as_str()).collect();
         let objects = rights.iter().all(|r| fields(r).is_some());
-        let labels = !objects && are_labels(&[self.train, &rights[..]].concat());
+        let labels = labels(self.train, &rights);
         let sentences = rights.iter().filter(|r| is_sentence(r)).count();
         let sentences = !objects && !labels && sentences * 2 > rights.len();
 
@@ -190,6 +197,14 @@ impl Report<'_> {
         writeln!(s, "{} of {n} right", count(&model))?;
         for r in self.rivals(&all) {
             writeln!(s, "{}: {} of {n}", r.name, count(&r.right))?;
+        }
+        if let Some(words) = by_words(&all) {
+            let (words, model) = (count(&words), count(&model));
+            let gain = (model as f64 - words as f64) * 100.0 / n as f64;
+            writeln!(
+                s,
+                "counting words: {words} of {n}, your model: {model} of {n}, {gain:+.1} points"
+            )?;
         }
 
         let new: Vec<&Row> = all.iter().copied().filter(|r| !r.in_training).collect();
@@ -292,6 +307,9 @@ impl Report<'_> {
         )?;
         for r in self.rivals(new) {
             write!(s, ", {}: {}", r.name, count(&r.right))?;
+        }
+        if let Some(words) = by_words(new) {
+            write!(s, ", counting words: {}", count(&words))?;
         }
         writeln!(s)
     }
@@ -419,6 +437,13 @@ impl Report<'_> {
     }
 }
 
+/// Whether counting words is right on each of `rows`, if it was tried.
+fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
+    (rows.iter())
+        .map(|r| r.words.as_ref().map(|w| *w == meaning(&r.right)))
+        .collect()
+}
+
 /// The labels that the model gives for others most often.
 fn write_mixed_up(s: &mut String, rows: &[&Row]) -> std::fmt::Result {
     let mut mixed: Vec<(String, String, usize)> = Vec::new();
@@ -459,6 +484,7 @@ mod tests {
             right: right.into(),
             given: Some(given.into()),
             untrained: Some(untrained.into()),
+            words: None,
             in_training: false,
         }
     }
@@ -514,6 +540,28 @@ mod tests {
             text.contains("wrong on 30 of 40.\nTo make it better"),
             "{text}"
         );
+    }
+
+    /// Counting words has the first `words` of 40 right and the model 39.
+    #[test]
+    fn the_gain_over_counting_words_is_in_points() {
+        let text = |words: usize| {
+            let mut rows = sorted(9);
+            for (i, r) in rows.iter_mut().enumerate() {
+                let right = if i < words { &r.right } else { "c" };
+                r.words = Some(meaning(right));
+            }
+            report(&rows, &TRAIN).text()
+        };
+        let plain = report(&sorted(9), &TRAIN).text();
+        for (words, gain) in [(20, "+47.5"), (39, "+0.0"), (40, "-2.5")] {
+            let line =
+                format!("counting words: {words} of 40, your model: 39 of 40, {gain} points\n");
+            let text = text(words);
+            assert!(text.contains(&line), "{text}");
+            // Nothing else is new.
+            assert_eq!(text.replace(&line, ""), plain);
+        }
     }
 
     #[test]

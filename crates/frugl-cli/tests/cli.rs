@@ -3824,6 +3824,28 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
 
     let text = stdout(&["--test", &test, "--no-untrained"]);
     assert!(!text.contains("untrained model"), "{text}");
+    assert!(!text.contains("counting words"), "{text}");
+
+    // Labels are also sorted by the words in the questions.
+    let kinds = [("red cat", "pet"), ("old dog", "pet"), ("fast car", "ride")];
+    let rows: String = (0..12)
+        .map(|i| {
+            let (asked, right) = kinds[i % 3];
+            chat(&format!("{asked} {i}"), right)
+        })
+        .collect();
+    std::fs::write(path("train.jsonl"), rows).unwrap();
+    let labels = path("labels.jsonl");
+    std::fs::write(&labels, chat("a CAR", "ride") + &chat("my cat", "Pet.")).unwrap();
+    let text = stdout(&["--test", &labels, "--no-untrained"]);
+    assert!(
+        text.contains(
+            "always \"pet\": 1 of 2\ncounting words: 2 of 2, your model: 0 of 2, \
+             -100.0 points\n"
+        ),
+        "{text}"
+    );
+    std::fs::write(path("train.jsonl"), train.concat()).unwrap();
 
     // The compiled model gives the same answers.
     if have_cc() {
