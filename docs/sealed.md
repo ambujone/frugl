@@ -67,7 +67,7 @@ seed     0
 | `batch B T` | the rows of a batch and the tokens of a row, so the score reads the same windows of the val text |
 | `steps N` | the most training steps |
 | `params N` | the most numbers in the model |
-| `flops N` | the most arithmetic for the whole run |
+| `flops N` | the most arithmetic for the whole run, without what a small `budget` computes twice |
 | `seed N` | the start of the random numbers: the first weights, the data order and dropout |
 | `eval_batches N` | how much of the val text the score reads, 4 batches by default |
 
@@ -81,8 +81,10 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
 
-In a script, take the last line and only if frugl ends with exit code 0. An
-error quotes the program, which can hold a line that looks like a result.
+In a script, take the last line, only if frugl ends with exit code 0 and only
+if it starts with `sealed result: `. An error quotes the program, which can
+hold a line that looks like a result. With `--detach` that line is the last
+one of `FILE.out`.
 
 ## Prove the gain at the end
 

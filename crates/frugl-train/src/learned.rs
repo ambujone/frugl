@@ -99,8 +99,13 @@ pub(crate) fn places(len: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Whether `a` and `b` are the same file, which exists.
+/// Whether `a` and `b` are the same file, which exists, also through a link.
 pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        return (a.dev(), a.ino()) == (b.dev(), b.ino());
+    }
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 

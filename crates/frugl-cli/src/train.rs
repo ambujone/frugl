@@ -74,12 +74,13 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     // The checks of a sealed run come before any data is read.
     let seal = match sealed {
-        Some(rules) => {
-            let rules = seal::Rules::read(rules)?;
+        Some(file) => {
+            let rules = seal::Rules::read(file)?;
             let asked = seal::Asked {
                 common: &o,
                 steps,
                 test,
+                rules: file,
                 writes: [save, log],
             };
             Some(seal::Seal::check(path, src, m, rules, &asked)?)

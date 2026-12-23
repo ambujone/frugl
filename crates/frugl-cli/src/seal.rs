@@ -245,6 +245,8 @@ pub struct Asked<'a> {
     pub steps: u64,
     /// The file of `--test`.
     pub test: Option<&'a Path>,
+    /// The rules file.
+    pub rules: &'a Path,
     /// The files that `--save` and `--log` write.
     pub writes: [Option<&'a Path>; 2],
 }
@@ -311,9 +313,13 @@ impl Seal {
                 .into_iter()
                 .chain(rules.test.iter().map(|f| &f.path))
                 .chain(&test);
-            if p.canonicalize().is_ok_and(|p| read.any(|f| *f == p)) {
+            let own = [Path::new(path), a.rules].map(|f| f.canonicalize().ok());
+            let mut own = own.iter().flatten();
+            if read.any(|f| frugl_train::same_file(f, p))
+                || own.any(|f| frugl_train::same_file(f, p))
+            {
                 return Err(format!(
-                    "{} holds a text of this run, which --save or --log would overwrite. Give \
+                    "{} is a file that this run reads, which --save or --log would overwrite. Give \
                      another file",
                     p.display()
                 ));
@@ -587,7 +593,7 @@ pub fn rounding(args: &[String]) -> String {
     for (k, a) in args.iter().enumerate() {
         let words = match a.as_str() {
             "--portable-gemm" => 1,
-            "--weights" | "--gemm" | "--matmul" => 2,
+            "--weights" | "--gemm" | "--matmul" | "--budget" => 2,
             _ => continue,
         };
         for w in &args[k..args.len().min(k + words)] {
