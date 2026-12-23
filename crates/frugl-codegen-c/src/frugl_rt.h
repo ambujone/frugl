@@ -49,6 +49,9 @@
 #ifndef FRUGL_RT_H
 #define FRUGL_RT_H
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1196,6 +1199,14 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
     return sum;
 }
 
+#if defined(__AVX2__)
+/* Eight codes of q8 as floats. */
+static inline __m256 frugl_q8_floats(const int8_t *q)
+{
+    return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *)q)));
+}
+#endif
+
 /* The dot product of the k values of op(A) row i and op(B) column j, for
  * B in q8 or q4. If A's rows and B's rows as stored run along k, each
  * block of B adds the products of its codes in FRUGL_QBLOCK / 2 partial
@@ -1213,6 +1224,29 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
         acc[r] = 0.0f;
     if (sa == 1 && sb == 1) {
         const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
+#if defined(__AVX2__) && FRUGL_QBLOCK == 32
+        /* The blocks of q8 as below, with the partial sums in two
+         * registers: the same products and sums in the same order, so the
+         * same bits. GCC 13 kept them in memory and took 1.7 times as
+         * long. */
+        if (!g->q4) {
+            const int8_t *q = (const int8_t *)g->bq + b0;
+            __m256 lo = _mm256_setzero_ps(), hi = _mm256_setzero_ps();
+            for (; l + 32 <= g->k; l += 32, a += 32, q += 32) {
+                __m256 scale = _mm256_set1_ps(frugl_bf16_load(*s++));
+                __m256 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
+                __m256 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
+                __m256 p0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a), w0),
+                                          _mm256_mul_ps(_mm256_loadu_ps(a + 16), w2));
+                __m256 p1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a + 8), w1),
+                                          _mm256_mul_ps(_mm256_loadu_ps(a + 24), w3));
+                lo = _mm256_add_ps(lo, _mm256_mul_ps(p0, scale));
+                hi = _mm256_add_ps(hi, _mm256_mul_ps(p1, scale));
+            }
+            _mm256_storeu_ps(acc, lo);
+            _mm256_storeu_ps(acc + 8, hi);
+        }
+#endif
         for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK, a += FRUGL_QBLOCK) {
             float p[H], scale = frugl_bf16_load(*s++);
             if (g->q4) {
