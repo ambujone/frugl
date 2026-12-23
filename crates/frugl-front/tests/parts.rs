@@ -59,6 +59,30 @@ fn a_copied_part_computes_the_same() {
     }
 }
 
+/// Errors and times name lines that the user can change.
+#[test]
+fn the_ops_of_a_part_belong_to_the_call() {
+    let calls = [
+        ("linear", "linear(x, w)"),
+        ("norm", "norm(x, w)"),
+        ("gelu", "gelu(x)"),
+        ("attention", "attention(q, k, v, 2)"),
+    ];
+    for (name, call) in calls {
+        let g = compile_fn(USES, &format!("use_{name}")).unwrap().graph;
+        let at = USES.find(call).unwrap() as u32;
+        let own = |n: &&frugl_ir::Node| !n.args.is_empty();
+        for n in g.nodes.iter().filter(own) {
+            assert_eq!(n.origin.span.unwrap().lo, at, "{name}: {:?}", n.op);
+        }
+    }
+    let step = compile(USES).unwrap().step.unwrap().graph;
+    let at = USES.find("AdamW(lr").unwrap() as u32;
+    let spans = step.nodes.iter().filter_map(|n| n.origin.span);
+    assert!(spans.clone().any(|s| s.lo == at));
+    assert!(spans.into_iter().all(|s| (s.hi as usize) <= USES.len()));
+}
+
 #[test]
 fn a_function_of_the_program_wins() {
     let own = "fn gelu[..S](x: f32[..S]) -> f32[..S] { return x * 2.0; }\n";
