@@ -200,7 +200,8 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
                 ParamSource::Slice { parent, .. } => parent as usize,
                 ParamSource::Init(_) => p as usize,
             };
-            view[i] = Some((root, node.ty.rank() - 1));
+            // A scalar has no last dim.
+            view[i] = node.ty.rank().checked_sub(1).map(|at| (root, at));
             continue;
         }
         for (k, a) in node.args.iter().enumerate() {
@@ -242,6 +243,24 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
 mod tests {
     use super::*;
     use frugl_autodiff::{StepOptions, Template, build_template_step_with};
+
+    #[test]
+    fn a_scalar_param_is_not_quantized() {
+        let g = frugl_ir::text::parse(
+            "param w: f32[2,32] = zeros\n\
+             param b: f32[] = zeros\n\
+             input x: f32[4,32]\n\
+             %w = param(w) : f32[2,32]\n\
+             %b = param(b) : f32[]\n\
+             %x = input(x) : f32[4,32]\n\
+             %y = matmul(%x, %w, tb) : f32[4,2]\n\
+             %c = broadcast(%b) : f32[4,2]\n\
+             %z = add(%y, %c) : f32[4,2]\n\
+             output z = %z\n",
+        )
+        .unwrap();
+        assert_eq!(quantizable(&g, false), [true, false]);
+    }
 
     /// A frozen param stored in bf16 is read as f32 through a cast that
     /// the scheduler makes a view of it. Storing activations in bf16 must
