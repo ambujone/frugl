@@ -1141,6 +1141,78 @@ fn builds_in_new_folders_of_this_user() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A step in the cache starts without the probe for a CBLAS library, which
+/// runs `cc` several times: the cache remembers the library that the first
+/// run found. A remembered library that is not the one this machine has
+/// costs a probe and is replaced.
+#[cfg(unix)]
+#[test]
+fn a_cached_step_starts_without_the_blas_probe() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-probe-{}", std::process::id()));
+    let (cache, log) = (dir.join("cache"), dir.join("log"));
+    // Logs what each compiler is asked and runs the real one.
+    fake_program(
+        &dir.join("bin"),
+        CC,
+        &format!(r#"echo "$*" >> "$LOG"; PATH="$REAL_PATH"; exec {CC} "$@""#),
+    );
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    // The lines that a run prints without its times and what `cc` ran for.
+    let train = || {
+        let _ = std::fs::remove_file(&log);
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--steps", "2", "--sample", "0"])
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("LOG", &log)
+            .env("XDG_CACHE_HOME", &cache)
+            .env_remove("FRUGL_BLAS")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let losses: Vec<String> = (stdout.lines().skip_while(|l| !l.starts_with("step")))
+            .take(3)
+            .map(String::from)
+            .collect();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<String> = calls.lines().map(String::from).collect();
+        (stdout, losses, calls)
+    };
+    let (first, losses, calls) = train();
+    assert!(first.contains("C step compiled"), "{first}");
+    assert!(calls.iter().any(|c| c.contains("probe.c")), "{calls:?}");
+    let note = cache.join("frugl/blas-auto");
+    let Ok(found) = std::fs::read_to_string(&note) else {
+        // This machine has no CBLAS library, so every run looks for one.
+        assert!(tools::cblas().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    };
+    let (again, same, calls) = train();
+    assert!(again.contains("C step loaded"), "{again}");
+    assert_eq!(same, losses);
+    assert_eq!(calls, ["--version"]);
+
+    std::fs::write(&note, "frugl_no_such_blas\n\n\n").unwrap();
+    let (again, same, calls) = train();
+    assert!(again.contains("C step loaded"), "{again}");
+    assert_eq!(same, losses);
+    assert!(calls.iter().any(|c| c.contains("probe.c")), "{calls:?}");
+    assert!(
+        !calls.iter().any(|c| c.contains("frugl_train_step")),
+        "{calls:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), found);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train --log` writes a JSON line for every step, with the numbers
 /// that the run prints, and the held-out loss of the steps it evaluated.
 #[test]

@@ -303,7 +303,10 @@ as `restrict` pointers, so the compiler knows that they are apart. `frugl_sgemm`
 and OpenBLAS on Linux when it is installed. Otherwise it runs a portable
 GEMM. `frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
 the library in `~/.cache/frugl` and loads it with `dlopen`
-(`crates/frugl-train/src/native.rs`). The functions of a step are split
+(`crates/frugl-train/src/native.rs`). Finding OpenBLAS runs `cc` a few
+times, so the cache also remembers the library that was found. A step in
+the cache that still loads with it starts without `cc`, and a step that
+has to compile looks for the library again. The functions of a step are split
 into files of at least 64 KB of C, or 512 KB for Metal and CUDA, which
 compile at the same time, one `cc` per performance core and at most 6
 (`FRUGL_JOBS` sets how many). One more `cc` links them into the library.

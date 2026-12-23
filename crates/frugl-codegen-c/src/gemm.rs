@@ -11,8 +11,8 @@
 //! must not start threads under it. The probe also finds the function
 //! that sets the library to one thread, which the pool then calls.
 
-use crate::{CC, new_temp_dir};
-use std::path::Path;
+use crate::{CC, create_private_dir_all, new_temp_dir};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -68,6 +68,28 @@ impl LibThreads {
             LibThreads::Blis => "-DFRUGL_CBLAS_BLIS",
         }
     }
+
+    /// The name in the file of [`GemmLib::remember`].
+    fn name(self) -> &'static str {
+        match self {
+            LibThreads::OpenBlas => "openblas",
+            LibThreads::Blis => "blis",
+        }
+    }
+}
+
+/// Whether `name` can follow `-l`: no spaces and nothing a shell or `cc`
+/// reads as more than a name.
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "_-.+".contains(c))
+}
+
+/// The answer of this process, which [`GemmLib::from_env`] finds once.
+static FOUND: OnceLock<Result<GemmLib, String>> = OnceLock::new();
+
+/// The value of `FRUGL_BLAS`.
+fn request() -> String {
+    std::env::var(BLAS_VAR).unwrap_or_default()
 }
 
 /// A CBLAS library that the probe linked and ran with.
@@ -96,13 +118,93 @@ impl GemmLib {
     /// The GEMM for this machine, or the one `FRUGL_BLAS` names. Fails if
     /// that one cannot be used. The answer is found once per process.
     pub fn from_env() -> Result<GemmLib, String> {
-        static FOUND: OnceLock<Result<GemmLib, String>> = OnceLock::new();
         FOUND
             .get_or_init(|| {
-                let request = std::env::var(BLAS_VAR).unwrap_or_default();
+                let request = request();
                 GemmLib::find(&request).map_err(|e| format!("{BLAS_VAR}={request}: {e}"))
             })
             .clone()
+    }
+
+    /// The CBLAS library that [`GemmLib::from_env`] found in an earlier
+    /// run that called [`GemmLib::remember`] with `dir`, without the
+    /// probe, which runs `cc` several times. The library may be gone since
+    /// then or another may come first now, so this is only good to find a
+    /// model that was compiled with it and still loads. Compile with the
+    /// answer of [`GemmLib::from_env`].
+    pub fn remembered(dir: &Path) -> Option<GemmLib> {
+        match FOUND.get() {
+            Some(found) => found
+                .clone()
+                .ok()
+                .filter(|f| matches!(f, GemmLib::Cblas(_))),
+            None => GemmLib::recall(dir, &request()),
+        }
+    }
+
+    /// Keeps this answer of [`GemmLib::from_env`] in `dir` for
+    /// [`GemmLib::remembered`]. Only a CBLAS library is kept: a run that
+    /// found none probes again, so it finds one that is installed later.
+    pub fn remember(&self, dir: &Path) {
+        self.keep(dir, &request());
+    }
+
+    /// The file in `dir` with the answer to `request`.
+    fn note(dir: &Path, request: &str) -> Option<PathBuf> {
+        match request {
+            "" | "auto" => Some(dir.join("blas-auto")),
+            name if is_name(name) => Some(dir.join(format!("blas-{name}"))),
+            _ => None,
+        }
+    }
+
+    fn recall(dir: &Path, request: &str) -> Option<GemmLib> {
+        let text = std::fs::read_to_string(GemmLib::note(dir, request)?).ok()?;
+        let mut lines = text.lines();
+        let (name, lib_dir, threads) = (lines.next()?, lines.next()?, lines.next()?);
+        let threads = match threads {
+            "" => None,
+            t => Some(
+                [LibThreads::OpenBlas, LibThreads::Blis]
+                    .into_iter()
+                    .find(|l| l.name() == t)?,
+            ),
+        };
+        (is_name(name) && lines.next().is_none()).then(|| {
+            GemmLib::Cblas(Cblas {
+                name: name.to_string(),
+                dir: Some(lib_dir.to_string()).filter(|d| !d.is_empty()),
+                threads,
+            })
+        })
+    }
+
+    fn keep(&self, dir: &Path, request: &str) {
+        let Some(note) = GemmLib::note(dir, request) else {
+            return;
+        };
+        let GemmLib::Cblas(lib) = self else {
+            let _ = std::fs::remove_file(&note);
+            return;
+        };
+        if GemmLib::recall(dir, request).as_ref() == Some(self) {
+            return;
+        }
+        let text = format!(
+            "{}\n{}\n{}\n",
+            lib.name,
+            lib.dir.as_deref().unwrap_or(""),
+            lib.threads.map_or("", LibThreads::name)
+        );
+        // Write, then rename, so that no run reads half an answer. The
+        // answer only saves time, so a failure to keep it is not an error.
+        let part = note.with_extension(format!("part{}", std::process::id()));
+        if create_private_dir_all(dir).is_ok()
+            && std::fs::write(&part, text).is_ok()
+            && std::fs::rename(&part, &note).is_err()
+        {
+            let _ = std::fs::remove_file(&part);
+        }
     }
 
     /// The GEMM that `request`, a value of `FRUGL_BLAS`, asks for.
@@ -117,8 +219,7 @@ impl GemmLib {
             "accelerate" if cfg!(target_os = "macos") => Ok(GemmLib::Accelerate),
             "accelerate" => Err("Accelerate needs macOS".into()),
             name => {
-                let ok = |c: char| c.is_ascii_alphanumeric() || "_-.+".contains(c);
-                if !name.chars().all(ok) {
+                if !is_name(name) {
                     return Err(
                         "expected auto, portable, accelerate or a library name such as openblas"
                             .into(),
@@ -270,6 +371,47 @@ mod tests {
                 "-lopenblas"
             ]
         );
+    }
+
+    /// A CBLAS library that one run found is what the next run remembers,
+    /// each request has its own answer and an answer without a library
+    /// forgets the one before.
+    #[test]
+    fn a_found_library_is_remembered_until_none_is_found() {
+        let dir = new_temp_dir("remember").unwrap();
+        let cache = dir.join("cache");
+        assert_eq!(GemmLib::recall(&cache, "auto"), None);
+        let libs = [
+            (Some("/opt/lib"), Some(LibThreads::OpenBlas)),
+            (None, Some(LibThreads::Blis)),
+            (None, None),
+        ];
+        for (lib_dir, threads) in libs {
+            let lib = GemmLib::Cblas(Cblas {
+                name: "openblas".into(),
+                dir: lib_dir.map(String::from),
+                threads,
+            });
+            lib.keep(&cache, "auto");
+            assert_eq!(GemmLib::recall(&cache, "auto"), Some(lib.clone()));
+            assert_eq!(GemmLib::recall(&cache, ""), Some(lib));
+            assert_eq!(GemmLib::recall(&cache, "blis"), None);
+        }
+        GemmLib::Portable.keep(&cache, "auto");
+        assert_eq!(GemmLib::recall(&cache, "auto"), None);
+        // A file that is not an answer is none.
+        for text in [
+            "",
+            "openblas\n",
+            "open blas\n\n\n",
+            "openblas\n\nmkl\n",
+            "a\n\n\nb\n",
+        ] {
+            std::fs::write(cache.join("blas-auto"), text).unwrap();
+            assert_eq!(GemmLib::recall(&cache, "auto"), None, "{text:?}");
+        }
+        assert_eq!(GemmLib::recall(&cache, "-L/x -lopenblas"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A library that does not exist is an error when asked for by name

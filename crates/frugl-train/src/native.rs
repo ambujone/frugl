@@ -1770,21 +1770,103 @@ fn load<'p>(
     models: impl Iterator<Item = (&'static str, &'p KernelProgram, &'p Layout)>,
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
-    let mut files = Vec::new();
-    let mut names = Vec::new();
+    let models: Vec<_> = models.collect();
+    let names: Vec<_> = models.iter().map(|m| m.0).collect();
     // The C of a CUDA step runs no GEMM.
-    let gemm_lib = if opts.portable_gemm || device == Device::Cuda {
+    let portable = opts.portable_gemm || device == Device::Cuda;
+    // Finding the CBLAS library runs `cc` several times, which takes longer
+    // than everything else that a step in the cache needs. A step that was
+    // compiled with the library an earlier run found, and that still loads
+    // with it, needs no other answer.
+    let remembered = (opts.cache.as_deref())
+        .filter(|_| !portable)
+        .and_then(GemmLib::remembered);
+    if let (Some(gemm_lib), Some(dir)) = (remembered, &opts.cache) {
+        let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
+        let key = sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags)?.key;
+        let path = kept(dir, key);
+        if path.exists()
+            && let Ok(mut lib) = Library::open(&path)
+        {
+            sys::touch(&path);
+            lib.find_pools(&names);
+            return Ok((lib, true, gemm_lib));
+        }
+    }
+    let gemm_lib = if portable {
         GemmLib::Portable
     } else {
-        GemmLib::from_env()?
+        let found = GemmLib::from_env()?;
+        if let Some(dir) = &opts.cache {
+            found.remember(dir);
+        }
+        found
     };
-    let gemm = if gemm_lib == GemmLib::Portable {
+    let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
+    let Sources { files, mut cc, key } =
+        sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags)?;
+    let kept = opts.cache.as_ref().map(|d| kept(d, key));
+    let (mut lib, cached) = match kept {
+        Some(path) if path.exists() => {
+            // Mark it as used, so that pruning keeps it longer.
+            sys::touch(&path);
+            (Library::open(&path)?, true)
+        }
+        kept => {
+            compiling();
+            let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
+                if !cc.halves {
+                    return Err(e);
+                }
+                eprintln!(
+                    "note: the host code did not compile next to the kernels, so one nvcc \
+                     compiles both now, which takes longer. The error was: {e}"
+                );
+                cc.halves = false;
+                compile(&files, &cc, kept.as_deref())
+            })?;
+            if let Some(dir) = &opts.cache {
+                prune(dir, CACHE_KEEP);
+            }
+            (lib, false)
+        }
+    };
+    lib.find_pools(&names);
+    Ok((lib, cached, gemm_lib))
+}
+
+/// Where the cache `dir` keeps the step with the key `key`.
+fn kept(dir: &Path, key: u64) -> PathBuf {
+    dir.join(format!("step-{key:016x}.so"))
+}
+
+/// What a library of models compiles from.
+struct Sources<'a> {
+    /// The name and text of each file.
+    files: Vec<(String, String)>,
+    cc: Compiler<'a>,
+    /// A hash of the compiler, its flags and the files, which names the
+    /// library in the cache.
+    key: u64,
+}
+
+/// The files of `models` for `device` with the GEMM `gemm_lib`, whose
+/// compile and link flags are `gemm_flags`, and the compiler for them.
+fn sources<'a>(
+    opts: &COptions,
+    device: Device,
+    f16_matmuls: bool,
+    models: &[(&'static str, &KernelProgram, &Layout)],
+    gemm_lib: &GemmLib,
+    gemm_flags: &'a (Vec<String>, Vec<String>),
+) -> Result<Sources<'a>, String> {
+    let mut files = Vec::new();
+    let gemm = if *gemm_lib == GemmLib::Portable {
         GemmKernel::Reference
     } else {
         opts.gpu_gemm
     };
-    for (name, p, layout) in models {
-        names.push(name);
+    for &(name, p, layout) in models {
         let opts = Options {
             name: name.to_string(),
             emit_main: false,
@@ -1807,8 +1889,8 @@ fn load<'p>(
             }
         }
     }
-    let (gemm_compile, gemm_link) = (gemm_lib.compile_flags(), gemm_lib.link_flags());
-    let mut cc = if device == Device::Cuda {
+    let (gemm_compile, gemm_link) = gemm_flags;
+    let cc = if device == Device::Cuda {
         Compiler {
             program: "nvcc",
             first: &[],
@@ -1860,37 +1942,11 @@ fn load<'p>(
         key.write(name.as_bytes());
         key.write(text.as_bytes());
     }
-    let kept = opts
-        .cache
-        .as_ref()
-        .map(|d| d.join(format!("step-{:016x}.so", key.0)));
-    let (mut lib, cached) = match kept {
-        Some(path) if path.exists() => {
-            // Mark it as used, so that pruning keeps it longer.
-            sys::touch(&path);
-            (Library::open(&path)?, true)
-        }
-        kept => {
-            compiling();
-            let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
-                if !cc.halves {
-                    return Err(e);
-                }
-                eprintln!(
-                    "note: the host code did not compile next to the kernels, so one nvcc \
-                     compiles both now, which takes longer. The error was: {e}"
-                );
-                cc.halves = false;
-                compile(&files, &cc, kept.as_deref())
-            })?;
-            if let Some(dir) = &opts.cache {
-                prune(dir, CACHE_KEEP);
-            }
-            (lib, false)
-        }
-    };
-    lib.find_pools(&names);
-    Ok((lib, cached, gemm_lib))
+    Ok(Sources {
+        files,
+        cc,
+        key: key.0,
+    })
 }
 
 /// Places the params of program `p`, which are the first persistent
