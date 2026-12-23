@@ -946,6 +946,25 @@ mod tests {
         assert_eq!(f32s(&v.3), [0.1, 0.2, 0.3, 0.4, 1e10]);
     }
 
+    /// A tokenizer that ends each text with its end token says so.
+    #[test]
+    fn the_end_token_after_a_text_is_kept() {
+        let dir = model_dir("ends", LLAMA);
+        let post = r#"{"post_processor": {"type": "TemplateProcessing", "single": [
+            {"Sequence": {"id": "A", "type_id": 0}},
+            {"SpecialToken": {"id": "<|im_end|>", "type_id": 0}}], "pair": [],
+            "special_tokens": {"<|im_end|>": {"id": "<|im_end|>", "ids": [6],
+            "tokens": ["<|im_end|>"]}}},"#;
+        let path = dir.join("tokenizer.json");
+        std::fs::write(&path, TOKENIZER.replacen('{', post, 1)).unwrap();
+        let tk = Tokenizer::read(&path).unwrap();
+        let config = Json::parse(LLAMA.as_bytes()).unwrap();
+        let meta = tokenizer_meta(&model(&config).unwrap(), &tk, &path, &config).unwrap();
+        let adds = |key: &str| meta.contains(&(format!("tokenizer.ggml.{key}"), Value::Bool(true)));
+        assert!(adds("add_eos_token") && !adds("add_bos_token"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Gemma 3 27B scales its attention scores by the channels of a head
     /// that the hidden size gives and not by `head_dim`.
     #[test]
@@ -1155,6 +1174,7 @@ mod tests {
                 .any(|m| m.0 == "tokenizer.ggml.padding_token_id")
         );
         assert_eq!(f.get("tokenizer.ggml.add_bos_token"), &Value::Bool(false));
+        assert_eq!(f.get("tokenizer.ggml.add_eos_token"), &Value::Bool(false));
         assert_eq!(
             f.get("tokenizer.chat_template"),
             &Value::Str("{{ messages }}".into())
