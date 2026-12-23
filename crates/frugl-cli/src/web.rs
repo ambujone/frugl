@@ -156,13 +156,14 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
     let [batch, context] = t.shape;
     t.set_kv(m, context, DType::F32)?;
     // The model that reads one row, or the whole forward graph where that
-    // cannot be made. Its scores then have a row for each token.
-    let (reader, per_token) = match &t.kv {
-        Ok(kv) => (kv.prefill.clone(), false),
+    // cannot be made. Its scores then have a row for each token, and those of
+    // the next token are `stride` rows further.
+    let (reader, stride) = match &t.kv {
+        Ok(kv) => (kv.prefill.clone(), 0),
         Err(_) => {
             let mut g = t.fwd.clone();
             g.outputs.retain(|o| o.name == "logits");
-            (g, true)
+            (g, t.logits_stride()?)
         }
     };
     // Both models store a frozen param in the same way.
@@ -252,7 +253,7 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
         ("MASKED", (masked as u8).to_string()),
         ("PARAMS", params.to_string()),
         ("SCORES", scores.expect("the logits").to_string()),
-        ("SCORES_PER_TOKEN", (per_token as u8).to_string()),
+        ("SCORES_STRIDE", stride.to_string()),
         ("STEP_INPUTS", step_inputs),
         ("STEP_SCALARS", scalars.join(", ")),
         ("PREDICT_INPUTS", inputs(&reader.graph)?),

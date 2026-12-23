@@ -207,6 +207,13 @@ impl Trainer {
         check_logits(&self.fwd, &self.kv)
     }
 
+    /// How many rows lie between the logits of a token and those of the next
+    /// in the output of [`Trainer::fwd`], for a program that runs it to
+    /// predict. Fails if the logits do not give the next token.
+    pub fn logits_stride(&self) -> Result<usize, String> {
+        stride(&self.fwd)
+    }
+
     /// The tokens sampling starts from, and what turns the tokens it draws
     /// into text.
     fn start(&self, s: &Sampling) -> Result<(Vec<u32>, Text<'_>), String> {

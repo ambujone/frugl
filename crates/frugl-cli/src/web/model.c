@@ -71,7 +71,7 @@ const float *EXPORT(predict)(int n)
     predict_step_v(m, inputs, scalars);
     if (predict_error(m) != FRUGL_OK)
         return NULL;
-    return (const float *)predict_output(m, SCORES) + (SCORES_PER_TOKEN ? (n - 1) * CLASSES : 0);
+    return (const float *)predict_output(m, SCORES) + (n - 1) * SCORES_STRIDE * CLASSES;
 }
 
 /* The pieces of a saved model, in order: what program it is from, the run,
