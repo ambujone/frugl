@@ -70,7 +70,136 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
         t.span.lo += at;
         t.span.hi += at;
     }
-    Parser::new(toks).program()
+    Parser::new(toks.clone()).program().map_err(|mut d| {
+        floor_division(src, at, &toks, &mut d);
+        d
+    })
+}
+
+/// Says what to write for the error `d` that a `//` of Python gives, as in
+/// `if L // 2 == 0 {`: frugl reads the rest of the line as a comment and
+/// fails at the next token or where the `;` belongs.
+fn floor_division(src: &str, at: u32, toks: &[Token], d: &mut Diagnostic) {
+    let text = |s: Span| &src[(s.lo - at) as usize..(s.hi - at) as usize];
+    for (i, pair) in toks.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        if d.span.lo != a.span.hi && d.span.lo != b.span.lo {
+            continue;
+        }
+        let gap = text(Span {
+            lo: a.span.hi,
+            hi: b.span.lo,
+        });
+        let line = gap.split('\n').next().unwrap_or("");
+        let Some(slash) = line.find("//") else {
+            continue;
+        };
+        let rest = line[slash + 2..].trim();
+        let word: String = (rest.chars())
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let value = matches!(a.tok, Tok::Ident(_) | Tok::Int(_) | Tok::Punct(")" | "]"));
+        if !(value && divides(rest)) {
+            continue;
+        }
+        let fix = match operand(toks, i) {
+            Some(start) if !word.is_empty() && plain(&rest[word.len()..]) => {
+                let x = text(Span {
+                    lo: toks[start].span.lo,
+                    hi: a.span.hi,
+                });
+                format!("floor({x} / {word})")
+            }
+            _ => "floor(a / b)".to_string(),
+        };
+        let lo = a.span.hi + slash as u32;
+        *d = Diagnostic::new(
+            Span { lo, hi: lo + 2 },
+            format!("`//` starts a comment in frugl, to divide and round down write `{fix}`"),
+        );
+        return;
+    }
+}
+
+/// Whether the comment `rest` after a `//` reads as the rest of a division:
+/// a number, a name or a bracket and then an operator or the end, as in
+/// `2 == 0 {` or `(L + 1);`, but not words such as `each layer {`.
+fn divides(rest: &str) -> bool {
+    let after = match rest.strip_prefix('(') {
+        Some(inner) => {
+            let mut depth = 1;
+            let close = inner.find(|c| {
+                depth += (c == '(') as i32 - (c == ')') as i32;
+                depth == 0
+            });
+            match close {
+                Some(k) => &inner[k + 1..],
+                None => return false,
+            }
+        }
+        None => {
+            let word =
+                rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+            if word.len() == rest.len() {
+                return false;
+            }
+            // A word alone could be a note, a number alone is code.
+            if word.trim().is_empty() {
+                return rest.parse::<f64>().is_ok();
+            }
+            word
+        }
+    };
+    let next = after.trim_start();
+    next.is_empty() || !next.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '"')
+}
+
+/// Where the left operand of a `//` after `toks[end]` starts, if Python
+/// divides that operand alone: `L // 2` and `(L + 1) // 2`, but not the
+/// `L` of `2 * L // 2` or of `-L // 2`.
+fn operand(toks: &[Token], end: usize) -> Option<usize> {
+    let mut start = end;
+    match &toks[end].tok {
+        Tok::Ident(_) | Tok::Int(_) => {}
+        Tok::Punct(")") => {
+            let mut depth = 0;
+            loop {
+                match &toks[start].tok {
+                    Tok::Punct(")") => depth += 1,
+                    Tok::Punct("(") => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                start = start.checked_sub(1)?;
+            }
+            // `f(x) // 2` divides the call.
+            if start > 0 && matches!(toks[start - 1].tok, Tok::Ident(_)) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let before = start.checked_sub(1).map(|k| &toks[k].tok);
+    let tighter = matches!(
+        before,
+        Some(Tok::Punct("*" | "/" | "%" | "@" | "**" | "." | "-"))
+    );
+    let binary_minus = matches!(before, Some(Tok::Punct("-")))
+        && start >= 2
+        && matches!(
+            toks[start - 2].tok,
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Punct(")" | "]")
+        );
+    (!tighter || binary_minus).then_some(start)
+}
+
+/// Whether the right operand of a `//` ends after its first word, as in
+/// `L // 2 == 0`, and not in `L // 2 ** 2`.
+fn plain(after: &str) -> bool {
+    let after = after.trim_start();
+    !(after.starts_with("**") || after.starts_with(['[', '(', '.']))
 }
 
 /// The statements that give `name` the value `a` where `cond` holds and `b`
@@ -118,11 +247,14 @@ pub(crate) fn recover(src: &str) -> (Program, Vec<Diagnostic>) {
             return (Program { items: Vec::new() }, errors);
         }
     };
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(toks.clone());
     p.errors = Some(errors);
     p.bounded = true;
     let program = p.program().expect("the errors are kept");
     let mut errors = p.errors.take().unwrap_or_default();
+    for d in &mut errors {
+        floor_division(&text, 0, &toks, d);
+    }
     let line = |d: &Diagnostic| src[..d.span.lo as usize].matches('\n').count();
     let mut lines = HashSet::new();
     errors.retain(|d| lines.insert(line(d)));
@@ -952,8 +1084,11 @@ impl Parser {
             StmtKind::Assign { name, value }
         } else if self.eat_kw("if") {
             self.if_rest()?
-        } else if let (Tok::Ident(x), Tok::Punct(op @ ("+" | "-" | "*" | "/")), Tok::Punct("=")) =
-            (self.peek(), self.peek_at(1), self.peek_at(2))
+        } else if let (
+            Tok::Ident(x),
+            Tok::Punct(op @ ("+" | "-" | "*" | "/" | "%")),
+            Tok::Punct("="),
+        ) = (self.peek(), self.peek_at(1), self.peek_at(2))
         {
             let sp = self.toks[self.pos + 1]
                 .span
