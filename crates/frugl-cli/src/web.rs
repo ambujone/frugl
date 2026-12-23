@@ -403,7 +403,9 @@ impl Compiler {
         }
         c.args(["-ffreestanding", "-fno-math-errno", "-ffp-contract=off"]);
         c.args(["-w", "-I.", "-DFRUGL_GEMM_PORTABLE", "-DFRUGL_MR=4"]);
-        c.args(["-DFRUGL_NO_THREADS", "-nostdlib", "-Wl,--no-entry"]);
+        // The exp of libc.h is code, so 16 of them at a time use SIMD.
+        c.args(["-DFRUGL_CHUNK=16", "-DFRUGL_NO_THREADS"]);
+        c.args(["-nostdlib", "-Wl,--no-entry"]);
         c.args(["-Wl,--strip-all", "-Wl,-z,stack-size=1048576"]);
         c.args(sources).args(["-o", out]);
         let failed = |why: &str| format!("`{}` cannot compile the C: {why}", self.0[0]);
