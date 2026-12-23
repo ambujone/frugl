@@ -32,6 +32,7 @@ mod grpo;
 mod guide;
 mod hf;
 pub mod json;
+mod kernels;
 mod kv;
 mod learned;
 mod lora;
