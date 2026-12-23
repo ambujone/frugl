@@ -947,6 +947,51 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The loss of DPO also reads the model before training, with the same
+/// weights and without LoRA. The logits and the merge are those of the model
+/// that trains, whichever comes first in the loss.
+#[test]
+fn lora_merges_next_to_a_reference_model() {
+    let dir = temp_dir("reference");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let path = dir.join("merged.safetensors");
+    let update = " + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0";
+    let forward = &LORA[LORA.find("fn forward").unwrap()..LORA.find("optimizer").unwrap()];
+    let reference = forward
+        .replace("fn forward", "fn reference")
+        .replace(update, "");
+    let loss = |f: &str| format!("mean(cross_entropy({f}(model, batch.idx), batch.tgt))");
+    let merged = |edits: &[(&str, &str)]| {
+        let t = edited(&dir, LORA, edits).unwrap();
+        let p = params(&t, 0);
+        let lines = t.write_merged(&p, &path, false).unwrap();
+        let start = RunOptions {
+            from: Some(p),
+            ..RunOptions::new(0, 0)
+        };
+        let batch = Batch {
+            idx: vec![3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0],
+            tgt: vec![0.0; 8],
+            mask: None,
+            adv: None,
+        };
+        let env = t.start_env::<f64>(start).unwrap();
+        let logits = t.forward(&env, &batch).unwrap().1;
+        (lines, std::fs::read(&path).unwrap(), logits)
+    };
+    let want = merged(&[]);
+    let (tuned, before) = (loss("forward"), loss("reference"));
+    let functions = format!("{reference}optimizer SGD");
+    for new in [
+        format!("{tuned} - {before}"),
+        format!("-{before} + {tuned}"),
+    ] {
+        let got = merged(&[("optimizer SGD", &functions), (&tuned, &new)]);
+        assert!(got == want, "{new}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn lora_is_not_merged_where_that_changes_the_model() {
     let dir = temp_dir("nomerge");

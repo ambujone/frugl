@@ -93,7 +93,7 @@ use frugl_autodiff::{
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
+use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, dropout};
 use frugl_plan::{quantizable, store_params};
 use frugl_sched::Target;
 use pictures::Shown;
@@ -212,21 +212,45 @@ pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, 
         .collect()
 }
 
-/// The forward graph that evaluation and sampling run: `graph` without
-/// dropout, with the logits that its loss reads as the output [`LOGITS`].
+/// Whether each node of `g` is one that `from` needs, or one of `from`.
+pub(crate) fn needed(g: &Graph, from: &[NodeId]) -> Vec<bool> {
+    let mut needed = vec![false; g.nodes.len()];
+    for n in from {
+        needed[n.index()] = true;
+    }
+    for (i, n) in g.nodes.iter().enumerate().rev() {
+        if needed[i] {
+            n.args.iter().for_each(|a| needed[a.index()] = true);
+        }
+    }
+    needed
+}
+
+/// The forward graph that evaluation and sampling run: that of `module`
+/// without dropout, with the logits that its loss reads as the output [`LOGITS`].
 /// Also gives the number of classes of the loss and the graphs of [`Kv`],
 /// or why there are none. The prefill reads `chunk` tokens at once, or
 /// [`prefill_chunk`] of the context, and the cache stores its values as
 /// `cache`.
 fn forward_model(
-    graph: &Graph,
+    module: &Module,
     chunk: Option<usize>,
     cache: DType,
 ) -> Result<(Graph, usize, Result<Kv, String>), String> {
-    let mut fwd = graph.eval_mode();
+    let mut fwd = module.graph.eval_mode();
     let [b, t] = sample::context(&fwd);
     // Of the losses with the fewest classes, the first that reads the logits
-    // of every token, as sampling does.
+    // of every token, as sampling does, of a model that trains. The logits
+    // of a reference model, as in DPO, read only frozen params.
+    let frozen = module.train.as_ref().map_or(&[][..], |t| &t.frozen);
+    let trains = |logits: NodeId| {
+        let trained = |op: &Op| match *op {
+            Op::Param(p) => !frozen.contains(&fwd.params[p as usize].name),
+            _ => false,
+        };
+        let needed = needed(&fwd, &[logits]);
+        (fwd.nodes.iter().zip(needed)).any(|(n, needed)| needed && trained(&n.op))
+    };
     let (logits, classes) = fwd
         .nodes
         .iter()
@@ -234,7 +258,7 @@ fn forward_model(
             Op::SoftmaxXent { classes } => Some((n.args[0], classes)),
             _ => None,
         })
-        .min_by_key(|&(n, classes)| (classes, sample::rows(fwd.ty(n)) != b * t))
+        .min_by_key(|&(n, classes)| (classes, sample::rows(fwd.ty(n)) != b * t, !trains(n)))
         .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
     if fwd.outputs.iter().any(|o| o.name == LOGITS) {
         return Err(format!(
@@ -693,7 +717,7 @@ impl Trainer {
     /// values as `cache`, as [`plan_sampling_by`] plans it. The logits do
     /// not depend on the chunk.
     pub fn set_kv(&mut self, module: &Module, chunk: usize, cache: DType) -> Result<(), String> {
-        self.kv = forward_model(&module.graph, Some(chunk), cache)?.2;
+        self.kv = forward_model(module, Some(chunk), cache)?.2;
         Ok(())
     }
 
@@ -744,7 +768,7 @@ impl Trainer {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
-        let (fwd, classes, kv) = forward_model(&module.graph, None, DType::F32)?;
+        let (fwd, classes, kv) = forward_model(module, None, DType::F32)?;
         // The models that evaluate and sample read the step's params, so
         // every graph stores each frozen param in the same dtype.
         let mut graphs = vec![&step, &fwd];
