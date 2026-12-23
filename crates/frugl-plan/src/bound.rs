@@ -4,7 +4,7 @@
 use crate::live::aligned;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_sched::{Target, own_buffers};
+use frugl_sched::{Target, by_frozen, own_buffers};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan.
@@ -28,8 +28,8 @@ pub(crate) struct Bound {
     /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
     /// value.
     copied: Vec<bool>,
-    /// Whether kernels may store an f32 value of the forward pass in f16.
-    half: bool,
+    /// Whether kernels may store the f32 value of a forward node in f16.
+    half: Vec<bool>,
 }
 
 impl Bound {
@@ -59,12 +59,16 @@ impl Bound {
                 own && !matches!(n.op, Op::Gather { .. }) && !(target.cuda() && by_gemm)
             })
             .collect();
+        let mut half = vec![matches!(target, Target::CudaF16 { .. }); g.nodes.len()];
+        if target.cuda() {
+            by_frozen(&g).for_each(|x| half[x] = true);
+        }
         Bound {
             node,
             forward: forward(&g),
             own,
             copied,
-            half: matches!(target, Target::CudaF16 { .. }),
+            half,
             g,
         }
     }
@@ -115,10 +119,10 @@ impl Bound {
                 false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
             };
             if buffer && last[i] > time {
-                let forward = self.forward[i] && !copy && node.ty.dtype == DType::F32;
+                let forward = self.forward[i] && node.ty.dtype == DType::F32;
                 let dtype = match activations {
-                    Some(d) if forward => d,
-                    None if forward && self.half => DType::F16,
+                    Some(d) if forward && !copy => d,
+                    _ if forward && self.half[i] => DType::F16,
                     _ => node.ty.dtype,
                 };
                 let bytes = aligned(dtype.bytes(node.ty.elems())) as i128;

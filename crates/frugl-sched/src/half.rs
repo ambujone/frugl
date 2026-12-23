@@ -41,7 +41,7 @@ pub const F16_PRODUCTS: usize = 1 << 27;
 
 /// The most rows of C of a GEMM that the CUDA backend may run as
 /// matrix-vector products, which read both operands in f32.
-const GEMV_ROWS: usize = 8;
+pub(crate) const GEMV_ROWS: usize = 8;
 
 /// The largest magnitude that a scaled value is stored as. f16 holds twice
 /// as much, so rounding makes no value overflow.
@@ -157,7 +157,7 @@ struct Halver {
 }
 
 /// The rows and columns of A and of B as `g` stores them.
-fn stored(g: &Gemm) -> [[usize; 2]; 2] {
+pub(crate) fn stored(g: &Gemm) -> [[usize; 2]; 2] {
     let way = |t: bool, [rows, cols]: [usize; 2]| if t { [cols, rows] } else { [rows, cols] };
     [way(g.ta, [g.m, g.k]), way(g.tb, [g.k, g.n])]
 }
@@ -400,51 +400,76 @@ impl Halver {
             }
             return half(buf, None);
         }
-        let scale = (!plain).then(|| {
-            let tops = match maker {
-                Some(w) => tops_in(p, w, b, &name),
-                None => None,
-            };
-            let tops = tops.unwrap_or_else(|| {
-                let (tops, find) = tops_of(p, b, &name, &origin);
-                self.before[at].push(find);
-                tops
-            });
-            let (scale, store) = scale_of(p, tops, &name, &origin);
-            self.before[at].push(store);
-            scale
-        });
-        let mut lb = Lb::default();
-        lb.pass(vec![]);
-        let mut x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
-        if let Some(s) = scale {
-            let s = lb.def(DType::F32, Inst::Load(access(s, 0, vec![0])));
-            x = lb.bin(BinaryOp::Mul, x, s);
-        }
-        fit(&mut lb, access(buf, 0, vec![1]), x);
-        let label = format!("copy f32[{elems}] in f16");
-        self.before[at].push(kernel(lb, vec![elems], label, &origin));
+        let (scale, kernels) = copy(p, b, buf, (!plain).then_some(maker), &origin);
+        self.before[at].extend(kernels);
         half(buf, scale)
     }
 
-    /// A buffer of the alpha and the beta of GEMM `i`, where alpha makes up
-    /// for the scales of its operands.
-    fn factors(&mut self, p: &mut KernelProgram, i: usize, (scales, by): Factors) -> BufferId {
+    /// The [`factors`] of GEMM `i`.
+    fn factors(&mut self, p: &mut KernelProgram, i: usize, key: Factors) -> BufferId {
         let origin = p.kernels[i].origin.clone();
-        let f = temp(p, format!("factors of kernel {i}"), DType::F32, 2, &origin);
-        let mut lb = Lb::default();
-        lb.pass(vec![]);
-        let [mut alpha, beta] = by.map(|c| lb.def(DType::F32, Inst::Const(c as f64)));
-        for s in scales.into_iter().flatten() {
-            let s = lb.def(DType::F32, Inst::Load(access(s, 1, vec![])));
-            alpha = lb.bin(BinaryOp::Mul, alpha, s);
-        }
-        for (k, x) in [alpha, beta].into_iter().enumerate() {
-            lb.store(access(f, k as isize, vec![]), x, false);
-        }
-        self.before[i].push(kernel(lb, vec![], "factors of a matmul".into(), &origin));
+        let (f, store) = factors(p, format!("factors of kernel {i}"), key, &origin);
+        self.before[i].push(store);
         f
     }
+}
+
+/// The kernels that store the f32 value `b` in the f16 buffer `to`. With
+/// `scaled` they store it times a scale, whose buffer is returned too, and it
+/// holds the loop that makes the whole value, if one does.
+pub(crate) fn copy(
+    p: &mut KernelProgram,
+    b: BufferId,
+    to: BufferId,
+    scaled: Option<Option<usize>>,
+    origin: &Origin,
+) -> (Option<BufferId>, Vec<Kernel>) {
+    let Buffer { name, elems, .. } = p.buffer(b).clone();
+    let mut kernels = Vec::new();
+    let scale = scaled.map(|maker| {
+        let tops = maker.and_then(|w| tops_in(p, w, b, &name));
+        let tops = tops.unwrap_or_else(|| {
+            let (tops, find) = tops_of(p, b, &name, origin);
+            kernels.push(find);
+            tops
+        });
+        let (scale, store) = scale_of(p, tops, &name, origin);
+        kernels.push(store);
+        scale
+    });
+    let mut lb = Lb::default();
+    lb.pass(vec![]);
+    let mut x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
+    if let Some(s) = scale {
+        let s = lb.def(DType::F32, Inst::Load(access(s, 0, vec![0])));
+        x = lb.bin(BinaryOp::Mul, x, s);
+    }
+    fit(&mut lb, access(to, 0, vec![1]), x);
+    let label = format!("copy f32[{elems}] in f16");
+    kernels.push(kernel(lb, vec![elems], label, origin));
+    (scale, kernels)
+}
+
+/// A buffer of the alpha and the beta of a GEMM, where alpha makes up for
+/// the scales of its operands, and the kernel that stores both.
+pub(crate) fn factors(
+    p: &mut KernelProgram,
+    name: String,
+    (scales, by): Factors,
+    origin: &Origin,
+) -> (BufferId, Kernel) {
+    let f = temp(p, name, DType::F32, 2, origin);
+    let mut lb = Lb::default();
+    lb.pass(vec![]);
+    let [mut alpha, beta] = by.map(|c| lb.def(DType::F32, Inst::Const(c as f64)));
+    for s in scales.into_iter().flatten() {
+        let s = lb.def(DType::F32, Inst::Load(access(s, 1, vec![])));
+        alpha = lb.bin(BinaryOp::Mul, alpha, s);
+    }
+    for (k, x) in [alpha, beta].into_iter().enumerate() {
+        lb.store(access(f, k as isize, vec![]), x, false);
+    }
+    (f, kernel(lb, vec![], "factors of a matmul".into(), origin))
 }
 
 /// The stores of loop kernel `k`.
@@ -456,7 +481,7 @@ fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
     passes.iter_mut().flat_map(|pass| &mut pass.stores)
 }
 
-fn temp(
+pub(crate) fn temp(
     p: &mut KernelProgram,
     name: String,
     dtype: DType,

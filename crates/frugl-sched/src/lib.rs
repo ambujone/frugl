@@ -24,6 +24,7 @@ mod layout;
 mod merge;
 mod rows;
 mod schedule;
+mod shared;
 
 pub use half::F16_PRODUCTS;
 pub use join::joined_gradients;
@@ -37,3 +38,4 @@ pub use rows::{RowLaunch, rows};
 pub use schedule::{
     SchedError, Target, compute_dtype, fusing_readers, is_view, own_buffers, schedule, schedule_for,
 };
+pub use shared::by_frozen;

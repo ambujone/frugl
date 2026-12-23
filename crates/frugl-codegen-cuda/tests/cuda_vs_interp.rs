@@ -488,6 +488,67 @@ fn f16_weights() {
     check_with(case(), Target::Cuda, ROUNDED_TOL, Widen::F16);
 }
 
+/// A value that frozen weights, trained ones and a gradient multiply has one
+/// copy in f16, which all three matmuls read. It has a scale of its own, so
+/// small and large values keep as many bits as others.
+#[test]
+fn matmuls_share_an_activation_of_any_size_in_f16() {
+    for frozen in ["f16", "bf16", "q4"] {
+        for (size, by) in [("small", "2e-9"), ("mid", "1.0"), ("large", "2e9")] {
+            let src: &str = format!(
+                "param f: {frozen}[12,32] = normal(0.1)\n\
+                 param w: f32[12,32] = normal(0.1)\n\
+                 input x: f32[64,32]\n\
+                 input d: f32[64,12]\n\
+                 %x = input(x) : f32[64,32]\n\
+                 %d = input(d) : f32[64,12]\n\
+                 %f = param(f) : {frozen}[12,32]\n\
+                 %w = param(w) : f32[12,32]\n\
+                 %by = const({by}) : f32[64,32]\n\
+                 %sized = mul(%x, %by) : f32[64,32]\n\
+                 %e = exp(%x) : f32[64,32]\n\
+                 %h = mul(%sized, %e) : f32[64,32]\n\
+                 %wide = cast(%f) : f32[12,32]\n\
+                 %z = matmul(%h, %wide, tb) : f32[64,12]\n\
+                 %y = matmul(%h, %w, tb) : f32[64,12]\n\
+                 %g = matmul(%d, %h, ta) : f32[12,32] loc(\"\", phase=bwd)\n\
+                 output z = %z\n\
+                 output y = %y\n\
+                 output g = %g\n"
+            )
+            .leak();
+            let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+            let gemms = p.kernels.iter().filter_map(|k| match &k.body {
+                KernelBody::Gemm(g) => Some(g),
+                _ => None,
+            });
+            let h: Vec<BufferId> = (gemms.flat_map(|g| [&g.a, &g.b]))
+                .filter(|m| m.dtype == DType::F16 && p.buffer(m.buf).kind == BufKind::Temp)
+                .map(|m| m.buf)
+                .collect();
+            assert_eq!(h, [h[0]; 3]);
+            let case = Case {
+                name: format!("shared_{frozen}_{size}").leak(),
+                src,
+                steps: 2,
+                seed: 3,
+                int_bounds: &[],
+                scalars: &[],
+            };
+            check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
+            // A loop of the backward pass that reads it keeps it in f32, so
+            // it gets no copy.
+            let kept = "%l = neg(%h) : f32[64,32] loc(\"\", phase=bwd)\noutput l = %l\n";
+            let p = schedule_for(
+                &text::parse(&(src.to_string() + kept)).unwrap(),
+                Target::Cuda,
+            );
+            let f16 = |b: &frugl_sched::Buffer| b.dtype == DType::F16 && b.kind == BufKind::Temp;
+            assert!(!p.unwrap().buffers.iter().any(f16));
+        }
+    }
+}
+
 /// The matmuls of a model that generates text with q8 or q4 weights, of
 /// few rows of C and a transposed B, run as kernels that read the codes
 /// and widen nothing for cuBLAS. Their sums of thousands of products are
@@ -619,6 +680,66 @@ fn gemms_widen_into_memory_outside_the_arena() {
         bytes(&trained, Widen::F16From(1 << 32)),
         bytes(head, Widen::F16Step)
     );
+    // An activation that a kernel of a training step stored in f16 takes
+    // no room there: only the slice of B does, or an A for it as B.
+    let shared = "param f: q4[4096,2048] = normal(0.02)\n\
+                  input x: f32[64,2048]\n\
+                  input d: f32[64,16]\n\
+                  %f = param(f) : q4[4096,2048]\n\
+                  %x = input(x) : f32[64,2048]\n\
+                  %d = input(d) : f32[64,16]\n\
+                  %h = exp(%x) : f32[64,2048]\n\
+                  %w = cast(%f) : f32[4096,2048]\n\
+                  %y = matmul(%h, %w, tb) : f32[64,4096]\n\
+                  %g = matmul(%d, %h, ta) : f32[16,2048] loc(\"\", phase=bwd)\n\
+                  output y = %y\n\
+                  output g = %g\n";
+    assert_eq!(bytes(shared, Widen::F16Step), (2 << 22) + 20);
+    let only_b = shared.replace("[4096,2048]", "[32,2048]");
+    let only_b = only_b.replace("[64,4096]", "[64,32]");
+    assert_eq!(bytes(&only_b, Widen::F16Step), 2 * 32 * 2048 + 20);
+}
+
+/// A frozen B that is widened in several slices, as stored and transposed,
+/// for an activation that a kernel stored in f16.
+#[test]
+fn a_shared_activation_multiplies_slices_of_b() {
+    let src = "param f: q4[2112,4096] = normal(0.02)\n\
+               param d: f32[4096,2] = normal(0.02)\n\
+               param e: f32[2112,2] = normal(0.02)\n\
+               input x: f32[9,4096]\n\
+               input z: f32[9,2112]\n\
+               %f = param(f) : q4[2112,4096]\n\
+               %d = param(d) : f32[4096,2]\n\
+               %e = param(e) : f32[2112,2]\n\
+               %x = input(x) : f32[9,4096]\n\
+               %z = input(z) : f32[9,2112]\n\
+               %w = cast(%f) : f32[2112,4096]\n\
+               %hx = exp(%x) : f32[9,4096]\n\
+               %hz = exp(%z) : f32[9,2112]\n\
+               %y = matmul(%hx, %w, tb) : f32[9,2112]\n\
+               %v = matmul(%hz, %w) : f32[9,4096]\n\
+               %dx = matmul(%hx, %d) : f32[9,2]\n\
+               %ez = matmul(%hz, %e) : f32[9,2]\n\
+               %g = neg(%y) : f32[9,2112] loc(\"\", phase=bwd)\n\
+               output y = %g\n\
+               output v = %v\n\
+               output dx = %dx\n\
+               output ez = %ez\n";
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let stored = p.kernels.iter().filter(
+        |k| matches!(&k.body, KernelBody::Gemm(g) if g.a.dtype == DType::F16 && g.n * g.k > 1 << 22),
+    );
+    assert_eq!(stored.count(), 2);
+    let case = Case {
+        name: "slices",
+        src,
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
@@ -1930,7 +2051,6 @@ fn an_activation_too_large_for_f16_changes_no_params() {
         eprintln!("large_value: skipped, no `cc` found");
         return;
     }
-    let n = "large_value";
     let fwd = "param w: f32[12,32] = normal(0.1)\n\
                input x: f32[64,32]\n\
                %x = input(x) : f32[64,32]\n\
@@ -1942,8 +2062,57 @@ fn an_activation_too_large_for_f16_changes_no_params() {
                output loss = %loss\n";
     let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
     let target = Target::CudaF16 { least: 0 };
-    let (p, _, plan) = frugl_plan::prepare(&step.graph, target).unwrap();
-    let mut files = emit_with(&p, &plan.layout, &options(n), Widen::F16From(0))
+    stops_at(
+        "large_value",
+        &step.graph,
+        target,
+        Widen::F16From(0),
+        0,
+        255.0,
+    );
+    // What frozen weights multiply is stored times 2^-6.
+    let step = "param f: f16[12,32] = normal(0.1)\n\
+                param w: f32[12,32] = normal(0.1)\n\
+                input x: f32[64,32]\n\
+                scalar lr\n\
+                %x = input(x) : f32[64,32]\n\
+                %f = param(f) : f16[12,32]\n\
+                %w = param(w) : f32[12,32]\n\
+                %lr = scalar(lr) : f32[]\n\
+                %h = mul(%x, %x) : f32[64,32]\n\
+                %wide = cast(%f) : f32[12,32]\n\
+                %z = matmul(%h, %wide, tb) : f32[64,12]\n\
+                %y = matmul(%h, %w, tb) : f32[64,12]\n\
+                %s = add(%z, %y) : f32[64,12]\n\
+                %t = tanh(%s) : f32[64,12]\n\
+                %loss = reduce_sum(%t, axes=[0,1]) : f32[]\n\
+                %g = matmul(%t, %h, ta) : f32[12,32] loc(\"\", phase=bwd)\n\
+                %by = broadcast(%lr) : f32[12,32] loc(\"\", phase=update)\n\
+                %d = mul(%g, %by) : f32[12,32] loc(\"\", phase=update)\n\
+                %wn = sub(%w, %d) : f32[12,32] loc(\"\", phase=update)\n\
+                output loss = %loss\n\
+                update w = %wn\n";
+    let g = text::parse(step).unwrap();
+    // All three matmuls read one value in f16 and no kernel stores f32.
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let gemms = p.kernels.iter().filter_map(|k| match &k.body {
+        KernelBody::Gemm(g) => Some(g),
+        _ => None,
+    });
+    let h: Vec<BufferId> = (gemms.flat_map(|g| [&g.a, &g.b]))
+        .filter(|m| m.dtype == DType::F16 && p.buffer(m.buf).kind == BufKind::Temp)
+        .map(|m| m.buf)
+        .collect();
+    assert_eq!(h, [h[0]; 3]);
+    stops_at("large_shared", &g, Target::Cuda, Widen::F16Step, 1, 2047.0);
+}
+
+/// Runs the step `g`, which squares its input for matmuls in f16. A value of
+/// `fits` is no error, and one that is larger by 1 stops the step before it
+/// changes persistent tensor `w`.
+fn stops_at(n: &str, g: &Graph, target: Target, widen: Widen, w: usize, fits: f32) {
+    let (p, _, plan) = frugl_plan::prepare(g, target).unwrap();
+    let mut files = emit_with(&p, &plan.layout, &options(n), widen)
         .unwrap()
         .files;
     let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
@@ -1953,7 +2122,7 @@ int main(void)
 {{
     {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
     static float x[64 * 32], before[12 * 32];
-    static const float large[4] = {{255.0f, 256.0f, -1e6f, INFINITY}};
+    static const float large[4] = {{{fits:?}f, {fits:?}f + 1.0f, -1e6f, INFINITY}};
     float lr = 1e-9f;
     const void *in[1] = {{x}};
     int i;
@@ -1962,9 +2131,9 @@ int main(void)
     for (i = 0; i < 4; i++) {{
         int stops = i == 1 || i == 2, same;
         x[77] = large[i];
-        memcpy(before, {n}_persistent_data(m, 0), sizeof before);
+        memcpy(before, {n}_persistent_data(m, {w}), sizeof before);
         {n}_step_v(m, in, &lr);
-        same = !memcmp(before, {n}_persistent_data(m, 0), sizeof before);
+        same = !memcmp(before, {n}_persistent_data(m, {w}), sizeof before);
         if ({n}_error(m) != (stops ? 3 : FRUGL_OK) || (stops && !same))
             return 2 + i;
         lr = 1e-3f;

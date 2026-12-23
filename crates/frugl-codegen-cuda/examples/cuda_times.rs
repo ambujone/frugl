@@ -169,8 +169,8 @@ fn row(label: &str, call: &str) -> (String, f64) {
     let (m, batch) = match callee {
         "frugl_cuda_gemm" | "frugl_cuda_gemm_half" | "frugl_cuda_gemm_f16" => (4, Some(3)),
         "frugl_cuda_gemm_narrow" => (6, Some(5)),
-        "frugl_cuda_gemm_stored" => (4, None),
-        "frugl_cuda_gemm_halves" => (3, None),
+        "frugl_cuda_gemm_stored_a" => (4, None),
+        "frugl_cuda_gemm_stored_b" | "frugl_cuda_gemm_halves" => (3, None),
         _ => return (label.to_string(), 0.0),
     };
     let args: Vec<&str> = args.split(", ").collect();

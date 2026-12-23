@@ -753,15 +753,24 @@ fn gemm(
     if let Some(f) = g.factors {
         if g.batch != 1 || g.limits().next().is_some() {
             return Err(CgError(
-                "a GEMM of two f16 operands has one batch and no limit".into(),
+                "a GEMM of a stored f16 operand has one batch and no limit".into(),
             ));
         }
         let matrix = |m: &frugl_sched::Matrix| {
             let at = addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64;
             format!("{at}, {}", m.ld)
         };
+        let (callee, b) = match (g.a.dtype, g.b.dtype) {
+            (DType::F16, DType::F16) => ("halves(m_, ".to_string(), matrix(&g.b)),
+            (_, DType::F16) => ("stored_b(m_, ".to_string(), matrix(&g.b)),
+            _ => {
+                let (kind, b, s) = b_of(p, addr, g)?;
+                let b = format!("{b}, {s}, {}", g.b.ld);
+                (format!("stored_a(m_, {kind}, "), b)
+            }
+        };
         return Ok(format!(
-            "frugl_cuda_gemm_halves(m_, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+            "frugl_cuda_gemm_{callee}{}, {}, {}, {}, {}, {}, {}, {b}, {});",
             g.ta as u8,
             g.tb as u8,
             g.m,
@@ -769,7 +778,6 @@ fn gemm(
             g.k,
             addr[f.index()],
             matrix(&g.a),
-            matrix(&g.b),
             matrix(&g.c)
         ));
     }
@@ -785,15 +793,15 @@ fn gemm(
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
     let half = half(g, widen);
+    let narrow = |half: usize| -> Result<_, CgError> {
+        let (kind, b, s) = b_of(p, addr, g)?;
+        Ok((
+            format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
+            format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
+        ))
+    };
     let (callee, b) = match q {
-        DType::F32 if half != 0 => {
-            let half = if keep { half } else { 2 };
-            let at = addr[g.b.buf.index()] + 4 * g.b.offset as u64;
-            (
-                format!("frugl_cuda_gemm_narrow(m_, {half}, 3, "),
-                format!("{at}, 0, {}, {}", g.b.ld, g.b.batch_stride),
-            )
-        }
+        DType::F32 if half != 0 => narrow(if keep { half } else { 2 })?,
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
@@ -801,26 +809,7 @@ fn gemm(
             ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
-        DType::BF16 | DType::Q8 | DType::Q4 => {
-            let at = addr[g.b.buf.index()];
-            let (b, s) = match q.is_quantized() {
-                true => (
-                    at + q.code_bytes(g.b.offset),
-                    at + q.code_bytes(p.buffer(g.b.buf).elems) + 2 * (g.b.offset / QBLOCK) as u64,
-                ),
-                false => (at + 2 * g.b.offset as u64, 0),
-            };
-            let kind = match q {
-                DType::Q8 => 1,
-                DType::Q4 => 2,
-                _ => 0,
-            };
-            (
-                format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
-                format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
-            )
-        }
-        d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
+        _ => narrow(half)?,
     };
     Ok(format!(
         "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {});",
@@ -834,6 +823,28 @@ fn gemm(
         operand(&g.a),
         float(g.beta),
         operand(&g.c)
+    ))
+}
+
+/// How `frugl_cuda.h` names the dtype of the B of `g`, and the byte offsets
+/// of B's first value or code and of the scale of its block.
+fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), CgError> {
+    let (at, first, q) = (addr[g.b.buf.index()], g.b.offset, g.b.dtype);
+    let kind = match q {
+        DType::BF16 => 0,
+        DType::Q8 => 1,
+        DType::Q4 => 2,
+        DType::F32 => 3,
+        d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
+    };
+    if !q.is_quantized() {
+        return Ok((kind, at + (first * q.size()) as u64, 0));
+    }
+    let scales = at + q.code_bytes(p.buffer(g.b.buf).elems);
+    Ok((
+        kind,
+        at + q.code_bytes(first),
+        scales + 2 * (first / QBLOCK) as u64,
     ))
 }
 
@@ -856,7 +867,8 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 
 /// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B
 /// and store A in, as `frugl_cuda_wide` in `frugl_cuda.h` grows it for
-/// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half` and
+/// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half`,
+/// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b` and
 /// `frugl_cuda_gemm_f16`: the most that one GEMM needs. The memory is
 /// never freed, and the models of one arena share it, so they need the
 /// most that any of them does. A GEMM that stops at a limit needs at
@@ -875,7 +887,11 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
         let a = f16(g.m * g.k);
+        let sliced = (WIDE / cols).max(1).min(rows) * cols;
         match g.b.dtype {
+            DType::F16 if g.a.dtype == DType::F16 => 0,
+            _ if g.a.dtype == DType::F16 => f16(sliced) + FACTORS,
+            DType::F16 if g.factors.is_some() => a + FACTORS,
             DType::F32 if half == 0 => 0,
             DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
             DType::F16 => {
@@ -883,17 +899,12 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
                 let step = (WIDE / each).max(1).min(rows);
                 (step * each).next_power_of_two().max(1 << 16)
             }
-            _ => {
-                let slice = (WIDE / cols).max(1).min(rows) * cols;
-                match half {
-                    0 => slice,
-                    _ => f16(slice) + a + FACTORS,
-                }
-            }
+            _ if half == 0 => sliced,
+            _ => f16(sliced) + a + FACTORS,
         }
     };
     let gemms = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Gemm(g) if !gemv::fits(g) && g.factors.is_none() => Some(g),
+        KernelBody::Gemm(g) if !gemv::fits(g) => Some(g),
         _ => None,
     });
     gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)
