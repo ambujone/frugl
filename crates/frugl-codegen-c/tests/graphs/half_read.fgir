@@ -1,0 +1,24 @@
+// Kernels that read an operand at other places than they write, so their
+// results must not take over its memory. The pass for the second half of %y
+// reads the first half of %h, which the pass before it would write over. The
+// one for %z reads each element of %k one place after the one it writes.
+input x: f32[6,8]
+input w: f32[8,8]
+input c: f32[6,1]
+
+%x = input(x) : f32[6,8]
+%w = input(w) : f32[8,8]
+%c = input(c) : f32[6,1]
+%h = matmul(%x, %w) : f32[6,8]
+%half = slice(%h, start=[0,0], end=[6,4]) : f32[6,4]
+%moved = pad(%half, start=[0,4]) : f32[6,8]
+%sum = add(%h, %moved) : f32[6,8]
+%y = exp(%sum) : f32[6,8]
+%yw = matmul(%y, %w) : f32[6,8]
+%k = matmul(%yw, %w) : f32[6,8]
+%next = slice(%k, start=[0,1], end=[6,8]) : f32[6,7]
+%z = concat(%next, %c, axis=1) : f32[6,8]
+%zw = matmul(%z, %w) : f32[6,8]
+
+output yw = %yw
+output zw = %zw

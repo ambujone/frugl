@@ -57,6 +57,10 @@ const GRAPHS: &[(&str, &str)] = &[
         "dropout",
         include_str!("../../frugl-codegen-c/tests/graphs/dropout.fgir"),
     ),
+    (
+        "half_read",
+        include_str!("../../frugl-codegen-c/tests/graphs/half_read.fgir"),
+    ),
 ];
 
 /// The training step of a `.frugl` program, with its own optimizer or with
