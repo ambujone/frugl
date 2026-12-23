@@ -192,6 +192,10 @@ fn only_what_the_model_file_holds_is_left_out() {
     let model = dir.join("model.safetensors");
     let mut from = t.open_from(&model).unwrap();
     assert_eq!(t.base(&model, &mut from).unwrap(), None);
+    // Also under another spelling, or the frozen weights would be gone.
+    let model = dir.join("..").join(dir.file_name().unwrap());
+    let model = model.join("model.safetensors");
+    assert_eq!(t.base(&model, &mut from).unwrap(), None);
     let base = t.base(&dir.join("a.ck"), &mut from).unwrap().unwrap();
     let env = t.start_env::<f32>(RunOptions {
         from: Some(from.read().unwrap()),
