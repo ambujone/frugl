@@ -836,6 +836,41 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
     }
 }
 
+/// The smallest budget that a refusal names for a CUDA step fits when it is
+/// typed and a byte less does not. The frozen bf16 weights of the LoRA
+/// program take memory outside the arena and the tiny program takes none.
+#[test]
+fn the_smallest_budget_named_on_cuda_fits() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    for (program, outside) in [("lora/lora.frugl", true), ("tiny/tiny.frugl", false)] {
+        let path = format!("{examples}/{program}");
+        let plan = |budget: &str| {
+            let out = frugl(&["plan", &path, "--backend", "cuda", "--budget", budget]);
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            (out.status.success(), stderr)
+        };
+        let (fits, report) = plan("1KiB");
+        assert!(!fits, "{program}");
+        assert!(report.contains("not fit: budget 1.00 KiB, "), "{report}");
+        assert_eq!(
+            report.contains(" for matmuls outside the arena\n"),
+            outside,
+            "{report}"
+        );
+        let named = report.split("smallest budget that fits is ").nth(1);
+        let named = named.and_then(|s| s.split('(').nth(1)?.split(' ').next());
+        let named: u64 = named.expect(&report).parse().unwrap();
+
+        let (fits, stderr) = plan(&named.to_string());
+        assert!(fits, "{program} in {named} bytes: {stderr}");
+        let (fits, stderr) = plan(&(named - 1).to_string());
+        assert!(!fits, "{program} in {named} bytes less one");
+        let size = frugl_plan::fmt_bytes(named);
+        let line = format!("smallest plan {size}, over by 1 B\n");
+        assert!(stderr.contains(&line), "{stderr}");
+    }
+}
+
 /// `frugl plan --backend cuda --matmul f16` counts the memory where the
 /// step keeps the f16 copies of what its large matmuls read. The plan of
 /// `--matmul f32` is the plan without the option.
