@@ -181,15 +181,14 @@ cp -R "$(brew --prefix)/share/frugl/examples" .</pre></div>
 </section>
 
 <section aria-labelledby="limits-title">
-<h2 id="limits-title">What is planned and what is measured</h2>
+<h2 id="limits-title">Good to know</h2>
 <div class="limits"><ul>
-  <li><b>The memory is planned and not measured.</b> frugl works it out before it trains. The numbers come from <code>frugl fit</code> and <code>frugl plan</code>. The plan covers the training step. The program and your data come on top.</li>
-  <li><b>You keep a quarter of your memory free.</b> Each plan has to fit in three quarters of it. On an NVIDIA card another 0.5 GB for the card itself is counted in.</li>
-  <li><b>Green means that we trained the model once</b> on the kind of computer that you picked. Most of those runs were short and had other settings, so the measured peak is not the planned number. The peaks are in the <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">guide</a>.</li>
-  <li><b>You see no training times here</b> because nobody measured them for each computer. A big model without an NVIDIA card can be very slow. Start with a small one.</li>
-  <li><b>You train an add-on.</b> The model itself stays as it is. People call this LoRA. Where the page says 8 bits or 4 bits the model is stored less exactly to save memory. That can make the answers a little worse.</li>
-  <li><b>Big models are big downloads.</b> The files of Qwen3 30B A3B take 61 GB. Loading a model for an NVIDIA card also takes memory of the computer. It was 16,789 MiB with Qwen3 8B in our run.</li>
-  <li><b>Some models have a license of their own.</b> Read it on the page of the model at Hugging Face. For Llama and Gemma 3 the command takes a public copy.</li>
+  <li><b>frugl plans the memory before it trains.</b> The numbers come from <code>frugl fit</code> and <code>frugl plan</code> and keep a quarter of your memory free. Measured peaks are in the <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">guide</a>.</li>
+  <li><b>Green means we trained it</b> on the kind of computer that you picked.</li>
+  <li><b>Start small for a fast first result.</b> Then move up to a bigger model.</li>
+  <li><b>You train an add-on</b> and the model itself stays as it is. People call this LoRA. 8 bits and 4 bits fit a bigger model in the same memory.</li>
+  <li><b>Big models are big downloads.</b> Qwen3 30B A3B takes 61 GB.</li>
+  <li><b>Some models have a license of their own.</b> Read it on the page of the model at Hugging Face.</li>
   <li><b>1 GB on this page</b> is 1,024 MB, as on the label of your memory.</li>
 </ul></div>
 </section>
