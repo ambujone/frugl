@@ -888,6 +888,7 @@ fn a_copy_is_made_once() {
         labels(&p).iter().filter(|l| l.starts_with("copy")).count()
     };
     let (g, kept) = (graph(""), graph("%e = exp(%y) : f32[6,8]\noutput e = %e\n"));
+    let output = graph("output h = %h\n");
     assert_eq!(copies(&g, Target::Cpu), 3);
     for target in [Target::Gpu, Target::Cuda] {
         assert_eq!(copies(&g, target), 1);
@@ -895,6 +896,11 @@ fn a_copy_is_made_once() {
         let gs = gemms(&p);
         assert_eq!((gs[1].a.buf, gs[2].b.buf), (gs[1].b.buf, gs[1].b.buf));
         assert_eq!(copies(&kept, target), 3);
+        // The caller reads the copy of an output, so it stays.
+        let p = schedule_for(&output, target).unwrap();
+        for (name, b) in &p.outputs {
+            assert!(p.kernels.iter().any(|k| k.writes().contains(b)), "{name}");
+        }
     }
 }
 
