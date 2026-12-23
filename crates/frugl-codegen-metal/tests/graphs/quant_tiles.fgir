@@ -1,12 +1,19 @@
 // Tiled GEMMs that read q8 and q4 weights transposed, as a prefill reads
 // the weights of a model: with rows of B that fill the last tile of C and
 // with rows that end inside it, and with one block and several along k.
+// Then GEMMs that read them as stored, as the backward pass of a frozen
+// layer does: with tiles that B fills, with columns that end after the
+// first block of a tile and with rows that end inside one.
 param a8: q8[512,96] = normal(0.1)
 param a4: q4[512,96] = normal(0.1)
 param e8: q8[600,32] = normal(0.1)
 param e4: q4[600,32] = normal(0.1)
+param g8: q8[96,128] = normal(0.1)
+param g4: q4[96,128] = normal(0.1)
 input x: f32[64,96]
 input y: f32[70,32]
+input z: f32[70,600]
+input w: f32[64,512]
 
 %a8 = param(a8) : q8[512,96]
 %a8f = cast(%a8) : f32[512,96]
@@ -16,14 +23,32 @@ input y: f32[70,32]
 %e8f = cast(%e8) : f32[600,32]
 %e4 = param(e4) : q4[600,32]
 %e4f = cast(%e4) : f32[600,32]
+%g8 = param(g8) : q8[96,128]
+%g8f = cast(%g8) : f32[96,128]
+%g4 = param(g4) : q4[96,128]
+%g4f = cast(%g4) : f32[96,128]
 %x = input(x) : f32[64,96]
 %y = input(y) : f32[70,32]
+%z = input(z) : f32[70,600]
+%w = input(w) : f32[64,512]
 %t8 = matmul(%x, %a8f, tb) : f32[64,512] loc("q8/whole_tiles")
 %t4 = matmul(%x, %a4f, tb) : f32[64,512] loc("q4/whole_tiles")
 %u8 = matmul(%y, %e8f, tb) : f32[70,600] loc("q8/edge_tiles")
 %u4 = matmul(%y, %e4f, tb) : f32[70,600] loc("q4/edge_tiles")
+%v8 = matmul(%x, %g8f) : f32[64,128] loc("q8/stored/whole_tiles")
+%v4 = matmul(%x, %g4f) : f32[64,128] loc("q4/stored/whole_tiles")
+%w8 = matmul(%w, %a8f) : f32[64,96] loc("q8/stored/edge_columns")
+%w4 = matmul(%w, %a4f) : f32[64,96] loc("q4/stored/edge_columns")
+%z8 = matmul(%z, %e8f) : f32[70,32] loc("q8/stored/edge_rows")
+%z4 = matmul(%z, %e4f) : f32[70,32] loc("q4/stored/edge_rows")
 
 output t8 = %t8
 output t4 = %t4
 output u8 = %u8
 output u4 = %u4
+output v8 = %v8
+output v4 = %v4
+output w8 = %w8
+output w4 = %w4
+output z8 = %z8
+output z4 = %z4

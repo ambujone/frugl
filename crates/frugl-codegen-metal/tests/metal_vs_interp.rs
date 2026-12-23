@@ -824,9 +824,9 @@ fn quantized_weights() {
     }
 }
 
-/// The tiled GEMM stages the tiles of q8 and q4 weights that it reads
-/// transposed a block at a time. The products are those of the reference
-/// GEMM, which loads each weight alone, within the rounding of their sums.
+/// The tiled GEMM stages the tiles of q8 and q4 weights a block at a time.
+/// The products are those of the reference GEMM within the rounding of their
+/// sums.
 #[test]
 fn quantized_weights_in_tiles() {
     for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
