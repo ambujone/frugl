@@ -58,6 +58,10 @@ is `x86_64-w64-mingw32-clang` from
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 
+One test asks `frugl serve` through OpenAI's Python client. It runs if
+`python3` has the package `openai`. `FRUGL_PYTHON=PATH` names another Python,
+such as that of a virtual environment, and makes the test fail without it.
+
 `crates/frugl-codegen-c/tests/differential` writes random programs and
 compares the C with the interpreter and the gradients with differences. CI
 runs a few fixed seeds, on CUDA too. After a change to autodiff, the

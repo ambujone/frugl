@@ -2,7 +2,7 @@
 mod tools;
 
 use frugl_codegen_c::CC;
-use frugl_train::json::Json;
+use frugl_train::json::{Json, quote};
 use std::path::Path;
 use std::process::{Command, Output};
 use tools::{have_cc, have_curl, have_metal};
@@ -4016,6 +4016,62 @@ fn serve_answers_chat_completions() {
     assert!(out.contains(r#""content":"pong"}"#), "{out}");
     child.kill().unwrap();
     child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// OpenAI's Python client gets what it asks of `frugl serve`: replies,
+/// streams, JSON of a schema and tool calls. `FRUGL_PYTHON` names a Python
+/// that has the package `openai`, as in CI. Without it the test takes
+/// `python3` and passes with a note if that has none.
+#[test]
+fn openai_client_talks_to_serve() {
+    let named = std::env::var_os("FRUGL_PYTHON");
+    let python = named.clone().unwrap_or("python3".into());
+    let has = Command::new(&python).args(["-c", "import openai"]).output();
+    if !has.as_ref().is_ok_and(|out| out.status.success()) {
+        assert!(named.is_none(), "{python:?} has no package openai: {has:?}");
+        eprintln!("skipped: python3 has no package openai");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-openai-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    // What Qwen3's template writes, by which frugl knows it.
+    let qwen3 = [
+        "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n\
+         You are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+        "\n</tools>\n\nFor each function call, return a json object with function name \
+         and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n\
+         {\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n",
+        "<|im_start|>",
+        "<tool_call>\n{\"name\": \"",
+        "\", \"arguments\": ",
+        "}\n</tool_call>",
+        "\n<tool_response>\n",
+        "\n</tool_response>",
+        "\n<think>\n",
+        "\n</think>\n\n",
+        "<think>\n\n</think>\n\n",
+    ]
+    .map(|text| format!("{{{{- {} }}}}", quote(text)))
+    .concat();
+    let qwen3 = format!("{{% if enable_thinking is false %}}last_query_index{qwen3}{{% endif %}}");
+    let qwen3 = format!(r#"{{"chat_template": {}}}"#, quote(&qwen3));
+    for part in ["chat", "tools"] {
+        if part == "tools" {
+            std::fs::write(model.join("tokenizer_config.json"), &qwen3).unwrap();
+        }
+        let (mut child, port, _log) = server(&[model.to_str().unwrap(), "--context", "2048"]);
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/openai_client.py");
+        let run = Command::new(&python)
+            .args([script, &port.to_string(), part])
+            .output();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let run = run.unwrap();
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{part}: {err}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
