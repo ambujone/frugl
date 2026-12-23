@@ -2181,13 +2181,22 @@ When the run ends it reads its own numbers back to you.
 A run whose every group tied says so in one line, with the reward the
 groups tied at. Two runs end that way and the line names both: a reward
 that gives the replies to one prompt the same number, and a model that
-already gets the reward's best number on every reply. It points at
-`frugl sample MODEL --prompts FILE`, whose replies you can score by hand
-to tell the two apart. Where the groups tied at rewards that differ, your
-reward does tell the prompts apart and only the replies to one prompt
-score alike, and the line says that instead. It reads the rewards the
-groups agreed on rather than the mean reward of the step, which two
-groups tied at 1 and at 0 leave at 0.5, a reward no reply got.
+already gets the reward's best number on every reply. Where the groups
+tied at rewards that differ, your reward does tell the prompts apart and
+only the replies to one prompt score alike, and the line says that
+instead. It reads the rewards the groups agreed on rather than the mean
+reward of the step, which two groups tied at 1 and at 0 leave at 0.5, a
+reward no reply got.
+
+To tell the first two apart the line points at
+[`frugl sample MODEL --prompts FILE`](#many-replies-to-a-file-of-prompts).
+Give it the checkpoint the run saved, the same `--tokenizer`, the prompts
+file of the run and `--samples N`, and it draws `N` replies to each prompt,
+one a line. First score a reply you know is right beside one you know is
+wrong. The same number for both means that your reward never reads the
+reply. If they differ, your reward works, so score the replies it drew: all
+at the best number is a model already at the top, and all at the lowest is
+a task that is still too hard for it.
 
 A run whose last evaluation came in below the best of the run says both
 rewards and the step the best was at, so `--steps` can stop the next run
