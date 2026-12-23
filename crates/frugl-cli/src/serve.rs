@@ -116,7 +116,9 @@ pub fn serve(
         let mut held = vec![Vec::new(); rows.as_ref().map_or(0, |r| r.0)];
         loop {
             // A request that had to wait, or that others wait behind, runs
-            // in a row.
+            // in a row. Those that came while the last one ran alone are
+            // still in the channel.
+            waiting.extend(jobs.try_iter());
             let queued = !waiting.is_empty();
             let Some(job) = waiting.pop_front().or_else(|| jobs.recv().ok()) else {
                 break;
@@ -2756,6 +2758,78 @@ mod tests {
         // The wide prefill takes longer than the short one.
         assert!(steps(&[200, 1, 1, 1, 1, 1, 1, 1]));
         assert!(!steps(&[200; 8]));
+    }
+
+    /// Two clients that each send a request after the reply to the last one
+    /// share steps, though never more than one request waits.
+    #[test]
+    fn two_clients_share_steps() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared = Arc::new(AtomicUsize::new(0));
+        let count = shared.clone();
+        // The server runs until the test's process ends.
+        std::thread::spawn(move || {
+            let tk = byte_tokenizer();
+            let template = Template::Qwen3;
+            let model = Model {
+                id: "m".into(),
+                tk: &tk,
+                template: &template,
+                stops: template.stops(&tk).unwrap(),
+                draw: Draw::new(0.0, 200),
+                seed: 0,
+                longest: usize::MAX,
+                eyes: Err("no pictures".into()),
+            };
+            // Every reply is `a` until its most tokens. A step takes long
+            // enough for the other client to send its next request.
+            let row = |rows: usize| {
+                std::thread::sleep(Duration::from_millis(5));
+                let mut row = vec![0.0; tk.len()];
+                row[usize::from(b'a')] = 1.0;
+                row.repeat(rows)
+            };
+            let mut one = |_: frugl_train::Feed| Ok(row(1));
+            let mut two = |feeds: Feeds| {
+                // A row without a request is at position 0.
+                if let Feeds::Next(n) = feeds {
+                    count.fetch_add(n.iter().all(|x| x.1 > 0) as usize, Ordering::SeqCst);
+                }
+                Ok(row(2))
+            };
+            let widths = Widths {
+                short: None,
+                chunk: 1024,
+            };
+            let mut context = Context::new(1024, 1024, tk.len(), frugl_train::Device::Cpu);
+            let rows = Some((2, widths, &mut two as &mut RowLogits));
+            serve(&listener, &model, &mut context, &mut one, true, rows).unwrap();
+        });
+        let clients = [(); 2].map(|_| {
+            std::thread::spawn(move || {
+                for _ in 0..3 {
+                    let mut c = TcpStream::connect(addr).unwrap();
+                    let body =
+                        r#"{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 20}"#;
+                    write!(
+                        c,
+                        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\n\
+                         Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    let mut out = String::new();
+                    c.read_to_string(&mut out).unwrap();
+                    assert!(out.contains(&"a".repeat(20)), "{out}");
+                }
+            })
+        });
+        for c in clients {
+            c.join().unwrap();
+        }
+        assert!(shared.load(Ordering::SeqCst) > 0);
     }
 
     /// A request for a reply of `max` tokens to `say`, and the client that
