@@ -339,6 +339,21 @@ fn softmax_xent_with_padding() {
     });
 }
 
+/// The gradient of a cross entropy keeps its exps in its output between
+/// two passes. That output is f32 also when the logits are stored in f16
+/// or bf16, so no exp is rounded and the interpreter's bits come out.
+#[test]
+fn softmax_xent_gradient_of_narrow_logits() {
+    check(Case {
+        name: "xent_narrow",
+        src: include_str!("graphs/xent_narrow.fgir"),
+        steps: 3,
+        seed: 5,
+        int_bounds: &[("tgt", 5)],
+        scalars: &[],
+    });
+}
+
 /// Long rows of widely spread logits, whose softmax sums lose their small
 /// terms unless both backends add them in f64.
 #[test]

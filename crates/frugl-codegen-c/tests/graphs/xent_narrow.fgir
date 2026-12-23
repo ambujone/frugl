@@ -1,0 +1,18 @@
+// The gradient of a cross entropy whose logits are stored in f16 and in
+// bf16, with vocabulary padding (classes < V) and without.
+param lf: f16[2,3,6] = normal(2.0)
+param lb: bf16[2,3,6] = normal(2.0)
+input tgt: i32[2,3]
+input dl: f32[2,3]
+
+%lf = param(lf) : f16[2,3,6]
+%ff = cast(%lf) : f32[2,3,6]
+%lb = param(lb) : bf16[2,3,6]
+%bf = cast(%lb) : f32[2,3,6]
+%tg = input(tgt) : i32[2,3]
+%dl = input(dl) : f32[2,3]
+%gf = softmax_xent_bwd(%ff, %tg, %dl, classes=5) : f32[2,3,6] loc("loss/f16", phase=bwd)
+%gb = softmax_xent_bwd(%bf, %tg, %dl, classes=6) : f32[2,3,6] loc("loss/bf16", phase=bwd)
+
+output gf = %gf
+output gb = %gb
