@@ -55,6 +55,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
             KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(p, addr, g),
             KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(p, addr, g),
             KernelBody::Gemm(g) => gemm(p, addr, g),
+            KernelBody::Conv(_) => unreachable!("the scheduler refuses a convolution on Metal"),
         };
         let f = *seen.entry(text).or_insert_with_key(|text| {
             fns.push(text.clone());

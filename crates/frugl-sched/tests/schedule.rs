@@ -32,7 +32,7 @@ fn gemms(p: &frugl_sched::KernelProgram) -> Vec<&frugl_sched::Gemm> {
         .iter()
         .filter_map(|k| match &k.body {
             KernelBody::Gemm(g) => Some(g),
-            KernelBody::Loop(_) => None,
+            KernelBody::Loop(_) | KernelBody::Conv(_) => None,
         })
         .collect()
 }
@@ -192,7 +192,7 @@ fn scatter_add_accumulates_in_place_when_it_can() {
         };
         let passes = |k: &Kernel| match &k.body {
             KernelBody::Loop(l) => l.passes.len(),
-            KernelBody::Gemm(_) => unreachable!(),
+            KernelBody::Gemm(_) | KernelBody::Conv(_) => unreachable!(),
         };
         let (scatters, matmuls) = (ops("scatter_add"), ops("matmul"));
         // `sa` adds to the buffer of the matmul before it.
@@ -786,7 +786,7 @@ output gw = %gw
     assert_eq!(maker(&p), maker(&cuda));
     let checked = p.kernels.iter().flat_map(|k| match &k.body {
         KernelBody::Loop(l) => l.passes.iter().flat_map(|pass| &pass.stores).collect(),
-        KernelBody::Gemm(_) => Vec::new(),
+        KernelBody::Gemm(_) | KernelBody::Conv(_) => Vec::new(),
     });
     for s in checked {
         let half = p.buffer(s.access.buf).dtype == DType::F16;

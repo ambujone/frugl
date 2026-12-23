@@ -153,7 +153,7 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
             match &other.body {
                 _ if !touches => true,
                 KernelBody::Loop(l) => j > at && folds(&io, l),
-                KernelBody::Gemm(_) => false,
+                KernelBody::Gemm(_) | KernelBody::Conv(_) => false,
             }
         });
         if !ok {

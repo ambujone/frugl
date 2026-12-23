@@ -1222,6 +1222,269 @@ FRUGL_GEMM_FN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb,
 }
 #endif
 
+/* The convolution y of n images x of c x h x w with o filters w of c x kh x kw,
+ * and its gradients with respect to x and w. Each is GEMMs that read one
+ * operand unfolded (im2col): a row for each element of a filter, with the
+ * element of an image that it multiplies for each place of the filter. Only a
+ * block that fits in the cache is unfolded at a time, in memory of the thread.
+ *
+ * Every GEMM adds the products of an element in the order of Op::Conv2d and its
+ * gradients, and a block goes on from the sum of the one before it. So with the
+ * portable GEMM the result depends on neither the blocks nor the threads. */
+#define FRUGL_CONV_ROWS 256
+/* The elements of a block, and those of a block on the stack if there is no
+ * memory for a large one. */
+#define FRUGL_CONV_FLOATS 65536
+#define FRUGL_CONV_FEW 256
+
+typedef struct {
+    int status; /* first, where frugl_parallel reports errors: never set */
+    int n, o, c, kh, kw, h, w, oh, ow, stride;
+    const float *a; /* the operand that is not unfolded: w or dy */
+    const float *b; /* the operand to unfold: x or dy */
+    float *out;
+    /* What an image's places are split into, or for a gradient of w the c x kh x kw
+     * elements of a filter. */
+    ptrdiff_t parts;
+} frugl_conv;
+
+static inline ptrdiff_t frugl_min(ptrdiff_t a, ptrdiff_t b)
+{
+    return a < b ? a : b;
+}
+
+/* Rows [k0, k0 + kc) and columns [j0, j0 + nc) of an unfolded image of planes of
+ * h x w at b. Row k is for the element (p, q) = (k / kw % kh, k % kw) of plane
+ * k / kw / kh. Its column j is for the place (j / ow, j % ow) and holds the
+ * element at step * place + sign * (p, q), or 0 outside the plane. */
+static inline void frugl_unfold(const float *b, int h, int w, int kh, int kw, int ow, int step,
+                                int sign, ptrdiff_t k0, ptrdiff_t kc, ptrdiff_t j0, ptrdiff_t nc,
+                                float *to)
+{
+    ptrdiff_t k, end = j0 + nc;
+    for (k = k0; k < k0 + kc; k++) {
+        const float *plane = b + k / kw / kh * h * w;
+        ptrdiff_t p = sign * (k / kw % kh), q = sign * (k % kw), at = j0;
+        while (at < end) {
+            ptrdiff_t y = at / ow * step + p, j = at % ow;
+            ptrdiff_t last = frugl_min(ow, j + end - at);
+            /* Places [in, out) lie in the plane. */
+            ptrdiff_t in = q < 0 ? (-q + step - 1) / step : 0;
+            ptrdiff_t out = w > q ? (w - q + step - 1) / step : 0;
+            const float *row = plane + y * w + q;
+            at += last - j;
+            if (y < 0 || y >= h)
+                out = 0;
+            for (; j < last && j < in; j++)
+                *to++ = 0.0f;
+            if (step == 1 && j < frugl_min(last, out)) {
+                memcpy(to, row + j, sizeof(float) * (size_t)(frugl_min(last, out) - j));
+                to += frugl_min(last, out) - j;
+                j = frugl_min(last, out);
+            }
+            for (; j < last && j < out; j++)
+                *to++ = row[j * step];
+            for (; j < last; j++)
+                *to++ = 0.0f;
+        }
+    }
+}
+
+/* Room for two blocks of `floats` elements: memory of its own, or `few`. */
+static inline float *frugl_conv_room(float *few, ptrdiff_t *floats)
+{
+    float *room = (float *)malloc(sizeof(float) * 2 * FRUGL_CONV_FLOATS);
+    *floats = room ? FRUGL_CONV_FLOATS : FRUGL_CONV_FEW;
+    return room ? room : few;
+}
+
+/* Parts [lo, hi) of the images of y: for each the filters times the unfolded
+ * image. */
+static inline void frugl_conv_y(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_conv *g = (const frugl_conv *)args;
+    float few[2 * FRUGL_CONV_FEW], *room;
+    ptrdiff_t k = (ptrdiff_t)g->c * g->kh * g->kw, places = (ptrdiff_t)g->oh * g->ow;
+    ptrdiff_t floats, i, k0, j0, rows, cols;
+    (void)status;
+    room = frugl_conv_room(few, &floats);
+    rows = frugl_min(k, frugl_min(FRUGL_CONV_ROWS, floats));
+    cols = floats / rows;
+    for (i = lo; i < hi; i++) {
+        ptrdiff_t t = i / g->parts, part = i % g->parts, end = places * (part + 1) / g->parts;
+        for (j0 = places * part / g->parts; j0 < end; j0 += cols)
+            for (k0 = 0; k0 < k; k0 += rows) {
+                int nc = (int)frugl_min(cols, end - j0), kc = (int)frugl_min(rows, k - k0);
+                frugl_unfold(g->b + t * g->c * g->h * g->w, g->h, g->w, g->kh, g->kw, g->ow,
+                             g->stride, 1, k0, kc, j0, nc, room);
+                frugl_sgemm(0, 0, g->o, nc, kc, 1.0f, g->a + k0, (int)k, room, nc,
+                            k0 ? 1.0f : 0.0f, g->out + t * g->o * places + j0, (int)places);
+            }
+    }
+    if (room != few)
+        free(room);
+}
+
+/* Parts [lo, hi) of the elements of every filter, for its gradient: the sum over
+ * the images of dy times the transpose of these rows of the unfolded image. */
+static inline void frugl_conv_w(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_conv *g = (const frugl_conv *)args;
+    float few[2 * FRUGL_CONV_FEW], *room;
+    ptrdiff_t k = (ptrdiff_t)g->c * g->kh * g->kw, places = (ptrdiff_t)g->oh * g->ow;
+    ptrdiff_t floats, t, k0, k1, j0, rows, cols;
+    (void)status;
+    room = frugl_conv_room(few, &floats);
+    k1 = k * hi / g->parts;
+    rows = frugl_min(FRUGL_CONV_ROWS, floats);
+    for (k0 = k * lo / g->parts; k0 < k1; k0 += rows) {
+        int kc = (int)frugl_min(rows, k1 - k0);
+        cols = floats / kc;
+        for (t = 0; t < g->n; t++)
+            for (j0 = 0; j0 < places; j0 += cols) {
+                int nc = (int)frugl_min(cols, places - j0);
+                frugl_unfold(g->b + t * g->c * g->h * g->w, g->h, g->w, g->kh, g->kw, g->ow,
+                             g->stride, 1, k0, kc, j0, nc, room);
+                frugl_sgemm(0, 1, g->o, kc, nc, 1.0f, g->a + t * g->o * places + j0, (int)places,
+                            room, nc, t || j0 ? 1.0f : 0.0f, g->out + k0, (int)k);
+            }
+    }
+    if (room != few)
+        free(room);
+}
+
+/* Parts [lo, hi) of the images of the gradient of x. With a stride s the pixels
+ * fall into s * s classes, by row and column modulo s, and the pixels of a class
+ * read the elements of a filter of that class. That is a convolution of stride 1 of dy
+ * with these elements, whose places start before the first element of dy.
+ * g->a holds the filters as frugl_conv_pack orders them. */
+static inline void frugl_conv_x(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_conv *g = (const frugl_conv *)args;
+    float few[2 * FRUGL_CONV_FEW], *room;
+    ptrdiff_t floats, item, k0, j0, c0, i, j;
+    int s = g->stride, p, q;
+    (void)status;
+    room = frugl_conv_room(few, &floats);
+    for (item = lo; item < hi; item++) {
+        ptrdiff_t t = item / g->parts, part = item % g->parts;
+        const float *a = g->a; /* the filters of the class */
+        for (p = 0; p < s && p < g->h; p++)
+            for (q = 0; q < s && q < g->w; q++) {
+                float *x = g->out + (t * g->c * g->h + p) * g->w + q;
+                int kh = p < g->kh ? (g->kh - p + s - 1) / s : 0;
+                int kw = q < g->kw ? (g->kw - q + s - 1) / s : 0;
+                int h = (g->h - p + s - 1) / s, w = (g->w - q + s - 1) / s;
+                ptrdiff_t k = (ptrdiff_t)g->o * kh * kw, places = (ptrdiff_t)h * w;
+                ptrdiff_t rows = frugl_min(k ? k : 1, frugl_min(FRUGL_CONV_ROWS, floats));
+                ptrdiff_t start = places * part / g->parts, end = places * (part + 1) / g->parts;
+                /* Only the pixels of stride 1 lie next to each other. Others go
+                 * through the second half of `room`. */
+                ptrdiff_t cols = frugl_min(floats / rows, end > start ? end - start : 1);
+                ptrdiff_t chans = s == 1 ? g->c : frugl_min(g->c, floats / cols);
+                for (c0 = 0; c0 < g->c; c0 += chans)
+                    for (j0 = start; j0 < end; j0 += cols) {
+                        int nc = (int)frugl_min(cols, end - j0);
+                        int cc = (int)frugl_min(chans, g->c - c0);
+                        float *to = s == 1 ? x + c0 * places + j0 : room + floats;
+                        int ld = s == 1 ? (int)places : nc;
+                        if (k == 0)
+                            memset(to, 0, sizeof(float) * (size_t)cc * (size_t)nc);
+                        for (k0 = 0; k0 < k; k0 += rows) {
+                            int kc = (int)frugl_min(rows, k - k0);
+                            frugl_unfold(g->b + t * g->o * g->oh * g->ow, g->oh, g->ow, kh, kw, w,
+                                         1, -1, k0, kc, j0, nc, room);
+                            frugl_sgemm(0, 0, cc, nc, kc, 1.0f, a + c0 * k + k0, (int)k, room, nc,
+                                        k0 ? 1.0f : 0.0f, to, ld);
+                        }
+                        for (i = 0; s > 1 && i < cc; i++) {
+                            const float *from = to + i * nc;
+                            float *plane = x + (c0 + i) * g->h * g->w;
+                            for (j = j0; j < j0 + nc;) {
+                                float *row = plane + j / w * s * g->w - j / w * w * s;
+                                ptrdiff_t last = frugl_min((j / w + 1) * w, j0 + nc);
+                                for (; j < last; j++)
+                                    row[j * s] = *from++;
+                            }
+                        }
+                    }
+                a += k * g->c;
+            }
+    }
+    if (room != few)
+        free(room);
+}
+
+/* Copies the filters w class by class, each class as [c, o, p, q]. */
+static inline void frugl_conv_pack(const frugl_conv *g, const float *w, float *to)
+{
+    int s = g->stride, p0, q0, c, o, p, q;
+    for (p0 = 0; p0 < s && p0 < g->h; p0++)
+        for (q0 = 0; q0 < s && q0 < g->w; q0++)
+            for (c = 0; c < g->c; c++)
+                for (o = 0; o < g->o; o++)
+                    for (p = p0; p < g->kh; p += s)
+                        for (q = q0; q < g->kw; q += s)
+                            *to++ = w[(((ptrdiff_t)o * g->c + c) * g->kh + p) * g->kw + q];
+}
+
+static inline frugl_conv frugl_conv_init(int n, int o, int c, int kh, int kw, int h, int w,
+                                         int stride, const float *a, const float *b, float *out)
+{
+    frugl_conv g;
+    g.status = FRUGL_OK;
+    g.n = n, g.o = o, g.c = c, g.kh = kh, g.kw = kw, g.h = h, g.w = w, g.stride = stride;
+    g.oh = (h - kh) / stride + 1, g.ow = (w - kw) / stride + 1;
+    g.a = a, g.b = b, g.out = out, g.parts = 1;
+    return g;
+}
+
+/* Runs `count` items of `fn` on the pool, or on this thread without one. */
+static inline void frugl_conv_run(frugl_pool *pool, frugl_rows_fn fn, frugl_conv *g,
+                                  ptrdiff_t count)
+{
+    if (pool)
+        frugl_parallel(pool, fn, (uint8_t *)g, count);
+    else
+        fn((uint8_t *)g, 0, count, &g->status);
+}
+
+/* The parts of `places` that give every thread work with n images. */
+static inline ptrdiff_t frugl_conv_parts(frugl_pool *pool, int n, ptrdiff_t places)
+{
+    ptrdiff_t parts = pool ? (4 * frugl_pool_threads(pool) + n - 1) / n : 1;
+    return places < 64 ? 1 : frugl_min(parts, places / 64);
+}
+
+static inline void frugl_conv2d(frugl_pool *pool, int n, int o, int c, int kh, int kw, int h,
+                                int w, int stride, const float *x, const float *f, float *y)
+{
+    frugl_conv g = frugl_conv_init(n, o, c, kh, kw, h, w, stride, f, x, y);
+    g.parts = frugl_conv_parts(pool, n, (ptrdiff_t)g.oh * g.ow);
+    frugl_conv_run(pool, frugl_conv_y, &g, n * g.parts);
+}
+
+/* `room` has the size of the filters f. */
+static inline void frugl_conv2d_input(frugl_pool *pool, int n, int o, int c, int kh, int kw,
+                                      int h, int w, int stride, const float *dy, const float *f,
+                                      float *x, float *room)
+{
+    frugl_conv g = frugl_conv_init(n, o, c, kh, kw, h, w, stride, room, dy, x);
+    frugl_conv_pack(&g, f, room);
+    g.parts = frugl_conv_parts(pool, n, (ptrdiff_t)h * w);
+    frugl_conv_run(pool, frugl_conv_x, &g, n * g.parts);
+}
+
+static inline void frugl_conv2d_weight(frugl_pool *pool, int n, int o, int c, int kh, int kw,
+                                       int h, int w, int stride, const float *dy,
+                                       const float *x, float *f)
+{
+    frugl_conv g = frugl_conv_init(n, o, c, kh, kw, h, w, stride, dy, x, f);
+    if (pool)
+        g.parts = frugl_min((ptrdiff_t)c * kh * kw, frugl_pool_threads(pool));
+    frugl_conv_run(pool, frugl_conv_w, &g, g.parts);
+}
+
 /* Moves the file `from` to `to` and replaces a file that is there. rename
  * does that on POSIX systems but fails on Windows. Returns 0 on success. */
 #if defined(_WIN32)
