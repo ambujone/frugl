@@ -2308,7 +2308,7 @@ too long to leave room for a reply is an error.
   <img src="../assets/frugl-grpo.svg" width="830" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'">
 </picture>
 
-*The example below takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
+*The example below at the learning rate that `frugl new` writes, 1e-3, recorded with frugl 0.5.6. It takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
 
 GRPO trains a model on scores instead of example answers. For each
 prompt, frugl draws a group of replies with the weights being trained, a
@@ -2338,7 +2338,8 @@ reply. If the command fails, writes something else or takes more than 300
 seconds, training stops with its error and the end of its stderr.
 
 The program is the one `frugl new --grpo --lora 16` writes for the model,
-with 50 steps. `--grpo` writes these lines:
+with 50 steps and a learning rate of 3e-4 instead of 1e-3. `--grpo` writes
+these lines:
 
 ```
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
@@ -2367,37 +2368,46 @@ curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
 frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
 ```
 
-On a fanless MacBook Air (M4, 16 GB), the mean reward on `val.jsonl` was
-0.056 before training, 0.181 after 25 steps and 0.469 after 50. The 50
-steps took 2.8 minutes and the run 4.8 minutes with its three
-evaluations, after 51 seconds to compile the step the first time. The
-process peaked at a 2.79 GB memory footprint. Each line of the log shows
-the step's mean reward, the groups that tied and the mean length of a
-reply. This run is from frugl 0.5.6:
+Each line of the log shows the step's mean reward, the groups that tied and
+the mean length of a reply. On a 4-core Linux server:
 
 ```
 step  loss     reward
    0          val reward 0.0563
-   1  -0.3110  0.1875  0 of 4 groups tied, 52.9 tokens a reply
-  25  -0.1434  0.3125  2 of 4 groups tied, 13.2 tokens a reply  val reward 0.1812
-  50  -0.0563  0.6875  2 of 4 groups tied, 12.2 tokens a reply  val reward 0.4688
+   1  -0.2880  0.1875  0 of 4 groups tied, 52.9 tokens a reply
+  25  -0.0662  0.3125  1 of 4 groups tied, 12.7 tokens a reply  val reward 0.7500
+  50  -0.0034  0.8125  3 of 4 groups tied, 12.2 tokens a reply  val reward 0.5437
 ```
 
-Another computer soon draws other replies, so your rewards will differ. The same
-commands on a 4-core Linux server also started at 0.0563 and gave 0.5625 after 25
-steps and 0.6125 after 50. In between no reply was right in steps 36, 39 and 42.
+Every seed and every computer soon draws other replies, so your rewards will
+differ. Train a few seeds with `--seed` and keep the model with the best val
+reward. Three seeds on that server gave these mean rewards on `val.jsonl`, and
+these right answers to its 20 prompts at temperature 0:
 
-At temperature 0, the model answered none of the 20 prompts of
-`val.jsonl` right before training and 10 after. Much of that is the form
-of the answer. Before training it often found the sum and kept writing,
-so its last number was another one:
+| | before | 25 steps | 50 steps | right at temperature 0 |
+|---|---|---|---|---|
+| `--seed 0`, the default | 0.056 | 0.750 | 0.544 | 10 of 20 |
+| `--seed 1` | 0.056 | 0.788 | 0.806 | 17 of 20 |
+| `--seed 2` | 0.056 | 0.725 | 0.738 | 13 of 20 |
+
+If the val reward of your own task falls while it trains, try a lower learning
+rate first. This example at 1e-3 ended at 0.000, 0.375 and 0.456 on the same
+three seeds. These runs are from the version after frugl 0.5.13.
+
+On a fanless MacBook Air (M4, 16 GB) with frugl 0.5.6, 50 steps took 2.8 minutes
+and the run 4.8 minutes with its three evaluations, after 51 seconds to compile
+the step the first time. The process peaked at a 2.79 GB memory footprint.
+
+Before training, the model answered none of the 20 prompts right at
+temperature 0. Much of the gain is the form of the answer: before training
+it often found the sum and kept writing, so its last number was another one:
 
 ```
 > What is 98 + 70?
 To add 98 and 70, we need to follow the order of operations, which is: First, we perform the addition: 98 + 70 = 168. ...
 ```
 
-After 50 steps it answers in one line, right or wrong:
+After 50 steps with seed 0 it answers in one line, right or wrong:
 
 ```
 > What is 94 + 55?
@@ -2405,10 +2415,6 @@ After 50 steps it answers in one line, right or wrong:
 > What is 98 + 70?
 98 + 70 = 178.
 ```
-
-The rewards of the Linux server are from frugl 0.5.12, which still moved the model
-in steps whose groups all tie. Versions after 0.5.13 keep it as it is in those
-steps, so a run with seed 0 gives other rewards after the first of them.
 
 For a task of your own, `frugl new MODEL --grpo` writes the program.
 Write prompts to `train.jsonl` and `val.jsonl` in the format of
