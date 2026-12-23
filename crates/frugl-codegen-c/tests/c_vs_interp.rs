@@ -485,6 +485,46 @@ fn quantized_weights() {
     );
 }
 
+/// With a CBLAS library the dot products of q8 weights use AVX2 where the
+/// compiler has it. They give the same bytes as the plain C.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn q8_dot_products_have_the_same_bits_with_avx2() {
+    let Some(lib) = cblas().filter(|_| have_cc()) else {
+        return;
+    };
+    if !std::arch::is_x86_feature_detected!("avx2") {
+        eprintln!("q8_avx2: skipped, this CPU has no AVX2");
+        return;
+    }
+    let g = text::parse(include_str!("graphs/quant.fgir")).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let opts = Options {
+        name: "q8_avx2".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-q8_avx2", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("feed.bin"), random_feed(&g, 2, 7, &[])).unwrap();
+    let _slot = slot();
+    let sources = ["q8_avx2.c", "q8_avx2_main.c"];
+    build_model(&dir, &[], &sources, "plain", &lib);
+    build_model(&dir, &["-mavx2"], &sources, "avx2", &lib);
+    let plain = dump_of(&dir, "plain", 2, Some(1));
+    assert!(
+        dump_of(&dir, "avx2", 2, Some(1)) == plain,
+        "a build with AVX2 gives different results than one without"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Weights stored in f16 give the interpreter's bits with the portable
 /// GEMM, which reads a copy of them in f32: matmuls that read them as B,
 /// a layer of a stacked param, a gather, an elementwise op and an output
