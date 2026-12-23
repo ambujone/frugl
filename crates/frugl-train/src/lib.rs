@@ -1412,6 +1412,21 @@ impl Trainer {
         if self.one_row() {
             return self.with_env(env, |logits, _| self.decode_in_turn(s, logits, &mut each));
         }
+        self.with_rows_env(env, rows, |logits| {
+            self.decode_rows(s, rows, logits, &mut each)
+        })
+    }
+
+    /// Runs `f` with a model of `rows` rows at once in the interpreter,
+    /// each row with its own KV cache, with the params of `env`. Each
+    /// call of the model gives the logits of every row, one row after
+    /// another (see [`Feeds`]). Fails for a model without a KV cache.
+    pub fn with_rows_env<F: Float, R>(
+        &self,
+        env: &Env<F>,
+        rows: usize,
+        f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
+    ) -> Result<R, String> {
         let kv = self.row_graphs(rows)?;
         let mut kenv = self.forward_env(env);
         kenv.inputs = vec![None; kv.step.inputs.len()];
@@ -1441,13 +1456,20 @@ impl Trainer {
                 run(&kv.step, &idx, &pos)
             }
         };
-        self.decode_rows(s, rows, &mut logits, &mut each)
+        f(&mut logits)
     }
 
     /// Whether the model samples one text after another, where others
     /// sample several in rows: it is [`Kv::recurrent`].
     pub fn one_row(&self) -> bool {
         self.kv.as_ref().is_ok_and(|kv| kv.recurrent)
+    }
+
+    /// Whether the model can run `rows` rows at once, each with its own KV
+    /// cache, as [`Trainer::with_rows_env`] and
+    /// [`Trainer::with_row_sampler`] run it.
+    pub fn runs_rows(&self, rows: usize) -> bool {
+        !self.one_row() && self.row_graphs(rows).is_ok()
     }
 
     /// The graphs of [`Kv`] on `rows` rows at once.

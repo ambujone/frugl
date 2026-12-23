@@ -32,8 +32,8 @@ use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
 };
 use crate::{
-    Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, Run, RunOptions, Sampled,
-    Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
+    Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run, RunOptions,
+    Sampled, Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
@@ -907,21 +907,32 @@ impl Trainer {
                 self.decode_in_turn(s, logits, &mut each)
             });
         }
+        let Some(kv) = &sampler.rows else {
+            return Err("internal error: the sampler runs one row".into());
+        };
+        self.with_row_sampler(sampler, params, seed, |logits| {
+            self.decode_rows(s, kv.step.inputs[0].ty.shape[0], logits, &mut each)
+        })
+    }
+
+    /// Runs `f` with the models of `sampler`, built by
+    /// [`Trainer::build_row_sampler`], on `params`: a model of several
+    /// rows at once, each with its own KV cache, that gives the logits of
+    /// every row, one row after another (see [`Feeds`]). Fails for a
+    /// sampler of one row.
+    pub fn with_row_sampler<R>(
+        &self,
+        sampler: &Sampler,
+        params: impl Into<Params>,
+        seed: u64,
+        f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
+    ) -> Result<R, String> {
         let (Some(kv), [pre, next]) = (&sampler.rows, &sampler.models[..]) else {
             return Err("internal error: the sampler runs one row".into());
         };
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
         let models = [(PREFILL, pre), (NEXT, next)];
-        decode_on_rows(
-            &sampler.lib,
-            sampler.device,
-            kv,
-            models,
-            self,
-            &arena,
-            s,
-            &mut each,
-        )
+        on_rows(&sampler.lib, sampler.device, kv, models, &arena, f)
     }
 
     /// Generates tokens for every `TokenSampling` of `s` with the models on
@@ -1132,7 +1143,10 @@ impl Compiled {
             return Err("internal error: the step was built without models on rows".into());
         };
         let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
-        decode_on_rows(&self.lib, self.device, kv, models, t, arena, s, each)
+        let rows = kv.step.inputs[0].ty.shape[0];
+        on_rows(&self.lib, self.device, kv, models, arena, |logits| {
+            t.decode_rows(s, rows, logits, each)
+        })
     }
 
     /// Generates text with the models of [`Kv`], or with the forward model
@@ -1173,22 +1187,17 @@ fn with_models<R>(
     f(&mut Decoder::new(lib, device, models, t, arena)?, true)
 }
 
-/// Generates tokens for every `TokenSampling` of `s` with `models` of
-/// `lib`, the named prefill and step models of `kv`, a graph of
-/// [`Kv::rows`], as [`Trainer::decode_rows`] does. They run in `arena`,
+/// Runs `f` with the logits of `models` of `lib`, the named prefill and
+/// step models of `kv`, a graph of [`Kv::rows`]. They run in `arena`,
 /// which holds the params, and start with empty caches.
-#[allow(clippy::too_many_arguments)]
-fn decode_on_rows(
+fn on_rows<R>(
     lib: &Library,
     device: Device,
     kv: &Kv,
     models: [(&'static str, &KernelProgram); 2],
-    t: &Trainer,
     arena: &Rc<Arena>,
-    s: &[TokenSampling],
-    each: &mut Each,
-) -> Result<(), String> {
-    let rows = kv.step.inputs[0].ty.shape[0];
+    f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
+) -> Result<R, String> {
     let [(pre_name, pre_p), (next_name, next_p)] = models;
     let mut pre = Model::new(lib, device, pre_name, pre_p, arena, TOKENS)?;
     let mut next = Model::new(lib, device, next_name, next_p, arena, TOKENS)?;
@@ -1212,7 +1221,7 @@ fn decode_on_rows(
         let out = [&pre, &next][m].output_data(outs[m]);
         Ok(out.iter().map(|&v| v as f64).collect())
     };
-    t.decode_rows(s, rows, &mut logits, each)
+    f(&mut logits)
 }
 
 /// The models of [`Kv`] in one arena, which holds the params and the KV
