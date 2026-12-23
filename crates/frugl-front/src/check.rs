@@ -11,7 +11,7 @@ use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch};
 use crate::near::did_you_mean;
-use crate::num::math_fn;
+use crate::num::{MATH, math_fn};
 use crate::train::{self, Module};
 use frugl_ir::{Graph, Init, Phase, TensorType};
 use std::collections::{HashMap, HashSet};
@@ -946,7 +946,8 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "view" | "flatten" | "squeeze" | "unsqueeze" => ", write `reshape(x, ...)` with every size",
         "expand" | "repeat" | "expand_as" => ", sizes of 1 broadcast on their own",
         "split" | "chunk" => ", slice each part, as in `x[:, 0:n]`",
-        "size" => ", every size is a constant, write it by its name",
+        "size" | "len" | "numel" => ", every size is a constant, write it by its name",
+        "clone" | "copy" => ", a value is never changed in place, use `x` itself",
         "pow" => ", write `x ** n`",
         "clamp" | "clip" => ", write `min(max(x, lo), hi)`",
         "embedding" => ", write `table[idx]`",
@@ -962,8 +963,19 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "stack" => ", reshape each tensor to have a new axis of size 1 and `concat` them",
         "roll" => ", write `shift(x, n, axis = k)`, which moves in zeros",
         "maximum" => ", write `max(a, b)`",
+        "tan" => ", write `sin(x) / cos(x)`",
+        "sinh" => ", write `(exp(x) - exp(-x)) / 2.0`",
+        "cosh" => ", write `(exp(x) + exp(-x)) / 2.0`",
+        "log2" => ", write `log(x) / log(2.0)`",
+        "log10" => ", write `log(x) / log(10.0)`",
+        "log1p" => ", write `log(1.0 + x)`",
+        "exp2" => ", write `2.0 ** x`",
+        "expm1" => ", write `exp(x) - 1.0`",
+        "sign" => ", write `where(x > 0.0, 1.0, 0.0) - where(x < 0.0, 1.0, 0.0)`",
+        // No near name means the same.
+        "asin" | "acos" | "atan" | "atan2" | "asinh" | "acosh" | "atanh" => "",
         "minimum" => ", write `min(a, b)`",
-        _ => &did_you_mean(name, known.chain(BUILTINS)),
+        _ => &did_you_mean(name, known.chain(BUILTINS).chain(MATH)),
     };
     format!("unknown function `{name}`{hint}")
 }
