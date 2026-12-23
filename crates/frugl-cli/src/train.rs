@@ -144,7 +144,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if matmul.is_some() && o.backend != Some(Backend::Cuda) {
         return Err(MATMUL_NEEDS_CUDA.into());
     }
-    if o.profile && o.backend != Some(Backend::C) {
+    if o.profile && (o.backend != Some(Backend::C) || o.own_kernels) {
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
     let scaled;
@@ -583,6 +583,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             };
             // The backends and the precisions round differently.
             let backend = match o.backend {
+                _ if o.own_kernels => "own".to_string(),
                 Some(Backend::Interp) | None if f32 => "interp-f32".to_string(),
                 Some(Backend::Interp) | None => "interp-f64".to_string(),
                 Some(b) => format!("{b:?}").to_lowercase(),
@@ -1190,11 +1191,15 @@ fn train_with(
             if all > c.step_arena_bytes {
                 arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(all as u64));
             }
-            say!(
-                "{} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
-                step_name(c.device),
-                start.elapsed().as_secs_f64(),
-            );
+            let took = start.elapsed().as_secs_f64();
+            if o.own_kernels {
+                say!("step ready on frugl's own kernels in {took:.2} s, arena {arena}");
+            } else {
+                say!(
+                    "{} step {how} in {took:.2} s, arena {arena}, GEMM: {gemm}",
+                    step_name(c.device),
+                );
+            }
             if o.misses_blas(c.device, &c.gemm) {
                 say!(
                     "no OpenBLAS found, so large models train slower. Install it to speed them \

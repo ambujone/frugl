@@ -14,6 +14,8 @@ pub struct Common<'a> {
     pub data: Option<&'a Path>,
     /// `None` until `--backend` or [`Common::pick_backend`] chooses.
     pub backend: Option<Backend>,
+    /// Run the C backend's steps on frugl's own kernels, as there is no `cc`.
+    pub own_kernels: bool,
     pub portable: bool,
     /// `--gemm`, the kernel of the Metal step's GEMMs.
     pub gemm: Option<frugl_train::GemmKernel>,
@@ -50,6 +52,7 @@ impl<'a> Common<'a> {
             seed: 0,
             data: None,
             backend: None,
+            own_kernels: false,
             portable: false,
             gemm: None,
             threads: None,
@@ -146,8 +149,8 @@ impl<'a> Common<'a> {
                 0 => return Err("--threads needs at least 1".into()),
                 n => {
                     self.threads = Some(n);
-                    // The generated C reads FRUGL_THREADS when it starts its
-                    // threads.
+                    // The C and frugl's own kernels read FRUGL_THREADS when
+                    // they start their threads.
                     // SAFETY: no other thread is running yet. A command reads
                     // its options first and starts its threads after them.
                     unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
@@ -160,18 +163,21 @@ impl<'a> Common<'a> {
     }
 
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
-    /// for the interpreter. Without `cc` it falls back to the interpreter
-    /// with a note.
+    /// for the interpreter. Without `cc` its steps run on frugl's own
+    /// kernels, which a note says.
     pub fn pick_backend(&mut self, interp: bool) {
         if self.backend.is_none() {
-            let cc = !interp && have_cc();
-            if !interp && !cc {
+            self.own_kernels = !interp && !have_cc();
+            if self.own_kernels {
                 eprintln!(
-                    "note: no C compiler (`{CC}`) found, so this runs in the slower interpreter. {}",
+                    "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
                     frugl_train::CC_HINT
                 );
             }
-            self.backend = Some(if cc { Backend::C } else { Backend::Interp });
+            self.backend = Some(match interp {
+                true => Backend::Interp,
+                false => Backend::C,
+            });
         }
     }
 
@@ -297,6 +303,7 @@ impl<'a> Common<'a> {
 
     pub fn c_options(&self) -> frugl_train::COptions {
         frugl_train::COptions {
+            own_kernels: self.own_kernels,
             portable_gemm: self.portable,
             gpu_gemm: self.gemm.unwrap_or_default(),
             cache: frugl_train::default_cache(),
@@ -357,6 +364,7 @@ impl<'a> Common<'a> {
         device != Device::Cuda
             && *gemm == GemmLib::Portable
             && !self.portable
+            && !self.own_kernels
             && !cfg!(target_os = "macos")
             && ["", "auto"].contains(&asked().as_str())
     }

@@ -1616,8 +1616,9 @@ fn train_runs_where_no_step_can_be_kept() {
     }
 }
 
-/// `frugl train` runs the C step when there is a C compiler and falls back
-/// to the interpreter with a note when there is none.
+/// `frugl train` runs the C step when there is a C compiler and its own
+/// kernels with a note when there is none. Both save the same bytes as the
+/// interpreter in f32 if the C uses the portable GEMM.
 #[test]
 fn train_runs_the_c_step_by_default() {
     let tiny = concat!(
@@ -1625,22 +1626,46 @@ fn train_runs_the_c_step_by_default() {
         "/../../examples/tiny/tiny.frugl"
     );
     let cache = std::env::temp_dir().join(format!("frugl-cli-cache-{}", std::process::id()));
-    let train = |path: &str| {
+    let train_with = |path: &str, options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["train", tiny, "--steps", "2", "--sample", "0"])
+            .args(options)
             .env("PATH", path)
             .env("XDG_CACHE_HOME", &cache)
             .output()
             .unwrap()
     };
+    let train = |path: &str| train_with(path, &[]);
+    std::fs::create_dir_all(&cache).unwrap();
+    let saved = |path: &str, options: &[&str]| {
+        let file = cache.join("tiny.frm");
+        let out = train_with(
+            path,
+            &[&["--save", file.to_str().unwrap()], options].concat(),
+        );
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read(file).unwrap()
+    };
+    let own = saved("", &[]);
+    assert!(own == saved("", &["--threads", "3"]));
+    if !cfg!(windows) {
+        assert!(own == saved("", &["--f32"]));
+        if have_cc() {
+            let path = std::env::var("PATH").unwrap();
+            assert!(own == saved(&path, &["--portable-gemm"]));
+        }
+    }
     let out = train("");
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(!stdout.contains("C step"), "{stdout}");
+    assert!(
+        stdout.contains("step ready on frugl's own kernels"),
+        "{stdout}"
+    );
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "note: no C compiler (`{CC}`) found, so this runs in the slower interpreter. {}\n",
+            "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}\n",
             frugl_train::CC_HINT
         )
     );

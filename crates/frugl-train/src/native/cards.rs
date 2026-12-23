@@ -268,10 +268,8 @@ impl Trainer {
         let models = models.map(|(name, (p, plan))| (name, p, &plan.layout));
         let models = models.into_iter();
         let (mut lib, cached, gemm) = load(opts, device, f16, 1, &[], models, compiling)?;
-        let copies = std::mem::take(&mut lib.copies);
-        // SAFETY: the generated header declares this type and the function only
-        // returns a constant.
-        let step_arena_bytes = unsafe { lib.sym::<ArenaBytesFn>(STEP, "arena_bytes")?() };
+        let copies = lib.take_copies();
+        let step_arena_bytes = lib.arena_bytes(STEP)?;
         Ok(Compiled {
             step: first.0.0,
             short: Vec::new(),

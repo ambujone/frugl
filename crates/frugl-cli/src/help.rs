@@ -237,9 +237,10 @@ options for train:
                                source: .txt text or .bin llm.c tokens
   --backend c|interp|metal|cuda
                                compile the step to C with `cc` and run
-                               that in f32 (default), run it in the
-                               interpreter (default without `cc`, or with
-                               --f32 or --f64), with metal also run its
+                               that in f32 (default, on frugl's own
+                               kernels without `cc`), run it in the
+                               interpreter (default with --f32 or
+                               --f64), with metal also run its
                                kernels on the GPU (f32, macOS only), or
                                with cuda compile it with `nvcc` or NVRTC
                                and run its kernels on an NVIDIA GPU (f32).
@@ -423,9 +424,9 @@ options for sample:
                                instead of stdout, a group of rows at a
                                time as each is done
   --backend c|interp|metal|cuda
-                               run the forward model in C (default), in
-                               the interpreter (default without `cc`) or
-                               on the GPU, all in f32
+                               run the forward model in C (default, on
+                               frugl's own kernels without `cc`), in the
+                               interpreter or on the GPU, all in f32
   --weights bf16|f16|f32|q8|q4 store the params in bf16 (default), which
                                takes half the memory of f32, or as the
                                program's `store DTYPE for frozen` says
