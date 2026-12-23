@@ -165,6 +165,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         budget: b,
         best,
         more,
+        ..
     } = &e
     else {
         unreachable!("plan gives the other errors as text");

@@ -251,6 +251,44 @@ fn the_smallest_budget_without_new_allow_lines_is_reported() {
     );
 }
 
+/// For a step that takes memory outside its arena, every size of the report
+/// counts that memory and the budget is the whole one.
+#[test]
+fn the_report_counts_memory_outside_the_arena() {
+    const OUTSIDE: u64 = (1 << 20) + 20;
+    let g = tiny();
+    let e = fit(&g, Some(0), Allow::default()).unwrap_err();
+    let e = e.with_outside(1 << 10, OUTSIDE);
+    let FitError::TooBig { best, more, .. } = &e else {
+        panic!("{e}")
+    };
+    let sizes = |f: &Fit| {
+        let n = f.total_bytes() + OUTSIDE;
+        (n, fmt_bytes(n), fmt_bytes(n - (1 << 10)))
+    };
+    let msg = e.to_string();
+    let (n, total, over) = sizes(best);
+    let head = format!(
+        "training step does not fit: budget 1.00 KiB, smallest plan {total}, over by {over}\n  \
+         with 1.00 MiB for matmuls outside the arena\n"
+    );
+    assert!(msg.starts_with(&head), "{msg}");
+    let tail = format!("smallest budget that fits is {total} ({n} bytes)");
+    assert!(msg.ends_with(&tail), "{msg}");
+    assert_eq!(more.len(), 3);
+    for (allow, r) in more {
+        let Err(FitError::TooBig { best, .. }) = r else {
+            panic!("{msg}")
+        };
+        let (_, total, over) = sizes(best);
+        let line = format!(
+            "\n  with `{}` the smallest plan is {total}, still over by {over}\n",
+            allow.line()
+        );
+        assert!(msg.contains(&line), "{msg}");
+    }
+}
+
 /// A planner that keeps the sizes of the plans it made gives the plans
 /// and reports of a fresh search, for budgets in any order and with any
 /// `allow` line, before and after it makes every plan ahead of time.
