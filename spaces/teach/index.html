@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build your own AI in 3 presses</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/teach.html">
+<meta name="description" content="Press three buttons and an AI learns to talk in your browser. Teach it your life, give it a name and keep it. No login.">
+<meta property="og:title" content="Build your own AI in 3 presses">
+<meta property="og:description" content="Press three buttons and hear it talk better each time. Then teach it your life and keep it. No login.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/teach.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#06080c">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="teach/build.css">
+<style>
+  /* What the visitor gets. It leaves with the first press. */
+  #get { margin: 6px auto 0; max-width: 420px; color: var(--gray); font-size: 17px; line-height: 24px; text-wrap: balance; }
+  #next { text-align: center; } #next .big { margin: 0; color: var(--gold); font-size: clamp(64px, 20vw, 128px); line-height: 1.05; font-weight: 800; letter-spacing: -0.05em; white-space: nowrap; }
+  #next h2 { font-size: clamp(28px, 6vw, 40px); line-height: 1.15; } #next .go { display: inline-grid; place-content: center; min-width: min(100%, 320px); margin: 8px 0 24px; text-decoration: none; }
+  .small { color: var(--gray); font-size: 14px; line-height: 20px; }
+  @media (min-width: 900px) and (min-height: 500px) {
+    #stage > #title { margin-bottom: 16px; } #stage > #get { grid-row: 2; margin: 0 0 28px; max-width: none; font-size: 20px; line-height: 28px; }
+    #stage { grid-template-rows: 1fr repeat(8, auto) 1fr auto; } #stage > #room { grid-row: 1 / 11; } #stage > #chat { grid-row: 3; } #stage > #line { grid-row: 4; } #stage > #live { grid-row: 5; }
+    #stage > :is(#bar, #tell, #link) { grid-row: 6; } #stage > #row { grid-row: 7; } #stage > #talk { grid-row: 8; } #stage > .links { grid-row: 11; }
+  }
+</style>
+</head>
+<body>
+<section id="stage" aria-label="Build your own AI">
+  <canvas id="dots" aria-hidden="true"></canvas>
+  <h1 id="title">Build your own AI.</h1>
+  <p id="get">Press three buttons. It learns to talk, it learns your life and it is yours to keep.</p>
+  <div id="room"></div>
+  <div id="chat" hidden><p id="asked"></p><p id="said" role="status"></p></div>
+  <p id="line" role="status"></p>
+  <p id="live"></p>
+  <div id="bar" hidden><i></i></div>
+  <form id="tell" hidden><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button class="go"></button></form>
+  <input id="link" type="text" readonly aria-label="The link for your friend" hidden>
+  <div id="row"><button class="go" type="button" hidden></button><button class="go second" type="button" hidden></button><button class="third" type="button" hidden></button></div>
+  <div id="talk" hidden>
+    <div id="chips" role="group" aria-label="Messages to send"></div>
+    <form><input id="free" type="text" maxlength="200" placeholder="Or type a message" aria-label="Type a message" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"><button id="send" aria-label="Send">&uarr;</button></form>
+    <p id="tiny">It is tiny and knows only a few things.</p>
+  </div>
+  <input id="file" type="file" accept=".json,application/json" aria-label="The file with your AI" tabindex="-1" hidden>
+  <noscript><p>This page needs JavaScript because the AI lives in your browser.</p></noscript>
+  <div class="links"><a href="#how">Is this real?</a><a id="on" href="#next">Run a bigger one</a></div>
+</section>
+
+<main>
+<section id="how" aria-labelledby="how-title">
+  <h2 id="how-title">Yes, this is real.</h2>
+  <p>It is the same kind of AI as the one behind ChatGPT but tiny. It starts with random numbers and learns in this tab. Every answer comes from the AI at that moment, one word after the other. The page only writes the capitals and the full stop at the end.</p>
+  <p>Every dot is one number of your AI. It lights up when the number moves. Gold dots belong to the words that only you brought. The shape of a brain is staging.</p>
+  <p>What you type stays on your device unless you send a link. The link holds your name, the name of your AI, your dog and your best friend.</p>
+</section>
+<section id="next" aria-labelledby="next-title">
+  <p class="big">0 &rarr; 26</p>
+  <h2 id="next-title">Now own an AI that does your work.</h2>
+  <p>A small AI sorted 0 of 31 new requests right. Then it learned from a spreadsheet for a few minutes and got 26. It runs on your own computer and a call costs you nothing.</p>
+  <a class="go" href="https://github.com/ambujone/frugl" target="_blank" rel="noopener">Get frugl free</a>
+  <p class="small">Our run on 8 processor cores with SmolLM2-135M-Instruct. The download and the training took 8 minutes.</p>
+</section>
+</main>
+<script src="teach/talk.js"></script>
+<script src="teach/dots.js"></script>
+<script>
+  // A friend who opens a link meets an AI that is already named.
+  const get = document.getElementById("get");
+  if (location.hash.startsWith("#ai=")) get.hidden = true;
+  document.getElementById("row").addEventListener("click", () => { get.hidden = true; }, { once: true });
+</script>
+<script src="teach/build.js"></script>
+</body>
+</html>
