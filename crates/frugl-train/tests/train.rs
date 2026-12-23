@@ -378,6 +378,18 @@ fn bad_checkpoints_are_rejected() {
     let e = t.restore::<f32>(wrong).err().unwrap();
     assert!(e.contains("has no state"), "{e}");
 
+    // State or a param that only another program has is not dropped.
+    let mut wrong = ck.clone();
+    wrong.states.push(ck.states[0].clone());
+    wrong.states.last_mut().unwrap().name = "other".into();
+    let e = t.restore::<f32>(wrong).err().unwrap();
+    assert!(e.contains("params or state the program does not"), "{e}");
+    let mut wrong = ck.clone();
+    wrong.params.push(ck.params[0].clone());
+    wrong.params.last_mut().unwrap().name = "other".into();
+    let e = t.restore::<f32>(wrong).err().unwrap();
+    assert!(e.contains("params the program does not"), "{e}");
+
     let mut wrong = ck;
     wrong.vocab.as_mut().unwrap().chars.pop();
     let e = t.restore::<f32>(wrong).err().unwrap();
