@@ -82,7 +82,8 @@ impl Check {
         let mut left = Vec::new();
         for p in &prompts {
             let prompt = write(p).map_err(|e| format!("{file}:{}: {e}", p.line))?;
-            if prompt.len() >= context {
+            // llama.cpp has more context and would write a longer reply.
+            if prompt.len() + TOKENS > context {
                 left.push(p.line);
                 continue;
             }
@@ -97,14 +98,14 @@ impl Check {
         prompts.retain(|p| !left.contains(&p.line));
         if prompts.is_empty() {
             return Err(format!(
-                "--check: every prompt fills the {context} tokens that the program reads. Set a \
-                 larger T in it"
+                "--check: no prompt leaves room for a reply of {TOKENS} tokens in the {context} \
+                 tokens that the program reads. Set a larger T in it"
             ));
         }
         if !left.is_empty() {
             eprintln!(
-                "note: --check leaves out {} prompts that fill the {context} tokens that the \
-                 program reads",
+                "note: --check leaves out {} prompts without room for a reply of {TOKENS} tokens \
+                 in the {context} tokens that the program reads",
                 left.len()
             );
         }

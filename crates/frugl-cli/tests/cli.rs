@@ -4412,10 +4412,14 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
-        "max_position_embeddings": 64, "tie_word_embeddings": true, "vocab_size": 259,
+        "max_position_embeddings": 128, "tie_word_embeddings": true, "vocab_size": 259,
         "hidden_act": "silu"}"#;
     tiny_chat_model_of(&dir, config);
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    // Room for a prompt and a whole reply.
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    assert!(src.contains("const T = 64;") || src.contains(" T = 64;"));
+    std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
     let (prog, ck, gguf) = (path("export.frugl"), path("tiny.ck"), path("tiny.gguf"));
     let export = |search: Option<&str>, more: &[&str]| {
         let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
@@ -4447,9 +4451,15 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
         return;
     }
     let prompts = path("prompts.jsonl");
-    std::fs::write(&prompts, "{\"prompt\": \"ping\"}\n{\"prompt\": \"hi\"}\n").unwrap();
+    // A reply to the last one would not fit.
+    let long = "x".repeat(60);
+    let lines =
+        format!("{{\"prompt\": \"ping\"}}\n{{\"prompt\": \"hi\"}}\n{{\"prompt\": \"{long}\"}}\n");
+    std::fs::write(&prompts, lines).unwrap();
     let run = export(None, &["--gguf", "--check", &prompts]);
     assert!(run.status.success(), "{run:?}");
+    let note = String::from_utf8_lossy(&run.stderr);
+    assert!(note.contains("leaves out 1 prompts without room"), "{note}");
     let out = String::from_utf8(run.stdout).unwrap();
     assert_eq!(out, format!("wrote {gguf}\n2 of 2 replies match\n"));
     std::fs::remove_dir_all(&dir).unwrap();
