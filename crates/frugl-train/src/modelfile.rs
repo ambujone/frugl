@@ -25,9 +25,9 @@ pub fn modelfile(
     let tk = Tokenizer::read(&path)?;
     let template = Template::find(&path, &tk)?;
     // Ollama writes the first token itself if the tokenizer does.
-    let first = match tk.byte_level().map(|b| b.around) {
-        Some(Ok((before, _))) if !before.is_empty() => tk.decode(before),
-        _ => String::new(),
+    let first = match tk.around() {
+        Some((before, _)) => tk.decode(before),
+        None => String::new(),
     };
     let mut text = format!("FROM {gguf}\n");
     let format = go_template(&template, &first)?;

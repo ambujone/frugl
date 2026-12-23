@@ -24,8 +24,8 @@
 //! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
 //! those are the layers of the attention: the experts and the router stay
 //! frozen.
-//! [`gguf`] writes a trained Llama, Qwen2.5 or Qwen3 as a GGUF file for
-//! llama.cpp, Ollama and LM Studio.
+//! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3 or Gemma 3 as a GGUF file
+//! for llama.cpp, Ollama and LM Studio.
 
 use crate::Weights;
 use crate::json::Json;

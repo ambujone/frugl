@@ -1,7 +1,7 @@
 //! GGUF files, which llama.cpp, Ollama and LM Studio read: a Hugging Face
-//! Llama, Qwen2.5 or Qwen3 model as one file, with its config, tokenizer and
-//! chat template, as llama.cpp's `convert_hf_to_gguf.py` writes it with
-//! `--outtype f16`.
+//! Llama, Qwen2.5, Qwen3 or Gemma 3 text model as one file, with its config,
+//! tokenizer and chat template, as llama.cpp's `convert_hf_to_gguf.py`
+//! writes it with `--outtype f16`.
 //!
 //! A GGUF file of version 3 holds, little-endian: the magic `GGUF`, the
 //! version as a `u32`, the number of tensors and of metadata entries as
@@ -15,18 +15,22 @@
 //! vectors f32 as llama.cpp keeps them. A matrix with a value too large for
 //! f16 stays f32. llama.cpp turns the pairs of channels `(i, i + R)` of a
 //! Llama head where Hugging Face's Llama turns `(2i, 2i + 1)`, so the rows
-//! of each head of `q_proj` and `k_proj` are reordered to match. Qwen2.5 and
-//! Qwen3 turn the same pairs in both. The tokenizer must be a byte-level BPE,
-//! which llama.cpp calls `gpt2`, and llama.cpp picks its pre-tokenizer by
-//! name.
+//! of each head of `q_proj` and `k_proj` are reordered to match. Qwen2.5,
+//! Qwen3 and Gemma 3 turn the same pairs in both. Gemma's RMSNorm scales by
+//! `1 + w`, and its norms hold that sum here.
+//!
+//! The tokenizer is a byte-level BPE, which llama.cpp calls `gpt2` and
+//! whose pre-tokenizer it picks by name, or SentencePiece's BPE, which it
+//! calls `llama`. That one has a score for each token in place of merges.
 
-use super::{Arch, Config, Llama3Rope, hf_longest, read, text_config};
+use super::{Arch, Llama3Rope, gemma3, hf_longest, read, text_config};
 use crate::json::Json;
 use crate::safetensors::{Out, Values};
-use crate::tokenizer::{Split, Tokenizer};
+use crate::tokenizer::{ByteLevel, Pieces, Split, Tokenizer};
 use crate::{io_message, write_file};
 use frugl_interp::to_f16;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -61,21 +65,22 @@ fn pad_tokens(meta: &mut Metadata, vocab: usize) {
                 tokens.extend((tokens.len()..vocab).map(|id| format!("[PAD{id}]")));
             }
             ("tokenizer.ggml.token_type", Value::I32s(types)) => types.resize(vocab, UNUSED),
+            ("tokenizer.ggml.scores", Value::F32s(scores)) => scores.resize(vocab, -1000.0),
             _ => {}
         }
     }
 }
 
-/// The config of the model in `dir` and the metadata of its file, which
-/// has no tokenizer without `tokenizer`. [`pad_tokens`] adds the tokens
-/// that the tokenizer does not have.
-fn metadata(dir: &Path, tokenizer: bool) -> Result<(Config, Metadata), String> {
+/// The model in `dir` and the metadata of its file, which has no tokenizer
+/// without `tokenizer`. [`pad_tokens`] adds the tokens that the tokenizer
+/// does not have.
+fn metadata(dir: &Path, tokenizer: bool) -> Result<(Model, Metadata), String> {
     let path = dir.join("config.json");
     let err = |e: String| format!("{}: {e}", path.display());
     let bytes = std::fs::read(&path).map_err(|e| err(io_message(&e)))?;
     let config = text_config(&bytes).map_err(err)?;
-    let (c, arch) = model(&config).map_err(err)?;
-    let mut meta = model_meta(&c, arch, hf_longest(&bytes).map_err(err)?)?;
+    let c = model(&config).map_err(err)?;
+    let mut meta = model_meta(&c, hf_longest(&bytes).map_err(err)?)?;
     if tokenizer {
         let path = dir.join("tokenizer.json");
         let tk = Tokenizer::read(&path)?;
@@ -84,12 +89,118 @@ fn metadata(dir: &Path, tokenizer: bool) -> Result<(Config, Metadata), String> {
     Ok((c, meta))
 }
 
-/// What [`read`] gives for `config`, a `config.json`, and llama.cpp's name
-/// of its architecture.
-fn model(config: &Json) -> Result<(Config, &'static str), String> {
-    let supported = "GGUF export supports llama, qwen2 and qwen3 models";
-    if super::gemma3::is_gemma3(config) {
-        return Err(format!("the model is Gemma3ForCausalLM. {supported}"));
+/// What a file needs from a config.
+#[derive(Debug)]
+struct Model {
+    kind: Kind,
+    vocab: u64,
+    hidden: u64,
+    layers: u64,
+    heads: u64,
+    kv_heads: u64,
+    /// Channels of a head.
+    head: u64,
+    mlp: u64,
+    /// The base of RoPE.
+    theta: f64,
+    eps: f64,
+    tied: bool,
+}
+
+/// The kinds of model, with what only one of them has.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Llama {
+        scaling: Option<Llama3Rope>,
+    },
+    Qwen2,
+    Qwen3,
+    Gemma3 {
+        /// The tokens of the sliding window.
+        window: u64,
+        /// What the positions of the layers with full attention are divided
+        /// by.
+        factor: f64,
+    },
+}
+
+impl Kind {
+    /// llama.cpp's name of the architecture.
+    fn arch(self) -> &'static str {
+        match self {
+            Kind::Llama { .. } => "llama",
+            Kind::Qwen2 => "qwen2",
+            Kind::Qwen3 => "qwen3",
+            Kind::Gemma3 { .. } => "gemma3",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Llama { .. } => "Llama",
+            Kind::Qwen2 => "Qwen2.5",
+            Kind::Qwen3 => "Qwen3",
+            Kind::Gemma3 { .. } => "Gemma 3",
+        }
+    }
+}
+
+/// The Gemma 3 text model of `config`. Fails for what llama.cpp does in
+/// another way without saying so: it takes the pattern of the layers, the
+/// base of RoPE in those with a sliding window and the scale of the attention
+/// scores from the sizes that Google released.
+fn gemma3_model(config: &Json) -> Result<Model, String> {
+    let c = gemma3::read(config)?;
+    let other = |field: &str, what: &str| {
+        Err(format!(
+            "llama.cpp runs a Gemma 3 only with {what}, and `{field}` of this one differs"
+        ))
+    };
+    if c.full
+        .iter()
+        .zip(1..)
+        .any(|(&full, l)| full != (l % 6 == 0))
+    {
+        return other("layer_types", "full attention in every sixth layer");
+    }
+    if (c.local_rope.base, c.local_rope.factor) != (10_000.0, 1.0) {
+        return other(
+            "rope_local_base_freq",
+            "a RoPE base of 10000 and no scaling in the layers with a sliding window",
+        );
+    }
+    // The 27B model, which llama.cpp knows by its layers.
+    let scalar = match c.layers {
+        62 => c.hidden as f64 / c.heads as f64,
+        _ => c.head as f64,
+    };
+    if c.scalar != scalar {
+        let what = format!("attention scores scaled by {scalar} ** -0.5");
+        return other("query_pre_attn_scalar", &what);
+    }
+    Ok(Model {
+        kind: Kind::Gemma3 {
+            window: c.window,
+            factor: c.rope.factor,
+        },
+        vocab: c.vocab,
+        hidden: c.hidden,
+        layers: c.layers,
+        heads: c.heads,
+        kv_heads: c.kv_heads,
+        head: c.head,
+        mlp: c.mlp,
+        theta: c.rope.base,
+        eps: c.eps,
+        tied: c.tied,
+    })
+}
+
+/// The model of `config`, a `config.json`.
+fn model(config: &Json) -> Result<Model, String> {
+    let supported = "GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models";
+    if gemma3::is_gemma3(config) {
+        return gemma3_model(config);
     }
     if super::gemma4::is_gemma4(config) {
         return Err(format!("the model is Gemma4ForCausalLM. {supported}"));
@@ -101,27 +212,42 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
         return Err(format!("the model is a Muse Glimmer. {supported}"));
     }
     let c = read(config)?;
-    let arch = match c.arch {
-        Arch::Llama => "llama",
-        Arch::Qwen2 => "qwen2",
-        Arch::Qwen3 => "qwen3",
+    let kind = match c.arch {
+        Arch::Llama => Kind::Llama { scaling: c.llama3 },
+        Arch::Qwen2 => Kind::Qwen2,
+        Arch::Qwen3 => Kind::Qwen3,
         a => return Err(format!("the model is {}. {supported}", a.hf_name())),
     };
     if c.window.is_some() {
         return Err(format!(
-            "the model has a sliding window, which llama.cpp's {arch} does not apply"
+            "the model has a sliding window, which llama.cpp's {} does not apply",
+            kind.arch()
         ));
     }
-    Ok((c, arch))
+    Ok(Model {
+        kind,
+        vocab: c.vocab,
+        hidden: c.hidden,
+        layers: c.layers,
+        heads: c.heads,
+        kv_heads: c.kv_heads,
+        head: c.head,
+        mlp: c.mlp,
+        theta: c.theta,
+        eps: c.eps,
+        tied: c.tied,
+    })
 }
 
-/// The metadata of the model of `c`, whose longest context is `context`.
-fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata, String> {
+/// The metadata of the model `c`, whose longest context is `context`.
+fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
+    let arch = c.kind.arch();
     // llama.cpp does not load a file without it. These are what transformers
     // takes for a config that does not say.
-    let default = match c.arch {
-        Arch::Qwen3 => 32768,
-        _ => 2048,
+    let default = match c.kind {
+        Kind::Llama { .. } => 2048,
+        Kind::Qwen2 | Kind::Qwen3 => 32768,
+        Kind::Gemma3 { .. } => gemma3::POSITIONS,
     };
     let context = context.map_or(default, |n| n as u64);
     let mut meta = vec![
@@ -129,6 +255,10 @@ fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata
         // llama.cpp's `LLAMA_FTYPE_MOSTLY_F16`.
         ("general.file_type".into(), Value::U32(1)),
     ];
+    let window = match c.kind {
+        Kind::Gemma3 { window, .. } => Some(window),
+        _ => None,
+    };
     let counts = [
         ("context_length", Some(context)),
         ("embedding_length", Some(c.hidden)),
@@ -140,6 +270,7 @@ fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata
         ("attention.value_length", Some(c.head)),
         ("rope.dimension_count", Some(c.head)),
         ("vocab_size", Some(c.vocab)),
+        ("attention.sliding_window", window),
     ];
     for (key, n) in counts {
         let Some(n) = n else { continue };
@@ -151,70 +282,52 @@ fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata
         format!("{arch}.attention.layer_norm_rms_epsilon"),
         Value::F32(c.eps as f32),
     ));
+    if let Kind::Gemma3 { factor, .. } = c.kind
+        && factor != 1.0
+    {
+        meta.push((
+            format!("{arch}.rope.scaling.type"),
+            Value::Str("linear".into()),
+        ));
+        meta.push((
+            format!("{arch}.rope.scaling.factor"),
+            Value::F32(factor as f32),
+        ));
+    }
     Ok(meta)
 }
 
-/// The metadata of the tokenizer `tk`, read from `path`, for the model of
-/// `c` and of `config`, its `config.json`: its tokens, their types and its
-/// merges, its special tokens and the chat template next to it.
+/// The metadata of the tokenizer `tk`, read from `path`, for the model `c`
+/// of `config`, its `config.json`: its tokens, their types and its merges
+/// or scores, its special tokens and the chat template next to it.
 fn tokenizer_meta(
-    c: &Config,
+    c: &Model,
     tk: &Tokenizer,
     path: &Path,
     config: &Json,
 ) -> Result<Metadata, String> {
-    let not_byte_level = || {
-        format!(
-            "{}: GGUF export writes a byte-level BPE tokenizer, as SmolLM2's, Llama 3's \
-             and Qwen3's are, and this one is not",
-            path.display()
-        )
-    };
-    let b = tk.byte_level().ok_or_else(not_byte_level)?;
-    // The names of llama.cpp's pre-tokenizers that split text as these do.
-    let pre = match b.split {
-        Split::Gpt2 { digits: false } => "gpt-2",
-        Split::Gpt2 { digits: true } => "smollm",
-        Split::Qwen2 => "qwen2",
-        Split::Llama3 => "llama-bpe",
-        Split::Whole | Split::Metaspace { .. } => return Err(not_byte_level()),
-        Split::Qwen35 | Split::Cased => {
-            return Err(format!(
-                "{}: GGUF export does not support the word split of Qwen 3.5 and Muse Glimmer",
-                path.display()
-            ));
-        }
-    };
     let vocab = c.vocab as usize;
-    if tk.len() > vocab {
+    // The token of an image is the last one of Gemma 3's tokenizer. The text
+    // models have no row for it, and a chat of text never has it.
+    let image = tk.added("<image_soft_token>") == u32::try_from(vocab).ok();
+    let len = tk.len() - usize::from(image);
+    if len > vocab {
         return Err(format!(
-            "{}: the tokenizer has {} tokens, more than the {vocab} of the model's `vocab_size`",
+            "{}: the tokenizer has {len} tokens, more than the {vocab} of the model's \
+             `vocab_size`",
             path.display(),
-            tk.len()
         ));
     }
-    // llama.cpp's token types: normal, control and user-defined.
-    let (normal, control, user) = (1, 3, 4);
-    let tokens = b.texts;
-    let types: Vec<i32> = (0..tk.len() as u32)
-        .map(|id| match b.added.contains(&id) {
-            // convert_hf_to_gguf.py takes an added token written as
-            // `<|...|>` for a control token even if it is not `special`.
-            true if b.special.contains(&id) || looks_special(&tokens[id as usize]) => control,
-            true => user,
-            false => normal,
-        })
-        .collect();
-    let merges = (b.merges.iter())
-        .map(|&(x, y)| format!("{} {}", tokens[x as usize], tokens[y as usize]))
-        .collect();
-    let mut meta = vec![
-        ("tokenizer.ggml.model".into(), Value::Str("gpt2".into())),
-        ("tokenizer.ggml.pre".into(), Value::Str(pre.into())),
-        ("tokenizer.ggml.tokens".into(), Value::Strs(tokens)),
-        ("tokenizer.ggml.token_type".into(), Value::I32s(types)),
-        ("tokenizer.ggml.merges".into(), Value::Strs(merges)),
-    ];
+    let meta = match (tk.byte_level(), tk.pieces()) {
+        (Some(b), _) => byte_level_meta(b, len),
+        (_, Some(p)) => pieces_meta(p, len),
+        _ => Err(
+            "GGUF export writes a byte-level BPE tokenizer, as SmolLM2's, Llama 3's and Qwen3's \
+             are, or one like Gemma 3's, and this one is neither"
+                .into(),
+        ),
+    };
+    let mut meta = meta.map_err(|e| format!("{}: {e}", path.display()))?;
     let special = special_tokens(tk, path, config)?;
     for (key, id) in [
         ("bos_token_id", special[0]),
@@ -228,7 +341,7 @@ fn tokenizer_meta(
     }
     // Whether llama.cpp puts the start and end tokens around a prompt, as
     // the post-processor does. Unknown for one that frugl does not apply.
-    if let Ok((before, after)) = b.around {
+    if let Some((before, after)) = tk.around() {
         let (bos, eos) = (special[0], special[1]);
         let only = |ids: &[u32], id: Option<u32>| id.is_some_and(|id| ids == [id]);
         meta.push((
@@ -246,12 +359,124 @@ fn tokenizer_meta(
     Ok(meta)
 }
 
-/// llama.cpp's type of a token that the tokenizer does not have.
+// llama.cpp's types of tokens. An unused one is a token that the tokenizer
+// does not have.
+const NORMAL: i32 = 1;
+const CONTROL: i32 = 3;
+const USER: i32 = 4;
 const UNUSED: i32 = 5;
+const BYTE: i32 = 6;
 
-/// Whether an added token is written as `<|...|>`.
+/// The metadata of the first `len` tokens of the byte-level BPE `b`.
+fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
+    // The names of llama.cpp's pre-tokenizers that split text as these do.
+    let pre = match b.split {
+        Split::Gpt2 { digits: false } => "gpt-2",
+        Split::Gpt2 { digits: true } => "smollm",
+        Split::Qwen2 => "qwen2",
+        Split::Llama3 => "llama-bpe",
+        Split::Whole | Split::Metaspace { .. } => {
+            return Err(
+                "GGUF export does not support a byte-level BPE without a word split".into(),
+            );
+        }
+        Split::Qwen35 | Split::Cased => {
+            return Err(
+                "GGUF export does not support the word split of Qwen 3.5 and Muse Glimmer".into(),
+            );
+        }
+    };
+    let mut tokens = b.texts;
+    tokens.truncate(len);
+    let types = types(&tokens, b.added, b.special);
+    let merges = (b.merges.iter())
+        .map(|&(x, y)| format!("{} {}", tokens[x as usize], tokens[y as usize]))
+        .collect();
+    Ok(vec![
+        ("tokenizer.ggml.model".into(), Value::Str("gpt2".into())),
+        ("tokenizer.ggml.pre".into(), Value::Str(pre.into())),
+        ("tokenizer.ggml.tokens".into(), Value::Strs(tokens)),
+        ("tokenizer.ggml.token_type".into(), Value::I32s(types)),
+        ("tokenizer.ggml.merges".into(), Value::Strs(merges)),
+    ])
+}
+
+/// The metadata of the first `len` tokens of the SentencePiece BPE `p`.
+/// llama.cpp joins the two neighbors that make the token with the highest
+/// score. A tokenizer.json has the rank of each merge instead, and the
+/// scores here fall by 1 from one merged token to the next, as those of
+/// Gemma's `tokenizer.model` do. Added tokens are found before any merge.
+fn pieces_meta(p: Pieces, len: usize) -> Result<Metadata, String> {
+    let mut scores: Vec<Option<f32>> = vec![None; len];
+    let (mut next, mut last) = (0.0, None);
+    let merged = p.merged.iter().filter(|id| !p.added.contains(id));
+    for &id in merged {
+        if last == Some(id) {
+            continue;
+        }
+        last = Some(id);
+        let score = scores.get_mut(id as usize);
+        if score.is_none_or(|s| s.replace(next).is_some()) {
+            return Err(format!(
+                "GGUF export needs the merges that make one token next to each other, and those \
+                 of {:?} are not",
+                p.texts[id as usize]
+            ));
+        }
+        next -= 1.0;
+    }
+    let scores = scores.into_iter().enumerate().map(|(id, score)| {
+        // No merge makes the others, so any score does.
+        score.unwrap_or_else(|| match p.added.contains(&(id as u32)) {
+            true => -1000.0,
+            false => {
+                next -= 1.0;
+                next + 1.0
+            }
+        })
+    });
+    let scores = scores.collect();
+    let mut tokens = p.texts;
+    tokens.truncate(len);
+    let mut types = types(&tokens, p.added, p.special);
+    for ((text, kind), &byte) in tokens.iter_mut().zip(&mut types).zip(p.byte) {
+        match *kind {
+            NORMAL if byte => *kind = BYTE,
+            // llama.cpp looks for it in the text before that gets its `▁`.
+            USER => *text = text.replace('\u{2581}', " "),
+            _ => {}
+        }
+    }
+    Ok(vec![
+        ("tokenizer.ggml.model".into(), Value::Str("llama".into())),
+        ("tokenizer.ggml.pre".into(), Value::Str("default".into())),
+        ("tokenizer.ggml.tokens".into(), Value::Strs(tokens)),
+        ("tokenizer.ggml.scores".into(), Value::F32s(scores)),
+        ("tokenizer.ggml.token_type".into(), Value::I32s(types)),
+        // Llama 2's puts a space before a text.
+        ("tokenizer.ggml.add_space_prefix".into(), Value::Bool(false)),
+    ])
+}
+
+/// llama.cpp's types of `tokens`, of which `added` are added ones and
+/// `special` special ones.
+fn types(tokens: &[String], added: &HashSet<u32>, special: &HashSet<u32>) -> Vec<i32> {
+    (0..tokens.len() as u32)
+        .map(|id| match added.contains(&id) {
+            true if special.contains(&id) || looks_special(&tokens[id as usize]) => CONTROL,
+            true => USER,
+            false => NORMAL,
+        })
+        .collect()
+}
+
+/// Whether convert_hf_to_gguf.py takes an added token for a control token
+/// even if it is not `special`: one written as `<|...|>` and Gemma's unused
+/// ones.
 fn looks_special(text: &str) -> bool {
-    text.starts_with("<|") && text.ends_with("|>")
+    (text.starts_with("<|") && text.ends_with("|>"))
+        || (text.starts_with("<unused") && text.ends_with('>'))
+        || matches!(text, "<pad>" | "<mask>")
 }
 
 /// The begin, end, unknown and padding tokens of `tk`, read from `path`,
@@ -280,7 +505,8 @@ fn special_tokens(tk: &Tokenizer, path: &Path, config: &Json) -> Result<[Option<
 }
 
 /// The names of the tensors of a layer in Hugging Face's Llama, Qwen2.5 and
-/// Qwen3, after `model.layers.N.`, and in llama.cpp, after `blk.N.`.
+/// Qwen3, after `model.layers.N.`, and in llama.cpp, after `blk.N.`. Those that a
+/// model does not have have no shape in [`model_tensors`].
 const LAYER: [(&str, &str); 14] = [
     ("input_layernorm.weight", "attn_norm.weight"),
     ("self_attn.q_proj.weight", "attn_q.weight"),
@@ -298,17 +524,29 @@ const LAYER: [(&str, &str); 14] = [
     ("mlp.down_proj.weight", "ffn_down.weight"),
 ];
 
-/// The tensors of the GGUF file of the model of `c`, from `tensors`, the
+/// The names of the norms in Gemma 3's layers, whose other tensors are
+/// named as in [`LAYER`]. There are norms before and after attention and the
+/// MLP.
+const GEMMA3_NORMS: [(&str, &str); 4] = [
+    ("input_layernorm.weight", "attn_norm.weight"),
+    (
+        "post_attention_layernorm.weight",
+        "post_attention_norm.weight",
+    ),
+    ("pre_feedforward_layernorm.weight", "ffn_norm.weight"),
+    ("post_feedforward_layernorm.weight", "post_ffw_norm.weight"),
+];
+
+/// The tensors of the GGUF file of the model `c`, from `tensors`, the
 /// model's tensors under Hugging Face's names, which must be exactly those
 /// that the config gives the model and of the shapes it gives them.
-fn model_tensors<'a, 'b: 'a>(
-    c: &Config,
-    tensors: &'a [Out<'b>],
-) -> Result<Vec<Tensor<'a>>, String> {
+fn model_tensors<'a, 'b: 'a>(c: &Model, tensors: &'a [Out<'b>]) -> Result<Vec<Tensor<'a>>, String> {
     let [v, d, h, hs] = [c.vocab, c.hidden, c.mlp, c.head].map(|n| n as usize);
     let (heads, kv_heads) = (c.heads as usize, c.kv_heads as usize);
     let (q, kv) = (heads * hs, kv_heads * hs);
-    let llama = c.arch == Arch::Llama;
+    let llama = matches!(c.kind, Kind::Llama { .. });
+    let qwen2 = matches!(c.kind, Kind::Qwen2);
+    let gemma3 = matches!(c.kind, Kind::Gemma3 { .. });
     // For each tensor: its name in each file, its shape and, for Llama's
     // queries and keys, the heads whose rows are reordered.
     let layer_shape = |name: &str| match name {
@@ -316,15 +554,22 @@ fn model_tensors<'a, 'b: 'a>(
         "self_attn.k_proj.weight" => Some((vec![kv, d], llama.then_some(kv_heads))),
         "self_attn.v_proj.weight" => Some((vec![kv, d], None)),
         "self_attn.o_proj.weight" => Some((vec![d, q], None)),
-        "self_attn.q_proj.bias" => c.biases().then(|| (vec![q], None)),
-        "self_attn.k_proj.bias" | "self_attn.v_proj.bias" => c.biases().then(|| (vec![kv], None)),
+        "self_attn.q_proj.bias" => qwen2.then(|| (vec![q], None)),
+        "self_attn.k_proj.bias" | "self_attn.v_proj.bias" => qwen2.then(|| (vec![kv], None)),
         "self_attn.q_norm.weight" | "self_attn.k_norm.weight" => {
-            c.qk_norm().then(|| (vec![hs], None))
+            (!llama && !qwen2).then(|| (vec![hs], None))
         }
         "mlp.gate_proj.weight" | "mlp.up_proj.weight" => Some((vec![h, d], None)),
         "mlp.down_proj.weight" => Some((vec![d, h], None)),
-        "input_layernorm.weight" | "post_attention_layernorm.weight" => Some((vec![d], None)),
+        name if name.ends_with("layernorm.weight") => Some((vec![d], None)),
         _ => None,
+    };
+    let norm = |name: &str| name.ends_with("layernorm.weight");
+    let layer: Vec<_> = match gemma3 {
+        true => (GEMMA3_NORMS.into_iter())
+            .chain(LAYER.into_iter().filter(|t| !norm(t.0)))
+            .collect(),
+        false => LAYER.to_vec(),
     };
     let mut want = vec![(
         "model.embed_tokens.weight".into(),
@@ -333,7 +578,7 @@ fn model_tensors<'a, 'b: 'a>(
         None,
     )];
     for l in 0..c.layers {
-        for (hf, gguf) in LAYER {
+        for &(hf, gguf) in &layer {
             if let Some((shape, permute)) = layer_shape(hf) {
                 want.push((
                     format!("model.layers.{l}.{hf}"),
@@ -359,7 +604,7 @@ fn model_tensors<'a, 'b: 'a>(
         ));
     }
     if let Some(t) = tensors.iter().find(|t| !want.iter().any(|w| w.0 == t.name)) {
-        let model = c.arch.model_name();
+        let model = c.kind.name();
         return Err(format!(
             "`{}` is not a tensor of a {model} model with this config",
             t.name
@@ -381,6 +626,10 @@ fn model_tensors<'a, 'b: 'a>(
         #[allow(clippy::redundant_closure)]
         let values: Values = match permute {
             Some(heads) => Box::new(move || Cow::Owned(rope_rows(&data(), heads, d))),
+            // Gemma's norms, which are its only vectors.
+            None if gemma3 && shape.len() == 1 => {
+                Box::new(move || Cow::Owned(data().iter().map(|w| w + 1.0).collect()))
+            }
             None => Box::new(move || data()),
         };
         let f16 = shape.len() == 2 && fits_f16(&values());
@@ -391,7 +640,7 @@ fn model_tensors<'a, 'b: 'a>(
             values,
         });
     }
-    if let Some(r) = c.llama3 {
+    if let Kind::Llama { scaling: Some(r) } = c.kind {
         let factors = rope_factors(&r, c.theta, hs);
         out.push(Tensor {
             name: "rope_freqs.weight".into(),
@@ -455,6 +704,7 @@ enum Value {
     Bool(bool),
     Str(String),
     I32s(Vec<i32>),
+    F32s(Vec<f32>),
     Strs(Vec<String>),
 }
 
@@ -484,6 +734,7 @@ fn write(w: &mut impl Write, meta: &[(String, Value)], tensors: &[Tensor]) -> io
             Value::Bool(_) => (7, None),
             Value::Str(_) => (8, None),
             Value::I32s(v) => (9, Some((5u32, v.len()))),
+            Value::F32s(v) => (9, Some((6, v.len()))),
             Value::Strs(v) => (9, Some((8, v.len()))),
         };
         head.extend(u32::to_le_bytes(kind));
@@ -497,6 +748,7 @@ fn write(w: &mut impl Write, meta: &[(String, Value)], tensors: &[Tensor]) -> io
             Value::Bool(b) => head.push(*b as u8),
             Value::Str(s) => string(&mut head, s),
             Value::I32s(v) => v.iter().for_each(|n| head.extend(n.to_le_bytes())),
+            Value::F32s(v) => v.iter().for_each(|x| head.extend(x.to_le_bytes())),
             Value::Strs(v) => v.iter().for_each(|s| string(&mut head, s)),
         }
     }
@@ -614,6 +866,7 @@ mod tests {
                 8 => Value::Str(r.string()),
                 9 => match (r.u32(), r.u64()) {
                     (5, n) => Value::I32s((0..n).map(|_| r.u32() as i32).collect()),
+                    (6, n) => Value::F32s((0..n).map(|_| f32::from_bits(r.u32())).collect()),
                     (8, n) => Value::Strs((0..n).map(|_| r.string()).collect()),
                     (k, _) => panic!("an array of type {k}"),
                 },
@@ -661,6 +914,7 @@ mod tests {
             ("a.flag".to_string(), Value::Bool(true)),
             ("a.name".to_string(), Value::Str("é".into())),
             ("a.types".to_string(), Value::I32s(vec![1, -3])),
+            ("a.scores".to_string(), Value::F32s(vec![0.0, -1.5])),
             (
                 "a.tokens".to_string(),
                 Value::Strs(vec!["x".into(), String::new()]),
@@ -951,6 +1205,97 @@ mod tests {
         assert!(!f.tensors.iter().any(|t| t.0 == "rope_freqs.weight"));
     }
 
+    const GEMMA3: &str = r#"{"architectures": ["Gemma3ForCausalLM"], "hidden_size": 8,
+        "intermediate_size": 6, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "head_dim": 8, "num_hidden_layers": 1, "sliding_window": 16, "vocab_size": 493,
+        "query_pre_attn_scalar": 8, "max_position_embeddings": 64,
+        "rope_scaling": {"rope_type": "linear", "factor": 8.0}}"#;
+
+    /// Gemma 3 has four norms in a layer, which hold `1 + w` in the file, and
+    /// a tokenizer of SentencePiece.
+    #[test]
+    fn writes_a_gemma_3_model_with_its_norms_and_scores() {
+        let dir = model_dir("gemma3", GEMMA3);
+        let tokenizer = include_bytes!("../../tests/gemma3_tokenizer.json");
+        std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
+        let mut list = hf_model([493, 8, 6, 16, 8, 8], true, true);
+        for norm in ["pre_feedforward_layernorm", "post_feedforward_layernorm"] {
+            let name = format!("model.layers.0.{norm}.weight");
+            list.push((name, vec![8], vec![0.5; 8]));
+        }
+        let path = dir.join("model.gguf");
+        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        let f = parse(&std::fs::read(&path).unwrap());
+        assert_eq!(f.get("general.architecture"), &Value::Str("gemma3".into()));
+        assert_eq!(f.get("gemma3.attention.sliding_window"), &Value::U32(16));
+        assert_eq!(
+            f.get("gemma3.rope.scaling.type"),
+            &Value::Str("linear".into())
+        );
+        assert_eq!(f.get("gemma3.rope.scaling.factor"), &Value::F32(8.0));
+
+        let plus_one = |i: usize| list[i].2.iter().map(|w| w + 1.0).collect::<Vec<_>>();
+        for (name, i) in [
+            ("blk.0.attn_norm.weight", 1),
+            ("blk.0.post_attention_norm.weight", 6),
+            ("blk.0.attn_q_norm.weight", 10),
+            ("blk.0.ffn_norm.weight", 13),
+            ("blk.0.post_ffw_norm.weight", 14),
+            ("output_norm.weight", 12),
+        ] {
+            assert_eq!(f32s(&f.tensor(name).3), plus_one(i), "{name}");
+        }
+        assert_eq!(f16s(&f.tensor("blk.0.attn_q.weight").3), list[2].2);
+
+        assert_eq!(f.get("tokenizer.ggml.model"), &Value::Str("llama".into()));
+        let (Value::Strs(tokens), Value::F32s(scores), Value::I32s(types)) = (
+            f.get("tokenizer.ggml.tokens"),
+            f.get("tokenizer.ggml.scores"),
+            f.get("tokenizer.ggml.token_type"),
+        ) else {
+            panic!("the lists have other types");
+        };
+        assert_eq!((tokens.len(), scores.len(), types.len()), (493, 493, 493));
+        let of = |text: &str| {
+            let id = tokens.iter().position(|t| t == text);
+            let id = id.unwrap_or_else(|| panic!("no {text:?}"));
+            (types[id], scores[id])
+        };
+        assert_eq!(of("<bos>"), (CONTROL, -1000.0));
+        assert_eq!(of("<unused0>"), (CONTROL, -1000.0));
+        // Two spaces, which are `▁▁` in tokenizer.json.
+        assert_eq!(of("  "), (USER, -1000.0));
+        assert_eq!(of("<0x0A>").0, BYTE);
+        assert_eq!(of("[PAD492]").0, UNUSED);
+        // The score of what a merge makes is above that of all later ones.
+        let tk = Tokenizer::parse_json(tokenizer).unwrap();
+        let p = tk.pieces().unwrap();
+        let mut merged: Vec<_> = (p.merged.iter())
+            .filter(|id| !p.added.contains(id))
+            .map(|&id| scores[id as usize])
+            .collect();
+        merged.dedup();
+        assert!(merged.len() > 100 && merged[0] == 0.0);
+        assert!(merged.windows(2).all(|w| w[0] > w[1]), "{merged:?}");
+    }
+
+    /// llama.cpp would run these with other layers, positions or scores.
+    #[test]
+    fn a_gemma_3_that_llama_cpp_would_change_is_refused() {
+        let error = |from: &str, to: &str| {
+            assert!(GEMMA3.contains(from));
+            let config = text_config(GEMMA3.replace(from, to).as_bytes()).unwrap();
+            model(&config).unwrap_err()
+        };
+        let layers = "\"num_hidden_layers\": 1";
+        let e = error(layers, &format!("{layers}, \"sliding_window_pattern\": 1"));
+        assert!(e.contains("`layer_types` of this one differs"), "{e}");
+        let e = error(layers, &format!("{layers}, \"rope_local_base_freq\": 5000"));
+        assert!(e.contains("`rope_local_base_freq` of this one"), "{e}");
+        let e = error("_scalar\": 8", "_scalar\": 16");
+        assert!(e.contains("scaled by 8 ** -0.5"), "{e}");
+    }
+
     /// llama.cpp refuses a file that does not say how long its context is.
     #[test]
     fn writes_the_default_context_of_a_config_that_has_none() {
@@ -958,11 +1303,16 @@ mod tests {
         assert!(LLAMA.contains(positions));
         let llama = LLAMA.replace(positions, "\"tie");
         let qwen3 = llama.replace("LlamaForCausalLM", "Qwen3ForCausalLM");
-        for (name, config, length) in [("llama", &llama, 2048), ("qwen3", &qwen3, 32768)] {
+        let gemma3 = GEMMA3.replace(r#""max_position_embeddings": 64,"#, "");
+        for (name, config, length) in [
+            ("llama", &llama, 2048),
+            ("qwen3", &qwen3, 32768),
+            ("gemma3", &gemma3, 131_072),
+        ] {
             let config = text_config(config.as_bytes()).unwrap();
-            let (c, arch) = model(&config).unwrap();
-            assert_eq!(arch, name);
-            let meta = model_meta(&c, arch, None).unwrap();
+            let c = model(&config).unwrap();
+            assert_eq!(c.kind.arch(), name);
+            let meta = model_meta(&c, None).unwrap();
             let key = format!("{name}.context_length");
             let value = meta.iter().find(|m| m.0 == key).map(|m| &m.1);
             assert_eq!(value, Some(&Value::U32(length)));
@@ -1012,7 +1362,7 @@ mod tests {
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let mistral = LLAMA.replace("LlamaForCausalLM", "MistralForCausalLM");
         assert!(error("mistral", &mistral, &list).ends_with(
-            "the model is MistralForCausalLM. GGUF export supports llama, qwen2 and qwen3 models"
+            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models"
         ));
         let mut lora = list.clone();
         lora.push(("q_lora_a".into(), vec![2], vec![0.0; 2]));
