@@ -26,7 +26,7 @@ programs to read next are [examples/tiny/tiny.frugl](../examples/tiny/tiny.frugl
 This is a character model with one hidden layer. Save it as
 `examples/tiny/chars.frugl`, next to the data files it names.
 
-```
+```frugl
 // A character model with one hidden layer: each character predicts the next.
 const V = 30;                          // distinct characters in the data
 const C = 32;                          // channels
@@ -85,7 +85,7 @@ except the `train` block, whose name may repeat another item's.
 Here are two parts of the tiny GPT example. `forward` computes the model's
 output and the `train` block says how to train it:
 
-```
+```frugl
 fn forward(m: GPT2, idx: i32[B, T]) -> f32[B, T, Vp] {
   var x = m.wte[idx] + m.wpe[0:T];                     // gather + broadcast
   for l in 0..L {                                      // static: unrolled, nodes tagged layer=l
@@ -142,7 +142,7 @@ Compiling takes a few seconds and the 200 steps well under a second. The
 
 ## Constants and compile-time numbers
 
-```
+```frugl
 const C = 768;  const NH = 12;
 const HS = C / NH;                  // 64, an integer
 const SCALE = 1.0 / sqrt(HS);       // 0.125, a float
@@ -188,7 +188,7 @@ takes the tensor's dtype, so `x * 2` and `0.5 * x` work on a float `x`, and
 Binary operators and `where` broadcast as NumPy and PyTorch do: shapes are
 aligned from the right and a dim of 1 stretches to the other side's dim.
 
-```
+```frugl
 fn add_bias(x: f32[8, 16, 32], pos: f32[16, 32], b: f32[32]) -> f32[8, 16, 32] {
   return x + pos + b;               // [8,16,32] + [16,32] + [32]
 }
@@ -196,7 +196,7 @@ fn add_bias(x: f32[8, 16, 32], pos: f32[16, 32], b: f32[32]) -> f32[8, 16, 32] {
 
 ## Models
 
-```
+```frugl
 const Vp = 32;  const C = 32;  const L = 2;
 
 model GPT2 {
@@ -225,7 +225,7 @@ order of llm.c's GPT-2 model file so that it can load one.
 
 A param can name its tensor in a safetensors model file with `from`:
 
-```
+```frugl
 const V = 49152;  const C = 576;  const H = 1536;  const L = 30;
 
 model SmolLM2 {
@@ -263,7 +263,7 @@ none.
 
 ## Functions
 
-```
+```frugl
 fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
   return x @ w.T + b;
 }
@@ -296,7 +296,7 @@ A parameter of type `int` takes a compile-time integer, such as a loop
 index, and stays one in the body. Pass the layer index this way, so that
 `m.w[l]` in the function reads one layer of a stacked param:
 
-```
+```frugl
 const L = 4;  const C = 64;
 model M { param w: f32[L, C, C] = normal(0.02); }
 
@@ -323,7 +323,7 @@ and no cost to small helper functions. A function without shape variables
 is checked on its own. The body of a generic function is checked at each
 call and an error names the call and what it bound:
 
-```
+```frugl
 fn nudge[I](x: f32[I]) -> f32[I] { return x + arange(3); }
 fn g(x: f32[2]) -> f32[2] { return nudge(x); }
 ```
@@ -335,7 +335,7 @@ note: in this call to `nudge` with I = 2
 
 ## Statements
 
-```
+```frugl
 const L = 3;  const C = 8;
 
 fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
@@ -389,7 +389,7 @@ If two constants have the same value, a square param such as `f32[Vp, C]`
 fits with and without its `.T`. `frugl train` and `frugl check` warn you when
 the names of the axes say that a `.T` is missing or too many.
 
-```
+```frugl
 fn scores(q: f32[8, 4, 16, 8], k: f32[8, 4, 16, 8]) -> f32[8, 4, 16, 16] {
   return q @ k.T * (1.0 / sqrt(8));
 }
@@ -400,7 +400,7 @@ before `@`.
 
 ### Indexing and slicing
 
-```
+```frugl
 fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
   let row   = x[1];                 // f32[6, 8]: an integer drops the axis
   let part  = x[:, 2:4];            // f32[4, 2, 8]: a slice keeps it
@@ -421,7 +421,7 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
 
 ### Reductions and `keep`
 
-```
+```frugl
 fn stats(x: f32[4, 6]) -> f32[4, 1] {
   let total = sum(x);               // f32: every axis
   let rows  = sum(x, 1);            // f32[4]
@@ -453,7 +453,7 @@ write `where(x > 0.0, x, 0.0)`.
 
 ### Joining tensors with `concat`
 
-```
+```frugl
 fn rotate(x: f32[8, 6], c: f32[3], s: f32[3]) -> f32[8, 6] {
   let x1 = x[:, :3];
   let x2 = x[:, 3:];
@@ -470,7 +470,7 @@ take no memory of their own.
 
 ### Recurrences with `decay_mul` and `decay_solve`
 
-```
+```frugl
 fn linear_attention(q: f32[8, 64, 16], k: f32[8, 64, 16], v: f32[8, 64, 32], g: f32[8, 64]) -> f32[8, 64, 32] {
   return decay_mul(q, k, v, g);
 }
@@ -501,7 +501,7 @@ first.
 
 ### Convolutions with `conv2d`
 
-```
+```frugl
 fn features(x: f32[8, 3, 96, 96], w: f32[16, 3, 3, 3], b: f32[16]) -> f32[8, 16, 48, 48] {
   return max(conv2d(x, w, b, stride = 2, padding = 1), 0.0);
 }
@@ -530,7 +530,7 @@ read handwritten digits.
 
 ### Comparisons, `where` and `as`
 
-```
+```frugl
 fn relu[..S](x: f32[..S]) -> f32[..S] {
   return where(x > 0.0, x, 0.0);
 }
@@ -583,7 +583,7 @@ This is the full list, taken from `BUILTINS` in
 There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
 sigmoid as a function:
 
-```
+```frugl
 fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
   return 0.5 + 0.5 * tanh(0.5 * x);
 }
@@ -597,7 +597,7 @@ a loop drops different elements, two runs with the same `--seed` drop the
 same ones and another seed drops others. Only the low 24 bits of the seed
 count. The backward pass computes the mask again instead of storing it.
 
-```
+```frugl
 fn hidden[..S, I, O](x: f32[..S, I], w: f32[O, I]) -> f32[..S, O] {
   return dropout(tanh(x @ w.T), 0.1);
 }
@@ -618,7 +618,7 @@ You can call these without writing them. There is nothing to import:
 | `attention(query, key, value, heads)` | Causal attention with `heads` heads over three tensors `[B, T, C]`. It never sees later places. `C` has to be a multiple of `heads`. |
 | `AdamW(lr, b1 = 0.9, b2 = 0.999, eps = 1e-8, wd = 0.0)` | The [optimizer](#optimizers) of the same name. |
 
-```
+```frugl
 const C = 64;
 
 fn block(x: f32[8, 32, C], qkv: f32[3*C, C], out: f32[C, C], scale: f32[C]) -> f32[8, 32, C] {
@@ -633,7 +633,7 @@ fn block(x: f32[8, 32, C], qkv: f32[3*C, C], out: f32[C, C], scale: f32[C]) -> f
 model with the exact one put this function in your program and it is used in place
 of the part:
 
-```
+```frugl
 fn gelu[..S](x: f32[..S]) -> f32[..S] {
   let z = abs(x) * sqrt(0.5);
   let u = recip(1.0 + 0.3275911 * z);
@@ -658,7 +658,7 @@ program with every part written out. Both compile to the same step.
 
 ## Optimizers
 
-```
+```frugl
 optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f32 = 0.0) {
   state m = zeros;
   state v = zeros;
@@ -706,7 +706,7 @@ in a step and shared by all params. That is how a program writes a
 learning rate schedule. This one warms up linearly and then follows a
 cosine:
 
-```
+```frugl
 const STEPS = 12000;  const WARMUP = 200;
 
 optimizer SGD(lr: f32) {
@@ -723,7 +723,7 @@ optimizer SGD(lr: f32) {
 Muon makes the update of a weight matrix nearly orthogonal. It needs the
 whole matrix, so its `step` gives its param a type:
 
-```
+```frugl
 // Muon (Keller Jordan, 2024): momentum, then 5 Newton-Schulz steps that
 // turn the update into a nearly orthogonal matrix of the same shape.
 optimizer Muon(lr: f32, mu: f32 = 0.95, wd: f32 = 0.0) {
@@ -744,7 +744,7 @@ optimizer Muon(lr: f32, mu: f32 = 0.95, wd: f32 = 0.0) {
 Muon is for the weight matrices of the layers. A group gives it to them
 and AdamW updates the embeddings, the head, the norms and the biases:
 
-```
+```frugl
   optimizer AdamW(lr = 3e-3, wd = 0.1) with Muon(lr = 0.02) for qkv_w, attn_w, fc_w, proj_w;
 ```
 
@@ -790,7 +790,7 @@ iteration, so these differences grow more than they do in a step of AdamW.
 
 ## The train block
 
-```
+```frugl
 train tiny {
   model     GPT2;
   data      train = tokens("rhymes.txt", B, T),
@@ -806,7 +806,7 @@ train tiny {
 
 Two more clauses change the gradient that the optimizer reads:
 
-```
+```frugl
   clip_grad_norm 1.0;
   accumulate     4;
 ```
@@ -838,7 +838,7 @@ with a chosen and a rejected reply, gives each pair two rows of a batch for
 files. The first source is the one trained on. Every source must use the
 same `B` and `T`. Each source may also have a `data` line of its own:
 
-```
+```frugl
   data train = tokens("rhymes.txt", B, T);
   data val   = tokens("rhymes_val.txt", B, T);
 ```
@@ -924,7 +924,7 @@ values, as a param group does in PyTorch. This line decays the weight
 matrices and the embeddings, but not the biases and the LayerNorm weights,
 as nanoGPT does:
 
-```
+```frugl
   optimizer AdamW(lr = 3e-3, wd = 0.1) with wd = 0 for ln*, *_b;
 ```
 
@@ -955,8 +955,8 @@ Groups of both kinds can follow each other, as in `with Muon(lr = 0.02) for fc_w
 **`freeze PARAMS;`** keeps some params as they are, as `requires_grad =
 False` does in PyTorch. It picks params by name as a group does:
 
-```
-  freeze wte, *_w, *_norm;
+```frugl
+  freeze wte, ln*, *_b;
 ```
 
 A frozen param gets no gradient, no update and no optimizer state, so the
@@ -1138,7 +1138,7 @@ You steer a few things by how you write them:
 [Set up your editor](../editors/README.md) and it shows the errors of
 `frugl check` as you type and the shape of every `let`:
 
-```
+```frugl
 let q: f32[B, NH, T, HS] = qkv[:, :, 0:C].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
 ```
 
