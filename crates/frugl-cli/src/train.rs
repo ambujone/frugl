@@ -432,6 +432,13 @@ fn train_with(
         n => format!(", {n} batches for each step"),
     };
     let data = match (&t.sources[0].1, &t.vocab) {
+        (frugl_train::Source::Chats(c), _) if c.paired => {
+            let (n, k) = c.rows.counts();
+            format!(
+                "{} preference pairs, {n} tokens with {k} in replies",
+                c.rows.len() / 2
+            )
+        }
         (frugl_train::Source::Chats(c), _) => {
             let (n, k) = c.rows.counts();
             format!(
@@ -461,11 +468,14 @@ fn train_with(
         let frugl_train::Source::Chats(c) = s else {
             continue;
         };
-        let all = c.conversations.len();
+        let (all, what) = match c.paired {
+            true => (c.conversations.len() / 2, "preference pairs"),
+            false => (c.conversations.len(), "conversations"),
+        };
         if !c.cut.is_empty() {
             longest = longest.max(c.longest);
             say!(
-                "{}: {} of {all} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
+                "{}: {} of {all} {what} are longer than T + 1 = {} tokens and are cut there (lines {})",
                 c.file,
                 c.cut.len(),
                 bt + 1,
@@ -474,7 +484,7 @@ fn train_with(
         }
         if !c.dropped.is_empty() {
             say!(
-                "{}: {} of {all} conversations have no reply in their first {} tokens and are left out (lines {})",
+                "{}: {} of {all} {what} have no reply in their first {} tokens and are left out (lines {})",
                 c.file,
                 c.dropped.len(),
                 bt + 1,
