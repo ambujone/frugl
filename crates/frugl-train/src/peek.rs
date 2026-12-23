@@ -34,58 +34,64 @@ const SMALL: [([i64; 2], usize); 2] = [([2, 7], MOST), ([1, 2], 700_000_000)];
 /// Columns have no next token to guess.
 /// Gives nothing if the model is too large to run or its run fails.
 pub fn peek(m: &Module, src: &str) -> Option<Diagnostic> {
-    check(m, src, false).ok().flatten()
-}
-
-/// [`peek`] for a run whose score has to hold: when the proof does not
-/// settle the model, the run changes the token at every place, with the
-/// batch and context of the program. Fails when that run cannot be made.
-pub fn peek_every(m: &Module, src: &str) -> Result<Option<Diagnostic>, String> {
-    check(m, src, true)
-}
-
-/// [`peek`], or with `every` [`peek_every`].
-fn check(m: &Module, src: &str, every: bool) -> Result<Option<Diagnostic>, String> {
     let g = m.graph.eval_mode();
-    let (Some(train), Some(loss)) = (&m.train, g.output("loss")) else {
-        return Ok(None);
-    };
+    let train = m.train.as_ref()?;
     if !train.columns.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let need = kv::needed(&g, [loss]);
-    let mut guesses = (g.nodes.iter().zip(&need))
-        .filter(|(n, need)| **need && matches!(n.op, Op::SoftmaxXent { .. }));
-    if guesses.all(|(n, _)| input(&g, n.args[1]) == Some("tgt") && kv::causal(&g, n.args[0])) {
-        return Ok(None);
-    }
-    let cannot = |why: &str| {
-        Err(format!(
-            "the model cannot be checked for later tokens: {why}"
-        ))
-    };
-    let small = (SMALL.iter())
-        .filter(|_| !every)
-        .filter_map(|&(size, most)| Some((resized(m, src, size)?, most)));
+    unproven(&g)?;
+    let small = (SMALL.iter()).filter_map(|&(size, most)| Some((resized(m, src, size)?, most)));
     let mut runs = std::iter::once((g, MOST)).chain(small);
-    let Some((g, _)) = runs.find(|(g, most)| work(g) <= *most) else {
-        return cannot("it is too large to run");
-    };
+    let (g, _) = runs.find(|(g, most)| work(g) <= *most)?;
     let token = match train.data.iter().all(|(_, file)| file.ends_with(".txt")) {
         true => "letter",
         false => "token",
     };
-    match leak(&g, every) {
-        Some(found) => Ok(found.map(|n| warning(&g, n, token))),
-        None => cannot("its run fails"),
-    }
+    Some(warning(&g, leak(&g)??, token))
+}
+
+/// Fails unless the proof settles that no guess of the model of `m` reads a
+/// later token or another row, for a run whose score has to hold. A run of
+/// the model with random weights shows less: weights can open the way to a
+/// later token only after the last step. The proof covers finite values, see
+/// [`Trainer::score_finite`](crate::Trainer::score_finite).
+pub fn peek_proof(m: &Module) -> Result<(), Diagnostic> {
+    let g = m.graph.eval_mode();
+    let Some((n, why)) = unproven(&g) else {
+        return Ok(());
+    };
+    let what = format!(
+        "this step {why}, so frugl cannot prove that each guess reads only the tokens before it \
+         in its row"
+    );
+    let fix = "write attention as `softmax(causal_mask(scores), -1) @ v` with the scale inside \
+               the scores, read earlier places with `shift` or `decay_mul` and keep `B`, `T` \
+               and the heads in axes of their own or fold `B` and `T` into `B * T`";
+    Err(Diagnostic::new(place(&g, n), what).with_note(None, fix))
+}
+
+/// The first node of `g` where the proof ends that no guess reads a later
+/// token, if it does, and why.
+fn unproven(g: &Graph) -> Option<(NodeId, String)> {
+    let need = kv::needed(g, [g.output("loss")?]);
+    let mut guesses = (g.nodes.iter().zip(&need))
+        .filter(|(n, need)| **need && matches!(n.op, Op::SoftmaxXent { .. }));
+    guesses.find_map(|(n, _)| match input(g, n.args[1]) {
+        Some("tgt") => kv::causal(g, n.args[0]).err(),
+        _ => Some((n.args[1], "gives answers that are not `batch.tgt`".into())),
+    })
+}
+
+/// Where node `n` of `g` is in the program.
+fn place(g: &Graph, n: NodeId) -> Span {
+    (g.node(n).origin.span).map_or(Span::default(), |s| Span { lo: s.lo, hi: s.hi })
 }
 
 /// The warning for a leak through node `n`: the cross entropy that asks for
 /// a token the model has seen, or the softmax that shows it.
 fn warning(g: &Graph, n: NodeId, token: &str) -> Diagnostic {
     let node = g.node(n);
-    let span = (node.origin.span).map_or(Span::default(), |s| Span { lo: s.lo, hi: s.hi });
+    let span = place(g, n);
     let reads = |n: NodeId, name: &str| {
         let need = kv::needed(g, [n]);
         (0..need.len()).any(|k| need[k] && input(g, NodeId(k as u32)) == Some(name))
@@ -190,9 +196,8 @@ fn work(g: &Graph) -> usize {
 /// Every node has a value for each text: the text as it is, the text with
 /// one token of its first row changed, for each place in `changed`, and the
 /// text as it is with another loss for each guess that saw too much. The
-/// last one tells whether such a guess counts. The places are three, or with
-/// `every` all but the first, which no guess has as its target.
-fn leak(g: &Graph, every: bool) -> Option<Option<NodeId>> {
+/// last one tells whether such a guess counts.
+fn leak(g: &Graph) -> Option<Option<NodeId>> {
     let loss = g.output("loss")?;
     let need = kv::needed(g, [loss]);
     let nodes = || g.nodes.iter().enumerate().filter(|(i, _)| need[*i]);
@@ -204,10 +209,7 @@ fn leak(g: &Graph, every: bool) -> Option<Option<NodeId>> {
         _ => None,
     });
     let vocab = classes.min()?;
-    let mut changed = match every {
-        true => (1..=t).collect(),
-        false => vec![t / 2, t - 1, t],
-    };
+    let mut changed = vec![t / 2, t - 1, t];
     changed.dedup();
     let texts = changed.len() + 2;
     let mut last = vec![0; need.len()];

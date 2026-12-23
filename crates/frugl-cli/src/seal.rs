@@ -292,11 +292,21 @@ impl Seal {
             ));
         }
         eval_loss(&m.graph, src, rules.classes)?;
-        match frugl_train::peek_every(m, src) {
-            Ok(None) => {}
-            Ok(Some(d)) => return Err(refuse("a peek at the answers", d.message)),
-            Err(e) => return Err(refuse("a model that cannot be checked", e)),
-        }
+        frugl_train::peek_proof(m).map_err(|d| {
+            let (rule, d) = match frugl_train::peek(m, src) {
+                Some(seen) => ("a peek at the answers", seen),
+                None => ("a model that frugl cannot check", d),
+            };
+            let at = d.span.lo as usize;
+            // The parts that come with frugl lie after the program.
+            let line = match at < src.len() {
+                true => format!("line {}: ", frugl_front::line_col(src, at).0),
+                false => String::new(),
+            };
+            let sentence = |s: &str| format!(". {}{}", s[..1].to_uppercase(), &s[1..]);
+            let notes: String = d.notes.iter().map(|n| sentence(&n.message)).collect();
+            refuse(rule, format!("{line}{}{notes}", d.message))
+        })?;
         if a.steps > rules.steps {
             return Err(refuse(
                 "more steps than allowed",
@@ -346,6 +356,7 @@ impl Seal {
                 "internal error: the sealed run checked another step than it trains".into(),
             );
         }
+        t.score_finite()?;
         t.eval = Some(Eval {
             every: self.steps,
             on: self.val.clone(),

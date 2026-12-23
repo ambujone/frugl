@@ -139,7 +139,17 @@ impl Kv {
         if !matches!(cache, DType::F32 | DType::F16) {
             return Err(format!("a KV cache in {cache} is not supported"));
         }
-        let axes = axes(fwd, logits)?;
+        let why = |(n, e): (NodeId, String)| format!("{n} ({}) {e}", fwd.node(n).op.name());
+        let axes = axes(fwd, logits).map_err(why)?;
+        if let Some(n) = axes.iter().position(|a| a.contains(&Ax::Folded)) {
+            return Err(why((
+                NodeId(n as u32),
+                "merges a row and a position axis".into(),
+            )));
+        }
+        if !axes[logits.index()].contains(&Ax::Pos) {
+            return Err(why((logits, NOT_ONE_ROW.into())));
+        }
         let build = |mode, step| build(fwd, &axes, logits, mode, step, cache);
         let step = build(Mode::Step, None)?;
         let recurrent = step.1.iter().any(|h| !matches!(h, Held::Cache(_)));
@@ -409,6 +419,8 @@ enum Ax {
     /// The positions but the last ones, which only the pad of a
     /// [`shifted`] value may read.
     Cut,
+    /// Rows and positions in one axis, as `reshape(B * T, C)` gives them.
+    Folded,
     /// The position of a key that a query position reads.
     Key(Key),
 }
@@ -448,6 +460,8 @@ pub(crate) fn reshape_axis(from: &[usize], to: &[usize], k: usize) -> Option<usi
     (0..to.len()).find(|&j| to[j] == from[k] && inner(to, j) == inner(from, k))
 }
 
+const NOT_ONE_ROW: &str = "gives logits that are not one row per position";
+
 /// After an elementwise op, masked or zero keys are just values.
 fn raw(x: Ax) -> Ax {
     match x {
@@ -483,10 +497,12 @@ fn shifted(g: &Graph, n: NodeId) -> Option<(NodeId, usize, usize)> {
     (moved && only && *g.ty(x) == node.ty).then_some((x, axis, start[axis]))
 }
 
-/// The axes of every node that `logits` depends on. Fails if a position
-/// reads a later one other than through a masked attention.
-fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
+/// The axes of every node that `logits` depends on. Fails at the first node
+/// where a position may read a later one other than through a masked
+/// attention, and says why.
+fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
     let need = needed(g, [logits]);
+    let context = (g.inputs.iter().find(|i| i.name == "idx")).map(|i| i.ty.shape[1]);
     let mut ax: Vec<Vec<Ax>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
         let rank = n.ty.rank();
@@ -496,7 +512,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
             continue;
         }
         let a = |k: usize| &ax[n.args[k].index()];
-        let fail = |what: &str| Err(format!("%{i} ({}) {what}", n.op.name()));
+        let fail = |what: &str| Err((NodeId(i as u32), what.to_string()));
         let mut out = match &n.op {
             Op::Input(k) => {
                 let name = g.inputs[*k as usize].name.as_str();
@@ -522,14 +538,34 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 out
             }
             Op::Reshape => {
-                let from = &g.ty(n.args[0]).shape;
+                let (from, to) = (&g.ty(n.args[0]).shape, &n.ty.shape);
+                let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
+                // Whether axes `k` and `k + 1` of `two` are axis `j` of `one`.
+                let folds = |two: &[usize], k: usize, one: &[usize], j: usize| {
+                    k + 1 < two.len()
+                        && two[k] * two[k + 1] == one[j]
+                        && inner(two, k + 1) == inner(one, j)
+                };
                 let mut out = free;
                 for (k, &x) in a(0).iter().enumerate() {
-                    if x != Ax::Free {
-                        match reshape_axis(from, &n.ty.shape, k) {
-                            Some(j) => out[j] = x,
-                            None => return fail("merges or splits a row or position axis"),
-                        }
+                    if x == Ax::Free || x == Ax::Pos && k > 0 && out.contains(&Ax::Folded) {
+                        continue;
+                    }
+                    if let Some(j) = reshape_axis(from, to, k) {
+                        out[j] = x;
+                    } else if let (Ax::Row, Some(Ax::Pos), Some(j)) = (
+                        x,
+                        a(0).get(k + 1),
+                        (0..rank).find(|&j| folds(from, k, to, j)),
+                    ) {
+                        out[j] = Ax::Folded;
+                    } else if let (Ax::Folded, Some(j)) = (
+                        x,
+                        (0..rank).find(|&j| folds(to, j, from, k) && Some(to[j + 1]) == context),
+                    ) {
+                        (out[j], out[j + 1]) = (Ax::Row, Ax::Pos);
+                    } else {
+                        return fail("merges or splits a row or position axis");
                     }
                 }
                 out
@@ -562,9 +598,26 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 a(0).iter().enumerate().map(cut).collect()
             }
             Op::Pad { .. } if a(0).contains(&Ax::Cut) => match shifted(g, NodeId(i as u32)) {
-                Some((x, _, _)) => ax[x.index()].clone(),
+                // The zeros in front are no part of a mask, whose keys are
+                // `-inf`. They are fine for weights.
+                Some((x, _, _)) => {
+                    let masked = |&x: &Ax| match x {
+                        Ax::Key(Key::Masked) => raw(x),
+                        x => x,
+                    };
+                    ax[x.index()].iter().map(masked).collect()
+                }
                 None => return fail("reads later positions"),
             },
+            // Zeros along other axes than those of rows, positions and keys.
+            Op::Pad { start }
+                if (a(0).iter().enumerate()).all(|(k, &x)| {
+                    let same = g.ty(n.args[0]).shape[k] == n.ty.shape[k];
+                    x == Ax::Free || start[k] == 0 && same
+                }) =>
+            {
+                a(0).iter().map(|&x| raw(x)).collect()
+            }
             Op::DecayMul { reverse: true } | Op::DecaySolve { reverse: true } => {
                 return fail("reads later positions");
             }
@@ -696,25 +749,65 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 *x = Ax::Free;
             }
         }
-        if out.iter().filter(|&&x| x == Ax::Pos).count() > 1 {
+        let places = |x: &&Ax| matches!(x, Ax::Pos | Ax::Folded);
+        if out.iter().filter(places).count() > 1 {
             return fail("has two position axes");
         }
         ax.push(out);
     }
     let out = &ax[logits.index()];
-    if out.contains(&Ax::Key(Key::Raw)) || out.contains(&Ax::Cut) || !out.contains(&Ax::Pos) {
-        return Err("the logits are not one row per position".into());
+    // A context of one token has no positions to tell apart.
+    let places = out.contains(&Ax::Pos) || context == Some(1);
+    if out.contains(&Ax::Key(Key::Raw)) || out.contains(&Ax::Cut) || !places {
+        return Err((logits, NOT_ONE_ROW.into()));
     }
     Ok(ax)
 }
 
-/// Whether each place `[b, t]` of `logits: [B, T, V]` provably reads only the
-/// tokens of `idx` in its row up to its own. False if [`axes`] cannot prove
-/// it.
-pub(crate) fn causal(g: &Graph, logits: NodeId) -> bool {
-    axes(g, logits)
-        .is_ok_and(|ax| matches!(ax[logits.index()][..], [Ax::Row | Ax::Free, Ax::Pos, _]))
+/// Fails unless each place `[b, t]` of `logits: [B, T, V]` provably reads only
+/// the tokens of `idx` in its row up to its own. Gives the first node that
+/// [`axes`] cannot follow and why. An infinite value still gets through, see [`finite`].
+pub(crate) fn causal(g: &Graph, logits: NodeId) -> Result<(), (NodeId, String)> {
+    match axes(g, logits)?[logits.index()][..] {
+        [Ax::Row | Ax::Free, Ax::Pos, Ax::Free] => Ok(()),
+        [Ax::Row | Ax::Free, Ax::Free, Ax::Free] if g.ty(logits).shape[1] == 1 => Ok(()),
+        _ => Err((logits, "mixes rows, positions and classes".into())),
+    }
 }
+
+/// `g` with the values that its masked attention reads held to finite
+/// numbers. A masked weight is 0 and 0 times infinity is NaN, so without
+/// this a later place could show through a NaN. A finite value of at most
+/// [`LARGEST`] keeps its bits. Fails unless [`causal`] holds for `logits`.
+pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
+    let ax = axes(g, logits).map_err(|(_, e)| e)?;
+    let mut out = Graph {
+        nodes: Vec::with_capacity(g.nodes.len()),
+        ..g.clone()
+    };
+    let mut at: Vec<NodeId> = Vec::with_capacity(g.nodes.len());
+    for n in &g.nodes {
+        let mut args: Vec<NodeId> = n.args.iter().map(|a| at[a.index()]).collect();
+        if matches!(n.op, Op::MatMul { .. }) && ax[n.args[0].index()].contains(&Ax::Key(Key::Zero))
+        {
+            // `max` and `min` of a NaN and a number are the number.
+            for (op, k) in [(BinaryOp::Max, -LARGEST), (BinaryOp::Min, LARGEST)] {
+                let ty = Some(g.ty(n.args[1]).clone());
+                let k = push(&mut out, Op::Const(k), &[], ty)?;
+                args[1] = push(&mut out, Op::Binary(op), &[args[1], k], None)?;
+            }
+        }
+        at.push(NodeId(out.nodes.len() as u32));
+        out.nodes.push(frugl_ir::Node { args, ..n.clone() });
+    }
+    for o in &mut out.outputs {
+        o.node = at[o.node.index()];
+    }
+    Ok(out)
+}
+
+/// The largest value that [`finite`] keeps. bf16 holds it too.
+const LARGEST: f64 = 1e38;
 
 /// Which part of an axis a derived graph computes.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
