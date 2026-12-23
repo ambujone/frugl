@@ -2,6 +2,7 @@
 //! counts how many it gets right, next to the model before training and to
 //! always giving the most common answer.
 
+pub mod choices;
 mod report;
 
 use crate::help::unknown_option;
