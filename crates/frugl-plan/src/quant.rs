@@ -21,6 +21,7 @@ use frugl_ir::{
     BinaryOp, DType, Graph, Init, Node, NodeId, Op, Origin, Persistent, Phase, ReduceOp, StateInfo,
     TensorType, UnaryOp,
 };
+use std::collections::HashMap;
 
 /// The most values that share one scale.
 pub const BLOCK: usize = 256;
@@ -366,11 +367,11 @@ impl Builder<'_> {
     fn group(&mut self, x: &Group) {
         // What bf16 rounds off is read from the new param and not from a copy
         // of the update in f32.
-        let mut param = Vec::new();
+        let mut param = HashMap::new();
         for &(target, u) in &x.whole {
             let v = self.copy_rec(u.index(), x.shape, &mut param.clone());
             if let Persistent::Param(_) = target {
-                param.push((u.index(), v));
+                param.insert(u.index(), v);
             }
             let n = &self.g.nodes[u.index()];
             let r = self.push(Op::Reshape, vec![v], n.ty.clone(), &n.origin);
@@ -426,12 +427,17 @@ impl Builder<'_> {
     /// their codes. Other values are viewed as `shape`, the new value
     /// of a state that belongs to no param among them.
     fn copy_as(&mut self, i: usize, shape: [usize; 2]) -> NodeId {
-        self.copy_rec(i, shape, &mut Vec::new())
+        self.copy_rec(i, shape, &mut HashMap::new())
     }
 
     /// `made` holds the nodes of `g` copied so far, with their copies.
-    fn copy_rec(&mut self, i: usize, shape: [usize; 2], made: &mut Vec<(usize, NodeId)>) -> NodeId {
-        if let Some(&(_, v)) = made.iter().find(|m| m.0 == i) {
+    fn copy_rec(
+        &mut self,
+        i: usize,
+        shape: [usize; 2],
+        made: &mut HashMap<usize, NodeId>,
+    ) -> NodeId {
+        if let Some(&v) = made.get(&i) {
             return v;
         }
         let n = &self.g.nodes[i];
@@ -464,7 +470,7 @@ impl Builder<'_> {
                 }
             },
         };
-        made.push((i, v));
+        made.insert(i, v);
         v
     }
 }
