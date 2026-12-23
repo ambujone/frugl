@@ -95,9 +95,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         (None, None) => 100,
     };
     if sample == 0 && t.grpo.is_none() {
-        // Compiling the models that write text takes as long as compiling
-        // the step.
-        t.kv = Err("the run writes no text".into());
+        t.write_no_text();
     }
     let at = match budget {
         Some(_) => path.to_string(),
@@ -125,6 +123,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     };
     let fit = fit_outside(&at, budget, outside, |arena| t.fit_for(arena, target))?;
     if let Some(b) = budget {
+        let text = t.text_bytes(&fit, o.device().target());
+        if let Some(n) = text.map_err(|e| format!("{path}: {e}"))?
+            && n + outside > b
+        {
+            return Err(format!(
+                "{at}: the step fits, but writing text takes {}, over the \
+                 budget of {}. Leave the text out with --sample 0",
+                frugl_plan::fmt_bytes(n + outside),
+                frugl_plan::fmt_bytes(b)
+            ));
+        }
         let of_it = match outside {
             0 => String::new(),
             n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
