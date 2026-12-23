@@ -11,7 +11,7 @@ use crate::remat::{flops, forward, node_flops, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
-use frugl_sched::{BufferId, KernelProgram, Target, schedule_for, scores, split};
+use frugl_sched::{BufferId, KernelProgram, Target, gather, schedule_for, scores, split};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -1210,8 +1210,9 @@ fn make(
 
 /// Schedules `g` for `target`, moves its updates in place and plans and
 /// checks its memory. This makes the program that a backend runs and the
-/// one whose planned size [`fit`] compares with the budget. On CUDA attention
-/// runs in parts ([`split`]) if the program then takes no more memory.
+/// one whose planned size [`fit`] compares with the budget. On CUDA kernels
+/// move together ([`gather`]) and attention runs in parts ([`split`]) if
+/// the program then takes no more memory.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let planned = |p: &KernelProgram| {
         let mut p = p.clone();
@@ -1222,11 +1223,15 @@ pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Pla
     let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
     let mut best = planned(&program);
     if target.cuda() {
-        let mut p = program.clone();
-        if split(&mut p, g) {
-            let new = planned(&p);
-            if new.2.layout.transient_bytes <= best.2.layout.transient_bytes {
-                best = new;
+        for (together, in_parts) in [(true, true), (false, true), (true, false)] {
+            let mut p = program.clone();
+            let moved = together && gather(&mut p);
+            if in_parts && split(&mut p, g) || moved {
+                let new = planned(&p);
+                if new.2.layout.transient_bytes <= best.2.layout.transient_bytes {
+                    best = new;
+                    break;
+                }
             }
         }
     }
