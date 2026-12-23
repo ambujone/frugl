@@ -9,6 +9,7 @@ mod builder;
 pub mod dropout;
 mod eval;
 mod graph;
+mod seal;
 pub mod text;
 mod types;
 mod validate;
@@ -17,5 +18,6 @@ pub use graph::{
     BinaryOp, Graph, Init, InputInfo, Leaf, Node, NodeId, Op, Output, ParamInfo, ParamSource,
     Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update,
 };
+pub use seal::{Leak, chain, leak};
 pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
 pub use validate::{IrError, infer_type, take_shape};
