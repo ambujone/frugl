@@ -6004,7 +6004,16 @@ fn chat_answers_what_a_fine_tune_taught() {
     // The second exchange does not fit in T = 64 with the first.
     let dropped = "note: the conversation is longer than the 64 tokens the model reads, \
                    so its 2 oldest messages were left out\n";
-    assert_eq!(String::from_utf8(run.stderr).unwrap(), dropped);
+    // Without a /reset the lines are one conversation, which it says.
+    let one = "note: the model read 2 lines of stdin as one conversation, as each line is a \
+               message. Put a text of several lines on one line and /reset on a line before each \
+               new text\n";
+    assert_eq!(
+        String::from_utf8(run.stderr).unwrap(),
+        dropped.to_string() + one
+    );
+    let run = chat(&[&[&prog[..]][..], &from_program].concat(), "ping\n");
+    assert_eq!(String::from_utf8(run.stderr).unwrap(), "");
     // With q8 and q4 weights the interpreter answers as the C sampler. At
     // temperature 2 the text depends on small changes to the logits, so
     // q4 changes it.
@@ -6234,8 +6243,13 @@ fn chat_answers_what_a_fine_tune_taught() {
             "the data holds conversations: pass --tokenizer".into(),
         ),
         (
+            vec!["fit", &prog],
+            format!("is a program. This prints the memory that it needs:\n  frugl plan {prog}"),
+        ),
+        (
             vec!["chat", &prog, "--tokenizer", &tk],
-            "chat needs --load FILE with a program".into(),
+            "chat needs --load FILE with a program, the file that `frugl train` wrote with --save"
+                .into(),
         ),
         (
             vec![
@@ -7951,6 +7965,34 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             ],
         ),
         (
+            "chats.jsonl",
+            r#"{"conversations": [{"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]}"#
+                .into(),
+            "answers",
+            &[
+                "chats.jsonl has \"conversations\" and frugl reads \"messages\"",
+                "[$r] // $r), content: (.value // .content)}]}' chats.jsonl > chats-2.jsonl\n",
+            ],
+        ),
+        // jq would stop at the second line and lose the third.
+        (
+            "chats.jsonl",
+            concat!(
+                r#"{"conversations": [{"from": "human", "value": "a"}]}"#,
+                "\n{\n",
+                r#"{"conversations": [{"from": "human", "value": "a"}]}"#
+            )
+            .into(),
+            "answers",
+            &["error: chats.jsonl line 2: ", "Repair the line or take it out\n"],
+        ),
+        (
+            "chats.jsonl",
+            r#"{"conversations": [{"speaker": "human", "content": "a"}]}"#.into(),
+            "answers",
+            &["frugl cannot tell which column of chats.jsonl"],
+        ),
+        (
             "a.csv",
             (good.clone() + "dog number 3 barks,cat\n").into(),
             "labels",
@@ -8264,6 +8306,16 @@ fn new_job_labels_trains_and_answers() {
         assert!(said.contains(part), "no {part:?} in {said}");
     }
     let job = dir.join("my job");
+    // The error without a tokenizer names the one that is there.
+    let train = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+        .args(["train", "my job/job.frugl"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(train.stderr).unwrap();
+    assert!(
+        err.ends_with(" Such as:\n  --tokenizer 'my job/tokenizer.json'\n"),
+        "{err}"
+    );
     let (train, val) = (
         contents(&job.join("train.jsonl")),
         contents(&job.join("val.jsonl")),
@@ -8399,6 +8451,27 @@ fn new_job_fields_and_answers_write_the_rows() {
         ["03 at Bo's", r#"{"shop":"Bo","total":"3","note":""}"#]
     );
     assert!(all("csv")[0][0].contains("these fields: shop, total, note."));
+    // Texts of several lines come from a file, which is one line for the chat.
+    let lines: String = (0..20)
+        .map(|i| format!("\"shop {i}\ntotal {i}\",{i}\n"))
+        .collect();
+    let said = stdout(new(
+        "l.csv",
+        &format!("text,total\n{lines}"),
+        "fields",
+        "lines",
+        &[],
+    ));
+    let ask = command_of(&said, "chat");
+    assert!(
+        ask.starts_with("tr '\\n' ' ' < YOUR_TEXT.txt | frugl chat "),
+        "{ask}"
+    );
+    assert!(
+        said.contains(" go on later, save to lines/learned.ck instead"),
+        "{said}"
+    );
+
     let json: String = (0..20)
         .map(|i| {
             format!("{{\"text\": \"{i:02}\", \"id\": 1, \"total\": {i}.50, \"paid\": true}}\n")
