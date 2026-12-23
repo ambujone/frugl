@@ -103,6 +103,12 @@ fn clause(c: &ClauseKind) -> String {
                 .collect();
             format!("data {}", s.join(", "))
         }
+        ClauseKind::Batch(columns) => {
+            let s: Vec<String> = (columns.iter())
+                .map(|(n, t)| format!("{}: {}", n.name, ty(t)))
+                .collect();
+            format!("batch {}", s.join(", "))
+        }
         ClauseKind::Loss(e) => format!("loss {}", expr(e)),
         ClauseKind::Optimizer {
             name,
