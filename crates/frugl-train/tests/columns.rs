@@ -368,8 +368,11 @@ fn a_pass_reads_every_training_row_once() {
 
     // Rows of the same pass fill its last batch.
     let t = trainer(&numbered(3), &dir);
-    let losses = t.run::<f64>(RunOptions::new(3, 0), |_| {}).unwrap().losses;
-    let sum: f64 = losses.iter().map(|l| l * 3.0).sum();
+    let mut val = None;
+    let run = t.run::<f64>(RunOptions::new(7, 0), |l| val = l.val.or(val));
+    // Five batches of three read each of the five rows of val three times.
+    assert_eq!(val.map(f64::round), Some(102.0));
+    let sum: f64 = run.unwrap().losses[..3].iter().map(|l| l * 3.0).sum();
     assert!((21.0..=21.0 + 11.0).contains(&sum.round()), "{sum}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -669,6 +672,10 @@ fn wrong_files_say_what_to_write() {
         (
             vec![text(1), ("label", "I64", vec![2], i64s([0; 2]))],
             "`text` has 3 rows and `label` has 2, but every column needs one row for each example",
+        ),
+        (
+            vec![text(1), ("label", "I64", vec![4], i64s([0; 4]))],
+            "`text` has 3 rows and `label` has 4, but every column needs one row for each example",
         ),
         (
             vec![
