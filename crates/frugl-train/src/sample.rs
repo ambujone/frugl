@@ -1,9 +1,11 @@
 //! Generating text with a trained model.
 
-use crate::{Draw, Kv, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model};
+use crate::{
+    Draw, Kv, LOGITS, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model,
+};
 use frugl_front::Module;
 use frugl_interp::round_values;
-use frugl_ir::{DType, Graph, Leaf};
+use frugl_ir::{DType, Graph, Leaf, TensorType};
 use frugl_plan::{Plan, Report, fmt_bytes, prepare, quantizable, store_params};
 use frugl_sched::{BufKind, KernelProgram, Target};
 use std::borrow::Cow;
@@ -199,9 +201,16 @@ impl Trainer {
         self.start(s).map(|_| ())
     }
 
+    /// Checks that the logits that the loss reads give the token after any
+    /// text, which sampling draws from.
+    pub fn check_logits(&self) -> Result<(), String> {
+        check_logits(&self.fwd, &self.kv)
+    }
+
     /// The tokens sampling starts from, and what turns the tokens it draws
     /// into text.
     fn start(&self, s: &Sampling) -> Result<(Vec<u32>, Text<'_>), String> {
+        self.check_logits()?;
         check_temperature(s.temperature)?;
         match (&self.vocab, &self.tokenizer) {
             (Some(v), _) => {
@@ -521,6 +530,7 @@ pub(crate) fn plan_models(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
+    check_logits(fwd, kv)?;
     let dtypes = stored_dtypes(fwd, kv, weights);
     let mut models = Vec::new();
     for (what, g) in sampling_graphs(fwd, kv) {
@@ -600,8 +610,32 @@ fn plan_extra(
     Some((p, plan))
 }
 
+/// Checks that sampling can read the logits of the forward graph `fwd`.
+/// Without the graphs `kv` it takes the row of the last token from them, so
+/// they must have a row for each token of a batch.
+fn check_logits(fwd: &Graph, kv: &Result<Kv, String>) -> Result<(), String> {
+    let [b, t] = context(fwd);
+    let ty = fwd.ty(fwd
+        .output(LOGITS)
+        .expect("the forward graph gives its logits"));
+    if kv.is_ok() || rows(ty) == b * t {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot generate text: `cross_entropy` reads logits of shape {:?}, which are not one row \
+         for each of the {b} x {t} tokens of a batch, so nothing says which token comes next",
+        ty.shape
+    ))
+}
+
+/// How many rows logits of type `ty` have, each with a number for every
+/// class.
+pub(crate) fn rows(ty: &TensorType) -> usize {
+    ty.shape[..ty.rank() - 1].iter().product()
+}
+
 /// The `[B, T]` of the batches of the forward graph `fwd`.
-fn context(fwd: &Graph) -> [usize; 2] {
+pub(crate) fn context(fwd: &Graph) -> [usize; 2] {
     let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
         unreachable!("the forward graph reads the batch as `idx`")
     };

@@ -1445,6 +1445,7 @@ impl Trainer {
         env: &Env<F>,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
+        self.check_logits()?;
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);

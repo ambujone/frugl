@@ -62,12 +62,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, src, m, true)?;
     t.f16_matmuls = matmul == Some(true);
+    let no_text = t.check_logits().err();
     // A model trained on conversations answers messages, not prompts.
-    let sample = sample.unwrap_or(if t.can_sample() && !t.has_chats() {
-        100
-    } else {
-        0
-    });
+    let sample = match (sample, &no_text) {
+        (Some(n), _) => n,
+        (None, _) if !t.can_sample() || t.has_chats() => 0,
+        (None, Some(e)) => {
+            eprintln!("note: {e}");
+            0
+        }
+        (None, None) => 100,
+    };
     if sample == 0 && t.grpo.is_none() {
         // Compiling the models that write text takes as long as compiling
         // the step.
@@ -183,7 +188,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             ..Default::default()
         };
         let again = match save {
-            Some(load) => saved_next(path, &t, m, load, &o),
+            Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
         };
         let save = save.map(|path| Save { path, learned });
@@ -196,10 +201,25 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
 }
 
 /// What to do with the model that a run of program `path` with the options
-/// `o` saved to `load`.
-fn saved_next(path: &str, t: &frugl_train::Trainer, m: &Module, load: &Path, o: &Common) -> String {
+/// `o` saved to `load`. `text` tells whether the model can write text.
+fn saved_next(
+    path: &str,
+    t: &frugl_train::Trainer,
+    m: &Module,
+    load: &Path,
+    o: &Common,
+    text: bool,
+) -> String {
     let command = |cmd| saved_command(cmd, path, load, o);
+    let export = || {
+        format!(
+            "{} -o {}",
+            command("export"),
+            shell_arg(&unused(load, "safetensors").display().to_string())
+        )
+    };
     let next = match &t.sources[0].1 {
+        _ if !text => format!("use it in other programs: {}", export()),
         frugl_train::Source::Chats(c) => {
             let system = system_option(c.conversations.iter().map(|c| &c.messages[..]));
             format!("talk to it: {}{system}", command("chat"))
@@ -214,12 +234,13 @@ fn saved_next(path: &str, t: &frugl_train::Trainer, m: &Module, load: &Path, o: 
             format!("more text: {} --seed 7", command("sample"))
         }
         frugl_train::Source::Tokens(_) => format!(
-            "frugl sample writes text with it and --tokenizer FILE. For other programs: {} -o {}",
-            command("export"),
-            shell_arg(&unused(load, "safetensors").display().to_string())
+            "frugl sample writes text with it and --tokenizer FILE. For other programs: {}",
+            export()
         ),
     };
-    match score::can_score(t, m) {
+    // The score of answers and replies needs the model to write them.
+    let written = !matches!(t.sources[0].1, frugl_train::Source::Tokens(_));
+    match score::can_score(t, m) && (text || !written) {
         true => format!("score it: {}\n{next}", command("score")),
         false => next,
     }

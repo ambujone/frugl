@@ -1154,6 +1154,56 @@ fn models_that_read_later_tokens_have_no_cache() {
     );
 }
 
+/// The edit that makes the loss of the tiny model read `logits` and `tgt`,
+/// where `x` stands for the logits of every token.
+fn loss(logits: &str, tgt: &str) -> [(&'static str, String); 1] {
+    let logits = logits.replace('x', "forward(model, batch.idx)");
+    let new = format!("cross_entropy({logits}, {tgt}, classes = V)");
+    let old = "cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)";
+    [(old, new)]
+}
+
+/// A model trains if its loss reads the logits of only some tokens, with
+/// the same losses in C as in the interpreter. It cannot write text, which
+/// every way to sample says.
+fn trains_without_text(logits: &str, tgt: &str) {
+    let edit = loss(logits, tgt);
+    let edits = [(edit[0].0, edit[0].1.as_str())];
+    let t = trainer(TINY, &edits);
+    let mut losses = Vec::new();
+    let o = RunOptions::new(3, 0);
+    let run = t.run::<f32>(o.clone(), |l| losses.push(l.loss)).unwrap();
+    assert_eq!(losses.len(), 3);
+    let refused = |e: String| assert!(e.starts_with("cannot generate text: "), "{logits}: {e}");
+    let s = sampling(5, 0.0, 0);
+    refused(t.check_sampling(&s).unwrap_err());
+    refused(t.sample(&run.env, &s).unwrap_err());
+    refused(t.with_env(&run.env, |_, _| Ok(())).unwrap_err());
+    let plan = plan_sampling(&module(TINY, &edits), Target::Cpu, Weights::F32);
+    refused(plan.err().unwrap());
+    if !have_cc() {
+        eprintln!("skipped the C step, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_c(&opts).unwrap();
+    let mut compiled = Vec::new();
+    let run = t.run_c(&c, o, |l| compiled.push(l.loss)).unwrap();
+    assert_eq!(compiled, losses, "{logits}");
+    refused(t.sample_c(&c, &run.env, &s).unwrap_err());
+    let sampler = t.build_sampler(&opts, Device::Cpu, Weights::F32, || {});
+    refused(sampler.err().unwrap());
+}
+
+#[test]
+fn losses_of_some_tokens_train_without_text() {
+    trains_without_text("x[:, T-1]", "batch.tgt[:, T-1]");
+    trains_without_text("x[0]", "batch.tgt[0]");
+}
+
 /// A sample at an evaluation during C training uses the params of that
 /// step, like `sample_c` with the trained params after it.
 #[test]

@@ -1305,6 +1305,58 @@ fn train_saves_before_it_samples() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A model whose loss reads only the last logits trains and is saved. The
+/// run says why it writes no text and names commands that work.
+#[test]
+fn train_saves_a_model_that_cannot_write_text() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-last-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let loss = "cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)";
+    let last = "cross_entropy(forward(model, batch.idx)[:, T-1], batch.tgt[:, T-1], classes = V)";
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/tiny/");
+    let src = std::fs::read_to_string(format!("{examples}tiny.frugl")).unwrap();
+    assert!(src.contains(loss));
+    std::fs::write(dir.join("last.frugl"), src.replace(loss, last)).unwrap();
+    for file in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(format!("{examples}{file}"), dir.join(file)).unwrap();
+    }
+    let run = |args: &str| {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args.split(' '))
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let train = "train last.frugl --steps 1 --backend interp";
+    let out = run(&format!("{train} --save last.ck"));
+    assert!(out.status.success(), "{out:?}");
+    let note = "note: cannot generate text: `cross_entropy` reads logits of shape [8, 32]";
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(note),
+        "{out:?}"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("more text"), "{stdout}");
+    let next =
+        "use it in other programs: frugl export last.frugl --load last.ck -o last.safetensors\n";
+    assert!(stdout.ends_with(next), "{stdout}");
+    let out = run("export last.frugl --load last.ck -o last.safetensors");
+    assert!(out.status.success(), "{out:?}");
+    // Text that is asked for is an error before the run.
+    for args in [
+        format!("{train} --sample 5"),
+        "sample last.frugl --load last.ck --backend interp".into(),
+    ] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let e = String::from_utf8(out.stderr).unwrap();
+        assert!(e.contains("error: cannot generate text: "), "{e}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(!stdout.contains("step  loss"), "{stdout}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The driver of `--emit-main` runs one batch for each step, so `build`
 /// rejects it for a program that accumulates gradients, and builds the
 /// step without it.
