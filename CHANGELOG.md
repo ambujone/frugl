@@ -26,6 +26,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Programs with long or deeply nested expressions, such as a sum of 30,000 terms, no longer crash frugl.
 - An optimizer step that names the type of a param in a model without params gets an error with its line, as does a division of constants that overflows. Before, both crashed frugl.
 - `frugl app` shows an error when the `system.txt` of a trained model is missing. Before, the model answered without its system message.
+- Train on an NVIDIA GPU without the CUDA toolkit: `--backend cuda` needs only the driver, a C++ compiler and NVIDIA's Python package `nvidia-cublas-cu12`. The [README](README.md) has the commands.
 
 ## 0.5.13 (2026-12-23)
 
