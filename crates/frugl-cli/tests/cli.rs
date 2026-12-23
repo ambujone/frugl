@@ -49,6 +49,27 @@ fn closed_pipe_stops_without_a_panic() {
     assert_eq!(out.status.code(), None, "{:?}", out.status);
 }
 
+/// A program with long and nested expressions, as a script may write it,
+/// checks like any other.
+#[test]
+fn long_and_nested_expressions_check() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-long-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, value) in [
+        ("sum", format!("1{}", "+1".repeat(30_000))),
+        (
+            "nested",
+            format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000)),
+        ),
+    ] {
+        let path = dir.join(format!("{name}.frugl"));
+        std::fs::write(&path, format!("const A = {value};\n")).unwrap();
+        let out = frugl(&["check", path.to_str().unwrap()]);
+        assert!(out.status.success(), "{name}: {out:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn help_prints_usage_and_succeeds() {
     for args in [&["help"][..], &["--help"], &["-h"], &["train", "--help"]] {

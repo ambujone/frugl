@@ -111,6 +111,11 @@ fn run(args: &[String]) -> Result<(), String> {
             "unknown command `{c}`\n{hint}Run `frugl --help` for the commands"
         ));
     }
+    deep(|| command(args))
+}
+
+/// Runs the command whose name `args` start with.
+fn command(args: &[String]) -> Result<(), String> {
     if args[0] == "app" {
         return app::command(&args[1..]);
     }
@@ -121,10 +126,10 @@ fn run(args: &[String]) -> Result<(), String> {
         return status::command(&args[1..]);
     }
     if args[0] == "fmt" {
-        return deep(|| fmt::command(&args[1..]));
+        return fmt::command(&args[1..]);
     }
     if args[0] == "lsp" {
-        return deep(|| lsp::command(&args[1..]));
+        return lsp::command(&args[1..]);
     }
     if args[0] == "skill" {
         return skill::command(&args[1..]);
@@ -189,7 +194,8 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Runs `work` on a stack that is deep enough for any program.
+/// Runs `work` on a stack that is deep enough for a program of long or nested
+/// expressions, which a script may write.
 fn deep(work: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
     std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
