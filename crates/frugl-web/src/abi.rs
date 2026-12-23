@@ -65,7 +65,7 @@ unsafe fn text<'a>(p: *const u8, len: usize) -> Result<&'a str, String> {
 pub extern "C" fn frugl_alloc(len: usize) -> *mut u8 {
     // A boxed slice has exactly `len` bytes. A `Vec` may have more. Then
     // `len` is not enough to free it.
-    Box::into_raw(vec![0; len].into_boxed_slice()).cast()
+    Box::into_raw(vec![0u8; len].into_boxed_slice()).cast()
 }
 
 /// Frees memory from [`frugl_alloc`].
