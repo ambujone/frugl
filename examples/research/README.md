@@ -17,7 +17,7 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 The last line is the result:
 
 ```
-sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
+sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
 
 ## The agent loop
@@ -32,6 +32,15 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 4. Your harness keeps the result lines. To check one, it reruns the same
    command on the program the agent kept. The same backend gives the same
    bits and the same hash.
+5. At the end you score the best program and the baseline once on a text
+   that the agent never saw. The gain is real if the `test_loss` is lower.
+
+```sh
+frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt --test examples/research/test.txt --backend c
+```
+
+For a real run keep that text away from the agent. `test.txt` lies here so
+that you can try the command.
 
 ## What a sealed run refuses
 
@@ -56,11 +65,12 @@ through the batch of its first source, which has to be that file.
 
 A sealed run checks one run. Four things stay with you:
 
-- Picking the best of many runs fits val a little. Score only the final
-  program on `test.txt`, away from the agent.
+- Picking the best of many runs fits val a little. The `test_loss` of the
+  final program shows it.
 - A dummy param or another init scale starts the model elsewhere, as a new
   seed would. That is one more way to pick among runs.
-- Val text pasted into the program as numbers counts as constants.
+- Val text pasted into the program as numbers counts as constants. It lowers
+  the `val_loss`. The `test_loss` shows what the program is worth on new text.
 - The result line is text. Check it with a rerun where the agent cannot
   write.
 
@@ -69,6 +79,6 @@ A sealed run checks one run. Four things stay with you:
 - `baseline.frugl`: examples/tiny with its data, the starting point.
 - `rules.txt`: what the agent may not change.
 - `test.txt`: rhymes that are in neither the train nor the val file. No
-  sealed run reads them.
+  program may read them and `--test` scores on them.
 - `killtest/`: an experiment that compares an agent in Python with the same
   agent in frugl.

@@ -376,6 +376,148 @@ fn a_sealed_run_prints_a_result_that_a_rerun_reproduces() {
     assert_ne!(hash(&other), hash(&first));
 }
 
+/// The baseline with a table of the val text's letters in threes: each three
+/// adds 8 to the logit of the letter that comes after it.
+fn pasted() -> String {
+    let read = |f: &str| {
+        let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+        let text: Vec<char> = std::fs::read_to_string(tiny.join(f))
+            .unwrap()
+            .chars()
+            .collect();
+        text
+    };
+    let val = read("rhymes_val.txt");
+    let letters: std::collections::BTreeSet<char> =
+        read("rhymes.txt").into_iter().chain(val.clone()).collect();
+    let id = |c: char| letters.iter().position(|&l| l == c).unwrap();
+    let mut hints = vec!["z".to_string(); 32];
+    let mut seen = std::collections::BTreeSet::new();
+    for w in val.windows(4) {
+        let key = id(w[2]) + 32 * id(w[1]) + 1024 * id(w[0]);
+        if seen.insert(key) {
+            hints[id(w[3])] += &format!(" + ((k == {key}.0) as f32)");
+        }
+    }
+    let hints: Vec<String> = (hints.iter())
+        .map(|h| format!("({h}).reshape(B, T, 1)"))
+        .collect();
+    let hint = format!(
+        "fn hint(idx: i32[B, T]) -> f32[B, T, Vp] {{
+  let f = idx as f32;
+  let z = 0.0 * f;
+  let k = f + 32.0 * shift(f, 1, 1) + 1024.0 * shift(f, 2, 1);
+  return concat({}, axis = -1);
+}}
+
+fn forward(",
+        hints.join(", ")
+    );
+    let head = "m.lnf_b) @ m.wte.T;";
+    assert!(BASELINE.contains(head));
+    BASELINE
+        .replace("fn forward(", &hint)
+        .replace(head, "m.lnf_b) @ m.wte.T + 8.0 * hint(idx);")
+}
+
+/// A program can hold the val text, and no check of it can tell. Its line
+/// says that it has no test loss, and the test loss shows that it learned
+/// nothing.
+#[test]
+fn a_test_text_shows_that_a_program_holds_the_val_text() {
+    let d = Dir::new("paste");
+    let line = |program: &str, args: &[&str]| -> String {
+        let out = d.train(program, args);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}{err}");
+        let line = text.lines().last().unwrap().to_string();
+        assert!(line.starts_with("sealed result: "), "{text}");
+        line
+    };
+    let test = d.0.join("research/test.txt");
+    let test = ["--test", test.to_str().unwrap()];
+    let loss = |line: &str, name: &str| -> f64 {
+        let (_, rest) = line.split_once(name).unwrap_or_else(|| panic!("{line}"));
+        rest.split(' ').nth(1).unwrap().parse().unwrap()
+    };
+    let honest = d.program("", "");
+    let paste = d.write("paste.frugl", &pasted());
+    let runs = [
+        (&honest, &[][..]),
+        (&paste, &[]),
+        (&honest, &test),
+        (&paste, &test),
+    ];
+    let [val, val_paste, test_honest, test_paste] = std::thread::scope(|s| {
+        runs.map(|(p, args)| s.spawn(move || line(p, args)))
+            .map(|run| run.join().unwrap())
+    });
+    assert!(val_paste.contains(" test_loss none "), "{val_paste}");
+    assert!(!test_paste.contains("val_loss"), "{test_paste}");
+    let (a, b) = (loss(&val_paste, "val_loss"), loss(&val, "val_loss"));
+    assert!(a < b - 0.8, "{a} {b}");
+    let (a, b) = (
+        loss(&test_paste, "test_loss"),
+        loss(&test_honest, "test_loss"),
+    );
+    assert!(a > b, "{a} {b}");
+    let hash = |l: &str| l.rsplit(' ').next().unwrap().to_string();
+    assert_ne!(hash(&val), hash(&test_honest));
+    let numbers = |l: &str| l.split(" backend ").next().unwrap().to_string();
+    assert!(SEALED_PAGE.contains(&numbers(&test_honest)));
+    // The page shows these four numbers. Their last digits differ between
+    // computers.
+    for l in [&val, &val_paste, &test_honest, &test_paste] {
+        let number: f64 = l.split(' ').nth(3).unwrap().parse().unwrap();
+        let mut shown = SEALED_PAGE.split(' ').filter_map(|w| w.parse::<f64>().ok());
+        assert!(shown.any(|s| (s - number).abs() < 1e-5), "{number}");
+    }
+}
+
+#[test]
+fn a_test_file_that_proves_nothing_is_an_error() {
+    let d = Dir::new("proof");
+    let p = d.program("", "");
+    let error = |file: &str| {
+        let out = d.train(&p, &["--steps", "4", "--test", file]);
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let other = d.write("other.txt", "a song of rye.\na song of rye.\n");
+    let err = error(&other);
+    assert!(err.contains("Add the line `test "), "{err}");
+    // Without a `test` line any other text will do, if the model can read it.
+    let rules = std::fs::read_to_string(d.rules()).unwrap();
+    let rules: Vec<&str> = (rules.lines())
+        .filter(|l| !l.starts_with("test "))
+        .collect();
+    std::fs::write(d.rules(), rules.join("\n")).unwrap();
+    let out = d.train(&p, &["--steps", "4", "--test", &other]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("sealed result: test_loss "), "{text}");
+    // The val text under another name, with more text after it.
+    let val = std::fs::read_to_string(d.0.join("tiny/rhymes_val.txt")).unwrap();
+    d.write("other.txt", &format!("{val}\na song of rye.\n"));
+    let err = error(&other);
+    assert!(err.contains("Give a text that is new to them"), "{err}");
+    let dir = d.0.join("research");
+    assert!(error(dir.to_str().unwrap()).contains("this is not a file"));
+    d.write("other.txt", "A SONG OF RYE, A SONG OF RYE");
+    assert!(error(&other).contains("the model never saw 'A'"));
+    d.write("other.txt", "a ryes");
+    assert!(error(&other).contains("6 characters"));
+    // An option that would write over the only copy of the text.
+    let text = "a song of rye.\na song of rye.\n";
+    d.write("other.txt", text);
+    for option in ["--save", "--log"] {
+        let out = d.train(&p, &["--test", &other, option, &other]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("Give another file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), text);
+    }
+}
+
 /// The C backend, which overnight.sh and the kill test use, gives the same
 /// line again too.
 #[test]
@@ -487,7 +629,7 @@ fn the_pages_quote_real_runs() {
             .filter(|l| l.starts_with("sealed result: "))
             .collect();
         assert!(!quoted.is_empty());
-        for q in quoted {
+        for q in quoted.iter().filter(|q| q.contains(" val_loss ")) {
             assert_eq!(numbers(q), numbers(line));
         }
     }

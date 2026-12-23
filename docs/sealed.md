@@ -62,7 +62,7 @@ seed     0
 |---|---|
 | `train FILE [SHA256]` | the text the model learns from |
 | `val FILE [SHA256]` | the text that scores each run |
-| `test FILE [SHA256]` | text kept for you alone, which no sealed run trains on or scores |
+| `test FILE [SHA256]` | text kept for the end: no program may read it and `--test` takes no other |
 | `classes N` | the letters or tokens that the score counts |
 | `batch B T` | the rows of a batch and the tokens of a row, so the score reads the same windows of the val text |
 | `steps N` | the most training steps |
@@ -78,8 +78,50 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 ```
 
 ```
-sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
+sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
+
+## Prove the gain at the end
+
+An agent sees the val text or its score, so its program can hold what it
+learned there, for example whole pieces of the text as numbers. Such a
+program gets a low `val_loss` even if it is worse on every other text. So when
+the agent is done, score its best program on a text that it never saw:
+
+```sh
+frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt --test examples/research/test.txt
+```
+
+```
+sealed result: test_loss 2.287975 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
+```
+
+This trains the same model again and scores it on the test text only. Do the
+same with the program you started from. The gain is real if the `test_loss` of
+the new program is lower. A line that ends its scores with `test_loss none`
+has not been through this yet. The step table and the `--log` file show
+the test loss of such a run as `val`.
+
+The research baseline with the val text pasted in as numbers looks like this:
+
+| Program | `val_loss` | `test_loss` |
+|---|---|---|
+| the baseline | 2.501614 | 2.287975 |
+| the baseline with the val text pasted in | 1.637038 | 3.088316 |
+
+Choose the test text well:
+
+- Keep it where the agent cannot read it, best on another computer. The
+  rules that the agent gets need no `test` line.
+- Take a text that is new or your own. An agent may know a famous text by
+  heart.
+- Take a long one. The score reads the text up to its last few letters, so
+  more text gives a surer answer.
+- Take care that it holds no part of the train or val text. frugl only
+  refuses a text that is a copy of them, holds one of them or is a piece of
+  one of them.
+- Use it once. An agent that sees the `test_loss` can learn from it as it did
+  from the `val_loss`.
 
 ## What a sealed run checks
 
@@ -114,19 +156,20 @@ source, and that source has to be the train file of your rules.
 
 ## Limits
 
+- **Pasted text.** A program can hold the val text as numbers or in the
+  shape of its code and still pass every check. `--test` with a text that the
+  agent never saw [shows it](#prove-the-gain-at-the-end).
 - **Data.** Without a sha256 in the rules, a sealed run checks the names of
   the files and not what they hold.
 - **Seed.** A program can change its start with a dummy param or another
   init scale, as a new seed would. Picking the best of many such runs fits
-  the val text a little. Your `test` file shows it.
+  the val text a little. Your test text shows it.
 - **One run.** A sealed run checks the run in front of it. The choice of the
   next program, made by an agent that saw the earlier scores, is the
   agent's.
 
 ## Get the most from it
 
-- Score the final program once on your `test` file. It is the one text that
-  no choice of the agent has seen.
 - Keep the result lines in a place the agent cannot write and rerun the best
   one there. The fingerprint and the score come out the same.
 - Let the agent read the errors. Each one names the rule, so it learns the

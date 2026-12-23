@@ -1560,9 +1560,10 @@ impl Trainer {
         let tokens: Tokens = if let Some(v) = &self.vocab {
             let text = read_text(path).map_err(|e| err(io_message(&e)))?;
             let ids = v.encode(&text).map_err(|c| {
+                let line = text.split(c).next().unwrap().matches('\n').count() + 1;
                 err(format!(
-                    "the model never saw {c:?} in the text it learned from, so it cannot read \
-                     this text"
+                    "line {line}: the model never saw {c:?} in the text it learned from, so it \
+                     cannot read this text. Take it out of the text"
                 ))
             })?;
             ids.into()
@@ -1582,9 +1583,9 @@ impl Trainer {
         let context = self.shape[1];
         match tokens.len() < context + 2 {
             true => Err(err(format!(
-                "{} characters or tokens, need more than {}",
+                "{} characters or tokens, need at least {}. Give a longer text",
                 tokens.len(),
-                context + 1
+                context + 2
             ))),
             false => Ok(tokens),
         }
