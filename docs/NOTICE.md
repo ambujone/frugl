@@ -104,10 +104,20 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
+## Example requests
+
+`examples/requests/requests.jsonl` has 254 requests from
+[MASSIVE 1.0](https://github.com/alexa/massive) by Amazon with the text of
+[SLURP](https://github.com/pswietojanski/slurp), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They are changed: at
+most 40 of a kind are kept, their details are left out and the nine kinds have
+shorter names. They are part of the `frugl` binary, because `frugl app` offers them as
+an example.
+
 ## Data of the job pages
 
-`docs/jobs` in the repository has test cases from five datasets. They are not
-part of the `frugl` binary. Two are under
+`docs/jobs` in the repository has test cases from five datasets. Apart from the
+example requests above they are not part of the `frugl` binary. Two are under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and each page names
 its source: [CORD](https://github.com/clovaai/cord) in `receipt.json` and
 [MASSIVE](https://github.com/alexa/massive) with the text of
