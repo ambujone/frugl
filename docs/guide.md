@@ -2439,6 +2439,34 @@ a KV cache of its own. The server prints how much memory the rows take when
 it starts. It runs as many as fit in the limit above. A request that comes
 when no other runs has the whole model for itself, as with `--rows 1`.
 
+`response_format` makes the reply JSON of your schema, with any model:
+
+```python
+import json
+
+r = client.chat.completions.create(
+    model="SmolLM2-135M-Instruct",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give the name, age and city as JSON."}],
+    response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "age": {"type": "integer"}, "city": {"type": "string"}},
+        "required": ["name", "age"],
+    }}},
+)
+person = json.loads(r.choices[0].message.content)
+```
+
+At each step the model draws only from the tokens that keep the reply to the
+schema, so the smallest model writes JSON that parses and matches. When
+`max_tokens` comes near, frugl lets the model draw only what still closes the
+JSON in time. Give it room for the shortest reply, about one token for each
+byte of it. The schema can have `object` with `properties` and `required`,
+`array` with `items`, `string`, `number`, `integer`, `boolean` and `enum`,
+nested as you like. A request with another rule, such as `minLength`, gets a
+400 error that names it. Members come in the order of the schema. Say in your
+message what you want in each, as the model reads the message and not the
+schema. `{"type": "json_object"}` gives any JSON object.
+
 `"logprobs": true` adds the log probability of each token of the content
 to a reply, in the shape of OpenAI's API, also in a stream. `top_logprobs`,
 from 0 to 20, also lists the most likely tokens at each position. It needs
@@ -2470,9 +2498,15 @@ that calls tools comes back as OpenAI's `tool_calls`, with `finish_reason`
 calls. Text that the model wrote after a call is left out, because it wrote
 that text before it saw what the tool returned. A stream sends the calls in
 one chunk once the reply ends.
-`tool_choice` may be `"auto"` or `"none"`, which leaves the tools out of the
-prompt. With other models a request with tools gets a 400 error that says
-so.
+Every call names one of your tools and has arguments that match its
+`parameters`, kept to in the same way as a `response_format`. With
+`tool_choice` `"auto"` the model chooses whether to call a tool. `"required"`
+makes the reply one call. `{"type": "function", "function": {"name": "NAME"}}`
+makes it a call of that tool. `"none"` leaves the tools out of the prompt.
+`"parallel_tool_calls": false` allows at most one call. Where `parameters`
+have a rule outside the list above, the model may write any JSON there. Set
+`"strict": true` in the tool to get an error that names the rule instead.
+With other models a request with tools gets a 400 error that says so.
 
 frugl keeps the conversation of the last request in the KV cache. With
 `--rows` each row also keeps its last one. A request that joins others takes
