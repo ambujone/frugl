@@ -56,14 +56,16 @@ what you can rely on:
   compares training inside WebAssembly. CI builds the WebAssembly file and
   checks the memory plans of the published one against stored answers.
 - **Real models.** CI compares small made-up models with stored answers from
-  Hugging Face transformers. It also fine-tunes a small Qwen3 and a small
-  Llama for 300 steps, in full and with LoRA. The losses stay within 1e-5 of
-  those of transformers and PEFT and the weights within 2e-5. So do 20 steps
-  that accumulate two batches of conversations with replies of different
-  lengths. 50 GRPO steps on one and on two groups of replies end within 1e-4
-  of the weights of TRL. The
-  [comparisons with real weights](guide.md#models-checked-against-transformers)
-  need large files, so they are run by hand.
+  Hugging Face transformers. It also fine-tunes a small Qwen3, Llama, Qwen2,
+  Gemma 3 and Qwen3 mixture of experts for 300 steps. With LoRA the losses stay
+  within 1e-5 of those of PEFT and the weights within 2e-5. With every weight
+  training the limits against transformers are the same, but for 1e-4 for the
+  weights of Qwen2 and Gemma 3 and 5e-4 for the losses of Gemma 3, which start
+  at 16. 20 steps that accumulate two batches of conversations with replies of
+  different lengths stay within 1e-5 and 2e-5 too. 50 GRPO steps on one and on
+  two groups of replies end within 1e-4 of the weights of TRL. The [comparisons
+  with real weights](guide.md#models-checked-against-transformers) need large
+  files, so they are run by hand.
 - **Damaged files.** The picture reader gets test pictures cut at every length
   and 500 damaged copies of each. Weights and tokenizers get a list of bad
   files and no random damage, so a broken one may still crash frugl.
