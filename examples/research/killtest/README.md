@@ -49,14 +49,14 @@ Run each arm three times with fresh agent sessions and report every run.
 
 ## Cost
 
-The test needs no GPU. Its cost is the agent's tokens. One experiment
-reads the training file, its log and the output of one run, and writes one
-change. That comes to about 10,000 to 30,000 input tokens and 1,000 to 3,000
-output tokens. So one arm of 40 experiments is about 0.4 to 1.2 million input
-tokens and 40,000 to 120,000 output tokens. Two arms, three times each, is
-about 2.4 to 7.2 million input tokens and 0.24 to 0.72 million output
-tokens. Multiply by the agent's current price per token. Prompt caching
-lowers the input part.
+The test runs on a CPU and its cost is the agent's tokens:
 
-The training runs are small CPU jobs: 240 runs by the agents, five noise
+```
+cost = 2 arms x 3 runs x 40 experiments x tokens of one experiment x price per token
+```
+
+Take the tokens of one experiment from the agent's own usage report after
+the first experiment of a run. Prompt caching lowers the input part.
+
+The training runs are small CPU jobs: one for each experiment, five noise
 runs for each arm and one rerun for each improvement by the grader.
