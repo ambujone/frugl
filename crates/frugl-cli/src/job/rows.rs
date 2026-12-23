@@ -1,11 +1,10 @@
 //! Reading a person's file of examples into rows with a question and its
 //! answer, whatever its format, and noting the lines with a problem.
 
-use super::{Job, Options, free};
+use super::{Job, Options, file_arg, free};
 use crate::datafile::{
     self, LABELS, TEXTS, chat, chat_line, object, one_line, records, shared_system,
 };
-use crate::shell_arg;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned};
 use std::collections::HashSet;
@@ -105,7 +104,7 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                      jq -c 'select(.preferred_output) | {{messages: (.input.messages + \
                      .preferred_output)}}' {} > {}",
                     o.data,
-                    shell_arg(&o.data),
+                    file_arg(&o.data),
                     free("chats.jsonl")
                 ));
             }
@@ -132,8 +131,8 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                      ({{human: \"user\", gpt: \"assistant\"}}[$r] // $r), content: (.value // \
                      .content)}}]}}' {} > {}",
                     o.data,
-                    shell_arg(&o.data),
-                    free("chats.jsonl")
+                    file_arg(&o.data),
+                    o.written("chats.jsonl")
                 ));
             }
             if lines.iter().any(|l| l.2.get("messages").is_some()) {
@@ -391,12 +390,7 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
     }
     let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
     if names.len() == 1 {
-        return Err(format!(
-            "{} has one column and frugl needs two or more, such as a text and its label. It reads \
-             a table (CSV) whose first line names the columns, like this:\n  text,label\n  \
-             \"where is my parcel, please?\",delivery",
-            o.data
-        ));
+        return Err(no_table(o, "has one column"));
     }
     let mut seen = HashSet::new();
     if let Some(twice) = names.iter().find(|n| !n.is_empty() && !seen.insert(*n)) {
@@ -434,11 +428,39 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             .collect();
         rows.push((line, cells));
     }
+    // The commas of a book make no columns.
+    let known = |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.eq_ignore_ascii_case(k));
+    let named = o.text.is_some() || !o.label.is_empty() || names.iter().any(known);
+    if super::ends_in(&o.data, &["txt"]) && !named && bad.len() > rows.len() {
+        return Err(no_table(o, "is a text and no table"));
+    }
     Ok(Table {
         names,
         rows,
         sep: Some(sep),
     })
+}
+
+/// The error for a file that `what` says is no table.
+fn no_table(o: &Options, what: &str) -> String {
+    let data = &o.data;
+    match o.job {
+        Job::Answers => format!(
+            "{data} {what} and frugl needs questions with their answers. It reads a table (CSV) \
+             like this:\n  question,answer\n  \"Is it late?\",\"Why, it is always tea time.\"\n\
+             A model learns the voice of a text from answers in that voice. --job tiny learns to \
+             go on with a text in a .txt file and does not chat"
+        ),
+        Job::Tiny => format!(
+            "{data} {what}. For questions with their answers it needs the columns question and \
+             answer. If it is a text to go on with, copy it to a file that ends in .txt"
+        ),
+        Job::Labels | Job::Fields => format!(
+            "{data} {what} and frugl needs two or more columns, such as a text and its label. It \
+             reads a table (CSV) whose first line names the columns, like this:\n  text,label\n  \
+             \"where is my parcel, please?\",delivery"
+        ),
+    }
 }
 
 /// The text of a cell, if it is not a list or an object.
@@ -675,7 +697,7 @@ fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), S
         o.data,
         names.0,
         names.1,
-        shell_arg(&o.data),
+        file_arg(&o.data),
         free("named.csv"),
         Options {
             text: Some(a.clone()),

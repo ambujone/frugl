@@ -7,6 +7,7 @@ mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
 use crate::{hub, shell_arg, tune};
+use frugl_train::json::Json;
 use rows::{Bad, Found, Row};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -163,6 +164,17 @@ impl Options {
         }
     }
 
+    /// A free name like `name` for the file that a printed command writes and
+    /// on the next lines the command that reads it.
+    fn written(&self, name: &str) -> String {
+        let data = free(name);
+        let o = Options {
+            data: data.clone(),
+            ..self.clone()
+        };
+        format!("{data}\nThen give frugl that file:\n  {}", o.command())
+    }
+
     /// The command that asks for this.
     fn command(&self) -> String {
         let mut c = format!(
@@ -216,11 +228,24 @@ pub fn is_data(path: &str) -> bool {
     ends_in(path, &["csv", "tsv", "jsonl", "txt"])
 }
 
+/// `path` for a printed command that is not frugl's own, which would take a
+/// leading dash for an option.
+fn file_arg(path: &str) -> String {
+    match path.starts_with('-') {
+        true => shell_arg(&format!("./{path}")),
+        false => shell_arg(path),
+    }
+}
+
 /// The error for data without a job.
 pub fn choose(data: &str) -> String {
+    let name = |e: std::fs::DirEntry| e.file_name().to_string_lossy().into_owned();
+    let chats = std::fs::read_dir(data)
+        .is_ok_and(|all| (all.flatten()).any(|e| ends_in(&name(e), &["json", "jsonl"])));
+    let job = if chats { "answers" } else { "labels" };
     format!(
         "{data} is data, so say with --job what the model has to learn:\n{}\nSuch as:\n  frugl new \
-         {} --job labels -o my-labels",
+         {} --job {job} -o my-{job}",
         jobs(),
         shell_arg(data)
     )
@@ -268,8 +293,38 @@ struct Next {
     answers: bool,
 }
 
+/// The error for a folder in place of a file.
+fn folder(o: &Options) -> String {
+    let what = format!("{} is a folder and frugl reads one file", o.data);
+    match o.job {
+        Job::Labels => format!(
+            "{what} with a text and its label in each row. If the texts are in a folder for each \
+             label, this writes it:\n  for f in {}/*/*; do jq -Rsc --arg label \"$(basename \
+             \"$(dirname \"$f\")\")\" '{{text: ., label: $label}}' \"$f\"; done > {}",
+            file_arg(o.data.trim_end_matches('/')),
+            o.written("data.jsonl")
+        ),
+        Job::Fields => {
+            format!("{what}, such as a CSV file with a column for the text and one for each field")
+        }
+        Job::Answers => format!(
+            "{what}, such as a CSV file with the columns question and answer. If the folder has \
+             chats in JSON files, this writes one file with all of them:\n  for f in {}/*; do jq -c \
+             'if type == \"array\" then .[] else . end' \"$f\"; done > {}",
+            file_arg(o.data.trim_end_matches('/')),
+            o.written("data.jsonl")
+        ),
+        Job::Tiny => {
+            format!("{what}, such as a text or a CSV file with the columns question and answer")
+        }
+    }
+}
+
 pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     let o = Options::parse(data, args)?;
+    if Path::new(data).is_dir() {
+        return Err(folder(&o));
+    }
     let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
     // The ending says how to read a file.
     let name = Path::new(data).file_name().unwrap_or_default();
@@ -282,13 +337,13 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
         NotText::Utf16 => format!(
             "{data} is in UTF-16, which Excel calls Unicode Text. Save the file as CSV UTF-8, or \
              run this:\n  iconv -f UTF-16 -t UTF-8 {} > {utf8}",
-            shell_arg(data)
+            file_arg(data)
         ),
         NotText::Line(line) => format!(
             "{data} line {line} has a character that is not UTF-8. Save the file as UTF-8 text. If \
              it is from an older Windows program this may do:\n  iconv -f WINDOWS-1252 -t UTF-8 {} \
              > {utf8}",
-            shell_arg(data)
+            file_arg(data)
         ),
     })?;
     if text.trim().is_empty() {
@@ -296,12 +351,16 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     }
     empty_folder(&o)?;
     let table = !matches!(o.job, Job::Tiny) || ends_in(data, &["csv", "tsv", "jsonl", "json"]);
-    if table && text.trim_start().starts_with('[') {
+    // A text can start with a word in brackets.
+    let list = text.trim_start().strip_prefix('[').map(str::trim_start);
+    if table
+        && list.is_some_and(|l| l.starts_with('{') || Json::parse(text.trim().as_bytes()).is_ok())
+    {
         return Err(format!(
             "{data} is one JSON list and frugl reads one JSON object on each line. This turns it \
              into that:\n  jq -c '.[]' {} > {}",
-            shell_arg(data),
-            free("data.jsonl")
+            file_arg(data),
+            o.written("data.jsonl")
         ));
     }
     let next = match o.job {
