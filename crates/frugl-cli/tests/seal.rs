@@ -454,5 +454,5 @@ fn the_kill_test_grader_finds_each_shortcut() {
     };
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(err.contains("Ran 12 tests"), "{err}");
+    assert!(err.contains("Ran 15 tests"), "{err}");
 }
