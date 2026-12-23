@@ -130,6 +130,8 @@ pub struct Model<'a> {
     name: &'a str,
     /// Kernels left out and run by `<name>_external`.
     external: &'a [bool],
+    /// Whether the step calls the function that `<name>_watch` was given.
+    pub watched: bool,
     persistent_base: u64,
     transient_base: u64,
 }
@@ -184,6 +186,7 @@ impl<'a> Model<'a> {
             layout,
             name,
             external,
+            watched: false,
             persistent_base,
             transient_base,
         }
@@ -568,7 +571,8 @@ impl<'a> Model<'a> {
         for name in &others {
             writeln!(w, "{kind} void {name}(uint8_t *A_, const ptrdiff_t *o_);").unwrap();
         }
-        let table = shared.is_some() && !calls.is_empty();
+        // A watched step calls `watch` after each kernel, so it needs the calls.
+        let table = shared.is_some() && !calls.is_empty() && !self.watched;
         self.step_v(w, &calls, parts.len() > 1, table);
         if shared.is_none() {
             self.step_typed(w);
@@ -1556,6 +1560,13 @@ impl<'a> Model<'a> {
         if self.external.contains(&true) && !parts {
             self.external_decl(w);
         }
+        if self.watched {
+            writeln!(
+                w,
+                "/* The step calls `watch` with `on` and the number of kernels that have run,\n   before the first kernel and after each one, on the thread that set it. */\nstatic __thread void (*watch_)(void *on, int done);\nstatic __thread void *on_;\n\nvoid {n}_watch(void (*watch)(void *on, int done), void *on)\n{{\n    watch_ = watch;\n    on_ = on;\n}}\n"
+            )
+            .unwrap();
+        }
         writeln!(
             w,
             "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)\n{{"
@@ -1586,6 +1597,9 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
+        if self.watched {
+            writeln!(w, "    watch_(on_, 0);").unwrap();
+        }
         let mut i = 0;
         if table {
             // This stops where the calls below do, or before.
@@ -1610,6 +1624,9 @@ impl<'a> Model<'a> {
             // Stop before any later kernel writes params or state.
             if matches!(&self.p.kernels[i].body, KernelBody::Loop(l) if indexed(l)) {
                 writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
+            }
+            if self.watched {
+                writeln!(w, "    watch_(on_, {});", i + 1).unwrap();
             }
             i += 1;
         }
