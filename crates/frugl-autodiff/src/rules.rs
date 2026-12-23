@@ -352,14 +352,17 @@ fn binary(
                     }
                 });
             }
-            // d/dz x^z = y * ln(x), taken as 0 where x <= 0.
+            // d/dz x^z = y * ln(x), and 0 for x = 0 and z >= 0, where the
+            // product is 0 * -inf. It is NaN for x < 0, as in PyTorch.
             if want[1] {
                 let zero = e.konst_like(0.0, x);
-                let pos = e.bin(BinaryOp::Gt, x, zero);
                 let l = e.un(UnaryOp::Log, x);
                 let s = e.mul(y, l);
-                let d = e.mul(dy, s);
-                out[1] = Some(e.select(pos, d, zero));
+                let grows = e.bin(BinaryOp::Ge, z, zero);
+                let at_zero = e.select(grows, zero, s);
+                let none = e.bin(BinaryOp::Eq, x, zero);
+                let s = e.select(none, at_zero, s);
+                out[1] = Some(e.mul(dy, s));
             }
         }
         BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {

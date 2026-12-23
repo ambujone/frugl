@@ -27,8 +27,8 @@
 //! At a tie `max` and `min` give half of the gradient to each operand and a
 //! reduction to the maximum shares it evenly, as in PyTorch. The inputs leave
 //! out points without a derivative where frugl has a value of its own: `sqrt`
-//! at 0, whose slope it takes as 0, a division by 0, a power with a variable
-//! exponent at a base of 0 or less and a reduction of only NaN.
+//! at 0, whose slope it takes as 0, a division by 0 and a reduction of only
+//! NaN.
 
 use frugl_autodiff::{hvp, vjp};
 use frugl_interp::{Env, Tensor, eval_nodes};
@@ -215,7 +215,7 @@ impl Gen {
                 let (x, z) = match kind {
                     "div" => (any, NotZero(-2.0, 2.0)),
                     "max" | "min" => (Gaps(-2.0, 2.0), Gaps(-2.0, 2.0)),
-                    "pow" => (NotZero(0.0, 3.0), Within(-3.0, 3.0)),
+                    "pow" => (Within(-2.0, 3.0), Within(-3.0, 3.0)),
                     _ => (any, any),
                 };
                 self.input("a", &s, x);
