@@ -192,8 +192,17 @@ impl<'a> Common<'a> {
                 .has_chats()
                 .then(|| frugl_train::Template::find(p, &tk))
                 .transpose()
-                .map_err(|e| {
-                    format!("the data holds conversations, which need a chat template: {e}")
+                .map_err(|e| match t.grpo.is_some() {
+                    // A `reward` clause makes the .jsonl files prompts, and it
+                    // is that clause, not a conversation, that needs the
+                    // template to turn them into tokens.
+                    true => format!(
+                        "the `reward` clause trains with GRPO, whose prompts need a chat \
+                         template to become tokens: {e}"
+                    ),
+                    false => {
+                        format!("the data holds conversations, which need a chat template: {e}")
+                    }
                 })?;
             t.set_tokenizer(tk)?;
             if let Some(template) = template {
