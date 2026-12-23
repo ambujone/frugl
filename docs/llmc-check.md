@@ -87,9 +87,9 @@ VECLIB_MAXIMUM_THREADS=N ../../target/release/frugl train gpt2.frugl \
 The line that starts with `after 5 warmup steps` gives the time per step.
 It does not count the evaluations.
 
-Without Accelerate, which means everywhere but macOS, frugl takes about as
-long as llm.c and about 10 times as long as with Accelerate. The portable
-GEMM is plain C99 that the compiler vectorizes. It packs blocks of both
+On Linux frugl uses OpenBLAS in place of Accelerate when it is installed.
+Without either it uses its portable GEMM, plain C99 that the compiler
+vectorizes, and takes about as long as llm.c. It packs blocks of both
 matrices to fit the caches and splits each large product over the thread
 pool by tiles of the output. It used to run a single product on one
 thread and then the same runs took 7,875 ms per step on 4 threads and

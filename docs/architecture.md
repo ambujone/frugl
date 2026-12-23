@@ -20,7 +20,7 @@ GPT-2 124M and slower on the tiny model.
 
 ## The crates
 
-frugl is about 49,000 lines of Rust (not counting tests, comments and blank
+frugl is about 67,000 lines of Rust (not counting tests, comments and blank
 lines) with no third-party crates. It calls the system C compiler plus
 Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
 `plan` and `build`).
