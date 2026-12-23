@@ -3048,6 +3048,9 @@ fn score_with_choices_counts_the_likeliest_choices() {
             }
         }
     }
+    // It does not write over the questions.
+    let err = String::from_utf8(score("interp", &path("q.jsonl")).stderr).unwrap();
+    assert!(err.contains("would replace a file"), "{err}");
     let run = frugl(&["score", &prog, "--load", &ck, "--choices", &path("q.jsonl")]);
     assert!(!run.status.success());
     let stderr = String::from_utf8(run.stderr).unwrap();

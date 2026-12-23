@@ -285,6 +285,122 @@ fn score_counts_the_right_answers_from_lines() {
     assert!(err.contains("bad.txt:2: no \" > \" between"), "{err}");
 }
 
+/// A run that could not write its file, or would write over one that it
+/// reads, fails before the first step or question and leaves all as it was.
+#[test]
+fn an_output_is_checked_before_a_run() {
+    let d = Dir::new("outputs");
+    d.write("pairs.txt", PAIRS);
+    let data = r#"train = lines("pairs.txt", B, T, answer_after = " > ")"#;
+    let prog = d.tiny("tiny.frugl", data);
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "1"]);
+    #[cfg(unix)]
+    let saved = std::fs::read(&ck).unwrap();
+    // It may save to the file that it resumes from.
+    train(&prog, &ck, &["--steps", "1", "--load", &ck]);
+    std::fs::create_dir(d.path("folder")).unwrap();
+    let source = std::fs::read_to_string(&prog).unwrap();
+    // A file is in the way of the folder.
+    let nowhere = d.path("pairs.txt") + "/tiny.ck";
+    let reads = "would replace a file that this command reads, so name another file";
+    let outputs = [
+        (d.path("folder"), "is a folder. Name a file in it, such as"),
+        (d.path("pairs.txt"), "holds the data of the program"),
+        (prog.clone(), reads),
+        (nowhere, "a folder that is there"),
+        (
+            String::new(),
+            "needs the name of a file and got an empty one",
+        ),
+    ];
+    for (out, want) in &outputs {
+        let args = ["train", &prog, "--backend", "interp", "--steps", "1"];
+        let run = frugl(&[&args[..], &["--save", out]].concat(), "");
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            !String::from_utf8_lossy(&run.stdout).contains("step"),
+            "{run:?}"
+        );
+        let err = stderr(run);
+        let want_save = match *want {
+            "a folder that is there" => "cannot write to the folder of --save",
+            _ => want,
+        };
+        assert!(err.contains(want_save), "{err}");
+
+        let run = score(&prog, &ck, &["-o", out]);
+        assert!(!run.status.success(), "{run:?}");
+        let err = stderr(run);
+        assert!(!err.contains("asked"), "{err}");
+        assert!(err.contains(want), "{err}");
+    }
+    let run = score(&prog, &ck, &["-o", &ck]);
+    assert!(stderr(run).contains(reads));
+    assert_eq!(std::fs::read_to_string(&prog).unwrap(), source);
+    assert_eq!(std::fs::read_to_string(d.path("pairs.txt")).unwrap(), PAIRS);
+    // A log would empty the model that the run goes on from.
+    let more = ["--load", &ck, "--log", &ck];
+    let run = frugl(&[&["train", &prog, "--steps", "1"][..], &more].concat(), "");
+    assert!(stderr(run).contains(reads));
+    // So would an answer file that is a part of a model in several files.
+    let index = r#"{"weight_map": {"emb": "part.safetensors"}}"#;
+    d.write("all.index.json", index);
+    d.write("part.safetensors", "weights");
+    let part = d.path("part.safetensors");
+    let run = score(&prog, &d.path("all.index.json"), &["-o", &part]);
+    assert!(stderr(run).contains(reads));
+    d.write("rules.txt", "");
+    let rules = d.path("rules.txt");
+    for option in ["--log", "--save"] {
+        let run = frugl(&["train", &prog, "--sealed", &rules, option, &rules], "");
+        assert!(stderr(run).contains(reads), "{option}");
+    }
+    let dotted = d.path("./new.ck");
+    let run = frugl(
+        &[
+            "train",
+            &prog,
+            "--save",
+            &d.path("new.ck"),
+            "--log",
+            &dotted,
+        ],
+        "",
+    );
+    assert!(stderr(run).contains("name the same file"));
+    // Weights next to the model that no run reads may be saved again.
+    let whole = d.path("start.safetensors");
+    stdout(frugl(&["export", &prog, "--load", &ck, "-o", &whole], ""));
+    let from = source.replace(
+        "  model     GPT2",
+        "  model     GPT2 from \"start.safetensors\"",
+    );
+    assert_ne!(from, source);
+    let from = d.write("from.frugl", &from);
+    for _ in 0..2 {
+        train(&from, &d.path("model.safetensors"), &["--steps", "1"]);
+    }
+    let run = frugl(&["train", &from, "--steps", "1", "--save", &whole], "");
+    assert!(stderr(run).contains(reads));
+    // A pipe takes the bytes and stays one.
+    #[cfg(unix)]
+    {
+        let run = "mkfifo pipe && (cat pipe > copy.ck & \"$0\" train tiny.frugl --backend interp \
+                   --f32 --steps 1 --save pipe && wait && test -p pipe)";
+        let mut sh = Command::new("sh");
+        let sh = sh
+            .current_dir(&d.0)
+            .args(["-c", run, env!("CARGO_BIN_EXE_frugl")]);
+        stdout(sh.output().unwrap());
+        assert_eq!(std::fs::read(d.path("copy.ck")).unwrap(), saved);
+    }
+    // The check leaves no file.
+    let missing = d.path("missing.jsonl");
+    assert!(!score(&prog, "no.ck", &["-o", &missing]).status.success());
+    assert!(!Path::new(&missing).exists());
+}
+
 /// The longest line may fill `T` to its last character. The model then has
 /// no room to end its answer, which is right all the same.
 #[test]

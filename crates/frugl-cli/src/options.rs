@@ -1,11 +1,11 @@
 //! The options that several commands take and what they choose.
 
-use crate::kinds;
 use crate::program::{program_dir, step_weights};
+use crate::{file_error, kinds, shell_arg};
 use frugl_codegen_c::CC;
 use frugl_front::Module;
 use frugl_train::Device;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Options shared by `train` and `sample`.
 pub struct Common<'a> {
@@ -500,4 +500,74 @@ pub fn parse_matmul(v: Option<&String>) -> Result<bool, String> {
         Some("f16") => Ok(true),
         _ => Err("--matmul needs f32 or f16".into()),
     }
+}
+
+/// Fails if `out`, the file that `option` names, is a folder or one of the
+/// files that a command with the options `o` reads for the program `m` at
+/// `program`, or of `more`. Those are the program, its data, its model and
+/// the tokenizer with the files of a model that are next to them.
+pub fn check_output(
+    option: &str,
+    out: &Path,
+    (program, m): (&str, &Module),
+    o: &Common,
+    more: &[&Path],
+) -> Result<(), String> {
+    let shown = out.display();
+    if out.as_os_str().is_empty() {
+        return Err(format!(
+            "{option} needs the name of a file and got an empty one"
+        ));
+    }
+    if out.is_dir() || shown.to_string().ends_with(std::path::is_separator) {
+        return Err(format!(
+            "{option} {shown} is a folder. Name a file in it, such as {option} {}",
+            shell_arg(&out.join("NAME").display().to_string())
+        ));
+    }
+    keep_data(program, m, o.data, out)?;
+    let mut inputs: Vec<PathBuf> = vec![program.into()];
+    let model = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let model = model.map(|c| program_dir(program).join(c));
+    for file in model.as_deref().into_iter().chain(o.tokenizer) {
+        let beside = crate::dir_of(file);
+        inputs.extend(crate::export::MODEL_META.map(|name| beside.join(name)));
+    }
+    inputs.extend(o.tokenizer.map(Path::to_path_buf));
+    for file in model.as_deref().into_iter().chain(more.iter().copied()) {
+        // An index names the files that hold the weights.
+        if file.extension().is_some_and(|e| e == "json") {
+            let index = std::fs::read(file).unwrap_or_default();
+            let parts = frugl_train::safetensors::index_files(&index).unwrap_or_default();
+            inputs.extend(parts.iter().map(|name| crate::dir_of(file).join(name)));
+        }
+        inputs.push(file.to_path_buf());
+    }
+    if inputs.iter().any(|i| frugl_train::same_file(i, out)) {
+        return Err(format!(
+            "{option} {shown} would replace a file that this command reads, so name another file"
+        ));
+    }
+    Ok(())
+}
+
+/// Fails if no file can be written at `path`, which is then left as it was.
+/// A pipe, a device or a link to a missing file is not opened.
+pub fn check_writable(path: &Path) -> Result<(), String> {
+    let there = path.symlink_metadata().is_ok();
+    if there && !path.is_file() {
+        return Ok(());
+    }
+    let open = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(path);
+    open.map_err(|e| {
+        let e = file_error(path, &e);
+        format!("{e}. Name a file in a folder that is there and that you can write to")
+    })?;
+    if !there {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
 }

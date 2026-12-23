@@ -11,7 +11,7 @@
 use super::Progress;
 use crate::chat::ChatModel;
 use crate::help::unknown_option;
-use crate::options::{Common, num};
+use crate::options::{Common, check_output, check_writable, num};
 use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
@@ -323,6 +323,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.tokenizer = m.tokenizer.as_deref();
     let weights = o.sampling_weights(&m.module);
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    if let Some(out) = out {
+        check_output("-o", out, (&m.program, &m.module), &o, &[&m.load, file])?;
+        check_writable(out)?;
+    }
     let (window, classes) = (t.shape[1], t.classes());
     let params = open_params(&t, &m.load)?;
     let mut progress = Progress::new("the model", questions.len());

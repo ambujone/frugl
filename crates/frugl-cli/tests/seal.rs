@@ -564,7 +564,7 @@ fn a_test_file_that_proves_nothing_is_an_error() {
         for own in &own[..if cfg!(unix) { 3 } else { 2 }] {
             let out = d.train(&p, &[option, own]);
             let err = String::from_utf8(out.stderr).unwrap();
-            assert!(err.contains("Give another file"), "{err}");
+            assert!(err.contains("so name another file"), "{err}");
         }
     }
 }
