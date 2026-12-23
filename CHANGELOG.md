@@ -43,6 +43,7 @@ User-visible changes in each release. A pull request that changes what users see
 - The guide says how to answer in 4 bits after a q4 run and shows what each way scores.
 - The guide says which commands read the name of a special token in a message as the token.
 - Fine-tune with a smaller `--budget`. When a training step does not fit, frugl can compute the last layer and the loss for a few rows of tokens at a time. The smallest plan for a LoRA of Qwen3-0.6B at batch 4x512 is now 1.78 GiB instead of 2.62 GiB. These are planned sizes.
+- LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
 
 ## 0.5.13 (2026-12-23)
 
