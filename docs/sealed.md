@@ -11,7 +11,7 @@ change that keeps to the rules and scores it the same way each time. It
 stops a change that bends one of the rules before it trains, and says which
 rule.
 
-- **A score you can trust.** frugl computes the score itself, on your val
+- **The score from frugl.** frugl computes the score itself, on your val
   text, with your rules.
 - **Each cheat named.** The error says what the change did, such as training
   on the val text, and where in the program.
@@ -78,7 +78,7 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 ```
 
 ```
-sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 82a2500a…
+sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
 
 ## What a sealed run checks
@@ -101,6 +101,17 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 
 A sealed run feeds every input of the training step from the first data
 source, and that source has to be the train file of your rules.
+
+## Limits
+
+- **Data.** Without a sha256 in the rules, a sealed run checks the names of
+  the files and not what they hold.
+- **Seed.** A program can change its start with a dummy param or another
+  init scale, as a new seed would. Picking the best of many such runs fits
+  the val text a little. Your `test` file shows it.
+- **One run.** A sealed run checks the run in front of it. The choice of the
+  next program, made by an agent that saw the earlier scores, is the
+  agent's.
 
 ## Get the most from it
 
