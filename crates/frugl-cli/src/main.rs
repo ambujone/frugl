@@ -20,6 +20,7 @@ mod interrupt;
 mod job;
 mod kinds;
 mod lock;
+mod lsp;
 mod new;
 mod options;
 mod partner;
@@ -121,6 +122,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args[0] == "fmt" {
         return deep(|| fmt::command(&args[1..]));
+    }
+    if args[0] == "lsp" {
+        return deep(|| lsp::command(&args[1..]));
     }
     if args[0] == "skill" {
         return skill::command(&args[1..]);
