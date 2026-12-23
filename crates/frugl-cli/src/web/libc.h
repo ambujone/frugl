@@ -24,12 +24,9 @@
 #define memset __builtin_memset
 
 /* One block at a time, which is all that the GEMMs ask for. They compute
- * without it if it is too small. */
+ * without it if it is too small or taken. */
 void *malloc(size_t bytes);
-static inline void free(void *p)
-{
-    (void)p;
-}
+void free(void *p);
 
 /* Declared for the functions that save and load files. Nothing calls them
  * here, so the linker drops them. */
