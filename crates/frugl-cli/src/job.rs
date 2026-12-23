@@ -453,17 +453,27 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     ))
 }
 
-/// Writes labels that differ only in capitals or spaces as most rows do.
-/// Gives a sentence for each label that it changed.
+/// The letters of `label` by which it is the same as another one. Capitals,
+/// spaces and a hyphen or an underscore between two letters do not count, so
+/// `Card arrival` is `card_arrival`. `1-5` is not `15`.
+fn spelling(label: &str) -> String {
+    let all: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).collect();
+    let letter = |i: usize| all.get(i).is_some_and(|c| c.is_alphabetic());
+    let joins = |i: usize| matches!(all[i], '-' | '_') && i > 0 && letter(i - 1) && letter(i + 1);
+    let letters: String = (0..all.len())
+        .filter(|&i| !joins(i))
+        .map(|i| all[i])
+        .collect();
+    letters.to_lowercase()
+}
+
+/// Writes labels with the same [`spelling`] as most rows do. Gives a
+/// sentence for each label that it changed.
 fn same_labels(rows: &mut [Row]) -> Vec<String> {
     let mut spellings: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
-    let key = |label: &str| {
-        let letters: String = label.split_whitespace().collect();
-        letters.to_lowercase()
-    };
     for r in rows.iter_mut() {
         r.answer = datafile::one_line(&r.answer);
-        let all = spellings.entry(key(&r.answer)).or_default();
+        let all = spellings.entry(spelling(&r.answer)).or_default();
         match all.iter_mut().find(|s| s.0 == r.answer) {
             Some(s) => s.1.push(r.line),
             None => all.push((r.answer.clone(), vec![r.line])),
@@ -485,7 +495,7 @@ fn same_labels(rows: &mut [Row]) -> Vec<String> {
         }
     }
     for r in rows {
-        r.answer.clone_from(&spellings[&key(&r.answer)][0].0);
+        r.answer.clone_from(&spellings[&spelling(&r.answer)][0].0);
     }
     say.sort();
     say.into_iter().map(|s| s.1).collect()
@@ -1034,5 +1044,36 @@ mod tests {
         let next = shell_arg(&format!("{}-2", base.display()));
         assert!(e.ends_with(&format!("-o {next}")), "{e}");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The labels of `written` after [`same_labels`] and what it says.
+    fn same(written: &[&str]) -> (Vec<String>, Vec<String>) {
+        let mut rows: Vec<Row> = (written.iter().enumerate())
+            .map(|(i, l)| Row::new(i + 2, format!("text {i}"), l.to_string()))
+            .collect();
+        let say = same_labels(&mut rows);
+        (rows.into_iter().map(|r| r.answer).collect(), say)
+    }
+
+    #[test]
+    fn a_label_written_in_two_ways_is_one() {
+        let (now, say) = same(&[
+            "card_arrival",
+            "Card arrival",
+            "card-arrival",
+            "card_arrival",
+        ]);
+        assert_eq!(now, ["card_arrival"; 4]);
+        assert_eq!(
+            say,
+            [
+                "The label \"Card arrival\" on line 3 is \"card_arrival\" now.",
+                "The label \"card-arrival\" on line 4 is \"card_arrival\" now."
+            ]
+        );
+        // A sign that is not between two letters can be all that tells two
+        // labels apart.
+        let signs = ["1-5", "15", "-1", "1", "A-", "A", "C++", "C"];
+        assert_eq!(same(&signs), (signs.map(String::from).to_vec(), vec![]));
     }
 }

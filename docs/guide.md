@@ -255,7 +255,8 @@ times to pick the fields.
 **The checks.** Each problem comes with its line: an empty text, a broken line, a
 cell too many, the same text with two labels. Repair the file or add `--skip-bad`
 to leave those rows out. frugl leaves out repeated rows and writes labels that
-differ only in capitals or spaces the same way. For `labels` it prints how many
+differ only in capitals, spaces or a hyphen or underscore between two letters the
+same way. For `labels` it prints how many
 rows each label has. The share of the most common one is the score to beat.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to

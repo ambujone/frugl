@@ -32,7 +32,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(line: usize, question: String, answer: String) -> Row {
+    pub fn new(line: usize, question: String, answer: String) -> Row {
         Row {
             line,
             key: one_line(&question),
