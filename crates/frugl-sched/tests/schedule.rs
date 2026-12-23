@@ -569,6 +569,51 @@ fn cross_entropy_gradient_computes_each_exp_once() {
     }
 }
 
+/// The exps that the gradient of a cross entropy keeps in its output are
+/// never rounded there: the output is f32 with logits stored in f16 or
+/// bf16, a gradient typed f16 or bf16 is rejected and the f16 operands of
+/// CUDA get a copy, since the kernel reads its own output.
+#[test]
+fn cross_entropy_gradient_keeps_its_exps_in_f32() {
+    let out_dtype = |p: &frugl_sched::KernelProgram| {
+        let k = (p.kernels.iter())
+            .find(|k| k.label.contains("softmax_xent_bwd"))
+            .unwrap();
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        let stores: Vec<_> = l.passes.iter().flat_map(|pass| &pass.stores).collect();
+        assert!(stores.len() >= 2);
+        let buf = stores[0].access.buf;
+        assert!(stores.iter().all(|s| s.access.buf == buf), "{}", k.label);
+        p.buffer(buf).dtype
+    };
+    let graph = |logits: &str, grad: &str| {
+        let src = format!(
+            "param l: {logits}[16,6] = zeros\nparam w: f32[12,6] = zeros\n\
+             input t: i32[16]\ninput d: f32[16]\n\
+             %l = param(l) : {logits}[16,6]\n%f = cast(%l) : f32[16,6]\n\
+             %t = input(t) : i32[16]\n%d = input(d) : f32[16]\n\
+             %g = softmax_xent_bwd(%f, %t, %d, classes=6) : {grad}[16,6]\n\
+             %w = param(w) : f32[12,6]\n%y = matmul(%g, %w, tb) : f32[16,12]\n\
+             output y = %y\n"
+        );
+        text::parse(&src)
+    };
+    for logits in ["f16", "bf16"] {
+        let g = graph(logits, "f32").unwrap();
+        assert_eq!(out_dtype(&schedule(&g).unwrap()), DType::F32, "{logits}");
+        // Every GEMM counts as large here, so this one reads f16 operands.
+        let p = schedule_for(&g, Target::CudaF16 { least: 0 }).unwrap();
+        assert_eq!(out_dtype(&p), DType::F32, "{logits}");
+        assert!(p.buffers.iter().any(|b| b.name.ends_with(" in f16")));
+        // The type checker of the IR or the scheduler refuses a gradient
+        // that is stored narrow.
+        let narrow = graph("f32", logits).map(|g| schedule(&g).is_err());
+        assert!(narrow.unwrap_or(true), "{logits}");
+    }
+}
+
 /// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
 /// keeps the add, whose rounding the interpreter has, and so does Metal.

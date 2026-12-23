@@ -2765,7 +2765,9 @@ impl Sched<'_> {
                 lb.def(out_dt, Inst::Load(chk));
                 // As a softmax, the pass that sums the exps keeps them in
                 // the output and the next pass divides them. Computing
-                // them again there is slow for a large vocabulary.
+                // them again there is slow for a large vocabulary. The
+                // output is f32, since `check_dtypes` lets only casts and
+                // views make a narrow value, so no exp is rounded there.
                 let (_, s, e) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
                 lb.store(access(out, 0, os.clone()), e, false);
                 lb.pass(vec![c]);
