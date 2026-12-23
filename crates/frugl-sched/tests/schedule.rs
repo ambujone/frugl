@@ -1193,6 +1193,13 @@ fn matmuls_are_joined_only_where_the_results_stay_the_same() {
         .replace(scaled, "")
         .replace("%dy1 = matmul", &format!("{scale}{scaled}%dy1 = matmul"));
     assert_eq!(count(&early), 11);
+    // Two products read dy1, which has one place.
+    let twice = src.replace(
+        "%w = param(w)",
+        "%dz = matmul(%d1, %x1, ta) : f32[2,8]\n%w = param(w)",
+    );
+    let twice = twice.replace("output da1 = %da1", "output da1 = %da1\noutput dz = %dz");
+    assert_eq!(count(&twice), 12);
     // Matrices of 6 and 3 rows have more rows than their 8 columns.
     let tall = src
         .replace("f32[2,8]", "f32[6,8]")
