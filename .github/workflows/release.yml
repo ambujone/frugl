@@ -8,7 +8,10 @@ name: release
 # releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
 # release. Other release files, such as a model checkpoint, are uploaded by
 # hand afterwards. Then the same binaries go to PyPI as wheels, with an sdist,
-# and to ghcr.io as a Linux image.
+# and to ghcr.io as a Linux image. The job `sign` adds a list of parts,
+# frugl.spdx.json, and GitHub's signed statement that this workflow made the
+# files, attestation.json. If it fails the release is complete without them and
+# gh run rerun RUN --failed adds them.
 #
 # The release is published only if the full macOS suite passed on the tagged
 # commit. It runs here if it has not passed yet. When GitHub loses the Mac, run
@@ -235,6 +238,52 @@ jobs:
   # The jobs below look at the result of `release` alone, because GitHub skips
   # a job when any job before it was skipped or failed and `macos` may have
   # been.
+  sign:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      # The archives of the build jobs and not the wheels in pypi-dist.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-*-*"
+          merge-multiple: true
+      - name: Check that the release has the files of this run
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Write the list of parts
+        run: |
+          scripts/sbom.py "$GITHUB_REF_NAME" > frugl.spdx.json
+          sha256sum frugl.spdx.json | cat SHA256SUMS - > signed-files
+      - name: Sign where the files come from
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-checksums: signed-files
+      # `gh attestation verify` needs a login to get the statement from GitHub.
+      # With the file in the release it needs none, also without internet.
+      - name: Check the files as docs/air-gapped.md does
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" attestation.json
+          gh attestation trusted-root > trusted_root.jsonl
+          for f in frugl-*.tar.gz frugl-*.zip frugl.spdx.json; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --bundle attestation.json --custom-trusted-root trusted_root.jsonl
+          done
+      - name: Add both files to the release
+        run: gh release upload "$GITHUB_REF_NAME" --clobber frugl.spdx.json attestation.json
+
   publish:
     needs: release
     if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
@@ -254,7 +303,9 @@ jobs:
     if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
+      attestations: write
       contents: read
+      id-token: write
       packages: write
     steps:
       - uses: actions/checkout@v4
@@ -269,10 +320,18 @@ jobs:
           docker buildx build --load -t frugl .
           docker run --rm -v "$PWD:/work" frugl train examples/tiny/tiny.frugl
       - name: Push the image
+        id: push
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --metadata-file image.json \
             -t "$IMAGE:${GITHUB_REF_NAME#v}" -t "$IMAGE:latest" .
+          echo "digest=$(jq -re '."containerimage.digest"' image.json)" >> "$GITHUB_OUTPUT"
+      - name: Sign where the image comes from
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
