@@ -2273,8 +2273,8 @@ gives the interpreter's losses bit for bit.
 
 `frugl score --choices` scores a model on multiple-choice questions the way
 [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)
-scores HellaSwag, ARC and MMLU. The model reads the question, then each
-choice after a space. A choice scores the sum of the log probabilities of
+scores HellaSwag, ARC, PIQA and MMLU. The model reads the question, then
+each choice after a space. A choice scores the sum of the log probabilities of
 its tokens, and the model picks the choice with the highest sum. It takes a
 Hugging Face model's id or directory, a base model as well as an instruct
 one:
@@ -2284,10 +2284,10 @@ frugl score HuggingFaceTB/SmolLM2-135M --choices arc_easy.jsonl
 ```
 
 ```
-arc_easy.jsonl: 300 questions
-acc       0.5833 ± 0.0285  (175 of 300 right)
-acc_norm  0.5533 ± 0.0288  (166 of 300 right)
-chance    0.2503  (a random choice)
+arc_easy.jsonl: 2376 questions
+acc       0.6444 ± 0.0098  (1531 of 2376 right)
+acc_norm  0.5859 ± 0.0101  (1392 of 2376 right)
+chance    0.2502  (a random choice)
 ```
 
 Each line of the file is one question with its choices and the index of the
@@ -2308,25 +2308,31 @@ right one, from 0:
   `frugl chat`. So you can score a model before and after your own
   training on the same questions.
 
-On the first 300 questions of three tasks, SmolLM2-135M gets the numbers
-that lm-evaluation-harness 0.4.13 gives it, with the same pick on every
-question:
+frugl gives the numbers of lm-evaluation-harness 0.4.13 on the same model,
+with the same pick on every question. Each choice's log probability is
+within 0.003 of the harness's:
 
-| Task | acc | acc_norm |
-| --- | --- | --- |
-| arc_easy | 0.5833 | 0.5533 |
-| arc_challenge | 0.2267 | 0.2767 |
-| hellaswag | 0.4033 | 0.4367 |
+| Model | Task | Questions | acc, frugl | acc, harness | acc_norm, frugl | acc_norm, harness |
+| --- | --- | --- | --- | --- | --- | --- |
+| SmolLM2-135M | PIQA | all 1838 | 0.6844 | 0.6844 | 0.6850 | 0.6850 |
+| SmolLM2-135M | ARC-Easy | all 2376 | 0.6444 | 0.6444 | 0.5859 | 0.5859 |
+| SmolLM2-135M | HellaSwag | first 2000 | 0.3600 | 0.3600 | 0.4415 | 0.4415 |
+| SmolLM2-360M | PIQA | first 500 | 0.7220 | 0.7220 | 0.7320 | 0.7320 |
+| SmolLM2-360M | ARC-Easy | first 500 | 0.7000 | 0.7000 | 0.6680 | 0.6680 |
+| SmolLM2-360M | HellaSwag | first 500 | 0.4420 | 0.4420 | 0.5480 | 0.5480 |
 
-The files came from the harness's own prompts, zero-shot, with this short
-Python script:
+The harness ran zero-shot in float32 with transformers 4.57.6, whose
+tokenizer splits text as the model's `tokenizer.json` does, as frugl does.
+
+The files come from the harness's own prompts with this short Python
+script. Write `piqa` or `hellaswag` in place of `arc_easy` for the others:
 
 ```
 from lm_eval.tasks import TaskManager, get_task_dict
 import json
 task = get_task_dict(["arc_easy"], TaskManager())["arc_easy"]
 with open("arc_easy.jsonl", "w") as f:
-    for doc in list(task.eval_docs)[:300]:
+    for doc in task.eval_docs:
         choices = task.doc_to_choice(doc)
         answer = task.doc_to_target(doc)
         if isinstance(answer, str):
