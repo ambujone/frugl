@@ -54,9 +54,6 @@
 #define FRUGL_RT_H
 
 #if !defined(FRUGL_KERNELS_ONLY)
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -881,6 +878,33 @@ FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, 
 #define FRUGL_GEMM_FN static inline
 #endif
 
+/* Eight floats in an AVX2 register, for the dot products of a few rows.
+ * GCC 13 keeps the partial sums of their plain loops in memory. With this
+ * type they stay in registers, with the same products and sums in the
+ * same order, so the bits are the same. It needs no header. */
+#if defined(__AVX2__) && !defined(__CUDACC__) && (defined(__clang__) || __GNUC__ >= 9)
+#define FRUGL_F8
+typedef float frugl_f8 __attribute__((vector_size(32)));
+
+static inline frugl_f8 frugl_f8_zero(void)
+{
+    frugl_f8 v = {0.0f};
+    return v;
+}
+
+static inline frugl_f8 frugl_f8_load(const float *p)
+{
+    frugl_f8 v;
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+
+static inline void frugl_f8_store(float *p, frugl_f8 v)
+{
+    memcpy(p, &v, sizeof v);
+}
+#endif
+
 /* Portable GEMM: C = alpha * op(A) * op(B) + beta * C, row-major.
  *
  * C is split into tiles of up to FRUGL_MC x FRUGL_NC and a pool splits
@@ -1157,32 +1181,32 @@ static inline void frugl_f32_dot4(const frugl_gemm *g, int i, const float *b, fl
     for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
         s0[r] = s1[r] = s2[r] = s3[r] = 0.0f;
     l = 0;
-#if defined(__AVX2__) && FRUGL_F32_DOT_LANES == 16
+#if defined(FRUGL_F8) && FRUGL_F32_DOT_LANES == 16
     {
         /* The loop below with the partial sums in registers: the same
          * products and sums in the same order, so the same bits. GCC 13
-         * kept them in memory and took twice as long. */
-        __m256 x0 = _mm256_setzero_ps(), x1 = x0, x2 = x0, x3 = x0;
-        __m256 y0 = x0, y1 = x0, y2 = x0, y3 = x0;
+         * kept them in memory. */
+        frugl_f8 x0 = frugl_f8_zero(), x1 = x0, x2 = x0, x3 = x0;
+        frugl_f8 y0 = x0, y1 = x0, y2 = x0, y3 = x0;
         for (; l < k4; l += 16) {
-            __m256 u = _mm256_loadu_ps(b + l), v = _mm256_loadu_ps(b + l + 8);
-            x0 = _mm256_add_ps(x0, _mm256_mul_ps(_mm256_loadu_ps(a0 + l), u));
-            y0 = _mm256_add_ps(y0, _mm256_mul_ps(_mm256_loadu_ps(a0 + l + 8), v));
-            x1 = _mm256_add_ps(x1, _mm256_mul_ps(_mm256_loadu_ps(a1 + l), u));
-            y1 = _mm256_add_ps(y1, _mm256_mul_ps(_mm256_loadu_ps(a1 + l + 8), v));
-            x2 = _mm256_add_ps(x2, _mm256_mul_ps(_mm256_loadu_ps(a2 + l), u));
-            y2 = _mm256_add_ps(y2, _mm256_mul_ps(_mm256_loadu_ps(a2 + l + 8), v));
-            x3 = _mm256_add_ps(x3, _mm256_mul_ps(_mm256_loadu_ps(a3 + l), u));
-            y3 = _mm256_add_ps(y3, _mm256_mul_ps(_mm256_loadu_ps(a3 + l + 8), v));
+            frugl_f8 u = frugl_f8_load(b + l), v = frugl_f8_load(b + l + 8);
+            x0 = x0 + frugl_f8_load(a0 + l) * u;
+            y0 = y0 + frugl_f8_load(a0 + l + 8) * v;
+            x1 = x1 + frugl_f8_load(a1 + l) * u;
+            y1 = y1 + frugl_f8_load(a1 + l + 8) * v;
+            x2 = x2 + frugl_f8_load(a2 + l) * u;
+            y2 = y2 + frugl_f8_load(a2 + l + 8) * v;
+            x3 = x3 + frugl_f8_load(a3 + l) * u;
+            y3 = y3 + frugl_f8_load(a3 + l + 8) * v;
         }
-        _mm256_storeu_ps(s0, x0);
-        _mm256_storeu_ps(s0 + 8, y0);
-        _mm256_storeu_ps(s1, x1);
-        _mm256_storeu_ps(s1 + 8, y1);
-        _mm256_storeu_ps(s2, x2);
-        _mm256_storeu_ps(s2 + 8, y2);
-        _mm256_storeu_ps(s3, x3);
-        _mm256_storeu_ps(s3 + 8, y3);
+        frugl_f8_store(s0, x0);
+        frugl_f8_store(s0 + 8, y0);
+        frugl_f8_store(s1, x1);
+        frugl_f8_store(s1 + 8, y1);
+        frugl_f8_store(s2, x2);
+        frugl_f8_store(s2 + 8, y2);
+        frugl_f8_store(s3, x3);
+        frugl_f8_store(s3 + 8, y3);
     }
 #endif
     for (; l < k4; l += FRUGL_F32_DOT_LANES)
@@ -1232,18 +1256,16 @@ static inline void frugl_f32_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi,
             for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
                 acc[r] = 0.0f;
             l = 0;
-#if defined(__AVX2__) && FRUGL_F32_DOT_LANES == 16
+#if defined(FRUGL_F8) && FRUGL_F32_DOT_LANES == 16
             {
                 /* As in frugl_f32_dot4. */
-                __m256 x = _mm256_setzero_ps(), y = x;
+                frugl_f8 x = frugl_f8_zero(), y = x;
                 for (; l < k4; l += 16) {
-                    x = _mm256_add_ps(
-                        x, _mm256_mul_ps(_mm256_loadu_ps(a + l), _mm256_loadu_ps(b + l)));
-                    y = _mm256_add_ps(
-                        y, _mm256_mul_ps(_mm256_loadu_ps(a + l + 8), _mm256_loadu_ps(b + l + 8)));
+                    x = x + frugl_f8_load(a + l) * frugl_f8_load(b + l);
+                    y = y + frugl_f8_load(a + l + 8) * frugl_f8_load(b + l + 8);
                 }
-                _mm256_storeu_ps(acc, x);
-                _mm256_storeu_ps(acc + 8, y);
+                frugl_f8_store(acc, x);
+                frugl_f8_store(acc + 8, y);
             }
 #endif
             for (; l < k4; l += FRUGL_F32_DOT_LANES)
@@ -1393,11 +1415,15 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
     return sum;
 }
 
-#if defined(__AVX2__)
+#if defined(FRUGL_F8)
 /* Eight codes of q8 as floats. */
-static inline __m256 frugl_q8_floats(const int8_t *q)
+static inline frugl_f8 frugl_q8_floats(const int8_t *q)
 {
-    return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *)q)));
+    typedef int8_t codes __attribute__((vector_size(8)));
+    typedef int32_t ints __attribute__((vector_size(32)));
+    codes c;
+    memcpy(&c, q, sizeof c);
+    return __builtin_convertvector(__builtin_convertvector(c, ints), frugl_f8);
 }
 #endif
 
@@ -1418,27 +1444,24 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
         acc[r] = 0.0f;
     if (sa == 1 && sb == 1) {
         const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
-#if defined(__AVX2__) && FRUGL_QBLOCK == 32
+#if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
         /* The blocks of q8 as below, with the partial sums in two
          * registers: the same products and sums in the same order, so the
-         * same bits. GCC 13 kept them in memory and took 1.7 times as
-         * long. */
+         * same bits. GCC 13 kept them in memory. */
         if (!g->q4) {
             const int8_t *q = (const int8_t *)g->bq + b0;
-            __m256 lo = _mm256_setzero_ps(), hi = _mm256_setzero_ps();
+            frugl_f8 lo = frugl_f8_zero(), hi = frugl_f8_zero();
             for (; l + 32 <= g->k; l += 32, a += 32, q += 32) {
-                __m256 scale = _mm256_set1_ps(frugl_bf16_load(*s++));
-                __m256 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
-                __m256 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
-                __m256 p0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a), w0),
-                                          _mm256_mul_ps(_mm256_loadu_ps(a + 16), w2));
-                __m256 p1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a + 8), w1),
-                                          _mm256_mul_ps(_mm256_loadu_ps(a + 24), w3));
-                lo = _mm256_add_ps(lo, _mm256_mul_ps(p0, scale));
-                hi = _mm256_add_ps(hi, _mm256_mul_ps(p1, scale));
+                float scale = frugl_bf16_load(*s++);
+                frugl_f8 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
+                frugl_f8 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
+                frugl_f8 p0 = frugl_f8_load(a) * w0 + frugl_f8_load(a + 16) * w2;
+                frugl_f8 p1 = frugl_f8_load(a + 8) * w1 + frugl_f8_load(a + 24) * w3;
+                lo = lo + p0 * scale;
+                hi = hi + p1 * scale;
             }
-            _mm256_storeu_ps(acc, lo);
-            _mm256_storeu_ps(acc + 8, hi);
+            frugl_f8_store(acc, lo);
+            frugl_f8_store(acc + 8, hi);
         }
 #endif
         for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK, a += FRUGL_QBLOCK) {
@@ -1523,29 +1546,27 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
     for (t = 0; t < 4; t++)
         for (r = 0; r < H; r++)
             acc[t][r] = 0.0f;
-#if defined(__AVX2__) && FRUGL_QBLOCK == 32
+#if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
     if (!g->q4) {
         const int8_t *q = (const int8_t *)g->bq + b0;
-        __m256 lo[4], hi[4];
+        frugl_f8 lo[4], hi[4];
         for (t = 0; t < 4; t++)
-            lo[t] = hi[t] = _mm256_setzero_ps();
+            lo[t] = hi[t] = frugl_f8_zero();
         for (; l + 32 <= g->k; l += 32, q += 32) {
-            __m256 scale = _mm256_set1_ps(frugl_bf16_load(*s++));
-            __m256 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
-            __m256 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
+            float scale = frugl_bf16_load(*s++);
+            frugl_f8 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
+            frugl_f8 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
             for (t = 0; t < 4; t++) {
                 const float *x = a[t] + l;
-                __m256 p0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(x), w0),
-                                          _mm256_mul_ps(_mm256_loadu_ps(x + 16), w2));
-                __m256 p1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(x + 8), w1),
-                                          _mm256_mul_ps(_mm256_loadu_ps(x + 24), w3));
-                lo[t] = _mm256_add_ps(lo[t], _mm256_mul_ps(p0, scale));
-                hi[t] = _mm256_add_ps(hi[t], _mm256_mul_ps(p1, scale));
+                frugl_f8 p0 = frugl_f8_load(x) * w0 + frugl_f8_load(x + 16) * w2;
+                frugl_f8 p1 = frugl_f8_load(x + 8) * w1 + frugl_f8_load(x + 24) * w3;
+                lo[t] = lo[t] + p0 * scale;
+                hi[t] = hi[t] + p1 * scale;
             }
         }
         for (t = 0; t < 4; t++) {
-            _mm256_storeu_ps(acc[t], lo[t]);
-            _mm256_storeu_ps(acc[t] + 8, hi[t]);
+            frugl_f8_store(acc[t], lo[t]);
+            frugl_f8_store(acc[t] + 8, hi[t]);
         }
     }
 #endif
