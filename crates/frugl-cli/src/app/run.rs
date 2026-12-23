@@ -441,22 +441,11 @@ pub fn execute(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Its own group has the compilers and downloads that it starts too.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(
-        &mut command,
-        crate::windows::CREATE_NEW_PROCESS_GROUP,
-    );
     let copies = app.run(|run| {
         if run.stop {
             return Err("stopped".to_string());
         }
-        let mut child = command.spawn().map_err(|e| frugl_train::io_message(&e))?;
-        GROUP.store(child.id() as i32, Ordering::SeqCst);
-        #[cfg(windows)]
-        crate::windows::own(&child);
+        let mut child = start_group(&mut command).map_err(|e| frugl_train::io_message(&e))?;
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         run.child = Some(child);
         let (mut a, mut b) = (output.try_clone().map_err(at)?, output);
@@ -501,6 +490,40 @@ pub fn error_of(output: &str) -> Option<String> {
     Some(output[at..].trim().to_string())
 }
 
+/// Starts `command` in a group of its own, which also has all that it starts,
+/// such as compilers and downloads. The group ends with this process after
+/// [`end_with_this_process`].
+pub fn start_group(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        crate::windows::CREATE_NEW_PROCESS_GROUP,
+    );
+    let child = command.spawn()?;
+    GROUP.store(child.id() as i32, Ordering::SeqCst);
+    #[cfg(windows)]
+    crate::windows::own(&child);
+    Ok(child)
+}
+
+/// Kills a command of [`start_group`] and all that it started, also if they
+/// hang or if the command itself has ended.
+pub fn kill_group(child: &mut Child) {
+    #[cfg(unix)]
+    // SAFETY: `kill` is the C library's. No other group gets the number while
+    // the child or a process that it started is there.
+    unsafe {
+        kill(-(child.id() as i32), SIGKILL);
+    }
+    #[cfg(windows)]
+    crate::windows::end_owned();
+    GROUP.store(0, Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Ends a command and all that it started.
 fn end(child: &mut Child) {
     #[cfg(unix)]
@@ -530,6 +553,8 @@ fn interrupt(child: &Child) {
 
 #[cfg(unix)]
 const SIGINT: i32 = 2;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
 #[cfg(unix)]
 const SIGTERM: i32 = 15;
 
