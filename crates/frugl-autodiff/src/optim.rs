@@ -196,7 +196,10 @@ pub(crate) fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
         Some(_) => {
             return Err(AdError::new(
                 None,
-                format!("`{name}` is declared but is not a runtime scalar"),
+                format!(
+                    "the step reads a number `{name}`, so no param or input can have \
+                     that name: rename it"
+                ),
             ));
         }
         None => e.g.add_scalar(name),

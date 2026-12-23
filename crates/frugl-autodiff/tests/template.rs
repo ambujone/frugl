@@ -207,6 +207,20 @@ fn steps_with_non_scalar_values_are_rejected() {
     assert!(e.message.contains("scalar"), "{e}");
 }
 
+/// The optimizer reads its learning rate by name.
+#[test]
+fn a_param_with_the_name_of_a_number_of_the_step_is_rejected() {
+    let src = TINY
+        .replace("param wte:", "param lr:")
+        .replace("m.wte", "m.lr");
+    let m = frugl_front::compile(&src).unwrap();
+    let e = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap_err();
+    assert_eq!(
+        e.message,
+        "the step reads a number `lr`, so no param or input can have that name: rename it"
+    );
+}
+
 /// The tiny program with a low-rank term added to the query, key and value
 /// projection of each layer, as LoRA adds it, and with `freeze` on every
 /// other param.
