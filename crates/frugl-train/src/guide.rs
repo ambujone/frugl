@@ -836,7 +836,11 @@ mod tests {
             ),
             (
                 r#"{"type": "object", "properties": {}, "required": ["b"]}"#,
-                "`properties` has no b",
+                "`required` names b, which `properties` does not have",
+            ),
+            (
+                r#"{"type": "object", "required": ["a"]}"#,
+                "`required` names a, which `properties` does not have",
             ),
         ] {
             let e = schema(text).unwrap_err();

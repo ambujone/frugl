@@ -815,11 +815,10 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
         }
         _ => false,
     };
-    let list = match schema.get("properties") {
-        Some(Json::Obj(list)) => &list[..],
+    let (list, any) = match schema.get("properties") {
+        Some(Json::Obj(list)) => (&list[..], false),
         Some(_) => return Err("`properties` must be an object".into()),
-        None if closed => &[],
-        None => return Ok(None),
+        None => (&[][..], !closed),
     };
     let required: Vec<&str> = match schema.get("required") {
         Some(Json::Arr(names)) => names.iter().filter_map(Json::as_str).collect(),
@@ -829,7 +828,12 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
     let known: HashSet<&str> = list.iter().map(|(k, _)| k.as_str()).collect();
     let missing = required.iter().find(|r| !known.contains(*r));
     if let (Some(name), Unknown::Refuse) = (missing, unknown) {
-        return Err(format!("`properties` has no {name}, which is required"));
+        return Err(format!(
+            "`required` names {name}, which `properties` does not have"
+        ));
+    }
+    if any {
+        return Ok(None);
     }
     let required: HashSet<&str> = required.into_iter().collect();
     let list = list.iter();
