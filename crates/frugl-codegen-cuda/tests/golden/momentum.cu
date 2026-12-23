@@ -109,3 +109,8 @@ void momentum_release(void *arena)
 {
     frugl_cuda_release((uint8_t *)arena);
 }
+
+int momentum_device(int gpu)
+{
+    return frugl_cuda_device(gpu);
+}

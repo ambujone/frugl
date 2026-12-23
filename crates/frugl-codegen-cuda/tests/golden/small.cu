@@ -177,3 +177,8 @@ void small_release(void *arena)
 {
     frugl_cuda_release((uint8_t *)arena);
 }
+
+int small_device(int gpu)
+{
+    return frugl_cuda_device(gpu);
+}

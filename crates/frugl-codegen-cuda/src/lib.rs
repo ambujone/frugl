@@ -433,7 +433,7 @@ pub fn emit_with(
     writeln!(w, "#include \"{n}.h\"\n").unwrap();
     writeln!(
         w,
-        "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n"
+        "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n\n/* Makes GPU `gpu` the one that the calling thread's steps run on.\n   frugl_cuda.h says when. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_device(int gpu);\n"
     )
     .unwrap();
     if ahead.is_some() {
@@ -538,7 +538,7 @@ pub fn emit_with(
     .unwrap();
     writeln!(
         w,
-        "int {n}_reserve(void *arena, size_t bytes)\n{{\n    return frugl_cuda_arena((uint8_t *)arena, bytes) ? FRUGL_OK : FRUGL_ERR_GPU;\n}}\n\nvoid {n}_release(void *arena)\n{{\n    frugl_cuda_release((uint8_t *)arena);\n}}"
+        "int {n}_reserve(void *arena, size_t bytes)\n{{\n    return frugl_cuda_arena((uint8_t *)arena, bytes) ? FRUGL_OK : FRUGL_ERR_GPU;\n}}\n\nvoid {n}_release(void *arena)\n{{\n    frugl_cuda_release((uint8_t *)arena);\n}}\n\nint {n}_device(int gpu)\n{{\n    return frugl_cuda_device(gpu);\n}}"
     )
     .unwrap();
     if let Some(states) = ahead {

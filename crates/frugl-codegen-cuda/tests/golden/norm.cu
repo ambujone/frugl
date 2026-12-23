@@ -239,3 +239,8 @@ void norm_release(void *arena)
 {
     frugl_cuda_release((uint8_t *)arena);
 }
+
+int norm_device(int gpu)
+{
+    return frugl_cuda_device(gpu);
+}
