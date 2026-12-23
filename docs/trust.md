@@ -72,7 +72,7 @@ what you can rely on:
 
 ## Trusted
 
-- **Tools and drivers.** Your C compiler, `nvcc` or Apple's Metal compiler
+- **Tools and drivers.** Your C compiler, `nvcc`, NVRTC or Apple's Metal compiler
   builds each step and frugl runs it in its own process. frugl also trusts the
   GPU driver, the C library and the matrix libraries: Accelerate, OpenBLAS and
   cuBLAS.

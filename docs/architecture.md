@@ -76,7 +76,7 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.
 - `frugl-codegen-cuda`: the CUDA backend for NVIDIA GPUs. It emits one
-  `.cu` file per model, which `nvcc` compiles. Every kernel runs on the
+  `.cu` file per model, which `nvcc` or NVRTC compiles. Every kernel runs on the
   GPU, on a copy of the arena in device memory. A GEMM is a cuBLAS
   call, or, when its output has at most 8 rows, a kernel that reads the
   weights once at the speed of memory. The same file also compiles as C

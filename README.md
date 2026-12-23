@@ -310,7 +310,16 @@ echo "Where should I go on holiday?" |
 Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
-With an NVIDIA GPU and `nvcc` add `--backend cuda` to the `train` and `chat` lines.
+With an NVIDIA GPU add `--backend cuda` to the `train` and `chat` lines. It needs
+the NVIDIA driver, a C++ compiler and a download of 671 MB. On Ubuntu and Debian
+run this once:
+
+```
+sudo apt install build-essential python3-venv
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12
+```
+
 The guide has [the times](docs/guide.md#the-quick-start-in-detail).
 
 **4. Run it in Ollama.** This writes your model as one GGUF file for
