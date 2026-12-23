@@ -468,9 +468,16 @@ pub(crate) fn read_jsonl(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// The message of `e` without the OS error code that std adds to it, nor
-/// the period that Windows ends its messages with.
+/// the period that Windows ends its messages with. Text that is not UTF-8
+/// gets the way to make it so.
 pub fn io_message(e: &std::io::Error) -> String {
     let s = e.to_string();
+    if s == "stream did not contain valid UTF-8" {
+        return "this is not UTF-8 text. Save it as UTF-8 or change it with \
+                `iconv -f WINDOWS-1252 -t UTF-8`, or with `iconv -f UTF-16 -t UTF-8` if it is \
+                what Excel calls Unicode Text"
+            .into();
+    }
     match e.raw_os_error() {
         Some(code) => s
             .trim_end_matches(&format!(" (os error {code})"))

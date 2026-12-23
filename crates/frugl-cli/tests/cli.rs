@@ -2993,7 +2993,8 @@ fn score_with_choices_counts_the_likeliest_choices() {
         r#"{"question": "ab abc\nab", "choices": ["c", "abc", "a"], "answer": 1}"#.to_string(),
         format!(r#"{{"question": "a", "choices": ["b", "{long}"], "answer": 0}}"#),
     ];
-    std::fs::write(path("q.jsonl"), lines.join("\n")).unwrap();
+    // Notepad starts a file with this mark.
+    std::fs::write(path("q.jsonl"), format!("\u{feff}{}", lines.join("\n"))).unwrap();
     let score = |backend: &str, out: &str| {
         let args = [
             "score",

@@ -421,6 +421,16 @@ fn score_counts_a_right_answer_that_fills_the_context() {
     }
     let text = stdout(run);
     assert!(text.starts_with("2 of 2 right\n"), "{text}");
+    // A file from Windows has a mark and other line ends.
+    let run = chat(&prog, &ck, &[], "\u{feff}sunny?\r\n");
+    assert_eq!(stdout(run), "beaches\n");
+    std::fs::write(d.path("latin.txt"), b"caf\xe9 > b\n").unwrap();
+    let run = score(&prog, &ck, &["--test", &d.path("latin.txt")]);
+    let err = stderr(run);
+    assert!(
+        err.contains("latin.txt: this is not UTF-8 text. Save it as UTF-8"),
+        "{err}"
+    );
     // Nor does chat say that the answer was cut off.
     let run = chat(&prog, &ck, &[], "sunny?\n");
     assert!(run.stderr.is_empty(), "{run:?}");

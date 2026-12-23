@@ -350,7 +350,8 @@ fn talk(
         let Some(line) = lines.next() else { break };
         let line = line.map_err(|e| format!("stdin: {}", frugl_train::io_message(&e)))?;
         at += 1;
-        let line = line.trim();
+        // Notepad starts a file with this mark.
+        let line = line.trim_start_matches('\u{feff}').trim();
         match line {
             "" => continue,
             "/exit" => break,
