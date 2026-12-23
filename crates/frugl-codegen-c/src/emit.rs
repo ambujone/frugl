@@ -1073,9 +1073,14 @@ impl<'a> Model<'a> {
             }
             let pad = ind(d);
             for (r, i) in &pass.insts {
-                let rhs = inst(self.p, &l.regs, *r, i, |a| {
-                    self.access(w, &pad, &ptrs, a, nl, &mut ix)
-                });
+                let rhs = match i {
+                    // `frugl_rt.h` says where this is frugl's own exp. The
+                    // GPU backends share `inst` and keep their own.
+                    Inst::Unary(UnaryOp::Exp, x) => format!("frugl_expf(r{})", x.0),
+                    _ => inst(self.p, &l.regs, *r, i, |a| {
+                        self.access(w, &pad, &ptrs, a, nl, &mut ix)
+                    }),
+                };
                 writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
                 if uses[r.index()] == 0 {
                     writeln!(w, "{pad}(void)r{};", r.0).unwrap();
