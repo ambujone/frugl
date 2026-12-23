@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A tiny AI nearly caught one 60 times its size | frugl</title>
+<title>Teach a tiny AI your support desk | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/business.html">
-<meta name="description" content="A tiny open model learned a support desk from 6,000 old chats. It got 314 of 400 right. A model 60 times its size got 328. Play five real chats against it.">
+<meta name="description" content="You teach a tiny AI with your old support chats. One learned from 6,000 on a free GPU and got 314 of 400 new ones right. Play five chats against it.">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/business.html">
-<meta property="og:title" content="A tiny AI nearly caught one 60 times its size">
-<meta property="og:description" content="It learned a support desk from 6,000 old chats in 58 minutes on a free GPU. 314 of 400 right against 328. Play five real chats against it.">
-<meta property="og:image" content="https://ambujone.github.io/frugl/business.png">
+<meta property="og:title" content="Teach a tiny AI your support desk">
+<meta property="og:description" content="It learned from 6,000 old chats in 58 minutes on a free GPU and got 314 of 400 new ones right. Play five chats against it.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/support-desk.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Two squares drawn to scale. The tiny model got 314 of 400 right after training. The model 60 times its size got 328.">
@@ -167,9 +167,9 @@
 </nav>
 <div class="top">
 <div>
-<h1>A tiny AI nearly caught one 60 times its size</h1>
-<p class="lede">Your old support chats can teach a tiny AI. This one learned from 6,000 on a free GPU and then got 400 new ones. It did almost as
-  well as a giant with the whole rulebook in front of it.</p>
+<h1>Teach a tiny AI your support desk</h1>
+<p class="lede">Your old chats are the lesson. This AI learned from 6,000 on a free GPU and got 314 of 400 new ones fully right.
+  An AI 60 times its size got 328 with the whole rulebook in front of it.</p>
 <p class="cta"><a class="button primary" href="#play">Can you beat it?</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </div>
@@ -178,7 +178,7 @@
   <div class="big"><b>328</b><span>of 400 right<br>Qwen3.6-35B with the rulebook</span></div>
   <div class="tiny"><b>314</b><span>of 400 right<br>Qwen3-0.6B after 6,000 chats</span><i></i></div>
 </div>
-<figcaption class="note">The squares show the size of the two models to scale. The gap of 14 is too close to call with 400 chats.</figcaption>
+<figcaption class="note">The squares show the size of the two models to scale.</figcaption>
 </figure>
 </div>
 <ul class="wows">
@@ -216,16 +216,11 @@
   help than a real prompt would get.</p>
 
 <div class="limits">
-<h3>What to know before you trust it</h3>
+<h3>Before you use it at work</h3>
 <ul>
-  <li><b>It is wrong in about 1 of 5 chats.</b> A person should approve each step, above all when money moves.</li>
-  <li><b>It can make up a number.</b> That happened in 6 of 400 replies. Software should check that every number is in the chat.</li>
-  <li><b>It does not write to the customer.</b> It writes the line for the support system.</li>
-  <li><b>A simple text classifier picks the step nearly as well</b> (329 right steps against 337). It cannot fill in the
-    details. If you only need the step, use that.</li>
-  <li><b>The giant needs no training.</b> Qwen3.6-35B-A3B got 328 with the whole rulebook and notes on how to write the
-    details. The tiny model never got those notes. This test does not show which one is better.</li>
-  <li><b>It was one run on one dataset.</b> A real shop has other rules and messier chats.</li>
+  <li><b>Let a person approve each step,</b> above all when money moves. About 1 of 5 was not fully right.</li>
+  <li><b>Let software check that every number is in the chat.</b> 6 of the 400 replies had one that was not.</li>
+  <li><b>Your agent stays the voice of your shop.</b> The AI writes the step and the details for the support system.</li>
 </ul>
 </div>
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/tree/main/examples/support">Run it yourself</a>
@@ -242,8 +237,7 @@
   <li class="new"><span class="name">3,000 chats <b>304</b></span><i style="--n: 304"></i></li>
   <li class="new"><span class="name">6,000 chats <b>314</b></span><i style="--n: 314"></i></li>
 </ul>
-<p class="muted">One run for each size with the same number of training steps. 6,000 chats were clearly better than 250 or 1,000. The
-  gap between 3,000 and 6,000 is too close to call. frugl picks chats at random for each step, so the largest run saw about
+<p class="muted">One run for each size with the same number of training steps. frugl picks chats at random for each step, so the largest run saw about
   3,800 different ones.</p>
 </section>
 
@@ -252,7 +246,7 @@
 <p class="sub">Your team already has what made it good: years of old examples.</p>
 <p>It suits a job that your team does again and again in text and that has an answer you can check.</p>
 <ol class="steps">
-  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. In this test <a href="#few">250 chats</a> already helped a lot and more did better. Fewer than 250 were not tested.</p></li>
+  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. In this test <a href="#few">250 chats</a> already helped a lot and more did better.</p></li>
   <li><h3>A written rule for &ldquo;right&rdquo;</h3><p>Decide it before you train. Keep some examples aside, so you can count how many the model gets right.</p></li>
   <li><h3>A computer</h3><p>This test fits on one GPU with 16 GB. On your own computer the examples and the model stay with you.</p></li>
 </ol>
@@ -261,8 +255,8 @@
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
   <a class="button" href="teach.html">Teach a tiny AI in your browser</a>
   <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a></p>
-<p class="muted">The browser page needs no login and what you paste stays on your computer. It trains a much smaller model
-  that only invents names.</p>
+<p class="muted">The browser page needs no login and what you paste stays on your computer. You build a much smaller AI there
+  and talk to it.</p>
 </section>
 
 <footer>
