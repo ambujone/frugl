@@ -79,13 +79,13 @@ pub fn parse_questions(text: &str) -> Result<Vec<Question>, String> {
 }
 
 /// The tokens of `question` and of each of its choices after a space, as
-/// lm-evaluation-harness splits them: the spaces at the end of the
-/// question go to the choice, the question is encoded alone, and a choice
+/// lm-evaluation-harness splits them: the whitespace at the end of the
+/// question goes to the choice, the question is encoded alone, and a choice
 /// gets the tokens of the whole text after as many tokens as the question
 /// has. A question without tokens is the start token.
 pub fn encode(tk: &Tokenizer, q: &Question) -> Result<(Vec<u32>, Vec<Vec<u32>>), char> {
     let encoder = tk.encoder();
-    let context = q.question.trim_end_matches(' ');
+    let context = q.question.trim_end();
     let spaces = &q.question[context.len()..];
     let mut ctx = encoder.encode(context)?;
     let mut choices = Vec::with_capacity(q.choices.len());
