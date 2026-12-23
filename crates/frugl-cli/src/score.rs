@@ -370,8 +370,7 @@ fn score_chats(
         longest = longest.max(answer);
         prompts.push(Some(prompt));
     }
-    // A right answer of any length has room to end.
-    let tokens = reply_tokens(longest).max(longest + 1);
+    let tokens = reply_tokens(longest);
     let all: Vec<TokenSampling> = (prompts.iter().flatten())
         .map(|prompt| TokenSampling {
             prompt: prompt.clone(),
@@ -499,7 +498,7 @@ fn score_lines(
             }
         }
     }
-    let max = reply_tokens(longest).max(longest + 1);
+    let max = reply_tokens(longest);
     let all: Vec<(&String, &Pair)> = (questions.iter().zip(&pairs))
         .filter_map(|(q, pair)| Some((q.as_ref()?, pair)))
         .collect();
