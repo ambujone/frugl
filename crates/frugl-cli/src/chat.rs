@@ -111,7 +111,15 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
-        talk(&mut *dialog, logits, cache, t.shape[1], &show)
+        let one = talk(&mut *dialog, logits, cache, t.shape[1], &show)?;
+        if let (Some(n), Some(_)) = (one, &template) {
+            eprintln!(
+                "note: the model read {n} lines of stdin as one conversation, as each line is a \
+                 message. Put a text of several lines on one line and /reset on a line \
+                 before each new text"
+            );
+        }
+        Ok(())
     };
     with_logits(&o, &t, params, weights, run)
 }
@@ -293,7 +301,12 @@ impl ChatModel {
             eyes = Err(PROGRAM_READS_TEXT.into());
             load = o
                 .load
-                .ok_or_else(|| format!("{cmd} needs --load FILE with a program"))?
+                .ok_or_else(|| {
+                    format!(
+                        "{cmd} needs --load FILE with a program, the file that `frugl train` \
+                         wrote with --save"
+                    )
+                })?
                 .to_path_buf();
             tokenizer = o.tokenizer.map(Path::to_path_buf);
         }
@@ -333,14 +346,15 @@ impl ChatModel {
 /// `dialog` to stdout as they come. `look` reads the pictures to show. At a
 /// terminal it shows a prompt and how to stop. From a pipe a message that
 /// gets no answer, such as one too long for the model, gets an empty line
-/// and the error is returned after the last message.
+/// and the error is returned after the last message. Gives the length of
+/// the longest conversation if it came from a pipe and has several messages.
 fn talk(
     dialog: &mut dyn partner::Partner,
     logits: &mut frugl_train::Logits,
     cache: bool,
     context: usize,
     look: &dyn Fn(&Path) -> Result<std::sync::Arc<frugl_train::Picture>, String>,
-) -> Result<(), String> {
+) -> Result<Option<usize>, String> {
     use std::io::{BufRead, IsTerminal, Write};
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
@@ -353,6 +367,8 @@ fn talk(
     }
     let mut lines = stdin.lock().lines();
     let (mut at, mut asked, mut unanswered) = (0, 0, Vec::new());
+    // The messages since the last /reset and the most between two.
+    let (mut since, mut most) = (0, 0);
     loop {
         if terminal {
             print!("> ");
@@ -368,6 +384,7 @@ fn talk(
             "/exit" => break,
             "/reset" => {
                 dialog.reset();
+                since = 0;
                 continue;
             }
             _ => {}
@@ -384,6 +401,8 @@ fn talk(
             }
         }
         asked += 1;
+        since += 1;
+        most = most.max(since);
         let mut wrote = false;
         let mut write = |s: &str| {
             wrote |= !s.is_empty();
@@ -435,5 +454,5 @@ fn talk(
             first_lines(&unanswered)
         ));
     }
-    Ok(())
+    Ok(Some(most).filter(|&n| !terminal && n > 1))
 }
