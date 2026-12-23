@@ -2,17 +2,19 @@
 
 use crate::file_error;
 use crate::help::unknown_option;
-use crate::options::{Backend, Common, num};
+use crate::job::lines;
+use crate::options::{Backend, Common, check_output, num};
 use crate::train::missing_line;
 use frugl_front::Module;
 use frugl_interp::Env;
+use frugl_train::{Message, Role};
 use std::path::Path;
 
 pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut tokens = 200;
     let (mut prompts, mut rows) = (Vec::new(), None);
-    let (mut file, mut samples, mut out) = (None, None, None);
+    let (mut file, mut samples, mut out, mut system) = (None, None, None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -27,6 +29,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 0 => return Err("--samples must be a positive integer".into()),
                 n => samples = Some(n as usize),
             },
+            "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             _ if o.parse(a, &mut rest)? => {}
             _ => return Err(unknown_option("sample", a)),
@@ -39,10 +42,11 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         Some(path) => Some(PromptFile {
             path,
             samples: samples.unwrap_or(1),
+            system,
             out,
         }),
-        None if samples.is_some() || out.is_some() => {
-            return Err("--samples and -o are for --prompts FILE".into());
+        None if samples.is_some() || system.is_some() || out.is_some() => {
+            return Err("--samples, --system and -o are for --prompts FILE".into());
         }
         None => None,
     };
@@ -52,6 +56,9 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     if let Some(file) = file {
+        if let Some(out) = file.out {
+            check_output("-o", out, (path, m), &o, &[load, file.path])?;
+        }
         return sample_prompts(&o, &t, load, weights, tokens, rows, &file);
     }
     if prompts.len() > 1 || rows.is_some() {
@@ -230,6 +237,8 @@ pub fn reply_rows(
 struct PromptFile<'a> {
     path: &'a Path,
     samples: usize,
+    /// The system message of the prompts that have none.
+    system: Option<&'a str>,
     /// `-o FILE`, or else stdout.
     out: Option<&'a Path>,
 }
@@ -257,18 +266,25 @@ fn sample_prompts(
     };
     let template = frugl_train::Template::find(tk_path, tk)?;
     let stops = template.stops(tk)?;
-    let prompts = frugl_train::read_prompts(file.path)?;
+    let mut prompts = frugl_train::read_prompts(file.path)?;
+    if let Some(text) = file.system {
+        for p in &mut prompts {
+            if p.messages[0].role != Role::System {
+                p.messages.insert(0, Message::new(Role::System, text));
+            }
+        }
+    }
     let context = t.shape[1];
     let mut all = Vec::new();
+    // The lines of the prompts that leave no room for a reply.
+    let (mut long, mut longest) = (Vec::new(), 0);
     for p in &prompts {
         let at = |e: String| format!("{}:{}: {e}", file.path.display(), p.line);
         let (prompt, _) = template.tokens(tk, &p.messages, &[], true).map_err(at)?;
         if prompt.len() >= context {
-            return Err(at(format!(
-                "the prompt has {} tokens, which leaves no room for a reply in the context of \
-                 {context} tokens. Make it shorter or set a larger T in the program",
-                prompt.len()
-            )));
+            long.push(p.line);
+            longest = longest.max(prompt.len());
+            continue;
         }
         for _ in 0..file.samples {
             all.push(frugl_train::TokenSampling {
@@ -280,7 +296,22 @@ fn sample_prompts(
             });
         }
     }
+    if !long.is_empty() {
+        let (them, longest_of) = match long.len() {
+            1 => ("The prompt", "It has"),
+            _ => ("The prompts", "The longest has"),
+        };
+        return Err(format!(
+            "{}: {them} on {} leave{} no room for a reply in the context of {context} tokens. \
+             {longest_of} {longest} tokens. Make {} shorter or set a larger T in the program",
+            file.path.display(),
+            lines(&long),
+            if long.len() == 1 { "s" } else { "" },
+            if long.len() == 1 { "it" } else { "them" },
+        ));
+    }
     // Open the output before the long part, so that a bad path fails first.
+    let params = open_params(t, load)?;
     let mut out: Box<dyn std::io::Write> = match file.out {
         Some(path) => {
             let f = std::fs::File::create(path).map_err(|e| file_error(path, &e))?;
@@ -294,12 +325,13 @@ fn sample_prompts(
     };
     // Each group of rows is written as soon as it is done, so a run that
     // stops keeps the replies before it.
-    let (total, mut done) = (all.len(), 0);
+    let (total, mut done, mut cut) = (all.len(), 0, 0);
     let each = |group: Vec<frugl_train::Sampled>| {
         for reply in &group {
             let (s, p) = (&all[done], &prompts[done / file.samples]);
             let line = reply_line(p, done % file.samples, s, reply, tk);
             writeln!(out, "{line}").map_err(to)?;
+            cut += usize::from(reply.stop == frugl_train::Stop::Length);
             done += 1;
         }
         out.flush().map_err(to)?;
@@ -307,7 +339,14 @@ fn sample_prompts(
         Ok(())
     };
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    reply_rows(o, t, open_params(t, load)?, weights, rows, &all, each)
+    reply_rows(o, t, params, weights, rows, &all, each)?;
+    if cut > 0 {
+        eprintln!(
+            "{cut} of {total} replies were cut off, with `\"end\":\"length\"`. For whole ones give a \
+             larger --tokens or set a larger T in the program"
+        );
+    }
+    Ok(())
 }
 
 /// The JSON line of reply `k` to prompt `p`, which drew `reply` for `s`:

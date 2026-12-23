@@ -153,6 +153,15 @@ awk 'NF { print; print "/reset" }' new.txt |
     --system "$(cat tickets/system.txt)" --temperature 0 > labels.txt
 ```
 
+Texts of several lines, such as receipts, go in a file with `{"prompt": "..."}` on
+each line. The answers come as JSON lines with the `line` of the prompt and its
+`text`:
+
+```
+frugl sample receipts/job.frugl --load receipts/learned.safetensors --tokenizer receipts/tokenizer.json \
+  --prompts new.jsonl --system "$(cat receipts/system.txt)" --temperature 0 -o answers.jsonl
+```
+
 An API like OpenAI's at `http://127.0.0.1:8080/v1`, for apps that call a big AI
 now. It runs until you stop it. Send the text of `system.txt` as the system
 message:

@@ -4586,6 +4586,25 @@ fn sample_draws_replies_to_a_file_of_prompts() {
 {"line":3,"id":7,"try":0,"seed":1,"end":"length","text":"sa","tokens":[115,97]}
 "#;
     assert_eq!(String::from_utf8(out.stdout).unwrap(), want);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        e.contains("\n2 of 2 replies were cut off, with `\"end\":\"length\"`"),
+        "{e}"
+    );
+
+    // A system message goes before a prompt that has none.
+    let asks = |file: &str, more: &[&str]| {
+        std::fs::write(&prompts, file).unwrap();
+        let out = sample(&[&["--prompts", prompts.as_str(), "--tokens", "9"][..], more].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let system = r#"{"role": "system", "content": "sea"}, "#;
+    let whole =
+        format!("{{\"messages\": [{system}{{\"role\": \"user\", \"content\": \"ping\"}}]}}");
+    let want = asks(&whole, &[]);
+    assert_eq!(asks(r#"{"prompt": "ping"}"#, &["--system", "sea"]), want);
+    assert_eq!(asks(&whole, &["--system", "ping ping"]), want);
 
     let error = |file: &str, more: &[&str]| {
         std::fs::write(&prompts, file).unwrap();
@@ -4603,14 +4622,27 @@ fn sample_draws_replies_to_a_file_of_prompts() {
         "{e}"
     );
     let long = format!(r#"{{"prompt": "{}"}}"#, "x".repeat(64));
-    let e = error(&long, &[]);
-    assert!(e.contains("prompts.jsonl:1: the prompt has "), "{e}");
-    assert!(
-        e.contains(
-            "no room for a reply in the context of 64 tokens. Make it shorter or set a larger T"
+    for (file, want) in [
+        (
+            long.clone(),
+            "prompts.jsonl: The prompt on line 1 leaves no room for a reply in the context of 64 \
+             tokens. It has ",
         ),
+        (
+            format!("{long}\n{ping}\n{long}\n"),
+            "prompts.jsonl: The prompts on lines 1 and 3 leave no room for a reply in the context \
+             of 64 tokens. The longest has ",
+        ),
+    ] {
+        let e = error(&file, &[]);
+        assert!(e.contains(want), "{e}");
+    }
+    let e = error(ping, &["-o", &prompts]);
+    assert!(
+        e.contains("would replace a file that this command reads"),
         "{e}"
     );
+    assert_eq!(std::fs::read_to_string(&prompts).unwrap(), ping);
     let e = error(ping, &["--prompt", "ping"]);
     assert!(e.contains("so it takes no --prompt"), "{e}");
     let out = frugl(&["sample", &prog, "--load", &ck, "--prompts", &prompts]);
@@ -4618,7 +4650,10 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     assert!(e.contains("--prompts needs --tokenizer"), "{e}");
     let out = sample(&["--samples", "2"]);
     let e = String::from_utf8(out.stderr).unwrap();
-    assert!(e.contains("--samples and -o are for --prompts FILE"), "{e}");
+    assert!(
+        e.contains("--samples, --system and -o are for --prompts FILE"),
+        "{e}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -390,6 +390,8 @@ options for sample:
   --samples N                  replies to draw for each prompt of
                                --prompts (default: 1). Reply k, counted
                                over all prompts, draws with seed N + k
+  --system TEXT                the system message of the prompts of
+                               --prompts that have none
   -o FILE                      write the replies of --prompts to FILE
                                instead of stdout, a group of rows at a
                                time as each is done

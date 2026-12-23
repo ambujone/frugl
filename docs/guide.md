@@ -2311,8 +2311,15 @@ many replies are done, so a run that stops keeps the replies it finished.
 from 0. Reply `k` of the whole file draws with seed `--seed + k`, so the
 same seed gives the same replies. `end` is `stop` when the reply ended at
 the token that ends a message, which `text` and `tokens` leave out, and
-`length` when it reached `--tokens` or the end of the context. A prompt
-too long to leave room for a reply is an error.
+`length` when it reached `--tokens` or the end of the context. At the end
+stderr says how many replies were cut off like that. Prompts too long to
+leave room for a reply are an error before the first one is asked, with
+their lines.
+
+If the folder that `frugl new --job` wrote has a `system.txt`, the model
+learned with that instruction. `--system "$(cat tickets/system.txt)"` gives it
+to every prompt that has no system message, so the lines need only
+`{"prompt": "..."}`.
 
 ## Training with a reward (GRPO)
 

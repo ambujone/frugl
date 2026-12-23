@@ -223,7 +223,7 @@ fn write_file(dir: &Path, name: &str, text: &str) -> Result<(), String> {
 }
 
 /// The numbers of the first few of `at`, such as "lines 3, 5 and 9".
-fn lines(at: &[usize]) -> String {
+pub fn lines(at: &[usize]) -> String {
     let mut shown: Vec<String> = at.iter().take(NAMED).map(usize::to_string).collect();
     if at.len() > NAMED {
         shown.push(format!("{} more", at.len() - NAMED));
