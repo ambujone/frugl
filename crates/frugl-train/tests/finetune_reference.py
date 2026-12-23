@@ -1,11 +1,12 @@
 """Writes what Hugging Face transformers and PEFT compute when they fine-tune
-a small Qwen3 and a small Llama, for the check in
-crates/frugl-train/tests/finetune.rs.
+a small Qwen3, Llama, Qwen2, Gemma 3 and Qwen3 mixture of experts, for the
+check in crates/frugl-train/tests/finetune.rs.
 
     python finetune_reference.py > finetune_golden.json
 
 Each model trains for 300 steps of AdamW, once in full and once with PEFT's
-LoRA on all seven linear layers. The loss is the one that transformers
+LoRA on all seven linear layers, or on the four of the attention in the
+mixture of experts. The loss is the one that transformers
 computes from `labels`. The weights and the text follow from formulas and the
 batches are the windows that `frugl train --seed 0` draws, so the file holds no
 weights and no tokens. The Qwen3 also trains with transformers' own Trainer,
@@ -77,6 +78,56 @@ CONFIGS = {
         "rope_theta": 500000.0,
         "tie_word_embeddings": False,
     },
+    # As Qwen2.5: biases on the queries, the keys and the values.
+    "qwen2": {k: v for k, v in SHARED.items() if k not in ("attention_bias", "head_dim")}
+    | {
+        "architectures": ["Qwen2ForCausalLM"],
+        "model_type": "qwen2",
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "rms_norm_eps": 1e-06,
+        "rope_theta": 1000000.0,
+        "tie_word_embeddings": False,
+        "use_sliding_window": False,
+    },
+    # As Gemma 3: norms before and after each part, scaled embeddings, GELU and
+    # a layer with a sliding window, shorter than the rows, and its own RoPE.
+    "gemma3": {k: v for k, v in SHARED.items() if k != "hidden_act"}
+    | {
+        "architectures": ["Gemma3ForCausalLM"],
+        "model_type": "gemma3_text",
+        "hidden_activation": "gelu_pytorch_tanh",
+        "hidden_size": 24,
+        "intermediate_size": 48,
+        "layer_types": ["sliding_attention", "full_attention"],
+        # Token 0 is padding by default and its row of the embedding gets no
+        # gradient as an input. In this text it is a token like the others.
+        "pad_token_id": None,
+        "query_pre_attn_scalar": 12,
+        "rms_norm_eps": 1e-06,
+        "rope_local_base_freq": 10000.0,
+        "rope_theta": 1000000.0,
+        "sliding_window": 6,
+        "tie_word_embeddings": True,
+    },
+    # As Qwen3-30B-A3B: a token goes through 2 of 4 experts.
+    "qwen3_moe": SHARED
+    | {
+        "architectures": ["Qwen3MoeForCausalLM"],
+        "model_type": "qwen3_moe",
+        "decoder_sparse_step": 1,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "mlp_only_layers": [],
+        "moe_intermediate_size": 16,
+        "norm_topk_prob": True,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "rms_norm_eps": 1e-06,
+        "rope_theta": 1000000.0,
+        "tie_word_embeddings": False,
+        "use_sliding_window": False,
+    },
 }
 
 
@@ -108,23 +159,41 @@ def base_name(name):
     return name.removeprefix("base_model.model.").replace(".base_layer", "")
 
 
+def in_files(name, x):
+    """The tensors of the model's files that the param `x` holds. transformers
+    keeps the experts of a layer in one tensor and the files hold each."""
+    of, _, part = name.rpartition(".experts.")
+    if part == "gate_up_proj":
+        split = {f"{e}.{p}": v for e, w in enumerate(x) for p, v in zip(("gate", "up"), w.chunk(2))}
+    elif part == "down_proj":
+        split = {f"{e}.down": w for e, w in enumerate(x)}
+    else:
+        return {name: x}
+    return {f"{of}.experts.{k}_proj.weight": v for k, v in split.items()}
+
+
 def build(config, lora):
     c = dict(config)
-    model = AutoModelForCausalLM.from_config(AutoConfig.for_model(c.pop("model_type"), **c)).double()
+    c = AutoConfig.for_model(c.pop("model_type"), **c)
+    # The default code for experts takes no float64.
+    model = AutoModelForCausalLM.from_config(c, experts_implementation="eager").double()
     if lora:
-        targets = [f"{n}_proj" for n in ("q", "k", "v", "o", "gate", "up", "down")]
+        # frugl keeps the experts frozen.
+        layers = ("q", "k", "v", "o") if "num_experts" in config else ("q", "k", "v", "o", "gate", "up", "down")
+        targets = [f"{n}_proj" for n in layers]
         model = get_peft_model(model, LoraConfig(r=RANK, lora_alpha=ALPHA, target_modules=targets))
     with torch.no_grad():
         for name, p in model.named_parameters():
             if ".lora_B." in name:
                 assert not p.any()  # PEFT starts these at 0, as frugl does.
                 continue
-            v = [value(base_name(name), i) for i in range(p.numel())]
-            v = torch.tensor(v, dtype=torch.float64)
-            # bf16 holds multiples of 1/128 up to 2, so frugl's frozen
-            # weights keep them. The LoRA weights are in f32.
-            v = v.float().double() if ".lora_A." in name else (v * 128).round() / 128
-            p.copy_(v.view(p.shape))
+            for file_name, x in in_files(base_name(name), p).items():
+                v = [value(file_name, i) for i in range(x.numel())]
+                v = torch.tensor(v, dtype=torch.float64)
+                # bf16 holds multiples of 1/128 up to 2, so frugl's frozen
+                # weights keep them. The LoRA weights are in f32.
+                v = v.float().double() if ".lora_A." in name else (v * 128).round() / 128
+                x.copy_(v.view(x.shape))
     return model
 
 
@@ -152,8 +221,9 @@ def train(name, config, lora):
 def probes(tensors):
     """Four values of each tensor."""
     out = {}
-    for n, v in tensors.items():
-        v = v.detach().flatten()
+    files = [x for n, p in tensors.items() for x in in_files(n, p.detach()).items()]
+    for n, v in files:
+        v = v.flatten()
         k = len(v)
         out[n] = [float(f"{v[i].item():.9g}") for i in (0, k // 3, k // 2, k - 1)]
     return out

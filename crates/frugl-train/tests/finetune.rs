@@ -1,6 +1,7 @@
 //! Fine-tuning against Hugging Face transformers and PEFT: the losses and
-//! the weights of 300 steps on a small Qwen3 and a small Llama, once with
-//! every param training and once with LoRA.
+//! the weights of 300 steps on a small Qwen3, Llama, Qwen2, Gemma 3 and
+//! Qwen3 mixture of experts, once with every param training and once with
+//! LoRA.
 //!
 //! The programs are those of `frugl new`, but for the learning rate of the
 //! full fine-tune and the weight decay. `finetune_reference.py` next to this
@@ -32,6 +33,19 @@ const EVERY: usize = 25;
 const LOSS: f64 = 1e-5;
 const WEIGHT: f64 = 2e-5;
 
+/// These limits for `run` of `model`. Rounding in f32 grows more in two full
+/// fine-tunes: AdamW scales up the tiny gradients of the key biases of Qwen2
+/// and the loss of Gemma 3 starts at 16. This was checked once by hand, not by
+/// a test: with the norms, RoPE and the loss of transformers 5.27.1 patched to
+/// f64 too, the f64 runs of both models ended within 5e-9 of it.
+fn limits(model: &str, run: &str) -> [f64; 2] {
+    match (model, run) {
+        ("qwen2", "full") => [LOSS, 1e-4],
+        ("gemma3", "full") => [5e-4, 1e-4],
+        _ => [LOSS, WEIGHT],
+    }
+}
+
 fn golden() -> Json {
     Json::parse(include_bytes!("finetune_golden.json")).unwrap()
 }
@@ -51,12 +65,17 @@ fn text() -> Vec<u32> {
 
 /// The program of `config`, after `edit`.
 fn program(config: &str, lora: bool, edit: [&str; 2]) -> frugl_front::Module {
+    // The experts of a mixture stay frozen.
+    let layers = match config.contains("num_experts") {
+        true => "q,k,v,o",
+        false => "all",
+    };
     let o = NewOptions {
         batch: 4,
         context: 16,
         file: "finetune.frugl".into(),
         sharded: false,
-        lora: lora.then(|| Lora::new(4, Lora::targets("all").unwrap())),
+        lora: lora.then(|| Lora::new(4, Lora::targets(layers).unwrap())),
         tune: Tune::Text,
     };
     let mut src = hf_program(config.as_bytes(), &o).unwrap();
@@ -124,7 +143,8 @@ fn matches(model: &str, run: &str) {
     let t = trainer(&m, &format!("{model}-{run}"));
     let check = |what: &str, [loss, weight]: [f64; 2]| {
         println!("{model} {run}, {what}: loss off by {loss:.1e}, weights by {weight:.1e}");
-        assert!(loss < LOSS && weight < WEIGHT, "{what}: {loss}, {weight}");
+        let [most, far] = limits(model, run);
+        assert!(loss < most && weight < far, "{what}: {loss}, {weight}");
     };
     let wide = t.run::<f64>(options(&m), |_| {}).unwrap();
     check("f64", errors(&m, &wide.losses, &wide.env, want));
@@ -155,6 +175,36 @@ fn llama_lora_trains_as_in_peft() {
     matches("llama", "lora");
 }
 
+#[test]
+fn qwen2_trains_as_in_transformers() {
+    matches("qwen2", "full");
+}
+
+#[test]
+fn qwen2_lora_trains_as_in_peft() {
+    matches("qwen2", "lora");
+}
+
+#[test]
+fn gemma3_trains_as_in_transformers() {
+    matches("gemma3", "full");
+}
+
+#[test]
+fn gemma3_lora_trains_as_in_peft() {
+    matches("gemma3", "lora");
+}
+
+#[test]
+fn a_mixture_of_experts_trains_as_in_transformers() {
+    matches("qwen3_moe", "full");
+}
+
+#[test]
+fn a_mixture_of_experts_lora_trains_as_in_peft() {
+    matches("qwen3_moe", "lora");
+}
+
 /// A program with one thing not as in transformers or PEFT ends elsewhere, so
 /// the tests above can fail.
 #[test]
@@ -168,6 +218,7 @@ fn a_change_shows_in_the_losses() {
             "lora",
             ["* rope_freq();", "* exp(arange(R) * (-log(THETA) / R));"],
         ),
+        ("gemma3", "full", ["WINDOW = 6", "WINDOW = 7"]),
     ]
     .into_iter()
     .enumerate()
@@ -179,7 +230,7 @@ fn a_change_shows_in_the_losses() {
         let r = t.run::<f64>(options(&m), |_| {}).unwrap();
         let [loss, weight] = errors(&m, &r.losses, &r.env, golden.get(run).unwrap());
         println!("{model} {run}, {edit:?}: loss off by {loss:.1e}, weights by {weight:.1e}");
-        assert!(loss > LOSS, "{edit:?}: {loss}");
+        assert!(loss > limits(model, run)[0], "{edit:?}: {loss}");
     }
 }
 
