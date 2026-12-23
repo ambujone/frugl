@@ -62,6 +62,34 @@ fn build_and_dump(
     feed: &Path,
     gemm: GemmImpl,
 ) -> Vec<u8> {
+    build_and_dump_with(dir, n, steps, seed, scalars, feed, gemm, &[])
+}
+
+/// The flags that `frugl train` adds for a step on this machine's CPU.
+fn step_flags() -> Vec<&'static str> {
+    let mut flags = vec!["-ffp-contract=off"];
+    if cfg!(target_arch = "x86_64") {
+        flags.push("-march=native");
+    }
+    flags.extend(frugl_codegen_c::LOOP_FLAGS);
+    if frugl_codegen_c::cc_is_gcc() {
+        flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
+    }
+    flags
+}
+
+/// As [`build_and_dump`], compiled with the flags `more` too.
+#[allow(clippy::too_many_arguments)]
+fn build_and_dump_with(
+    dir: &Path,
+    n: &str,
+    steps: usize,
+    seed: u64,
+    scalars: &[(&str, f64)],
+    feed: &Path,
+    gemm: GemmImpl,
+    more: &[&str],
+) -> Vec<u8> {
     let exe = format!("{n}_{gemm:?}");
     let lib = match gemm {
         GemmImpl::Portable => GemmLib::Portable,
@@ -70,7 +98,7 @@ fn build_and_dump(
     };
     build_model(
         dir,
-        &STRICT,
+        &[&STRICT[..], more].concat(),
         &[&format!("{n}.c"), &format!("{n}_main.c")],
         &exe,
         &lib,
@@ -1977,6 +2005,136 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         std::fs::read(dir.join("chunks.dump")).unwrap()
     };
     assert!(chunks == dump, "chunks of 16 give other results");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `pow` gives the interpreter's bits when the C is compiled with the flags
+/// of a real step, which let a compiler replace a `powf` it knows: with a
+/// constant exponent of 2, 0.5, 1.5, 0.25, -0.5 and 3, with an exponent
+/// that is only known when the step runs, and for the square of a
+/// difference. A square is a multiply on both sides and the C calls no
+/// `powf` for it.
+#[test]
+fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
+    if !have_cc() {
+        eprintln!("pow: skipped, no `cc` found");
+        return;
+    }
+    const EXPONENTS: [f32; 8] = [2.0, 0.5, 1.5, 0.25, -0.5, 3.0, 1.0, -1.0];
+    let mut x: Vec<f32> = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0];
+    x.extend([1.0, -1.0, 4.0, 1e-30, 1e30, f32::MIN_POSITIVE, 1e-45, -2.5]);
+    let mut rng = Rng(0x0005_EED5);
+    // Positive values of every size, then values near 1 and negative ones.
+    x.extend((0..6000).map(|_| f32::from_bits(rng.next() as u32 & 0x7FFF_FFFF)));
+    x.extend((0..6000).map(|_| (rng.uniform() * 3.0).exp() as f32));
+    x.extend((0..500).map(|_| rng.uniform() as f32 * 8.0));
+    let n = x.len();
+    // The exponents of the last output: the constants in turn and others.
+    let y: Vec<f32> = (0..n)
+        .map(|i| match i % 10 {
+            k @ 0..8 => EXPONENTS[k],
+            _ => rng.uniform() as f32 * 4.0,
+        })
+        .collect();
+    let mut src = format!(
+        "input x: f32[{n}]\ninput y: f32[{n}]\n\
+         %x = input(x) : f32[{n}]\n%y = input(y) : f32[{n}]\n"
+    );
+    for (k, e) in EXPONENTS.iter().enumerate() {
+        src += &format!("%c{k} = const({e:?}) : f32[{n}]\n%p{k} = pow(%x, %c{k}) : f32[{n}]\n");
+    }
+    src += &format!(
+        "%d = sub(%x, %y) : f32[{n}]\n%sq = pow(%d, %c0) : f32[{n}]\n\
+         %any = pow(%x, %y) : f32[{n}]\n"
+    );
+    for k in 0..EXPONENTS.len() {
+        src += &format!("output p{k} = %p{k}\n");
+    }
+    src += "output sq = %sq\noutput any = %any\n";
+    let g = text::parse(&src).unwrap();
+    let p = schedule(&g).unwrap();
+    let case = Case {
+        name: "pow_bits",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let feed: Feed = [&x, &y]
+        .map(|v| v.iter().map(|&v| v as f64).collect())
+        .into();
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let layout = frugl_plan::plan(&p).layout;
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-pow", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut feed_bytes = Vec::new();
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed_bytes).unwrap();
+    let flags = step_flags();
+    let dump = {
+        let _slot = slot();
+        let gemm = GemmImpl::Portable;
+        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &flags)
+    };
+    let got = parse_dump(&p, &dump, 1);
+    assert_eq!(got.len(), expect.len());
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        assert_eq!(c.len(), n);
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            assert!(
+                cb == rb || cv.is_nan() && rv.is_nan(),
+                "{what} of x = {:e} (y = {:e}): C {cb:#010x} vs interpreter {rb:#010x}",
+                x[i],
+                y[i]
+            );
+        }
+    }
+    // A model of squares calls no powf, and neither does their gradient,
+    // which autodiff writes as a power of 2 - 1.
+    let src = format!(
+        "input x: f32[{n}]\ninput y: f32[{n}]\n\
+         %x = input(x) : f32[{n}]\n%y = input(y) : f32[{n}]\n\
+         %two = const(2.0) : f32[{n}]\n%d = sub(%x, %y) : f32[{n}]\n\
+         %sq = pow(%d, %two) : f32[{n}]\noutput sq = %sq\n\
+         %one = const(1.0) : f32[{n}]\n%e = sub(%two, %one) : f32[{n}]\n\
+         %g = pow(%d, %e) : f32[{n}]\noutput g = %g\n"
+    );
+    let p = schedule(&text::parse(&src).unwrap()).unwrap();
+    let opts = Options {
+        name: "pow_sq".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    for (file, text) in &emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let _slot = slot();
+    run(Command::new(frugl_codegen_c::CC)
+        .current_dir(&dir)
+        .args([
+            "-std=c99", "-O2", "-pthread", "-c", "pow_sq.c", "-o", "pow_sq.o",
+        ])
+        .args(&flags));
+    let object = std::fs::read(dir.join("pow_sq.o")).unwrap();
+    assert!(
+        !object.windows(4).any(|w| w == b"powf"),
+        "a square calls powf"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

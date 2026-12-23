@@ -122,6 +122,10 @@ covers and what it does not.
   bits can differ between machines. `tanh` in f32 is frugl's own function, so
   that compilers turn the loop of a GELU into vector code. It has the same bits
   on every machine.
+  A power of 2 is a multiply and one of -1 a division in C and in the
+  interpreter, and a power of 1 is the value. Every other `pow`
+  is the C library's `powf` on both sides, and a step is compiled so that no
+  compiler replaces it with a square root.
 - Plans that reuse memory or recompute activations give the same bits as a
   plan with no reuse.
 - Loaded with the GPT-2 124M weights, frugl matches llm.c's reference

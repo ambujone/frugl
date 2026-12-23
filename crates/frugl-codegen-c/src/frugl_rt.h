@@ -237,13 +237,18 @@ FRUGL_FN float frugl_minf(float x, float y)
 #endif
 #endif
 
-/* The IR's pow. A C compiler makes x * x of an exponent of 2 that it knows and
- * 1 / x of one of -1, whose last bit can differ from that of powf. Here every
- * such exponent gives these, also one that the compiler cannot see. */
+/* The IR's pow, with the bits of the interpreter: x * x for an exponent of 2,
+ * x for one of 1, which the gradient of a square needs, and 1 / x for one of
+ * -1. The last bit of powf can differ from these. With a constant exponent
+ * the compiler keeps one of them, so none costs a call. Every other power is
+ * the C library's powf, and a step is compiled with -fno-builtin-powf so
+ * that no compiler puts a square root in its place. */
 FRUGL_FN float frugl_powf(float x, float y)
 {
     if (y == 2.0f)
         return x * x;
+    if (y == 1.0f)
+        return x;
     if (y == -1.0f)
         return 1.0f / x;
     return powf(x, y);
