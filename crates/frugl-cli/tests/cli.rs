@@ -55,7 +55,15 @@ fn help_prints_usage_and_succeeds() {
         let out = frugl(args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(stdout.starts_with("usage:\n"), "{args:?}: {stdout}");
+        if args[0] == "train" {
+            assert!(stdout.starts_with("usage:\n"), "{args:?}: {stdout}");
+        } else {
+            // What the reader gets and a command to try come first.
+            let top: Vec<&str> = stdout.lines().take(5).collect();
+            assert!(top[0].starts_with("Train your own AI model"), "{stdout}");
+            assert_eq!(top[4], "  $ frugl app", "{stdout}");
+            assert!(stdout.contains("\nusage:\n  frugl help"), "{stdout}");
+        }
         // --f32 and --f64 pick the interpreter, they are not a default.
         assert!(!stdout.contains("(default: f64)\n  --portable-gemm"));
         assert!(out.stderr.is_empty(), "{args:?}");

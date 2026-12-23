@@ -2,9 +2,23 @@
 
 use frugl_front::edit_distance;
 
+/// What `frugl help` and `frugl --help` print.
+///
+/// The commands to try start with `$`, so that [`usage_lines`] does not
+/// take them for the lines about a command.
 pub const USAGE: &str = "\
+Train your own AI model on your computer. Your data stays here.
+Coding agents: run `frugl skill` first and follow what it prints
+
+Try one of these:
+  $ frugl app
+      teach a small model from your spreadsheet, in the browser
+  $ frugl chat HuggingFaceTB/SmolLM2-135M-Instruct
+      talk to a small model. The first time it downloads 269 MB
+  $ frugl fit Qwen/Qwen3-0.6B --task lora
+      see how much memory it takes to teach this model your work
+
 usage:
-  Coding agents: run `frugl skill` first and follow what it prints
   frugl help, frugl --help     print this help
   frugl version, frugl --version
                                print the version
