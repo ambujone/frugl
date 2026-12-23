@@ -2760,15 +2760,17 @@ folder of the program's `model ... from` file. `--gguf` in place of `--ollama`
 writes only that file.
 
 GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3
-and Gemma 3. It writes the matrices in f16 and the norms in f32, under llama.cpp's
-names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
-Exported without a fine-tune, SmolLM2-135M-Instruct gives the same
-tensors, tokens and merges, byte for byte, as Ollama's `smollm2:135m`.
-Qwen2.5-0.5B-Instruct gives the same 290 tensors, tokens and merges, byte
-for byte, as `convert_hf_to_gguf.py`. In llama.cpp on a Linux CPU it
-continued two prompts with the same 40 greedy tokens as `frugl sample`.
-Gemma 3 270M gives the same tensors and tokens, byte for byte, as the f16 file
-of `unsloth/gemma-3-270m-it-GGUF`.
+and Gemma 3. It writes the matrices in f16 and the norms in f32, under
+llama.cpp's names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
+SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
+byte, as Ollama's `smollm2:135m`. So does Qwen2.5-0.5B-Instruct, compared with
+the f16 file of `bartowski/Qwen2.5-0.5B-Instruct-GGUF`. Gemma 3 270M gives the same tensors
+and tokens as that of `unsloth/gemma-3-270m-it-GGUF`. To compare the export of a
+model in the folder `smol` with such a file, use:
+
+```
+python3 scripts/check-gguf.py same smol smollm2-135m.gguf
+```
 
 The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
 reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
@@ -2779,29 +2781,26 @@ itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2
 today's date. The Modelfile has no format for tools.
 
-Checked with Ollama 0.40.21 on an M4 MacBook Air: given the same prompt
-text, the pirate model's greedy reply in Ollama was the same text in the
-same number of tokens as that of `frugl sample`, for two prompts, one of
-them with numbers. So was the reply of a Qwen3 with 2 layers and 9.8M
-params, trained from scratch on the pirate chats. A small Llama with
-Llama 3's RoPE scaling loaded in Ollama and gave the same replies as
-frugl, but the prompts were too short for the scaling to change them.
+Models without a fine-tune gave these greedy replies of up to 40 tokens, with a
+context of 1024 tokens. The pirate chats are most of the prompts. In each reply
+that is missing here, two tokens are about as likely where it parts, so rounding
+decides:
 
-With the Modelfile and Ollama 0.40.23 on Linux the prompts had as many tokens
-as those of `frugl serve` and the greedy replies were the same for all 51
-chats: 31 to a fine-tuned SmolLM2-135M and 10 each to Qwen3-0.6B and
-Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens. In build 13209
-of llama.cpp, exports of SmolLM2-135M and Qwen3-0.6B gave the greedy replies of
-frugl to 51 prompts each, up to one of Qwen3 where two tokens were about as
-likely and rounding decided.
+| Model | The same as frugl in llama.cpp | In Ollama 0.40.23 |
+|---|---|---|
+| SmolLM2-135M-Instruct | 51 of 51 | 48 of 48 |
+| Qwen2.5-0.5B-Instruct | 48 of 51 | 46 of 48 |
+| Qwen3-0.6B | 50 of 51 | 47 of 48 |
+| Llama-3.2-1B-Instruct | 51 of 51 | 48 of 48 |
+| Gemma 3 270M | 50 of 51 | 47 of 48 |
+| Gemma 3 1B | 50 of 51 | 48 of 48 |
 
-Gemma 3 270M and 1B gave the greedy replies of frugl to the same 51 prompts in
-that build of llama.cpp, up to one each where rounding decided. In Ollama
-0.40.23 the 1B gave the same 12 of 12 replies and the 270M 48 of 49, again up to
-rounding. Of the 4B the first 6 layers were run in llama.cpp, with its tokenizer
-and RoPE scaling.
+`scripts/check-gguf.py` prints these numbers for the models that you name, here
+in the folders `smol` and `qwen3`:
 
-Not checked yet: other versions of Ollama, llama.cpp and LM Studio.
+```
+python3 scripts/check-gguf.py ollama smol qwen3
+```
 
 `--check` compares the file with llama.cpp for you. Put llama.cpp's
 `llama-server` on the PATH and add the flag to the export:
@@ -2816,9 +2815,10 @@ and its own settings. If all is well the export prints
 `51 of 51 replies match`. When two tokens are about as likely, rounding can pick
 the other one. The file is good then too and the export prints two lines, such as
 `50 of 51 replies match` and `1 more: where they part two tokens are about as
-likely, so rounding decides`. If a reply differs otherwise, the export ends with an error. It names the first token that differs
-and the likely cause: an extra start token, another chat template, other
-merges, a repetition penalty, RoPE scaling or the weights.
+likely, so rounding decides`. If a reply differs otherwise, the export ends
+with an error. It names the first token that differs and the likely cause: an
+extra start token, another chat template, other merges, a repetition penalty,
+RoPE scaling or the weights.
 
 47 of the prompts come from the pirate chats. One has a system message, letters
 of other languages and code. Three are long and fill the context of the program
@@ -2827,12 +2827,18 @@ up to 3000 tokens. `--check my.jsonl` asks your own, in the format of
 tells how many prompts were left out because the program's context has no room
 for 40 more tokens after them.
 
-Checked with build 13209 of llama.cpp only, from conda-forge on Linux. A correct
-SmolLM2-135M export gave 51 of 51. Qwen3-0.6B gave 21 of 22 and one tie.
-Llama-3.2-1B gave 22 of 22 and 3 of 3 long prompts in a script that compares
-the same way. Five faults put into a file on purpose were all found: an extra
-start token, a repetition penalty, an old chat template, missing RoPE scaling
-and two swapped merges.
+Checked with build 13209 of llama.cpp only, from conda-forge on Linux. To run
+the check on models that you downloaded, or on SmolLM2 with five faults put
+into its file on purpose, use:
+
+```
+python3 scripts/check-gguf.py replies smol qwen3
+python3 scripts/check-gguf.py faults smol
+```
+
+The second one ends with `found 5 of 5 faults`: an extra start token, a
+repetition penalty, a chat template without the system message, other RoPE
+scaling and two swapped merges.
 
 Things to know:
 
