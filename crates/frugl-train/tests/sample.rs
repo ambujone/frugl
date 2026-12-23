@@ -1019,7 +1019,8 @@ fn c_short_prefill() {
         eprintln!("skipped, needs `cc`");
         return;
     }
-    short_prefill_gives_the_logits_of_the_long_one(Device::Cpu);
+    let differ = short_prefill_gives_the_logits_of_the_long_one(Device::Cpu);
+    assert!(differ, "the short prefill read no prompt");
     let edits = [
         ("const maxT = 64;", "const maxT = 256;"),
         ("const T = 64;", "const T = 256;"),
