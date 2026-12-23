@@ -84,6 +84,18 @@ struct Accepts<'a> {
 /// what runs them.
 pub type Rows<'a, 'b> = (usize, Widths, &'a mut RowLogits<'b>);
 
+/// Ends the process if its thread panics.
+struct EndOnPanic;
+
+impl Drop for EndOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("error: frugl serve stopped, as the thread that runs the model panicked");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Answers the requests that come to `listener` until the process ends,
 /// with `logits`, which keeps a KV cache if `cache` is set, and the
 /// tokens it holds in `context`. A request that comes when no other runs
@@ -109,6 +121,8 @@ pub fn serve(
                     .map(|_| ())
             });
         });
+        // The threads above would take requests that nothing answers.
+        let _end = EndOnPanic;
         let mut kept = Kept {
             rng: Rng(model.seed),
             seen: Vec::new(),
@@ -3119,6 +3133,76 @@ mod tests {
             c.join().unwrap();
         }
         assert!(shared.load(Ordering::SeqCst) > 0);
+    }
+
+    /// If the thread that runs the model panics, the server ends with an error
+    /// instead of taking requests that it never answers. The test starts
+    /// itself again as that server.
+    #[test]
+    fn a_panic_of_the_model_ends_the_server() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        const SERVER: &str = "FRUGL_TEST_PANICS";
+        if std::env::var_os(SERVER).is_some() {
+            let tk = byte_tokenizer();
+            let template = Template::Qwen3;
+            let model = Model {
+                id: "m".into(),
+                tk: &tk,
+                template: &template,
+                stops: template.stops(&tk).unwrap(),
+                draw: Draw::new(0.0, 200),
+                seed: 0,
+                longest: usize::MAX,
+                eyes: Err("no pictures".into()),
+            };
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            eprintln!("\nport {}", listener.local_addr().unwrap().port());
+            let mut context = Context::new(1024, 1024, tk.len(), Device::Cpu);
+            let mut run = |_: frugl_train::Feed| panic!("the model broke");
+            let _ = serve(&listener, &model, &mut context, &mut run, true, None);
+            return;
+        }
+        let mut server = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "serve::tests::a_panic_of_the_model_ends_the_server",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(SERVER, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(server.stderr.take().unwrap()).lines();
+        let port = log
+            .find_map(|l| l.unwrap().strip_prefix("port ").map(String::from))
+            .unwrap();
+        let mut client = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let body = r#"{"messages": [{"role": "user", "content": "Hi"}]}"#;
+        write!(
+            client,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = server.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                server.kill().unwrap();
+                server.wait().unwrap();
+                panic!("the server still runs");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(1));
+        let log: Vec<String> = log.map(Result::unwrap).collect();
+        let error = "error: frugl serve stopped, as the thread that runs the model panicked";
+        assert!(log.iter().any(|l| l == error), "{log:?}");
     }
 
     /// A request for a reply of `max` tokens to `say`, and the client that
