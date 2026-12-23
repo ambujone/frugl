@@ -184,16 +184,27 @@ fn server(app: &App) -> Result<(u16, Option<String>), HttpError> {
                 return Err(HttpError::new(500, why));
             }
             if TcpStream::connect((Ipv4Addr::LOCALHOST, chat.port)).is_ok() {
-                let system = run.system.then(|| run.dir.join(SYSTEM));
-                let system = system.and_then(|p| std::fs::read_to_string(p).ok());
-                return Ok((
-                    chat.port,
-                    system.map(|s| s.trim_end_matches('\n').to_string()),
-                ));
+                let system = run.system.then(|| system_message(&run.dir));
+                return Ok((chat.port, system.transpose()?));
             }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// The system message of the examples of the run in `dir`. The model learned
+/// with it, so without it the answers would be worse for no visible reason.
+fn system_message(dir: &Path) -> Result<String, HttpError> {
+    let path = dir.join(SYSTEM);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        let e = crate::file_error(&path, &e);
+        let text = format!(
+            "The model learned with the system message in {SYSTEM} and cannot answer without it. \
+             Put the file back or train again. {e}"
+        );
+        HttpError::new(500, text)
+    })?;
+    Ok(text.trim_end_matches('\n').to_string())
 }
 
 /// The messages in the JSON `body` of the page, each as JSON. Only the user
@@ -241,5 +252,18 @@ mod tests {
         ] {
             assert_eq!(of(bad), Err(400), "{bad}");
         }
+    }
+
+    /// A lost system message is an error and not an answer without it.
+    #[test]
+    fn a_missing_system_message_is_named() {
+        let dir = frugl_codegen_c::new_temp_dir("app-system").unwrap();
+        let read = || system_message(&dir).map_err(|e| (e.status, e.message));
+        let (status, text) = read().unwrap_err();
+        assert_eq!(status, 500);
+        assert!(text.contains("Put the file back"), "{text}");
+        std::fs::write(dir.join(SYSTEM), "Be kind.\nBe brief.\n").unwrap();
+        assert_eq!(read(), Ok("Be kind.\nBe brief.".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
