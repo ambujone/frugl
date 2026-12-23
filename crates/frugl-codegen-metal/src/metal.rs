@@ -1997,7 +1997,9 @@ fn limit(
 
 /// The reference GEMM: one thread per element of C, which adds the products
 /// in order of k, with `alpha` applied to each element of A and `beta` to
-/// the old element of C, as the portable C GEMM does element by element.
+/// the old element of C, as the portable C GEMM does element by element. It
+/// loads [`VEC`] elements of A and B at once and adds their products one
+/// after another.
 /// Returns the text after the kernel's name and the offsets of A, B, C,
 /// B's scales if it is quantized, and the limits it reads.
 fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
@@ -2019,19 +2021,28 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     operand(&mut w, 1, "b", &g.b, false, "i0");
     operand(&mut w, 2, "c", &g.c, true, "i0");
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
-    let x = if g.ta {
-        format!("a[l * {lda} + i1]")
-    } else {
-        format!("a[i1 * {lda} + l]")
+    let ix = index_ty(p, g);
+    let x = |l: &str| match g.ta {
+        true => format!("a[({l}) * {lda} + i1]"),
+        false => format!("a[i1 * {lda} + {l}]"),
     };
-    let y = b_value(
-        g,
-        &if g.tb {
-            format!("i2 * {ldb} + l")
-        } else {
-            format!("l * {ldb} + i2")
-        },
-    );
+    let y = |l: &str| match g.tb {
+        true => b_value(g, &format!("i2 * {ldb} + {l}")),
+        false => b_value(g, &format!("({l}) * {ldb} + i2")),
+    };
+    // The elements that do not lie side by side load one by one.
+    let each = |at: &dyn Fn(&str) -> String| {
+        let e: Vec<String> = (0..VEC).map(|e| at(&format!("l + {e}"))).collect();
+        format!("float4({})", e.join(", "))
+    };
+    let x4 = match g.ta {
+        true => each(&x),
+        false => format!("frugl_load4(a + i1 * {lda} + l)"),
+    };
+    let y4 = match g.tb {
+        true => b_value4(g, &format!("i2 * {ldb} + l")),
+        false => each(&y),
+    };
     let f32 = |v: f32| literal(v as f64, DType::F32);
     let acc = if g.beta == 0.0 {
         "0.0f".to_string()
@@ -2044,8 +2055,27 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         format!("{} * x", f32(g.alpha))
     };
     writeln!(w, "    float acc = {acc};").unwrap();
-    writeln!(w, "    for (long l = 0; l < {k}; l++) {{").unwrap();
-    writeln!(w, "        float x = {x};\n        float y = {y};").unwrap();
+    writeln!(
+        w,
+        "    {ix} l = 0;
+    for (; l + {VEC} <= ({ix}){k}; l += {VEC}) {{
+        float4 x = {x4};
+        float4 y = {y4};
+        x = {ax} * y;"
+    )
+    .unwrap();
+    for e in ["x", "y", "z", "w"] {
+        writeln!(w, "        acc = acc + x.{e};").unwrap();
+    }
+    writeln!(w, "    }}").unwrap();
+    writeln!(w, "    for (; l < ({ix}){k}; l++) {{").unwrap();
+    writeln!(
+        w,
+        "        float x = {};\n        float y = {};",
+        x("l"),
+        y("l")
+    )
+    .unwrap();
     writeln!(w, "        acc = acc + {ax} * y;\n    }}").unwrap();
     writeln!(w, "    c[i1 * {ldc} + i2] = acc;\n}}").unwrap();
     (w, offsets)

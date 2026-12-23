@@ -1632,8 +1632,6 @@ fn gemv_matches_an_f64_gemm() {
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
         // Every case runs as a GEMV, or with the reference GEMM as that.
-        let gemv = host.matches("frugl_bf16_load4(").count() > 1;
-        assert_eq!(gemv, gemm == GemmKernel::Tiled, "{n}");
         assert_eq!(host.contains("float acc"), gemm == GemmKernel::Reference);
         let _slot = slot();
         build(&dir, &n, &src.files);
