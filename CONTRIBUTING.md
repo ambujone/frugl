@@ -116,6 +116,8 @@ shows how.
 rule with PyTorch in f64: its value, its gradient and the gradient of that. CI
 uses stored values, so you need no Python. After a change to autodiff, run it
 with PyTorch on new seeds. The top of the file shows how.
+`crates/frugl-autodiff/examples/torch_search.py` does the same for whole random
+programs. Run it for a few minutes after a change to a backward rule.
 
 The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
 golden files. If you change what the parser or printer outputs on purpose,
