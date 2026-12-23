@@ -45,6 +45,7 @@ impl Rules {
         let (mut train, mut val, mut test) = (None, None, Vec::new());
         let (mut classes, mut steps, mut params, mut flops) = (None, None, None, None);
         let (mut seed, mut eval_batches) = (0, 4);
+        let mut keys: Vec<&str> = Vec::new();
         for (k, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap().trim();
             if line.is_empty() {
@@ -55,6 +56,10 @@ impl Rules {
                 .split_once(char::is_whitespace)
                 .ok_or_else(|| at(format!("`{line}` needs a value")))?;
             let value = value.trim();
+            if key != "test" && keys.contains(&key) {
+                return Err(at(format!("`{key}` is given twice")));
+            }
+            keys.push(key);
             let file = || {
                 let p = dir.join(value);
                 p.canonicalize()
@@ -162,6 +167,12 @@ impl Seal {
                 Ok((name.clone(), c))
             })
             .collect::<Result<_, String>>()?;
+        if let Some(name) = repeated(sources.iter().map(|s| &*s.0)) {
+            return Err(refuse(
+                "a changed eval",
+                format!("two data sources are named `{name}`"),
+            ));
+        }
         for (name, p) in &sources {
             if rules.test.contains(p) {
                 return Err(refuse(
@@ -334,13 +345,29 @@ impl Compute {
         let params = m.graph.params.iter().map(|p| p.ty.elems() as u64).sum();
         let idx = m.graph.inputs.iter().find(|i| i.name == "idx");
         let batch = idx.ok_or("the program has no batch")?.ty.elems() as u64;
-        let micro = accumulate * steps;
+        let too_many = || {
+            refuse(
+                "more compute than allowed",
+                format!("{accumulate} batches a step for {steps} steps are too many to count"),
+            )
+        };
+        let micro = accumulate.checked_mul(steps).ok_or_else(too_many)?;
         Ok(Compute {
             params,
             flops: frugl_plan::flops(step).saturating_mul(micro),
-            tokens: micro * batch,
+            tokens: micro.checked_mul(batch).ok_or_else(too_many)?,
         })
     }
+}
+
+/// The first name that `names` gives twice.
+fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = Vec::new();
+    names.into_iter().find(|n| {
+        let again = seen.contains(n);
+        seen.push(*n);
+        again
+    })
 }
 
 /// Fails unless the loss of the forward graph `g` is the mean cross entropy
@@ -451,5 +478,25 @@ mod tests {
         assert!(e.contains("train FILE"), "{e}");
         let e = Rules::parse("budget 5\n", Path::new(".")).unwrap_err();
         assert!(e.contains("unknown rule `budget`"), "{e}");
+    }
+
+    #[test]
+    fn a_rule_is_given_once() {
+        let e = Rules::parse("steps 200\nsteps 400\n", Path::new(".")).unwrap_err();
+        assert!(e.contains("line 2: `steps` is given twice"), "{e}");
+    }
+
+    #[test]
+    fn a_repeated_source_name_is_found() {
+        assert_eq!(repeated(["train", "val"].into_iter()), None);
+        assert_eq!(repeated(["train", "val", "val"].into_iter()), Some("val"));
+    }
+
+    #[test]
+    fn a_count_too_large_to_hold_is_refused() {
+        let m = frugl_front::compile(include_str!("../../../examples/research/baseline.frugl"))
+            .unwrap();
+        let e = Compute::of(&m, &m.graph, u64::MAX, 2).err().unwrap();
+        assert!(e.contains("more compute than allowed"), "{e}");
     }
 }
