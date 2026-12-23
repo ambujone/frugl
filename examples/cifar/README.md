@@ -18,8 +18,9 @@ same computer:
 | frugl, right of 10,000 test photos | 7,148 | 7,056 | 7,232 |
 | PyTorch 2.15.0, right of 10,000 test photos | 7,146 | 7,084 | 7,301 |
 
-PyTorch trains it faster: a run took it about two thirds of the time of frugl, which
-multiplies its matrices with OpenBLAS here.
+With frugl 0.5.13 a run in PyTorch took about two thirds of the time of frugl, which
+multiplied its matrices with OpenBLAS here. Later versions train it faster on an
+x86-64 CPU under Linux.
 
 Each side draws its own random weights and batches from the seed. From the same weights
 and on the same batch both give the same losses: a
