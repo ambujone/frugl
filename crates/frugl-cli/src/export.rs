@@ -126,10 +126,18 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     if gguf {
         let model = model.ok_or_else(|| {
             let option = if ollama { "--ollama" } else { "--gguf" };
+            let nothing = m.train.as_ref().is_some_and(|t| t.checkpoint.is_none());
+            let folder = match nothing {
+                true => {
+                    ". The model of `frugl new --job tiny` has no such names. To give it to \
+                         someone send its whole folder"
+                }
+                false => "",
+            };
             format!(
                 "{option} writes the model of `model ... from FILE`, so the file needs only its \
                  tensors: the params must all be named with `from`, or LoRA ones merged with \
-                 --merge-lora"
+                 --merge-lora{folder}"
             )
         })?;
         let modelfile = modelfile.as_deref().map(|path| {
