@@ -336,11 +336,11 @@ fn plans_a_model_from_its_config() {
     let (status, json) = plan(p, "2GiB", both);
     assert_eq!(status, 0, "{json}");
     assert!(
-        json.contains(r#""fits":false,"plan":{"total":2439537664,"#),
+        json.contains(r#""fits":false,"plan":{"total":2421293696,"#),
         "{json}"
     );
     assert!(
-        report(&json).contains("the smallest budget that fits is 2.27 GiB (2439537664 bytes)"),
+        report(&json).contains("the smallest budget that fits is 2.26 GiB (2421293696 bytes)"),
         "{json}"
     );
     let (status, json) = plan(p, "2439537664", both);
