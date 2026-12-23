@@ -540,6 +540,28 @@ mod tests {
         }
     }
 
+    /// A request with the schema of the last one starts its reply anew.
+    #[test]
+    fn a_guide_starts_again_for_the_next_reply() {
+        let tk = tokenizer();
+        let shape = Shape {
+            schema: Some(json(r#"{"type": "boolean"}"#)),
+            ..Shape::default()
+        };
+        let pieces = Arc::new(Pieces::new(&tk));
+        let new = || {
+            let guide = Guide::new(&Template::Qwen3, &[], &shape, &pieces);
+            guide.unwrap().unwrap()
+        };
+        let mut last = new();
+        for k in tk.encoder().encode("true").unwrap() {
+            last.push(k);
+        }
+        let row = vec![0.0; tk.len()];
+        let want = new().keep(&row, &tk.stops, 9);
+        assert_eq!(new().or_last(Some(last)).keep(&row, &tk.stops, 9), want);
+    }
+
     /// A number that ends with the last token that fits is one, even if the
     /// model wants to go on.
     #[test]

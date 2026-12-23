@@ -3412,6 +3412,16 @@ mod tests {
             let e = Tokenizer::parse_json(good.replacen(from, to, 1).as_bytes()).unwrap_err();
             assert!(e.contains(want), "{e}");
         }
+        // Text after an added token is not the first, whichever text the
+        // token matches.
+        let raw = Tokenizer::parse_json(metaspace.as_bytes()).unwrap();
+        let normalized = metaspace.replace(r#""normalized": false"#, r#""normalized": true"#);
+        assert_ne!(normalized, metaspace);
+        let normalized = Tokenizer::parse_json(normalized.as_bytes()).unwrap();
+        for text in ["</s>a b", "a</s>b</s>"] {
+            let encode = |tk: &Tokenizer| tk.encoder().encode(text);
+            assert_eq!(encode(&normalized), encode(&raw), "{text}");
+        }
         // Older files say `add_prefix_space` and leave out `split`, which
         // then splits.
         let old = metaspace.replacen(
