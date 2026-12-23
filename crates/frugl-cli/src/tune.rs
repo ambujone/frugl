@@ -74,10 +74,18 @@ pub fn template(path: &Path) -> Result<(Tokenizer, Template), String> {
 /// The tokens of the row of each of `chats` with the chat template of the tokenizer at
 /// `path`.
 pub fn lengths(path: &Path, chats: &[Conversation]) -> Result<Vec<usize>, String> {
+    each_length(path, chats)?.into_iter().collect()
+}
+
+/// As [`lengths`], or why the model cannot read a chat.
+pub fn each_length(
+    path: &Path,
+    chats: &[Conversation],
+) -> Result<Vec<Result<usize, String>>, String> {
     let (tk, template) = template(path)?;
-    (chats.iter())
+    Ok((chats.iter())
         .map(|c| Ok(template.row_tokens(&tk, &c.messages, &c.tools)?.0.len()))
-        .collect()
+        .collect())
 }
 
 /// A row of T tokens trains on T + 1, as each is guessed from those
