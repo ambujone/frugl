@@ -72,6 +72,17 @@ frugl app
 
 You see the answers before and after the training and then you talk to your AI.
 
+In the terminal the same file takes one command. It checks your rows and prints the
+commands to train, score and ask:
+
+```
+frugl new tickets.csv --job labels -o tickets
+```
+
+`labels` sorts each text into one of your categories. `fields` pulls the fields out of
+texts such as invoices and `answers` learns questions with answers or chats.
+[The guide](docs/guide.md#from-a-data-file-to-a-model) says what each file needs.
+
 ### Make an AI from nothing in 40 seconds
 
 It learns your questions and answers on your computer and there is no model to
