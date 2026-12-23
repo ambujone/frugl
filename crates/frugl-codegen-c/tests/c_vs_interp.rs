@@ -456,6 +456,17 @@ fn an_updated_param_is_an_output_too() {
     same_bits_each_step("new_param", &text::parse(src).unwrap(), 3, &[]);
 }
 
+/// The step function cannot take a word of C, two equal names or one of its
+/// own names, such as `in_`.
+#[test]
+fn inputs_that_need_another_name_in_c() {
+    let src = "input int: f32[2]\ninput in_: f32[2]\ninput a.b: f32[2]\ninput a_b: f32[2]\n\
+        %i = input(int) : f32[2]\n%x = input(in_) : f32[2]\n%a = input(a.b) : f32[2]\n\
+        %b = input(a_b) : f32[2]\n%p = div(%i, %x) : f32[2]\n%q = sub(%a, %b) : f32[2]\n\
+        %y = mul(%p, %q) : f32[2]\noutput y = %y\n";
+    same_bits_each_step("input_names", &text::parse(src).unwrap(), 1, &[]);
+}
+
 /// A pad of a scalar, the gradient of a slice of one, is the scalar.
 #[test]
 fn pad_of_a_scalar() {
