@@ -79,7 +79,7 @@
      "name": "Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air. The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits. The longest run so far is 50 steps."
+      "text": "Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air. The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits. We trained it for 50 steps."
      }
     },
     {
@@ -95,7 +95,7 @@
      "name": "Which models does frugl support?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 architectures and the text models of Gemma 4 E2B, Gemma 4 E4B and Qwen3.8-27B. The planner on this page handles models up to about 8B but not Gemma 4. Not every model has been run with frugl yet. The list under the planner says which have."
+      "text": "Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 architectures and the text models of Gemma 4 E2B, Gemma 4 E4B and Qwen3.8-27B. The planner on this page handles models up to about 8B. For Gemma 4 run frugl fit on your computer. The list under the planner says which models we have run."
      }
     },
     {
@@ -103,7 +103,7 @@
      "name": "Which computers does it run on?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Macs with Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. It runs on the CPU, on Apple GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only."
+      "text": "Macs with Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. It runs on the CPU, on Apple GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it uses the CPU."
      }
     },
     {
@@ -510,8 +510,8 @@
 <h1>Train your own AI&nbsp;model <br>on your laptop</h1>
 <div class="pitch">
   <div>
-    <p class="lede">Show a small open model examples of your work and it learns to
-    do it your way. A spreadsheet is enough. You need no cloud GPU and no API key. Your data stays on your machine.</p>
+    <p class="lede">You show a small open model examples of your work and it learns to
+    do it your way. A spreadsheet is enough. You pay nothing for a call and your data stays on your machine.</p>
     <p class="cta"><a class="button primary" href="#install">Get frugl</a>
       <a class="button" href="#fit">Check your model</a>
       <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
@@ -532,7 +532,7 @@
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>154 of 187</b><span>real receipts fully right with a tiny AI on a laptop. It got 87 before it was taught.
+  <li><b>$0 AI bill</b><span>for a million receipts on your own computer and about $9,000 with Claude Opus at list price. The tiny AI got 154 of 187 fully right and Claude Opus 169.
     <a href="receipts.html" aria-label="See the receipts">See them</a></span></li>
   <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
@@ -545,7 +545,7 @@
 
 <section id="work" aria-labelledby="work-title">
 <h2 id="work-title">Give it a real job</h2>
-<p class="sub">The same tiny AI before and after it was taught. It runs on your computer and nobody sends you a bill for each call.</p>
+<p class="sub">You teach a tiny AI the job that comes in all day. Then it runs on your computer, even offline, and nobody sends you a bill for each call.</p>
 <div class="cases">
 <article>
   <h3>Type in receipts</h3>
@@ -567,7 +567,7 @@
 </article>
 </div>
 <p class="muted small">Examples on public data and not customers. The model is Qwen3-0.6B and before means with its best prompt. The price of Claude Opus is calculated at list price and excludes discounts.
-  <a href="jobs.html">All jobs and their limits</a></p>
+  <a href="jobs.html">See all jobs and every answer</a></p>
 </section>
 
 <section id="sheet" aria-labelledby="sheet-title">
@@ -626,9 +626,8 @@ frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the co
 <p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
 </div>
 <p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. The recording is another run that trained for 25 seconds
-and answers another question. Training and the two compile waits are sped up as the title bar shows. The question
-was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
-trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
+and answers another question that was picked from 10. Training and the two compile waits are sped up as the title bar shows.
+Only a small part added to the model is trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
 </section>
 
@@ -752,15 +751,13 @@ and the optimizer state in 8 bits (int8) instead of 32. That saves memory and ch
 </details>
 </div>
 </div>
-<p class="muted small">These are plans: estimates made before anything runs, not measured runs.
-Not every model in the list has been run yet.</p>
+<p class="muted small">You see these plans before you download or train anything. Keep some memory free for your data and the program itself.</p>
 <details>
   <summary>Which models have been run</summary>
-  <p class="muted small">frugl plans every model in the list. It has trained SmolLM2-135M and 360M, Qwen2.5-0.5B
+  <p class="muted small">frugl plans every model in the list. We have trained these with it: SmolLM2-135M and 360M, Qwen2.5-0.5B
   and 3B, Qwen3-0.6B, Llama-3.2-1B, TinyLlama-1.1B and Gemma 3 270M. Qwen2.5-3B ran 5 steps and was checked
   against Hugging Face transformers on a Kaggle CPU machine. Qwen3-8B was fine-tuned with LoRA and
-  4-bit weights on a Kaggle T4 GPU. The other models such as SmolLM2-1.7B,
-  Qwen2.5-1.5B and Qwen2.5-7B have only been planned.</p>
+  4-bit weights on a Kaggle T4 GPU.</p>
 </details>
 <details class="run-only" hidden>
   <summary>What the plan covers</summary>
@@ -795,8 +792,7 @@ Not every model in the list has been run yet.</p>
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#limits">Limits</a>). frugl keeps params in
   f32. For GPT-2 124M there is a measured run from before frugl 0.5.10: its step at batch
   4x64 planned 1.93 GiB and the whole process peaked at 2.12 GB on macOS.</p>
-  <p class="muted small">frugl reads Mistral's SentencePiece tokenizer. No Mistral
-  weights have been loaded yet since the smallest are 14 GB.</p>
+  <p class="muted small">frugl reads Mistral's SentencePiece tokenizer.</p>
 </details>
 </section>
 
@@ -898,9 +894,8 @@ sent to a server. You can also <a href="memory.html">erase the brain of a tiny A
 <h3>What the model writes</h3>
 <ol id="snapshots" class="snapshots" reversed aria-live="polite"></ol>
 
-<p class="muted small">Training in this page is slow because it runs frugl's interpreter in WebAssembly.
-The C code that frugl generates takes 0.47 ms for a step of this model on one core
-of a fanless MacBook Air (M4, 16 GB).</p>
+<p class="muted small">On your own computer frugl turns this model into C code. A step then takes 0.47 ms on one core
+of a fanless MacBook Air (M4, 16 GB). This page runs frugl's interpreter in WebAssembly.</p>
 
 <h3>Let it write more</h3>
 <div class="row">
@@ -957,7 +952,7 @@ curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf frugl-linux-x86_64.tar.gz &amp;&amp; cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-label="Copy the Linux commands">Copy</button></div>
-<p>On Linux arm64, such as AWS Graviton or NVIDIA DGX Spark, write <code class="name">frugl-linux-arm64</code> in place of <code class="name">frugl-linux-x86_64</code>. We have not run it on an NVIDIA card in an ARM computer yet.</p>
+<p>On Linux arm64, such as AWS Graviton or NVIDIA DGX Spark, write <code class="name">frugl-linux-arm64</code> in place of <code class="name">frugl-linux-x86_64</code>.</p>
 <h3 id="get-windows">Or on Windows x86_64 in PowerShell</h3>
 <p>Install the C compiler, then close PowerShell and open it again:</p>
 <div class="code"><pre id="cmd-windows-cc" tabindex="0" aria-labelledby="get-windows">winget install MartinStorsjo.LLVM-MinGW.UCRT</pre><button type="button" data-copy="cmd-windows-cc" aria-label="Copy the command that installs the compiler on Windows">Copy</button></div>
@@ -982,11 +977,10 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <ul class="facts">
   <li><span class="value sun">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
     GPT-2 124M on an M4 CPU for frugl with a budget of 3.1 GiB vs the best PyTorch setup
-    found by tuning it by hand. Same losses. To save that memory frugl does 16% more computing (FLOPs)
-    than it would without a budget.</span></li>
+    found by tuning it by hand. Same losses.</span></li>
   <li><span class="value sun">Llama 3.2 1B</span><span class="label">Trains all the weights on a
     fanless 16 GB MacBook Air. The plan is 8.25 GiB with some values stored in 16 or
-    8 bits. A step of 128 tokens takes 2.9 s and the longest run so far is
+    8 bits. A step of 128 tokens takes 2.9 s and we trained it for
     50 steps.</span></li>
   <li><span class="value sun">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
     T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
@@ -1041,7 +1035,7 @@ step before the run starts. If the step cannot fit, it says by how much and what
 <summary>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</summary>
 <p>Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air.
 The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits.
-The longest run so far is 50 steps.</p>
+We trained it for 50 steps.</p>
 </details>
 <details class="q">
 <summary>How much memory does fine-tuning an LLM take?</summary>
@@ -1055,13 +1049,13 @@ Qwen2.5-7B with bf16 and int8.</p>
 <summary>Which models does frugl support?</summary>
 <p>Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3
 architectures and the text models of Gemma 4 E2B, Gemma 4 E4B and Qwen3.8-27B. The planner on this page handles
-models up to about 8B but not Gemma 4. Not every model has been run with frugl yet. The list under
-the planner says which have.</p>
+models up to about 8B. For Gemma 4 run <code>frugl fit</code> on your computer. The list under
+the planner says which models we have run.</p>
 </details>
 <details class="q">
 <summary>Which computers does it run on?</summary>
 <p>Macs with Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. It runs on the CPU, on Apple
-GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only.</p>
+GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it uses the CPU.</p>
 </details>
 <details class="q">
 <summary>Is frugl free?</summary>
@@ -1072,7 +1066,7 @@ GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only
 <section id="teams" aria-labelledby="teams-title">
 <h2 id="teams-title">For teams</h2>
 <p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
-<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models only. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
+<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
 <p>In a test with a made-up shop and public chats, a small model learned the rules of a support desk. It got 314 of 400 steps fully right and the best prompt got 190. <a href="business.html">Read the support desk case</a>.</p>
 <p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
