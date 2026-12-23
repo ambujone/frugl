@@ -1657,7 +1657,18 @@ fn syntax_from_python() {
             ", b",
             "`let` takes one name, write a line for each value",
         ),
-        (f("return x, x;"), ", x;", "a function returns one value"),
+        (
+            f("return x, x;"),
+            ", x;",
+            "a function returns one value, call it once for each value, as in \
+             `let q = rotate(q, c, s);` and `let k = rotate(k, c, s);`",
+        ),
+        (
+            "fn norm(x: f32[2, 3], eps: f32 = 1e-6) -> f32[2, 3] { return x * eps; }".into(),
+            "= 1e-6",
+            "a parameter of a function has no default, write `const EPS = 1e-6;` above it \
+             and pass that, or pass `eps` in each call",
+        ),
         (
             f("y = tanh(x); return y;"),
             "y =",
