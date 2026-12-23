@@ -224,19 +224,13 @@
   .hero .button { min-height: 52px; padding: 10px 24px; font-size: 18px; border-radius: 12px; }
   .hero .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
   figure { margin: 0; min-width: 0; overflow: hidden; }
-  .blocks { display: flex; gap: 4px; position: relative; }
-  .blocks i { display: block; flex: none; border-radius: 8px; }
-  .blocks i:nth-of-type(1) { background: var(--s1); }
-  .blocks i:nth-of-type(2) { background: var(--s2); }
-  .blocks i:nth-of-type(3) { background: var(--s3); }
-  .before i { height: 44px; opacity: 0.38; }
-  .before b { position: absolute; left: 14px; top: 0; line-height: 44px; font-size: 20px; font-weight: 700; }
-  .before b + b { left: calc(28.71% + 18px); font-weight: 600; }
-  .after { margin-top: 8px; align-items: center; }
-  .after i { height: 92px; }
-  .after .mark-line { width: 5px; height: 112px; border-radius: 3px; background: var(--fg); flex: none; margin-left: 2px; }
-  .after b { font-size: clamp(30px, 4.4vw, 50px); font-weight: 800; letter-spacing: -0.04em; line-height: 1; margin-left: 12px; white-space: nowrap; }
-  .after small { display: block; font-size: 16px; font-weight: 600; letter-spacing: 0; margin-top: 8px; }
+  .bill { display: grid; gap: 10px; }
+  .bill > div { display: flex; align-items: center; gap: 16px; min-height: 92px; border-radius: 12px; }
+  .bill b { font-size: clamp(34px, 5vw, 58px); font-weight: 800; letter-spacing: -0.04em; line-height: 1; }
+  .bill span { font-size: 18px; font-weight: 600; line-height: 1.25; }
+  .bill .rent { background: var(--s2); color: #0f0f11; padding: 0 20px; }
+  .bill .own { border-left: 6px solid var(--s3); border-radius: 3px; padding-left: 16px; }
+  .bill .own b { font-size: clamp(52px, 8vw, 96px); }
   figcaption { font-size: 14px; line-height: 1.45; color: var(--muted); margin-top: 10px; }
   .numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 32px; list-style: none; margin: clamp(16px, 3vh, 28px) 0 0; padding: 0; }
   .numbers li { border-top: 1px solid var(--line); padding-top: 14px; }
@@ -245,11 +239,9 @@
   .numbers a, .name { white-space: nowrap; }
   @media (prefers-reduced-motion: no-preference) {
     html { scroll-behavior: smooth; }
-    .play .after i:nth-of-type(2) { animation: shrink-state 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
-    .play .after i:nth-of-type(3) { animation: shrink-temp 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
-    .play .after b { animation: appear 0.5s 1.4s backwards; }
-    @keyframes shrink-state { from { width: 57.4%; } }
-    @keyframes shrink-temp { from { width: 9.9%; } }
+    .play .rent { animation: grow-bill 1.1s 0.3s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
+    .play .own b { animation: appear 0.5s 1.4s backwards; }
+    @keyframes grow-bill { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
     @keyframes appear { from { opacity: 0; } }
     .part, .excess { transition: left var(--move), width var(--move); }
     .chart, .layers, .stats, #fit-result, #run-result { transition: opacity 0.15s; }
@@ -443,14 +435,9 @@
     .lede { font-size: 16px; }
     .cta { gap: 10px; margin-top: 14px; }
     .hero .button { flex: 1 1 auto; min-height: 48px; padding: 8px 14px; font-size: 16px; }
-    .before i { height: 26px; }
-    .before b { font-size: 14px; line-height: 26px; left: 10px; }
-    .before b + b { left: calc(28.71% + 14px); }
-    .after { margin-top: 4px; }
-    .after i { height: 52px; }
-    .after .mark-line { height: 64px; width: 4px; margin-left: 0; }
-    .after b { margin-left: 6px; font-size: clamp(22px, 7vw, 38px); }
-    .after small { font-size: 13px; margin-top: 4px; }
+    .bill { gap: 8px; }
+    .bill > div { min-height: 60px; gap: 12px; }
+    .bill span { font-size: 14px; }
     figcaption { font-size: 12.5px; margin-top: 6px; }
     .numbers { grid-template-columns: 1fr; gap: 8px; margin-top: 14px; }
     .numbers li { display: grid; grid-template-columns: 136px 1fr; gap: 10px; align-items: center; padding-top: 8px; }
@@ -513,7 +500,7 @@
     <p class="lede">You show a small open model examples of your work and it learns to
     do it your way. A spreadsheet is enough. You pay nothing for a call and your data stays on your machine.</p>
     <p class="cta"><a class="button primary" href="#install">Get frugl</a>
-      <a class="button" href="#fit">Check your model</a>
+      <a class="button" href="teach.html">Teach one in your browser</a>
       <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
   </div>
   <figure>
@@ -521,19 +508,17 @@
       // A page that is not on screen shows the finished picture.
       if (document.visibilityState === "visible") document.currentScript.parentElement.classList.add("play");
     </script>
-    <div role="img" aria-label="The memory of one training step of Llama 3.2 1B. As written it plans 15.40 GiB. frugl's plan is 8.25 GiB.">
-      <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>without savings</b></div>
-      <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>46% less with frugl</small></b></div>
+    <div class="bill">
+      <div class="rent"><b>$9,000</b><span>to read a million receipts with Claude Opus</span></div>
+      <div class="own"><b>$0</b><span>with a tiny AI that you own</span></div>
     </div>
-    <figcaption>Memory planned for one step of training all of Llama 3.2 1B on a 16 GB MacBook Air.
-      frugl saves most of it by storing some numbers in 8 bits and not 32.
-      This is the plan of the run on the laptop. frugl now plans 15.24 and 8.18&nbsp;GiB.
-      <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></figcaption>
+    <figcaption>The AI bill at list price without discounts. Your computer and its power are not counted. Of 187 real receipts the tiny AI got 154 fully right and Claude Opus 169.
+      <a href="receipts.html">Check every answer yourself</a></figcaption>
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>$0 AI bill</b><span>for a million receipts on your own computer and about $9,000 with Claude Opus at list price. The tiny AI got 154 of 187 fully right and Claude Opus 169.
-    <a href="receipts.html" aria-label="See the receipts">See them</a></span></li>
+  <li><b>46% less</b><span>memory planned for one step of training all of <span class="name">Llama 3.2 1B</span> on a 16 GB MacBook Air: 8.25&nbsp;GiB and not 15.40.
+    <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></span></li>
   <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
@@ -934,6 +919,10 @@ above shows when it plans the tiny GPT.</p>
 <code class="name">xcode-select --install</code> on macOS or
 <code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.
 <a href="#get-windows" onclick="document.querySelector('.ways').open = true">Windows</a> has its own steps below.</p>
+<h3 id="get-agent">Let your coding agent do it</h3>
+<p>Paste this into Claude Code, Codex, Cursor or another coding agent. Your questions and answers sit in <code>questions.csv</code>.</p>
+<div class="code"><pre id="cmd-agent" tabindex="0" aria-labelledby="get-agent">Set up frugl from https://github.com/ambujone/frugl and read its skill.
+Then make me a small AI that answers the questions in questions.csv.</pre><button type="button" data-copy="cmd-agent" aria-label="Copy the text for your coding agent">Copy</button></div>
 <h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64</h3>
 <div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
 mkdir frugl-try &amp;&amp; cd frugl-try
