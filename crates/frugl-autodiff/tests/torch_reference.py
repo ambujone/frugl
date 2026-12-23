@@ -76,11 +76,7 @@ def node(op, a, at, dtype, shape):
         case "softmax":
             return a[0].softmax(-1)
         case "max" | "min":
-            # The first operand gets the whole gradient of a tie, where
-            # PyTorch's own `fmax` and `fmin` give each of them half.
-            x, z = a
-            first = x >= z if op == "max" else x <= z
-            return torch.where(first | z.isnan(), x, z)
+            return getattr(torch, "f" + op)(*a)
         case "cast":
             return a[0].to(DTYPES[dtype])
         case "reshape":

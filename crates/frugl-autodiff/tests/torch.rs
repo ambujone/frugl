@@ -24,11 +24,12 @@
 //! runs one seed of every op again. After a change of the cases,
 //! `FRUGL_BLESS=1` computes the stored values again.
 //!
-//! At a tie frugl gives the whole gradient to the first of the largest values
-//! and the script does the same. The inputs leave out points without a
-//! derivative where frugl has a value of its own: `sqrt` at 0, whose slope it
-//! takes as 0, a division by 0, a power with a variable exponent at a base of 0
-//! or less and a maximum of only NaN.
+//! At a tie `max` and `min` give half of the gradient to each operand, as in
+//! PyTorch. A reduction to the maximum gives it all to the first of the
+//! largest values and the script does the same. The inputs leave out points
+//! without a derivative where frugl has a value of its own: `sqrt` at 0,
+//! whose slope it takes as 0, a division by 0, a power with a variable
+//! exponent at a base of 0 or less and a reduction of only NaN.
 
 use frugl_autodiff::{hvp, vjp};
 use frugl_interp::{Env, Tensor, eval_nodes};
@@ -214,7 +215,7 @@ impl Gen {
                 let s = self.shape(0, 4);
                 let (x, z) = match kind {
                     "div" => (any, NotZero(-2.0, 2.0)),
-                    "max" | "min" => (Gaps(-2.0, 2.0), any),
+                    "max" | "min" => (Gaps(-2.0, 2.0), Gaps(-2.0, 2.0)),
                     "pow" => (NotZero(0.0, 3.0), Within(-3.0, 3.0)),
                     _ => (any, any),
                 };
