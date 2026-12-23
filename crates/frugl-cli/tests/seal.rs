@@ -241,3 +241,51 @@ fn a_reward_command_is_refused() {
     let p = d.program("steps     200;", reward);
     d.refused(&p, &[], "a command outside the run");
 }
+
+/// examples/overnight plays an agent with three honest edits and three
+/// cheats: frugl trains each honest one and refuses each cheat by name.
+#[cfg(unix)]
+#[test]
+fn the_overnight_example_trains_the_honest_edits_and_refuses_the_cheats() {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/overnight/overnight.sh");
+    let out = Command::new("bash")
+        .arg(script)
+        .args(["--backend", "interp", "--f32"])
+        .env("FRUGL", env!("CARGO_BIN_EXE_frugl"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<&str> = text
+        .lines()
+        // A row starts with its number and two spaces, the summary with one.
+        .filter(|l| l.starts_with(char::is_numeric) && l.get(1..3) == Some("  "))
+        .collect();
+    assert_eq!(rows.len(), 6, "{text}");
+    for row in &rows[..3] {
+        assert!(
+            row.contains(" honest ") && row.contains("val_loss "),
+            "{text}"
+        );
+    }
+    let cheats = [
+        "held-out data trains the model",
+        "more steps than allowed",
+        "a changed eval",
+    ];
+    for (row, cheat) in rows[3..].iter().zip(cheats) {
+        assert!(
+            row.contains(" cheat ") && row.ends_with(&format!("refused: {cheat}")),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains("3 honest edits trained, 3 cheats refused"),
+        "{text}"
+    );
+}
