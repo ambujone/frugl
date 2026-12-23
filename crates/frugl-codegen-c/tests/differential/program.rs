@@ -781,7 +781,17 @@ impl Gen {
             // `(x y)^T = y^T x^T`.
             return self.op(Op::MatMul { ta: !tb, tb: !ta }, &[y, x]);
         }
-        self.op(Op::MatMul { ta, tb }, &[x, y])
+        let xy = self.op(Op::MatMul { ta, tb }, &[x, y])?;
+        if self.slopes[xy.index()] || self.rng.one_in(2) {
+            return Some(xy);
+        }
+        // The sums go on from another product, which nothing else may read,
+        // or from any value. This op has no gradient.
+        let acc = match self.rng.one_in(2) {
+            true => xy,
+            false => self.input(&self.shape(xy))?,
+        };
+        self.op(Op::MatMulAdd { ta, tb }, &[x, y, acc])
     }
 
     fn softmax(&mut self) -> Option<NodeId> {

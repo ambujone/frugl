@@ -1,0 +1,44 @@
+// Products whose sums go on from another value. `cut` adds the rows of `whole`
+// in three pieces, each in the buffer of the one before. The others start
+// from a copy: of an input, of a value that is also an output and of a view.
+// The last has a batch.
+param a: f32[40,7] = normal(1.0)
+param b: f32[40,9] = normal(1.0)
+param d: f32[2,7,40] = normal(1.0)
+input c: f32[7,9]
+
+%a = param(a) : f32[40,7]
+%b = param(b) : f32[40,9]
+%c = input(c) : f32[7,9]
+%d = param(d) : f32[2,7,40]
+%whole = matmul(%a, %b, ta) : f32[7,9]
+%a0 = slice(%a, start=[0,0], end=[16,7]) : f32[16,7]
+%b0 = slice(%b, start=[0,0], end=[16,9]) : f32[16,9]
+%a1 = slice(%a, start=[16,0], end=[32,7]) : f32[16,7]
+%b1 = slice(%b, start=[16,0], end=[32,9]) : f32[16,9]
+%a2 = slice(%a, start=[32,0], end=[40,7]) : f32[8,7]
+%b2 = slice(%b, start=[32,0], end=[40,9]) : f32[8,9]
+%s0 = matmul(%a0, %b0, ta) : f32[7,9]
+%s1 = matmul_add(%a1, %b1, %s0, ta) : f32[7,9]
+%s2 = matmul_add(%a2, %b2, %s1, ta) : f32[7,9]
+%p0 = matmul(%a0, %b0, ta) : f32[7,9]
+%p1 = matmul(%a1, %b1, ta) : f32[7,9]
+%p2 = matmul(%a2, %b2, ta) : f32[7,9]
+%p01 = add(%p0, %p1) : f32[7,9]
+%added = add(%p01, %p2) : f32[7,9]
+%m0 = matmul_add(%a, %b, %c, ta) : f32[7,9]
+%m1 = matmul_add(%a, %b, %m0, ta) : f32[7,9]
+%k = matmul(%a, %b, ta) : f32[7,9]
+%r = reshape(%k) : f32[7,9]
+%m2 = matmul_add(%a, %b, %r, ta) : f32[7,9]
+%n0 = matmul(%d, %b) : f32[2,7,9]
+%n1 = matmul_add(%d, %b, %n0) : f32[2,7,9]
+
+output whole = %whole
+output cut = %s2
+output added = %added
+output m0 = %m0
+output m1 = %m1
+output k = %k
+output m2 = %m2
+output n1 = %n1

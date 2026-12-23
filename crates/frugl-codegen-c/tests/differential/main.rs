@@ -445,7 +445,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let products = built
         .nodes
         .iter()
-        .any(|n| matches!(n.op, Op::MatMul { .. }));
+        .any(|n| matches!(n.op, Op::MatMul { .. } | Op::MatMulAdd { .. }));
     if p.exact
         && products
         && let Some(lib) = BLAS.get_or_init(cblas)

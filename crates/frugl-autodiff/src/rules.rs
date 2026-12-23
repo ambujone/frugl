@@ -30,6 +30,7 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Concat { .. }
         | Op::Reduce { .. }
         | Op::MatMul { .. }
+        | Op::MatMulAdd { .. }
         | Op::DecayMul { .. }
         | Op::DecaySolve { .. }
         | Op::Conv2d { .. }
@@ -173,8 +174,8 @@ pub(crate) fn vjp(
                 out[1] = Some(e.typed(Op::Conv2dWeightBwd { stride }, &[dy, a[0]], &wt));
             }
         }
-        Op::PutAlongAxis { .. } => {
-            return Err("no VJP rule for put_along_axis".into());
+        Op::PutAlongAxis { .. } | Op::MatMulAdd { .. } => {
+            return Err(format!("no VJP rule for {}", n.op.name()));
         }
         Op::SoftmaxBwd => softmax_bwd(e, a[0], a[1], dy, want, &mut out),
         Op::SoftmaxXentBwd { classes } => xent_bwd(e, *classes, a, dy, want, &mut out),

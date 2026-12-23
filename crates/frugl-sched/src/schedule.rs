@@ -2126,7 +2126,7 @@ impl Sched<'_> {
             return self.input(j, id, n, src, sum);
         }
         let g = self.g;
-        let Op::MatMul { ta, tb } = &n.op else {
+        let (Op::MatMul { ta, tb } | Op::MatMulAdd { ta, tb }) = &n.op else {
             unreachable!("only matmuls have a GEMM")
         };
         let ty = &n.ty;
@@ -2331,11 +2331,16 @@ impl Sched<'_> {
 
     /// The buffer that holds the value `v` of node `a`, if `a` made it as a
     /// whole contiguous temp and the node being scheduled is the only reader
-    /// of `a`. That node may then write over it.
+    /// of `a`. That node may then write over it. A `matmul_add` may have made
+    /// it by adding to a buffer that died there.
     fn dying_temp(&self, a: NodeId, v: &Val) -> Option<BufferId> {
         let b = self.whole_temp(v, self.g.ty(a).dtype)?;
-        let made = self.made[a.index()]..self.made[a.index() + 1];
-        (self.uses[a.index()] == 1 && made.contains(&b.0)).then_some(b)
+        let made = |a: NodeId| (self.made[a.index()]..self.made[a.index() + 1]).contains(&b.0);
+        let mut first = a;
+        while !made(first) && matches!(self.g.node(first).op, Op::MatMulAdd { .. }) {
+            first = self.g.node(first).args[2];
+        }
+        (self.uses[a.index()] == 1 && made(first)).then_some(b)
     }
 
     /// The buffer of `v` if it is a whole contiguous temp buffer of
@@ -2604,6 +2609,13 @@ impl Sched<'_> {
                 lb.store(access(out, 0, contiguous(&outer)), acc, false);
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
+            }
+            // The sums go on in the accumulator's buffer, or in a copy of it
+            // if something else reads it.
+            Op::MatMulAdd { .. } => {
+                let acc = (self.dying_temp(n.args[2], &args[2]))
+                    .unwrap_or_else(|| self.materialize(&args[2], ty, &src, "matmul_add"));
+                Val::View(self.matmul(id, n, &src, Some((acc, 1.0))))
             }
             Op::MatMul { .. } => Val::View(match self.joins.place[id.index()] {
                 Some((_, Role::Down | Role::Weight, _)) => self.joined(id, n, &src),

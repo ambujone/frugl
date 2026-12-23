@@ -258,6 +258,12 @@ pub enum Op {
     /// an operand of rank 2 is shared across the other operand's batch.
     /// Accumulation is in f32, in an order fixed as for `Reduce`.
     MatMul { ta: bool, tb: bool },
+    /// Args `(a, b, acc)`: the sums of [`Op::MatMul`] on `(a, b)`, each
+    /// started from the element of `acc`, which has the type of the result,
+    /// instead of 0. A matmul over some of the `K` followed by such ops over
+    /// the rest in order thus gives the bits of one matmul over all of them,
+    /// which an add of the products does not.
+    MatMulAdd { ta: bool, tb: bool },
     /// Args `(a, b, x, g)`, float, same dtype, with `a` and `b` of type
     /// `[..N, T, K]`, `x` `[..N, T, V]` and `g` `[..N, T]`. Result is
     /// `[..N, T, V]`: the product `M x` with the lower triangular matrix
@@ -383,6 +389,7 @@ impl Op {
                 op: ReduceOp::Max, ..
             } => "reduce_max",
             Op::MatMul { .. } => "matmul",
+            Op::MatMulAdd { .. } => "matmul_add",
             Op::DecayMul { .. } => "decay_mul",
             Op::DecaySolve { .. } => "decay_solve",
             Op::Conv2d { .. } => "conv2d",
@@ -431,6 +438,7 @@ impl Op {
             | Op::SoftmaxBwd
             | Op::SoftmaxXent { .. } => 2,
             Op::Where
+            | Op::MatMulAdd { .. }
             | Op::ScatterAdd { acc: true, .. }
             | Op::PutAlongAxis { .. }
             | Op::SoftmaxXentBwd { .. }
