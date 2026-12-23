@@ -794,6 +794,28 @@ output gw = %gw
     }
 }
 
+/// A sum over the leading axes of a product, as the gradient of a norm's
+/// weight is, reads the product's operands in memory order and adds each
+/// element into its column, as it does for a stored value.
+#[test]
+fn column_sums_of_fused_values_read_memory_in_order() {
+    let g = text::parse(
+        "input x: f32[4,3,5]\ninput w: f32[5]\n%x = input(x) : f32[4,3,5]\n\
+         %w = input(w) : f32[5]\n%b = broadcast(%w) : f32[4,3,5]\n\
+         %m = mul(%x, %b) : f32[4,3,5]\n%s = reduce_sum(%m, axes=[0,1]) : f32[5]\n\
+         output s = %s\n",
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    assert_eq!(labels(&p), ["reduce_sum f32[5]"]);
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        panic!("a loop kernel")
+    };
+    assert!(l.outer.is_empty());
+    assert_eq!(l.passes[1].inner, [4, 3, 5]);
+    assert!(l.passes[1].stores[0].accumulate);
+}
+
 fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
