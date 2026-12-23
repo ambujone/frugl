@@ -587,6 +587,46 @@ mod tests {
         }
     }
 
+    /// The `parameters` of a strict tool may be a `$ref` or an `anyOf`, whose
+    /// objects its calls keep to.
+    #[test]
+    fn a_strict_tool_keeps_to_what_its_parameters_refer_to() {
+        let parts = r##""$defs": {
+            "A": {"type": "object", "properties": {"n": {"type": "integer"}, "of": {"enum": ["a", 1]}}, "required": ["n"]},
+            "B": {"type": "object", "properties": {"n": {"type": "boolean"}, "s": {"type": "string"}}, "required": ["n", "s"]}}"##;
+        let tool = |parameters: &str| {
+            [format!(
+                r#"{{"function": {{"name": "f", "strict": true, "parameters": {parameters}}}}}"#
+            )]
+        };
+        let shape = Shape {
+            choice: Choice::Required,
+            ..Shape::default()
+        };
+        for schema in [
+            format!(r##"{{{parts}, "$ref": "#/$defs/A"}}"##),
+            format!(
+                r##"{{{parts}, "anyOf": [{{"$ref": "#/$defs/A"}}, {{"$ref": "#/$defs/B"}}]}}"##
+            ),
+        ] {
+            for template in [Template::Qwen3, Template::Qwen3_5 { json: false }] {
+                for seed in 0..30 {
+                    let (text, _) = reply(&template, &tool(&schema), &shape, 200, seed);
+                    let m = template.read_reply(&text, &tool(&schema)).unwrap();
+                    let arguments = json(&m.tool_calls[0].arguments);
+                    assert!(valid(&arguments, &json(&schema)), "{text}");
+                }
+            }
+        }
+        let pieces = Arc::new(Pieces::new(&tokenizer()));
+        let tools = tool(r#"{"type": "string"}"#);
+        let e = Guide::new(&Template::Qwen3, &tools, &shape, &pieces).unwrap_err();
+        assert_eq!(
+            e,
+            "the tool f: `parameters` must be the schema of an object"
+        );
+    }
+
     /// Tools that are too large for an automaton still get calls that read,
     /// with any arguments. Only a strict one gives an error, and only for
     /// its own size.
