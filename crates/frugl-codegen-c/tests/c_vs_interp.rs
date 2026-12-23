@@ -1980,6 +1980,89 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `exp` gives the interpreter's bits: on NaN, infinities, zeros, the ends
+/// of its range, where the result overflows or becomes subnormal, on random
+/// bit patterns and on values spread over the range.
+#[test]
+fn exp_has_the_interpreters_bits() {
+    if !have_cc() {
+        eprintln!("exp: skipped, no `cc` found");
+        return;
+    }
+    let mut x: Vec<f32> = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0];
+    x.extend([
+        1.0,
+        -1.0,
+        1e-30,
+        -1e-30,
+        f32::MIN_POSITIVE,
+        1e-45,
+        0.5,
+        -0.5,
+    ]);
+    // Around the largest finite result, the first zero and the clamps.
+    for edge in [88.72284_f32, -87.33655, -103.97208, -104.0, 89.0, 0.3465736] {
+        let bits = edge.to_bits();
+        x.extend((bits - 3..=bits + 3).map(f32::from_bits));
+    }
+    let mut rng = Rng(0x00C0_FFEE);
+    x.extend((0..2000).map(|_| f32::from_bits(rng.next() as u32)));
+    x.extend((0..2000).map(|i| -110.0 + 205.0 * i as f32 / 2000.0));
+    let n = x.len();
+    let src = format!(
+        "input x: f32[{n}]\n\
+         %x = input(x) : f32[{n}]\n\
+         %y = exp(%x) : f32[{n}]\n\
+         output y = %y\n"
+    );
+    let g = text::parse(&src).unwrap();
+    let p = schedule(&g).unwrap();
+    let case = Case {
+        name: "exp_bits",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let feed = vec![x.iter().map(|&v| v as f64).collect::<Vec<f64>>()];
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let layout = frugl_plan::plan(&p).layout;
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-exp", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut feed_bytes = Vec::new();
+    push_values(&mut feed_bytes, DType::F32, &feed[0]);
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed_bytes).unwrap();
+    let dump = {
+        let _slot = slot();
+        build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
+    };
+    let got = parse_dump(&p, &dump, 1);
+    assert_eq!((got.len(), got[0].len()), (1, n));
+    for (i, (&cv, &rv)) in got[0].iter().zip(&expect[0].1).enumerate() {
+        let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+        assert!(
+            cb == rb || cv.is_nan() && rv.is_nan(),
+            "exp of {:e}: C {cb:#010x} vs interpreter {rb:#010x}",
+            x[i]
+        );
+    }
+    // NaN, infinity, -infinity, 0 and -0.
+    assert!(got[0][0].is_nan());
+    assert_eq!(got[0][1..5], [f64::INFINITY, 0.0, 1.0, 1.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Storing to bf16 and f16 rounds to nearest, ties to even, and loading
 /// widens exactly, in C as in the interpreter: on ties, values just past a
 /// tie, the largest finite values, infinities, NaN, signed zeros and

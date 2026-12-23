@@ -2365,9 +2365,12 @@ fn vector_flags(windows: bool) -> &'static [&'static str] {
 /// The flags that let the compiler turn the loops of a step into vector
 /// code and keep its results. The math functions then no longer set
 /// `errno`, which nothing reads and which keeps a loop with a square root
-/// scalar. Without `errno` a compiler turns `powf(x, 0.5f)` into a square
-/// root, which can differ from the C library's `powf` in the last bit, so
-/// `powf` stays a call of the library, which the interpreter calls too. At `-O2` GCC only vectorizes a loop that needs no check and
+/// scalar. No operation is taken to raise an exception that a handler
+/// sees, so the compiler may compute both sides of a choice, as vector
+/// code for `frugl_expf` does. Without `errno` a compiler turns
+/// `powf(x, 0.5f)` into a square root, which can differ from the C
+/// library's `powf` in the last bit, so `powf` stays a call of the
+/// library, which the interpreter calls too. At `-O2` GCC only vectorizes a loop that needs no check and
 /// no scalar rest, which leaves out most loops of a step, so it gets the
 /// cost model that `-O3` would give it one step short of. Clang vectorizes
 /// them at `-O2` and does not know GCC's flags.
@@ -2375,12 +2378,18 @@ fn loop_flags(gcc: bool) -> &'static [&'static str] {
     match gcc {
         true => &[
             "-fno-math-errno",
+            "-fno-trapping-math",
             "-fno-builtin-powf",
             "-fno-builtin-pow",
             "-ftree-vectorize",
             "-fvect-cost-model=cheap",
         ],
-        false => &["-fno-math-errno", "-fno-builtin-powf", "-fno-builtin-pow"],
+        false => &[
+            "-fno-math-errno",
+            "-fno-trapping-math",
+            "-fno-builtin-powf",
+            "-fno-builtin-pow",
+        ],
     }
 }
 
@@ -4322,7 +4331,12 @@ mod tests {
 
     #[test]
     fn only_gcc_gets_its_own_vectorizer_flags() {
-        let all = ["-fno-math-errno", "-fno-builtin-powf", "-fno-builtin-pow"];
+        let all = [
+            "-fno-math-errno",
+            "-fno-trapping-math",
+            "-fno-builtin-powf",
+            "-fno-builtin-pow",
+        ];
         assert_eq!(loop_flags(false), all);
         let gcc = loop_flags(true);
         assert!(gcc.contains(&"-fno-math-errno") && gcc.contains(&"-fvect-cost-model=cheap"));

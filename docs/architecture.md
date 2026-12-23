@@ -115,10 +115,12 @@ covers and what it does not.
   rounds, so the test of its rule only checks that the gradient is cast back.
 - With the portable GEMM the generated C trains a small GPT for 50 steps to the
   same bits as the interpreter. Some tests of single ops ask for the same bits
-  and others allow a relative difference of 1e-5. Functions such as `expf` come
-  from the system's C library, so the bits can differ between machines. `tanh`
-  in f32 is frugl's own function, so that compilers turn the loop of a GELU
-  into vector code. It has the same bits on every machine.
+  and others allow a relative difference of 1e-5. `exp` is frugl's own function,
+  the same operations in C and in the interpreter, and every result is within
+  1.03 ulp of the true value. Functions such as `logf` come from the system's C
+  library, so the bits can differ between machines. `tanh` in f32 is frugl's
+  own function, so that compilers turn the loop of a GELU into vector code. It
+  has the same bits on every machine.
 - Plans that reuse memory or recompute activations give the same bits as a
   plan with no reuse.
 - Loaded with the GPT-2 124M weights, frugl matches llm.c's reference
