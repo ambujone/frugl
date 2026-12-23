@@ -197,12 +197,13 @@ that are never live at the same time share memory.
 
 `train.rs` lowers the `train` block to the forward graph and the
 optimizer's `step(p, g, t)` to a template for one scalar param
-(`frugl lower --step` prints it). A step that declares the type of its
-param, as in `step[M, N](p: f32[M, N], g, t)`, is lowered once for each
-type of param it updates. `frugl grad` prints the step of every param.
-Every node keeps its source span, a
+(`frugl lower --step` prints it). Every node keeps its source span, a
 scope path such as `fwd/forward/l1/gelu`, its layer and its phase. Later
 stages use them to name kernels, report memory and group layers.
+
+A step that declares the type of its param, as in
+`step[M, N](p: f32[M, N], g, t)`, is lowered once for each type of param
+it updates. `frugl grad` prints the step of every param.
 
 ## Graph IR
 

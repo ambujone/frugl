@@ -661,11 +661,12 @@ it is can leave it out.
 
 The body is elementwise. The compiler checks it with every value as a
 scalar, so `g[0]` is an error, and so is a reduction such as `sum(g * g)`:
-`step` sees one element at a time and cannot compute a norm. A `step` that
-gives its param a type sees the whole param, as
-[Muon](#optimizers-that-see-the-whole-param) does. To clip by the norm of
-all gradients, use the `clip_grad_norm` clause of the
+`step` sees one element at a time and cannot compute a norm. To clip by
+the norm of all gradients, use the `clip_grad_norm` clause of the
 [train block](#the-train-block). `g` is then the clipped gradient.
+
+A `step` that gives its param a type sees the whole param and can compute
+its norm, as [Muon](#optimizers-that-see-the-whole-param) does.
 
 A value that depends only on `t` and the hyperparameters is computed once
 in a step and shared by all params. That is how a program writes a
@@ -720,17 +721,18 @@ with these lines. The optimizer takes 13 lines.
 - `step[M, N](p: f32[M, N], g, t)` declares shape variables and the type
   of the param as the signature of a [function](#functions) does. `..N`
   works too. The gradient and every state have the type of the param and
-  `t` is an `f32` scalar. Only the param takes a type.
+  `t` is an `f32` scalar.
 - The compiler lowers the body for each type of param that the optimizer
   updates. In the body `M` and `N` are compile-time integers, so
   `1.0 * M / N` is a number and `sqrt(max(1.0, 1.0 * M / N))` is folded.
 - The body may use what a function body may: `@`, `.T`, the reductions,
-  `reshape`, `permute` and loops of a fixed count. `dropout`, `shift`,
-  `concat` and the recurrences are not allowed in any `step`.
+  `reshape`, `permute` and loops of a fixed count.
 - A stacked param such as `qkv_w: f32[L, 3*C, C]` that the model reads one
   layer at a time as `m.qkv_w[l]` is [split](#what-the-planner-sees) into one
   param for each layer. The step then sees one layer, `f32[3*C, C]`.
-- A param whose type the step does not take is an error that names it:
+- `frugl check` builds the step for each param of a group, each layer of
+  a stacked param included. When a param needs another optimizer, it names
+  the param and says what to do:
 
 ```
 muon.frugl:94:94: error: optimizer `Muon` cannot update param `lnf_w` of type f32[32]: argument `p` of `Muon` must have rank 2, got f32[32]
@@ -742,20 +744,11 @@ muon.frugl:77:17: note: parameter declared here as `p: f32[M, N]`
   = note: leave `lnf_w` out of the params of `Muon` to update it with another optimizer
 ```
 
-A stacked param is split when the step is built. The checker takes
-`ln1_w: f32[L, C]` as a matrix. `frugl check` then builds the step and
-reports that it does not take one of the layers, `f32[C]`:
-
-```
-error: muon.frugl: cannot build the training step: optimizer `Muon` has no step for param `ln1_w.0` of type f32[32], only for f32[2,32], f32[96,32], f32[32,32], f32[128,32], f32[32,128]: leave `ln1_w` out of the params of `Muon` to update it with another optimizer
-```
-
-Keller Jordan's Muon turns a matrix that is taller than wide before the
-iterations, so that `x @ x.T` is the smaller product. It computes in bf16.
-This one iterates on the matrix as it is, in f32. The result is
-the same up to rounding, but `x @ x.T` of a tall matrix such as `fc_w`
-costs more. The interpreter, the C backend and the CUDA backend run such a
-step. The Metal backend refuses it for now and says to use another backend.
+This Muon iterates on each matrix as it is, in f32. Keller Jordan's
+version first turns a tall matrix so that `x @ x.T` is the smaller
+product, and computes in bf16. Both give the same update up to rounding.
+The interpreter, the C backend and the CUDA backend run a `step` that sees
+the whole param. On a Mac, train it with `--backend c`.
 
 With the portable GEMM the C step gives the bits of the interpreter. A GEMM
 library such as OpenBLAS adds the products in another order. Newton-Schulz
@@ -916,11 +909,10 @@ value reads it from its own runtime scalar, such as `lr.2` in the second
 group.
 
 **`with OPTIMIZER(ARGS) for PARAMS`** gives some params another optimizer,
-as Muon above. Its arguments are its own and do not mix with those of the
-call. Every runtime hyperparameter of such a group has its own runtime
-scalar, such as `lr.1` in the first group. Its `step` reads the step
-number of the train block's optimizer. Groups of both kinds can follow
-each other, as in `with Muon(lr = 0.02) for fc_w, proj_w with wd = 0 for *_b`.
+as Muon above. It takes its own arguments. Every runtime hyperparameter
+of such a group has its own runtime scalar, such as `lr.1` in the first
+group. Its `step` reads the step number of the train block's optimizer.
+Groups of both kinds can follow each other, as in `with Muon(lr = 0.02) for fc_w, proj_w with wd = 0 for *_b`.
 `frugl check` names the optimizer of such a group:
 
 ```
@@ -1107,7 +1099,6 @@ Data and training:
 - `dropout` is the only random op in the graph. Other randomness is
   limited to initializers, to the choice and order of the training data and to
   the replies that a program with a `reward` clause draws.
-- A `step` that sees the whole param does not run on Metal yet.
 - No learning rate schedule beyond what `step` can compute from `t`.
 - No metrics other than the loss, or the mean reward with a `reward`
   clause. `frugl score` counts right answers after the training, and
