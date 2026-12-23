@@ -72,6 +72,7 @@ pub fn can_score(t: &Trainer, m: &Module) -> bool {
     let test = test.and_then(|i| t.sources.get(i)).map(|s| &s.1);
     match (&t.sources[0].1, test) {
         (Source::Lines(_), _) => true,
+        (Source::Chats(train), _) if train.paired => false,
         (Source::Chats(train), test) => {
             let Some(Source::Chats(asked)) = test.or(Some(&t.sources[0].1)) else {
                 return false;
@@ -126,6 +127,15 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     };
     let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).map(str::to_string);
     let kind = ext(&files.train);
+    if kind.as_deref() == Some("jsonl")
+        && frugl_train::read_conversations(&files.train).is_ok_and(|(_, pairs)| pairs)
+    {
+        return Err(format!(
+            "{} holds preference pairs and no questions with right answers. Look at `val` in \
+             what `frugl train` prints: step 0 is the model before training",
+            files.train.display()
+        ));
+    }
     let wants = match kind.as_deref() {
         Some("jsonl") => "a .jsonl file with a conversation on each line that ends with its answer",
         Some("txt") => "a .txt file like the one that the model learned from",

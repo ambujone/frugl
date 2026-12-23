@@ -128,10 +128,11 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
             }
             if lines.iter().any(|l| l.2.get("preferred_output").is_some()) {
                 return Err(format!(
-                    "{} is a preference (DPO) file: its lines have \"preferred_output\". frugl does \
-                     not learn from preferences. This writes conversations that end with the \
-                     preferred reply:\n  jq -c 'select(.preferred_output) | {{messages: \
-                     (.input.messages + .preferred_output)}}' {} > chats.jsonl",
+                    "{} is a preference (DPO) file: its lines have \"preferred_output\". A job \
+                     learns from conversations and a program of your own trains on the pairs \
+                     with DPO. This writes conversations that end with the preferred reply:\n  \
+                     jq -c 'select(.preferred_output) | {{messages: (.input.messages + \
+                     .preferred_output)}}' {} > chats.jsonl",
                     o.data,
                     shell_arg(&o.data)
                 ));
