@@ -294,6 +294,9 @@ impl ChatModel {
                 return Err(format!("could not compile `{program}`"));
             }
         };
+        if module.train.as_ref().is_some_and(|t| !t.columns.is_empty()) {
+            return Err(frugl_train::NO_TEXT.into());
+        }
         let text = || {
             let train = module.train.as_ref()?;
             let file = o.data.unwrap_or(Path::new(&train.data[0].1));
