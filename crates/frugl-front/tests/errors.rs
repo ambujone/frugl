@@ -721,6 +721,11 @@ fn constants() {
         "`C / NH` is not exact: 770 is not a multiple of 12",
     );
     fails(
+        "const A = (-9223372036854775807 - 1) / -1;",
+        "(-9",
+        "`(-9223372036854775807 - 1) / -1` overflows",
+    );
+    fails(
         "const N = 0;\nfn f(x: f32[N]) -> f32[N] { return x; }",
         "N]) ",
         "dimension `N` is 0, must be at least 1",

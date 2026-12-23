@@ -92,12 +92,6 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
             BinOp::Sub => Int(x.checked_sub(y).ok_or_else(overflow)?),
             BinOp::Mul => Int(x.checked_mul(y).ok_or_else(overflow)?),
             BinOp::Div if y == 0 => return Err(format!("`{lhs} / {rhs}` divides by zero")),
-            BinOp::Div if x % y != 0 => {
-                return Err(format!(
-                    "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}, pick numbers \
-                     that divide, or write `floor({lhs} / {rhs})` to round down"
-                ));
-            }
             BinOp::Rem if y == 0 => return Err(format!("`{lhs} % {rhs}` divides by zero")),
             BinOp::Rem => {
                 let r = x.checked_rem(y).ok_or_else(overflow)?;
@@ -108,7 +102,17 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
                     r
                 })
             }
-            BinOp::Div => Int(x / y),
+            // The least integer over -1 overflows.
+            BinOp::Div => match (x.checked_rem(y), x.checked_div(y)) {
+                (Some(0), Some(q)) => Int(q),
+                (Some(_), _) => {
+                    return Err(format!(
+                        "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}, pick numbers \
+                         that divide, or write `floor({lhs} / {rhs})` to round down"
+                    ));
+                }
+                (None, _) => return Err(overflow()),
+            },
             BinOp::Pow if y >= 0 => Int(u32::try_from(y)
                 .ok()
                 .and_then(|y| x.checked_pow(y))
