@@ -1,8 +1,9 @@
 """Prints the losses that tests/autoresearch.rs compares frugl with.
 
-It runs the model of autoresearch's train.py as it is, in float64, from the
-same weights on one fixed batch, and trains it with the optimizers of
-examples/autoresearch. Get autoresearch first:
+It runs the model code of autoresearch's train.py in float64, with the
+changes below, from the same weights on one fixed batch. It trains it with
+the optimizers of examples/autoresearch and not with the MuonAdamW of
+train.py. Get autoresearch first:
 
     git clone https://github.com/karpathy/autoresearch
     python crates/frugl-train/tests/autoresearch_reference.py autoresearch/train.py
@@ -90,8 +91,8 @@ with torch.no_grad():
 
 # The groups of the optimizer clause: lr, b1 and the params.
 adam = [
-    (0.014, 0.8, [model.lm_head.weight]),
-    (2.08, 0.8, params[0] + params[4]),
+    (0.004 * math.sqrt(768.0 / C), 0.8, [model.lm_head.weight]),
+    (0.6 * math.sqrt(768.0 / C), 0.8, params[0] + params[4]),
     (0.005, 0.8, [model.resid_lambdas]),
     (0.5, 0.96, [model.x0_lambdas]),
 ]
