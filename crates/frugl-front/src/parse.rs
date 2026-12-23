@@ -31,9 +31,10 @@ pub const RESERVED: [&str; 13] = [
 ];
 
 /// The words that start a clause of a `train` block.
-const CLAUSES: [&str; 14] = [
+const CLAUSES: [&str; 15] = [
     "model",
     "data",
+    "batch",
     "loss",
     "optimizer",
     "freeze",
@@ -829,6 +830,7 @@ impl Parser {
         if self.is("=") && CLAUSES.contains(&kind.as_str()) {
             let msg = match kind.as_str() {
                 "data" => "name the data, as in `data train = tokens(\"file\", B, T);`".into(),
+                "batch" => "name the columns, as in `batch x: f32[B, 8], y: f32[B];`".into(),
                 _ => format!("`{kind}` takes no `=`, its value comes right after it"),
             };
             return Err(Diagnostic::new(self.span(), msg));
@@ -854,6 +856,18 @@ impl Parser {
                     }
                 }
                 ClauseKind::Data(v)
+            }
+            "batch" => {
+                let mut v = Vec::new();
+                loop {
+                    let name = self.ident()?;
+                    self.expect(":")?;
+                    v.push((name, self.ty()?));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                ClauseKind::Batch(v)
             }
             "loss" => ClauseKind::Loss(self.expr()?),
             "optimizer" => {

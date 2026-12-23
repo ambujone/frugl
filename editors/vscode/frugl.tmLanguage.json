@@ -27,7 +27,7 @@
     },
     {
       "name": "keyword.other.clause.frugl",
-      "match": "^\\s*(model|data|loss|optimizer|freeze|clip_grad_norm|accumulate|steps|eval|budget|allow|store|reward|sample)\\b(?=\\s+[\\w\"*])"
+      "match": "^\\s*(model|data|batch|loss|optimizer|freeze|clip_grad_norm|accumulate|steps|eval|budget|allow|store|reward|sample)\\b(?=\\s+[\\w\"*])"
     },
     { "name": "keyword.control.frugl", "match": "\\b(for|in|return|if|else)\\b" },
     { "name": "keyword.operator.word.frugl", "match": "\\b(and|or|not)\\b" },

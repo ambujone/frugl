@@ -49,6 +49,11 @@ pub struct Train {
     /// answer_after = " > ")`). Every line of the data is then one example
     /// and only its answer counts in the loss. `None` for `tokens(...)`.
     pub answer_after: Option<String>,
+    /// The columns that a batch takes from the data files, with their types
+    /// (`batch x: f32[B, 8], y: f32[B]`). The first axis of each is the
+    /// batch and `x` is the graph's input `batch.x`. Empty for data of
+    /// `tokens` or `lines`.
+    pub columns: Vec<(String, TensorType)>,
     /// The params that keep their values (`freeze wte, *_w`), in
     /// declaration order. They get no gradient and no optimizer state.
     pub frozen: Vec<String>,
@@ -425,55 +430,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             sources.push((name, e));
         }
     }
-    // The batch sizes as the first source writes them.
-    let sizes: Vec<&Expr> = match &sources[0].1.kind {
-        ExprKind::Call(_, args) => args.iter().skip(1).map(|a| &a.value).collect(),
-        _ => Vec::new(),
+    let table = sources.iter().any(|(_, e)| is_columns(e));
+    let Read {
+        files,
+        shape: bt,
+        answer_after,
+        columns,
+    } = match (table, find("batch")) {
+        (true, clause) => read_columns(&mut lw, &sources, clause)?,
+        (false, None) => read_tokens(&mut lw, &sources, data.span)?,
+        (false, Some(c)) => {
+            return err(
+                c.span,
+                "a `batch` clause names the columns of `columns(\"file.safetensors\")` data, and \
+                 `tokens` and `lines` make a batch without it",
+            );
+        }
     };
-    let mut files = Vec::new();
-    let mut shape: Option<(Vec<usize>, Span)> = None;
-    let mut answers: Option<(Option<String>, Span)> = None;
-    for (name, e) in sources {
-        let (path, s, after) = source(&mut lw, e)?;
-        if let Some((first, fspan)) = &answers
-            && *first != after
-        {
-            return Err(Diagnostic::new(
-                e.span,
-                "data sources must all be `tokens` or all be `lines` with the same `answer_after`",
-            )
-            .with_note(Some(*fspan), "first source"));
-        }
-        answers.get_or_insert((after, e.span));
-        if let Some((first, fspan)) = &shape
-            && *first != s
-        {
-            return Err(Diagnostic::new(
-                e.span,
-                format!(
-                    "data sources must have the same batch shape: {s:?} here, {first:?} before"
-                ),
-            )
-            .with_note(Some(*fspan), "first source"));
-        }
-        shape.get_or_insert((s, e.span));
-        files.push((name.name.clone(), path));
-    }
-    let answer_after = answers.unwrap().0;
-    let shape = shape.unwrap().0;
-    let bt = shape[..2].to_vec();
-    lw.image = shape.get(2).copied();
-    let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
-    let tgt = lw.input("tgt", TensorType::new(DType::I32, bt.clone()), data.span)?;
-    for n in [idx, tgt] {
-        lw.write_sizes(n, 0, &sizes[..2]);
-    }
     lw.bind("model", Val::Model(mi), Binding::Train);
-    lw.bind(
-        "batch",
-        Val::Batch(vec![("idx".into(), idx), ("tgt".into(), tgt)]),
-        Binding::Train,
-    );
 
     // A dropout in the loss reads the step number under the name the
     // optimizer gives it.
@@ -493,8 +467,9 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let ty = lw.ty(loss);
     if ty.rank() != 0 || !ty.dtype.is_float() {
-        let hint = match ty.dtype.is_float() && ty.shape == bt {
+        let hint = match ty.dtype.is_float() && (table || ty.shape == bt) {
             true => "take its `mean`",
+            false if table => "reduce it as in `mean((guess - batch.y) ** 2)`",
             false => "reduce it as in `mean(cross_entropy(logits, batch.tgt))`",
         };
         let msg = format!("the loss must be a float scalar, got {ty}, {hint}");
@@ -695,6 +670,13 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 "`sample` draws replies for a `reward` command, so it needs a `reward` clause",
             );
         }
+        (Some(r), Some(_)) if table => {
+            return err(
+                r.span,
+                "a `reward` command scores replies to the prompts of `tokens(\"file.jsonl\", B, T)`, \
+                 not `columns`",
+            );
+        }
         (Some(r), Some(s)) => {
             let ClauseKind::Reward(command) = &r.kind else {
                 unreachable!("found by name")
@@ -784,6 +766,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             tensors: named_tensors(cx.models[mi].decl),
             data: files,
             answer_after,
+            columns,
             frozen,
             clip_grad_norm,
             accumulate,
@@ -1134,6 +1117,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
     match c {
         ClauseKind::Model { .. } => "model",
         ClauseKind::Data(_) => "data",
+        ClauseKind::Batch(_) => "batch",
         ClauseKind::Loss(_) => "loss",
         ClauseKind::Optimizer { .. } => "optimizer",
         ClauseKind::Freeze(_) => "freeze",
@@ -1203,6 +1187,168 @@ fn answer_loss(lw: &mut Lowerer, e: &Expr, bt: &[usize]) -> R<NodeId> {
     lw.tensor(&expr(mean))
 }
 
+/// What the data sources of a `train` block give.
+struct Read {
+    /// The name and the file of each source.
+    files: Vec<(String, String)>,
+    /// The shape of a batch of tokens, `[B, T]`, or `[B]` for columns.
+    shape: Vec<usize>,
+    answer_after: Option<String>,
+    columns: Vec<(String, TensorType)>,
+}
+
+/// Declares the batch of `sources`, which are all `tokens` or all `lines`.
+fn read_tokens(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], span: Span) -> R<Read> {
+    // The batch sizes as the first source writes them.
+    let sizes: Vec<&Expr> = match &sources[0].1.kind {
+        ExprKind::Call(_, args) => args.iter().skip(1).map(|a| &a.value).collect(),
+        _ => Vec::new(),
+    };
+    let mut files = Vec::new();
+    let mut shape: Option<(Vec<usize>, Span)> = None;
+    let mut answers: Option<(Option<String>, Span)> = None;
+    for (name, e) in sources {
+        let (path, s, after) = source(lw, e)?;
+        if let Some((first, fspan)) = &answers
+            && *first != after
+        {
+            return Err(Diagnostic::new(
+                e.span,
+                "data sources must all be `tokens` or all be `lines` with the same `answer_after`",
+            )
+            .with_note(Some(*fspan), "first source"));
+        }
+        answers.get_or_insert((after, e.span));
+        if let Some((first, fspan)) = &shape
+            && *first != s
+        {
+            return Err(Diagnostic::new(
+                e.span,
+                format!(
+                    "data sources must have the same batch shape: {s:?} here, {first:?} before"
+                ),
+            )
+            .with_note(Some(*fspan), "first source"));
+        }
+        shape.get_or_insert((s, e.span));
+        files.push((name.name.clone(), path));
+    }
+    let answer_after = answers.unwrap().0;
+    let shape = shape.unwrap().0;
+    let bt = shape[..2].to_vec();
+    lw.image = shape.get(2).copied();
+    let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), span)?;
+    let tgt = lw.input("tgt", TensorType::new(DType::I32, bt.clone()), span)?;
+    for n in [idx, tgt] {
+        lw.write_sizes(n, 0, &sizes[..2]);
+    }
+    lw.bind(
+        "batch",
+        Val::Batch(vec![("idx".into(), idx), ("tgt".into(), tgt)]),
+        Binding::Train,
+    );
+    Ok(Read {
+        files,
+        shape: bt,
+        answer_after,
+        columns: Vec::new(),
+    })
+}
+
+/// Whether the data source `e` is a call of `columns`.
+fn is_columns(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call(f, _) if f.name == "columns")
+}
+
+/// Declares the batch of `sources`, which are all `columns("file")`, with
+/// the columns that `clause`, the `batch` clause, names.
+fn read_columns(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], clause: Option<&Clause>) -> R<Read> {
+    let mut files = Vec::new();
+    for (name, e) in sources {
+        if !is_columns(e) {
+            return err(e.span, "data sources must all be `columns` or none of them");
+        }
+        let ExprKind::Call(_, args) = &e.kind else {
+            unreachable!("a call of `columns`")
+        };
+        let [
+            Arg {
+                name: None,
+                value:
+                    Expr {
+                        kind: ExprKind::Str(path),
+                        ..
+                    },
+            },
+        ] = &args[..]
+        else {
+            return err(
+                e.span,
+                "`columns` takes only its file, as in `columns(\"train.safetensors\")`, and the \
+                 `batch` clause gives the shapes",
+            );
+        };
+        files.push((name.name.clone(), path.clone()));
+    }
+    let Some(Clause {
+        kind: ClauseKind::Batch(list),
+        ..
+    }) = clause
+    else {
+        return err(
+            sources[0].1.span,
+            "`columns` needs a `batch` clause that names the columns to read, as in \
+             `batch x: f32[B, 8], y: f32[B];`",
+        );
+    };
+    let mut columns: Vec<(String, TensorType)> = Vec::new();
+    let mut fields = Vec::new();
+    for (name, t) in list {
+        if columns.iter().any(|c| c.0 == name.name) {
+            return err(name.span, format!("column `{}` is given twice", name.name));
+        }
+        let ty = lw.eval_type(t, &HashMap::new())?;
+        if !matches!(ty.dtype, DType::F32 | DType::I32) {
+            return err(
+                t.span,
+                format!("a column is f32 or i32, not {}", ty.dtype.name()),
+            );
+        }
+        let Some(&rows) = ty.shape.first() else {
+            return err(
+                t.span,
+                format!(
+                    "the first size of a column is the batch, as in `{}: {}[B]`",
+                    name.name,
+                    ty.dtype.name()
+                ),
+            );
+        };
+        if let Some((first, of)) = columns.first().filter(|c| c.1.shape[0] != rows) {
+            return err(
+                t.span,
+                format!(
+                    "every column has the batch as its first size: {rows} here, {} in `{first}`",
+                    of.shape[0]
+                ),
+            );
+        }
+        // The dot keeps the input apart from a param of the same name.
+        let n = lw.input(&format!("batch.{}", name.name), ty.clone(), name.span)?;
+        lw.write_type(n, t);
+        fields.push((name.name.clone(), n));
+        columns.push((name.name.clone(), ty));
+    }
+    lw.columns = true;
+    lw.bind("batch", Val::Batch(fields), Binding::Train);
+    Ok(Read {
+        files,
+        shape: vec![columns[0].1.shape[0]],
+        answer_after: None,
+        columns,
+    })
+}
+
 /// A data source: `tokens("file.bin", B, T)` or
 /// `lines("file.txt", B, T, answer_after = " > ")`. Returns the path, the
 /// batch shape, with the channels of `image = C` after it for data with
@@ -1211,8 +1357,9 @@ fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)>
     let bad = || {
         err(
             e.span,
-            "a data source must be `tokens(\"file\", B, T)` or \
-             `lines(\"file.txt\", B, T, answer_after = \" > \")`",
+            "a data source must be `tokens(\"file\", B, T)`, \
+             `lines(\"file.txt\", B, T, answer_after = \" > \")` or \
+             `columns(\"file.safetensors\")`",
         )
     };
     let ExprKind::Call(f, args) = &e.kind else {

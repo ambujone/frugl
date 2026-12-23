@@ -190,6 +190,9 @@ pub enum ClauseKind {
     Model { name: Ident, from: Option<String> },
     /// `data train = tokens("a.bin", B, T), val = tokens("b.bin", B, T);`
     Data(Vec<(Ident, Expr)>),
+    /// `batch x: f32[B, 8], y: f32[B];`: the columns that a batch takes from
+    /// the files of `columns(...)`.
+    Batch(Vec<(Ident, TypeExpr)>),
     /// `loss mean(...);`
     Loss(Expr),
     /// `optimizer AdamW(lr = 1e-4);`, or with groups of params that use

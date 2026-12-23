@@ -161,6 +161,8 @@ pub(crate) struct Lowerer<'a> {
     lazy: Vec<(&'static str, NodeId)>,
     /// The channels of `batch.image`, if the batch has pictures.
     pub image: Option<usize>,
+    /// Whether the batch has the columns of a `batch` clause and no others.
+    pub columns: bool,
     /// The sizes that name the axes of values in errors.
     written: Written,
     pub warnings: Vec<Diagnostic>,
@@ -205,6 +207,7 @@ impl<'a> Lowerer<'a> {
             dropouts: 0,
             lazy: Vec::new(),
             image: None,
+            columns: false,
             written: Written::new(),
             warnings: Vec::new(),
             choices: Vec::new(),
@@ -977,6 +980,18 @@ impl<'a> Lowerer<'a> {
             }
             Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
                 Some((_, n)) => Ok(Val::Tensor(*n)),
+                None if self.columns => {
+                    let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.0)).collect();
+                    err(
+                        name.span,
+                        format!(
+                            "the `batch` clause has no column `{0}`, only {1}. To read it from the \
+                             file, add it as in `{0}: f32[B]`",
+                            name.name,
+                            names.join(", ")
+                        ),
+                    )
+                }
                 None => match LAZY_FIELDS.into_iter().find(|&f| f == name.name) {
                     Some(field) => {
                         if let Some(&(_, n)) = self.lazy.iter().find(|l| l.0 == field) {

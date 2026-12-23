@@ -1056,7 +1056,7 @@ fn train_blocks() {
     fails(
         &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
         "load",
-        "a data source must be `tokens(\"file\", B, T)` or `lines(\"file.txt\", B, T, answer_after = \" > \")`",
+        "a data source must be `tokens(\"file\", B, T)`, `lines(\"file.txt\", B, T, answer_after = \" > \")` or `columns(\"file.safetensors\")`",
     );
     fails(
         &format!("{TRAIN}train again {{ model M; }}"),
@@ -1238,7 +1238,7 @@ fn near_misses_name_the_word() {
     fails(
         &train("  optimizer", "  speed 3;\n  optimizer"),
         "speed",
-        "expected a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`), found `speed`",
+        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`), found `speed`",
     );
     for (word, hint) in [
         ("learning_rate", "did you mean `lr`?"),
@@ -1365,6 +1365,101 @@ fn held_out_data_that_nothing_evaluates_gets_a_note() {
     );
     assert_eq!(note(&train(line, &format!("{two}  {eval}\n"))), None);
     assert_eq!(note(TRAIN), None);
+}
+
+/// The batch of `columns` has the fields of the `batch` clause and no others.
+#[test]
+fn a_batch_clause_types_the_columns() {
+    const TWO: &str = "columns(\"d.safetensors\"), v = columns(\"v.safetensors\")";
+    const BATCH: &str = "batch x: f32[B, T], y: f32[B];";
+    let src = format!(
+        "const B = 4;\nconst T = 3;\nmodel M {{ param x: f32[T] = zeros; }}\ntrain r {{\n  model M;\n  \
+         data d = {TWO};\n  {BATCH}\n  loss mean((sum(batch.x * model.x, 1) - batch.y) ** 2);\n  \
+         optimizer AdamW(lr = 1e-3);\n}}\n"
+    );
+    let m = compile(&src).unwrap();
+    let inputs: Vec<String> = (m.graph.inputs.iter())
+        .map(|i| format!("{}: {}", i.name, i.ty))
+        .collect();
+    assert_eq!(inputs, ["batch.x: f32[4,3]", "batch.y: f32[4]"]);
+    let train = m.train.unwrap();
+    assert_eq!(train.data[1], ("v".into(), "v.safetensors".into()));
+    assert_eq!(train.columns.len(), 2);
+    let bad = |from: &str, to: &str, at: &str, msg: &str| {
+        assert!(src.contains(from), "{from}");
+        fails(&src.replace(from, to), at, msg);
+    };
+    bad(
+        BATCH,
+        "",
+        "columns(",
+        "`columns` needs a `batch` clause that names the columns to read, as in `batch x: f32[B, 8], y: f32[B];`",
+    );
+    bad(
+        TWO,
+        "tokens(\"d.bin\", B, T)",
+        "batch x",
+        "a `batch` clause names the columns of `columns(\"file.safetensors\")` data",
+    );
+    bad(
+        "columns(\"v.safetensors\")",
+        "tokens(\"v.bin\", B, T)",
+        "tokens(",
+        "data sources must all be `columns` or none of them",
+    );
+    bad(
+        "(\"d.safetensors\")",
+        "(\"d.safetensors\", B)",
+        "columns(",
+        "`columns` takes only its file",
+    );
+    bad(
+        "y: f32[B]",
+        "x: f32[B]",
+        "x: f32[B];",
+        "column `x` is given twice",
+    );
+    bad(
+        "y: f32[B]",
+        "y: bf16[B]",
+        "bf16",
+        "a column is f32 or i32, not bf16",
+    );
+    bad(
+        "y: f32[B]",
+        "y: f32",
+        "f32;",
+        "the first size of a column is the batch, as in `y: f32[B]`",
+    );
+    bad(
+        "y: f32[B]",
+        "y: f32[5]",
+        "f32[5]",
+        "every column has the batch as its first size: 5 here, 4 in `x`",
+    );
+    bad(
+        "batch.y",
+        "batch.label",
+        "label",
+        "the `batch` clause has no column `label`, only `x`, `y`. To read it from the file, add it as in `label: f32[B]`",
+    );
+    bad(
+        "batch x:",
+        "batch = x:",
+        "= x:",
+        "name the columns, as in `batch x: f32[B, 8], y: f32[B];`",
+    );
+    bad(
+        "optimizer",
+        "reward \"r\"; sample group 2, tokens 2, temperature 1.0; optimizer",
+        "reward",
+        "a `reward` command scores replies to the prompts of",
+    );
+    // The clause takes no name from a program that has no `columns` data.
+    let old = "const batch = 2;\nfn columns(x: f32[batch]) -> f32[batch] { return x * 2.0; }\n\
+               model M { param w: f32[batch] = zeros; }\n\
+               fn f(m: M) -> f32[batch] { return columns(m.w); }\n";
+    assert!(compile(old).is_ok());
 }
 
 /// With `lines` the loss is the mean over the answers, the same graph as
