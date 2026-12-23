@@ -16,6 +16,8 @@ pub struct Request {
     /// The names, in lower case, and the values of the headers.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Whether it is HTTP/1.0, whose clients know no interim responses.
+    pub old: bool,
 }
 
 impl Request {
@@ -204,6 +206,7 @@ fn parse_head(head: &[u8]) -> Result<(Request, usize, bool), HttpError> {
         path: path.to_string(),
         headers,
         body: Vec::new(),
+        old: version == "HTTP/1.0",
     };
     Ok((request, length, expect))
 }
@@ -292,8 +295,11 @@ mod tests {
                 ("content-length".into(), "4".into()),
             ],
             body: b"abcd".to_vec(),
+            old: false,
         };
         assert_eq!(r, Ok(want));
+        let (r, _) = read("GET /v1/models HTTP/1.0\r\n\r\n");
+        assert!(r.unwrap().old);
         assert_eq!(out, "");
         // curl asks to be told to go on before it sends a long body.
         let (r, out) =

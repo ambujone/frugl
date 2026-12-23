@@ -416,14 +416,70 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// what the system keeps. A client that is further behind is dropped.
 const BEHIND: usize = 1024;
 
+/// How often a connection that waits for the first part of its reply is
+/// asked whether the client is still there.
+const LOOK: Duration = Duration::from_millis(200);
+
 /// Writes the `parts` of a response to `conn` as they come, until the last one
-/// or until the client left.
-fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>) {
-    for part in parts {
-        if conn.write_all(&part).is_err() {
-            return;
+/// or until the client left. Returning drops `parts`, which tells the
+/// model's thread.
+///
+/// A reply that is not a stream has one part at its end, and a write is
+/// the only way to see that a client left: one that only closed its
+/// sending side looks the same until then and still reads. So before the
+/// first part, a connection whose client sent its end gets an `interim`
+/// response, which an HTTP/1.1 client skips. A client that reads the
+/// bytes itself sees it. The write after a client left fails. Two that
+/// work show a client that reads, and it is not asked again. Without
+/// `interim`, for HTTP/1.0, nothing is asked and a client that left
+/// keeps its row to the end of the reply.
+fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: bool) {
+    let (mut looked, mut asked, mut begun) = (Instant::now(), 0, !interim);
+    loop {
+        match parts.recv_timeout(LOOK) {
+            Ok(part) if conn.write_all(&part).is_err() => return,
+            Ok(part) => begun |= !part.is_empty(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if !begun && asked < 2 && looked.elapsed() >= LOOK {
+            looked = Instant::now();
+            match ended(&mut conn) {
+                Ok(false) => {}
+                Ok(true) if conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_ok() => asked += 1,
+                _ => return,
+            }
         }
     }
+}
+
+/// Whether the writer of `out` ended, which it does when its client left.
+fn left(out: &mpsc::SyncSender<Vec<u8>>) -> bool {
+    matches!(
+        out.try_send(Vec::new()),
+        Err(mpsc::TrySendError::Disconnected(_))
+    )
+}
+
+/// Whether the client of `conn` sent its end: a read that does not wait
+/// gives no bytes or an error. It takes some of what came after the
+/// request, which frugl does not answer and which would hide the end.
+/// An error says that the connection no longer waits in a write.
+fn ended(conn: &mut TcpStream) -> std::io::Result<bool> {
+    if conn.set_nonblocking(true).is_err() {
+        return Ok(false);
+    }
+    // A client that sends without end must not keep the writer here.
+    let mut ended = false;
+    for _ in 0..64 {
+        match std::io::Read::read(conn, &mut [0; 1024]) {
+            Ok(0) => ended = true,
+            Ok(_) => continue,
+            Err(e) => ended = e.kind() != std::io::ErrorKind::WouldBlock,
+        }
+        break;
+    }
+    conn.set_nonblocking(false).map(|_| ended)
 }
 
 /// Reads the request of `conn`, answers it or, for a chat request, puts
@@ -438,6 +494,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         Err(e) => return reply_error(&mut conn, &e.into()),
     };
     let Ok(addr) = conn.local_addr() else { return };
+    let old = request.old;
     if let Err(e) = check_origin(&request, addr.port()) {
         return reply_error(&mut conn, &e);
     }
@@ -472,7 +529,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
                 let came = Instant::now();
                 let (out, parts) = mpsc::sync_channel(BEHIND);
                 let _ = queue.send(Job { request, out, came });
-                write_parts(conn, parts);
+                write_parts(conn, parts, !old);
             }
             Err(e) => reply_error(&mut conn, &e),
         },
@@ -1077,6 +1134,10 @@ fn prepare<'m>(
         out,
         came,
     } = job;
+    if left(&out) {
+        eprintln!("request {n}: the client left before its turn");
+        return None;
+    }
     let started = Instant::now();
     let refuse = |e: ApiError| {
         eprintln!("request {n}: refused: {}", e.message);
@@ -1182,6 +1243,7 @@ fn prepare<'m>(
         streamed: 0,
         logprobs: Logprobs::default(),
         gone: false,
+        asked: None,
         written: 0,
         request: r,
     };
@@ -1232,6 +1294,8 @@ struct Call<'m> {
     logprobs: Logprobs,
     /// Whether the client left or stopped reading, which ends the reply.
     gone: bool,
+    /// When it last asked whether the client left.
+    asked: Option<Instant>,
     /// The tokens of the reply so far.
     written: usize,
 }
@@ -1270,6 +1334,18 @@ impl Call<'_> {
         !self.gone
     }
 
+    /// Whether the client of a reply that sends nothing before its end
+    /// left. Its writer ended then and takes no part, also not an empty
+    /// one, which writes nothing. It asks at most once in `LOOK`, so the
+    /// empty parts never fill the queue of a slow writer.
+    fn left(&mut self) -> bool {
+        if !self.gone && self.asked.is_none_or(|t| t.elapsed() >= LOOK) {
+            self.asked = Some(Instant::now());
+            self.gone = left(&self.out);
+        }
+        self.gone
+    }
+
     /// Sends the whole response `body`.
     fn respond(&mut self, status: u16, body: &str) -> bool {
         let mut response = Vec::new();
@@ -1295,6 +1371,9 @@ impl Call<'_> {
             if !self.chunk(&json) {
                 return false;
             }
+        }
+        if !self.request.stream && self.left() {
+            return false;
         }
         !self.text.hit
     }
@@ -2169,7 +2248,7 @@ mod tests {
     /// What takes the parts of a response to the client of `conn`.
     fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
         let (out, parts) = mpsc::sync_channel(BEHIND);
-        std::thread::spawn(move || write_parts(conn, parts));
+        std::thread::spawn(move || write_parts(conn, parts, true));
         out
     }
 
@@ -3521,6 +3600,150 @@ mod tests {
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         assert!(out.contains(&"a".repeat(500)), "{out}");
+    }
+
+    /// A client that hangs up while its reply is written ends the reply,
+    /// also when the reply is not a stream and so sends nothing before its
+    /// end.
+    #[test]
+    fn a_client_that_hangs_up_ends_its_reply() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let most = 2000;
+        let (client, gone) = job(&model, "Hi", most);
+        drop(client);
+        let calls = std::cell::Cell::new(0);
+        let mut run = |_: Feeds| {
+            calls.set(calls.get() + 1);
+            // Slow enough that the looks at the connection come in time.
+            std::thread::sleep(LOOK / 50);
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row)
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); 1], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+        };
+        let mut on = Running {
+            model: &model,
+            size: most + 1000,
+            classes: tk.len(),
+            widths: Widths {
+                short: None,
+                chunk: 1024,
+            },
+            held: &mut held,
+            kept: &mut kept,
+            n: &mut n,
+        };
+        on.answer(&mut run, &mut VecDeque::from([gone]), &jobs);
+        let steps = calls.get();
+        assert!(steps < most / 2, "{steps} steps for a client that left");
+
+        // A client that only closed its sending side gets its whole reply.
+        let most = 150;
+        let (mut client, reads) = job(&model, "Hi", most);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        on.answer(&mut run, &mut VecDeque::from([reads]), &jobs);
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.contains(&"a".repeat(most)), "{out}");
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        assert!(out.matches(interim).count() <= 2, "{out}");
+        let reply = out.trim_start_matches(interim);
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{out}");
+
+        // Bytes that a client sent after its request do not hide that it
+        // left.
+        let most = 2000;
+        let (mut client, gone) = job(&model, "Hi", most);
+        client.write_all(b"\r\n").unwrap();
+        drop(client);
+        calls.set(0);
+        on.answer(&mut run, &mut VecDeque::from([gone]), &jobs);
+        let steps = calls.get();
+        assert!(steps < most / 2, "{steps} steps for a client that left");
+    }
+
+    /// A model that is faster than the writer of its reply still sends the
+    /// reply, and a client that left while its request waited gets no step.
+    #[test]
+    fn a_fast_reply_arrives_and_a_client_that_left_takes_no_row() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let most = 4 * BEHIND;
+        let calls = std::cell::Cell::new(0);
+        let mut run = |_: Feeds| {
+            calls.set(calls.get() + 1);
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row)
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); 1], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+        };
+        let mut on = Running {
+            model: &model,
+            size: most + 1000,
+            classes: tk.len(),
+            widths: Widths {
+                short: None,
+                chunk: 1024,
+            },
+            held: &mut held,
+            kept: &mut kept,
+            n: &mut n,
+        };
+        // A writer that takes no part while the model runs.
+        let (_client, mut fast) = job(&model, "Hi", most);
+        let (out, parts) = mpsc::sync_channel(BEHIND);
+        fast.out = out;
+        on.answer(&mut run, &mut VecDeque::from([fast]), &jobs);
+        let out: Vec<u8> = parts.try_iter().flatten().collect();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&"a".repeat(most)), "{}", out.len());
+
+        let (client, gone) = job(&model, "Hi", most);
+        drop(client);
+        // Until the writer saw that its client left.
+        let start = Instant::now();
+        while !left(&gone.out) {
+            assert!(start.elapsed() < TIMEOUT, "the writer goes on");
+            std::thread::sleep(LOOK / 10);
+        }
+        calls.set(0);
+        on.answer(&mut run, &mut VecDeque::from([gone]), &jobs);
+        assert_eq!(calls.get(), 0);
     }
 
     /// Requests that wait run together in rows, each with its own reply.
