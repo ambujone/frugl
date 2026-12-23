@@ -208,9 +208,10 @@ struct Targets {
 
 /// The targets that weigh the batch: those of `D` in a loss `X / D` where `D`
 /// is the sum of a mask, as `sum(batch.mask)` is, or stands for it (see
-/// [`targets`]). The loss may also be a sum of terms and have constant factors.
-/// `None` if no term divides by a number of the batch or if two terms divide
-/// by the sums of different masks.
+/// [`targets`]). The division may also be inside a sum, be a product with
+/// `1 / D` or be in the terms of a sum. `None` if the loss does not divide by
+/// a number of the batch in these ways or if two terms divide by the sums of
+/// different masks. A divisor of each row is not a number of the batch.
 ///
 /// Any other number that depends on the batch but on no param or state is an
 /// error as a divisor: it can be 0 or negative, so it is no weight for a batch.
@@ -225,34 +226,67 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
         let all = n.args.iter().map(|a| reads[a.index()]);
         reads.push(all.fold(own, |x, y| (x.0 || y.0, x.1 || y.1)));
     }
-    let constant = |x: NodeId| reads[x.index()] == (false, false);
+    let batch = |x: NodeId| reads[x.index()] == (true, false);
+    let trained = |x: NodeId| reads[x.index()].1;
     let mut found: Vec<Targets> = Vec::new();
-    let mut terms = vec![loss];
-    let mut seen = vec![false; g.nodes.len()];
-    while let Some(x) = terms.pop() {
-        if std::mem::replace(&mut seen[x.index()], true) {
+    // The nodes that the loss is linear in, and the numbers of the batch that
+    // these are multiplied by, which have `true`.
+    let mut todo = vec![(loss, false)];
+    let mut seen = vec![[false; 2]; g.nodes.len()];
+    while let Some((x, factor)) = todo.pop() {
+        if std::mem::replace(&mut seen[x.index()][usize::from(factor)], true) {
             continue;
         }
         let node = g.node(x);
         match (&node.op, &node.args[..]) {
-            (Op::Binary(BinaryOp::Div), &[_, d])
-                if reads[d.index()] == (true, false) && g.ty(d).elems() == 1 =>
-            {
-                found.push(targets(g, d).ok_or_else(|| {
-                    AdError::new(
-                        None,
-                        "with `accumulate`, the only number of the batch that the loss can \
-                         divide by is how many targets a mask counts. Divide by \
-                         `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, \
-                         `sum(batch.mask) + 1e-8`, `mean(batch.mask)` or a constant such as \
-                         `(B * T)`",
-                    )
-                })?);
+            (Op::Binary(BinaryOp::Div), &[a, d]) if batch(d) && is_whole(g, d) => {
+                match targets(g, d) {
+                    // The mean of numbers of the batch is no `1 / D`.
+                    _ if factor && batch(a) && is_whole(g, a) => {}
+                    Some(t) => found.push(t),
+                    // Such as numbers of the batch scaled by their largest.
+                    None if factor => todo.push((a, true)),
+                    None => {
+                        return Err(AdError::new(
+                            None,
+                            "with `accumulate`, the only number of the batch that the loss can \
+                             divide by is how many targets a mask counts. Divide by \
+                             `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, \
+                             `sum(batch.mask) + 1e-8`, `mean(batch.mask)` or a constant such as \
+                             `(B * T)`",
+                        ));
+                    }
+                }
             }
-            (Op::Binary(BinaryOp::Add | BinaryOp::Sub), &[a, b]) => terms.extend([a, b]),
-            (Op::Binary(BinaryOp::Mul), &[a, b]) if constant(a) => terms.push(b),
-            (Op::Binary(BinaryOp::Mul | BinaryOp::Div), &[a, b]) if constant(b) => terms.push(a),
-            (Op::Unary(UnaryOp::Neg) | Op::Reshape | Op::Cast, &[a]) => terms.push(a),
+            (Op::Binary(BinaryOp::Div), &[a, d]) if !trained(d) => todo.push((a, factor)),
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if factor => todo.extend([(a, true), (b, true)]),
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if !trained(b) => {
+                todo.extend([(a, false), (b, true)]);
+            }
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if !trained(a) => {
+                todo.extend([(b, false), (a, true)]);
+            }
+            (Op::Binary(BinaryOp::Add | BinaryOp::Sub), &[a, b]) if !factor => {
+                todo.extend([(a, false), (b, false)]);
+            }
+            (Op::Where, &[c, a, b]) if !factor && !trained(c) => {
+                todo.extend([(a, false), (b, false)]);
+            }
+            (
+                Op::Reduce {
+                    op: ReduceOp::Sum, ..
+                },
+                &[a],
+            ) if !factor => todo.push((a, false)),
+            (
+                Op::Unary(UnaryOp::Neg)
+                | Op::Reshape
+                | Op::Cast
+                | Op::Broadcast
+                | Op::Permute(_)
+                | Op::Slice { .. },
+                &[a],
+            ) => todo.push((a, factor)),
             _ => {}
         }
     }
@@ -271,6 +305,16 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     }
     let least = found.iter().fold(0.0, |x: f64, t| x.max(t.least));
     Ok(Some(Targets { least, ..first }))
+}
+
+/// Whether `x` is one number for the whole batch, also where it is broadcast.
+/// The sum of each row is not, even if the batch has one row.
+fn is_whole(g: &Graph, x: NodeId) -> bool {
+    let node = g.node(x);
+    match node.op {
+        Op::Reshape | Op::Broadcast | Op::Cast => is_whole(g, node.args[0]),
+        _ => g.ty(x).shape.is_empty(),
+    }
 }
 
 /// The targets that the divisor `d` stands for: the sum of a mask, `mean(m)`,
