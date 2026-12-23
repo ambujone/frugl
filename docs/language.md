@@ -1003,28 +1003,39 @@ that of this gradient. The sums are f32 and take as many bytes as the
 params. They count against the `budget` and a plan report lists them with
 the optimizer state. Checkpoints do not hold them.
 
-Every target weighs the same, however many count in each batch, as with the
-Trainer of transformers and TRL. Write the loss as for one batch and divide by
-the targets that count in any of these ways:
+If the loss divides by the targets that count, every target weighs the same,
+however many count in each batch, as with the Trainer of transformers and TRL.
+Write the loss as for one batch and divide by the count in one of these ways:
 
 - `sum(batch.mask)`
 - `max(sum(batch.mask), 1.0)`, which also takes batches where no target counts
+- `sum(batch.mask) + 1e-8`, or another constant from 0 to 1
 - `mean(batch.mask)`, under a `mean` of the losses times the mask
 
 The mask can also be one of 0 and 1 that the program makes, such as
-`where(batch.tgt == 0, 0.0, 1.0)`. The step adds up what is divided and the
-targets `D` that count over all `N` batches and divides once. The loss may have
-constant factors and more terms. A term that has no divisor, such as a penalty
-on the params, is weighed by `D` too: the step reads its mean over the batches
-with the weights `D`. A term that is the same in every batch keeps its value.
-For a `mean` over a text, a constant divisor such as `(B * T)` or the sums of
-different masks, the step reads the mean of the `N` gradients.
+`where(batch.tgt == 0, 0.0, 1.0)`. The division can follow the sum, as in
+`sum(X * batch.mask) / sum(batch.mask)`, be inside it, as in
+`sum(X * batch.mask / sum(batch.mask))`, or be a factor
+`(1.0 / sum(batch.mask))`. The step adds up what is divided and the targets `D`
+that count over all `N` batches and divides once. The loss may have constant
+factors and more terms. A term that has no divisor, such as a penalty on the
+params, is weighed by `D` too: the step reads its mean over the batches with the
+weights `D`.
 
-<sub>Changed after frugl 0.5.12, where each batch weighed the same. With
-`accumulate`, GRPO and training on conversations or `lines` now give other
-losses and weights when the batches differ in how many targets count. This
-includes programs that `frugl app` and `frugl new DATA` wrote with an
-`accumulate` line. Other programs train as before and old checkpoints
+Any other loss is averaged: the step reads the mean of the `N` gradients. So it
+is for a `mean` over a text, a constant divisor such as `(B * T)`, the count of
+each row, as in `sum(batch.mask, 1)`, and terms that divide by the sums of
+different masks. A loss that is divided by another number of the whole batch,
+such as `sum(batch.adv)` or `sum(batch.mask) + 2.0`, is an error with
+`accumulate`.
+
+<sub>Changed after frugl 0.5.13, where each batch weighed the same. With
+`accumulate`, a loss that divides by the count in one of these ways now gives
+other losses and weights when the batches differ in how many targets count. GRPO
+and training on conversations or `lines` do so, also in programs that
+`frugl app` and `frugl new DATA` wrote with an `accumulate` line. A program with
+`accumulate` and a divisor that is refused no longer builds until it divides by
+one of those above. All other programs train as before. Old checkpoints
 load.</sub>
 
 **`steps N;`** is the number of optimizer steps. `frugl train --steps N`
