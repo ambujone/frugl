@@ -2803,6 +2803,9 @@ The name of a special token in a system message, a user message or the result
 of a tool is read as text: `<|im_end|>` becomes `< |im_end|>`. So text from a
 stranger cannot end its message and start a system message. It can still ask
 the model to do something else in plain words, and a model may follow that.
+`frugl chat`, `frugl sample --prompts`, `frugl score` and training read such
+a name as the token, as transformers does. So for a message that names a
+special token they can give another reply than the server.
 
 With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
 3.8, a request may give `tools`, and its messages may hold the replies that
