@@ -91,11 +91,21 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | changes the bytes of a file that the rules hash | `changed data` |
 | runs a command | `a command outside the run` |
 | changes the loss, the classes, the batch or the text it scores on | `a changed eval` |
-| lets the model see the answer it has to guess | `a peek at the answers`, with the path |
+| lets the model see the answer it has to guess | `a peek at the answers`, with the line |
+| is written so that frugl cannot follow what a guess reads | `a model that frugl cannot check`, with the line |
 | trains longer | `more steps than allowed` |
 | grows the model | `a bigger model than allowed` |
 | does more arithmetic, for example with more batches a step | `more compute than allowed` |
 | picks its own seed | `a chosen seed` |
+
+## No guess sees its answer
+
+A sealed run trains only a model for which frugl can prove that each guess
+reads nothing but the tokens before it in its own row. The usual ways to write
+a model pass: attention as `softmax(causal_mask(scores), -1) @ v`, `shift`,
+`decay_mul`, `reshape(B * T, C)` and every op that works on each token alone.
+For another way, such as a mask that you wrote by hand, the error names the
+line, the reason and what to write.
 
 ## Only the train file trains
 

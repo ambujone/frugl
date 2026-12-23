@@ -1,6 +1,6 @@
 //! What [`peek`] says of small programs, right and broken ones.
 
-use frugl_train::{peek, peek_every};
+use frugl_train::{peek, peek_proof};
 
 const B: usize = 3;
 const T: usize = 6;
@@ -623,34 +623,99 @@ fn programs_need_their_mask() {
     }
 }
 
-/// The code that [`peek_every`] points at for `src`, or its error.
-fn every(src: &str) -> Result<Option<String>, String> {
+/// The code that [`peek`] or else [`peek_proof`] points at for `src`.
+fn proof(src: &str) -> Result<(), String> {
     let m = frugl_front::compile(src).unwrap();
-    Ok(peek_every(&m, src)?.map(|d| d.span.text(src).to_string()))
+    let end = |d: frugl_front::Diagnostic| d.span.text(src).to_string();
+    peek_proof(&m).map_err(|d| end(peek(&m, src).unwrap_or(d)))
 }
 
-/// The check of a sealed run finds what [`peek`] finds, and a model that
-/// reads only the first target, which none of the three places of [`peek`]
-/// shows.
+/// The proof of a sealed run passes no model that sees its targets, and the
+/// usual ways to write a model pass it.
 #[test]
-fn a_sealed_run_changes_every_place() {
+fn the_proof_passes_only_models_that_see_no_target() {
+    let mut passed = Vec::new();
     for (name, body, want) in CASES {
-        let src = program(body, &format!("mean({LOSS})"));
-        assert_eq!(every(&src).unwrap().as_deref(), *want, "{name}");
+        let got = proof(&program(body, &format!("mean({LOSS})")));
+        match (want, got) {
+            (Some(want), got) => assert_eq!(got, Err(want.to_string()), "{name}"),
+            (None, Ok(())) => passed.push(*name),
+            (None, Err(_)) => {}
+        }
     }
-    let src = program("let y = x + m.wte[idx[:, 1:2]];", &format!("mean({LOSS})"));
-    assert_eq!(at(&src), None);
-    assert!(every(&src).unwrap().is_some());
+    for name in ["masked", "no attention", "rotary positions", "window"] {
+        assert!(passed.contains(&name), "{name}: {passed:?}");
+    }
+    // A move along the channels too, as in a match of the letters before.
+    let src = program(
+        "let y = x + shift(shift(x, 1, 1), 1, 2);",
+        &format!("mean({LOSS})"),
+    );
+    assert_eq!(proof(&src), Ok(()));
+    // Rows and places in one axis and back, and an embedding of all of them.
+    for body in [
+        "let y = x + (x.reshape(B * T, C) @ m.o_w.T).reshape(B, T, C);",
+        "let y = m.wte[idx.reshape(B * T)].reshape(B, T, C);",
+    ] {
+        assert_eq!(
+            proof(&program(body, &format!("mean({LOSS})"))),
+            Ok(()),
+            "{body}"
+        );
+    }
+    // A context of one token.
+    let one = program("let y = x;", &format!("mean({LOSS})"));
+    let one = one.replace(&format!("const T = {T};"), "const T = 1;");
+    assert_eq!(proof(&one), Ok(()));
+    // The places of all rows, split another way.
+    let src = program(
+        "let y = x + x.reshape(B * T, C).reshape(T, B, C).permute(1, 0, 2);",
+        &format!("mean({LOSS})"),
+    );
+    assert!(proof(&src).is_err());
+    // The first places of a shifted mask read every key.
+    let src = program(
+        "let y = x + whole(softmax(shift(causal_mask(s), 2, 2), -1) @ v);",
+        &format!("mean({LOSS})"),
+    );
+    assert!(proof(&src).is_err());
+    // Zeros before the keys are no part of the mask.
+    let src = program(
+        "let a = shift(causal_mask(s), 1, 1); let y = x + whole(softmax(a, -1) @ v);",
+        &format!("mean({LOSS})"),
+    );
+    assert!(proof(&src).is_err());
 }
 
-/// A sealed run is refused when its model is too large to check, where
-/// [`peek`] runs a smaller one or says nothing.
+/// A run with random weights finds nothing in these models, the proof
+/// refuses them.
 #[test]
-fn a_sealed_run_needs_the_check_to_run() {
-    let masked = "let y = x + whole(softmax(s + (1.0 - tril()) * -1e9, -1) @ v);";
-    let src = program(masked, &format!("mean({LOSS})"));
-    assert_eq!(every(&src), Ok(None));
-    let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 4096;");
-    let err = every(&large).unwrap_err();
-    assert!(err.contains("too large to run"), "{err}");
+fn the_proof_refuses_what_a_run_misses() {
+    let next = "concat(x[:, 1:], 0.0 * x[:, :1], axis = 1)";
+    for (name, body) in [
+        ("the first target", "let y = x + m.wte[idx[:, 1:2]];".into()),
+        // The weights open this gate when they are large enough.
+        (
+            "a gate",
+            format!("let y = x + {next} * max(m.head[0, 0] - 199.0, 0.0);"),
+        ),
+        (
+            "the row after it",
+            "let y = x + concat(x[1:], 0.0 * x[:1], axis = 0);".into(),
+        ),
+    ] {
+        let src = program(&body, &format!("mean({LOSS})"));
+        assert_eq!(at(&src), None, "{name}");
+        assert!(proof(&src).is_err(), "{name}");
+    }
+}
+
+/// With as many classes as rows a guess could hold what the other rows read.
+#[test]
+fn the_proof_refuses_rows_in_the_place_of_classes() {
+    let rows = "return (idx as f32).T.reshape(1, T, B) + 0.0 * (norm(y) @ m.head.T);";
+    let src = program("let y = x;", &format!("mean({LOSS})"))
+        .replace(&format!("const V = {V};"), "const V = B;")
+        .replace("return norm(y) @ m.head.T;", rows);
+    assert!(proof(&src).is_err());
 }

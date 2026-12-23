@@ -43,7 +43,7 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | changing the data | A file whose sha256 is not the one after its name in the rules. |
 | running a command | A `reward` clause. |
 | changing the eval | The loss is not `mean(cross_entropy(logits, batch.tgt, classes = N))` with the rules' `N`, the batch is not the rules' `batch`, or the second source is not the val file. The score is always this loss on the val file after the last step, with the rules' batches. |
-| peeking at the answers | A chain of ops leads from `batch.tgt` to the logits, or a guess moves when a later token changes. |
+| peeking at the answers | A chain of ops leads from `batch.tgt` to the logits, or frugl cannot prove that a guess reads only the tokens before it in its row. |
 | more steps | More steps than the rules allow. |
 | a bigger model | More params than the rules allow. |
 | more compute | More training FLOPs than the rules allow, counted on the step graph for each batch, `accumulate` included. |

@@ -202,7 +202,75 @@ fn a_model_that_reads_only_the_first_target_is_refused() {
         "m.wte[idx] + m.wpe[0:T]",
         "m.wte[idx] + m.wpe[0:T] + m.wte[idx[:, 1:2]]",
     );
-    d.refused(&p, &[], "a peek at the answers");
+    d.refused(&p, &[], "a model that frugl cannot check");
+}
+
+/// The next letters that a gate shows only after the last step, once the
+/// optimizer has counted to it.
+#[test]
+fn a_gate_that_opens_after_the_last_step_is_refused() {
+    let d = Dir::new("gate");
+    let gated = BASELINE
+        .replace(
+            "  param wte: ",
+            "  param gate: f32[1] = zeros;\n  param wte: ",
+        )
+        .replace(
+            "  return layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;",
+            "  let e = m.wte[idx];
+  let next = concat(e[:, 1:], 0.0 * e[:, :1], axis = 1);
+  return (layernorm(x, m.lnf_w, m.lnf_b) + next * max(m.gate - 199.0, 0.0)) @ m.wte.T;",
+        )
+        .replace(
+            "train tiny {",
+            "optimizer Count(lr: f32) { step(p, g, t) { p = t; } }\n\ntrain tiny {",
+        )
+        .replace("wd = 0.1);", "wd = 0.1) with Count(lr = 1.0) for gate;");
+    let err = d.refused(
+        &d.write("p.frugl", &gated),
+        &[],
+        "a model that frugl cannot check",
+    );
+    assert!(err.contains("line 58: "), "{err}");
+}
+
+/// A masked weight of 0 times infinity is NaN. A model that gives each
+/// later letter an infinite value of its own would read them all.
+#[test]
+fn an_infinite_value_shows_no_later_letter() {
+    let d = Dir::new("infinite");
+    let late = "fn late(idx: i32[B, T]) -> f32[B, T, Vp] {
+  let i = arange(Vp);
+  let one = ((reshape(i, Vp, 1) == reshape(i, 1, Vp)) as f32)[idx];
+  let p = arange(T);
+  let own = (reshape(p, T, 1) == reshape(p, 1, T)) as f32;
+  let at = reshape(reshape(one, B, T, 1, Vp) * reshape(own, T, T, 1), B, T, T * Vp);
+  let y = softmax(causal_mask(0.0 * one @ one.T), -1) @ where(at > 0.5, exp(1000.0 * at), 0.0);
+  let seen = reshape(where(y == y, 0.0, 1.0), B, T, T, Vp);
+  let next = (reshape(p, T, 1) + 1.0 == reshape(p, 1, T)) as f32;
+  return sum(seen * reshape(next, T, T, 1), 2);
+}
+
+fn forward(";
+    let src = BASELINE
+        .replace("fn forward(", late)
+        .replace("const L = 2;", "const L = 1;")
+        .replace(
+            "m.lnf_b) @ m.wte.T;",
+            "m.lnf_b) @ m.wte.T + 20.0 * late(idx);",
+        );
+    let backends: &[&[&str]] = match tools::have_cc() {
+        true => &[&["--backend", "interp", "--f32"], &["--backend", "c"]],
+        false => &[&["--backend", "interp", "--f32"]],
+    };
+    for backend in backends {
+        let out = d.train_on(backend, &d.write("p.frugl", &src), &["--steps", "4"]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (_, line) = text.split_once("val_loss ").unwrap();
+        let loss: f64 = line.split(' ').next().unwrap().parse().unwrap();
+        // A guess with no idea has the loss ln(30).
+        assert!(loss > 3.0, "{text}");
+    }
 }
 
 #[test]

@@ -85,7 +85,7 @@ pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,
     check_cuda, check_metal, cuda_compiler, cuda_memory, default_cache, metal_max_buffer,
 };
-pub use peek::{peek, peek_every};
+pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
 pub use reward::{Reward, Scores};
 use sample::Each;
@@ -1428,6 +1428,18 @@ impl Trainer {
     /// steps for short rows.
     fn row_tokens(&self, batch: &Batch) -> usize {
         batch.idx.len() / self.shape[0]
+    }
+
+    /// Makes the evaluation hold for a model that [`peek_proof`] passed: no
+    /// infinite value of a later token shows in a guess. A model whose values
+    /// are finite scores the same bits as before.
+    pub fn score_finite(&mut self) -> Result<(), String> {
+        let need = kv::needed(&self.fwd, self.fwd.output("loss"));
+        let mut guesses = (self.fwd.nodes.iter().zip(need))
+            .filter(|(n, need)| *need && matches!(n.op, Op::SoftmaxXent { .. }));
+        let (guess, _) = guesses.next().ok_or("the loss has no cross_entropy")?;
+        self.fwd = kv::finite(&self.fwd, guess.args[0])?;
+        Ok(())
     }
 
     /// The evaluation loss after step `k`, and a sample if `s` is given,
