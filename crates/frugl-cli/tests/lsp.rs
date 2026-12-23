@@ -359,6 +359,34 @@ fn names_of_a_train_block() {
     assert!(e.stop());
 }
 
+/// Both blocks of an `if` show their shapes and their names.
+#[test]
+fn both_blocks_of_an_if() {
+    let src = "\
+const L = 2;
+fn f(x: f32[3]) -> f32[3] {
+  var h = x;
+  for l in 0..L {
+    if l == 0 {
+      let a = h * 2.0;
+      h = a;
+    } else {
+      let b = h + 1.0;
+      h = b;
+    }
+  }
+  return h;
+}
+";
+    let mut e = Editor::open(src);
+    assert_eq!(e.errors(1), []);
+    let hint = |line, column| (line, column, ": f32[3]".to_string());
+    assert_eq!(e.hints(0, 99), [hint(2, 7), hint(5, 11), hint(8, 11)]);
+    assert_eq!(e.definition((6, 10)).map(|d| (d[0], d[1])), Some((5, 10)));
+    assert_eq!(e.definition((9, 10)).map(|d| (d[0], d[1])), Some((8, 10)));
+    assert!(e.stop());
+}
+
 #[test]
 fn errors_while_typing() {
     let mut e = Editor::open("");
