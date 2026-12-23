@@ -4070,6 +4070,13 @@ fn serve_picks_a_context_that_fits() {
     assert!(out.starts_with(want), "{out}");
     let out = start(&["--budget", "4MiB", "--context", "512"]);
     assert!(out.starts_with("memory plan: "), "{out}");
+    // Only a backend that runs rows says what they take.
+    let out = start(&["--rows", "8"]);
+    assert!(!out.contains("calls at once"), "{out}");
+    if have_cc() {
+        let out = start(&["--rows", "8", "--context", "64", "--backend", "c"]);
+        assert!(out.contains("\n8 calls at once take about "), "{out}");
+    }
 
     let out = refuse(&["--budget", "4MiB", "--context", "4096"]);
     assert!(out.contains("does not fit in 4.00 MiB: "), "{out}");
