@@ -237,13 +237,16 @@ fn args(a: &[Arg]) -> String {
 }
 
 // Precedence levels, loosest first, matching the parser.
-const CMP: u8 = 1;
-const ADD: u8 = 2;
-const MUL: u8 = 3;
-const CAST: u8 = 4;
-const UNARY: u8 = 5;
-const POW: u8 = 6;
-const POSTFIX: u8 = 7;
+const OR: u8 = 1;
+const AND: u8 = 2;
+const NOT: u8 = 3;
+const CMP: u8 = 4;
+const ADD: u8 = 5;
+const MUL: u8 = 6;
+const CAST: u8 = 7;
+const UNARY: u8 = 8;
+const POW: u8 = 9;
+const POSTFIX: u8 = 10;
 
 fn level(e: &Expr) -> u8 {
     match &e.kind {
@@ -251,8 +254,11 @@ fn level(e: &Expr) -> u8 {
             BinOp::Add | BinOp::Sub => ADD,
             BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::MatMul => MUL,
             BinOp::Pow => POW,
+            BinOp::And => AND,
+            BinOp::Or => OR,
             _ => CMP,
         },
+        ExprKind::Not(_) => NOT,
         ExprKind::Cast(..) => CAST,
         ExprKind::Neg(_) => UNARY,
         _ => POSTFIX,
@@ -260,7 +266,7 @@ fn level(e: &Expr) -> u8 {
 }
 
 pub(crate) fn expr(e: &Expr) -> String {
-    prec(e, CMP)
+    prec(e, OR)
 }
 
 /// Prints `e` in a context that needs at least precedence `min`.
@@ -271,6 +277,11 @@ fn prec(e: &Expr, min: u8) -> String {
         ExprKind::Str(s) => string(s),
         ExprKind::Name(n) => n.clone(),
         ExprKind::Neg(x) => format!("-{}", prec(x, UNARY)),
+        ExprKind::Not(x) => match prec(x, NOT) {
+            // `not -1 < l` reads `not` as a name, as in `not - 1`.
+            x if x.starts_with('-') => format!("not ({x})"),
+            x => format!("not {x}"),
+        },
         ExprKind::Binary(op, l, r) => {
             let p = level(e);
             let (lmin, rmin) = match p {

@@ -280,7 +280,7 @@ impl<'a> Finder<'a> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) => {}
             ExprKind::Name(n) => self.name(n, e.span),
-            ExprKind::Neg(a) | ExprKind::Cast(a, _) => self.expr(a),
+            ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Cast(a, _) => self.expr(a),
             ExprKind::Binary(_, a, b) => {
                 self.expr(a);
                 self.expr(b);

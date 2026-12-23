@@ -948,7 +948,9 @@ pub(crate) fn no_argument(f: &str, name: &str, value: &str, named: &[&str]) -> S
 pub(crate) fn names_in<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
     match &e.kind {
         ExprKind::Name(n) => out.push((n, e.span)),
-        ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => names_in(x, out),
+        ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
+            names_in(x, out)
+        }
         ExprKind::Binary(_, l, r) => {
             names_in(l, out);
             names_in(r, out);
@@ -1067,6 +1069,9 @@ impl<'c, 'a> Resolver<'c, 'a> {
             let hint = match n {
                 "None" => ", `reshape` adds an axis of size 1".into(),
                 "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
+                "not" => ", write `not (...)` around a condition that starts with `-`, as in \
+                          `not (-1 < l)`"
+                    .into(),
                 _ => did_you_mean(n, known.chain(self.cx.consts.keys().copied())),
             };
             format!("unknown name `{n}`{hint}")
@@ -1114,7 +1119,9 @@ impl<'c, 'a> Resolver<'c, 'a> {
     fn expr(&mut self, e: &Expr, errs: &mut Vec<Diagnostic>) {
         match &e.kind {
             ExprKind::Name(n) => self.name(n, e.span, errs),
-            ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => self.expr(x, errs),
+            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
+                self.expr(x, errs)
+            }
             ExprKind::Binary(_, l, r) => {
                 self.expr(l, errs);
                 self.expr(r, errs);

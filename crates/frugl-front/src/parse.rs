@@ -1,8 +1,8 @@
 //! Recursive descent parser for `.frugl` source.
 //!
-//! Expression precedence, loosest first: comparisons (not chained), `+ -`,
-//! `* / % @`, `as`, unary `-`, `**` (right associative), then postfix calls,
-//! methods, fields and indexing.
+//! Expression precedence, loosest first: `or`, `and`, `not`, comparisons
+//! (not chained), `+ -`, `* / % @`, `as`, unary `-`, `**` (right
+//! associative), then postfix calls, methods, fields and indexing.
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
@@ -981,7 +981,42 @@ impl Parser {
         Some(Diagnostic::new(self.span(), msg))
     }
 
+    /// `a or b`. `and`, `or` and `not` are words of the grammar only where
+    /// a name cannot stand, so a program may still name a value `or`.
     fn expr(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.conjunction()?;
+        while self.eat_kw("or") {
+            e = binary(BinOp::Or, e, self.conjunction()?);
+        }
+        Ok(e)
+    }
+
+    fn conjunction(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.negation()?;
+        while self.eat_kw("and") {
+            e = binary(BinOp::And, e, self.negation()?);
+        }
+        Ok(e)
+    }
+
+    /// `not c`, where a name, a number or `(` follows the `not`.
+    fn negation(&mut self) -> Result<Expr, Diagnostic> {
+        let operand = matches!(
+            self.peek_at(1),
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Punct("(")
+        );
+        if !(self.is_kw("not") && operand) {
+            return self.compared();
+        }
+        let lo = self.bump().span;
+        let e = self.negation()?;
+        Ok(Expr {
+            span: lo.to(e.span),
+            kind: ExprKind::Not(Box::new(e)),
+        })
+    }
+
+    fn compared(&mut self) -> Result<Expr, Diagnostic> {
         let lhs = self.additive()?;
         let Some(op) = self.comparison() else {
             return Ok(lhs);
@@ -999,7 +1034,7 @@ impl Parser {
             return Err(Diagnostic::new(
                 at,
                 format!(
-                    "comparisons cannot be chained and there is no `and`, nest `where` instead, as in `where({a}, where({b}, p, q), q)`"
+                    "comparisons cannot be chained, write `{a} and {b}` for compile-time numbers, or for tensors nest `where`, as in `where({a}, where({b}, p, q), q)`"
                 ),
             ));
         }

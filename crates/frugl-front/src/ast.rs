@@ -307,6 +307,9 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    /// `and` and `or` join compile-time conditions.
+    And,
+    Or,
 }
 
 impl BinOp {
@@ -325,6 +328,8 @@ impl BinOp {
             BinOp::Le => "<=",
             BinOp::Gt => ">",
             BinOp::Ge => ">=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
         }
     }
 
@@ -343,6 +348,8 @@ pub enum ExprKind {
     Str(String),
     Name(String),
     Neg(Box<Expr>),
+    /// `not c` of a compile-time condition.
+    Not(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `x as bf16`
     Cast(Box<Expr>, DType),

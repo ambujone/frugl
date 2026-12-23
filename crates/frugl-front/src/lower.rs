@@ -33,6 +33,7 @@ pub(crate) struct Ctx<'a> {
 /// The value of an expression, a `let`, a parameter or a loop's variable.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
+    /// A number, or a condition as `true` or `false`.
     Number(String),
     Tensor {
         ty: TensorType,
@@ -87,6 +88,8 @@ impl Ctx<'_> {
 #[derive(Clone, Debug)]
 pub(crate) enum Val {
     Num(Num),
+    /// A compile-time condition, such as `l % 2 == 0`.
+    Bool(bool),
     Tensor(NodeId),
     /// The params of `models[i]`.
     Model(usize),
@@ -421,6 +424,7 @@ impl<'a> Lowerer<'a> {
     fn describe(&self, v: &Val) -> String {
         match v {
             Val::Num(n) => format!("the number {n}"),
+            Val::Bool(b) => format!("the condition {b}"),
             Val::Tensor(t) => self.ty(*t).to_string(),
             Val::Model(m) => format!("model `{}`", self.cx.models[*m].decl.name.name),
             Val::Batch(_) => "a batch".into(),
@@ -464,6 +468,7 @@ impl<'a> Lowerer<'a> {
         let value = match v {
             _ if seen.len() == Watch::MOST => return,
             Val::Num(n) => Value::Number(n.to_string()),
+            Val::Bool(b) => Value::Number(b.to_string()),
             Val::Tensor(t) => {
                 let ty = self.ty(*t);
                 let same = |v: &Value| matches!(v, Value::Tensor { ty: t, .. } if t == ty);
@@ -497,6 +502,16 @@ impl<'a> Lowerer<'a> {
                         .map(Val::Tensor)
                 }
             },
+            ExprKind::Not(x) => Ok(Val::Bool(!self.condition(x, "not")?)),
+            // Like Python, the right side is not evaluated when the left
+            // decides, so `n > 0 and 8 % n == 0` is false for `n = 0`.
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
+                let a = self.condition(l, op.symbol())?;
+                match (op, a) {
+                    (BinOp::And, false) | (BinOp::Or, true) => Ok(Val::Bool(a)),
+                    _ => self.condition(r, op.symbol()).map(Val::Bool),
+                }
+            }
             ExprKind::Binary(BinOp::MatMul, l, r) => self.matmul(l, r, e.span),
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.expr(l)?, self.expr(r)?);
@@ -597,6 +612,27 @@ impl<'a> Lowerer<'a> {
         Ok(t)
     }
 
+    /// The compile-time condition `e`, an operand of `word`.
+    fn condition(&mut self, e: &Expr, word: &str) -> R<bool> {
+        match self.expr(e)? {
+            Val::Bool(b) => Ok(b),
+            Val::Tensor(t) if self.ty(t).dtype == DType::Bool => err(
+                e.span,
+                format!(
+                    "`{word}` takes compile-time conditions, got {}, for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
+                    self.ty(t)
+                ),
+            ),
+            v => err(
+                e.span,
+                format!(
+                    "`{word}` takes compile-time conditions such as `l % 2 == 0`, got {}",
+                    self.describe(&v)
+                ),
+            ),
+        }
+    }
+
     pub fn tensor(&mut self, e: &Expr) -> R<NodeId> {
         let v = self.expr(e)?;
         self.want_tensor(v, e.span)
@@ -660,6 +696,9 @@ impl<'a> Lowerer<'a> {
         (b, sb): (Val, Span),
         span: Span,
     ) -> R<Val> {
+        if let (Val::Num(x), Val::Num(y), true) = (&a, &b, op.is_comparison()) {
+            return Ok(Val::Bool(compare(op, *x, *y)));
+        }
         if let (Val::Num(x), Val::Num(y)) = (&a, &b) {
             let (l, r) = (self.cx.text(sa), self.cx.text(sb));
             return fold_binary(op, *x, *y, l, r)
@@ -682,7 +721,9 @@ impl<'a> Lowerer<'a> {
                 let msg = "`%` takes compile-time integers such as a loop index, not a tensor";
                 return err(span, msg);
             }
-            BinOp::MatMul => unreachable!("matmul is lowered separately"),
+            BinOp::MatMul | BinOp::And | BinOp::Or => {
+                unreachable!("lowered in `Lowerer::expr`")
+            }
         };
         self.elementwise(ir, op.symbol(), (a, sa), (b, sb), span)
     }
@@ -702,7 +743,7 @@ impl<'a> Lowerer<'a> {
             (Val::Num(n), Val::Tensor(y)) => (self.constant(n, self.ty(y).clone(), sa)?, y),
             (Val::Tensor(x), Val::Tensor(y)) => (x, y),
             (a, b) => {
-                let bad = if matches!(a, Val::Model(_) | Val::Batch(_)) {
+                let bad = if matches!(a, Val::Model(_) | Val::Batch(_) | Val::Bool(_)) {
                     a
                 } else {
                     b
@@ -2410,6 +2451,49 @@ impl<'a> Lowerer<'a> {
         self.locals[i].val = v;
         Ok(())
     }
+}
+
+/// `a op b` for a comparison `op`. Integers compare exactly and an integer
+/// equals the float of the same value, as in Python.
+fn compare(op: BinOp, a: Num, b: Num) -> bool {
+    let order = match (a, b) {
+        (Num::Int(x), Num::Int(y)) => Some(x.cmp(&y)),
+        (Num::Int(x), Num::Float(y)) => exact(x, y),
+        (Num::Float(x), Num::Int(y)) => exact(y, x).map(|o| o.reverse()),
+        (Num::Float(x), Num::Float(y)) => x.partial_cmp(&y),
+    };
+    use std::cmp::Ordering::*;
+    match (op, order) {
+        (BinOp::Ne, o) => o != Some(Equal),
+        (_, None) => false,
+        (BinOp::Eq, Some(o)) => o == Equal,
+        (BinOp::Lt, Some(o)) => o == Less,
+        (BinOp::Le, Some(o)) => o != Greater,
+        (BinOp::Gt, Some(o)) => o == Greater,
+        (BinOp::Ge, Some(o)) => o != Less,
+        _ => unreachable!("not a comparison"),
+    }
+}
+
+/// How integer `i` compares with float `f`, exactly as in Python, also
+/// where `i` has no float of its own.
+fn exact(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::*;
+    if f.is_nan() {
+        return None;
+    }
+    // Every float at or beyond 2^63 is beyond every `i64`.
+    if f >= -(i64::MIN as f64) {
+        return Some(Less);
+    }
+    if f < i64::MIN as f64 {
+        return Some(Greater);
+    }
+    let down = f.floor() as i64;
+    Some(match i.cmp(&down) {
+        Equal if f > f.floor() => Less,
+        o => o,
+    })
 }
 
 /// A call of `f` with the names of its parameters: `linear(x, w)`.

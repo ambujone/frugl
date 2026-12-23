@@ -69,6 +69,13 @@ fn printer_keeps_needed_parentheses_only() {
         ("(l % 4) * 2", "l % 4 * 2"),
         ("(l + 1) % 2", "(l + 1) % 2"),
         ("l % (2 * k)", "l % (2 * k)"),
+        ("(a and b) or c", "a and b or c"),
+        ("a and (b or c)", "a and (b or c)"),
+        ("not (a < b)", "not a < b"),
+        ("(not a) and b", "not a and b"),
+        ("not (a and b)", "not (a and b)"),
+        ("l % 4 == 3 or l == L - 1", "l % 4 == 3 or l == L - 1"),
+        ("f(not x, y)", "f(not x, y)"),
     ];
     for (src, want) in cases {
         assert_eq!(expr(src), want, "{src}");
