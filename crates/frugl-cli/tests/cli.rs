@@ -4465,6 +4465,41 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A `llama-server` that is a script stops with an error and leaves a process
+/// that has its output open. `--check` waits for neither and ends that too.
+#[cfg(unix)]
+#[test]
+fn export_check_ends_all_that_llama_server_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-end-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
+    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    let (script, late) = (path("llama-server"), path("late"));
+    let text = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n(sleep 5; echo >'{late}') &\n\
+         echo 'no such model' >&2\nexit 3\n"
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .env("PATH", search)
+        .args(["export", &path("export.frugl"), "--load", &path("tiny.ck")])
+        .args(["-o", &path("tiny.gguf"), "--gguf"])
+        .args(["--check", &path("prompts.jsonl")])
+        .output()
+        .unwrap();
+    let e = String::from_utf8(run.stderr).unwrap();
+    let want = "error: llama-server stopped with exit status 3. Its last lines:\nno such model\n";
+    assert!(e.ends_with(want), "{e}");
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(!Path::new(&late).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.

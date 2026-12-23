@@ -1,5 +1,6 @@
 //! llama.cpp's `llama-server`, started for a GGUF file and asked over HTTP.
 
+use crate::app::{end_with_this_process, kill_group, start_group};
 use frugl_train::json::{Json, quote};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,6 +22,9 @@ const TOP: usize = 10;
 /// How long the server may take to load the model. A large file on a slow
 /// disk takes minutes.
 const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long to read the last lines of a server that stopped.
+const LINES_LIMIT: Duration = Duration::from_millis(500);
 
 /// How long the server may take for an answer that needs no model.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
@@ -64,15 +68,11 @@ pub struct Server {
     child: Child,
     port: u16,
     last: Arc<Mutex<VecDeque<String>>>,
-    reader: Option<JoinHandle<()>>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        // The reader ends with the output. That can stay open longer than the
-        // server if `llama-server` is a script, so nothing waits for it.
-        let _ = self.child.wait();
+        kill_group(&mut self.child);
     }
 }
 
@@ -85,15 +85,18 @@ impl Server {
             .and_then(|l| l.local_addr())
             .map_err(|e| format!("no free port: {}", frugl_train::io_message(&e)))?
             .port();
-        let mut child = Command::new(PROGRAM)
+        let mut command = Command::new(PROGRAM);
+        command
             .arg("-m")
             .arg(gguf)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["-c", &context.to_string(), "-np", "1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        // `llama-server` can be a script that starts the server.
+        end_with_this_process();
+        let mut child = start_group(&mut command)
             .map_err(|e| format!("{PROGRAM}: {}", frugl_train::io_message(&e)))?;
         let last = Arc::new(Mutex::new(VecDeque::new()));
         let (lines, stderr) = (last.clone(), child.stderr.take().expect("it is piped"));
@@ -107,18 +110,13 @@ impl Server {
                 lines.push_back(String::from_utf8_lossy(&line).into_owned());
             }
         });
-        let mut server = Server {
-            child,
-            port,
-            last,
-            reader: Some(reader),
-        };
+        let mut server = Server { child, port, last };
         let loaded = wait_until_loaded(port, LOAD_LIMIT, || {
             let status = server.child.try_wait().ok()??;
-            if let Some(reader) = server.reader.take() {
-                let _ = reader.join();
-            }
-            Some(format!("stopped with {status}"))
+            wait_for(&reader, LINES_LIMIT);
+            // As "exit status: 1".
+            let status = status.to_string().replace(':', "");
+            Some(format!("stopped with {status}. Its last lines"))
         });
         if let Err(e) = loaded {
             let last = server.last.lock().unwrap();
@@ -196,6 +194,15 @@ impl Server {
             tokens: reply,
             top: likeliest(&v),
         })
+    }
+}
+
+/// Waits until `reader` has read all lines, for up to `limit`. What the server
+/// started can keep the output open after it.
+fn wait_for(reader: &JoinHandle<()>, limit: Duration) {
+    let start = Instant::now();
+    while !reader.is_finished() && start.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

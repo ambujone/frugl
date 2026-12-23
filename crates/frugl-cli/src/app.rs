@@ -23,6 +23,7 @@ use examples::Examples;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
 use run::{Phase, Run};
+pub use run::{end_with_this_process, kill_group, start_group};
 pub use save::in_terminal;
 use search::Words;
 use std::ffi::OsStr;
@@ -310,7 +311,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         steps,
         state: Mutex::new(State::new(crate::options::have_cc())),
     }));
-    run::end_with_this_process();
+    end_with_this_process();
     let url = format!("http://127.0.0.1:{port}");
     println!("frugl app is running at {url}");
     println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
