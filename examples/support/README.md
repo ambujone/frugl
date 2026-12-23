@@ -1,12 +1,25 @@
-# A support desk's rules
+# Teach a small AI your support desk
 
-A shop's support desk has its own rulebook. It says which step an agent
-takes next and which details to enter. This example teaches those rules to
-Qwen3-0.6B from 6,000 of the shop's old chats. The model then writes the
-next step for chats that it has never seen, such as
-`Verify Identity: Jane Doe, AB12CD34EF, 1234567890`.
+You give a small AI your old chats and it learns which step your team takes next and
+which details to enter. **It got 42 of 400 new chats fully right before and 314 after.**
+The best prompt got 190. You need no rulebook in the prompt, the chats stay on your
+machine and a call costs nothing. With only 250 old chats it got 282.
 
-The shop is made up. The chats are from
+See the answers of our run scored on your computer. You need Python 3 and no GPU. From
+this directory:
+
+```sh
+python3 prepare.py    # downloads 37 MB and makes the chats
+python3 board.py --check ../../docs/jobs/support.json
+```
+
+In that list `before` is the small AI as downloaded, `page-and-chats` is its best prompt
+and `after` is after training.
+
+For a chat that it has never seen it writes a line such as
+`Verify Identity: Jane Doe, AB12CD34EF, 1234567890`. Let a person approve each step.
+
+The model is Qwen3-0.6B. It learned from 6,000 chats of a made-up shop. They are from
 [ABCD](https://github.com/asappresearch/abcd), a public dataset by ASAPP
 Research under the MIT licence. Paid workers played the customers and the
 agents and followed a written rulebook.
@@ -23,7 +36,7 @@ what the agent in the chat did.
 | Right page of the rulebook in the prompt | 174 (43.5%) | 202 (50.5%) |
 | Right page and 3 finished chats in the prompt | 190 (47.5%) | 199 (49.8%) |
 | **After fine-tuning, no rulebook in the prompt** | **314 (78.5%)** | **337 (84.2%)** |
-| Plain text classifier | cannot fill in details | 329 (82.2%) |
+| Plain text classifier | gives only the step | 329 (82.2%) |
 
 The bar was written down before the run: at least 60% of the 400 right, at
 least 20 points ahead of the best prompt and at most 5 points behind the
@@ -33,11 +46,42 @@ Training took 1,500 steps in 58 minutes with the checks on held-out chats.
 The plan for a step is 12.11 GiB. A prompt is about 280 tokens after
 fine-tuning and about 15,900 with the whole rulebook.
 
-## Run it
+## Use your own chats
 
-You need Python 3, frugl 0.5.7 or newer and an NVIDIA GPU with 16 GB. The
-run was only tested on a Tesla T4. From this directory make the chats (a
-37 MB download):
+Write one conversation a line to `train.jsonl` and `val.jsonl` in the format
+of OpenAI's chat API. The system message is the task, each user message is
+what was said since the last step and each assistant message is the step
+that your team took:
+
+```json
+{"messages": [{"role": "system", "content": "Write the next step."}, {"role": "user", "content": "Customer: Hi, I forgot my password. I am Jane Doe."}, {"role": "assistant", "content": "Pull up Account: Jane Doe"}]}
+```
+
+Keep some chats out of training for the test.
+
+## How many chats you need
+
+Start with 250. We trained the same program again on a part of the chats, with 1,500
+steps each time. Every run was scored on the same 400 chats:
+
+| Chats | Right | Share | Against 6,000 chats, with the 95% interval |
+|---|---|---|---|
+| none, best prompt | 190 of 400 | 47.5% | -31.0 points (-36.25 to -25.75) |
+| 250 | 282 of 400 | 70.5% | -8.0 points (-11.5 to -4.5) |
+| 1,000 | 289 of 400 | 72.2% | -6.25 points (-9.75 to -3.0) |
+| 3,000 | 304 of 400 | 76.0% | -2.5 points (-5.75 to 1.0) |
+| 6,000 | 314 of 400 | 78.5% | |
+
+- This is one run for each size and 250 is the smallest that we tried.
+- The steps stayed the same, so the model read each of 250 chats about 24
+  times. Fewer steps might do better there.
+- frugl picks the chats of each step at random. The run with 6,000 saw about
+  3,800 different ones and the one with 3,000 about 2,600.
+
+## Run the training
+
+You need Python 3, frugl 0.5.7 or newer and an NVIDIA GPU with 16 GB. We used a
+Tesla T4. From this directory make the chats if you have not yet:
 
 ```sh
 python3 prepare.py
@@ -76,64 +120,24 @@ Then run `python3 ask.py before`, `page` or `page-and-chats`. The row
 `python3 score.py --classifier` adds the classifier.
 
 Every answer of the run above is on the
-[jobs page](https://ambujone.github.io/frugl/jobs.html#support). This scores
-them again without a GPU. It needs only `data/` from the first step:
+[jobs page](https://ambujone.github.io/frugl/jobs.html#support).
 
-```sh
-python3 board.py --check ../../docs/jobs/support.json
-```
+## About the test
 
-## Limits
-
-- **A person should approve each step.** The model was wrong in 86 of 400
-  chats. Refunds were fully right in only 5 of 11.
-- **It makes up numbers.** In 6 of 400 replies it wrote a number that is
-  not in the chat. Check in code that each number is in the chat.
-- **A plain classifier picks the step about as well** and trains in under a
-  minute on a laptop. Use that if you only need a label. The model is worth
-  it because it also writes the details.
-- **It does not write to the customer.** It writes the line for the support
-  system and is told when a step is due.
-- **A large model does this without any training.** Qwen3.6-35B-A3B is about
-  60 times larger and got 328 of 400 (82.0%) with the whole rulebook and notes
-  on how to write the details in its prompt. The small model never got those
-  notes. The lead is 3.5 points and its 95% interval goes from -0.25 to 7.25,
-  so this test does not show which one is better.
-- The prompts with the right page got it from the answer key. A real prompt
-  would not get that help. Three ways to word each prompt were tried on
-  other chats and the best one was used.
+- **Let a person approve each step.** The model got 314 of the 400 chats fully right
+  and 5 of the 11 refunds.
+- **Check in code that each number is in the chat.** In 6 of 400 replies the model wrote
+  one that is not.
+- **Do you only need a label?** Then a plain classifier picks the step about as well and
+  trains in under a minute on a laptop. The model also writes the details.
+- **You get a line for the support system.** The reply to the customer stays with your
+  team and your system says when a step is due.
+- Qwen3.6-35B-A3B is about 60 times larger. It was not trained and got 328 of 400
+  (82.0%) with the whole rulebook and notes on how to write the details in its prompt.
+  The small model never got those notes. The lead is 3.5 points and its 95% interval
+  goes from -0.25 to 7.25, so this test does not show which one is better.
+- The prompts with the right page got it from the answer key, which a real prompt would
+  not have. We tried three ways to word each prompt on other chats and used the best one.
 - Chats that only ask a product or store question are left out.
 - This is one dataset and one run. ABCD has been public since 2021, so the
   model may have seen some of it before.
-
-## Use your own chats
-
-Write one conversation a line to `train.jsonl` and `val.jsonl` in the format
-of OpenAI's chat API. The system message is the task, each user message is
-what was said since the last step and each assistant message is the step
-that your team took:
-
-```json
-{"messages": [{"role": "system", "content": "Write the next step."}, {"role": "user", "content": "Customer: Hi, I forgot my password. I am Jane Doe."}, {"role": "assistant", "content": "Pull up Account: Jane Doe"}]}
-```
-
-Keep some chats out of training for the test.
-
-## How many chats it needs
-
-The same program trained again on a part of the chats, with 1,500 steps each
-time. Every run was scored on the same 400 chats:
-
-| Chats | Right | Share | Against 6,000 chats, with the 95% interval |
-|---|---|---|---|
-| none, best prompt | 190 of 400 | 47.5% | -31.0 points (-36.25 to -25.75) |
-| 250 | 282 of 400 | 70.5% | -8.0 points (-11.5 to -4.5) |
-| 1,000 | 289 of 400 | 72.2% | -6.25 points (-9.75 to -3.0) |
-| 3,000 | 304 of 400 | 76.0% | -2.5 points (-5.75 to 1.0) |
-| 6,000 | 314 of 400 | 78.5% | |
-
-- This is one run for each size. Fewer than 250 chats were not tried.
-- The steps stayed the same, so the model read each of 250 chats about 24
-  times. Fewer steps might do better there.
-- frugl picks the chats of each step at random. The run with 6,000 saw about
-  3,800 different ones and the one with 3,000 about 2,600.
