@@ -692,7 +692,19 @@ impl Parser {
                 let msg = format!("`{0}` needs a type, as in `{0}: f32[B, T, C]`", name.name);
                 return Err(Diagnostic::new(name.span, msg));
             }
-            Ok(FnParam { name, ty: p.ty()? })
+            let ty = p.ty()?;
+            if p.is("=") {
+                let at = p.bump().span;
+                let value = p.compared()?;
+                let (n, v) = (&name.name, crate::print::expr(&value));
+                let msg = format!(
+                    "a parameter of a function has no default, write `const {} = {v};` above \
+                     it and pass that, or pass `{n}` in each call",
+                    n.to_uppercase()
+                );
+                return Err(Diagnostic::new(at, msg));
+            }
+            Ok(FnParam { name, ty })
         })?;
         let ret = if self.eat("->") {
             Some(self.ty()?)
@@ -1043,7 +1055,8 @@ impl Parser {
                 return Err(d);
             }
             if self.is(",") {
-                let msg = "a function returns one value";
+                let msg = "a function returns one value, call it once for each value, as in \
+                           `let q = rotate(q, c, s);` and `let k = rotate(k, c, s);`";
                 return Err(Diagnostic::new(self.span(), msg));
             }
             self.expect(";")?;
