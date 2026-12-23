@@ -1,4 +1,4 @@
-FRUGL_CUDA_KERNEL void norm_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4)
+FRUGL_CUDA_KERNEL void frugl_c0ed9e2b2c8f159e(uint8_t *A_, long o0, long o1, long o2, long o3, long o4)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[64];
@@ -74,7 +74,7 @@ FRUGL_CUDA_KERNEL void norm_f0(uint8_t *A_, long o0, long o1, long o2, long o3, 
     }
 }
 
-FRUGL_CUDA_KERNEL void norm_f1(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
+FRUGL_CUDA_KERNEL void frugl_8e34586308382c98(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[64];
@@ -176,11 +176,11 @@ float norm_step_v(norm_model *model, const void *const *inputs, const float *sca
     frugl_cuda_upload(m_, 1536, inputs[0], 3840);
     frugl_cuda_upload(m_, 5376, inputs[1], 3840);
     /* k0: reduce_sum f32[4,6,1] + div+add f32[4,6,1] + rsqrt f32[4,6,1] + mul+mul f32[4,6,40] */
-    FRUGL_LAUNCH(m_, norm_f0, 24, 64, 5, (A_, 1536L, 17664L, 17792L, 64L, 9216L));
+    FRUGL_LAUNCH(m_, frugl_c0ed9e2b2c8f159e, 24, 64, 5, (A_, 1536L, 17664L, 17792L, 64L, 9216L));
     /* k1: matmul f32[24,8] */
     frugl_cuda_gemm(m_, 0, 0, 1, 24, 8, 40, 1.0f, 9216, 40, 0, 256, 8, 0, 0.0f, 16896, 8, 192);
     /* k2: mul f32[4,6,40] + reduce_sum f32[4,6] + div+mul+mul+div f32[4,6,1] + mul+mul+add+mul+add f32[4,6,40] */
-    FRUGL_LAUNCH(m_, norm_f1, 24, 64, 5, (A_, 5376L, 64L, 1536L, 13056L, 17792L, 17664L, 17920L, 13056L));
+    FRUGL_LAUNCH(m_, frugl_8e34586308382c98, 24, 64, 5, (A_, 5376L, 64L, 1536L, 13056L, 17792L, 17664L, 17920L, 13056L));
     return frugl_cuda_end(m_, H_, 0);
 }
 

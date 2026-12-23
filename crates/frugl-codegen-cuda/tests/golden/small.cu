@@ -1,4 +1,4 @@
-FRUGL_CUDA_KERNEL void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
+FRUGL_CUDA_KERNEL void frugl_dc1110a89793061a(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[256];
@@ -118,7 +118,7 @@ float small_step_v(small_model *model, const void *const *inputs, const float *s
     frugl_cuda_upload(m_, 7360, inputs[1], 1200);
     frugl_cuda_upload(m_, 8576, inputs[2], 1200);
     /* k0: add f32[1,1,600] + reduce_sum f32[1,1,1] + div+add+rsqrt f32[1,1,1] + mul f32[1,1,600] + mul+mul+sub f32[1,1,300] + mul+mul+add f32[1,1,300] */
-    FRUGL_LAUNCH(m_, small_f0, 1, 256, 6, (A_, 64L, 2496L, 4928L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
+    FRUGL_LAUNCH(m_, frugl_dc1110a89793061a, 1, 256, 6, (A_, 64L, 2496L, 4928L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
     return frugl_cuda_end(m_, H_, 0);
 }
 
