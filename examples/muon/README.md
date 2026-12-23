@@ -6,12 +6,13 @@ lines. [muon.frugl](muon.frugl) trains the tiny GPT with it.
 it. The [language guide](https://github.com/ambujone/frugl/blob/main/docs/language.md#optimizers-that-see-the-whole-param)
 explains each line.
 
-## nanoGPT learns faster with Muon
+## nanoGPT reaches each loss in fewer steps with Muon
 
 With Muon the nanoGPT reaches each loss in about 60% of the steps that AdamW needs.
 After 2,000 steps its validation loss is 0.157 lower. At step 1,200 every Muon run is
 already below every AdamW run at step 2,000.
 
+[compare.py](compare.py) trains all runs and prints each table of this page.
 Validation loss, the mean of seeds 0 to 2 with the lowest and the highest seed:
 
 | Step | AdamW | Muon |
@@ -33,6 +34,14 @@ Steps until the validation loss first reaches a target, for seeds 0, 1 and 2:
 | 2.0 | 1000, 1000, 900 | 600, 600, 500 |
 | 1.9 | 1300, 1300, 1300 | 700, 700, 800 |
 | 1.8 | 1800, 1800, 1700 | 1100, 1100, 1100 |
+
+## Time per step
+
+The tables count steps. Each step of Muon also runs 5 Newton-Schulz iterations on
+each of the 16 matrices. At this size they do 12.8 GFLOP of matrix products, next to
+4.0 GFLOP for the forward and the backward pass. Their work depends on the size of
+the matrices and not on the batch, so their share falls as the batch grows.
+`compare.py` prints the time per step of both sides on your machine.
 
 ## How it was measured
 
