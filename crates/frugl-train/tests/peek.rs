@@ -417,13 +417,16 @@ fn a_large_model_keeps_the_layers_that_an_if_picks() {
     }
 }
 
-/// An `if` on the context keeps its size, also through another constant, so
-/// that the resized model builds the same blocks.
+/// An `if` on the context keeps its size, also through another constant or
+/// a `let`, so that the resized model builds the same blocks.
 #[test]
 fn a_large_model_keeps_the_context_that_an_if_reads() {
-    for cond in ["T > 256", "W > 128"] {
+    for cond in ["T > 256", "W > 128", "w > 128", "u > 128"] {
         let body = format!(
-            "var p = softmax(causal_mask(s), -1);
+            "let w = T / 2;
+  var u = 0;
+  u = w;
+  var p = softmax(causal_mask(s), -1);
   if {cond} {{ p = softmax(s, -1); }}
   let y = x + whole(p @ v);"
         );
@@ -435,6 +438,71 @@ fn a_large_model_keeps_the_context_that_an_if_reads() {
         assert_ne!(src, large);
         assert_eq!(at(&large).as_deref(), Some("softmax(s, -1)"), "{cond}");
     }
+}
+
+/// A name that a condition reads is followed in its own function only, so
+/// that a name of another function keeps no size.
+#[test]
+fn a_large_model_follows_the_names_of_one_function() {
+    let large =
+        |src: &str| src.replace("const B = 3; const T = 6;", "const B = 64; const T = 8192;");
+    let open = "softmax(s, -1)";
+    // `i` of `tril` is not the `i` of `twice`, and `C` does not read `T`.
+    let body = "var z = x;
+  if C > 4 { for t in 0..T { z = z * 1.5; } }
+  let y = twice(z, 1) + whole(softmax(s, -1) @ v);";
+    let twice = "fn twice(x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  var y = x;
+  if i == 0 { y = y + y; }
+  return y;
+}
+";
+    let src = format!("{twice}{}", program(body, &format!("mean({LOSS})")));
+    for src in [src.clone(), large(&src)] {
+        assert_eq!(at(&src).as_deref(), Some(open));
+    }
+    // A name read where another binding of it is in scope, and the `T` of
+    // `.T`, keep no size.
+    for body in [
+        "var y = x;
+  var z = x;
+  for i in 0..T { z = z * 1.0; }
+  for i in 0..L {
+    var p = softmax(causal_mask(s), -1);
+    if i == 1 { p = softmax(s, -1); }
+    y = y + whole(p @ v);
+  }",
+        "var y = x;
+  let h = x @ m.q_w.T;
+  for h in 0..L {
+    var p = softmax(causal_mask(s), -1);
+    if h == 1 { p = softmax(s, -1); }
+    y = y + whole(p @ v);
+  }",
+    ] {
+        let src = format!("const L = 2;\n{}", program(body, &format!("mean({LOSS})")));
+        for src in [src.clone(), large(&src)] {
+            assert_eq!(at(&src).as_deref(), Some(open), "{body}");
+        }
+    }
+}
+
+/// A value that one turn of a loop passes to the next keeps the sizes it
+/// reads.
+#[test]
+fn a_large_model_keeps_what_a_loop_carries() {
+    let body = "var y = x;
+  var c = 0;
+  for l in 0..L {
+    var p = softmax(causal_mask(s), -1);
+    if c > 256 { p = softmax(s, -1); }
+    y = y + whole(p @ v);
+    c = T;
+  }";
+    let src = format!("const L = 2;\n{}", program(body, &format!("mean({LOSS})")));
+    assert_eq!(at(&src), None);
+    let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 512;");
+    assert_eq!(at(&large).as_deref(), Some("softmax(s, -1)"));
 }
 
 /// The programs of the repo are right. Without their mask they are not, also
