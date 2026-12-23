@@ -36,7 +36,7 @@ pub trait Float:
 }
 
 macro_rules! impl_float {
-    ($t:ty, $tanh:expr) => {
+    ($t:ty, $tanh:expr, $exp:expr) => {
         impl Float for $t {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
@@ -48,7 +48,7 @@ macro_rules! impl_float {
                 self as f64
             }
             fn exp(self) -> Self {
-                <$t>::exp(self)
+                $exp(self)
             }
             fn ln(self) -> Self {
                 <$t>::ln(self)
@@ -89,8 +89,8 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32, tanh_f32);
-impl_float!(f64, f64::tanh);
+impl_float!(f32, tanh_f32, exp_f32);
+impl_float!(f64, f64::tanh, f64::exp);
 
 /// The IR's tanh in f32, with the bits of `frugl_tanhf` in the C runtime,
 /// which explains the method. It is made of f32 multiplies, adds and one
@@ -117,6 +117,30 @@ pub fn tanh_f32(x: f32) -> f32 {
     let high = 1.0 - 2.0 / (e + 1.0);
     let y = f32::from_bits((if c < 0.625 { low } else { high }).to_bits() | sign);
     if x.is_nan() { x } else { y }
+}
+
+/// `exp(x)` in f32 with the operations of `frugl_expf` in `frugl_rt.h` in
+/// the same order, so that the compiled step gives the same bits. Every
+/// result is within 1.03 ulp of the true value. `frugl_rt.h` says how it
+/// works.
+pub fn exp_f32(x: f32) -> f32 {
+    // As written in C: a NaN compares false, so it leaves as -104.
+    let z = if x > -104.0 { x } else { -104.0 };
+    let z = if z < 89.0 { z } else { 89.0 };
+    // The f32 nearest to 1 / ln 2, which C writes as 1.442695f.
+    let t = z * std::f32::consts::LOG2_E;
+    let k = (t + 256.5) as i32 - 256;
+    let kf = k as f32;
+    let r = z - kf * 0.69314575;
+    let r = r - kf * 1.4286068e-6;
+    let mut q = 0.0001984127_f32;
+    for c in [0.0013888889, 0.008333334, 0.041666668, 0.16666667, 0.5] {
+        q = q * r + c;
+    }
+    let q = 1.0 + (r + r * r * q);
+    let pow2 = |k: i32| f32::from_bits(((k + 127) as u32) << 23);
+    let q = q * pow2(k / 2) * pow2(k - k / 2);
+    q + if x.is_nan() { x } else { 0.0 }
 }
 
 /// Rounds `v` to a value representable in `dtype`, using the IR's conversion
@@ -235,6 +259,63 @@ mod tests {
         assert_eq!(tanh_f32(f32::NEG_INFINITY), -1.0);
         assert_eq!(tanh_f32(1e30), 1.0);
         assert!(tanh_f32(f32::NAN).is_nan());
+    }
+
+    /// The error of `exp_f32(x)` in units of the last place of the true
+    /// value, or `None` if both overflow, which f64 decides near the limit.
+    fn exp_error(x: f32) -> Option<f64> {
+        let (y, t) = (exp_f32(x), (x as f64).exp());
+        if y.is_infinite() || (t as f32).is_infinite() {
+            assert!(t > 3.4028234e38, "exp({x:e}) = {y:e}");
+            return None;
+        }
+        // The spacing of f32 at `t`: 2^-149 below the normal numbers.
+        let ulp = 2f64.powi((t.log2().floor() as i32).max(-126) - 23);
+        Some((y as f64 - t).abs() / ulp)
+    }
+
+    /// The largest error that all 2^32 inputs gave, with room for an `exp`
+    /// of f64 that rounds differently.
+    const EXP_ULPS: f64 = 1.03;
+
+    #[test]
+    fn exp_f32_is_within_its_bound_of_the_true_value() {
+        // The two inputs with the largest errors of all, then a sample.
+        let worst = [f32::from_bits(0x426D_1550), f32::from_bits(0xC0BC_81C2)];
+        let sample = (0..=u32::MAX).step_by(4099).map(f32::from_bits);
+        let mut max = 0.0f64;
+        for x in worst.into_iter().chain(sample).filter(|x| !x.is_nan()) {
+            let e = exp_error(x).unwrap_or(0.0);
+            assert!(e <= EXP_ULPS, "exp({x:e}) is off by {e} ulp");
+            max = max.max(e);
+        }
+        assert!(max > 1.0, "the worst inputs are in the sample: {max}");
+    }
+
+    /// Every f32. Takes minutes: `cargo test -p frugl-interp exp -- --ignored`.
+    #[test]
+    #[ignore = "checks all 2^32 inputs"]
+    fn exp_f32_is_within_its_bound_for_every_input() {
+        for x in (0..=u32::MAX).map(f32::from_bits).filter(|x| !x.is_nan()) {
+            let e = exp_error(x).unwrap_or(0.0);
+            assert!(e <= EXP_ULPS, "exp({x:e}) is off by {e} ulp");
+        }
+    }
+
+    #[test]
+    fn exp_f32_of_special_values() {
+        assert!(exp_f32(f32::NAN).is_nan());
+        assert_eq!(exp_f32(f32::INFINITY), f32::INFINITY);
+        assert_eq!(exp_f32(f32::NEG_INFINITY), 0.0);
+        assert_eq!((exp_f32(0.0), exp_f32(-0.0)), (1.0, 1.0));
+        assert_eq!(exp_f32(1.0), std::f32::consts::E);
+        // The largest finite result and the smallest one above zero.
+        assert!(exp_f32(88.72283).is_finite() && exp_f32(88.72284).is_infinite());
+        assert_eq!(exp_f32(-103.9).to_bits(), 1);
+        assert_eq!(exp_f32(-104.5), 0.0);
+        // It never decreases over a run of neighbors.
+        let run = (0..2000).map(|i| exp_f32(f32::from_bits(1.0f32.to_bits() + i)));
+        assert!(run.clone().zip(run.skip(1)).all(|(a, b)| a <= b));
     }
 
     #[test]

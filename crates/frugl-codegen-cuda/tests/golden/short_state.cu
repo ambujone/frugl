@@ -30,7 +30,7 @@ FRUGL_CUDA_KERNEL void frugl_7042cd9ac3a01303(uint8_t *A_, long o0, long o1, lon
         float r4 = 0.0f;
         {
             float r0 = b0[i0 * 12 + i2];
-            float r1 = expf(r0);
+            float r1 = frugl_expf(r0);
             float r3 = b1[i0 * 96 + i1 + i2 * 8];
             r2 = r2 + r1;
             r4 = r4 + r3;
@@ -84,7 +84,7 @@ FRUGL_CUDA_KERNEL void frugl_b2a64f7d13439168(uint8_t *A_, long o0, long o1, lon
         float r4 = 0.0f;
         {
             float r0 = b0[i0 * 12 + i2];
-            float r1 = expf(r0);
+            float r1 = frugl_expf(r0);
             float r3 = b1[i0 * 96 + i1 + i2 * 8];
             r2 = r2 + r1;
             r4 = r4 + r3;
@@ -130,7 +130,7 @@ FRUGL_CUDA_KERNEL void frugl_25215f762ce008ab(uint8_t *A_, long o0, long o1, lon
         float r4 = 0.0f;
         {
             float r0 = b0[i0 * 12 + i2 * -1];
-            float r1 = expf(r0);
+            float r1 = frugl_expf(r0);
             float r3 = b1[i0 * 96 + i1 + i2 * -8];
             r2 = r2 + r1;
             r4 = r4 + r3;

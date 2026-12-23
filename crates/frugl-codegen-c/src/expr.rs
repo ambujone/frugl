@@ -179,7 +179,7 @@ fn unary(u: UnaryOp, x: Reg) -> String {
     match u {
         UnaryOp::Neg => format!("-{x}"),
         UnaryOp::Abs => format!("fabsf({x})"),
-        UnaryOp::Exp => format!("expf({x})"),
+        UnaryOp::Exp => format!("frugl_expf({x})"),
         UnaryOp::Log => format!("logf({x})"),
         UnaryOp::Sqrt => format!("sqrtf({x})"),
         UnaryOp::Rsqrt => format!("1.0f / sqrtf({x})"),
