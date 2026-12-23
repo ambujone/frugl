@@ -1,0 +1,447 @@
+{
+"about": [
+  "The measured speed and memory numbers that more than one page repeats.",
+  "scripts/numbers.py --check proves that the pages agree with this file. It does not prove that a number is still true.",
+  "To change a number, measure again, edit its entry here and run python3 scripts/numbers.py, which writes it into the pages.",
+  "date: `by` a day is the day of the commit that first had the number, for a run whose own day is not noted.",
+  "versions and how: from the pages and the history of the repo. `not noted` means that the repo does not say it.",
+  "The raw rounds of these runs are not in the repo. An entry that has them names their file in `rounds`."
+],
+"entries": [
+{
+  "id": "pytorch-t4-gpt2",
+  "what": "a training step of GPT-2 124M at batch 4x64 in fp32",
+  "machine": "Tesla T4", "date": "2026-12-20",
+  "versions": {"frugl": "main", "PyTorch": "2.16"},
+  "how": "Same first weights and batches, in turns, medians of 3 rounds. PyTorch at its fastest time and at its lowest memory of eager, torch.compile and max-autotune.",
+  "values": {"frugl": "68.3 ms", "torch": "65.9 ms", "frugl_memory": "1,904 MiB", "torch_memory": "2,564 MiB"},
+  "pages": {
+    "README.md": [
+      "GPT-2 training step took {frugl_memory<torch_memory}% less memory on a GPU",
+      "at batch 4x64 peaked at {frugl_memory} MiB on a Tesla T4 and at {torch_memory} MiB in PyTorch 2.16"
+    ],
+    "docs/benchmarks.md": [
+      "GPT-2 124M in {frugl_memory<torch_memory}% less GPU memory",
+      "| GPT-2 124M, 4x64 | {frugl} ms | {torch} ms | **{frugl_memory} MiB** | {torch_memory} MiB |"
+    ],
+    "docs/index.html": [
+      "{frugl_memory<torch_memory}% less</span>",
+      "at batch 4x64: {frugl_memory} vs {torch_memory} MiB."
+    ]
+  }
+},
+{
+  "id": "pytorch-t4-tiny",
+  "what": "a training step of the tiny GPT with 27k params at batch 8x16 in fp32. README.md and docs/benchmarks.md also say `more than twice as fast` in words, which nothing checks.",
+  "machine": "Tesla T4", "date": "2026-12-20",
+  "versions": {"frugl": "main", "PyTorch": "2.16"},
+  "how": "As pytorch-t4-gpt2.",
+  "values": {"frugl": "0.50 ms", "torch": "1.23 ms", "frugl_memory": "126 MiB", "torch_memory": "168 MiB"},
+  "pages": {
+    "README.md": ["A tiny GPT took {frugl:.1f} ms a step and {torch:.1f} ms in PyTorch"],
+    "docs/benchmarks.md": ["| tiny GPT, 27k params, 8x16 | **{frugl} ms** | {torch} ms | **{frugl_memory} MiB** | {torch_memory} MiB |"],
+    "docs/index.html": ["{frugl:.1f} vs {torch:.1f} ms</span>"]
+  }
+},
+{
+  "id": "pytorch-t4-f16",
+  "what": "a training step with the large matmuls in f16, of GPT-2 124M at batch 4x64 and of the GPT with 3.2M params at batch 16x64",
+  "machine": "Tesla T4", "date": "2026-12-22",
+  "versions": {"frugl": "main", "PyTorch": "2.16"},
+  "how": "In turns in one session, medians of 3 rounds. frugl with --matmul f16 and in f32. PyTorch with torch.compile, reduce-overhead and autocast to f16.",
+  "values": {"gpt2": "36.85 ms", "gpt2_f32": "74.6 ms", "gpt2_torch": "41.3 ms", "gpt2_memory": "2,083 MiB", "gpt2_f32_memory": "1,903 MiB", "gpt2_torch_memory": "2,607 MiB", "gpt3m": "5.1 ms", "gpt3m_f32": "8.8 ms", "gpt3m_torch": "3.1 ms"},
+  "pages": {
+    "docs/benchmarks.md": [
+      "3.2M-param GPT took it {gpt3m_torch} ms against {gpt3m} ms for frugl",
+      "GPT-2 124M frugl took {gpt2} ms and PyTorch {gpt2_torch} ms"
+    ],
+    "docs/guide.md": [
+      "at batch 4x64 took {gpt2} ms against {gpt2_f32} in f32 and {gpt2_torch} with PyTorch 2.16",
+      "The GPU peaked at {gpt2_memory} MiB against {gpt2_f32_memory} in f32 and {gpt2_torch_memory} with PyTorch",
+      "at batch 16x64 took {gpt3m} ms against {gpt3m_f32} in f32 and {gpt3m_torch} with PyTorch"
+    ]
+  }
+},
+{
+  "id": "pytorch-m4-memory",
+  "what": "the peak memory (max RSS) of a process that trains GPT-2 124M at batch 16x256 in f32",
+  "machine": "CPU of an Apple M4 with 16 GB", "date": "frugl by 2026-12-06, PyTorch by 2026-12-10",
+  "versions": {"frugl": "not noted", "PyTorch": "2.15"},
+  "how": "5 steps under /usr/bin/time -l. frugl with --budget 3.1GiB. PyTorch with bench/torch_budget.py in a later session, the same in 3 runs. frugl peaked at 3.14 GiB in that session.",
+  "values": {"frugl": "3.13 GiB", "torch": "3.82 GiB"},
+  "pages": {
+    "README.md": [
+      "on a GPU and {frugl<torch}% less on a Mac",
+      "GPT-2 124M trained in {frugl} GiB at batch 16x256",
+      "with hand tuning was {torch} GiB",
+      "frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB."
+    ],
+    "docs/index.html": [
+      "<b>{frugl<torch}% less</b><span>memory to train GPT-2 124M",
+      "PyTorch tuned by hand: {frugl} GiB and not {torch}.",
+      "{frugl} vs {torch} GiB</span>"
+    ],
+    "docs/memory-planning.md": [
+      "the measured peak is {frugl} GiB",
+      "| frugl, `--budget 3.1GiB` | 3.08 GiB | {frugl} GiB |",
+      "| PyTorch, tuned by hand | | {torch} GiB |"
+    ],
+    "assets/pytorch-memory-light.svg": ["frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB", "font-weight=\"600\">{frugl} GiB<", ">{torch} GiB</text> <line"],
+    "assets/pytorch-memory-dark.svg": ["frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB", "font-weight=\"600\">{frugl} GiB<", ">{torch} GiB</text> <line"]
+  }
+},
+{
+  "id": "llmc-t4",
+  "what": "a training step of GPT-2 124M at batch 4x64 in fp32",
+  "machine": "Tesla T4 on Kaggle", "date": "by 2026-12-10",
+  "versions": {"frugl": "not noted", "llm.c": "not noted"},
+  "how": "Each tool 5 times in turns, 100 steps after 10 warmup steps, medians of the runs' median steps. The peak is the one that the GPU reported.",
+  "values": {"frugl": "85.8 ms", "llmc": "81.3 ms", "frugl_memory": "2,101 MiB", "llmc_memory": "2,263 MiB"},
+  "pages": {
+    "docs/benchmarks.md": [
+      "| frugl, fp32 | {frugl} | {frugl_memory} MiB |",
+      "| llm.c, fp32 | {llmc} | {llmc_memory} MiB |",
+      "peak GPU memory was {frugl_memory<llmc_memory}% lower"
+    ],
+    "docs/guide.md": [
+      "| frugl, CUDA backend, fp32 | {frugl} | {frugl_memory} MiB |",
+      "| llm.c `train_gpt2_fp32.cu`, fp32 | {llmc} | {llmc_memory} MiB |"
+    ]
+  }
+},
+{
+  "id": "lora-t4",
+  "what": "a training step of a rank-16 LoRA on Qwen3-0.6B at batch 4x128",
+  "machine": "Tesla T4 on Modal", "date": "2026-12-18",
+  "versions": {"frugl": "main", "Unsloth": "not noted"},
+  "how": "One session, medians of 3 runs of 30 steps. Unsloth with 16-bit weights.",
+  "values": {"frugl": "166.4 ms", "unsloth": "141.7 ms", "frugl_memory": "3,352 MiB", "unsloth_memory": "2,376 MiB"},
+  "pages": {
+    "docs/benchmarks.md": [
+      "{frugl} ms and {frugl_memory} MiB for frugl's main branch against {unsloth} ms and {unsloth_memory} MiB for Unsloth",
+      "one training step took it {unsloth:.0f} ms against {frugl:.0f} ms for frugl"
+    ],
+    "docs/guide.md": [
+      "took frugl {frugl} ms with a peak of {frugl_memory} MiB. Unsloth with 16-bit weights took {unsloth} ms and {unsloth_memory} MiB.",
+      "takes frugl {frugl} ms and {frugl_memory} MiB of GPU memory. Unsloth with 16-bit weights took {unsloth} ms and {unsloth_memory} MiB"
+    ]
+  }
+},
+{
+  "id": "lora-t4-first",
+  "what": "a training step of a rank-16 LoRA on Qwen3-0.6B at batch 4x128, an older run",
+  "machine": "Tesla T4", "date": "by 2026-12-10",
+  "versions": {"frugl": "before 0.5.9", "Unsloth": "2026.12.6", "PEFT": "0.21.2"},
+  "how": "In turns in one run, medians of 3 runs of 30 steps without the first 5. The peak is the one that the GPU reported.",
+  "values": {
+    "frugl": "582 ms", "frugl_memory": "3,845 MiB",
+    "budget3": "599 ms", "budget3_memory": "3,201 MiB",
+    "budget25": "659 ms", "budget25_memory": "2,697 MiB",
+    "budget2": "751 ms", "budget2_memory": "2,155 MiB",
+    "unsloth": "158 ms", "unsloth_memory": "2,375 MiB",
+    "unsloth4": "223 ms", "unsloth4_memory": "1,797 MiB",
+    "unsloth_low": "243 ms", "unsloth_low_memory": "1,757 MiB",
+    "unsloth4_low": "343 ms", "unsloth4_low_memory": "1,163 MiB",
+    "peft": "438 ms", "peft_memory": "2,595 MiB"
+  },
+  "pages": {
+    "docs/benchmarks.md": [
+      "| frugl | {frugl} | {frugl_memory} MiB |",
+      "| frugl `--budget 2GiB` | {budget2} | {budget2_memory} MiB |",
+      "| Unsloth 2026.12.6, 16-bit | {unsloth} | {unsloth_memory} MiB |",
+      "| Unsloth, 4-bit, low memory | {unsloth4_low} | {unsloth4_low_memory} MiB |"
+    ],
+    "docs/guide.md": [
+      "| frugl | {frugl} | {frugl_memory} MiB |",
+      "| frugl `--budget 3GiB` | {budget3} | {budget3_memory} MiB |",
+      "| frugl `--budget 2.5GiB` | {budget25} | {budget25_memory} MiB |",
+      "| frugl `--budget 2GiB` | {budget2} | {budget2_memory} MiB |",
+      "| Unsloth 2026.12.6, 16-bit | {unsloth} | {unsloth_memory} MiB |",
+      "| Unsloth, 4-bit | {unsloth4} | {unsloth4_memory} MiB |",
+      "| Unsloth, 16-bit, low memory | {unsloth_low} | {unsloth_low_memory} MiB |",
+      "| Unsloth, 4-bit, low memory | {unsloth4_low} | {unsloth4_low_memory} MiB |",
+      "| PEFT 0.21.2, fp16 with gradient checkpointing | {peft} | {peft_memory} MiB |",
+      "least memory in an earlier run: {unsloth4_low_memory} MiB"
+    ]
+  }
+},
+{
+  "id": "ollama-m4",
+  "what": "text generation with SmolLM2-135M-Instruct at a context of 4096, after a prompt of 47 tokens (short) or 588 (long)",
+  "machine": "fanless MacBook Air (M4, 16 GB)", "date": "by 2026-12-13",
+  "versions": {"frugl": "not noted", "Ollama": "0.40.21"},
+  "how": "In turns on AC power, replies of 256 greedy tokens, medians of 5 warm runs. The first token is from a later run of the same setup.",
+  "values": {
+    "q4_short": "513 tokens/s", "q4": "455 tokens/s", "ollama_q4_short": "344 tokens/s", "ollama_q4": "408 tokens/s",
+    "q8_short": "243 tokens/s", "q8": "358 tokens/s", "ollama_q8_short": "187 tokens/s", "ollama_q8": "305 tokens/s",
+    "bf16_short": "275 tokens/s", "bf16": "253 tokens/s", "ollama_f16_short": "233 tokens/s", "ollama_f16": "216 tokens/s",
+    "first_short": "0.055 s", "first": "0.186 s", "ollama_first_short": "0.038 s", "ollama_first": "0.099 s",
+    "memory": "378 MB", "ollama_memory": "337 MB"
+  },
+  "pages": {
+    "docs/benchmarks.md": [
+      "| SmolLM2-135M, q4, M4 MacBook Air | {q4} | {ollama_q4} |",
+      "| SmolLM2-135M, q8, M4 MacBook Air | {q8} | {ollama_q8} |",
+      "| SmolLM2-135M, bf16, M4 MacBook Air | {bf16} | {ollama_f16} |"
+    ],
+    "docs/guide.md": [
+      "| q4 against Q4_0, tokens per second, short / long | {q4_short} / {q4} | {ollama_q4_short} / {ollama_q4} |",
+      "| q8 against Q8_0, tokens per second, short / long | {q8_short} / {q8} | {ollama_q8_short} / {ollama_q8} |",
+      "| bf16 against F16, tokens per second, short / long | {bf16_short} / {bf16} | {ollama_f16_short} / {ollama_f16} |",
+      "| q4, first token, short / long | {first_short} s / {first} s | {ollama_first_short} s / {ollama_first} s |",
+      "| q4, peak memory | {memory} MB | {ollama_memory} MB |"
+    ]
+  }
+},
+{
+  "id": "mlx-m4",
+  "what": "text generation with SmolLM2-135M on Metal in tokens per second",
+  "machine": "fanless MacBook Air (M4, 16 GB)", "date": "by 2026-12-10",
+  "versions": {"frugl": "not noted", "mlx-lm": "not noted"},
+  "how": "In turns, medians of 5 rounds of 128 greedy tokens with no other build or test running.",
+  "values": {"q4": "539 tokens/s", "q8": "429 tokens/s", "bf16": "280 tokens/s", "mlx_q4": "565 tokens/s", "mlx_q8": "418 tokens/s", "mlx_bf16": "289 tokens/s"},
+  "pages": {
+    "docs/benchmarks.md": ["SmolLM2-135M generated {q4} tokens per second with q4", "mlx-lm generated {mlx_q4} in the same rounds"],
+    "docs/guide.md": [
+      "SmolLM2-135M generates {q8} tokens per second with q8 and {q4} with q4, against {bf16} with bf16",
+      "and generated {mlx_q8}, {mlx_q4} and {mlx_bf16}."
+    ]
+  }
+},
+{
+  "id": "ollama-t4",
+  "what": "text generation with Qwen3-0.6B, one user, a short prompt and 256 new tokens at temperature 0",
+  "machine": "Tesla T4 on Modal", "date": "2026-12-18",
+  "versions": {"frugl": "main at aa37dcc with PR 242, part of 0.5.9", "Ollama": "0.40.23"},
+  "how": "Session C of docs/t4-2026-12-18.md: in turns, medians of 3 rounds, thinking off. Both read the same Q4_0 and Q8_0 files. Ollama ran f16 in the 16-bit row.",
+  "values": {"q4": "237.1 tokens/s", "ollama_q4": "256.6 tokens/s", "q8": "188.3 tokens/s", "ollama_q8": "209.3 tokens/s", "bf16": "147.8 tokens/s", "ollama_f16": "110.9 tokens/s"},
+  "pages": {
+    "docs/benchmarks.md": [
+      "| Qwen3-0.6B, q4, Tesla T4 | {q4:.0f} | {ollama_q4:.0f} |",
+      "| Qwen3-0.6B, q8, Tesla T4 | {q8:.0f} | {ollama_q8:.0f} |",
+      "| Qwen3-0.6B, bf16, Tesla T4 | {bf16:.0f} | {ollama_f16:.0f} |"
+    ],
+    "docs/t4-2026-12-18.md": [
+      "| 4-bit, temperature 0 | {q4} | {ollama_q4} |",
+      "| 8-bit, temperature 0 | {q8} | {ollama_q8} |",
+      "| 16-bit, temperature 0 | {bf16} | {ollama_f16} |"
+    ]
+  }
+},
+{
+  "id": "ollama-t4-second",
+  "what": "text generation at a context of 4096 with replies of 200 tokens. q4_again is a second round.",
+  "machine": "Tesla T4", "date": "by 2026-12-12",
+  "versions": {"frugl": "not noted", "Ollama": "0.40.22"},
+  "how": "In turns, the same prompt with thinking off, from the first token to the last, medians of the 3 replies after the first.",
+  "values": {
+    "q4": "239.4 tokens/s", "ollama_q4": "224.6 tokens/s", "q4_again": "235.6 tokens/s", "ollama_q4_again": "223.6 tokens/s",
+    "q8": "174.4 tokens/s", "ollama_q8": "189.7 tokens/s", "bf16": "148.6 tokens/s", "ollama_f16": "110.4 tokens/s",
+    "llama_q4": "179.1 tokens/s", "ollama_llama_q4": "190.0 tokens/s"
+  },
+  "pages": {
+    "docs/benchmarks.md": ["in q8 ({ollama_q8} against {q8})", "Llama 3.2 1B in q4 ({ollama_llama_q4} against {llama_q4})"],
+    "docs/guide.md": [
+      "| Qwen3-0.6B, q4 against Q4_K_M | {q4} | {ollama_q4} |",
+      "| the same, a second round | {q4_again} | {ollama_q4_again} |",
+      "| Qwen3-0.6B, q8 against Q8_0 | {q8} | {ollama_q8} |",
+      "| Qwen3-0.6B, bf16 against F16 | {bf16} | {ollama_f16} |",
+      "| Llama 3.2 1B, q4 against Q4_K_M | {llama_q4} | {ollama_llama_q4} |"
+    ]
+  }
+},
+{
+  "id": "m4-steps",
+  "what": "a training step in f32: the tiny GPT at batch 8x16, the GPT with 3.2M params (3m) at batch 16x64 and GPT-2 124M at batch 4x64. metal is the tiled kernel and mps is --gemm mps.",
+  "machine": "fanless MacBook Air (M4, 16 GB)", "date": "by 2026-12-07",
+  "versions": {"frugl": "not noted"},
+  "how": "Medians of 3 to 7 runs after warmup steps, on AC power. The memory is the max RSS on one thread.",
+  "values": {
+    "tiny": "0.47 ms", "tiny_metal": "0.95 ms", "tiny_mps": "2.2 ms", "tiny_memory": "23 MB",
+    "3m": "56 ms", "3m_4": "31 ms", "3m_metal": "23 ms", "3m_mps": "18 ms", "3m_memory": "231 MB",
+    "gpt2": "268 ms", "gpt2_metal": "178 ms", "gpt2_mps": "137 ms"
+  },
+  "pages": {
+    "docs/benchmarks.md": [
+      "takes {3m} ms on one thread and {3m_4} on four",
+      "tiny model takes {tiny} ms/step",
+      "at 3.2M params is {3m_memory} MB",
+      "4x64 takes {gpt2_metal} ms with frugl's default tiled GEMM kernel and {gpt2_mps} ms with `--gemm mps`. The C backend takes {gpt2} ms",
+      "takes {3m_metal} and {3m_mps} ms/step on the GPU against {3m_4} on the CPU",
+      "slower: {tiny_metal} ms/step with the tiled kernel and {tiny_mps} with MPS, against {tiny} for the C backend"
+    ],
+    "docs/guide.md": [
+      "GPT-2 124M step takes {gpt2_metal} ms with the tiled kernel, {gpt2_mps} ms with `--gemm mps` and {gpt2} ms with the C backend",
+      "tiny-model step takes {tiny_metal} ms with the tiled kernel, {tiny_mps} ms with MPS and {tiny} ms with the C backend",
+      "The {tiny} ms per step in the [benchmarks]",
+      "| GPT, 3.2M params, batch 16x64 | {3m} ms/step, {3m_memory} MB |",
+      "| tiny GPT, 27k params, batch 8x16 | {tiny} ms/step, {tiny_memory} MB |",
+      "3.2M-param GPT takes {3m_4} ms/step"
+    ],
+    "docs/index.html": ["A step then takes {tiny} ms on one core"],
+    "docs/llmc-check.md": [
+      "the step takes {gpt2_metal} ms with frugl's tiled GEMM kernel and {gpt2_mps} ms with `--gemm mps`, against {gpt2} ms for the C backend",
+      "against {3m_4} ms and {3m} ms with Accelerate"
+    ],
+    "docs/memory-planning.md": ["| none | 198.5 MiB | nothing | 0 | {3m} | {3m_memory} MB |"]
+  }
+},
+{
+  "id": "llama-1b-m4",
+  "what": "training all weights of Llama 3.2 1B for 50 steps of 128 tokens. planned_f32 and planned are the plans of that run and not of today's planner.",
+  "machine": "fanless MacBook Air (M4, 16 GB)", "date": "by 2026-12-07",
+  "versions": {"frugl": "before 0.5.10"},
+  "how": "The C backend on 2 threads with --budget 8.25GiB.",
+  "values": {"planned_f32": "15.40 GiB", "planned": "8.25 GiB", "peak": "9.0 GB", "step": "2.9 s"},
+  "pages": {
+    "README.md": [
+      "training step from {planned_f32} GiB to {planned} GiB",
+      "128 tokens plans {planned_f32} GiB as written and {planned} GiB with frugl",
+      "the process peaked at {peak} GB",
+      "would need {planned_f32} GiB. frugl planned it in {planned} GiB"
+    ],
+    "docs/guide.md": [
+      "With bf16 activations and int8 optimizer state it fits in {planned} GiB. This run is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32. It used the program above",
+      "took {step} seconds each on an M4 with 2 threads and the process peaked at {peak} GB",
+      "The {planned} GiB plan of Llama 3.2 1B",
+      "There a step takes {step} s"
+    ],
+    "docs/index.html": [
+      "The plan for a step of 128 tokens is {planned} GiB",
+      "MacBook Air. The plan is {planned} GiB",
+      "A step of 128 tokens takes {step} s"
+    ]
+  }
+},
+{
+  "id": "qwen3-8b-t4",
+  "what": "a LoRA fine-tune of Qwen3-8B with q4 weights, 30 steps at batch 4x128. planned is the plan of that run.",
+  "machine": "Tesla T4 on Kaggle", "date": "by 2026-12-12",
+  "versions": {"frugl": "main at 9042c2c"},
+  "how": "The peak that the GPU reported, with the CUDA runtime.",
+  "values": {"planned": "12.90 GiB", "peak": "13,363 MiB"},
+  "pages": {
+    "README.md": ["in 4 bits peaked at {peak} MiB"],
+    "docs/guide.md": ["planned {planned} GiB in that run", "The GPU peaked at {peak} MiB, which also counts"],
+    "docs/index.html": ["was {planned} GiB and the GPU peaked at {peak} MiB"]
+  }
+},
+{
+  "id": "gpt2-m4-process",
+  "what": "the plan and the peak memory of a process that trains GPT-2 124M at batch 4x64 from gpt2_124M.bin with evaluation",
+  "machine": "Apple M4, macOS", "date": "by 2026-12-06",
+  "versions": {"frugl": "before 0.5.10"},
+  "how": "The peak memory footprint of /usr/bin/time -l.",
+  "values": {"planned": "1.93 GiB", "peak": "2.12 GB"},
+  "pages": {
+    "docs/guide.md": ["planned {planned} GiB (2.07 GB) and peaked at {peak} GB"],
+    "docs/index.html": ["4x64 planned {planned} GiB and the whole process peaked at {peak} GB"]
+  }
+},
+{
+  "id": "pirate-m4",
+  "what": "the pirate fine-tune of SmolLM2-135M-Instruct, 100 steps, and the first compile",
+  "machine": "M4 MacBook Air", "date": "training by 2026-12-11, the compile by 2026-12-15",
+  "versions": {"frugl": "not noted"},
+  "how": "The command of the README on the C backend.",
+  "values": {"train": "48 seconds", "compile": "14 seconds"},
+  "pages": {
+    "README.md": ["After {train} seconds of training on a MacBook Air", "Compiling took another {compile} seconds"],
+    "docs/guide.md": ["the 100 steps took {train} seconds plus {compile} seconds of compiling"],
+    "docs/index.html": ["on your laptop in {train} seconds", "talk like a pirate in {train} seconds"]
+  }
+},
+{
+  "id": "app-requests",
+  "what": "the download and the training of the model that sorts 31 new requests in frugl app",
+  "machine": "8 processor cores, model not noted", "date": "by 2026-12-21",
+  "versions": {"frugl": "not noted"},
+  "how": "One run.",
+  "values": {"train": "8 minutes"},
+  "pages": {
+    "README.md": ["the training took {train} minutes on 8 processor cores", "and 26 after {train} minutes"],
+    "docs/index.html": ["the training took {train} minutes on 8 processor cores"]
+  }
+},
+{
+  "id": "receipts-colab",
+  "what": "the notebook that teaches a model to read receipts, from start to end",
+  "machine": "Tesla T4 on Colab", "date": "by 2026-12-17",
+  "versions": {"frugl": "0.5.7"},
+  "how": "One run of notebooks/receipt.ipynb.",
+  "values": {"run": "25 minutes"},
+  "pages": {
+    "README.md": ["and 131 after {run} minutes", "receipt.ipynb) ({run} minutes)"],
+    "docs/receipts.html": ["practises on the receipts for about {run} minutes"]
+  }
+},
+{
+  "id": "recording-m4",
+  "what": "the fine-tune in the recording frugl-demo.svg. planned and planned_all are its plans with and without savings.",
+  "machine": "M4 MacBook Air", "date": "by 2026-12-19",
+  "versions": {"frugl": "not noted"},
+  "how": "The plan of a step and the peak of the whole process.",
+  "values": {"planned": "372 MiB", "planned_all": "891 MiB", "peak": "427 MB"},
+  "pages": {
+    "README.md": ["it plans {planned} MiB instead of {planned_all} MiB", "{planned} MiB is the plan for a training step and the whole process peaked at {peak} MB"],
+    "docs/guide.md": ["{planned} MiB is frugl's plan for a training step. The whole process peaked at {peak} MB"],
+    "docs/index.html": ["it plans {planned} MiB instead of {planned_all} MiB", "The {planned} MiB plan covers the training step. The whole process peaked at {peak} MB"]
+  }
+},
+{
+  "id": "tinystories-m4",
+  "what": "training the GPT with 7.6M params on TinyStories for 12,000 steps",
+  "machine": "Apple M4, 4 threads, with other jobs running", "date": "by 2026-12-04, the peak by 2026-12-06",
+  "versions": {"frugl": "not noted"},
+  "how": "One run on the C backend. The peak is from a later run after frugl mapped the token files from disk.",
+  "rounds": "examples/tinystories/train.log has the 85 minutes",
+  "values": {"train": "85 minutes", "peak": "1.21 GB"},
+  "pages": {
+    "README.md": ["in {train} minutes on a MacBook"],
+    "docs/guide.md": ["TinyStories in {train} minutes", "peaks at a {peak} GB memory footprint, with evaluation, sampling", "(1.18 GB) and peaked at {peak} GB"]
+  }
+},
+{
+  "id": "support-t4",
+  "what": "training the support model for 1,500 steps with the checks on held-out chats",
+  "machine": "Tesla T4", "date": "by 2026-12-16",
+  "versions": {"frugl": "not noted"},
+  "how": "One run.",
+  "values": {"train": "58 minutes"},
+  "pages": {
+    "examples/support/README.md": ["1,500 steps in {train} minutes"],
+    "docs/business.html": ["old chats in {train} minutes", "<b>{train} minutes</b>"]
+  }
+},
+{
+  "id": "jobs-t4",
+  "what": "training the receipt job and the job that took longest",
+  "machine": "Tesla T4", "date": "by 2026-12-17",
+  "versions": {"frugl": "not noted"},
+  "how": "One run each.",
+  "values": {"receipts": "47 minutes", "longest": "91 minutes"},
+  "pages": {
+    "examples/jobs/README.md": [
+      "35.8 points ahead. - **Training time:** {receipts} minutes",
+      "33.0 points ahead. - **Training time:** {longest} minutes"
+    ],
+    "docs/jobs.html": ["{receipts} to {longest} minutes"],
+    "docs/receipts.html": ["The training took {receipts} minutes"]
+  }
+},
+{
+  "id": "downloads",
+  "what": "the size of the files of SmolLM2-135M-Instruct and of Qwen3-0.6B",
+  "machine": "any", "date": "by 2026-12-06, Qwen3-0.6B by 2026-12-09",
+  "versions": {"frugl": "not noted"},
+  "how": "The size of the files on Hugging Face.",
+  "values": {"smollm2": "269 MB", "qwen3": "1.5 GB"},
+  "pages": {
+    "README.md": ["The first run downloads {smollm2} MB", "SmolLM2-135M-Instruct ({smollm2} MB)"],
+    "docs/guide.md": ["SmolLM2-135M-Instruct ({smollm2} MB)", "RoPE with base 1000000, no biases and an LM head tied to the embedding. There is no example program: `frugl new` writes one from the model's `config.json`. Download the config, the weights ({qwen3} GB)"],
+    "docs/skills/frugl/SKILL.md": ["download it once ({smollm2} MB)", "It downloads {qwen3} GB, so ask first"],
+    "examples/jobs/README.md": ["downloads the model ({qwen3} GB)"]
+  }
+}
+]
+}
