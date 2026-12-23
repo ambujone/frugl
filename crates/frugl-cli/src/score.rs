@@ -262,7 +262,8 @@ impl Progress {
         let before = quarters(self.done);
         self.done += n;
         if quarters(self.done) > before {
-            eprintln!("{} answered {} of {}", self.what, self.done, self.of);
+            let (what, done, of) = (self.what, self.done, self.of);
+            eprintln!("asked {what} {done} of {of} questions");
         }
     }
 }
