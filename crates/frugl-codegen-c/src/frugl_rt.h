@@ -27,6 +27,10 @@
  *                        some needs. With FRUGL_CONV_GEMM they run as GEMMs
  *                        of unfolded images on every system, as on macOS
  *                        with Accelerate.
+ *   FRUGL_KERNELS_ONLY   only the helpers that kernels call, for a compiler
+ *                        that has no C library. The file that includes this
+ *                        header then declares the types of stdint.h, the
+ *                        limits of int32_t and ptrdiff_t.
  *   FRUGL_CHUNK          how many values a loop computes before it adds them
  *                        to a sum, 1 unless set. The sum adds them in the
  *                        same order for every value, so the results do not
@@ -49,6 +53,7 @@
 #ifndef FRUGL_RT_H
 #define FRUGL_RT_H
 
+#if !defined(FRUGL_KERNELS_ONLY)
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -57,6 +62,7 @@
 #include <string.h>
 #if defined(FRUGL_CONV) && defined(__AVX__)
 #include <immintrin.h>
+#endif
 #endif
 
 #if !defined(FRUGL_CHUNK)
@@ -406,6 +412,7 @@ FRUGL_FN float frugl_q4_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
     return frugl_q4_at(p, (const uint16_t *)(p + scales), i);
 }
 
+#if !defined(FRUGL_KERNELS_ONLY)
 /* Stores the FRUGL_QBLOCK values x as the block of element i, a multiple
  * of FRUGL_QBLOCK, of the q8 (q4 = 0) or q4 tensor at p, whose scales start
  * `scales` bytes after it. The bits are those of frugl_interp::quantize. */
@@ -437,6 +444,7 @@ static inline void frugl_q_store(int q4, const float *x, uint8_t *p, ptrdiff_t s
     else
         memcpy(p + i, q, FRUGL_QBLOCK);
 }
+#endif
 
 /* Checks a runtime index. Out-of-range values set the step error and read
  * element 0 instead. */
@@ -448,6 +456,8 @@ FRUGL_FN ptrdiff_t frugl_index(int *status, int32_t i, ptrdiff_t bound)
     }
     return (ptrdiff_t)i;
 }
+
+#if !defined(FRUGL_KERNELS_ONLY)
 
 /* Runs outer iterations [lo, hi) of a parallel kernel and reports index
  * errors in *status. */
@@ -2152,5 +2162,7 @@ static inline int frugl_load(const char *path, const frugl_tensor_info *t, int c
     fclose(f);
     return ok ? 0 : -1;
 }
+
+#endif
 
 #endif
