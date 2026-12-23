@@ -208,10 +208,10 @@ fn own() -> Result<Vec<Prompt>, String> {
     frugl_train::parse_prompts((lines + MORE).as_bytes())
 }
 
-/// A prompt for line `line` with a long text before `ask` that leaves just room for a reply in a context of `context`
-/// tokens, up to [`LONG`], as wrong RoPE scaling shows only in long ones.
-/// `None` for a context that is too short for it. `write` gives the tokens
-/// of a prompt.
+/// A prompt for line `line` with a long text before `ask`, as wrong RoPE
+/// scaling shows only in long ones. It has up to [`LONG`] tokens and leaves
+/// just room for a reply in a context of `context` tokens. `None` for a
+/// context that is too short for it. `write` gives the tokens of a prompt.
 fn long(
     line: usize,
     ask: &str,
