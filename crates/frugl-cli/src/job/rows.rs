@@ -1,7 +1,7 @@
 //! Reading a person's file of examples into rows with a question and its
 //! answer, whatever its format, and noting the lines with a problem.
 
-use super::{Job, Options};
+use super::{Job, Options, free};
 use crate::datafile::{self, LABELS, TEXTS, chat, object, one_line, records, shared_system};
 use crate::shell_arg;
 use frugl_train::json::{Json, quote};
@@ -77,17 +77,14 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
     let table = match text.trim_start().chars().next() {
         Some('{') => {
             let mut lines = Vec::new();
-            for (i, line) in text.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match object(line) {
-                    Ok(value @ Json::Obj(_)) => lines.push((i + 1, line.trim(), value)),
+            for (at, line) in several_lines(text).unwrap_or_else(|| one_a_line(text)) {
+                match object(&line) {
+                    Ok(value @ Json::Obj(_)) => lines.push((at, line, value)),
                     Ok(_) => bad.push(Bad {
-                        line: i + 1,
+                        line: at,
                         what: "this is not a JSON object".into(),
                     }),
-                    Err(what) => bad.push(Bad { line: i + 1, what }),
+                    Err(what) => bad.push(Bad { line: at, what }),
                 }
             }
             if lines.iter().any(|l| l.2.get("preferred_output").is_some()) {
@@ -96,33 +93,107 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                      learns from conversations and a program of your own trains on the pairs \
                      with DPO. This writes conversations that end with the preferred reply:\n  \
                      jq -c 'select(.preferred_output) | {{messages: (.input.messages + \
-                     .preferred_output)}}' {} > chats.jsonl",
+                     .preferred_output)}}' {} > {}",
                     o.data,
-                    shell_arg(&o.data)
+                    shell_arg(&o.data),
+                    free("chats.jsonl")
                 ));
             }
             if lines.iter().any(|l| l.2.get("messages").is_some()) {
                 return chats(o, lines, bad);
             }
-            objects(o, lines)?
+            let table = objects(o, lines)?;
+            if table.names.is_empty() {
+                let why = |b: &Bad| format!("\n  Line {}: {}.", b.line, b.what);
+                let why: String = bad.iter().take(3).map(why).collect();
+                return Err(format!(
+                    "no line of {} is a JSON object with names, such as {{\"text\": \"where is my \
+                     parcel?\", \"label\": \"delivery\"}}.{why}",
+                    o.data
+                ));
+            }
+            table
         }
         _ => cells(o, text, &mut bad)?,
     };
-    if table.names.is_empty() && !bad.is_empty() {
-        // Without a row of JSON there are no columns to name, only lines to repair.
-        return Ok(Found {
-            rows: Vec::new(),
-            bad,
-            from: "no row without a problem".into(),
-            system: None,
-            fields: Vec::new(),
-        });
-    }
     pairs(o, table, bad)
 }
 
+/// The lines of `text` that are not empty and their numbers.
+fn one_a_line(text: &str) -> Vec<(usize, String)> {
+    let lines = text.lines().map(str::trim).enumerate();
+    let lines = lines.filter(|l| !l.1.is_empty());
+    lines.map(|(i, l)| (i + 1, l.to_string())).collect()
+}
+
+/// The objects of `text`, each on one line, and the numbers of the lines
+/// they start on, if the first one or a later one takes several lines.
+fn several_lines(text: &str) -> Option<Vec<(usize, String)>> {
+    let first = text.lines().find(|l| !l.trim().is_empty())?;
+    if object(first).is_ok() && !text.lines().any(|l| l.trim() == "{") {
+        return None;
+    }
+    let (mut all, mut one, mut start) = (Vec::new(), String::new(), 1);
+    let (mut line, mut depth, mut quoted, mut escaped) = (1, 0, false, false);
+    // Whether `c` is at the start of a line or in the space there.
+    let (mut starts, mut space, mut several) = (true, false, false);
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r') {
+            line += usize::from(c == '\n');
+            // No string goes on in the next line. One that does is an error.
+            if quoted {
+                one.push(c);
+            }
+            (starts, space, quoted, escaped) = (true, true, false, false);
+            several |= depth > 0;
+            continue;
+        }
+        if space && c.is_whitespace() {
+            starts = false;
+            continue;
+        }
+        // An object at the start of a line is a row of its own, so the one
+        // before it is not whole.
+        if c == '{' && starts && depth > 0 {
+            all.push((start, std::mem::take(&mut one)));
+            depth = 0;
+        }
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' if depth > 0 => quoted = !quoted,
+            '{' if !quoted => {
+                if depth == 0 {
+                    start = line;
+                }
+                depth += 1;
+            }
+            '}' if !quoted && depth > 0 => depth -= 1,
+            _ if depth == 0 && (c == ',' || c.is_whitespace()) => continue,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+        if space && !one.is_empty() {
+            one.push(' ');
+        }
+        (starts, space) = (false, false);
+        one.push(c);
+        if depth == 0 {
+            all.push((start, std::mem::take(&mut one)));
+        }
+    }
+    if depth > 0 {
+        all.push((start, one));
+    }
+    several.then_some(all)
+}
+
 /// The conversations of a JSONL file.
-fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Result<Found, String> {
+fn chats(
+    o: &Options,
+    lines: Vec<(usize, String, Json)>,
+    mut bad: Vec<Bad>,
+) -> Result<Found, String> {
     if o.job == Job::Fields {
         return Err(format!(
             "{} has conversations and --job fields needs a text and its fields. --job answers \
@@ -162,7 +233,7 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
             if !answer.tool_calls.is_empty() {
                 row.answer = format!("{answer:?}");
             }
-            row.chat = Some(json.to_string());
+            row.chat = Some(json);
             row.tools = has_tools(&messages, &value);
             row.offered = crate::datafile::offered(&value);
         }
@@ -221,7 +292,7 @@ fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>,
 const SPARSE: usize = 10_000_000;
 
 /// The objects of a JSONL file as a table with a column for each key.
-fn objects(o: &Options, lines: Vec<(usize, &str, Json)>) -> Result<Table, String> {
+fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, String> {
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     let mut values = 0;
@@ -343,6 +414,15 @@ fn cell(value: &Json) -> Option<String> {
     }
 }
 
+/// What is wrong with the list or the object `value` of the column `name`.
+fn not_text(name: &str, value: &Json) -> String {
+    let (holds, first) = match value {
+        Json::Arr(_) => ("a list", ", such as the first one of the list"),
+        _ => ("an object", ""),
+    };
+    format!("{name:?} is {holds}. Write one text there{first}")
+}
+
 /// The question and the answer of each row of `table`.
 fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
     let (text, labels) = columns(o, &table)?;
@@ -366,7 +446,7 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
                 continue;
             }
             None => {
-                problem(format!("{:?} is not a text", table.names[text]));
+                problem(not_text(&table.names[text], &cells[text]));
                 continue;
             }
         };
@@ -379,7 +459,7 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
                     continue;
                 }
                 None => {
-                    problem(format!("{:?} is not a text", names[0]));
+                    problem(not_text(names[0], &cells[labels[0]]));
                     continue;
                 }
             },
@@ -553,12 +633,13 @@ fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), S
     };
     Err(format!(
         "the first line of {} has to name its columns and looks like a row: {a:?} and {b:?}. Put \
-         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > named.csv\nIf these \
+         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > {}\nIf these \
          are the names, say so:\n  {}",
         o.data,
         names.0,
         names.1,
         shell_arg(&o.data),
+        free("named.csv"),
         Options {
             text: Some(a.clone()),
             label: vec![b.clone()],
