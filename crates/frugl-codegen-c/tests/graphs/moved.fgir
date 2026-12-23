@@ -1,0 +1,27 @@
+// The update of w subtracts its transpose. Its first elements are written
+// while others still have to read the old ones, so it cannot be written in
+// place. That of p.1 can, and the matmul that reads the new value finds it
+// in the second half of p.
+param w: f32[3,3] = [1, -2, 3, 0.5, 0, -1, 4, 0.25, 2]
+param p: f32[2,2,2] = [1, 2, 3, 4, 0.5, -1, 0.25, 2]
+param p.0: f32[2,2] = p[0]
+param p.1: f32[2,2] = p[1]
+scalar lr
+
+%w = param(w) : f32[3,3]
+%loss = reduce_sum(%w, axes=[0,1]) : f32[]
+%t = permute(%w, perm=[1,0]) : f32[3,3]
+%lr = scalar(lr) : f32[]
+%lrb = broadcast(%lr) : f32[3,3]
+%d = mul(%t, %lrb) : f32[3,3] loc("update/w", phase=update)
+%new = sub(%w, %d) : f32[3,3] loc("update/w", phase=update)
+%p0 = param(p.0) : f32[2,2]
+%p1 = param(p.1) : f32[2,2]
+%half = const(0.5) : f32[2,2]
+%q = mul(%p1, %half) : f32[2,2] loc("update/p.1", phase=update)
+%y = matmul(%q, %p0) : f32[2,2]
+
+output loss = %loss
+output y = %y
+update w = %new
+update p.1 = %q
