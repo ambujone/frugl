@@ -6,11 +6,11 @@
  *   nvcc -shared -Xcompiler -fPIC --fmad=false <model>.cu -lcublas
  *       The kernels run on the GPU and the GEMMs in cuBLAS.
  *   nvcc -fatbin -DFRUGL_CUDA_KERNELS --fmad=false <model>.cu
- *   nvcc -x c++ -c -DFRUGL_CUDA_HOST=<name> <model>.cu
+ *   nvcc -x c++ -c -DFRUGL_CUDA_HOST <model>.cu
  *       The same in two halves that compile next to each other, where the
  *       command above takes one after the other. The first gives the
- *       kernels. The second gives the host code, which loads them from the
- *       bytes at the symbol <name> with the NVIDIA driver.
+ *       kernels. The second gives the host code, which loads them from
+ *       frugl_cuda_pieces with the NVIDIA driver.
  *   cc -x c -DFRUGL_CUDA_EMULATE <model>.cu
  *       The same source as plain C. Each launch runs the blocks and
  *       threads of its kernel one after another on the CPU. The GEMMs
@@ -299,34 +299,45 @@ static inline int frugl_cuda_fail(frugl_cuda_model *m, const char *what, const c
 
 #if defined(FRUGL_CUDA_HOST)
 
-extern "C" const unsigned char FRUGL_CUDA_HOST[] __attribute__((visibility("hidden")));
+/* The compiled kernels of all models in the library, in pieces that hold
+ * some kernels each, and the module of each piece that is on the GPU. The
+ * last entry has no code. A kernel has the same name in every piece that
+ * holds it, and is the same there. */
+extern "C" struct frugl_cuda_piece {
+    const unsigned char *code;
+    void *module;
+} frugl_cuda_pieces[] __attribute__((visibility("hidden")));
 
-/* The kernels of this file on the GPU and the functions of the NVIDIA
- * driver that load and start them. cuda.h declares these, but a toolkit can
- * come without it. Each returns 0, or an error as the runtime numbers it. */
-static struct frugl_cuda_module {
-    void *kernels;
+/* The functions of the NVIDIA driver that load and start the kernels.
+ * cuda.h declares these, but a toolkit can come without it. Each returns 0,
+ * or an error as the runtime numbers it. */
+static struct frugl_cuda_driver {
     int (*load)(void **module, const void *bytes);
     int (*unload)(void *module);
     int (*find)(void **kernel, void *module, const char *name);
     int (*launch)(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by,
                   unsigned bz, unsigned shared, void *stream, void **args, void **extra);
 
-    ~frugl_cuda_module()
+    ~frugl_cuda_driver()
     {
-        if (kernels)
-            unload(kernels);
+        struct frugl_cuda_piece *p;
+        for (p = frugl_cuda_pieces; unload && p->code; p++) {
+            if (p->module)
+                unload(p->module);
+            p->module = NULL;
+        }
     }
 } frugl_cuda_gpu;
 
 /* Sets *k to the kernel `name`. Returns 0 after a failure. */
 static int frugl_cuda_kernel(frugl_cuda_model *m, const char *name, void **k)
 {
-    struct frugl_cuda_module *g = &frugl_cuda_gpu;
-    int e = 0;
+    struct frugl_cuda_driver *g = &frugl_cuda_gpu;
+    struct frugl_cuda_piece *p;
+    int e = cudaErrorSymbolNotFound;
     if (m->err != FRUGL_OK)
         return 0;
-    if (!g->kernels) {
+    if (!g->launch) {
         void *so = dlopen("libcuda.so.1", RTLD_NOW);
         if (so) {
             *(void **)&g->load = dlsym(so, "cuModuleLoadData");
@@ -334,14 +345,16 @@ static int frugl_cuda_kernel(frugl_cuda_model *m, const char *name, void **k)
             *(void **)&g->find = dlsym(so, "cuModuleGetFunction");
             *(void **)&g->launch = dlsym(so, "cuLaunchKernel");
         }
-        if (!g->load || !g->unload || !g->find || !g->launch) {
-            frugl_cuda_fail(m, "cannot load the kernels", "the NVIDIA driver is too old");
-            return 0;
-        }
-        e = g->load(&g->kernels, FRUGL_CUDA_HOST);
     }
-    if (e == 0)
-        e = g->find(k, g->kernels, name);
+    if (!g->load || !g->unload || !g->find || !g->launch) {
+        frugl_cuda_fail(m, "cannot load the kernels", "the NVIDIA driver is too old");
+        return 0;
+    }
+    for (p = frugl_cuda_pieces; e == cudaErrorSymbolNotFound && p->code; p++) {
+        e = p->module ? 0 : g->load(&p->module, p->code);
+        if (e == 0)
+            e = g->find(k, p->module, name);
+    }
     if (e != 0)
         frugl_cuda_fail(m, "cannot load a kernel", cudaGetErrorString((cudaError_t)e));
     return e == 0;

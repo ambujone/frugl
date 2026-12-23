@@ -86,13 +86,12 @@ pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
 /// The arguments of the two `nvcc` that compile the kernels and the host
 /// code of `<name>.cu` next to each other, to `<name>.fatbin` and
 /// `<name>.cu.o`. With [`NVCC_FLAGS`] one `nvcc` does one after the other.
-/// The library also needs [`link_kernels`].
+/// The library also needs [`link_kernels`]. The kernels can also come from
+/// files of [`kernels_file`].
 pub fn halves(name: &str) -> [String; 2] {
     [
         format!("-fatbin -DFRUGL_CUDA_KERNELS --fmad=false {name}.cu -o {name}.fatbin"),
-        format!(
-            "-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST={name}_kernels {name}.cu -o {name}.cu.o"
-        ),
+        format!("-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"),
     ]
 }
 
@@ -122,10 +121,18 @@ pub fn kernels(source: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// A C file that puts the kernels of each `<name>.cu` in the library, from
-/// its `<name>.fatbin`.
+/// A `.cu` file with only the kernels `texts` and those of `frugl_cuda.h`,
+/// for the first arguments of [`halves`].
+pub fn kernels_file<'a>(texts: impl Iterator<Item = &'a str>) -> String {
+    let mut s = String::from("#include \"frugl_cuda.h\"\n\n");
+    s.extend(texts);
+    s
+}
+
+/// A C file that puts the kernels of each `<name>.fatbin` in the library
+/// and lists them for `frugl_cuda.h`.
 pub fn link_kernels<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let mut s = String::new();
+    let (mut s, mut list) = (String::new(), String::new());
     for n in names {
         writeln!(
             s,
@@ -133,7 +140,14 @@ pub fn link_kernels<'a>(names: impl Iterator<Item = &'a str>) -> String {
         "{n}_kernels:\n.incbin \"{n}.fatbin\"\n.text\n");"#
         )
         .unwrap();
+        writeln!(s, "extern const unsigned char {n}_kernels[];").unwrap();
+        writeln!(list, "    {{{n}_kernels, 0}},").unwrap();
     }
+    writeln!(
+        s,
+        "struct {{\n    const unsigned char *code;\n    void *module;\n}} frugl_cuda_pieces[] __attribute__((visibility(\"hidden\"))) = {{\n{list}    {{0, 0}},\n}};"
+    )
+    .unwrap();
     s
 }
 
