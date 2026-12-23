@@ -2359,14 +2359,29 @@ fn score_with_choices_counts_the_likeliest_choices() {
     std::fs::write(&tk, TOKENIZER_JSON).unwrap();
     for (bin, n) in [("train.bin", 60), ("val.bin", 30)] {
         std::fs::write(path("text.txt"), "ab abc\n".repeat(n)).unwrap();
-        let out = frugl(&["encode", &path("text.txt"), "--tokenizer", &tk, "-o", &path(bin)]);
+        let out = frugl(&[
+            "encode",
+            &path("text.txt"),
+            "--tokenizer",
+            &tk,
+            "-o",
+            &path(bin),
+        ]);
         assert!(out.status.success(), "{out:?}");
     }
     let src = include_str!("../../../examples/tiny/tiny.frugl")
         .replace("rhymes.txt", "train.bin")
         .replace("rhymes_val.txt", "val.bin");
     std::fs::write(&prog, src).unwrap();
-    let train = ["train", &prog, "--backend", "interp", "--f32", "--steps", "20"];
+    let train = [
+        "train",
+        &prog,
+        "--backend",
+        "interp",
+        "--f32",
+        "--steps",
+        "20",
+    ];
     let out = frugl(&[&train[..], &["--sample", "0", "--save", &ck]].concat());
     assert!(out.status.success(), "{out:?}");
     let long = format!("a{}", " a".repeat(16));
@@ -2377,7 +2392,15 @@ fn score_with_choices_counts_the_likeliest_choices() {
     ];
     std::fs::write(path("q.jsonl"), lines.join("\n")).unwrap();
     let score = |backend: &str, out: &str| {
-        let args = ["score", &prog, "--load", &ck, "--tokenizer", &tk, "--choices"];
+        let args = [
+            "score",
+            &prog,
+            "--load",
+            &ck,
+            "--tokenizer",
+            &tk,
+            "--choices",
+        ];
         let more = [&path("q.jsonl"), "--backend", backend, "-o", out];
         frugl(&[&args[..], &more].concat())
     };

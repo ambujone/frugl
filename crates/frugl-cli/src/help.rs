@@ -385,7 +385,8 @@ options for score --choices:
                                question, a space and the choice
   --limit N                    score only the first N questions
   --context N                  the tokens that a model directory reads
-                               (default: 2048)
+                               (default: what the longest question and
+                               choice need, at most 2048)
   -o FILE                      write a JSON line for each question, with
                                its `line`, `answer`, `picked`,
                                `picked_norm` and the `logprobs` of its
