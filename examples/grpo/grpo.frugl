@@ -5,7 +5,8 @@
 // lines were written for this example from random pairs. reward.py scores
 // a reply 1 if its last number is the answer and 0 if not. The program is
 // the one `frugl new --grpo --lora 16` writes from the model's config.json,
-// with 50 steps and an evaluation on all 20 prompts of val.jsonl every 25.
+// with a learning rate of 3e-4 instead of 1e-3, 50 steps and an evaluation
+// on all 20 prompts of val.jsonl every 25.
 //
 // Download `model.safetensors`, `tokenizer.json` and
 // `tokenizer_config.json`, which holds the chat template, from the model's
@@ -132,7 +133,7 @@ train finetune {
   data      train = tokens("train.jsonl", B, T),
             val   = tokens("val.jsonl", B, T);
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
-  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune
+  optimizer AdamW(lr = 3e-4);           // LoRA takes a higher rate than a full fine-tune
   freeze    wte, *_norm, *_w;           // train only the LoRA params
   reward    "python3 reward.py";        // runs in this directory
   sample    group B, tokens T / 2, temperature 1.0;

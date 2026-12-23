@@ -1867,8 +1867,8 @@ mod tests {
     }
 
     /// examples/grpo is the program that `frugl new --grpo --lora 16` writes
-    /// for SmolLM2-135M-Instruct, with 50 steps: it trains with GRPO on
-    /// prompts, with a loss that reads `batch.adv`.
+    /// for SmolLM2-135M-Instruct, with its own learning rate and 50 steps: it
+    /// trains with GRPO on prompts, with a loss that reads `batch.adv`.
     #[test]
     fn grpo_example_is_the_new_program() {
         let o = NewOptions {
