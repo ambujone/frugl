@@ -1567,7 +1567,8 @@ impl Trainer {
     /// template of the Hugging Face model in `model`. The params must be
     /// that model's, under its names, or with `merge` its params and LoRA
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
-    /// must be a Llama, Qwen2.5 or Qwen3. Returns the lines of `write_merged`.
+    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. Returns the lines of
+    /// `write_merged`.
     pub fn write_gguf(
         &self,
         params: &[Saved],

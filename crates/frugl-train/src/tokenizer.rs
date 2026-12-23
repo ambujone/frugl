@@ -724,8 +724,53 @@ impl Tokenizer {
             merges: merges.into_iter().map(|m| m.1).collect(),
             added: &bpe.added_ids,
             special: &bpe.special_ids,
-            around: &bpe.around,
         })
+    }
+
+    /// What a `tokenizer.json` of SentencePiece's BPE gives, for writing it
+    /// in another format. `None` for any other tokenizer and for one that
+    /// does more to a text than write `▁` for each space, as Llama 2's does.
+    pub(crate) fn pieces(&self) -> Option<Pieces<'_>> {
+        let bpe = self.bpe.as_ref()?;
+        let Alphabet::Chars(chars) = &bpe.alphabet else {
+            return None;
+        };
+        if bpe.normalizer != (Normalizer::Spaces { prepend: false })
+            || bpe.split != Split::Whole
+            || bpe.whole.is_some()
+            || chars.bytes.len() != 256
+            || chars.bytes.contains(&None)
+        {
+            return None;
+        }
+        let texts = (self.tokens.iter().enumerate())
+            .map(|(id, t)| match chars.byte.get(id) {
+                Some(true) => format!("<0x{:02X}>", t[0]),
+                _ => {
+                    let text = String::from_utf8_lossy(t);
+                    match bpe.added_ids.contains(&(id as u32)) {
+                        true => text.into_owned(),
+                        false => text.replace(' ', SPACE),
+                    }
+                }
+            })
+            .collect();
+        let mut merged: Vec<_> = bpe.merges.values().copied().collect();
+        merged.sort_unstable();
+        Some(Pieces {
+            texts,
+            byte: &chars.byte,
+            merged: merged.into_iter().map(|m| m.1).collect(),
+            added: &bpe.added_ids,
+            special: &bpe.special_ids,
+        })
+    }
+
+    /// The tokens that the post-processor of a `tokenizer.json` puts before
+    /// and after a text. `None` if frugl does not apply it and for llm.c's
+    /// file.
+    pub(crate) fn around(&self) -> Option<&(Vec<u32>, Vec<u32>)> {
+        self.bpe.as_ref()?.around.as_ref().ok()
     }
 
     /// The tokens that sampling continues after the text `prompt`. For a
@@ -905,9 +950,21 @@ pub(crate) struct ByteLevel<'a> {
     /// The added tokens, and those of them marked `special`.
     pub added: &'a HashSet<u32>,
     pub special: &'a HashSet<u32>,
-    /// The tokens that the post-processor puts before and after a text,
-    /// or the type of a post-processor that frugl does not apply.
-    pub around: &'a Result<(Vec<u32>, Vec<u32>), String>,
+}
+
+/// The parts of a SentencePiece BPE that [`Tokenizer::pieces`] gives.
+pub(crate) struct Pieces<'a> {
+    /// The text of each token, with `▁` for a space and `<0xXX>` for a byte.
+    /// That of an added token is as it stands in a text.
+    pub texts: Vec<String>,
+    /// Whether each token is one of a byte.
+    pub byte: &'a [bool],
+    /// The token that each merge gives, the lowest rank first.
+    pub merged: Vec<u32>,
+    /// The ids of the added tokens.
+    pub added: &'a HashSet<u32>,
+    /// The ids of the added tokens marked `special`.
+    pub special: &'a HashSet<u32>,
 }
 
 /// The `Metaspace` pre-tokenizer `p`. Older files say `add_prefix_space`

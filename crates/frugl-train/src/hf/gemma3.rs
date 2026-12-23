@@ -39,34 +39,34 @@ pub(super) fn is_gemma3(config: &Json) -> bool {
     }
 }
 
-/// What the program needs from a config.
+/// What the program and a GGUF file need from a config.
 #[derive(Debug)]
-struct Config {
-    vocab: u64,
-    hidden: u64,
-    layers: u64,
-    heads: u64,
-    kv_heads: u64,
-    head: u64,
-    mlp: u64,
+pub(super) struct Config {
+    pub(super) vocab: u64,
+    pub(super) hidden: u64,
+    pub(super) layers: u64,
+    pub(super) heads: u64,
+    pub(super) kv_heads: u64,
+    pub(super) head: u64,
+    pub(super) mlp: u64,
     /// Whether each layer has full attention rather than a sliding window.
-    full: Vec<bool>,
-    window: u64,
+    pub(super) full: Vec<bool>,
+    pub(super) window: u64,
     /// RoPE of the layers with full attention.
-    rope: Rope,
+    pub(super) rope: Rope,
     /// RoPE of the layers with a sliding window.
-    local_rope: Rope,
-    scalar: f64,
-    eps: f64,
-    tied: bool,
+    pub(super) local_rope: Rope,
+    pub(super) scalar: f64,
+    pub(super) eps: f64,
+    pub(super) tied: bool,
 }
 
 /// RoPE of the layers of one kind.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Rope {
-    base: f64,
+pub(super) struct Rope {
+    pub(super) base: f64,
     /// Linear scaling divides each position by this. 1 without scaling.
-    factor: f64,
+    pub(super) factor: f64,
 }
 
 pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
@@ -130,7 +130,7 @@ impl Rope {
 
 /// Reads `config` as transformers' `Gemma3TextConfig` does, with its
 /// defaults for the fields that a config leaves out.
-fn read(j: &Json) -> Result<Config, String> {
+pub(super) fn read(j: &Json) -> Result<Config, String> {
     let (vocab, hidden, layers, heads, mlp) = (
         count(j, "vocab_size", 262_208)?,
         count(j, "hidden_size", 2304)?,
