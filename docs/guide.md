@@ -1676,11 +1676,11 @@ The first time, frugl downloads the files it reads with `curl` to
 `$XDG_CACHE_HOME/frugl/hf` if that is set. Later runs read them from there
 without asking Hugging Face. If Hugging Face's own tools, such as
 `hf download` or transformers, have already downloaded the whole model to
-`~/.cache/huggingface/hub`, frugl uses that copy instead. If the download
-stops, run the same command again and it picks up where it stopped.
-Before the weights, frugl downloads the config and the tokenizer and
-checks that it can run the model and knows its chat template.
-`frugl serve` also checks there that the model fits in memory. frugl
+`~/.cache/huggingface/hub`, or where `HF_HOME` or `HF_HUB_CACHE` puts it, frugl
+uses that copy instead. If the download stops, run the same command again and
+it picks up where it stopped. Before the weights, frugl downloads the config
+and the tokenizer and checks that it can run the model and knows its chat
+template. `frugl serve` also checks there that the model fits in memory. frugl
 checks the downloaded weights against the SHA-256 that Hugging Face lists
 for them.
 
