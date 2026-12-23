@@ -442,6 +442,7 @@ mod tests {
         let rows = Rows {
             rows: vec![row(10, 3), row(20, 12), row(100, 50)],
             pad: 0,
+            paired: false,
         };
         assert_eq!(most(&rows, 2, 20), 32);
         assert_eq!(most(&rows, 2, 10), 16);

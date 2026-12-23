@@ -762,8 +762,27 @@ impl Trainer {
             .collect();
         let chats = data
             .iter()
-            .filter(|x| matches!(x.2, Some(Data::Chats(_) | Data::Prompts(_))))
+            .filter(|x| {
+                matches!(
+                    x.2,
+                    Some(Data::Chats(_) | Data::Pairs(_) | Data::Prompts(_))
+                )
+            })
             .count();
+        let pairs = data.iter().filter(|x| matches!(x.2, Some(Data::Pairs(_))));
+        if let Some((_, label, _)) = pairs.clone().next() {
+            if pairs.count() != data.iter().filter(|x| x.2.is_some()).count() {
+                return Err(format!(
+                    "{label} holds preference pairs and the other data sources must too"
+                ));
+            }
+            if b % 2 == 1 {
+                return Err(format!(
+                    "{label} holds preference pairs, which take two rows of a batch each, so the \
+                     batch size {b} must be even"
+                ));
+            }
+        }
         if let Some((_, label, _)) = (train.grpo.as_ref()).and_then(|_| {
             data.iter()
                 .find(|x| matches!(x.2, Some(Data::Text(_) | Data::Lines(_) | Data::Tokens(_))))
@@ -815,6 +834,10 @@ impl Trainer {
                 // Their tokens come with the tokenizer.
                 Some(Data::Chats(c)) => {
                     sources.push((name, Source::Chats(Chats::new(label, c))));
+                    continue;
+                }
+                Some(Data::Pairs(c)) => {
+                    sources.push((name, Source::Chats(Chats::pairs(label, c))));
                     continue;
                 }
                 Some(Data::Prompts(p)) => {
@@ -1171,20 +1194,25 @@ impl Trainer {
     /// those of the next longer one. If the last of them do not fill a
     /// batch, it ends the pass and rows of the same pass fill it.
     fn pass(&self, all: &Rows, seed: u64, pass: u64) -> Vec<usize> {
-        let b = self.shape[0];
+        // A preference pair moves as one unit of two rows.
+        let unit = if all.paired { 2 } else { 1 };
+        let (b, units) = (self.shape[0] / unit, all.len() / unit);
+        let end = |u: usize| (u * unit..(u + 1) * unit).map(|r| all.end(r)).max();
         let mut rng = Rng(Rng(seed ^ pass.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)).next_u64());
-        let mut rows: Vec<usize> = (0..all.len()).collect();
+        let mut rows: Vec<usize> = (0..units).collect();
         rng.shuffle(&mut rows);
         let again: Vec<usize> = rows.iter().copied().cycle().take(b).collect();
-        rows.sort_by_key(|&r| self.groups.iter().position(|&g| g >= all.end(r)));
-        let (full, rest) = rows.split_at(all.len() / b * b);
+        rows.sort_by_key(|&u| self.groups.iter().position(|&g| Some(g) >= end(u)));
+        let (full, rest) = rows.split_at(units / b * b);
         let mut batches: Vec<&[usize]> = full.chunks(b).collect();
         rng.shuffle(&mut batches);
         let mut order = batches.concat();
         if !rest.is_empty() {
             order.extend(rest.iter().chain(&again).take(b));
         }
-        order
+        (order.into_iter())
+            .flat_map(|u| u * unit..(u + 1) * unit)
+            .collect()
     }
 
     /// The tokens of each row of `batch`: `T`, or the length of one of the
@@ -1226,7 +1254,12 @@ impl Trainer {
                         batch(tokens, t, &starts)
                     }
                     Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
-                        all.batch(&spread(all.len()).collect::<Vec<_>>(), t)
+                        let unit = if all.paired { 2 } else { 1 };
+                        let units = (j * b / unit..(j + 1) * b / unit)
+                            .map(|u| u * (all.len() / unit) / (rows / unit));
+                        let picked: Vec<usize> =
+                            units.flat_map(|u| u * unit..(u + 1) * unit).collect();
+                        all.batch(&picked, t)
                     }
                     Source::Prompts(_) => unreachable!("GRPO evaluates with its reward"),
                 }
