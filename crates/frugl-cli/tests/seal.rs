@@ -215,6 +215,10 @@ fn changed_data_is_refused() {
     std::fs::write(&train, text + &val).unwrap();
     let err = d.refused(&d.program("", ""), &[], "changed data");
     assert!(err.contains("rhymes.txt has sha256 "), "{err}");
+    let d = Dir::new("val-bytes");
+    std::fs::write(d.0.join("tiny/rhymes_val.txt"), &val[..val.len() / 2]).unwrap();
+    let err = d.refused(&d.program("", ""), &[], "changed data");
+    assert!(err.contains("rhymes_val.txt has sha256 "), "{err}");
 }
 
 #[test]
