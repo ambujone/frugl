@@ -130,7 +130,7 @@ Choose the test text well:
 | trains on the val text | `held-out data trains the model` |
 | reads the test text | `test data read` |
 | reads any other file, from the program or an option | `a file the rules do not list` |
-| changes the bytes of a file that the rules hash | `changed data` |
+| changes the bytes of a file that the rules hash, or of any text during the run | `changed data` |
 | runs a command | `a command outside the run` |
 | changes the loss, the classes, the batch or the text it scores on | `a changed eval` |
 | lets the model see the answer it has to guess | `a peek at the answers`, with the line |

@@ -55,7 +55,7 @@ impl File {
         let Some(want) = &self.sha256 else {
             return Ok(());
         };
-        let got = sha256::file(&self.path).map_err(|e| crate::file_error(&self.path, &e))?;
+        let got = digest(&self.path)?;
         match got == *want {
             true => Ok(()),
             false => Err(refuse(
@@ -67,6 +67,11 @@ impl File {
             )),
         }
     }
+}
+
+/// The sha256 of the file `p`.
+fn digest(p: &Path) -> Result<String, String> {
+    sha256::file(p).map_err(|e| crate::file_error(p, &e))
 }
 
 impl Rules {
@@ -228,6 +233,8 @@ pub struct Seal {
     /// The file of `--test`, which gives the score in the place of the val
     /// file.
     test: Option<PathBuf>,
+    /// The files that the run reads, each with its sha256 before the run.
+    files: Vec<(PathBuf, String)>,
     /// The FLOPs of one batch of the step that was checked.
     step_flops: u64,
     compute: Compute,
@@ -320,6 +327,10 @@ impl Seal {
                 ));
             }
         }
+        let texts = [&rules.train.path, &rules.val.path];
+        let texts = (texts.into_iter().chain(&test))
+            .map(|p| Ok((p.clone(), digest(p)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         // The step that the run would train, with the weights the trainer
         // stores its frozen params in. Every input holds a batch of the first
         // source.
@@ -426,6 +437,7 @@ impl Seal {
             steps: a.steps,
             val,
             test,
+            files: texts,
             step_flops: frugl_plan::flops(&step),
             compute,
         })
@@ -491,11 +503,16 @@ impl Seal {
             Some(_) => format!("test_loss {loss:.6}"),
             None => format!("val_loss {loss:.6} test_loss none"),
         };
-        for p in [&self.rules.train.path, &self.rules.val.path]
-            .into_iter()
-            .chain(&self.test)
-        {
+        for (p, before) in &self.files {
             let bytes = std::fs::read(p).map_err(|e| crate::file_error(p, &e))?;
+            let mut now = Sha256::new();
+            now.update(&bytes);
+            if now.hex() != *before {
+                return Err(refuse(
+                    "changed data",
+                    format!("{} changed during the run. Run it again", p.display()),
+                ));
+            }
             h.update(&(bytes.len() as u64).to_le_bytes());
             h.update(&bytes);
         }

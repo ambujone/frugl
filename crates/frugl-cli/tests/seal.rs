@@ -5,8 +5,9 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const BASELINE: &str = include_str!("../../../examples/research/baseline.frugl");
 const RULES: &str = include_str!("../../../examples/research/rules.txt");
@@ -516,6 +517,33 @@ fn a_test_file_that_proves_nothing_is_an_error() {
         assert!(err.contains("Give another file"), "{err}");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), text);
     }
+}
+
+/// The score comes from what the run read at its start, so the fingerprint
+/// must not name other bytes.
+#[test]
+fn a_text_that_changes_during_the_run_is_refused() {
+    let d = Dir::new("swap");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &d.program("", ""), "--sealed", &d.rules()])
+        .args(["--backend", "interp", "--f32", "--sample", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(run.stdout.take().unwrap()).lines();
+    // The first step comes after the texts are read.
+    let is_step = |l: &str| l.trim_start().starts_with("1 ");
+    let step = out.by_ref().map(Result::unwrap).find(|l| is_step(l));
+    assert!(step.is_some());
+    d.write("../tiny/rhymes_val.txt", "a song of rye.\n");
+    let rest: Vec<String> = out.map(Result::unwrap).collect();
+    let done = run.wait_with_output().unwrap();
+    let err = String::from_utf8(done.stderr).unwrap();
+    assert!(!done.status.success());
+    assert!(err.contains("refused, changed data: "), "{err}");
+    assert!(err.contains("changed during the run"), "{err}");
+    assert!(!rest.iter().any(|l| l.contains("sealed result")));
 }
 
 /// The C backend, which overnight.sh and the kill test use, gives the same
