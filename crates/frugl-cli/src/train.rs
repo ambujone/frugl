@@ -293,6 +293,7 @@ fn saved_next(
             format!("talk to it: {}{system}", command("chat"))
         }
         frugl_train::Source::Lines(_) => format!("talk to it: {}", command("chat")),
+        frugl_train::Source::Columns(_) => format!("use it in other programs: {}", export()),
         // Another seed gives another text.
         frugl_train::Source::Tokens(_) if t.can_sample() => {
             format!("more text: {} --seed 7", command("sample"))
@@ -303,7 +304,10 @@ fn saved_next(
         ),
     };
     // The score of answers and replies needs the model to write them.
-    let written = !matches!(t.sources[0].1, frugl_train::Source::Tokens(_));
+    let written = !matches!(
+        t.sources[0].1,
+        frugl_train::Source::Tokens(_) | frugl_train::Source::Columns(_)
+    );
     match score::can_score(t, m) && (text || !written) {
         true => format!("score it: {}\n{next}", command("score")),
         false => next,
@@ -519,8 +523,14 @@ fn train_with(
         (frugl_train::Source::Prompts(p), _) => {
             format!("{} prompts, {b} replies to each", p.prompts.len())
         }
+        (frugl_train::Source::Columns(c), _) => format!("{} training rows", c.len()),
     };
-    say!("{elems} params, {data}, batch {b}x{bt}{batches}");
+    let columns = matches!(t.sources[0].1, frugl_train::Source::Columns(_));
+    let (batch, read) = match columns {
+        true => (format!("{b} rows"), "rows"),
+        false => (format!("{b}x{bt}"), "tokens"),
+    };
+    say!("{elems} params, {data}, batch {batch}{batches}");
     let mut longest = 0;
     for (_, s) in &t.sources {
         let frugl_train::Source::Chats(c) = s else {
@@ -731,7 +741,7 @@ fn train_with(
     let tokens = tokens.take();
     let secs = times.iter().sum::<Duration>().as_secs_f64();
     say!(
-        "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
+        "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} {read}/s",
         wall.as_secs_f64(),
         tokens.iter().sum::<usize>() as f64 / secs
     );
@@ -740,7 +750,7 @@ fn train_with(
     if warmup > 0 && !timed.is_empty() {
         let secs = timed.iter().sum::<Duration>().as_secs_f64();
         say!(
-            "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} tokens/s",
+            "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} {read}/s",
             timed.len(),
             1000.0 * secs / timed.len() as f64,
             tokens[warmup as usize..].iter().sum::<usize>() as f64 / secs

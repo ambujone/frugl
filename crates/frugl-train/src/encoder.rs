@@ -10,6 +10,7 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use std::path::Path;
 
 /// The values of an input of a program.
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Values {
     F32(Vec<f32>),
     I32(Vec<i32>),

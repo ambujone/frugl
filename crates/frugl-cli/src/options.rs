@@ -358,11 +358,13 @@ fn check_files(
     let dir = program_dir(path);
     let mut missing = frugl_train::missing_files(m, dir, data, from);
     if !tokens {
+        let columns = m.train.as_ref().is_some_and(|t| !t.columns.is_empty());
         missing.retain(|f| {
             f.source.is_none()
-                || f.path
-                    .extension()
-                    .is_none_or(|e| e != "bin" && e != "jsonl")
+                || !columns
+                    && f.path
+                        .extension()
+                        .is_none_or(|e| e != "bin" && e != "jsonl")
         });
     }
     if missing.is_empty() {
@@ -414,18 +416,14 @@ fn check_files(
             None => eprintln!("error: {}", message(f)),
         }
     }
-    let ours: Vec<&Path> = missing
-        .iter()
-        .filter(|f| !given(f))
-        .map(|f| f.path.as_path())
-        .collect();
+    let ours: Vec<_> = missing.iter().filter(|f| !given(f)).collect();
     let n = missing.len();
     let count = if n == 1 {
         "1 file is missing".to_string()
     } else {
         format!("{n} files are missing")
     };
-    Err(match frugl_train::missing_hint(dir, &ours) {
+    Err(match frugl_train::missing_hint(m, dir, &ours) {
         Some(hint) => format!("{count}. {hint}"),
         None => count,
     })

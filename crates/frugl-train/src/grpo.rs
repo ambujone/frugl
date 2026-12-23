@@ -9,7 +9,9 @@
 
 use crate::data::Prompts;
 use crate::reward::Reward;
-use crate::{Batch, Engine, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer};
+use crate::{
+    Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
+};
 use frugl_front::Grpo;
 use std::time::{Duration, Instant};
 
@@ -88,7 +90,7 @@ impl Trainer {
                 }
                 let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv.as_deref());
                 let start = Instant::now();
-                let loss = engine.step(k, j, &batch);
+                let loss = engine.step(k, j, &Inputs::Tokens(batch));
                 time += start.elapsed();
                 loss
             })?;

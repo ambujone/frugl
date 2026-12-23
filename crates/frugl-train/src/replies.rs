@@ -255,7 +255,7 @@ pub(crate) fn most(rows: &Rows, b: usize, s: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Trainer, set_batch, set_scalar, step_options};
+    use crate::{Trainer, set_scalar, step_options};
     use frugl_autodiff::build_template_step_with;
     use frugl_front::Module;
     use frugl_interp::{Env, eval_graph};
@@ -317,7 +317,7 @@ mod tests {
             for (g, env) in [(&old, &mut x), (&new, &mut y)] {
                 t.set_values(env, 3).unwrap();
                 set_scalar(g, env, &t.t, 1.0).unwrap();
-                set_batch(g, env, vec![b, s], &batch).unwrap();
+                t.set_inputs(g, env, &batch).unwrap();
                 losses.push(eval_graph(g, env).unwrap()[t.loss].data[0].to_bits());
             }
             assert_eq!(losses[0], losses[1]);

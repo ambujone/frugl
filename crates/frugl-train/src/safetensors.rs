@@ -220,7 +220,8 @@ impl<R: Read + Seek> SafeTensors<R> {
         let n = u64::from_le_bytes(n);
         if n > MAX_HEADER {
             return Err(format!(
-                "a safetensors header of {n} bytes, the most is {MAX_HEADER}"
+                "a safetensors header of {n} bytes, the most is {MAX_HEADER}. Is this a \
+                 safetensors file?"
             ));
         }
         if 8 + n > len {
@@ -307,8 +308,13 @@ impl<R: Read + Seek> SafeTensors<R> {
         Ok(true)
     }
 
-    /// Passes the bytes of `t` to `f`, in pieces of an even length.
-    fn read_bytes(&mut self, t: &TensorInfo, mut f: impl FnMut(&[u8])) -> Result<(), String> {
+    /// Passes the bytes of `t` to `f`, in pieces of whole values of up to 8
+    /// bytes.
+    pub(crate) fn read_bytes(
+        &mut self,
+        t: &TensorInfo,
+        mut f: impl FnMut(&[u8]),
+    ) -> Result<(), String> {
         let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
         let n = (t.end - t.start) as usize;
         let (file, data_at) = &mut self.files[t.file];
@@ -433,7 +439,7 @@ fn tensor_info(name: &str, v: &Json) -> Result<TensorInfo, String> {
     let Json::Str(dtype) = field("dtype")? else {
         return Err("`dtype` is not a string".into());
     };
-    let size = dtype_bytes(dtype).ok_or_else(|| format!("unknown dtype `{dtype}`"))?;
+    let size = dtype_bytes(dtype).ok_or_else(|| format!("unknown dtype {dtype:?}"))?;
     let ints = |f: &str| -> Result<Vec<u64>, String> {
         let Json::Arr(items) = field(f)? else {
             return Err(format!("`{f}` is not an array"));
@@ -696,7 +702,8 @@ mod tests {
             (b"abc".to_vec(), "shorter than 8 bytes"),
             (
                 [&u64::MAX.to_le_bytes()[..], b"{}"].concat(),
-                "a safetensors header of 18446744073709551615 bytes, the most is 100000000",
+                "a safetensors header of 18446744073709551615 bytes, the most is 100000000. \
+                 Is this a safetensors file?",
             ),
             (
                 [&100u64.to_le_bytes()[..], b"{}"].concat(),
@@ -714,7 +721,7 @@ mod tests {
             ),
             (
                 file(&format!("{{{}}}", t("x", "Q4", "[2]", 0, 8)), &[0; 8]),
-                "tensor `x`: unknown dtype `Q4`",
+                "tensor `x`: unknown dtype \"Q4\"",
             ),
             (
                 file(&format!("{{{}}}", t("x", "F32", "[-2]", 0, 8)), &[0; 8]),

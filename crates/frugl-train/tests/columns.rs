@@ -1,0 +1,657 @@
+//! Programs that train on columns of safetensors files.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_train::{COptions, Device, Log, RunOptions, Trainer};
+use std::path::{Path, PathBuf};
+use tools::have_cc;
+
+/// The model and the functions that the tasks share.
+const MODEL: &str = "
+const B = 4;
+const T = 5;
+const V = 20;
+const C = 8;
+const K = 3;
+const F = 6;
+const W = 7;
+const H = 2;
+
+model M {
+  param emb: f32[V, C] = normal(0.5);
+  param head: f32[K, C] = normal(0.5);
+  param one: f32[1, C] = normal(0.5);
+  param a: f32[C, F] = normal(0.5);
+  param ts: f32[H, W] = normal(0.5);
+  param user: f32[V, C] = normal(0.5);
+  param item: f32[V, C] = normal(0.5);
+}
+
+fn softplus[..S](x: f32[..S]) -> f32[..S] {
+  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+}
+
+fn unit[N, D](x: f32[N, D]) -> f32[N, D] {
+  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
+}
+
+// The mean of the tokens that are not padding, which is 0.
+fn encode(m: M, text: i32[B, T]) -> f32[B, C] {
+  let real = reshape((text != 0) as f32, B, T, 1);
+  return sum(m.emb[text] * real, 1) / max(sum(real, 1), 1.0);
+}
+
+fn pair(m: M, left: i32[B, T], right: i32[B, T], score: f32[B]) -> f32 {
+  return mean((sum(unit(encode(m, left)) * unit(encode(m, right)), 1) - score) ** 2);
+}
+
+fn prefer(m: M, chosen: i32[B, T], rejected: i32[B, T]) -> f32 {
+  return mean(softplus(encode(m, rejected) @ m.one.T - encode(m, chosen) @ m.one.T));
+}
+
+fn match(m: M, query: i32[B, T], doc: i32[B, T]) -> f32 {
+  let s = unit(encode(m, query)) @ unit(encode(m, doc)).T * 5.0;
+  return mean(cross_entropy(s, arange(B) as i32));
+}
+
+fn classes(m: M, x: f32[B, F]) -> f32[B, K] {
+  return tanh(x @ m.a.T) @ m.head.T;
+}
+
+fn distill(z: f32[B, K], teacher: f32[B, K], label: i32[B]) -> f32 {
+  let p = softmax(teacher / 2.0);
+  return mean(sum(p * (log(p + 1e-9) - log(softmax(z / 2.0) + 1e-9)), 1)) + mean(cross_entropy(z, label));
+}
+
+fn tags(z: f32[B, K], tags: f32[B, K]) -> f32 {
+  return mean(softplus(z) - z * tags);
+}
+";
+
+/// What people train small models on: the columns and the loss of each task.
+const TASKS: [(&str, &str, &str); 10] = [
+    (
+        "sentence classification",
+        "text: i32[B, T], label: i32[B]",
+        "mean(cross_entropy(encode(model, batch.text) @ model.head.T, batch.label))",
+    ),
+    (
+        "similarity of two texts",
+        "left: i32[B, T], right: i32[B, T], score: f32[B]",
+        "pair(model, batch.left, batch.right, batch.score)",
+    ),
+    (
+        "reward model",
+        "chosen: i32[B, T], rejected: i32[B, T]",
+        "prefer(model, batch.chosen, batch.rejected)",
+    ),
+    (
+        "time series",
+        "past: f32[B, W], next: f32[B, H]",
+        "mean((batch.past @ model.ts.T - batch.next) ** 2)",
+    ),
+    (
+        "two towers",
+        "query: i32[B, T], doc: i32[B, T]",
+        "match(model, batch.query, batch.doc)",
+    ),
+    (
+        "distillation",
+        "x: f32[B, F], teacher: f32[B, K], label: i32[B]",
+        "distill(classes(model, batch.x), batch.teacher, batch.label)",
+    ),
+    (
+        "tabular regression",
+        "x: f32[B, F], y: f32[B]",
+        "mean((reshape(tanh(batch.x @ model.a.T) @ model.one.T, B) - batch.y) ** 2)",
+    ),
+    (
+        "weighted classes",
+        "x: f32[B, F], label: i32[B], weight: f32[B]",
+        "sum(cross_entropy(classes(model, batch.x), batch.label) * batch.weight) / max(sum(batch.weight), 1e-6)",
+    ),
+    (
+        "several labels",
+        "text: i32[B, T], tags: f32[B, K]",
+        "tags(encode(model, batch.text) @ model.head.T, batch.tags)",
+    ),
+    (
+        "matrix factorization",
+        "who: i32[B], what: i32[B], rating: f32[B]",
+        "mean((sum(model.user[batch.who] * model.item[batch.what], 1) - batch.rating) ** 2)",
+    ),
+];
+
+fn program(columns: &str, loss: &str, more: &str) -> String {
+    format!(
+        "{MODEL}
+train t {{
+  model M;
+  data train = columns(\"train.safetensors\"), val = columns(\"val.safetensors\");
+  batch {columns};
+  loss {loss};
+  optimizer AdamW(lr = 1e-2);
+  steps 12;
+  eval every 3 on val batches 2;
+  {more}
+}}
+"
+    )
+}
+
+/// A column of a file: its name, its safetensors dtype, its shape and the
+/// bytes of its values.
+type Column<'a> = (&'a str, &'a str, Vec<usize>, Vec<u8>);
+
+fn write(path: &Path, columns: &[Column]) {
+    let (mut head, mut data) = (Vec::new(), Vec::<u8>::new());
+    for (name, dtype, shape, bytes) in columns {
+        let from = data.len();
+        data.extend(bytes);
+        head.push(format!(
+            "\"{name}\":{{\"dtype\":\"{dtype}\",\"shape\":{shape:?},\"data_offsets\":[{from},{}]}}",
+            data.len()
+        ));
+    }
+    let head = format!("{{{}}}", head.join(","));
+    let mut file = (head.len() as u64).to_le_bytes().to_vec();
+    file.extend(head.as_bytes());
+    file.extend(data);
+    std::fs::write(path, file).unwrap();
+}
+
+fn f32s(v: impl IntoIterator<Item = f32>) -> Vec<u8> {
+    v.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+fn i64s(v: impl IntoIterator<Item = i64>) -> Vec<u8> {
+    v.into_iter().flat_map(i64::to_le_bytes).collect()
+}
+
+/// A new empty directory for the test `name`.
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frugl-columns-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes `rows` rows of the columns that `src` declares, whole numbers from
+/// 0 to 2 as i64 and others as f32.
+fn fill(path: &Path, src: &str, rows: usize) {
+    let train = frugl_front::compile(src).unwrap().train.unwrap();
+    let columns: Vec<Column> = (train.columns.iter().enumerate())
+        .map(|(k, (name, ty))| {
+            let mut shape = ty.shape.clone();
+            shape[0] = rows;
+            let n: usize = shape.iter().product();
+            let v = (0..n).map(|i| (i * i * 7 + i * 5 + k * 3 + rows) % 11);
+            match ty.dtype.name() {
+                "i32" => (name.as_str(), "I64", shape, i64s(v.map(|x| x as i64 % 3))),
+                _ => (
+                    name.as_str(),
+                    "F32",
+                    shape,
+                    f32s(v.map(|x| x as f32 / 8.0 + 0.1)),
+                ),
+            }
+        })
+        .collect();
+    write(path, &columns);
+}
+
+fn trainer(src: &str, dir: &Path) -> Trainer {
+    let m = frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", src)));
+    Trainer::new(&m, dir, None).unwrap()
+}
+
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
+/// Every task trains in C with the bits of the interpreter, and as the CUDA
+/// step.
+#[test]
+fn ten_tasks_train_alike_on_every_backend() {
+    if !have_cc() {
+        return;
+    }
+    let dir = dir("tasks");
+    for (k, (name, columns, loss)) in TASKS.iter().enumerate() {
+        // Some tasks take several batches a step.
+        let more = ["", "", "accumulate 2;"][k % 3];
+        let src = program(columns, loss, more);
+        fill(&dir.join("train.safetensors"), &src, 14);
+        fill(&dir.join("val.safetensors"), &src, 9);
+        let mut t = trainer(&src, &dir);
+        t.fit(None).unwrap();
+        let o = RunOptions::new(12, 3);
+        let mut want: Vec<Log> = Vec::new();
+        let run = t.run::<f32>(o.clone(), |l| want.push(l.clone())).unwrap();
+        assert_eq!(want.iter().filter(|l| l.val.is_some()).count(), 4, "{name}");
+        assert_ne!(want.last().unwrap().val, want[2].val, "{name}");
+        let c = t.build_c(&portable()).unwrap();
+        let mut got = Vec::new();
+        let native = t.run_c(&c, o.clone(), |l| got.push(l.clone())).unwrap();
+        assert_eq!(got, want, "{name}");
+        assert_eq!(native.env.params, run.env.params, "{name}");
+        assert_eq!(native.env.states, run.env.states, "{name}");
+
+        let t = trainer(&src, &dir);
+        let c = t
+            .build_native(&portable(), Device::CudaEmulated, || {})
+            .unwrap();
+        let mut got = Vec::new();
+        t.run_c(&c, o, |l| got.push(l.clone())).unwrap();
+        for (g, w) in got.iter().zip(&want) {
+            let near = |a: f64, b: f64| (a - b).abs() <= 1e-4 * b.abs().max(1e-3);
+            assert!(near(g.loss, w.loss), "{name}: {g:?} {w:?}");
+            assert_eq!(g.val.is_some(), w.val.is_some(), "{name}");
+            assert!(g.val.zip(w.val).is_none_or(|(a, b)| near(a, b)), "{name}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Batches that go into one step count alike, so a loss that divides by the
+/// weights of a batch says what to divide by. A count works.
+#[test]
+fn accumulated_batches_divide_by_a_constant_or_a_count() {
+    let dir = dir("accumulate");
+    let (_, columns, loss) = TASKS[7];
+    let build = |loss: &str| {
+        let src = program(columns, loss, "accumulate 2;");
+        for file in ["train.safetensors", "val.safetensors"] {
+            fill(&dir.join(file), &src, 8);
+        }
+        Trainer::new(&frugl_front::compile(&src).unwrap(), &dir, None).map(|_| ())
+    };
+    let e = build(loss).unwrap_err();
+    assert!(
+        e.contains("Divide by a constant, as in `mean(X * batch.weight)`"),
+        "{e}"
+    );
+    let sum = "* batch.weight) / max(sum(batch.weight), 1e-6)";
+    let of = |by: &str| {
+        assert!(loss.contains(sum));
+        build(&loss.replace(sum, by))
+    };
+    // The same mean with the division inside of the sum.
+    let share = of("* (batch.weight / sum(batch.weight)))").unwrap_err();
+    assert_eq!(share, e);
+    of("* batch.weight) / max(sum((batch.weight != 0.0) as f32), 1.0)").unwrap();
+    of("* batch.weight) / 4.0").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A program whose loss is the mean of the numbers of the rows it reads, and
+/// a param that keeps its value.
+fn numbered(b: usize) -> String {
+    format!(
+        "model M {{ param w: f32 = zeros; }}
+train t {{
+  model M;
+  data train = columns(\"train.safetensors\"), val = columns(\"val.safetensors\");
+  batch y: f32[{b}];
+  loss mean(batch.y) + model.w * 0.0;
+  optimizer AdamW(lr = 0.0);
+  steps 21;
+  eval every 7 on val batches 5;
+}}
+"
+    )
+}
+
+/// A pass reads each training row once and no other row, the next pass reads
+/// them in another order, a run with the same seed reads the same rows and a
+/// resumed run goes on where the first one stopped.
+#[test]
+fn a_pass_reads_every_training_row_once() {
+    let dir = dir("order");
+    let one = |file: &str, y: Vec<f32>| {
+        write(
+            &dir.join(file),
+            &[("y", "F32", vec![y.len()], f32s(y.iter().copied()))],
+        );
+    };
+    one("train.safetensors", (0..7).map(|i| i as f32).collect());
+    one(
+        "val.safetensors",
+        (0..5).map(|i| 100.0 + i as f32).collect(),
+    );
+    let t = trainer(&numbered(1), &dir);
+    let losses = |seed| {
+        let mut vals = Vec::new();
+        let run = t.run::<f32>(RunOptions::new(21, seed), |l| vals.extend(l.val));
+        // The mean of 100 to 104.
+        assert_eq!(vals, [102.0; 3]);
+        run.unwrap().losses
+    };
+    let first = losses(0);
+    for pass in first.chunks(7) {
+        let mut rows = pass.to_vec();
+        rows.sort_by(f64::total_cmp);
+        assert_eq!(rows, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    }
+    assert_ne!(first[..7], first[7..14]);
+    assert_eq!(first, losses(0));
+    assert_ne!(first, losses(1));
+
+    let run = t.run::<f32>(RunOptions::new(9, 0), |_| {}).unwrap();
+    let rest = RunOptions {
+        resume: Some(t.checkpoint(run.env, 9).unwrap()),
+        ..RunOptions::new(12, 0)
+    };
+    let rest = t.run::<f32>(rest, |_| {}).unwrap().losses;
+    assert_eq!(rest, first[9..]);
+
+    // Rows of the same pass fill its last batch.
+    let t = trainer(&numbered(3), &dir);
+    let losses = t.run::<f64>(RunOptions::new(3, 0), |_| {}).unwrap().losses;
+    let sum: f64 = losses.iter().map(|l| l * 3.0).sum();
+    assert!((21.0..=21.0 + 11.0).contains(&sum.round()), "{sum}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every number type of NumPy that fits reads as the type of the program.
+#[test]
+fn numbers_of_other_types_convert() {
+    let dir = dir("types");
+    let src = numbered(1).replace("100", "1");
+    let vals = |dtype: &str, bytes: Vec<u8>| {
+        write(
+            &dir.join("train.safetensors"),
+            &[("y", dtype, vec![2], bytes.clone())],
+        );
+        write(
+            &dir.join("val.safetensors"),
+            &[("y", dtype, vec![2], bytes)],
+        );
+        let run = trainer(&src, &dir).run::<f32>(RunOptions::new(2, 0), |_| {});
+        let mut l = run.unwrap().losses;
+        l.sort_by(f64::total_cmp);
+        [l[0], l[1]]
+    };
+    assert_eq!(
+        vals("F64", [0.5f64, 2.0].map(f64::to_le_bytes).concat()),
+        [0.5, 2.0]
+    );
+    assert_eq!(
+        vals("F16", [0x3800u16, 0x4000].map(u16::to_le_bytes).concat()),
+        [0.5, 2.0]
+    );
+    assert_eq!(
+        vals("BF16", [0x3f00u16, 0x4000].map(u16::to_le_bytes).concat()),
+        [0.5, 2.0]
+    );
+    assert_eq!(vals("I64", i64s([-3, 7])), [-3.0, 7.0]);
+    assert_eq!(
+        vals("I32", [-3i32, 7].map(i32::to_le_bytes).concat()),
+        [-3.0, 7.0]
+    );
+    assert_eq!(
+        vals("I16", [-3i16, 7].map(i16::to_le_bytes).concat()),
+        [-3.0, 7.0]
+    );
+    // The largest numbers of these would be negative with a sign.
+    let most = [2f64.powi(16) - 1.0, 2f64.powi(32), 2f64.powi(64)];
+    assert_eq!(
+        vals("U16", [7, u16::MAX].map(u16::to_le_bytes).concat()),
+        [7.0, most[0]]
+    );
+    assert_eq!(
+        vals("U32", [7, u32::MAX].map(u32::to_le_bytes).concat()),
+        [7.0, most[1]]
+    );
+    assert_eq!(
+        vals("U64", [7, u64::MAX].map(u64::to_le_bytes).concat()),
+        [7.0, most[2]]
+    );
+    assert_eq!(vals("I8", vec![0xff, 7]), [-1.0, 7.0]);
+    assert_eq!(vals("U8", vec![0xff, 7]), [7.0, 255.0]);
+    assert_eq!(vals("BOOL", vec![1, 0]), [0.0, 1.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The smallest table that a column picks from is its limit, also where the
+/// program reads the column in another shape.
+#[test]
+fn the_smallest_table_is_the_limit_of_a_column() {
+    let dir = dir("limit");
+    for (first, second) in [(9, 4), (4, 9)] {
+        let src = numbered(2)
+            .replace(
+                "param w",
+                &format!("param p: f32[{first}] = ones; param q: f32[{second}] = ones; param w"),
+            )
+            .replace("batch y: f32[2]", "batch y: i32[2, 3]")
+            .replace(
+                "mean(batch.y)",
+                "mean(model.p[reshape(batch.y, 6)]) + mean(model.q[batch.y])",
+            );
+        let m = frugl_front::compile(&src).unwrap();
+        for (file, v) in [("val", 3), ("train", 4)] {
+            let column = ("y", "I64", vec![2, 3], i64s([0, 1, 2, 3, v, 0]));
+            write(&dir.join(format!("{file}.safetensors")), &[column]);
+        }
+        let e = Trainer::new(&m, &dir, None).err().unwrap();
+        let name = if first == 4 { "p" } else { "q" };
+        let want = format!(
+            "row 1 of `y`, counted from 0, holds 4, but param `{name}` has 4 rows. Write a \
+             number from 0 to 3"
+        );
+        assert!(e.ends_with(&want), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Batches of the held-out rows are spread evenly over their file.
+#[test]
+fn eval_spreads_its_batches_over_the_file() {
+    let dir = dir("spread");
+    let src = numbered(1).replace("batches 5", "batches 2");
+    let one = |file: &str, y: Vec<f32>| {
+        write(&dir.join(file), &[("y", "F32", vec![y.len()], f32s(y))]);
+    };
+    one("train.safetensors", vec![1.0; 7]);
+    // Rows 0 and 5 of 10.
+    let y = |i| [100.0, 0.0, 0.0, 0.0, 0.0, 300.0, 0.0, 0.0, 0.0, 0.0][i];
+    one("val.safetensors", (0..10).map(y).collect());
+    let mut vals = Vec::new();
+    let t = trainer(&src, &dir);
+    t.run::<f32>(RunOptions::new(7, 0), |l| vals.extend(l.val))
+        .unwrap();
+    assert_eq!(vals, [200.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A column may end in `_`, which C names of the step used to grow by.
+#[test]
+fn a_column_may_end_in_an_underscore() {
+    if !have_cc() {
+        return;
+    }
+    let dir = dir("underscore");
+    let src = numbered(2)
+        .replace("batch y:", "batch y_:")
+        .replace("batch.y", "batch.y_");
+    fill(&dir.join("train.safetensors"), &src, 8);
+    fill(&dir.join("val.safetensors"), &src, 8);
+    let t = trainer(&src, &dir);
+    let c = t.build_c(&portable()).unwrap();
+    let native = t.run_c(&c, RunOptions::new(4, 0), |_| {}).unwrap().losses;
+    let run = t.run::<f32>(RunOptions::new(4, 0), |_| {}).unwrap();
+    assert_eq!(native, run.losses);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file that does not fit the program fails before the run and the error
+/// names the file, the column, the row and what to write.
+#[test]
+fn wrong_files_say_what_to_write() {
+    let dir = dir("wrong");
+    let (_, columns, _) = TASKS[0];
+    let src = program(columns, TASKS[0].2, "");
+    let m = frugl_front::compile(&src).unwrap();
+    let path = dir.join("train.safetensors");
+    let error = || match Trainer::new(&m, &dir, None) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => {
+            let file = format!("{}: ", path.display());
+            let e = e.strip_prefix(&file).map(str::to_string).unwrap_or(e);
+            e.lines().next().unwrap().to_string()
+        }
+    };
+    let text = |v: i64| ("text", "I64", vec![3, 5], i64s((0..15).map(|i| i * v)));
+    let label = |v: [i64; 3]| ("label", "I64", vec![3], i64s(v));
+    fill(&dir.join("val.safetensors"), &src, 9);
+    let cases: Vec<(Vec<Column>, &str)> = vec![
+        (vec![], "no column `text`, the file is empty"),
+        (
+            vec![text(1)],
+            "no column `label`, the file has \"text\" (I64[3, 5]). Name one of them in the \
+             `batch` clause or write the file again with `label`",
+        ),
+        (
+            vec![("text", "I64", vec![3, 4], i64s(0..12)), label([0; 3])],
+            "column `text` has the shape [3, 4], but the program reads `i32[B, 5]`. Write rows of \
+             that shape to the file or change the program to read `text: i32[B, 4]`",
+        ),
+        (
+            vec![text(1), ("label", "I64", vec![3, 1], i64s([0; 3]))],
+            "column `label` has the shape [3, 1], but the program reads `i32[B]`. Write \
+             `label.reshape(-1)` to the file",
+        ),
+        (
+            vec![text(1), ("label", "I64", vec![], i64s([0]))],
+            "column `label` has the shape [], but the program reads `i32[B]`. Write an array with \
+             a row for each example to the file",
+        ),
+        (
+            vec![text(1), ("label", "I64", vec![2], i64s([0; 2]))],
+            "`text` has 3 rows and `label` has 2, but every column needs one row for each example",
+        ),
+        (
+            vec![
+                ("text", "I64", vec![0, 5], vec![]),
+                ("label", "I64", vec![0], vec![]),
+            ],
+            "the columns have no rows",
+        ),
+        (
+            vec![text(1), ("label", "F32", vec![3], f32s([0.0; 3]))],
+            "column `label` is F32, but the program reads it as i32. Write \
+             `label.astype(\"int32\")` to the file, or read it as f32",
+        ),
+        (
+            vec![text(1), ("label", "C64", vec![3], vec![0; 24])],
+            "column `label` is C64, write `label.astype(\"int32\")` to the file",
+        ),
+        (
+            vec![text(1), label([0, 2, 3])],
+            "row 2 of `label`, counted from 0, holds 3, but `cross_entropy` has 3 classes. Write \
+             a number from 0 to 2",
+        ),
+        (
+            vec![text(1), label([0, -100, 3])],
+            "row 1 of `label`, counted from 0, holds -100, but `cross_entropy` has 3 classes. \
+             Write a number from 0 to 2",
+        ),
+        (
+            vec![text(2), label([0; 3])],
+            "row 2 of `text`, counted from 0, holds 20, but param `emb` has 20 rows. Write a \
+             number from 0 to 19",
+        ),
+        (
+            vec![text(1 << 40), label([0; 3])],
+            "row 0 of `text`, counted from 0, holds 1099511627776, which does not fit i32",
+        ),
+    ];
+    for (columns, want) in cases {
+        write(&path, &columns);
+        assert_eq!(error(), want);
+    }
+
+    // Numbers in a header that no file could hold.
+    for (shape, end) in [
+        ("[1152921504606846976,5]", 8u64),
+        ("[4611686018427387904]", 8),
+    ] {
+        let head = format!(
+            "{{\"text\":{{\"dtype\":\"I64\",\"shape\":{shape},\"data_offsets\":[0,{end}]}}}}"
+        );
+        let mut file = (head.len() as u64).to_le_bytes().to_vec();
+        file.extend(head.as_bytes());
+        file.extend([0; 8]);
+        std::fs::write(&path, file).unwrap();
+        assert!(error().starts_with("bad safetensors header"), "{}", error());
+    }
+    std::fs::write(&path, [0xff; 64]).unwrap();
+    assert!(
+        error().contains("Is this a safetensors file?"),
+        "{}",
+        error()
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        error(),
+        format!("cannot find the data file {}", path.display())
+    );
+
+    // A float column says where a value is no number.
+    let src = numbered(1);
+    let m = frugl_front::compile(&src).unwrap();
+    for (v, want) in [
+        (f64::NAN, "holds NaN, which no loss can use"),
+        (f64::INFINITY, "holds inf, which no loss can use"),
+        (1e300, "holds 1e300, which does not fit f32"),
+    ] {
+        let y = [0.0, 1.0, v, v].map(f64::to_le_bytes).concat();
+        write(&path, &[("y", "F64", vec![4], y)]);
+        let e = Trainer::new(&m, &dir, None).err().unwrap();
+        let want = format!("{}: row 2 of `y`, counted from 0, {want}", path.display());
+        assert!(e.starts_with(&want), "{e}");
+    }
+
+    let other = dir.join("train.npy");
+    std::fs::write(&other, "").unwrap();
+    let e = Trainer::new(&m, &dir, Some(&other)).err().unwrap();
+    let file = other.display();
+    assert!(
+        e.starts_with(&format!("{file}: `columns` reads a .safetensors file.")),
+        "{e}"
+    );
+    assert!(e.contains("save_file({\"y\": y.copy()}"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The file that trains cannot be the one that tests, under any name.
+#[test]
+fn a_file_that_trains_does_not_test() {
+    let dir = dir("same");
+    let src = numbered(1);
+    for file in ["train.safetensors", "val.safetensors"] {
+        fill(&dir.join(file), &src, 6);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let val = dir.join(".").join("val.safetensors");
+    let e = Trainer::new(&m, &dir, Some(&val)).err().unwrap();
+    assert!(
+        e.contains("the program trains on this file, so its rows test nothing"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A program with columns has no text to write and says so.
+#[test]
+fn a_model_of_columns_writes_no_text() {
+    let m = frugl_front::compile(&numbered(1)).unwrap();
+    let t = Trainer::for_model(&m, Path::new("no-such-dir"), None).unwrap();
+    let e = t.check_logits().unwrap_err();
+    assert!(e.starts_with("the program reads `columns`"), "{e}");
+}

@@ -1,6 +1,7 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
 use crate::chat::{Chats, Conversation, Prompt, Template, read_conversations, read_prompts};
+use crate::columns::Columns;
 use crate::tokenizer::Tokenizer;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -62,6 +63,8 @@ pub enum Data {
     /// Prompts that GRPO draws replies to, from a `.jsonl` file of a
     /// program with a `reward` clause.
     Prompts(Vec<Prompt>),
+    /// The columns that a program with a `batch` clause names.
+    Columns(Columns),
 }
 
 /// The data of a source that a trainer draws batches from.
@@ -77,6 +80,8 @@ pub enum Source {
     Chats(Chats),
     /// Prompts that GRPO draws replies to.
     Prompts(Prompts),
+    /// Named columns. A batch row is one row of each.
+    Columns(Columns),
 }
 
 impl Source {
@@ -84,7 +89,7 @@ impl Source {
     pub fn tokens(&self) -> Option<&Tokens> {
         match self {
             Source::Tokens(t) => Some(t),
-            Source::Lines(_) | Source::Chats(_) | Source::Prompts(_) => None,
+            Source::Lines(_) | Source::Chats(_) | Source::Prompts(_) | Source::Columns(_) => None,
         }
     }
 }

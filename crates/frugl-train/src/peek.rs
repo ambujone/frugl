@@ -31,6 +31,7 @@ const SMALL: [([i64; 2], usize); 2] = [([2, 7], MOST), ([1, 2], 700_000_000)];
 /// A warning if the model of `m`, compiled from `src`, sees a token that it
 /// has to guess. Every data source gives the next token as the target, so
 /// this holds for text, token files, conversations and the prompts of GRPO.
+/// Columns have no next token to guess.
 /// Gives nothing if the model is too large to run or its run fails.
 pub fn peek(m: &Module, src: &str) -> Option<Diagnostic> {
     check(m, src, false).ok().flatten()
@@ -49,6 +50,9 @@ fn check(m: &Module, src: &str, every: bool) -> Result<Option<Diagnostic>, Strin
     let (Some(train), Some(loss)) = (&m.train, g.output("loss")) else {
         return Ok(None);
     };
+    if !train.columns.is_empty() {
+        return Ok(None);
+    }
     let need = kv::needed(&g, [loss]);
     let mut guesses = (g.nodes.iter().zip(&need))
         .filter(|(n, need)| **need && matches!(n.op, Op::SoftmaxXent { .. }));
