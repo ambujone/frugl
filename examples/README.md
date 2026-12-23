@@ -1,9 +1,28 @@
 # Examples
 
-Run these commands from the folder that holds `examples`. Most examples need
-a model or a dataset first. Their guide link has the download.
+You can teach a small AI your own work. Pick the example that is closest to it and
+put your own rows in. Your data stays on your computer and you pay nothing for a call.
 
-**No download needed**
+**Teach a small model a real job**
+
+- [support](support): Qwen3-0.6B learns a shop's support rules from 6,000 old chats.
+  **It got 42 of 400 new chats right before and 314 after.** With the best prompt it
+  got 190. Its README has the commands and the results.
+- [jobs](jobs): Qwen3-0.6B learns to read receipts, write SQL, understand a home
+  assistant or work out numbers from company reports. **It got 2 of 187 receipts right
+  before and 154 after.** With the best prompt it got 87. One command runs a job from
+  the download to the score.
+- [requests](requests): 254 requests to a home assistant and the kind of each.
+  It is the first example on the page of `frugl app`.
+- [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
+  pirate
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations)).
+  `frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck`
+
+Run the commands from the folder that holds `examples`. If an example needs a model or
+a dataset first, its guide link has the download.
+
+**Start with no download**
 
 - [tiny](tiny/tiny.frugl): a 27,008-param GPT that learns nursery rhymes.
   `frugl train examples/tiny/tiny.frugl --save tiny.bin`
@@ -79,19 +98,6 @@ a model or a dataset first. Their guide link has the download.
 - [lora](lora/lora.frugl): LoRA on SmolLM2-135M in a few added lines
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).
   `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
-- [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
-  pirate
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations)).
-  `frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck`
-- [requests](requests): 254 requests to a home assistant and the kind of each.
-  It is the first example on the page of `frugl app`.
-- [support](support): teaches Qwen3-0.6B a shop's support rules from 6,000
-  old chats and scores it on 400 new ones. Its README has the commands and
-  the results.
-- [jobs](jobs): teaches Qwen3-0.6B to read receipts, write SQL, understand
-  a home assistant or work out numbers from company reports. Each job has a
-  test and a pass mark. One command runs a job from the download to the
-  score.
 
 **Train with a reward**
 

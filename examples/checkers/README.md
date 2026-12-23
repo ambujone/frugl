@@ -1,6 +1,7 @@
 # Checker templates
 
-Three reward scripts for jobs that a program can check: code that must pass
+You can score a model on code, JSON or SQL with a program and no person. These are
+three reward scripts for jobs that a program can check: code that must pass
 unit tests, JSON that must match a schema and SQL that must return the
 right rows. Each one speaks the same protocol as
 [examples/grpo/reward.py](../grpo/reward.py), so it can be the `reward`
@@ -24,8 +25,7 @@ python3 score.py sql-rows/reward.py sql-rows/prompts.jsonl replies.jsonl
 would and prints the rewards and their mean. Replies written by hand work
 too: one JSON line each with `line`, the prompt's line, and `text`.
 
-None of the three has been used to train a model yet. Each was tested
-for scoring alone: on 48 replies of SmolLM2-135M-Instruct (8 for each
+Each was tested for scoring so far: on 48 replies of SmolLM2-135M-Instruct (8 for each
 prompt, at temperature 1) and on hand-written replies. A right answer to
 each of the 6 prompts scored 1, and each cheat listed below scored 0.
 
