@@ -4,14 +4,17 @@
 //! No machine code is written at run time.
 //!
 //! A step gives the bits of the interpreter and of the generated C with the
-//! portable GEMM, on any number of threads.
+//! portable GEMM, on any number of threads. With a [`Blas`] the matrix
+//! products are those of a library, which promises no bits.
 
+mod blas;
 mod conv;
 mod gemm;
 mod loops;
 mod pool;
 mod value;
 
+pub use blas::{Blas, Sgemm};
 use frugl_ir::DType;
 use frugl_sched::{Conv, Gemm, Kernel, KernelBody, KernelProgram, Limit};
 use gemm::Product;
@@ -44,6 +47,8 @@ pub struct Step {
     persistent: Vec<u64>,
     outputs: Vec<u64>,
     loss: Option<u64>,
+    blas: Option<Blas>,
+    threads: usize,
     pool: Mutex<Pool>,
 }
 
@@ -87,8 +92,9 @@ impl Arena {
 
 impl Step {
     /// Prepares `p`, whose buffers are at the arena offsets `addr`, to run on
-    /// `threads` threads, the caller included.
-    pub fn new(p: &KernelProgram, addr: &[u64], threads: usize) -> Step {
+    /// `threads` threads, the caller included. The matrix products run in
+    /// `blas` if there is one.
+    pub fn new(p: &KernelProgram, addr: &[u64], threads: usize, blas: Option<Blas>) -> Step {
         let at = |b: &frugl_sched::BufferId| addr[b.index()];
         let loss = p.outputs.iter().find(|(name, b)| {
             let b = p.buffer(*b);
@@ -103,6 +109,8 @@ impl Step {
             persistent: p.persistent.iter().map(at).collect(),
             outputs: p.outputs.iter().map(|(_, b)| at(b)).collect(),
             loss: loss.map(|(_, b)| at(b)),
+            blas,
+            threads: threads.max(1),
             pool: Mutex::new(Pool::new(threads)),
         }
     }
@@ -236,19 +244,32 @@ impl Step {
                 }
             }
         };
-        let split = g.work() >= MIN_FLOPS;
+        let parts = |p: &Product, threads: usize| match self.blas.filter(|b| b.takes(p)) {
+            Some(blas) => blas.parts(p, threads),
+            None => p.tiles(),
+        };
+        let run = |p: &Product, parts: usize, lo: usize, hi: usize| {
+            // SAFETY: threads run different parts of C.
+            unsafe {
+                match self.blas.filter(|b| b.takes(p)) {
+                    Some(blas) => blas.run(p, parts, lo, hi),
+                    None => p.run(lo, hi),
+                }
+            }
+        };
+        let mut split = g.work() >= MIN_FLOPS;
         if g.batch == 1 {
             let product = batch(0);
-            // SAFETY: threads run different tiles.
-            self.rows(split, product.tiles(), |lo, hi| unsafe {
-                product.run(lo, hi)
-            });
+            // A library with threads of its own runs the parts one by one.
+            split &= !(self.blas).is_some_and(|b| b.threaded && b.takes(&product));
+            let count = parts(&product, if split { self.threads } else { 1 });
+            self.rows(split, count, |lo, hi| run(&product, count, lo, hi));
         } else {
             self.rows(split, g.batch, |lo, hi| {
                 for p in lo..hi {
                     let product = batch(p);
-                    // SAFETY: threads run different batches.
-                    unsafe { product.run(0, product.tiles()) };
+                    let count = parts(&product, 1);
+                    run(&product, count, 0, count);
                 }
             });
         }

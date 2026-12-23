@@ -79,7 +79,7 @@ fn run(nest: LoopNest, threads: usize, data: &[Vec<f32>]) -> Vec<Vec<f32>> {
         host: vec![],
     };
     let addr: Vec<u64> = (0..data.len()).map(|k| (4 * size * k) as u64).collect();
-    let step = Step::new(&program, &addr, threads);
+    let step = Step::new(&program, &addr, threads, None);
     let mut arena = vec![[0f32; 16]; size / 16 * data.len() + 4];
     let arena = arena.as_flattened_mut();
     let start = arena.as_ptr().align_offset(64);

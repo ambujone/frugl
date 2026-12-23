@@ -20,7 +20,7 @@ impl Programs {
         let program = |&(name, p, layout): &(_, &KernelProgram, &Layout)| {
             let addr = frugl_codegen_c::addresses(p, layout);
             let program = Program {
-                step: Step::new(p, &addr, threads),
+                step: Step::new(p, &addr, threads, None),
                 arena_bytes: frugl_codegen_c::arena_bytes(p, layout) as usize,
             };
             (name, program)
