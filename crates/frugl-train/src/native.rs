@@ -1898,10 +1898,8 @@ fn sources<'a>(
             }
         }
     }
-    // Every part of a CPU step would compile the GEMMs that its kernels
-    // call, which takes longer than the kernels of a small part. One file
-    // defines them for all parts.
-    if device == Device::Cpu {
+    let shared_gemms = shares_gemms(device, gemm_lib);
+    if shared_gemms {
         files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
     }
     let (gemm_compile, gemm_link) = gemm_flags;
@@ -1920,7 +1918,7 @@ fn sources<'a>(
             compile.extend(vector_flags(cfg!(windows)));
         }
         compile.extend(gemm_compile.iter().map(String::as_str));
-        if device == Device::Cpu {
+        if shared_gemms {
             compile.push(GEMM_EXTERN_FLAG);
         }
         let mut link = vec!["-shared"];
@@ -2170,6 +2168,17 @@ fn compile_in(
         }
     }
     Library::open(keep)
+}
+
+/// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
+/// step. Every part of a CPU step would compile the GEMMs that its kernels
+/// call, which takes longer than the kernels of a small part. With a CBLAS
+/// library that the probe found, the GEMMs are short calls, and steps with
+/// OpenBLAS on Linux compiled faster with them in every part. That is the
+/// only case that was measured both ways, so Accelerate and the portable
+/// GEMM share the file.
+fn shares_gemms(device: Device, gemm_lib: &GemmLib) -> bool {
+    device == Device::Cpu && !matches!(gemm_lib, GemmLib::Cblas(_))
 }
 
 /// The least bytes of C in each part of a step for `device`, on Linux or
@@ -3271,6 +3280,24 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// A CPU step with Accelerate or the portable GEMM compiles the GEMMs
+    /// in one file. A step with a library that the probe found keeps them
+    /// in every part, and so does a GPU step.
+    #[test]
+    fn accelerate_and_the_portable_gemm_share_one_gemm_file() {
+        let found = GemmLib::Cblas(frugl_codegen_c::Cblas {
+            name: "openblas".into(),
+            dir: None,
+            threads: None,
+        });
+        assert!(shares_gemms(Device::Cpu, &GemmLib::Accelerate));
+        assert!(shares_gemms(Device::Cpu, &GemmLib::Portable));
+        assert!(!shares_gemms(Device::Cpu, &found));
+        for gpu in [Device::Metal, Device::Cuda, Device::CudaEmulated] {
+            assert!(!shares_gemms(gpu, &GemmLib::Accelerate));
+        }
+    }
 
     /// The part sizes and the limit of compilers that `docs/compiler.md`
     /// gives.
