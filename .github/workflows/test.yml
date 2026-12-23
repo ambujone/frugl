@@ -120,6 +120,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The test of `frugl serve` with OpenAI's Python client.
+      - name: Install OpenAI's client
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openai"
+          "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1
+          echo "FRUGL_PYTHON=$RUNNER_TEMP/openai/bin/python" >> "$GITHUB_ENV"
       - if: matrix.part == 1
         run: cargo fmt --check
       # Clippy runs in part 6, whose tests are the shortest.
