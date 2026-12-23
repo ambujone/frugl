@@ -66,7 +66,10 @@ pub const GCC_LOOP_FLAGS: [&str; 2] = ["-ftree-vectorize", "-fvect-cost-model=ch
 pub fn cc_is_gcc() -> bool {
     static GCC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *GCC.get_or_init(|| {
-        let version = std::process::Command::new(CC).arg("--version").output();
+        // GCC translates its version text, so ask for the untranslated one.
+        let version = (std::process::Command::new(CC).arg("--version"))
+            .env("LC_ALL", "C")
+            .output();
         version.is_ok_and(|o| {
             let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
             o.status.success() && !text.contains("clang") && text.contains("free software")
