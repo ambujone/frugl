@@ -1923,8 +1923,8 @@ from the sea, matey, and not a pirate's matey." With SmolLM2-135M-Instruct
 
 `frugl chat` with a program reads the conversation through its `T`
 tokens, 128 here, so a chat with the tuned model holds a few short
-exchanges before it leaves out the oldest. A larger `T` makes each step
-slower, since every row is that long.
+exchanges before it leaves out the oldest. A larger `T` needs more memory
+and makes the steps with long chats slower.
 
 ### Did it learn?
 
