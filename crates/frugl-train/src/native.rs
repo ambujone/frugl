@@ -24,6 +24,7 @@
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::encoder::Values;
+use crate::kernels::Pieces;
 use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::Learned;
 use crate::pictures::{self, INPUTS, Placed, Shown};
@@ -2057,7 +2058,7 @@ fn load<'p>(
                 compile(&files, &cc, kept.as_deref())
             })?;
             if let Some(dir) = &opts.cache {
-                prune(dir, CACHE_KEEP);
+                prune(dir, "step-", ".so", CACHE_KEEP);
             }
             (lib, false)
         }
@@ -2302,7 +2303,7 @@ fn compile_in(
             )
         })?;
         match out.status.success() {
-            true => Ok(()),
+            true => Ok(out.stdout),
             false => Err(format!(
                 "compiling the C step failed:\n{}",
                 String::from_utf8_lossy(&out.stderr)
@@ -2317,16 +2318,20 @@ fn compile_in(
             sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
             let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
             let mut compiles: Vec<Vec<String>> = Vec::new();
+            let mut pieces = None;
             if compiler.halves {
-                let names = || sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
-                let path = dir.join("kernels.c");
-                std::fs::write(&path, frugl_codegen_cuda::link_kernels(names()))
-                    .map_err(|e| io(&path, e))?;
+                let version = run(cc().arg("--version"))?;
+                let cache = keep.and_then(Path::parent);
+                let p = Pieces::write(dir, cache, files, &version).map_err(|e| io(dir, e))?;
                 objects.push("kernels.c".into());
+                let hosts = sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
                 compiles.extend(
-                    (names().flat_map(frugl_codegen_cuda::halves))
+                    (p.new_names().map(|n| (n, 0)))
+                        .chain(hosts.map(|n| (n, 1)))
+                        .map(|(n, half)| frugl_codegen_cuda::halves(n)[half].clone())
                         .map(|args| args.split(' ').map(String::from).collect()),
                 );
+                pieces = Some((p, cache));
             } else {
                 compiles.extend(sources.iter().map(|(name, _)| {
                     let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
@@ -2354,12 +2359,15 @@ fn compile_in(
             if let Some(e) = failed.into_inner() {
                 return Err(e);
             }
+            if let Some((p, Some(cache))) = pieces {
+                p.keep(dir, cache);
+            }
             run(cc()
                 .args(&objects)
                 .arg("-o")
                 .arg(&lib)
                 .args(&compiler.compile)
-                .args(&compiler.link))?;
+                .args(&compiler.link))?
         }
         _ => run(cc()
             .args(compiler.first)
@@ -2368,7 +2376,7 @@ fn compile_in(
             .arg(&lib)
             .args(&compiler.compile)
             .args(&compiler.link))?,
-    }
+    };
     let Some(keep) = keep else {
         return Library::open(&lib);
     };
@@ -2457,10 +2465,10 @@ fn performance_cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// Removes all but the `keep` most recently used compiled steps in the
-/// cache directory `dir`. Failures only leave files behind, so they are
-/// ignored.
-fn prune(dir: &Path, keep: usize) {
+/// Removes all but the `keep` most recently used of the files in the cache
+/// directory `dir` that start with `prefix` and end with `ext`. Failures
+/// only leave files behind, so they are ignored.
+pub(crate) fn prune(dir: &Path, prefix: &str, ext: &str, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -2469,7 +2477,7 @@ fn prune(dir: &Path, keep: usize) {
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("step-") && name.ends_with(".so")
+            name.starts_with(prefix) && name.ends_with(ext)
         })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
@@ -3557,6 +3565,62 @@ mod tests {
         assert!(!keep.parent().unwrap().exists());
     }
 
+    /// A CUDA step with one more layer or another activation compiles the
+    /// few kernels that are new and takes the others from the cache.
+    #[test]
+    fn a_changed_model_compiles_only_its_new_kernels() {
+        let cache = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        // The kernels in the step and the kernels that have to compile.
+        let build = |from: &str, to: &str, version: &[u8]| {
+            assert!(src.contains(from));
+            let m = frugl_front::compile(&src.replacen(from, to, 1)).unwrap();
+            let t = Trainer::from_texts(&m, &[text, text]).unwrap();
+            let (p, _, plan) = prepare(&t.step, Target::Cuda).unwrap();
+            let models = [(STEP, &p, &plan.layout)];
+            let none = (Vec::new(), Vec::new());
+            let files = sources(
+                &COptions::default(),
+                Device::Cuda,
+                false,
+                &models,
+                &GemmLib::Portable,
+                &none,
+            )
+            .unwrap()
+            .files;
+            let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+            let pieces = Pieces::write(&dir, Some(&cache), &files, version).unwrap();
+            let mut new = 0;
+            for n in pieces.new_names() {
+                let source = std::fs::read_to_string(dir.join(format!("{n}.cu"))).unwrap();
+                new += frugl_codegen_cuda::kernels(&source).count();
+                std::fs::write(dir.join(format!("{n}.fatbin")), n).unwrap();
+            }
+            pieces.keep(&dir, &cache);
+            std::fs::remove_dir_all(&dir).unwrap();
+            let cu = files.iter().find(|f| f.0.ends_with(".cu")).unwrap();
+            (frugl_codegen_cuda::kernels(&cu.1).count(), new)
+        };
+        let (all, new) = build("const L = 2;", "const L = 2;", b"1");
+        assert_eq!(all, new);
+        assert_eq!(build("const L = 2;", "const L = 2;", b"1"), (all, 0));
+        for (from, to) in [
+            ("const L = 2;", "const L = 3;"),
+            (
+                "return 0.5 * x * (1.0 + tanh(",
+                "return 0.4 * x * (1.0 + tanh(",
+            ),
+        ] {
+            let (n, new) = build(from, to, b"1");
+            assert!((1..=n / 4).contains(&new), "{to}: {new} of {n}");
+        }
+        // Another nvcc compiles all of them.
+        assert_eq!(build("const L = 2;", "const L = 2;", b"2"), (all, all));
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
     /// A tensor filled a piece at a time, from bf16 or f32 pieces of any
     /// length, some split among threads, holds the same bytes as when all
     /// its values are stored or quantized at once.
@@ -3987,7 +4051,7 @@ mod tests {
         }
         std::fs::write(dir.join("other.txt"), "").unwrap();
         std::fs::write(dir.join("step-f.part42"), "").unwrap();
-        prune(&dir, 3);
+        prune(&dir, "step-", ".so", 3);
         let mut left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
