@@ -2,12 +2,14 @@
 //! bought by cheating within the run.
 //!
 //! The rules file fixes the data, the eval and the compute. A sealed run
-//! refuses a program or an option that breaks one, with an error that names
-//! the cheat. It proves on the training step that no chain of ops leads
-//! from held-out data to a param or an optimizer state (see
-//! [`frugl_ir::leak`]). It then scores the model itself, on the val file
-//! with the rules' batches after the last step, and prints one line with
-//! the val loss, the compute and a hash of what made it.
+//! refuses a program or an option that breaks one before any data is read,
+//! with an error that names the cheat. It trains only on the train file of
+//! the rules. A program that trains on the val file is refused with the
+//! chain of ops from that data to a param or an optimizer state in the
+//! whole training step (see [`frugl_ir::leak`]). The run then scores the
+//! model itself, on the val file with the rules' batches after the last
+//! step, and prints one line with the val loss, the compute and a hash of
+//! what made it.
 
 use crate::options::Common;
 use crate::program::{program_dir, training_step};
