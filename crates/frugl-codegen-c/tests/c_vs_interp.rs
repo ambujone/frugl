@@ -1812,6 +1812,93 @@ fn one_row(name: &'static str, src: &'static str, splits: impl Fn(&str, usize)) 
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Matmuls with a few rows of C give the interpreter's values with every
+/// GEMM. With a CBLAS library frugl_rt.h computes those with a transposed
+/// B itself, so 1 to 4 threads give the same bytes, and a row of A gives
+/// the same bytes alone as next to other rows.
+#[test]
+fn few_rows_of_f32_skip_the_library() {
+    let src = include_str!("graphs/few_rows.fgir");
+    let case = || Case {
+        name: "few_rows",
+        src,
+        steps: 2,
+        seed: 11,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check(case());
+    let Some(lib) = cblas().filter(|_| have_cc()) else {
+        return;
+    };
+    let case = case();
+    let g = text::parse(src).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let opts = Options {
+        name: "few_pool".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "few_pool.c").unwrap().1;
+    assert_eq!(c.matches("frugl_sgemm_split(&few_pool_pool").count(), 2);
+    assert_eq!(c.matches("frugl_sgemm(").count(), 1);
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-few_pool", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("feed.bin"), random_feed(&g, case.steps, 1, &[])).unwrap();
+    std::fs::write(dir.join("rows.c"), FEW_ROWS_C).unwrap();
+    let _slot = slot();
+    build_model(&dir, &[], &["few_pool.c", "few_pool_main.c"], "pool", &lib);
+    build_model(&dir, &[], &["rows.c"], "rows", &lib);
+    run(&mut Command::new(dir.join("rows")));
+    // The third output comes from the library, which may sum otherwise
+    // with more threads.
+    let dots = |dump: Vec<u8>| -> Vec<Vec<f64>> {
+        let all = parse_dump(&p, &dump, case.steps);
+        (all.chunks(3).flat_map(|step| step[..2].to_vec())).collect()
+    };
+    let one = dots(dump_of(&dir, "pool", case.steps, Some(1)));
+    for threads in 2..=4 {
+        assert!(
+            dots(dump_of(&dir, "pool", case.steps, Some(threads))) == one,
+            "{threads} threads give different results than 1 thread"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Calls frugl_sgemm with 1 row of A and with 5 rows that start with it and
+/// fails unless the first row of C has the same bits both times, with and
+/// without alpha and beta.
+const FEW_ROWS_C: &str = r#"
+#include "frugl_rt.h"
+int main(void)
+{
+    static float a[5 * 37], b[21 * 37], c1[21], c5[5 * 21];
+    int i, pass;
+    for (i = 0; i < 5 * 37; i++)
+        a[i] = (float)((i * 7919) % 101) / 64.0f - 0.7f;
+    for (i = 0; i < 21 * 37; i++)
+        b[i] = (float)((i * 104729) % 211) / 128.0f - 0.8f;
+    for (pass = 0; pass < 2; pass++) {
+        float alpha = pass ? 0.75f : 1.0f, beta = pass ? 0.5f : 0.0f;
+        for (i = 0; i < 21; i++)
+            c1[i] = c5[i] = (float)i;
+        frugl_sgemm(0, 1, 1, 21, 37, alpha, a, 37, b, 37, beta, c1, 21);
+        frugl_sgemm(0, 1, 5, 21, 37, alpha, a, 37, b, 37, beta, c5, 21);
+        if (memcmp(c1, c5, sizeof c1) != 0)
+            return 1 + pass;
+    }
+    return 0;
+}
+"#;
+
 /// A softmax and a loss compute their exponentials FRUGL_CHUNK at a time
 /// and then add them up in order. Their maximum is that of FRUGL_CHUNK
 /// maximums. So a build with chunks, as for a processor whose SIMD has an

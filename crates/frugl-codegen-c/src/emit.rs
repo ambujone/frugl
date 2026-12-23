@@ -20,9 +20,10 @@ const PARALLEL_MIN_WORK: usize = 1 << 15;
 /// GEMMs and convolutions with fewer multiply-adds than this stay serial.
 const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 
-/// The same for a GEMM with a bf16, q8 or q4 B. Its few rows of C, as for
-/// the next token of a sampler, are dot products that wait on memory, so
-/// smaller ones gain from threads.
+/// The same for a GEMM with a bf16, q8 or q4 B, or with at most
+/// [`FEW_ROWS`] rows of C. Its few rows of C, as for the next token of a
+/// sampler, are dot products that wait on memory, so smaller ones gain
+/// from threads.
 const PARALLEL_MIN_BF16: usize = 1 << 16;
 
 /// Stands for the name of a kernel's function in its text.
@@ -109,6 +110,9 @@ impl Ptrs {
         }
     }
 }
+
+/// `FRUGL_F32_DOT_ROWS` of `frugl_rt.h`.
+const FEW_ROWS: usize = 8;
 
 pub struct Model<'a> {
     p: &'a KernelProgram,
@@ -1631,6 +1635,7 @@ fn stops_at_limit(p: &KernelProgram, pass: &Pass) -> bool {
 fn parallel_tiles(g: &Gemm) -> bool {
     let min = match g.b.dtype {
         DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
+        _ if g.m <= FEW_ROWS => PARALLEL_MIN_BF16,
         _ => PARALLEL_MIN_FLOPS,
     };
     g.batch == 1 && g.pick.is_none() && g.work() >= min
