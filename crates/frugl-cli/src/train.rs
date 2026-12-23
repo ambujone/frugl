@@ -74,7 +74,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         None => None,
     };
     let mut t = o.trainer(path, src, m, true)?;
-    let compute = seal.as_ref().map(|s| s.prepare(&mut t)).transpose()?;
+    let compute = match &seal {
+        Some(s) => Some(s.prepare(&mut t)?),
+        None => None,
+    };
     t.f16_matmuls = matmul == Some(true);
     let no_text = t.check_logits().err();
     // A model trained on conversations answers messages, not prompts.
