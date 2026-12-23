@@ -922,7 +922,7 @@ impl Trainer {
     /// The budget is checked for the C step: [`Trainer::fit_for`] checks
     /// it for the step of another target.
     pub fn fit(&mut self, budget: Option<u64>) -> Result<frugl_plan::Fit, String> {
-        self.fit_for(budget, Target::Cpu)
+        self.fit_for(budget, Target::Cpu).map_err(|e| e.to_string())
     }
 
     /// As [`Trainer::fit`], with the budget checked for the step scheduled
@@ -933,9 +933,8 @@ impl Trainer {
         &mut self,
         budget: Option<u64>,
         target: Target,
-    ) -> Result<frugl_plan::Fit, String> {
-        let fit = frugl_plan::fit_for(&self.step, budget, self.allow, target)
-            .map_err(|e| e.to_string())?;
+    ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
+        let fit = frugl_plan::fit_for(&self.step, budget, self.allow, target)?;
         self.fitted = Some(target);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
