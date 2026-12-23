@@ -249,6 +249,16 @@ mod tests {
             assert_eq!(e.train.len() + e.kept.len(), 12);
             assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
         }
+        // Excel's line that names the separator, and the line ends of its CSV
+        // (Macintosh).
+        for end in ["\n", "\r\n", "\r"] {
+            let text = format!("sep=;\n{}", csv("question,answer\n", 12).replace(',', ";"));
+            let e = read("f", text.replace('\n', end).as_bytes()).unwrap();
+            assert_eq!(e.train.len() + e.kept.len(), 12, "{end:?}");
+            assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
+            let e = read("f", format!("{text};x\n").replace('\n', end).as_bytes()).unwrap_err();
+            assert_eq!(e, ["Line 15: the question is empty."], "{end:?}");
+        }
     }
 
     #[test]
