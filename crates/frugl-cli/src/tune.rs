@@ -103,7 +103,9 @@ pub fn swap(src: &mut String, path: &str, from: &str, to: &str) -> Result<(), St
 
 /// Makes each step of the program at `path` read `n` batches, which takes
 /// the memory of one, and tests it on the examples kept aside before the
-/// first of `steps` steps, after the last and a few times between.
+/// first of `steps` steps, after the last and a few times between. Its
+/// learning rate falls from step to step, as large moves at the end undo
+/// some of what it has learned.
 pub fn set_up(path: &str, n: usize, steps: u64) -> Result<(), String> {
     let at = |e: std::io::Error| crate::file_error(Path::new(path), &e);
     let mut src = std::fs::read_to_string(path).map_err(at)?;
@@ -118,7 +120,16 @@ pub fn set_up(path: &str, n: usize, steps: u64) -> Result<(), String> {
     };
     swap(
         "\n  steps     200;",
-        &format!("{accumulate}\n  steps     {steps};"),
+        &format!("{accumulate}\n  steps     STEPS;"),
+    )?;
+    swap(
+        "\noptimizer AdamW(",
+        &format!("\nconst STEPS = {steps};\n\noptimizer AdamW("),
+    )?;
+    swap(
+        "\n    p = p - lr * (",
+        "\n    let rate = lr * max(1.0 - t / STEPS, 0.1);   // smaller moves towards STEPS\n    \
+         p = p - rate * (",
     )?;
     std::fs::write(path, src).map_err(at)
 }

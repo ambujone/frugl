@@ -7944,7 +7944,14 @@ fn new_job_labels_trains_and_answers() {
     stdout(run("again"));
     assert_eq!(contents(&dir.join("again/val.jsonl")), val);
     let program = std::fs::read_to_string(job.join("job.frugl")).unwrap();
-    assert!(program.contains("\n  steps     40;\n"), "{program}");
+    for line in [
+        "\nconst STEPS = 40;\n",
+        "let rate = lr * max(1.0 - t / STEPS, 0.1);",
+        "p = p - rate * (mh",
+        "\n  steps     STEPS;\n",
+    ] {
+        assert!(program.contains(line), "{program}");
+    }
     // Without rows that are longer T is as long as the others need.
     let short = stdout(new_job(
         &dir,
@@ -7958,7 +7965,7 @@ fn new_job_labels_trains_and_answers() {
         program.contains("const B = 4;  const T = 256;"),
         "{program}"
     );
-    assert!(program.contains("\n  steps     60;\n"), "{program}");
+    assert!(program.contains("\nconst STEPS = 60;\n"), "{program}");
     #[cfg(unix)]
     if have_cc() {
         let train = command_of(&said, "train");
