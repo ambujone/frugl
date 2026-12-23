@@ -1,7 +1,8 @@
 # Benchmarks
 
-This page has frugl's measured speed next to PyTorch, llm.c, Unsloth and
-Ollama, with the rows where frugl is slower. Each section names the machine
+You train a tiny GPT more than twice as fast as in PyTorch and GPT-2 124M in 26%
+less GPU memory, both on a Tesla T4 in 32 bits. This page has every test next to
+PyTorch, llm.c, Unsloth and Ollama, the wins and the losses. Each section names the machine
 and links to the method. Memory is in
 [Measured against PyTorch](memory-planning.md#measured-against-pytorch).
 

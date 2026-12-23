@@ -1,7 +1,8 @@
 # Using frugl
 
-This page walks through every command, the example programs, the data
-formats and checkpoints. The [README](../README.md) has the short version
+You go from your own examples to a model that runs on your computer. This page
+has every command for it, the example programs, the data formats and the
+checkpoints. The [README](../README.md) has the short version
 and the [language reference](language.md) covers the syntax and the
 builtins. Run the commands from the folder that holds `examples`: the one you
 copied them to with Homebrew, the release you unpacked or the root of the
@@ -537,7 +538,7 @@ only that part is trained. It is the feed-forward part of
 [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
 Training and compiling are sped up and the question was picked from 10. The
 372 MiB is frugl's plan for a training step. The whole process peaked at
-427 MB.
+427 MB. Many answers of a model this small are wrong.
 
 ### `frugl fit`
 
