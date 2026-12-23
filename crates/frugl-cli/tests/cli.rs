@@ -2993,6 +2993,58 @@ fn new_adds_lora_to_the_attention_of_a_mixture_of_experts() {
 }
 
 #[test]
+fn new_writes_a_program_for_a_model_of_pytorch() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-pt2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let model = path("model.pt2");
+    let from = "../frugl-train/tests/from_torch.pt2";
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(from), &model).unwrap();
+    let (out, weights) = (path("mine.frugl"), path("mine.safetensors"));
+    let new = |args: &[&str]| {
+        let run = frugl(&[&["new", &model], args].concat());
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        (run.status.success(), stderr)
+    };
+    let (ok, stderr) = new(&["-o", &out, "--batch", "4"]);
+    assert!(!ok);
+    assert!(stderr.contains("come from the exported model"), "{stderr}");
+    let (ok, stderr) = new(&["-o", &out]);
+    assert!(ok, "{stderr}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        src.contains(r#"model     Model from "mine.safetensors";"#),
+        "{src}"
+    );
+
+    // The program trains from the weights as it is.
+    let tokens: Vec<u32> = (0..200).map(|i| i * 5 % 12).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 12).unwrap();
+    }
+    let run = frugl(&["train", &out, "--steps", "2", "--backend", "interp"]);
+    assert!(run.status.success(), "{run:?}");
+
+    // A second time it leaves both files alone.
+    let (ok, stderr) = new(&["-o", &out]);
+    assert!(!ok);
+    assert!(stderr.contains("mine.frugl exists"), "{stderr}");
+    std::fs::remove_file(&out).unwrap();
+    std::fs::write(&weights, "mine").unwrap();
+    let (ok, stderr) = new(&["-o", &out]);
+    assert!(!ok);
+    assert!(stderr.contains("mine.safetensors exists"), "{stderr}");
+    assert_eq!(std::fs::read(&weights).unwrap(), b"mine");
+    assert!(!Path::new(&out).exists());
+
+    std::fs::write(&model, "PK").unwrap();
+    let (ok, stderr) = new(&["-o", &path("other.frugl")]);
+    assert!(!ok);
+    assert!(stderr.contains("torch.export.save("), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
