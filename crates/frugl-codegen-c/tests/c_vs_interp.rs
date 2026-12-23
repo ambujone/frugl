@@ -1500,6 +1500,17 @@ const PAD: &str = "input x: f32[2,3,4]\n\
      %p = pad(%x, start=[1,0,1]) : f32[4,3,6]\n\
      output p = %p\n";
 
+/// Two sums over two elements, one read in another shape. A GPU schedule
+/// computes only the other one in its reader.
+const SHORT_SUMS: &str = "input x: f32[2,3,4,2]\n\
+     %x = input(x) : f32[2,3,4,2]\n\
+     %s = reduce_sum(%x, axes=[3]) : f32[2,3,4]\n\
+     %r = reshape(%s) : f32[4,3,2]\n\
+     %a = exp(%r) : f32[4,3,2]\n\
+     %t = reduce_sum(%x, axes=[0]) : f32[3,4,2]\n\
+     %b = exp(%t) : f32[3,4,2]\n\
+     output a = %a\noutput b = %b\n";
+
 /// Scheduled for a GPU, the kernels that accumulate into memory give each
 /// element to one outer iteration. The C step gives the same bits as
 /// when scheduled for a CPU.
@@ -1518,6 +1529,13 @@ fn gpu_schedule_gives_the_same_bits() {
         ("gather_gpu", gather, 3, 4, &[("lr", 0.25)]),
         ("pad_gpu", pad, 1, 1, &[]),
         ("concat_gpu", concat, 1, 1, &[]),
+        (
+            "short_sums_gpu",
+            text::parse(SHORT_SUMS).unwrap(),
+            1,
+            1,
+            &[],
+        ),
         ("copies_gpu", copies, 1, 4, &[]),
         ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
         ("tiny_hvp_gpu", hvp, 1, classes, &[]),
