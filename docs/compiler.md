@@ -314,9 +314,11 @@ to compile looks for the library again. A step compiles on every
 performance core: its functions are split into files of at least 16 KB of
 C on Linux, 64 KB on other systems or 512 KB for Metal and CUDA, and one
 `cc` per core compiles them at the same time, at most 6 (`FRUGL_JOBS`
-sets how many). One more file defines the GEMMs of
-`frugl_rt.h` for all of them, so that no part compiles its own. One more
-`cc` links them into the library.
+sets how many). With Accelerate or the portable GEMM one more file
+defines the GEMMs of `frugl_rt.h` for all of them, so each part compiles
+only its own functions. With a library such as OpenBLAS each part holds
+its own short calls of the library. One more `cc` links them into the
+library.
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,
