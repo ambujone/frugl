@@ -274,18 +274,18 @@ fn args(a: &[Arg]) -> String {
 }
 
 // Precedence levels, loosest first, matching the parser.
-const OR: u8 = 1;
-const AND: u8 = 2;
-const NOT: u8 = 3;
-const CMP: u8 = 4;
-const ADD: u8 = 5;
-const MUL: u8 = 6;
+pub(crate) const OR: u8 = 1;
+pub(crate) const AND: u8 = 2;
+pub(crate) const NOT: u8 = 3;
+pub(crate) const CMP: u8 = 4;
+pub(crate) const ADD: u8 = 5;
+pub(crate) const MUL: u8 = 6;
 const CAST: u8 = 7;
-const UNARY: u8 = 8;
-const POW: u8 = 9;
-const POSTFIX: u8 = 10;
+pub(crate) const UNARY: u8 = 8;
+pub(crate) const POW: u8 = 9;
+pub(crate) const POSTFIX: u8 = 10;
 
-fn level(e: &Expr) -> u8 {
+pub(crate) fn level(e: &Expr) -> u8 {
     match &e.kind {
         ExprKind::Binary(op, ..) => match op {
             BinOp::Add | BinOp::Sub => ADD,

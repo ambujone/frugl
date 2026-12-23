@@ -1,0 +1,125 @@
+// What the examples do not use: every builtin in all its forms, names that
+// Python keeps for itself, names that a loop hides, numbers where a function
+// takes a tensor and sizes that change with the batch. The tests of
+// `frugl export --torch` read it.
+const V = 32;  const C = 8;  const B = 2;  const T = 12;  const torch = 2;
+const lambda = 0.5;  const HALF = torch ** -1;  const S = max(3, torch) + min(1, 2);
+const BT = B * T;  const ROWS = BT / T;  const EMPTY = 1;  const LAST = -1;  const maximum = 1.0;
+
+model Odd {
+  param wte:    f32[V, C]    = normal(1.0);
+  param w:      f32[2, C, C] = normal(0.3);
+  param half:   f32[C]       = ones;
+  param loss:   f32[1, C]    = normal(1.0);
+  param _in:    f32[C]       = normal(0.5);
+  param class:  f32[C]       = normal(0.5);
+  param filter: f32[2, 1, 3, 3] = normal(0.5);
+  param scale:  f32          = ones;
+  param _1:     f32[C]       = ones;
+  param wpe:    f32[T, C]    = normal(0.1);
+  param mix:    f32[2, T, T] = normal(0.1);
+  param cold:   f32[C]       = normal(0.1);
+  // The last line of the model.
+}
+
+fn double(n: int) { return n * 2; }
+fn count(n: int) -> f32[n] { return arange(n) + arange(double(n))[:n]; }
+fn places(n: int) -> f32[n] { return count(n) / n; }
+fn power[..N](x: f32[..N], s: f32, k: i32) -> f32[..N] { return x * exp(s) + (k as f32); }
+fn one() -> f32 { return 1; }
+fn since() -> f32[T, 1] { return reshape(arange(T), T, 1) / BT; }
+fn later() -> f32[T, 1] { return since() * 0.1; }
+fn hides(lambda_: f32[C], BT: f32) -> f32[C] { return lambda_ * lambda + BT * maximum; }
+fn _apply(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
+  let flat = reshape(x + m.wpe, BT, C) * m._1 + m.cold;
+  return reshape(flat, ROWS, T, C) + (m.mix[1] + m.mix[0, :, 0:T] + m.mix[1, -1:]) @ x * 0.1;
+}
+// `T` is the rows of `x` here and `BT` still what the constants give.
+fn scaled[T](x: f32[T, C]) -> f32[T, C] { return x / BT + T; }
+fn spread(x: f32[C], T: int, V: int) -> f32[C] { return x / BT + T * V; }
+fn placed[T](m: Odd, x: f32[T, C]) -> f32[T, C] { return x + m.wpe[LAST] + sum(m.wpe) / ROWS; }
+fn moving[N](x: f32[N, C]) -> f32[N, C] {
+  let y = x;
+  let x = N;
+  return y + arange(C) * x;
+}
+fn never(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
+  var x = x;
+  for l in 1..EMPTY {
+    let small = where(x > 0.0, 1, 0) + sqrt(C) * C / 2 + C / 2.0 + double(l) ** -1;
+    let y = x @ m.w[l].T + m.w.T[0, 0] * small + max(x, axis = -1, keep) + max(C, l);
+    x = moving(y[0]) + reshape(arange(BT), B, T, 1) + ((x as i8) as f32);
+    // The last line of a loop.
+  }
+  for l in 0..0 {
+    // An empty loop.
+  }
+  return x;
+}
+fn noisy[..N](x: f32[..N]) -> f32[..N] { return dropout(x, 0.5); }
+fn noisier[..N](x: f32[..N]) -> f32[..N] { return noisy(x) - x; }
+
+fn block(l: int, m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
+  let half = x @ m.w[l].T;
+  return tanh(half) * m.half + (x * 0.5) @ m.w[l];
+}
+
+fn extremes(x: f32[B, T, C]) -> f32[B, T, C] {
+  let a = max(x, 0.25) + min(0.5, x) + max(x, -x) + max(1, x);
+  let b = max(x, axis = 1, keep) + min(x, axis = -1, keep) + max(x) + min(x, keep);
+  let c = sum(x, 1, keep) - sum(x, axis = 0) + mean(x, keep) - sum(x) / (B * T);
+  return a - b * 0.1 + c * 0.01 + abs(x) + sqrt(abs(x) + 1.0) + recip(2.0 + abs(x)) + rsqrt(1.0 + x ** 2);
+}
+
+fn chosen(x: f32[B, T, C], idx: i32[B, T]) -> f32[B, T, C] {
+  let odd = reshape(where(idx == 3, 1, 0), B, T, 1);
+  let small = where(idx < 5, idx, 5.0);
+  let global = (small as f32) * recip(4.0);
+  let z = where(x > 0.0, x, 1) + where(x != x, HALF, where(x <= 0.5, x, 0.0));
+  let whole = ((x * 200.0) as i8) as f32;
+  let nan = log(-1.0 - 0.0 * x);             // max and min leave it out
+  let kept = max(nan, x) + min(x, nan) + max(concat(nan, x, 1)) * 0.1 + min(concat(x, nan, 1), axis = 1, keep);
+  return whole * 0.001 + kept + z + odd + reshape(global, B, T, 1) + ((x as bf16) as f32) + ((x * 2 as i32) as f32) + ((x as f16) * 2.0) as f32;
+}
+
+fn moved(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
+  let y = concat(x[:, 1:], x[:, -1:], 1) + shift(x, 2, 1) + x.shift(0, axis = -1) + shift(x, 50, axis = 1);
+  let p = causal_mask(x @ x.T / sqrt(C), window = 3).softmax();
+  let g = -abs(x[:, :, 0]) * 0.1;
+  let r = decay_mul(x, y, x[0:1], g) + decay_solve(x * 0.1, y * 0.1, x, g[1]);
+  let i = conv2d(reshape(x, B, 1, T, C), m.filter, stride = 1, padding = 1);
+  return p @ y + r * 0.1 + i[:, 0] + i.permute(1, 0, 2, 3)[-1] + sin(x) * cos(pi * x) + log(1.0 + x * x);
+}
+
+fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx] * lambda + m.loss + m._in * m.class;
+  x = x + scaled(m.half + m.w[0, :5])[0] + spread(m.half, 2, 3) + placed(m, m.w[1, 1:4])[1] * 0.1;
+  var total = 0.0;
+  var other = x;
+  let h = x;                                  // read again after the loop
+  for l in 0..2 {
+    let h = block(l, m, x);
+    let h = h + power(h, HALF, l) * 0.01;
+    // A comment in the loop.
+    for x_ in l..double(2) { let h = h * x_; other = other + h * 0.01; }
+    x = x + h * m.scale;
+    total = total + l / 2.0;
+  }
+  other = 0.5;
+  let s: f32 = 2;
+  x = x + noisier(h) * 0.0 + exp(s) * one() + places(C) + total + other - S;
+  x = x + hides(m.half, 0.5) + later();
+  let range = never(m, _apply(m, x)) * 0.1 + extremes(x * 0.1) + chosen(x * 0.1, idx) + moved(m, x * 0.1);
+  return (range + h) @ m.wte.T;
+}
+
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+
+train odd {
+  model     Odd;
+  data      train = tokens("none.bin", B, T);
+  // The mean over what counts.
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V - 2) * batch.mask) / BT;
+  freeze    col*;
+  optimizer SGD(lr = 1e-4);
+}

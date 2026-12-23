@@ -125,9 +125,12 @@ impl Analysis {
 }
 
 /// Checks a program that has the errors `syntax` in its text and lowers as
-/// much of it as has a shape.
-pub fn analyze(src: &str, program: Program, syntax: Vec<Diagnostic>) -> Analysis {
-    let (cx, result) = lowered(src, &program, Some(Watch::default()));
+/// much of it as has a shape. With `parts` it also notes the values in the
+/// [`crate::PARTS`].
+pub fn analyze(src: &str, program: Program, syntax: Vec<Diagnostic>, parts: bool) -> Analysis {
+    let mut watch = Watch::default();
+    watch.parts = parts;
+    let (cx, result) = lowered(src, &program, Some(watch));
     let values = cx.watch.map(|w| w.values.into_inner()).unwrap_or_default();
     let (errors, warnings) = match result {
         // The rest of the errors can come from the lines left out.
@@ -260,7 +263,7 @@ fn lowered<'a>(
 
 /// Whether the signature of `f` gives every shape, so that it can be
 /// lowered without a call.
-fn is_whole(f: &FnDecl) -> bool {
+pub(crate) fn is_whole(f: &FnDecl) -> bool {
     f.generics.is_empty() && !f.params.iter().any(is_int)
 }
 
