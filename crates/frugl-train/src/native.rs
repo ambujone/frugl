@@ -2404,15 +2404,22 @@ fn compile_in(
     // Copy, then rename within the cache, so that no process ever loads a
     // partly written library.
     let parent = keep.parent().unwrap();
-    frugl_codegen_c::create_private_dir_all(parent).map_err(|e| io(parent, e))?;
     let part = keep.with_extension(format!("part{}", std::process::id()));
-    std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
-    if let Err(e) = std::fs::rename(&part, keep) {
+    let kept = frugl_codegen_c::create_private_dir_all(parent)
+        .and_then(|()| std::fs::copy(&lib, &part))
+        .and_then(|_| std::fs::rename(&part, keep));
+    if let Err(e) = kept {
         let _ = std::fs::remove_file(&part);
         // Windows does not replace a library that a program has loaded. The
         // one there is the same step, compiled by another frugl.
         if !keep.exists() {
-            return Err(io(keep, e));
+            eprintln!(
+                "note: {} cannot hold the compiled step ({}), so the next run compiles it \
+                 again. Set XDG_CACHE_HOME to a folder that can",
+                parent.display(),
+                crate::io_message(&e)
+            );
+            return Library::open(&lib);
         }
     }
     Library::open(keep)

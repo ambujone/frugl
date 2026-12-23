@@ -224,10 +224,11 @@ impl GemmLib {
         // Write, then rename, so that no run reads half an answer. The
         // answer only saves time, so a failure to keep it is not an error.
         let part = note.with_extension(format!("part{}", std::process::id()));
-        if create_private_dir_all(dir).is_ok()
+        let kept = create_private_dir_all(dir).is_ok()
             && std::fs::write(&part, text).is_ok()
-            && std::fs::rename(&part, &note).is_err()
-        {
+            && std::fs::rename(&part, &note).is_ok();
+        // A full disk can leave part of it.
+        if !kept {
             let _ = std::fs::remove_file(&part);
         }
     }
