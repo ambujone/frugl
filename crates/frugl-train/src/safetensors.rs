@@ -52,6 +52,25 @@ pub struct SafeTensors<R> {
     pub tensors: Vec<TensorInfo>,
 }
 
+impl TensorInfo {
+    /// An f32 tensor whose values start at byte `at` of a file that
+    /// [`SafeTensors::raw`] opens. Moves `at` to the byte after them, or
+    /// gives `None` if no file is that large.
+    pub(crate) fn f32(name: &str, shape: Vec<usize>, at: &mut u64) -> Option<TensorInfo> {
+        let bytes = (shape.iter()).try_fold(4u64, |n, &d| n.checked_mul(d as u64))?;
+        let start = *at;
+        *at = start.checked_add(bytes)?;
+        Some(TensorInfo {
+            name: name.to_string(),
+            dtype: "F32".into(),
+            shape,
+            file: 0,
+            start,
+            end: *at,
+        })
+    }
+}
+
 /// Whether the first 9 bytes of a file are the start of a safetensors file.
 pub fn is_safetensors(head: &[u8]) -> bool {
     head.len() >= 9
@@ -181,6 +200,16 @@ fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
 }
 
 impl<R: Read + Seek> SafeTensors<R> {
+    /// The file `file` of another format, to read tensors that
+    /// [`TensorInfo::f32`] gives.
+    pub(crate) fn raw(file: R) -> Self {
+        SafeTensors {
+            files: vec![(file, 0)],
+            metadata: Vec::new(),
+            tensors: Vec::new(),
+        }
+    }
+
     /// Reads the header of the safetensors file `file` of `len` bytes.
     pub fn new(mut file: R, len: u64) -> Result<Self, String> {
         let io = |e: std::io::Error| crate::io_message(&e);

@@ -22,7 +22,7 @@
 //! the params, the KV cache and their transient memory, and no optimizer
 //! state.
 
-use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
+use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
 use crate::encoder::Values;
 use crate::kernels::Pieces;
 use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
@@ -1154,6 +1154,20 @@ impl Trainer {
         self.train_start(c, o, 0, Some(start), log)
     }
 
+    /// Trains like [`Trainer::train_c`] after the steps of `ck` instead of
+    /// those of `o`. Its values go into the step's memory as those of
+    /// [`Trainer::train_from`] do.
+    pub fn resume_from<'a>(
+        &'a self,
+        c: &'a Compiled,
+        ck: Resume,
+        o: RunOptions,
+        log: impl FnMut(&crate::Log),
+    ) -> Result<NativeRun<'a>, String> {
+        let (done, start) = (ck.step, self.resume_start(ck)?);
+        self.train_start(c, o, done, Some(start), log)
+    }
+
     /// Trains with `o` after `done` steps from `start`, or without one from
     /// params drawn with the seed of `o`.
     fn train_start<'a>(
@@ -1975,7 +1989,7 @@ pub(crate) fn run_once(
         let Persistent::Param(k) = x else { break };
         let name = &g.params[k as usize].name;
         let mut f = m.fill(&p, i, ty.elems())?;
-        let value = params.take(name, &ty.shape)?;
+        let value = params.take("param", name, &ty.shape)?;
         let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
         value.pieces(|x| f.put(x))?;
         f.finish();

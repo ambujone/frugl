@@ -161,6 +161,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let file = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let file = file.filter(|_| o.load.is_none());
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
+    let resume = o.load.map(|p| t.open_checkpoint(p)).transpose()?;
     let mut learned = match small {
         Some(p) if file.is_none() => Some(t.learned(p, None)?),
         _ => None,
@@ -182,7 +183,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             let job = scope.spawn(|| o.build_for(&t));
             Built { job, start }
         });
-        let resume = o.checkpoint()?;
         let from = match file {
             Some(file) => {
                 let file = program_dir(path).join(file);
@@ -209,7 +209,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let run = frugl_train::RunOptions {
             steps,
             seed: o.seed,
-            resume,
             eval_first: from.is_some(),
             sample: (every_eval && sample > 0).then_some(&s),
             ..Default::default()
@@ -219,8 +218,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             None => unsaved_next(path, args),
         };
         let save = save.map(|path| Save { path, learned });
-        status::checked(run.done(), run.done() + steps);
-        train_with(&t, &engine, built, run, from, &report, &s, save)?;
+        let done = resume.as_ref().map_or(0, |r| r.step);
+        status::checked(done, done + steps);
+        train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
         status::done(Some(&again));
         println!("{again}");
         if let (Some(seal), Some(c)) = (&seal, &compute) {
@@ -454,10 +454,10 @@ macro_rules! say {
     }};
 }
 
-/// Trains, from the params `from` if they are given, and prints the losses,
-/// writes the trained model to `save` if it is given, then prints the time
-/// and a sample of `s.tokens` tokens. The file comes first so that a
-/// failed sample does not lose the run.
+/// Trains, from the params `from` or the checkpoint `resume` if one is given,
+/// and prints the losses, writes the trained model to `save` if it is given,
+/// then prints the time and a sample of `s.tokens` tokens. The file comes
+/// first so that a failed sample does not lose the run.
 #[allow(clippy::too_many_arguments)]
 fn train_with(
     t: &frugl_train::Trainer,
@@ -465,6 +465,7 @@ fn train_with(
     built: Option<Built<'_>>,
     mut o: frugl_train::RunOptions,
     from: Option<frugl_train::Params>,
+    resume: Option<frugl_train::Resume>,
     report: &Report,
     s: &frugl_train::Sampling,
     save: Option<Save>,
@@ -543,7 +544,7 @@ fn train_with(
             (longest - 1).next_multiple_of(64)
         );
     }
-    let done = o.done();
+    let done = resume.as_ref().map_or(0, |r| r.step);
     if done > 0 {
         say!("resuming after step {done}");
     }
@@ -598,11 +599,12 @@ fn train_with(
     };
     // The compiled step takes the params from their file a piece at a time.
     // The interpreter takes them from memory.
-    let from = match engine {
-        Engine::Native(_) => from,
+    let (from, resume) = match engine {
+        Engine::Native(_) => (from, resume),
         _ => {
             o.from = from.map(|p| p.read()).transpose()?;
-            None
+            o.resume = resume.map(|r| r.read()).transpose()?;
+            (None, None)
         }
     };
     say!(
@@ -678,9 +680,10 @@ fn train_with(
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
             // twice and int8 state is never all held as f32.
-            let mut run = match from {
-                Some(params) => t.train_from(c, params, o, log)?,
-                None => t.train_c(c, o, log)?,
+            let mut run = match (from, resume) {
+                (Some(params), _) => t.train_from(c, params, o, log)?,
+                (_, Some(ck)) => t.resume_from(c, ck, o, log)?,
+                _ => t.train_c(c, o, log)?,
             };
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
