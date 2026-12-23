@@ -844,7 +844,7 @@ impl Config {
 }
 
 /// `n` with commas between groups of three digits.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, d) in s.chars().enumerate() {
@@ -1499,7 +1499,7 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
 /// params and how they are stored. It trains on what `tune` says.
-fn train_block(
+pub(crate) fn train_block(
     m: &str,
     weights: &str,
     frozen: Option<(String, Weights)>,

@@ -32,7 +32,7 @@ pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use fmt::format;
 pub use lower::Value;
 pub use near::edit_distance;
-pub use parse::{STACK, parse};
+pub use parse::{RESERVED, STACK, parse};
 pub use parts::PARTS;
 pub use print::print;
 pub use torch::Torch;

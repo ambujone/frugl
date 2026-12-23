@@ -1,0 +1,98 @@
+// The model of `from_torch.pt2`, written by `frugl new` from what torch.export
+// saved: 1,580 params. Each names its tensor in the model with `from`. A name
+// with `{}` stands for one tensor per layer. The shapes are those of the
+// tokens that the model was exported with.
+//
+// To train it write tokens to train.bin and val.bin with `frugl encode`.
+const B = 2;  const T = 6;
+const V = 12;
+
+model Model {
+  param scale:     f32[8]        = zeros from "scale";
+  param p_lr:      f32[8]        = zeros from "lr";
+  param table_0:   f32[8]        = zeros from "table_0";
+  param tokens:    f32[12, 8]    = zeros from "tokens.weight";
+  param places:    f32[6, 8]     = zeros from "places.weight";
+  param heat:      f32[2, 2]     = zeros from "blocks.{}.heat";
+  param norm:      f32[2, 8]     = zeros from "blocks.{}.norm.weight";
+  param norm_bias: f32[2, 8]     = zeros from "blocks.{}.norm.bias";
+  param qkv:       f32[2, 24, 8] = zeros from "blocks.{}.qkv.weight";
+  param gate:      f32[2, 32, 8] = zeros from "blocks.{}.gate.weight";
+  param gate_bias: f32[2, 32]    = zeros from "blocks.{}.gate.bias";
+  param attn:      f32[2, 8, 8]  = zeros from "blocks.{}.out.attn.weight";
+  param attn_bias: f32[2, 8]     = zeros from "blocks.{}.out.attn.bias";
+  param mlp:       f32[2, 8, 16] = zeros from "blocks.{}.out.mlp.weight";
+  param mlp_bias:  f32[2, 8]     = zeros from "blocks.{}.out.mlp.bias";
+  param table_1:   f32[2]        = zeros from "table_1";
+  param table_2:   f32[8]        = zeros from "table_2";
+}
+
+fn layer_norm[..N, D](x: f32[..N, D], eps: f32) -> f32[..N, D] {
+  let y = x - mean(x, -1, keep);
+  return y * rsqrt(mean(y * y, -1, keep) + eps);
+}
+
+// GELU as `nn.GELU()` computes it, to the rounding of f32.
+fn gelu_exact[..S](x: f32[..S]) -> f32[..S] {
+  let z = abs(x) * sqrt(0.5);
+  let u = recip(1.0 + 0.3275911 * z);
+  let poly = 0.254829592 + u * (-0.284496736 + u * (1.421413741 + u * (-1.453152027 + u * 1.061405429)));
+  return max(x, 0.0) - 0.5 * abs(x) * u * poly * exp(-z * z);
+}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 + 0.5 * tanh(0.5 * x);
+}
+
+// With a slope of 0 at 0, as in PyTorch. `max` splits the slope of a tie.
+fn relu[..S](x: f32[..S]) -> f32[..S] {
+  return where(x > 0.0, x, 0.0);
+}
+
+fn forward(m: Model, idx: i32[B, T]) -> f32[B, T, V] {
+  let x_2 = m.tokens[idx] + m.places[0:6]; // [2, 6, 8]
+  var x = x_2;
+  for l in 0..2 {
+    let norm = layer_norm(x, 1e-5) * m.norm[l] + m.norm_bias[l]; // [2, 6, 8]
+    let permute = (norm @ m.qkv[l].T).reshape(2, 6, 3, 2, 4).permute(2, 0, 3, 1, 4); // [3, 2, 2, 6, 4]
+    let scores = (arange(6).reshape(1, 6) - arange(6).reshape(6, 1)) * m.table_1.reshape(2, 1).reshape(2, 1, 1); // [2, 6, 6]
+    let scores_2 = permute[0] @ permute[1].T * m.heat[l].reshape(1, 2, 1, 1) + scores; // [2, 2, 6, 6]
+    let attn = (softmax(causal_mask(scores_2), -1) @ permute[2]).permute(0, 2, 1, 3); // [2, 6, 2, 4]
+    let gate = norm @ m.gate[l].T + m.gate_bias[l]; // [2, 6, 32]
+    let x_3 = x + (attn.reshape(2, 6, 8) @ m.attn[l].T + m.attn_bias[l]); // [2, 6, 8]
+    let mlp = gelu_exact(gate[:, :, 0:16]) * sigmoid(gate[:, :, 16:32]) @ m.mlp[l].T + m.mlp_bias[l]; // [2, 6, 8]
+    x = x_3 + mlp;
+  }
+  let x_4 = (m.p_lr * (m.table_2 / 256.0)).reshape(1, 8); // [1, 8]
+  let x_5 = x * rsqrt(mean(x * x, axis = -1, keep) + 1e-6) * m.scale + sum(concat(x_4, x_4, x_4, axis = 0), axis = 0); // [2, 6, 8]
+  let linear = (x_5 + relu(m.table_0)) @ m.tokens.T; // [2, 6, 12]
+  return linear;
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train finetune {
+  model     Model from "from_torch.safetensors";
+  data      train = tokens("train.bin", B, T),
+            val   = tokens("val.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-5);
+  freeze    table_0, table_1, table_2;
+  store     f32 for frozen;
+  steps     200;
+  eval      every 50 on val batches 10;
+  budget    none;
+  // To fit a small budget, let the planner store activations in bf16 and
+  // the optimizer state in int8. This changes the results a little.
+  // allow     store bf16 for activations, store int8 for optimizer;
+}
