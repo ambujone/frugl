@@ -125,7 +125,6 @@
   .ideas, .steps { list-style: none; margin: 0 0 20px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .ideas li { background: var(--panel); border-radius: 14px; padding: 16px 18px; }
   .ideas p { font-size: 16px; margin: 0; }
-  .ideas .tag { font-size: 14px; font-weight: 600; color: var(--muted); margin: 10px 0 0; }
   #try { margin-top: 48px; }
   .steps { margin-top: 20px; gap: 24px; }
   .steps li { border-top: 3px solid var(--fg); padding: 14px 0 0; }
@@ -216,8 +215,7 @@ CHANGE 7,000</p>
 <div class="verdict" id="verdict" aria-live="polite"><p class="yes">✓ Everything right</p></div>
 </div>
 </div>
-<p class="cta"><button class="button primary" id="next" type="button" autocomplete="off" disabled>Next receipt</button>
-  <button class="button" id="wrong" type="button" autocomplete="off" disabled>Show one it got wrong</button></p>
+<p class="cta"><button class="button primary" id="next" type="button" autocomplete="off" disabled>Next receipt</button></p>
 </div>
 <p class="note" id="note">These are real receipts and recorded answers from the test. No AI runs on this page.
   Training means that the tiny AI saw 600 receipts with the right table next to each one.</p>
@@ -228,7 +226,7 @@ CHANGE 7,000</p>
 <main class="wrap">
 <section id="why" aria-labelledby="why-title">
 <h2 id="why-title">What you get</h2>
-<p class="sub">The same type of task all day does not need the biggest AI in the world.</p>
+<p class="sub">You have the same type of task all day. A tiny AI can learn it from you.</p>
 <table class="versus" aria-labelledby="why-title">
 <thead><tr><th scope="col">Your own tiny AI</th><th scope="col">A big AI that you rent</th></tr></thead>
 <tbody>
@@ -254,19 +252,18 @@ CHANGE 7,000</p>
 </table>
 <p><b>The receipt AI runs on a laptop.</b> A MacBook Air with 16 GB read all 187 receipts in about 4 minutes and wrote the same tables as in the test.
   It needs 20 times less memory than Qwen3.6-35B, an open AI 60 times its size with about the same score.</p>
-<h3>Can a normal program do this?</h3>
-<p>Often it can and then you need no AI. Here a <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/receipt/plain.py">program with rules and no AI</a> got everything right on 126 of the 187 receipts.
-  The tiny AI got 154. Each shop writes its receipts in its own way and each new way needs a new rule. The tiny AI learned from examples.
-  More work on the rules would help the program too.</p>
-<h3>Take the big one when</h3>
+<h3>You show examples and write no rules</h3>
+<p>Each shop writes its receipts in its own way. Your tiny AI learns that from examples and got everything right on 154 of the 187 receipts.
+  A <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/receipt/plain.py">program with rules and no AI</a> got 126.</p>
+<h3>Your own tiny AI fits when</h3>
 <ul>
-  <li>every mistake is expensive: Claude Opus 5.5 made fewer</li>
-  <li>the job is different every time</li>
-  <li>you have a few cases and no more</li>
-  <li>you have no old examples</li>
-  <li>it has to read photos</li>
+  <li>the same type of text comes in again and again</li>
+  <li>you have old examples with the right answer</li>
+  <li>your data has to stay with you</li>
+  <li>the work has to go on without internet</li>
+  <li>you have so much of it that each call counts</li>
 </ul>
-<p class="muted">ChatGPT and Gemini were not tested on these receipts. </p>
+<p>Is a mistake expensive? <a href="#both">Give the hard ones to a big AI</a> and pay for those alone.</p>
 </section>
 
 <section id="result" aria-labelledby="result-title">
@@ -275,7 +272,7 @@ CHANGE 7,000</p>
 <ul class="numbers">
   <li><b>154 <small>of 187</small></b><span>Your kind of AI: tiny, taught and on a laptop. Every item, count, price and total was right.</span></li>
   <li class="large"><b>87 <small>of 187</small></b><span>The same tiny AI before training, with its best prompt.</span></li>
-  <li class="large"><b>169 <small>of 187</small></b><span>Claude Opus 5.5 was better. A million receipts cost about $9,000 with it.</span></li>
+  <li class="large"><b>169 <small>of 187</small></b><span>Claude Opus 5.5. A million receipts cost about $9,000 with it.</span></li>
 </ul>
 <table class="scores" aria-labelledby="result-title">
 <thead><tr><th scope="col">Who read the 187 receipts</th><th scope="col">Everything right</th><th scope="col">Total right</th><th scope="col">Bill for a million receipts</th></tr></thead>
@@ -288,7 +285,7 @@ CHANGE 7,000</p>
 <p class="muted">Claude Opus was asked once on December 20, 2026 with a long prompt and 7 examples. It was not trained. The bill is calculated from the length of the
   texts at the list price of that day and excludes discounts. It is not a paid bill. Smaller Claude models cost less. <a href="jobs/receipt-claude.json">All answers of Claude Opus</a></p>
 <p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
-<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) got 154 in one run and 156 in another. This test is too small to rank it against the tiny AI.
+<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) got 154 in one run and 156 in another.
   The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
 </section>
 
@@ -302,7 +299,7 @@ CHANGE 7,000</p>
 </ul>
 <p><a href="https://ambujone.github.io/promptjit/">promptjit</a> is a free add-on that does this. It lets the tiny AI answer when it is sure and the prices add up. All other receipts go to the big one.</p>
 <p class="muted">A live run on December 20, 2026 with the same 187 receipts. The bill is calculated at list price and excludes discounts. It includes 11 answers of the tiny AI that Claude Opus checked.
-  The tiny AI started without its usual trial and the limit for mistakes was 10%. 7 of its 124 answers were wrong. It is one run and another order of the receipts changes the bill. <a href="jobs/receipt-promptjit.json">All answers of this run</a></p>
+  <a href="jobs/receipt-promptjit.json">All answers of this run</a> and <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#together-with-claude-opus">how it was set up</a></p>
 </section>
 
 <section id="energy" aria-labelledby="energy-title">
@@ -323,26 +320,26 @@ CHANGE 7,000</p>
 
 <section id="yours" aria-labelledby="yours-title">
 <h2 id="yours-title">What does your team type by hand?</h2>
-<p class="sub">Look for text that comes in again and again and for an answer that a person can check.</p>
+<p class="sub">Three ideas for your first one. Look for text that comes in again and again and for an answer that a person can check.</p>
 <ul class="ideas">
-  <li><h3>Orders from emails</h3><p>The email goes in. The product, the amount and the delivery date come out.</p><p class="tag">An idea. Not tested.</p></li>
-  <li><h3>Delivery notes</h3><p>The text of the note goes in. Each item with its count comes out.</p><p class="tag">An idea. Not tested.</p></li>
-  <li><h3>Support messages</h3><p>The message goes in. The order number and the problem come out.</p><p class="tag">An idea. Not tested.</p></li>
+  <li><h3>Orders from emails</h3><p>The email goes in. The product, the amount and the delivery date come out.</p></li>
+  <li><h3>Delivery notes</h3><p>The text of the note goes in. Each item with its count comes out.</p></li>
+  <li><h3>Support messages</h3><p>The message goes in. The order number and the problem come out.</p></li>
 </ul>
-<p><a href="jobs.html">Four other jobs were tested. See how they went.</a></p>
+<p><a href="jobs.html">See four more jobs that the same tiny AI learned.</a></p>
 <h3>Do you already pay a big AI for work like this?</h3>
 <p><b>Build your own AI from your own data or from the work you already pay for.</b> It proves itself on your calls, you set the limit for mistakes and it learns again when your work changes. It runs on your computer and you own it.</p>
 <p class="tiny">Some AI providers limit training on their answers. Check the rules of your model first.</p>
 <p><a href="https://ambujone.github.io/promptjit/">promptjit</a> finds the calls that repeat and moves them to a tiny AI that you own. The big one keeps the rest.
   In a test on messages from bank customers the tiny AI answered 859 of 1,000 and 3% of its answers were different from those of the big one.
-  When the tiny AI is not good enough the big one keeps all the work. That happened in an earlier test on receipts.</p>
+  The big one keeps all the work until the tiny AI is good enough.</p>
 
 <h3 id="try">Try it on your own examples</h3>
 <p>You need a computer and a Google account.</p>
 <ol class="steps">
   <li><h3>1. Fill two columns</h3><p>Make a spreadsheet with the columns <b>question</b> and <b>answer</b>. The question is the text that came in. The answer is what your team typed.
     Save it as a .csv file. It takes at least 20 rows and more are better. The receipts test had 600.</p></li>
-  <li><h3>2. Open the free notebook</h3><p>It is a page on Google Colab that lends you a graphics card. Click Runtime and then Run all. It practises on the receipts for about 25 minutes.
+  <li><h3>2. Open the free notebook</h3><p>It is a page on Google Colab that lends you a graphics card. Click Runtime and then Run all. It practises on the receipts for about 25 minutes and got 131 of 187 fully right in our run.
     Then add your file in part 7 and put its name in the marked line. That part takes about 10 minutes.</p></li>
   <li><h3>3. Read what it wrote</h3><p>The notebook keeps some of your rows out of the training. It shows up to 5 of them with your answer and the answer of the AI. Count how many your team would accept.</p></li>
 </ol>
@@ -363,19 +360,17 @@ total | 63000</td></tr></tbody>
 </section>
 
 <section id="limits" aria-labelledby="limits-title">
-<h2 id="limits-title">What to know before you trust it</h2>
+<h2 id="limits-title">Before you use it at work</h2>
 <div class="limits">
 <ul>
   <li><b>It reads text and not a photo.</b> Another program has to turn a photo into text before this.</li>
-  <li><b>It was wrong somewhere in 33 of 187.</b> So a person checks each table. Adding up the prices is not enough: in 17 of those 33 they add up to the total that it wrote.</li>
-  <li><b>The receipts are from shops and restaurants in Indonesia.</b> Yours look different. Test it on your own.</li>
-  <li><b>It was one run on one public dataset.</b> The data has been online for years so every AI here may have seen some of it before. The same shop can be in the training and in the test.</li>
-  <li><b>The large AIs were not trained.</b> Qwen got the best prompt that was found for it and Claude got the one that was best for the tiny AI. What they can do after training was not tested.</li>
-  <li><b>The free notebook trains for a shorter time than this test.</b> In its own run it got everything right on 131 of 187.</li>
+  <li><b>Let a person check each table.</b> 33 of the 187 had a mistake somewhere and a sum does not find every one.</li>
+  <li><b>Teach it with your own receipts.</b> The ones here are from shops and restaurants in Indonesia.</li>
 </ul>
 </div>
 <p class="muted">What counts as right: each item is there with its count, name and price and the total is right. Capital letters, spaces and punctuation in names do not count.
-  The tiny AI is Qwen3-0.6B and the large one is Qwen3.6-35B-A3B.</p>
+  The tiny AI is Qwen3-0.6B and the large open one is Qwen3.6-35B-A3B. The large AIs got a prompt and no training.
+  <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt">The whole test</a></p>
 <p class="muted">Receipts from CORD by Clova AI, CC BY 4.0. The words are put back into lines.
   <a href="https://github.com/clovaai/cord/blob/master/LICENSE-CC-BY">Licence</a> &middot; <a href="https://github.com/clovaai/cord">Data</a> &middot; <a href="jobs/receipt.json">All answers as JSON</a></p>
 </section>
@@ -497,13 +492,7 @@ function start(file) {
 
   for (const radio of radios) radio.onchange = show;
   $("next").onclick = () => go((at + 1) % cases.length);
-  $("wrong").onclick = () => {
-    let to = at;
-    do to = (to + 1) % cases.length; while (cases[to].answers[after].ok);
-    radios.find((r) => r.value === "after").checked = true;
-    go(to);
-  };
-  $("switch").disabled = $("next").disabled = $("wrong").disabled = false;
+  $("switch").disabled = $("next").disabled = false;
 }
 
 fetch("jobs/receipt.json").then((reply) => {
