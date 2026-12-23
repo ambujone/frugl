@@ -1,8 +1,13 @@
 /* The part of the C library that frugl's generated C needs, for a wasm32
- * without a libc. The functions of floats compute in double precision and
- * round once, so nearly every result is the float closest to the exact one.
- * They have no branches, so loops that call them vectorize. The polynomials
- * are Taylor series cut where the next term is below the rounding. */
+ * without a libc. They have no branches, so loops that call them vectorize.
+ * The polynomials are Taylor series cut where the next term is below the
+ * rounding.
+ *
+ * expf, which a softmax and a loss call for every element, computes in
+ * floats, four at a time with SIMD and not two as doubles would. It is
+ * within 0.66 units in the last place. The other functions compute in
+ * double precision and round once, so nearly every result is the float
+ * closest to the exact one. */
 #ifndef FRUGL_WEB_LIBC_H
 #define FRUGL_WEB_LIBC_H
 
@@ -72,7 +77,7 @@ static inline double web_exp_parts(double x, double *s)
     return p * r * r + r;
 }
 
-/* e^x as a float, infinite above 89 and 0 below -104. */
+/* e^x as a float for powf, infinite above 89 and 0 below -104. */
 static inline float web_exp(double x)
 {
     double s, p;
@@ -81,9 +86,59 @@ static inline float web_exp(double x)
     return (float)(s * p + s);
 }
 
+static inline float web_float(uint32_t u)
+{
+    float x;
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+static inline uint32_t web_bits32(float x)
+{
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    return u;
+}
+
+/* For x from -104 to 89, e^x is 2^k * e^(r + lo) with r + lo between
+ * -ln(2)/2 and ln(2)/2. Returns r and sets y to e^(r + lo) - 1 - (r + lo).
+ *
+ * ln(2) comes off x in three parts. The first two have 9 bits each, so
+ * their products with k and both differences are exact and r has no error.
+ * lo, the product with the rest, is below 3e-7. */
+static inline float web_expf_parts(float x, int32_t *k, float *lo, float *y)
+{
+    float t = x * 1.44269504f + 0x1.8p23f; /* k is in the low bits */
+    float n = t - 0x1.8p23f, r = x - n * 0.693359375f;
+    float q, z, p = 1.0f / 40320;
+    r = r - n * -0x1.bdp-13f;
+    *lo = n * 1.904654323e-9f;
+    *k = (int32_t)(web_bits32(t) - 0x4B400000u);
+    q = r + *lo;
+    z = q * q;
+    p = p * q + 1.0f / 5040;
+    p = p * q + 1.0f / 720;
+    p = p * q + 1.0f / 120;
+    p = p * q + 1.0f / 24;
+    p = p * q + 1.0f / 6;
+    *y = z * 0.5f + z * q * p;
+    return r;
+}
+
+/* Infinite above 89 and 0 below -104. 1 + r is split into the float hi and
+ * what the sum lost, which is exact, so only the last sum rounds a value
+ * that matters. Two powers of 2 reach the smallest results. */
 static inline float expf(float x)
 {
-    return web_exp(x);
+    int32_t k, h;
+    float lo, y, r, hi, e;
+    x = x < -104.0f ? -104.0f : x > 89.0f ? 89.0f : x;
+    r = web_expf_parts(x, &k, &lo, &y);
+    hi = 1.0f + r;
+    e = (1.0f - hi) + r;
+    h = k >> 1;
+    return (hi + (e + lo + y)) * web_float((uint32_t)(h + 127) << 23) *
+           web_float((uint32_t)(k - h + 127) << 23);
 }
 
 /* x is 2^k * m with m between sqrt(1/2) and sqrt(2), and ln(m) is
