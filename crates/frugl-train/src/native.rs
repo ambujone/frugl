@@ -2255,7 +2255,7 @@ fn sources<'a>(
         if cfg!(target_arch = "x86_64") {
             compile.extend(vector_flags(cfg!(windows)));
         }
-        compile.extend(loop_flags(gcc()));
+        compile.extend(LOOP_FLAGS);
         compile.extend(gemm_compile.iter().map(String::as_str));
         if shared_gemms {
             compile.push(GEMM_EXTERN_FLAG);
@@ -2362,40 +2362,33 @@ fn vector_flags(windows: bool) -> &'static [&'static str] {
     }
 }
 
-/// The flags that let the compiler turn the loops of a step into vector
-/// code and keep its results. The math functions then no longer set
-/// `errno`, which nothing reads and which keeps a loop with a square root
-/// scalar. No operation is taken to raise an exception that a handler
-/// sees, so the compiler may compute both sides of a choice, as vector
-/// code for `frugl_expf` does. Without `errno` a compiler turns
-/// `powf(x, 0.5f)` into a square root, which can differ from the C
-/// library's `powf` in the last bit, so `powf` stays a call of the
-/// library, which the interpreter calls too. At `-O2` GCC only vectorizes a loop that needs no check and
-/// no scalar rest, which leaves out most loops of a step, so it gets the
-/// cost model that `-O3` would give it one step short of. Clang vectorizes
-/// them at `-O2` and does not know GCC's flags.
-fn loop_flags(gcc: bool) -> &'static [&'static str] {
-    match gcc {
-        true => &[
-            "-fno-math-errno",
-            "-fno-trapping-math",
-            "-fno-builtin-powf",
-            "-fno-builtin-pow",
-            "-ftree-vectorize",
-            "-fvect-cost-model=cheap",
-        ],
-        false => &[
-            "-fno-math-errno",
-            "-fno-trapping-math",
-            "-fno-builtin-powf",
-            "-fno-builtin-pow",
-        ],
-    }
-}
+/// Flags that let the compiler turn more loops of a step into vector code
+/// and keep its results. The math functions then no longer set `errno`,
+/// which nothing reads and which keeps a loop with a square root scalar. No
+/// operation is taken to raise an exception that a handler sees, so the
+/// compiler may compute both sides of a choice, as vector code for
+/// `frugl_expf` does. Without `errno` a compiler turns `powf(x, 0.5f)` into
+/// a square root, which can differ from the C library's `powf` in the last
+/// bit, so `powf` stays a call of the library, which the interpreter calls
+/// too.
+const LOOP_FLAGS: [&str; 4] = [
+    "-fno-math-errno",
+    "-fno-trapping-math",
+    "-fno-builtin-powf",
+    "-fno-builtin-pow",
+];
+
+/// More such flags, which only GCC knows. At `-O2` GCC only vectorizes a
+/// loop that needs no check and no scalar rest, which leaves out most loops
+/// of a step, so it gets the cost model that `-O3` would give it one step
+/// short of. Clang vectorizes them at `-O2`. They change no result, so a
+/// step in the cache is the same step with or without them and its key
+/// leaves them out. That way only a step that compiles asks the compiler
+/// for its name.
+const GCC_LOOP_FLAGS: [&str; 2] = ["-ftree-vectorize", "-fvect-cost-model=cheap"];
 
 /// Whether [`CC`] is GCC, which `cc` is on most Linux systems. Clang names
-/// itself in its version. Without an answer it is taken for Clang, whose
-/// flags GCC knows too.
+/// itself in its version. Without an answer it is taken for Clang.
 fn gcc() -> bool {
     static GCC: OnceLock<bool> = OnceLock::new();
     *GCC.get_or_init(|| {
@@ -2478,6 +2471,10 @@ fn compile_in(
         cc.current_dir(dir);
         cc
     };
+    let mut flags = compiler.compile.clone();
+    if compiler.program == CC && gcc() {
+        flags.extend(GCC_LOOP_FLAGS);
+    }
     let run = |cc: &mut Command| {
         let out = cc.output().map_err(|e| {
             let hint = match compiler.program {
@@ -2535,7 +2532,7 @@ fn compile_in(
             } else {
                 compiles.extend(sources.iter().map(|(name, _)| {
                     let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
-                    let args = compiler.first.iter().chain(&files).chain(&compiler.compile);
+                    let args = compiler.first.iter().chain(&files).chain(&flags);
                     Compile::Run(args.map(|a| a.to_string()).collect())
                 }));
             }
@@ -2569,7 +2566,7 @@ fn compile_in(
                 .args(&objects)
                 .arg("-o")
                 .arg(&lib)
-                .args(&compiler.compile)
+                .args(&flags)
                 .args(&compiler.link))?
         }
         _ => run(cc()
@@ -2577,7 +2574,7 @@ fn compile_in(
             .args(sources.iter().map(|(name, _)| name))
             .arg("-o")
             .arg(&lib)
-            .args(&compiler.compile)
+            .args(&flags)
             .args(&compiler.link))?,
     };
     let Some(keep) = keep else {
@@ -4330,19 +4327,9 @@ mod tests {
     }
 
     #[test]
-    fn only_gcc_gets_its_own_vectorizer_flags() {
-        let all = [
-            "-fno-math-errno",
-            "-fno-trapping-math",
-            "-fno-builtin-powf",
-            "-fno-builtin-pow",
-        ];
-        assert_eq!(loop_flags(false), all);
-        let gcc = loop_flags(true);
-        assert!(gcc.contains(&"-fno-math-errno") && gcc.contains(&"-fvect-cost-model=cheap"));
-        // No flag here may change a result.
+    fn no_loop_flag_changes_a_result() {
         let moves = |f: &&str| f.contains("fast") || f.contains("contract") || f.contains("unsafe");
-        assert!(!gcc.iter().any(moves));
+        assert!(!LOOP_FLAGS.iter().chain(&GCC_LOOP_FLAGS).any(moves));
     }
 
     #[test]
