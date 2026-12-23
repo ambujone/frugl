@@ -4269,6 +4269,9 @@ and Ubuntu). The environment variable `FRUGL_BLAS` picks the GEMM: `auto`,
 `openblas`. frugl sets OpenBLAS to one thread and splits large matrix
 products over its own pool, so `--threads` and `FRUGL_THREADS` apply and
 `OPENBLAS_NUM_THREADS` has no effect.
+A matrix product of at most 8 rows, such as the one token of a
+generation step, does not go to OpenBLAS: frugl computes it as dot products
+and splits its columns over the pool.
 
 The times are in float32 and the median of 5 runs after 10
 warmup steps, or 7 runs of 2,000 steps for the tiny model. Memory is the
