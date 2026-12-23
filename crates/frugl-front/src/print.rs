@@ -249,7 +249,7 @@ fn level(e: &Expr) -> u8 {
     match &e.kind {
         ExprKind::Binary(op, ..) => match op {
             BinOp::Add | BinOp::Sub => ADD,
-            BinOp::Mul | BinOp::Div | BinOp::MatMul => MUL,
+            BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::MatMul => MUL,
             BinOp::Pow => POW,
             _ => CMP,
         },

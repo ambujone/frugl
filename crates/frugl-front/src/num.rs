@@ -74,7 +74,9 @@ pub fn fold_unary(op: UnaryOp, x: Num) -> Num {
 }
 
 /// Folds `a op b`. Integer arithmetic stays integral and must be exact:
-/// `/` with a remainder is an error. Mixing in a float gives a float.
+/// `/` with a remainder is an error. Mixing in a float gives a float. `%`
+/// takes integers and its result has the sign of `b`, as in Python, so
+/// `l % 4` is 0 to 3 for any `l`.
 /// `lhs` and `rhs` are the operands' source text, used in messages.
 pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Num, String> {
     use Num::{Float, Int};
@@ -90,6 +92,16 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
                     "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}"
                 ));
             }
+            BinOp::Rem if y == 0 => return Err(format!("`{lhs} % {rhs}` divides by zero")),
+            BinOp::Rem => {
+                let r = x.checked_rem(y).ok_or_else(overflow)?;
+                // The sign of the divisor, as in Python: `-1 % 4` is 3.
+                Int(if r != 0 && (r < 0) != (y < 0) {
+                    r + y
+                } else {
+                    r
+                })
+            }
             BinOp::Div => Int(x / y),
             BinOp::Pow if y >= 0 => Int(u32::try_from(y)
                 .ok()
@@ -98,6 +110,9 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
             BinOp::Pow => Float((x as f64).powf(y as f64)),
             _ => return Err(not_numeric(op)),
         },
+        _ if op == BinOp::Rem => {
+            return Err(format!("`{lhs} % {rhs}` needs integers, got {a} and {b}"));
+        }
         _ => {
             let (x, y) = (a.to_f64(), b.to_f64());
             Float(match op {

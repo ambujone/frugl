@@ -66,6 +66,9 @@ fn printer_keeps_needed_parentheses_only() {
         ("x[1:, :2, l]", "x[1:, :2, l]"),
         ("f(x, classes = V)", "f(x, classes = V)"),
         ("1e-5 + 0.5 + 3", "1e-5 + 0.5 + 3"),
+        ("(l % 4) * 2", "l % 4 * 2"),
+        ("(l + 1) % 2", "(l + 1) % 2"),
+        ("l % (2 * k)", "l % (2 * k)"),
     ];
     for (src, want) in cases {
         assert_eq!(expr(src), want, "{src}");

@@ -295,6 +295,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    /// `%`, the remainder of compile-time integers
+    Rem,
     /// `**`
     Pow,
     /// `@`
@@ -314,6 +316,7 @@ impl BinOp {
             BinOp::Sub => "-",
             BinOp::Mul => "*",
             BinOp::Div => "/",
+            BinOp::Rem => "%",
             BinOp::Pow => "**",
             BinOp::MatMul => "@",
             BinOp::Eq => "==",
