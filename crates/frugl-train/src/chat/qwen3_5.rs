@@ -4,6 +4,7 @@
 
 use super::{ToolCall, strip};
 use crate::json::Json;
+use crate::schema::argument;
 
 /// What the template writes in its system message before the tools, which
 /// follow `<tools>` one a line, and after them, before the content of the
@@ -93,17 +94,12 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
         if arguments.iter().any(|(k, _)| k == key) {
             return Err(format!("the parameter {key} comes twice"));
         }
-        let property = property(tools, name, key);
-        // A value of an `enum` is the one that is written so.
-        let known = match property.as_ref().and_then(|p| p.get("enum")) {
-            Some(Json::Arr(list)) => {
-                (list.iter()).find(|v| [true, false].iter().any(|&json| written(v, json) == value))
-            }
-            _ => None,
-        };
-        let read = match known {
-            Some(v) => v.clone(),
-            None => read_value(value, is_text(property.as_ref())),
+        let read = match parameters(tools, name) {
+            Some(p) => match p.get("properties").and_then(|all| all.get(key)) {
+                Some(schema) => argument(schema, &p, value).unwrap_or_else(|| read_value(value)),
+                None => Json::Str(value.into()),
+            },
+            None => Json::Str(value.into()),
         };
         arguments.push((key.to_string(), read));
         rest = after.trim_start();
@@ -114,29 +110,19 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
     })
 }
 
-/// The schema that `tools` give the parameter `key` of the function `name`.
-fn property(tools: &[String], name: &str, key: &str) -> Option<Json> {
+/// The schema that `tools` give the arguments of the function `name`.
+fn parameters(tools: &[String], name: &str) -> Option<Json> {
     tools.iter().find_map(|t| {
         let tool = Json::parse(t.as_bytes()).ok()?;
         let f = tool.get("function").unwrap_or(&tool);
-        if f.get("name")?.as_str()? != name {
-            return None;
-        }
-        let p = f.get("parameters")?.get("properties")?.get(key)?;
-        Some(p.clone())
+        (f.get("name")?.as_str()? == name).then(|| f.get("parameters").cloned())?
     })
 }
 
-/// Whether a parameter of the schema `property` takes text: its type is
-/// `string`, or it has none.
-pub(crate) fn is_text(property: Option<&Json>) -> bool {
-    let kind = property.and_then(|p| p.get("type")).and_then(Json::as_str);
-    kind.is_none_or(|t| t == "string")
-}
-
-fn read_value(value: &str, text: bool) -> Json {
+/// A value that is not text, as JSON or Python writes it, or the text if it
+/// is none.
+fn read_value(value: &str) -> Json {
     let json = match value.trim() {
-        _ if text => None,
         "True" => Some(Json::Bool(true)),
         "False" => Some(Json::Bool(false)),
         "None" => Some(Json::Null),
@@ -193,7 +179,7 @@ mod tests {
         // A value of an `enum` has the type that it has there.
         let level =
             r#"{"name": "h", "parameters": {"properties": {"level": {"enum": [1, "2", null]}}}}"#;
-        for (value, want) in [("1", "1"), ("2", "\"2\""), ("None", "null"), ("3", "\"3\"")] {
+        for (value, want) in [("1", "1"), ("2", "\"2\""), ("None", "null"), ("3", "3")] {
             let text = format!("<function=h><parameter=level>\n{value}\n</parameter></function>");
             let got = read_call(&text, &[level.into()]).map(|c| c.arguments);
             assert_eq!(got, Ok(format!("{{\"level\": {want}}}")));

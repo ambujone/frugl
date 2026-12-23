@@ -369,20 +369,36 @@ mod tests {
         Json::parse(text.as_bytes()).unwrap()
     }
 
-    /// Whether `v` matches `schema`, for the parts of JSON Schema that
-    /// frugl reads.
-    fn valid(v: &Json, schema: &Json) -> bool {
+    /// Whether `v` matches `schema`, a part of `root`, for the parts of JSON
+    /// Schema that frugl reads.
+    fn valid_in(v: &Json, schema: &Json, root: &Json) -> bool {
+        let valid = |v: &Json, schema: &Json| valid_in(v, schema, root);
+        if let Some(Json::Str(to)) = schema.get("$ref") {
+            let name = to.strip_prefix("#/$defs/").unwrap();
+            return valid(v, root.get("$defs").and_then(|d| d.get(name)).unwrap());
+        }
+        if let Some(Json::Arr(any)) = schema.get("anyOf") {
+            return any.iter().any(|s| valid(v, s));
+        }
         if let Some(Json::Arr(list)) = schema.get("enum") {
             return list.contains(v);
         }
-        match (schema.get("type").and_then(Json::as_str), v) {
-            (Some("string"), Json::Str(_)) | (Some("boolean"), Json::Bool(_)) | (None, _) => true,
-            (Some("integer"), Json::Num(n)) => n.parse::<i64>().is_ok(),
-            (Some("number"), Json::Num(_)) => v.as_f64().is_some_and(f64::is_finite),
-            (Some("array"), Json::Arr(list)) => {
+        if let Some(c) = schema.get("const") {
+            return c == v;
+        }
+        let kinds = match schema.get("type") {
+            Some(Json::Arr(kinds)) => kinds.clone(),
+            Some(kind) => vec![kind.clone()],
+            None => return true,
+        };
+        kinds.iter().any(|kind| match (kind.as_str().unwrap(), v) {
+            ("string", Json::Str(_)) | ("boolean", Json::Bool(_)) | ("null", Json::Null) => true,
+            ("integer", Json::Num(n)) => n.parse::<i64>().is_ok(),
+            ("number", Json::Num(_)) => v.as_f64().is_some_and(f64::is_finite),
+            ("array", Json::Arr(list)) => {
                 (schema.get("items")).is_none_or(|items| list.iter().all(|v| valid(v, items)))
             }
-            (Some("object"), Json::Obj(members)) => {
+            ("object", Json::Obj(members)) => {
                 let Some(Json::Obj(known)) = schema.get("properties") else {
                     return true;
                 };
@@ -392,12 +408,15 @@ mod tests {
                 };
                 let has = |r: &Json| members.iter().any(|m| Some(&m.0[..]) == r.as_str());
                 required.iter().all(has)
-                    && members
-                        .iter()
+                    && (members.iter())
                         .all(|(k, v)| known.iter().any(|(name, s)| name == k && valid(v, s)))
             }
             _ => false,
-        }
+        })
+    }
+
+    fn valid(v: &Json, schema: &Json) -> bool {
+        valid_in(v, schema, schema)
     }
 
     /// A reply of at most `max` tokens that keeps to `shape`, from a model
@@ -448,12 +467,31 @@ mod tests {
         "rows": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
         "required": ["count", "size", "to"]}"#;
 
+    /// What Pydantic writes for a model with an optional number, a color, a
+    /// literal, and one and more of another model.
+    const PYDANTIC: &str = r##"{"$defs": {
+        "City": {"properties": {"name": {"title": "Name", "type": "string"},
+            "color": {"$ref": "#/$defs/Color"}}, "required": ["name", "color"],
+            "title": "City", "type": "object", "additionalProperties": false},
+        "Color": {"enum": ["red", "blue"], "title": "Color", "type": "string"}},
+        "properties": {
+        "age": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Age"},
+        "paid": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "color": {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}]},
+        "kind": {"const": "a", "title": "Kind", "type": "string"},
+        "id": {"type": ["integer", "string"]},
+        "home": {"$ref": "#/$defs/City"},
+        "cities": {"items": {"$ref": "#/$defs/City"}, "type": "array"}},
+        "required": ["age", "paid", "color", "kind", "id", "home", "cities"],
+        "title": "Trip", "type": "object", "additionalProperties": false}"##;
+
     /// Whatever the model prefers, a reply is JSON of the schema, however
     /// few tokens it may have, as long as the shortest one fits.
     #[test]
     fn any_model_writes_json_of_the_schema() {
         for (schema, least) in [
             (ORDER, 60),
+            (PYDANTIC, 130),
             (r#"{"type": "string"}"#, 2),
             (r#"{"type": "array", "items": {"type": "boolean"}}"#, 2),
             (r#"{"type": "number"}"#, 1),
@@ -501,8 +539,9 @@ mod tests {
         let tools = [
             format!(r#"{{"type": "function", "function": {{"name": "order", "parameters": {ORDER}}}}}"#),
             r#"{"type": "function", "function": {"name": "stop", "parameters": {"type": "object", "properties": {}}}}"#.into(),
+            format!(r#"{{"type": "function", "function": {{"name": "trip", "strict": true, "parameters": {PYDANTIC}}}}}"#),
         ];
-        let order = json(ORDER);
+        let (order, trip) = (json(ORDER), json(PYDANTIC));
         for template in [
             Template::Qwen3,
             Template::Qwen3_5 { json: false },
@@ -511,8 +550,9 @@ mod tests {
         ] {
             let mut names = Vec::new();
             for seed in 0..60 {
-                let choice = match seed % 3 {
+                let choice = match seed % 4 {
                     0 => Choice::Named("order".into()),
+                    1 => Choice::Named("trip".into()),
                     _ => Choice::Required,
                 };
                 let shape = Shape {
@@ -529,11 +569,12 @@ mod tests {
                 let arguments = json(&call.arguments);
                 match call.name.as_str() {
                     "order" => assert!(valid(&arguments, &order), "{text}"),
+                    "trip" => assert!(valid(&arguments, &trip), "{text}"),
                     "stop" => assert_eq!(arguments, Json::Obj(Vec::new())),
                     name => panic!("{name}"),
                 }
-                if choice != Choice::Required {
-                    assert_eq!(call.name, "order");
+                if let Choice::Named(name) = choice {
+                    assert_eq!(call.name, name);
                 }
                 names.push(call.name.clone());
             }
@@ -634,14 +675,24 @@ mod tests {
                 "`minLength` is not a part of JSON Schema",
             ),
             (
-                r#"{"type": "object", "properties": {"a": {"type": "array", "items": {"anyOf": []}}}}"#,
-                "the property a: `items`: `anyOf` is not",
+                r#"{"type": "object", "properties": {"a": {"type": "array", "items": {"allOf": []}}}}"#,
+                "the property a: `items`: `allOf` is not",
             ),
-            (r#"{"type": ["string", "null"]}"#, "`type` must be one name"),
+            (r#"{"type": 1}"#, "`type` must be a name or a list of names"),
+            (r#"{"anyOf": []}"#, "`anyOf` is empty"),
+            (
+                r#"{"type": "string", "anyOf": [{"const": "a"}]}"#,
+                "`anyOf` must stand without `type` next to it",
+            ),
+            (r##"{"$ref": "#/$defs/A"}"##, "the schema has no #/$defs/A"),
+            (
+                r##"{"$defs": {"A": {"type": "array", "items": {"$ref": "#/$defs/A"}}}, "$ref": "#/$defs/A"}"##,
+                "`items`: `$ref` #/$defs/A leads back to itself",
+            ),
             (r#"{"type": "date"}"#, "the type \"date\" is not one of"),
             (
                 r#"{"type": "string", "enum": [1]}"#,
-                "`enum` has no value of its `type`",
+                "`enum` or `const` has no value of its `type`",
             ),
             (
                 r#"{"type": "object", "properties": {}, "required": ["b"]}"#,
@@ -653,11 +704,25 @@ mod tests {
         }
         assert_eq!(schema(ORDER), Ok(true));
 
+        // Each part names the next one twice.
+        let defs: Vec<String> = (0..20)
+            .map(|i| {
+                let next = format!(r##"{{"$ref": "#/$defs/{}"}}"##, i + 1);
+                format!(r#""{i}": {{"properties": {{"a": {next}, "b": {next}}}}}"#)
+            })
+            .collect();
+        let doubled = format!(
+            r##"{{"$defs": {{{}, "20": {{"type": "null"}}}}, "$ref": "#/$defs/0"}}"##,
+            defs.join(", ")
+        );
+        let e = schema(&doubled).unwrap_err();
+        assert!(e.contains("the schema is too large"), "{e}");
+
         // A tool may have such parts unless it is `strict`.
         let tool = |strict: bool| {
             [format!(
                 r#"{{"function": {{"name": "f", "strict": {strict}, "parameters": {{"type": "object",
-                 "properties": {{"a": {{"anyOf": [{{"type": "string"}}]}}}}}}}}}}"#
+                 "properties": {{"a": {{"allOf": [{{"type": "string"}}]}}}}}}}}}}"#
             )]
         };
         let guide = |tools: &[String], choice: Choice| {
@@ -669,7 +734,7 @@ mod tests {
         };
         assert_eq!(guide(&tool(false), Choice::Auto), Ok(true));
         let e = guide(&tool(true), Choice::Auto).unwrap_err();
-        assert!(e.starts_with("the tool f: the property a: `anyOf`"), "{e}");
+        assert!(e.starts_with("the tool f: the property a: `allOf`"), "{e}");
         let e = guide(&tool(false), Choice::Named("g".into())).unwrap_err();
         assert_eq!(e, "`tools` has no tool g");
     }
