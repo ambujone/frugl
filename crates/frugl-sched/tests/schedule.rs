@@ -1021,6 +1021,21 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
     }
 }
 
+/// A gather whose matrices a matmul reads in place is stored if it is an
+/// output too.
+#[test]
+fn picked_matrices_that_are_an_output_are_stored() {
+    let g = text::parse(
+        "input t: f32[3,2,2]\ninput i: i32[2]\ninput x: f32[2,1,2]\n\
+         %t = input(t) : f32[3,2,2]\n%i = input(i) : i32[2]\n%x = input(x) : f32[2,1,2]\n\
+         %g = gather(%t, %i, axis=0) : f32[2,2,2]\n%y = matmul(%x, %g) : f32[2,1,2]\n\
+         output y = %y\noutput g = %g\n",
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    assert_eq!(labels(&p), ["gather f32[2,2,2]", "matmul f32[2,1,2]"]);
+}
+
 /// On a GPU a sum over a few stored elements is added up in the one
 /// elementwise kernel that reads it, also as a view with other dims of
 /// size 1. A longer sum, one of computed values and one that two kernels
