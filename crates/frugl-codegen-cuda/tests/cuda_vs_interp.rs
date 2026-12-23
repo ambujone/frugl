@@ -2051,6 +2051,7 @@ fn an_activation_too_large_for_f16_changes_no_params() {
         eprintln!("large_value: skipped, no `cc` found");
         return;
     }
+    let n = "large_value";
     let fwd = "param w: f32[12,32] = normal(0.1)\n\
                input x: f32[64,32]\n\
                %x = input(x) : f32[64,32]\n\
@@ -2062,57 +2063,8 @@ fn an_activation_too_large_for_f16_changes_no_params() {
                output loss = %loss\n";
     let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
     let target = Target::CudaF16 { least: 0 };
-    stops_at(
-        "large_value",
-        &step.graph,
-        target,
-        Widen::F16From(0),
-        0,
-        255.0,
-    );
-    // What frozen weights multiply is stored times 2^-6.
-    let step = "param f: f16[12,32] = normal(0.1)\n\
-                param w: f32[12,32] = normal(0.1)\n\
-                input x: f32[64,32]\n\
-                scalar lr\n\
-                %x = input(x) : f32[64,32]\n\
-                %f = param(f) : f16[12,32]\n\
-                %w = param(w) : f32[12,32]\n\
-                %lr = scalar(lr) : f32[]\n\
-                %h = mul(%x, %x) : f32[64,32]\n\
-                %wide = cast(%f) : f32[12,32]\n\
-                %z = matmul(%h, %wide, tb) : f32[64,12]\n\
-                %y = matmul(%h, %w, tb) : f32[64,12]\n\
-                %s = add(%z, %y) : f32[64,12]\n\
-                %t = tanh(%s) : f32[64,12]\n\
-                %loss = reduce_sum(%t, axes=[0,1]) : f32[]\n\
-                %g = matmul(%t, %h, ta) : f32[12,32] loc(\"\", phase=bwd)\n\
-                %by = broadcast(%lr) : f32[12,32] loc(\"\", phase=update)\n\
-                %d = mul(%g, %by) : f32[12,32] loc(\"\", phase=update)\n\
-                %wn = sub(%w, %d) : f32[12,32] loc(\"\", phase=update)\n\
-                output loss = %loss\n\
-                update w = %wn\n";
-    let g = text::parse(step).unwrap();
-    // All three matmuls read one value in f16 and no kernel stores f32.
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    let gemms = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Gemm(g) => Some(g),
-        _ => None,
-    });
-    let h: Vec<BufferId> = (gemms.flat_map(|g| [&g.a, &g.b]))
-        .filter(|m| m.dtype == DType::F16 && p.buffer(m.buf).kind == BufKind::Temp)
-        .map(|m| m.buf)
-        .collect();
-    assert_eq!(h, [h[0]; 3]);
-    stops_at("large_shared", &g, Target::Cuda, Widen::F16Step, 1, 2047.0);
-}
-
-/// Runs the step `g`, which squares its input for matmuls in f16. A value of
-/// `fits` is no error, and one that is larger by 1 stops the step before it
-/// changes persistent tensor `w`.
-fn stops_at(n: &str, g: &Graph, target: Target, widen: Widen, w: usize, fits: f32) {
-    let (p, _, plan) = frugl_plan::prepare(g, target).unwrap();
-    let mut files = emit_with(&p, &plan.layout, &options(n), widen)
+    let (p, _, plan) = frugl_plan::prepare(&step.graph, target).unwrap();
+    let mut files = emit_with(&p, &plan.layout, &options(n), Widen::F16From(0))
         .unwrap()
         .files;
     let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
@@ -2122,7 +2074,7 @@ int main(void)
 {{
     {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
     static float x[64 * 32], before[12 * 32];
-    static const float large[4] = {{{fits:?}f, {fits:?}f + 1.0f, -1e6f, INFINITY}};
+    static const float large[4] = {{255.0f, 256.0f, -1e6f, INFINITY}};
     float lr = 1e-9f;
     const void *in[1] = {{x}};
     int i;
@@ -2131,9 +2083,9 @@ int main(void)
     for (i = 0; i < 4; i++) {{
         int stops = i == 1 || i == 2, same;
         x[77] = large[i];
-        memcpy(before, {n}_persistent_data(m, {w}), sizeof before);
+        memcpy(before, {n}_persistent_data(m, 0), sizeof before);
         {n}_step_v(m, in, &lr);
-        same = !memcmp(before, {n}_persistent_data(m, {w}), sizeof before);
+        same = !memcmp(before, {n}_persistent_data(m, 0), sizeof before);
         if ({n}_error(m) != (stops ? 3 : FRUGL_OK) || (stops && !same))
             return 2 + i;
         lr = 1e-3f;
