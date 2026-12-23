@@ -29,28 +29,53 @@ const CANDIDATES: [&str; 3] = ["openblasp", "openblas", "blis"];
 /// Calls `cblas_sgemm` as `frugl_sgemm` does, with both transpose flags
 /// and a nonzero beta, and fails unless the product is right. With the
 /// macro of a [`LibThreads`] it first sets the library to one thread, as
-/// `frugl_rt.h` does.
+/// `frugl_rt.h` does. With [`PROBE_ANY`] it does so with the function that
+/// the library has and prints the name of its [`LibThreads`].
 const PROBE: &str = "\
 #include <stddef.h>
+#include <stdio.h>
 void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
                  int lda, const float *b, int ldb, float beta, float *c, int ldc);
+#if defined(FRUGL_PROBE_ANY)
+/* A function that a shared library lacks links as a null pointer. */
+void openblas_set_num_threads(int n) __attribute__((weak));
+void bli_thread_set_num_threads(ptrdiff_t n) __attribute__((weak));
+#else
 void openblas_set_num_threads(int n);
 void bli_thread_set_num_threads(ptrdiff_t n);
+#endif
 int main(void)
 {
     float a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {1, 0, 2, 1, 0, 3}, c[4] = {1, 1, 1, 1};
     float d[4] = {0, 0, 0, 0};
-#if defined(FRUGL_CBLAS_OPENBLAS)
+    const char *threads = \"\";
+#if defined(FRUGL_PROBE_ANY)
+    if (openblas_set_num_threads) {
+        openblas_set_num_threads(1);
+        threads = \"openblas\";
+    } else if (bli_thread_set_num_threads) {
+        bli_thread_set_num_threads(1);
+        threads = \"blis\";
+    }
+#elif defined(FRUGL_CBLAS_OPENBLAS)
     openblas_set_num_threads(1);
 #elif defined(FRUGL_CBLAS_BLIS)
     bli_thread_set_num_threads(1);
 #endif
     cblas_sgemm(101, 111, 112, 2, 2, 3, 2.0f, a, 3, b, 3, 1.0f, c, 2);
     cblas_sgemm(101, 112, 111, 2, 2, 2, 1.0f, a, 3, b, 3, 0.0f, d, 2);
-    return !(c[0] == 15 && c[1] == 21 && c[2] == 33 && c[3] == 45 && d[0] == 5 && d[1] == 0 &&
-             d[2] == 7 && d[3] == 0);
+    if (!(c[0] == 15 && c[1] == 21 && c[2] == 33 && c[3] == 45 && d[0] == 5 && d[1] == 0 &&
+          d[2] == 7 && d[3] == 0))
+        return 1;
+    puts(threads);
+    return 0;
 }
 ";
+
+/// The `cc` flag that makes one run of [`PROBE`] find the function that
+/// sets the library to one thread. It needs a linker that takes a weak
+/// function for a null pointer, as the ones for ELF do.
+const PROBE_ANY: &str = "-DFRUGL_PROBE_ANY";
 
 /// How to set a CBLAS library to one thread.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -307,29 +332,40 @@ fn probe_from(dir: &Path, name: &str) -> Result<Result<Cblas, String>, String> {
         if lib_dir.as_ref().is_some_and(|d| !Path::new(d).is_dir()) {
             continue;
         }
-        let mut lib = Cblas {
+        let lib = Cblas {
             name: name.to_string(),
             dir: lib_dir,
             threads: None,
         };
-        // The probes with each function that sets a library to one thread
-        // run next to the plain one. They count only if that one works.
-        let kinds = [None, Some(LibThreads::OpenBlas), Some(LibThreads::Blis)];
-        let probes = at_once(&kinds, |&threads| {
-            let with = Cblas {
-                threads,
-                ..lib.clone()
-            };
-            probe_in(dir, &with)
-        })?;
-        let mut probes = kinds.into_iter().zip(probes);
-        match probes.next() {
-            Some((_, Ok(()))) => {
-                // Only the library's own function links and runs.
-                lib.threads = probes.find(|p| p.1.is_ok()).and_then(|p| p.0);
-                return Ok(Ok(lib));
+        let with = |threads| Cblas {
+            threads,
+            ..lib.clone()
+        };
+        let kinds = [LibThreads::OpenBlas, LibThreads::Blis];
+        let threads = if cfg!(target_os = "linux") {
+            // One program finds the function that sets the library to one
+            // thread. A static library gives a weak function only if
+            // something else needs it, so a library that seems to have
+            // none is probed again with each.
+            match probe_in(dir, &lib, true) {
+                Ok(None) => {
+                    let probes = at_once(&kinds, |&t| probe_in(dir, &with(Some(t)), false))?;
+                    Ok(probes.into_iter().find_map(Result::ok).flatten())
+                }
+                found => found,
             }
-            other => first = first.or(other.and_then(|p| p.1.err())),
+        } else {
+            // The probes with each function run next to the plain one. They
+            // count only if that one works.
+            let all = [None, Some(kinds[0]), Some(kinds[1])];
+            let mut probes = at_once(&all, |&t| probe_in(dir, &with(t), false))?.into_iter();
+            let plain = probes.next().unwrap_or(Ok(None));
+            // Only the library's own function links and runs.
+            plain.map(|_| probes.find_map(Result::ok).flatten())
+        };
+        match threads {
+            Ok(threads) => return Ok(Ok(with(threads))),
+            Err(e) => first = first.or(Some(e)),
         }
     }
     Ok(Err(first.unwrap()))
@@ -357,7 +393,10 @@ fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Result<
     })
 }
 
-fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
+/// Links and runs [`PROBE`] with `lib` in `dir`, with [`PROBE_ANY`] if
+/// `any`. Gives the function that the program set the library to one
+/// thread with.
+fn probe_in(dir: &Path, lib: &Cblas, any: bool) -> Result<Option<LibThreads>, String> {
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
     // Probes of one library run at the same time, so each has its files.
     let name = format!("probe{}", lib.threads.map_or("", LibThreads::name));
@@ -368,6 +407,7 @@ fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
         .current_dir(dir)
         .args(["-std=c99", &source, "-o"])
         .arg(&exe)
+        .args(any.then_some(PROBE_ANY))
         .args(&GemmLib::Cblas(lib.clone()).flags()[1..])
         .output()
         .map_err(|e| format!("cannot run `{CC}`: {e}"))?;
@@ -377,7 +417,13 @@ fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
         return Err(format!("cannot link with -l{}: {}", lib.name, why.trim()));
     }
     match Command::new(&exe).output() {
-        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) if o.status.success() => {
+            let printed = String::from_utf8_lossy(&o.stdout);
+            let printed = [LibThreads::OpenBlas, LibThreads::Blis]
+                .into_iter()
+                .find(|t| printed.trim() == t.name());
+            Ok(lib.threads.or(printed))
+        }
         _ => Err(format!(
             "a program linked with -l{} does not run or gives a wrong `cblas_sgemm` product",
             lib.name
@@ -415,6 +461,75 @@ mod tests {
                 "-lopenblas"
             ]
         );
+    }
+
+    /// A library with only what the probe calls: `cblas_sgemm` and, with
+    /// `-DWITH_BLIS`, the function that sets BLIS to one thread.
+    #[cfg(target_os = "linux")]
+    const LIBRARY: &str = "\
+#include <stddef.h>
+void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                 int lda, const float *b, int ldb, float beta, float *c, int ldc)
+{
+    int i, j, p;
+    (void)order;
+    for (i = 0; i < m; i++)
+        for (j = 0; j < n; j++) {
+            float sum = 0;
+            for (p = 0; p < k; p++)
+                sum += (ta == 112 ? a[p * lda + i] : a[i * lda + p]) *
+                       (tb == 112 ? b[j * ldb + p] : b[p * ldb + j]);
+            c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];
+        }
+}
+#if defined(WITH_BLIS)
+void bli_thread_set_num_threads(ptrdiff_t n)
+{
+    (void)n;
+}
+#endif
+";
+
+    /// One run of the probe finds the function that sets a library to one
+    /// thread, or that the library has none, as the runs with one function
+    /// each do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_probe_finds_the_thread_function_of_a_library() {
+        let dir = new_temp_dir("probe").unwrap();
+        std::fs::write(dir.join("library.c"), LIBRARY).unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let out = Command::new(program).current_dir(&dir).args(args).output();
+            out.is_ok_and(|o| o.status.success())
+        };
+        let built = [("with", "-DWITH_BLIS"), ("plain", "-DPLAIN")]
+            .iter()
+            .all(|(name, flag)| {
+                let object = format!("{name}.o");
+                run(CC, &["-std=c99", "-c", "library.c", flag, "-o", &object])
+                    && run("ar", &["rcs", &format!("lib{name}.a"), &object])
+            });
+        if !built {
+            let _ = std::fs::remove_dir_all(&dir);
+            let required = std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
+            assert!(!required, "FRUGL_REQUIRE_TOOLS=1 requires `cc` and `ar`");
+            eprintln!("skipped, no `cc` or `ar` found");
+            return;
+        }
+        let lib = |name: &str, threads| Cblas {
+            name: name.to_string(),
+            dir: Some(dir.display().to_string()),
+            threads,
+        };
+        let blis = Some(LibThreads::Blis);
+        assert_eq!(probe_in(&dir, &lib("with", None), true), Ok(blis));
+        assert_eq!(probe_in(&dir, &lib("plain", None), true), Ok(None));
+        assert_eq!(probe_in(&dir, &lib("with", blis), false), Ok(blis));
+        assert_eq!(probe_in(&dir, &lib("plain", None), false), Ok(None));
+        assert!(probe_in(&dir, &lib("plain", blis), false).is_err());
+        assert!(probe_in(&dir, &lib("with", Some(LibThreads::OpenBlas)), false).is_err());
+        assert!(probe_in(&dir, &lib("none", None), true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Work that runs at the same time answers in the order of its items,
