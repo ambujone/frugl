@@ -22,6 +22,13 @@ const TOP: usize = 10;
 /// disk takes minutes.
 const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// How long the server may take for an answer that needs no model.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long the server may take for a reply. A long prompt on a slow computer
+/// takes minutes.
+const REPLY_LIMIT: Duration = Duration::from_secs(10 * 60);
+
 /// Fails if there is no `llama-server` to start.
 pub fn find() -> Result<(), String> {
     let run = Command::new(PROGRAM)
@@ -121,24 +128,11 @@ impl Server {
         Ok(server)
     }
 
-    fn ask(&self, method: &str, path: &str, body: &str) -> Result<Json, String> {
-        let bad = |e: String| format!("{PROGRAM} {path}: {e}");
-        let (status, answer) = request(self.port, method, path, body, None)
-            .map_err(|e| bad(frugl_train::io_message(&e).to_string()))?;
-        if status != 200 {
-            return Err(bad(format!(
-                "status {status}: {}",
-                String::from_utf8_lossy(&answer).trim()
-            )));
-        }
-        Json::parse(&answer).map_err(bad)
-    }
-
     /// The settings that make a token less likely after it was written, by
     /// name, as the server has them without a request that sets them. Only
     /// those that are on.
     pub fn penalties(&self) -> Result<Vec<(&'static str, f64)>, String> {
-        let props = self.ask("GET", "/props", "")?;
+        let props = ask(self.port, "GET", "/props", "", ANSWER_LIMIT)?;
         let of = |name| {
             props
                 .get("default_generation_settings")?
@@ -163,31 +157,37 @@ impl Server {
     pub fn reply(&self, messages: &str, date: Option<&str>, max: usize) -> Result<Answer, String> {
         // As frugl writes it: without thinking and with a date that stays.
         let date = date.map_or(String::new(), |d| format!(r#","date_string":{}"#, quote(d)));
-        let v = self.ask(
+        let v = ask(
+            self.port,
             "POST",
             "/apply-template",
             &format!(
                 r#"{{"messages":{messages},"chat_template_kwargs":{{"enable_thinking":false{date}}}}}"#
             ),
+            ANSWER_LIMIT,
         )?;
         let text = v.get("prompt").and_then(Json::as_str);
         let text = text.ok_or_else(|| format!("{PROGRAM} /apply-template gave no prompt"))?;
-        let v = self.ask(
+        let v = ask(
+            self.port,
             "POST",
             "/tokenize",
             &format!(
                 r#"{{"content":{},"add_special":true,"parse_special":true}}"#,
                 quote(text)
             ),
+            ANSWER_LIMIT,
         )?;
         let prompt = tokens(&v).ok_or_else(|| format!("{PROGRAM} /tokenize gave no tokens"))?;
-        let v = self.ask(
+        let v = ask(
+            self.port,
             "POST",
             "/completion",
             &format!(
                 r#"{{"prompt":{},"n_predict":{max},"temperature":0,"n_probs":{TOP},"return_tokens":true,"cache_prompt":false}}"#,
                 quote(text)
             ),
+            REPLY_LIMIT,
         )?;
         let reply = tokens(&v).ok_or_else(|| format!("{PROGRAM} /completion gave no tokens"))?;
         Ok(Answer {
@@ -217,7 +217,7 @@ fn wait_until_loaded(
             ));
         }
         // It answers 503 while it loads.
-        if let Ok((200, _)) = request(port, "GET", "/health", "", Some(left)) {
+        if let Ok((200, _)) = request(port, "GET", "/health", "", left) {
             return Ok(());
         }
         if let Some(how) = stopped() {
@@ -253,18 +253,54 @@ fn likeliest(v: &Json) -> Vec<Vec<(u32, f64)>> {
         .collect()
 }
 
+/// The JSON that the server on `port` answers within `limit`.
+fn ask(port: u16, method: &str, path: &str, body: &str, limit: Duration) -> Result<Json, String> {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    let bad = |e: String| format!("{PROGRAM} {path}: {e}");
+    let (status, answer) =
+        request(port, method, path, body, limit).map_err(|e| match e.kind() {
+            TimedOut | WouldBlock => bad(format!("no answer in {} seconds", limit.as_secs())),
+            _ => bad(frugl_train::io_message(&e).to_string()),
+        })?;
+    if status != 200 {
+        return Err(bad(format!(
+            "status {status}: {}",
+            String::from_utf8_lossy(&answer).trim()
+        )));
+    }
+    Json::parse(&answer).map_err(bad)
+}
+
+/// What comes from `conn` until the time `end`. After it reading fails.
+struct Until {
+    conn: TcpStream,
+    end: Instant,
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.conn.set_read_timeout(Some(left))?;
+        self.conn.read(buf)
+    }
+}
+
 /// Sends a request to the server on `port` of this computer. Returns the
-/// status and the body of the answer. Fails if the server says nothing for
+/// status and the body of the answer. Fails if it is not there within
 /// `limit`.
 fn request(
     port: u16,
     method: &str,
     path: &str,
     body: &str,
-    limit: Option<Duration>,
+    limit: Duration,
 ) -> std::io::Result<(u16, Vec<u8>)> {
-    let mut conn = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-    conn.set_read_timeout(limit)?;
+    let end = Instant::now() + limit;
+    let mut conn = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), limit)?;
+    conn.set_write_timeout(Some(limit))?;
     // An answer in HTTP/1.0 comes whole and not in chunks.
     write!(
         conn,
@@ -272,7 +308,7 @@ fn request(
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
-    let mut conn = BufReader::new(conn);
+    let mut conn = BufReader::new(Until { conn, end });
     let bad = || std::io::Error::other("not an HTTP answer");
     let mut line = String::new();
     conn.read_line(&mut line)?;
@@ -312,6 +348,8 @@ fn request(
 mod tests {
     use super::*;
 
+    const LIMIT: Duration = Duration::from_secs(60);
+
     /// Answers one request with `answer` and gives what was asked.
     fn once(answer: &'static str) -> (u16, JoinHandle<crate::http::Request>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -329,7 +367,7 @@ mod tests {
     fn asks_over_http() {
         let (port, asked) = once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}more");
         assert_eq!(
-            request(port, "POST", "/tokenize", "[1]", None).unwrap(),
+            request(port, "POST", "/tokenize", "[1]", LIMIT).unwrap(),
             (200, b"{}".to_vec())
         );
         let r = asked.join().unwrap();
@@ -339,13 +377,37 @@ mod tests {
         );
         let (port, _asked) = once("HTTP/1.1 503 Service Unavailable\r\n\r\nloading");
         assert_eq!(
-            request(port, "GET", "/health", "", None).unwrap(),
+            request(port, "GET", "/health", "", LIMIT).unwrap(),
             (503, b"loading".to_vec())
         );
         let (port, _asked) = once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort");
-        assert!(request(port, "GET", "/props", "", None).is_err());
+        assert!(request(port, "GET", "/props", "", LIMIT).is_err());
         let (port, _asked) = once("nonsense\r\n\r\n");
-        assert!(request(port, "GET", "/props", "", None).is_err());
+        assert!(request(port, "GET", "/props", "", LIMIT).is_err());
+    }
+
+    #[test]
+    fn stops_waiting_for_an_answer() {
+        let short = Duration::from_millis(200);
+        // It takes the request and never answers.
+        let hangs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = hangs.local_addr().unwrap().port();
+        assert_eq!(
+            ask(port, "GET", "/props", "", short),
+            Err("llama-server /props: no answer in 0 seconds".to_string())
+        );
+        // It sends a bit now and then but never all.
+        let port = hangs.local_addr().unwrap().port();
+        let drips = std::thread::spawn(move || {
+            for conn in hangs.incoming().take(2) {
+                let mut conn = conn.unwrap();
+                while conn.write_all(b"HTTP").is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        assert!(ask(port, "GET", "/props", "", short).is_err());
+        drips.join().unwrap();
     }
 
     #[test]
