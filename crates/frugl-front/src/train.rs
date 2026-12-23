@@ -20,7 +20,8 @@ pub struct Module {
     pub train: Option<Train>,
     /// The optimizer update the `train` block selects, if any.
     pub step: Option<Step>,
-    /// Params of the model that do not reach the loss.
+    /// Params of the model that do not reach the loss and arguments of the
+    /// optimizer that do not count.
     pub warnings: Vec<Diagnostic>,
     /// Where the `budget` clause is, if there is one.
     pub budget_at: Option<Span>,
@@ -754,6 +755,9 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let mut warnings = std::mem::take(&mut lw.warnings);
     warnings.extend(unused(&lw.g, loss, &declared, &frozen));
+    for args in std::iter::once(args).chain(groups.iter().map(|g| &g.args)) {
+        warnings.extend(given_twice(args));
+    }
     Ok(Module {
         warnings,
         budget_at: find("budget").map(|c| c.span),
@@ -1096,6 +1100,20 @@ impl fmt::Display for BadUnit {
 fn named_arg<'a>(a: &'a [Arg], p: &str) -> Option<&'a Arg> {
     a.iter()
         .find(|a| a.name.as_ref().is_some_and(|n| n.name == p))
+}
+
+/// A warning for each argument of an optimizer that is there before under
+/// the same name. It is no error, as such programs always compiled.
+fn given_twice(args: &[Arg]) -> impl Iterator<Item = Diagnostic> {
+    args.iter().filter_map(|a| {
+        let n = a.name.as_ref()?;
+        let what = format!(
+            "`{0}` is given twice and only the first counts, remove one",
+            n.name
+        );
+        let first = named_arg(args, &n.name)?;
+        (!std::ptr::eq(first, a)).then(|| Diagnostic::new(n.span, what))
+    })
 }
 
 /// Whether `name` matches `pattern`, in which `*` matches any run of

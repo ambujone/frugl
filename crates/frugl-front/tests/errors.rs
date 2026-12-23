@@ -2320,6 +2320,26 @@ fn unused_params_get_a_warning() {
     assert!(warnings(&src.replace("SGD(lr = 0.1);", "SGD(lr = 0.1); freeze b;")).is_empty());
 }
 
+/// The first value of an argument counts, so a second one does nothing.
+#[test]
+fn an_optimizer_argument_given_twice_gets_a_warning() {
+    for (args, second) in [
+        ("SGD(lr = 0.1, lr = 5.0);", "lr = 5.0"),
+        ("SGD(lr = 0.1) with lr = 1.0, lr = 2.0 for w;", "lr = 2.0"),
+    ] {
+        let src = train("SGD(lr = 0.1);", args);
+        let m = compile(&src).unwrap();
+        let [d] = &m.warnings[..] else {
+            panic!("{:?}", m.warnings)
+        };
+        let want = "`lr` is given twice and only the first counts, remove one";
+        assert_eq!(d.message, want);
+        assert_eq!(d.span.lo as usize, src.find(second).unwrap());
+    }
+    let once = train("SGD(lr = 0.1);", "SGD(lr = 0.1) with lr = 1.0 for w;");
+    assert!(compile(&once).unwrap().warnings.is_empty());
+}
+
 #[test]
 fn the_budget_has_a_place() {
     assert_eq!(compile(TRAIN).unwrap().budget_at, None);
