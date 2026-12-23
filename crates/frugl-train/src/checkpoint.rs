@@ -85,22 +85,15 @@ use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::{Trainer, Vocab, io_message, write_file};
-use frugl_autodiff::ACCUM;
+use frugl_autodiff::is_sum;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
 };
-use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, StateInfo, TensorType};
+use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
-
-/// Whether `s` is a sum over the batches of a step, which no checkpoint
-/// holds. An optimizer's own state may be called `accumulate` too, and
-/// belongs to a param.
-fn is_sum(s: &StateInfo) -> bool {
-    s.param.is_none() && s.name.starts_with(ACCUM)
-}
 
 /// Trained params and optimizer state, and the step and vocabulary they
 /// belong to.

@@ -5,7 +5,8 @@ use crate::emit::Emit;
 use crate::optim::{scalar, splat, state, update_origin};
 use crate::{AdError, Step};
 use frugl_ir::{
-    BinaryOp, DType, Graph, Init, NodeId, Op, Persistent, ReduceOp, TensorType, UnaryOp,
+    BinaryOp, DType, Graph, Init, Node, NodeId, Op, Output, Persistent, ReduceOp, StateInfo,
+    TensorType, UnaryOp, Update,
 };
 use std::collections::HashSet;
 
@@ -191,6 +192,94 @@ pub(crate) fn gather(
         }
     }
     Ok((ds, last))
+}
+
+/// Whether state `s` holds a sum over the batches of an optimizer step (see
+/// [`ACCUM`]). An optimizer's own state may be called `accumulate` too, and
+/// belongs to a param.
+pub fn is_sum(s: &StateInfo) -> bool {
+    s.param.is_none() && s.name.starts_with(ACCUM)
+}
+
+/// The part of `step`, a step that accumulates gradients, that runs after
+/// the sums of its last batch: what the optimizer reads, the update of each
+/// param and its optimizer state and, if the step sums the losses, the loss.
+/// It reads each sum where the step adds to it, from its state as given, and
+/// reads no batch. So a caller that adds up the sums of every batch in the
+/// order of the step, writes them to the states and runs this with
+/// [`MICRO`] at the number of batches gets the bits of the step's last
+/// batch. Other outputs are left out.
+///
+/// The graph has the params, states and runtime scalars of `step` and no
+/// inputs. It updates no sum.
+pub fn update_of_sums(step: &Graph) -> Result<Graph, String> {
+    let mut sum_of = vec![None; step.nodes.len()];
+    for u in &step.updates {
+        if let Persistent::State(s) = u.target
+            && is_sum(&step.states[s as usize])
+        {
+            sum_of[u.value.index()] = Some(s);
+        }
+    }
+    let nodes: Vec<Node> = (step.nodes.iter().zip(&sum_of))
+        .map(|(n, s)| match *s {
+            Some(s) => Node {
+                op: Op::State(s),
+                args: Vec::new(),
+                ty: n.ty.clone(),
+                origin: n.origin.clone(),
+            },
+            None => n.clone(),
+        })
+        .collect();
+    let mut batch = Vec::with_capacity(nodes.len());
+    for n in &nodes {
+        let reads = matches!(n.op, Op::Input(_)) || n.args.iter().any(|a| batch[a.index()]);
+        batch.push(reads);
+    }
+    let updates: Vec<&Update> = (step.updates.iter())
+        .filter(|u| !matches!(u.target, Persistent::State(s) if is_sum(&step.states[s as usize])))
+        .collect();
+    if updates.iter().any(|u| batch[u.value.index()]) {
+        return Err("internal error: an update reads the batch and not only the sums".into());
+    }
+    let outputs: Vec<&Output> = (step.outputs.iter())
+        .filter(|o| !batch[o.node.index()])
+        .collect();
+    let mut live = vec![false; nodes.len()];
+    let mut todo: Vec<NodeId> = (updates.iter().map(|u| u.value))
+        .chain(outputs.iter().map(|o| o.node))
+        .collect();
+    while let Some(x) = todo.pop() {
+        if !std::mem::replace(&mut live[x.index()], true) {
+            todo.extend(&nodes[x.index()].args);
+        }
+    }
+    let mut out = Graph {
+        params: step.params.clone(),
+        states: step.states.clone(),
+        scalars: step.scalars.clone(),
+        ..Graph::default()
+    };
+    let mut new = vec![NodeId(0); nodes.len()];
+    for (i, mut n) in nodes.into_iter().enumerate().filter(|(i, _)| live[*i]) {
+        for a in &mut n.args {
+            *a = new[a.index()];
+        }
+        out.nodes.push(n);
+        new[i] = NodeId(out.nodes.len() as u32 - 1);
+    }
+    for o in outputs {
+        out.add_output(&o.name, new[o.node.index()]);
+    }
+    for u in updates {
+        out.add_update(u.target, new[u.value.index()]);
+    }
+    if let Err(e) = out.validate() {
+        let e: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+        return Err(format!("internal error: {}", e.join(", ")));
+    }
+    Ok(out)
 }
 
 /// The number of targets that weighs a batch.
