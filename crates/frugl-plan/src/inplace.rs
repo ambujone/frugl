@@ -277,7 +277,7 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
                 v.push((b, (at as isize, (at + n) as isize)));
             }
             v.push((c.out, (0, elems[2] as isize)));
-            v.extend(c.room.map(|b| (b, (0, elems[1] as isize))));
+            v.extend(c.room.map(|b| (b, (0, c.room_elems() as isize))));
         }
     }
     v
