@@ -228,6 +228,8 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     }
     let batch = |x: NodeId| reads[x.index()] == (true, false);
     let trained = |x: NodeId| reads[x.index()].1;
+    // Columns are named `batch.x` and the batches of all other data are not.
+    let columns = g.inputs.iter().any(|i| i.name.starts_with("batch."));
     let mut found: Vec<Targets> = Vec::new();
     // The nodes that the loss is linear in, and the numbers of the batch that
     // these are multiplied by, which have `true`.
@@ -245,7 +247,16 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
                     _ if factor && batch(a) && is_whole(g, a) => {}
                     Some(t) => found.push(t),
                     // Such as numbers of the batch scaled by their largest.
-                    None if factor => todo.push((a, true)),
+                    None if factor && !(columns && is_sum(g, d)) => todo.push((a, true)),
+                    None if columns => {
+                        return Err(AdError::new(
+                            None,
+                            "with `accumulate`, the loss cannot divide by a number of the batch \
+                             such as `sum(batch.weight)`, which differs from batch to batch. \
+                             Divide by a constant, as in `mean(X * batch.weight)`, or by a count, \
+                             as in `max(sum((batch.weight != 0.0) as f32), 1.0)`",
+                        ));
+                    }
                     None => {
                         return Err(AdError::new(
                             None,
@@ -305,6 +316,25 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     }
     let least = found.iter().fold(0.0, |x: f64, t| x.max(t.least));
     Ok(Some(Targets { least, ..first }))
+}
+
+/// Whether `x` is a sum, also where a constant is added to it, or a mean.
+fn is_sum(g: &Graph, x: NodeId) -> bool {
+    let node = g.node(x);
+    let is_const = |x: NodeId| matches!(g.node(x).op, Op::Const(_));
+    match (&node.op, &node.args[..]) {
+        (
+            Op::Reduce {
+                op: ReduceOp::Sum, ..
+            },
+            _,
+        ) => true,
+        (Op::Reshape | Op::Broadcast | Op::Cast, &[a]) => is_sum(g, a),
+        (Op::Binary(BinaryOp::Div | BinaryOp::Mul | BinaryOp::Add | BinaryOp::Max), &[a, b]) => {
+            is_const(b) && is_sum(g, a) || is_const(a) && is_sum(g, b)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `x` is one number for the whole batch, also where it is broadcast.
