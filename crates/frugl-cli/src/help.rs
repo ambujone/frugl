@@ -88,6 +88,14 @@ usage:
                                before training and of always giving the
                                most common answer. Exits with 0 when it
                                has counted, also if the count is bad
+  frugl score MODEL --choices FILE.jsonl [options]
+                               score multiple-choice questions as
+                               lm-evaluation-harness does: each choice by
+                               the sum of the log probabilities of its
+                               tokens after the question. Prints acc and
+                               acc_norm. MODEL is a Hugging Face model's id
+                               or directory, base or instruct, or a
+                               program with --load and --tokenizer
   frugl chat MODEL [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
                                talk to an instruct model: a Hugging Face
                                model's id, such as
@@ -369,6 +377,24 @@ options for score:
   values. A program that learned running text has no right answers, so
   this prints its loss on the `val` text next to that of a table of
   letter pairs.
+options for score --choices:
+  --choices FILE               the questions: a JSON object on each line
+                               with `question`, `choices`, a list of
+                               strings, and `answer`, the index of the
+                               right choice from 0. The model reads the
+                               question, a space and the choice
+  --limit N                    score only the first N questions
+  --context N                  the tokens that a model directory reads
+                               (default: 2048)
+  -o FILE                      write a JSON line for each question, with
+                               its `line`, `answer`, `picked`,
+                               `picked_norm` and the `logprobs` of its
+                               choices
+  --load FILE, --tokenizer FILE, --backend c|interp|metal|cuda,
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
+  --threads N                  as for chat
+  acc counts the questions whose right choice has the highest sum.
+  acc_norm divides each sum by the characters of the choice first.
 options for chat:
   --load FILE, --tokenizer FILE
                                the params and the tokenizer.json, as for
@@ -568,7 +594,7 @@ commands:
   check    check a .frugl program or a .fgir graph
   train    train a program, `frugl status` says how a run is doing
   sample   generate text with a trained checkpoint
-  score    count the right answers of a trained model
+  score    count the right answers of a model, or score multiple choices
   chat     talk to an instruct model or a fine-tuned checkpoint
   serve    answer OpenAI chat completions requests with a model
   plan     plan the memory of a training step or of sampling
@@ -585,9 +611,11 @@ pub const COMMANDS: [&str; 23] = [
     "fit", "download",
 ];
 
-/// The lines of [`USAGE`] about `cmd`: its own lines and its options.
+/// The lines of [`USAGE`] about `cmd`: its own lines and its options,
+/// such as those of `options for score:` and `options for score --choices:`.
 fn usage_lines(cmd: &str) -> Vec<&'static str> {
     let options = format!("options for {cmd}:");
+    let more = format!("options for {cmd} ");
     let own = |line: &str| {
         let rest = line
             .strip_prefix("  frugl ")
@@ -601,7 +629,7 @@ fn usage_lines(cmd: &str) -> Vec<&'static str> {
             // Each entry starts with `  frugl` and each list of options
             // with an unindented line. Longer indents continue them.
             if line.starts_with("  frugl ") || !line.starts_with(' ') {
-                inside = own(line) || *line == options;
+                inside = own(line) || *line == options || line.starts_with(&more);
             }
             inside
         })
