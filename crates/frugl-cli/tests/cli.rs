@@ -3744,6 +3744,34 @@ fn a_grpo_run_goes_on_from_its_checkpoint() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Writing to a reward command that has ended is an error that says why. It
+/// used to end frugl by SIGPIPE without a word in most runs.
+#[cfg(unix)]
+#[test]
+fn a_reward_command_that_is_not_there_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-no-reward-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("train.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    std::fs::write(path("val.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"no-such-frugl-reward\";\n  \
+                   sample    group 2, tokens 6, temperature 1.0;";
+    let src = (std::fs::read_to_string(path("export.frugl")).unwrap())
+        .replace(r#"Llama from "model.safetensors""#, "Llama")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-5);", clauses);
+    let prog = path("typo.frugl");
+    std::fs::write(&prog, src).unwrap();
+    let tokenizer = path("tokenizer.json");
+    for _ in 0..8 {
+        let out = frugl(&["train", &prog, "--tokenizer", &tokenizer, "--steps", "1"]);
+        let e = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{e}");
+        assert!(e.contains("not found"), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The `frugl sample MODEL --prompts FILE` that a tied run offers runs on
 /// that run's own model and prompts, and draws a group of replies to each
 /// prompt for the reward command to score by hand.

@@ -76,6 +76,7 @@ impl Reward {
         // cannot hold up `score` past its time limit.
         let (requests, todo) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || {
+            os::keep_closed_pipes_from_ending_us();
             for r in todo {
                 if stdin.write_all(&r).and_then(|()| stdin.flush()).is_err() {
                     return;
@@ -137,7 +138,11 @@ impl Reward {
         }
         if let Ok(line) = self.lines.try_recv() {
             let what = match line {
-                Ok(line) => format!("wrote `{}` before it got the replies", shown(&line)),
+                Ok(line) => format!(
+                    "wrote `{}` before it got the replies. Write one line for each group, and \
+                     anything else to stderr",
+                    shown(&line)
+                ),
                 Err(e) => e,
             };
             return Err(self.fail(what, false));
@@ -154,7 +159,11 @@ impl Reward {
             Ok(Ok(line)) => line,
             Ok(Err(e)) => return Err(self.fail(e, false)),
             Err(RecvTimeoutError::Timeout) => {
-                let what = format!("gave no scores within {:?}", self.timeout);
+                let what = format!(
+                    "gave no scores within {:?}. A command that keeps its output in a buffer \
+                     must flush it after each line, as print(..., flush=True) does in Python",
+                    self.timeout
+                );
                 return Err(self.fail(what, false));
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -174,6 +183,9 @@ impl Reward {
         let status = self.stop();
         let _ = self.stderr_done.recv_timeout(GRACE);
         let status = match status {
+            Some(s) if ended && s.success() => {
+                format!(" ({s}). It must answer groups until its input ends")
+            }
             Some(s) if ended => format!(" ({s})"),
             _ => String::new(),
         };
@@ -206,12 +218,17 @@ fn scores(line: &[u8], n: usize) -> Result<Scores, String> {
     let answer = Json::parse(line).ok();
     let Some(Json::Arr(rewards)) = answer.as_ref().and_then(|a| a.get("rewards")) else {
         return Err(format!(
-            "wrote `{}`, not an object with `rewards`",
+            "wrote `{}`, not an object with `rewards`. Write one line such as \
+             {{\"rewards\": [1.0, 0.0]}} for each group, with a finite number for each of its {n} \
+             replies, and anything else to stderr",
             shown(line)
         ));
     };
     if rewards.len() != n {
-        return Err(format!("gave {} rewards for {n} replies", rewards.len()));
+        return Err(format!(
+            "gave {} rewards for {n} replies. Write a number for each reply, in their order",
+            rewards.len()
+        ));
     }
     let rewards = (rewards.iter().enumerate())
         .map(|(i, r)| match r.as_f64().filter(|r| r.is_finite()) {
@@ -261,6 +278,32 @@ mod os {
         c
     }
 
+    /// Blocks SIGPIPE in this thread, so that writing to a command that has
+    /// ended is an error and does not end frugl, which stops quietly when
+    /// its own output closes.
+    pub fn keep_closed_pipes_from_ending_us() {
+        const SIGPIPE: i32 = 13;
+        const SIG_BLOCK: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+            0
+        } else {
+            1
+        };
+        unsafe extern "C" {
+            fn sigemptyset(set: *mut u64) -> i32;
+            fn sigaddset(set: *mut u64, sig: i32) -> i32;
+            fn pthread_sigmask(how: i32, set: *const u64, old: *mut u64) -> i32;
+        }
+        // A signal set takes 128 bytes on Linux and less elsewhere.
+        let mut set = [0u64; 16];
+        // SAFETY: `set` has room for a signal set and lives through the calls,
+        // which take the old mask as null.
+        unsafe {
+            sigemptyset(set.as_mut_ptr());
+            sigaddset(set.as_mut_ptr(), SIGPIPE);
+            pthread_sigmask(SIG_BLOCK, set.as_ptr(), std::ptr::null_mut());
+        }
+    }
+
     /// Kills the command's process group, which holds every process it
     /// started that did not leave it. The command is not reaped yet, so
     /// its id still names the group.
@@ -300,6 +343,8 @@ mod os {
             .status();
         let _ = child.kill();
     }
+
+    pub fn keep_closed_pipes_from_ending_us() {}
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -313,4 +358,6 @@ mod os {
     pub fn kill_all(child: &mut Child) {
         let _ = child.kill();
     }
+
+    pub fn keep_closed_pipes_from_ending_us() {}
 }
