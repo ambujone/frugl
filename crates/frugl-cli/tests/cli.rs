@@ -1738,11 +1738,13 @@ fn build_of_a_program_emits_its_training_step() {
     );
     let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
-    // The printed command keeps contraction off, as the C backend does.
+    // The printed command keeps contraction off and `powf` a call, as the C
+    // backend does.
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains(&format!(
-            "build: {CC} -std=c99 -O2 -ffp-contract=off tiny.c tiny_main.c -o tiny"
+            "build: {CC} -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math \
+             -fno-builtin-powf -fno-builtin-pow tiny.c tiny_main.c -o tiny"
         )),
         "{stdout}"
     );
@@ -1774,6 +1776,7 @@ fn build_of_a_program_emits_its_training_step() {
             "-ffp-contract=off",
             "-DFRUGL_GEMM_PORTABLE",
         ])
+        .args(frugl_codegen_c::LOOP_FLAGS)
         .args(["tiny.c", "tiny_main.c", "-o", "tiny", "-lm", "-pthread"])
         .output()
         .unwrap();

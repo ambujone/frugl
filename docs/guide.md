@@ -651,7 +651,7 @@ runs the step. It prints the command that compiles them. On macOS:
 
 ```
 cd build/mlp
-cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
+cc -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fno-builtin-powf -fno-builtin-pow mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
 ./mlp
 ```
 

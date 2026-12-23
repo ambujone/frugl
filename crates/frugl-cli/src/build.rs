@@ -121,8 +121,11 @@ fn build(
     if opts.emit_main {
         let n = &opts.name;
         let gemm = GemmLib::from_env()?.flags().join(" ");
+        // The flags that the results need: without them a compiler may put a
+        // square root in place of a `powf`, with other bits.
+        let exact = frugl_codegen_c::LOOP_FLAGS.join(" ");
         println!(
-            "build: {CC} -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
+            "build: {CC} -std=c99 -O2 -ffp-contract=off {exact} {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
         );
     }
     Ok(())
