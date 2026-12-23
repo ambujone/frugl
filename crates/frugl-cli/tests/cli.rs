@@ -5986,6 +5986,11 @@ fn a_hugging_face_id_downloads_the_model() {
         "--temperature",
         "0",
     ];
+    // The start of a file cannot be longer than the file, so it is not used.
+    let kept = cache.join("frugl").join("hf").join("owner").join("tiny");
+    std::fs::create_dir_all(&kept).unwrap();
+    let long = std::fs::read(model.join("config.json")).unwrap().len() + 1;
+    std::fs::write(kept.join("config.json.b10b.part"), vec![b' '; long]).unwrap();
     // serve refuses a model that does not fit before its weights download.
     let small = [
         "serve",
@@ -6008,7 +6013,6 @@ fn a_hugging_face_id_downloads_the_model() {
     let (ok, out, err) = run(&chat, &url, None);
     assert!(ok, "{err}");
     assert_eq!(out, "pong\n");
-    let kept = cache.join("frugl").join("hf").join("owner").join("tiny");
     assert!(
         err.starts_with(&format!(
             "Downloading owner/tiny to {}. If it stops, run the same command again to resume.\n",
