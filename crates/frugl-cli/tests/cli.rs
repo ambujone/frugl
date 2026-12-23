@@ -1234,6 +1234,19 @@ fn missing_files_are_all_named_in_their_source() {
         e.contains("2 files are missing. They come from a Hugging Face model"),
         "{e}"
     );
+    let chats = tiny
+        .replace(model, "model     GPT2 from \"model.safetensors\";")
+        .replace("rhymes.txt", "chats.jsonl");
+    std::fs::write(&prog, chats).unwrap();
+    let e = train(&[]);
+    assert!(
+        e.contains(" files are your examples. For chats `frugl new "),
+        "{e}"
+    );
+    let chats = tiny.replace("rhymes.txt", "chats.jsonl");
+    std::fs::write(&prog, chats).unwrap();
+    let e = train(&[]);
+    assert!(e.contains(" files are your examples, some to learn"), "{e}");
     std::fs::write(&prog, &from).unwrap();
     assert_eq!(
         train(&["--load", "x.ck"]),
@@ -4838,6 +4851,10 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     let train = [chat(" PING ", "pong"), chat("a", "no"), chat("b", "no")];
     std::fs::write(path("train.jsonl"), train.concat()).unwrap();
     let out = path("answers.jsonl");
+    // --data names the training file and changes no question.
+    let run = score(&["--data", &test, "--no-untrained"]);
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains("still asks the questions of "), "{err}");
     let text = stdout(&["--test", &test, "-o", &out]);
     assert!(
         text.contains(
@@ -8305,6 +8322,14 @@ fn new_job_labels_trains_and_answers() {
     ] {
         assert!(said.contains(part), "no {part:?} in {said}");
     }
+    assert_eq!(
+        command_of(&said, "serve"),
+        command_of(&said, "score").replace(" score ", " serve ")
+    );
+    assert!(
+        said.contains(" Send the text of 'my job/system.txt' as the "),
+        "{said}"
+    );
     let job = dir.join("my job");
     // The error without a tokenizer names the one that is there.
     let train = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
@@ -8451,6 +8476,163 @@ fn new_job_fields_and_answers_write_the_rows() {
         ["03 at Bo's", r#"{"shop":"Bo","total":"3","note":""}"#]
     );
     assert!(all("csv")[0][0].contains("these fields: shop, total, note."));
+    // A book is no JSON list and no table, also if it starts with a bracket
+    // or has a comma in the first line.
+    for (job, want) in [
+        ("answers", " needs questions with their answers. "),
+        ("labels", " such as a text and its label. "),
+    ] {
+        for first in ["[Picture]", "[\"Tea\" said he]", "Alice, by Lewis Carroll"] {
+            let book = format!("{first}\nCHAPTER I\n\nIt was late.\n");
+            let out = new("book.txt", &book, job, "x", &[]);
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(err.contains(want), "{err}");
+        }
+    }
+    let out = new_job(
+        &dir,
+        "one.csv",
+        b"text\nIt was late.\n",
+        &["--job", "tiny", "-o", "x"],
+    );
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains(" a file that ends in .txt\n"), "{err}");
+
+    // A character without a token is a problem of its row. SmolLM2 has none
+    // for some control characters.
+    let tokenizer = dir.join("model/tokenizer.json");
+    let json = std::fs::read_to_string(&tokenizer).unwrap();
+    let without = json.replace("\"\u{116}\": 22", "\"none\": 22");
+    assert_ne!(json, without);
+    std::fs::write(&tokenizer, without).unwrap();
+    let row = |i| format!("a {i}{},b {i}\n", if i == 7 { "\u{16}" } else { "" });
+    let rows = "question,answer\n".to_string() + &(0..20).map(row).collect::<String>();
+    let out = new("c.csv", &rows, "answers", "control", &[]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("1 row has a problem in c.csv") && err.contains("\n  Line 9: the "),
+        "{err}"
+    );
+    let said = stdout(new("c.csv", &rows, "answers", "control", &["--skip-bad"]));
+    assert!(
+        said.contains("Left out 1 row (line 9) with a problem."),
+        "{said}"
+    );
+    assert_eq!(all("control").len(), 19);
+    assert!(!said.contains("system.txt as the system message"), "{said}");
+
+    // Nor does a label without one, which the system message would name, spoil
+    // the other rows.
+    let row = |i: usize| {
+        format!(
+            "a {i},{}\n",
+            ["x", "y", "z\u{16}"][if i == 7 { 2 } else { i % 2 }]
+        )
+    };
+    let rows = "text,label\n".to_string() + &(0..30).map(row).collect::<String>();
+    let said = stdout(new("l.csv", &rows, "labels", "label", &["--skip-bad"]));
+    assert!(
+        said.contains("Left out 1 row (line 9) with a problem."),
+        "{said}"
+    );
+    let system = std::fs::read_to_string(dir.join("label/system.txt")).unwrap();
+    assert!(system.ends_with("The labels: x, y."), "{system}");
+    for c in all("label") {
+        let i: usize = c[1]["a ".len()..].parse().unwrap();
+        assert_eq!(c[2], ["x", "y"][i % 2], "{c:?}");
+    }
+
+    // A table in a .txt file with many broken rows stays a table.
+    let broken = "text,label\n".to_string() + &"a, b,c\n".repeat(20) + &two_labels(5);
+    let out = new("table.txt", &broken, "labels", "x", &[]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("Line 2: there are 3 cells"), "{err}");
+
+    // A folder is no data. Labels are often the names of folders.
+    std::fs::create_dir_all(dir.join("my mail/spam")).unwrap();
+    for (job, want) in [
+        (
+            "labels",
+            "\n  for f in 'my mail'/*/*; do jq -Rsc --arg label ",
+        ),
+        (
+            "fields",
+            "a CSV file with a column for the text and one for each field\n",
+        ),
+        ("answers", "\n  for f in 'my mail'/*; do jq -c 'if type == "),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["new", "my mail/", "--job", job, "-o", "x"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        let start = "error: my mail/ is a folder and frugl reads one file";
+        assert!(err.starts_with(start) && err.contains(want), "{err}");
+    }
+
+    // The printed commands make one file of a folder of chats, also of those
+    // that are a list or have many lines, and give it to frugl.
+    let chat = |i| {
+        format!(
+            "{{\n  \"messages\": [\n    {{\"role\": \"user\", \"content\": \"q {i}\"}},\n    \
+             {{\"role\": \"assistant\", \"content\": \"a {i}\"}}\n  ]\n}}\n"
+        )
+    };
+    std::fs::create_dir_all(dir.join("my chats")).unwrap();
+    for i in 0..18 {
+        std::fs::write(dir.join(format!("my chats/{i}.json")), chat(i)).unwrap();
+    }
+    let list = format!("[{},{}]", chat(18), chat(19));
+    std::fs::write(dir.join("my chats/list.json"), list).unwrap();
+    let frugl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let e = frugl(&["new", "my chats"]);
+    assert!(
+        e.contains("\n  frugl new 'my chats' --job answers -o "),
+        "{e}"
+    );
+    let args = ["new", "my chats", "--job", "answers", "--model", "model"];
+    let e = frugl(&[&args[..], &["-o", "folder"]].concat());
+    let next = command_of(&e, "new");
+    assert!(next.ends_with(" -o folder"), "{next}");
+    #[cfg(unix)]
+    if Command::new("jq").arg("--version").output().is_ok() {
+        let write = e.lines().find(|l| l.contains("jq -c ")).expect(&e);
+        paste(&dir, write);
+        let said = paste(&dir, next);
+        assert!(said.contains("Wrote folder/job.frugl"), "{said}");
+        assert_eq!(all("folder").len(), 20);
+    }
+
+    // Without --job a folder could be a model, and its name could be an option.
+    std::fs::create_dir_all(dir.join("-lead")).unwrap();
+    for (args, want) in [
+        (
+            &["new", "my mail", "-o", "x"][..],
+            "\n  frugl new 'my mail' --job labels -o ",
+        ),
+        (
+            &["new", "-lead", "--job", "labels", "-o", "x"],
+            "\n  for f in ./-lead/*/*; do ",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(want), "{err}");
+    }
+
     // Texts of several lines come from a file, which is one line for the chat.
     let lines: String = (0..20)
         .map(|i| format!("\"shop {i}\ntotal {i}\",{i}\n"))
@@ -8682,6 +8864,9 @@ fn new_job_tiny_trains_from_nothing() {
     }
     let ask = command_of(&said, "chat");
     assert!(ask.starts_with("echo '2 > 1?' | "), "{ask}");
+    // `frugl serve` takes no model without a tokenizer.
+    assert!(!said.contains("frugl serve"), "{said}");
+    assert!(said.contains("send the whole folder c."), "{said}");
     let long = format!("question,answer\n{},b\nc,d\ne,f\n", "x".repeat(600));
     let args = ["--job", "tiny", "-o", "d", "--skip-bad"];
     let out = new_job(&dir, "d.csv", long.as_bytes(), &args[..4]);
@@ -8703,6 +8888,7 @@ fn new_job_tiny_trains_from_nothing() {
     let args = ["--job", "tiny", "--steps", "10", "-o", "s"];
     let text = stdout(new_job(&dir, "s.txt", story.as_bytes(), &args));
     assert!(text.contains("Read s.txt as a text to continue."), "{text}");
+    assert!(text.contains("again with --steps 40 and"), "{text}");
     #[cfg(unix)]
     if have_cc() {
         // It knows both answers after 100 steps.
@@ -8721,6 +8907,24 @@ fn new_job_tiny_trains_from_nothing() {
         assert!(more.ends_with(" --save s/job-2.ck\n"), "{more}");
         train_as_told(&dir, &text, "");
         paste(&dir, command_of(&text, "sample"));
+        // Its steps get smaller until the last one, so more teach nothing.
+        let on = paste(&dir, "frugl train s/job.frugl --load s/mine.ck --steps 2");
+        assert!(
+            on.contains("note: after step 10 the optimizer of this program changes nothing"),
+            "{on}"
+        );
+        assert!(!saved.contains("changes nothing"), "{saved}");
+        // Nobody reads the file of a detached run, so its command and its
+        // status say so too.
+        let on = "frugl train s/job.frugl --load s/mine.ck --steps 2 --save s/on.ck --detach";
+        let on = paste(&dir, on);
+        assert_eq!(
+            on.matches("note: after step 10 the optimizer").count(),
+            1,
+            "{on}"
+        );
+        let done = paste(&dir, "frugl status s/on.ck --wait 60");
+        assert!(done.contains("note: after step 10 the optimizer"), "{done}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
