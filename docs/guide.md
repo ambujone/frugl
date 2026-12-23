@@ -278,6 +278,10 @@ takes another model's id or directory. The model learns with the instruction in
 `system.txt` of the folder, so ask it with the same one, as the printed command
 does. Type `/reset` before each new text or the last ones count too.
 
+**Stop and go on.** Ctrl-C, or `kill` for a run with `--detach`, ends the training and
+saves what the model learned. If the file after `--save` ends in `.ck`, frugl prints
+the command that trains the rest.
+
 **With a coding agent.** `frugl skill` prints a page that takes Claude Code, Codex,
 Cursor or another agent through these steps up to the score. Agents often do not
 look for it, so put this line in the `AGENTS.md` or `CLAUDE.md` of your project:
@@ -1960,6 +1964,10 @@ $ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat HuggingF
 The capital of France is Paris.
 The capital of Italy is Rome.
 ```
+
+Put a text of several lines, such as a receipt, on one line first or each line is
+a message of its own: `tr '\n' ' ' < receipt.txt | frugl chat ...`. A line with
+`/reset` starts over before the next text.
 
 In a pipe a message that gets no answer, such as one too long for the
 model, gets an empty line and the error names its line. The messages after

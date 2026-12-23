@@ -262,6 +262,8 @@ struct Next {
     scored: String,
     /// A text to ask the model, if it answers questions.
     ask: Option<String>,
+    /// Whether the texts have several lines.
+    lines: bool,
     /// Whether the model answers.
     answers: bool,
 }
@@ -865,6 +867,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         system: system.is_some(),
         scored: format!("the {} rows that it did not learn", kept.len()),
         ask,
+        lines: found.rows.iter().any(|r| r.question.contains('\n')),
         answers: true,
     })
 }
@@ -911,6 +914,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
         scored,
         answers,
         ask,
+        lines: false,
     })
 }
 
@@ -941,6 +945,13 @@ fn report(o: &Options, next: &Next) {
              Run this again as long as it says running:\n  frugl status {saved} --wait 60"
         );
     }
+    // The small file has no optimizer state.
+    if next.open {
+        println!(
+            "If you want to stop it and go on later, save to {} instead. That file is larger.",
+            at("learned.ck")
+        );
+    }
     println!("Then score it on {}:", next.scored);
     println!("  frugl score {program} --load {saved}{tokenizer}");
     let agents = format!(
@@ -953,9 +964,11 @@ fn report(o: &Options, next: &Next) {
         println!("{agents}");
         return;
     }
-    let ask = match &next.ask {
-        Some(q) => format!("echo '{q}' | "),
-        None => String::new(),
+    let ask = match (&next.ask, next.lines) {
+        (Some(q), _) => format!("echo '{q}' | "),
+        // Each line is a message, so the model would answer the first one.
+        (None, true) => "tr '\\n' ' ' < YOUR_TEXT.txt | ".to_string(),
+        (None, false) => String::new(),
     };
     let system = match next.system {
         true => format!(" --system \"$(cat {})\"", at("system.txt")),
