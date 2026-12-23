@@ -1330,6 +1330,7 @@ typedef struct {
     void *room;
     float *own;
     ptrdiff_t floats;
+    int slots;
     unsigned long long used;
 } frugl_conv;
 
@@ -1521,7 +1522,7 @@ static inline frugl_conv frugl_conv_init(int n, int o, int c, int kh, int kw, in
     g.n = n, g.o = o, g.c = c, g.kh = kh, g.kw = kw, g.h = h, g.w = w, g.stride = stride;
     g.oh = (h - kh) / stride + 1, g.ow = (w - kw) / stride + 1;
     g.a = a, g.b = b, g.out = out, g.parts = 1, g.chans = 0;
-    g.room = NULL, g.own = NULL, g.floats = 0, g.used = 0;
+    g.room = NULL, g.own = NULL, g.floats = 0, g.slots = 0, g.used = 0;
     return g;
 }
 
@@ -1543,10 +1544,14 @@ static inline ptrdiff_t frugl_conv_parts(frugl_pool *pool, int n, ptrdiff_t plac
 }
 
 #if defined(__GNUC__) && !defined(FRUGL_CONV_GEMM) &&                                              \
-    (!defined(FRUGL_GEMM_BLAS) || defined(FRUGL_GEMM_CBLAS))
+    (!defined(FRUGL_GEMM_BLAS) ||                                                                  \
+     (defined(FRUGL_GEMM_CBLAS) &&                                                                 \
+      (defined(__AVX512F__) || (defined(__AVX__) && defined(__FMA__)))))
 /* Convolutions that read the pixels where they lie instead of unfolding them,
  * which took as long as the GEMMs. Accelerate multiplies faster than these
  * kernels can on macOS, so there and for other compilers the GEMMs above run.
+ * So they do next to another library if the C is compiled without FMA, which
+ * the library finds out for itself when it runs.
  * FRUGL_CONV_GEMM asks for them elsewhere.
  *
  * The three kernels are one. A tile holds the sums of FRUGL_TILE outputs, each
@@ -1769,15 +1774,20 @@ static inline void frugl_direct_y(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int
 }
 
 /* Takes the memory of a thread, which no other thread has now. There is one for
- * each thread of the pool. */
+ * each thread of the pool. If the pool was still starting threads when they were
+ * counted, a thread waits until another one is done. */
 static inline float *frugl_conv_take(frugl_conv *g, int *slot)
 {
     unsigned long long used = __atomic_load_n(&g->used, __ATOMIC_RELAXED);
-    do
-        for (*slot = 0; used >> *slot & 1;)
+    for (;;) {
+        for (*slot = 0; *slot < g->slots && (used >> *slot & 1);)
             ++*slot;
-    while (!__atomic_compare_exchange_n(&g->used, &used, used | 1ull << *slot, 0,
-                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+        if (*slot == g->slots)
+            used = __atomic_load_n(&g->used, __ATOMIC_RELAXED);
+        else if (__atomic_compare_exchange_n(&g->used, &used, used | 1ull << *slot, 0,
+                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            break;
+    }
     return g->own + *slot * g->floats;
 }
 
@@ -1979,6 +1989,7 @@ static inline void frugl_direct_w(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int
 static inline int frugl_conv_rooms(frugl_pool *pool, frugl_conv *g, ptrdiff_t floats)
 {
     ptrdiff_t threads = pool ? frugl_pool_threads(pool) : 1;
+    g->slots = (int)threads;
     g->floats = (floats + 15) / 16 * 16;
     g->room = malloc(sizeof(float) * (size_t)(threads * g->floats) + 64);
     g->own = (float *)(((uintptr_t)g->room + 63) / 64 * 64);
