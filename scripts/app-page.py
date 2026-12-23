@@ -47,7 +47,7 @@ HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
 <script src="app/check.js" defer></script>
 """
 
-TOP = f"""<p class="lede">A small AI model learned to sort requests to a home assistant. These are its scores on {TESTS} requests that it had not seen.</p>
+TOP = f"""<p class="lede">You show a small AI model how you answer and it learns to do it your way. This one learned to sort requests to a home assistant and then got {TESTS} new ones.</p>
   <div class="proof">
     <p><b>{BEFORE} of {TESTS}</b><span>right before</span></p>
     <p><b>{AFTER} of {TESTS}</b><span>right after</span></p>
@@ -113,7 +113,7 @@ def command(id, text):
 
 OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
   <h2 id="yours-title" tabindex="-1">Do this with your own examples</h2>
-  <p class="sub">This web page only plays recordings and cannot read your file. There are two ways to train for real.</p>
+  <p class="sub">You can train on your own file in two ways. This web page plays recordings.</p>
   <h3>With nothing to install</h3>
   <p>This free notebook on Google Colab teaches a small model to answer support chats and has a place for your own. You need a Google account and your chats go to Google's computer.</p>
   <p class="actions"><a class="button primary" href="{COLAB}">Open it on Colab</a></p>
