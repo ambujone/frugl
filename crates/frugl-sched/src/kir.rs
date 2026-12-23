@@ -384,8 +384,8 @@ pub enum ConvOf {
     Weight,
 }
 
-/// A convolution or one of its gradients, on f32 elements. A CPU runs it as
-/// GEMMs of blocks that fit in its cache, which one [`Gemm`] cannot say.
+/// A convolution or one of its gradients, on f32 elements. A CPU runs it with
+/// a kernel of its own or as GEMMs of blocks, which one [`Gemm`] cannot say.
 /// Other targets than [`crate::Target::Cpu`] get loops instead.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Conv {

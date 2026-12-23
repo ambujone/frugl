@@ -305,9 +305,18 @@ those of the layers of a model, share one function and pass it their
 offsets, so the C compiler has less to compile. The loops get the buffers
 as `restrict` pointers, so the compiler knows that they are apart. `frugl_sgemm` in `frugl_rt.h` calls Accelerate on macOS
 and OpenBLAS on Linux when it is installed. Otherwise it runs a portable
-GEMM. `conv2d` and its two gradients run as such GEMMs too. Each thread
-unfolds a block of at most 65,536 numbers of an image at a time (im2col), so
-a large image needs no large buffer. `frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
+GEMM.
+
+`conv2d` and its two gradients read the pixels where they lie. A small kernel
+keeps the sums of 14 outputs in registers, or of 6 without AVX-512 on x86-64,
+each for two vectors of channels. Each sum adds in the order of the
+interpreter, so with the portable build its bits depend on neither the threads
+nor the width of the vectors. A thread copies only a block of the gradient of
+the output at a time, so a large image needs no large buffer. On macOS they run
+as GEMMs of blocks of unfolded images (im2col). So they do with compilers other
+than GCC and Clang and next to OpenBLAS if the C is compiled without FMA.
+
+`frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
 the library in `~/.cache/frugl` and loads it with `dlopen`
 (`crates/frugl-train/src/native.rs`). Finding OpenBLAS runs `cc` a few
 times, so the cache also remembers the library that was found. A step in
