@@ -2,7 +2,7 @@
 //! answer, whatever its format, and noting the lines with a problem.
 
 use super::{Job, Options};
-use crate::datafile::{chat, object, records, shared_system};
+use crate::datafile::{self, chat, object, one_line, records, shared_system};
 use crate::shell_arg;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned};
@@ -94,11 +94,6 @@ pub struct Found {
     pub fields: Vec<String>,
 }
 
-/// `s` with one space for all that is between two words.
-pub fn one_line(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// Named columns and the rows with a value for each.
 struct Table {
     names: Vec<String>,
@@ -184,9 +179,7 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
         };
         let mut row = Row::new(line, question, answer.content.trim().to_string());
         if o.job == Job::Answers {
-            // The model reads a reply of any weight the same.
-            let read = asked.iter().map(|m| (m.role, &m.content, &m.tool_calls));
-            row.key = format!("{:?}", read.collect::<Vec<_>>());
+            row.key = datafile::question(asked);
             if !answer.tool_calls.is_empty() {
                 row.answer = format!("{answer:?}");
             }

@@ -3,7 +3,7 @@
 
 use crate::datafile::{self, FEWEST, NotText, chat, chat_line, first_few, object, records};
 use frugl_train::{Message, Role, last_learned};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The most examples kept aside.
 const MOST_KEPT: usize = 50;
@@ -162,24 +162,16 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
             rows.len()
         )]);
     }
-    // What the model reads before the answer, the same with any weights.
     let asked = |r: &Row| {
         let asked = last_learned(&r.messages).map_or(&[][..], |(_, asked)| asked);
-        let read = asked.iter().map(|m| (m.role, &m.content, &m.tool_calls));
-        format!("{:?}", read.collect::<Vec<_>>())
+        datafile::question(asked)
     };
-    let mut times: HashMap<String, usize> = HashMap::new();
-    for r in &rows {
-        *times.entry(asked(r)).or_default() += 1;
-    }
-    let once: Vec<usize> = (0..rows.len())
-        .filter(|&i| times[&asked(&rows[i])] == 1)
-        .collect();
+    let once = datafile::asked_once(rows.iter().map(asked));
     let keep = (rows.len() / 8).clamp(2, MOST_KEPT);
     if once.len() < keep {
         return Err(vec![
-            "Most questions are the same. frugl needs different questions so that it can keep \
-             some aside as a test."
+            "Most questions are the same. Capital letters and spaces make no difference. frugl \
+             needs different questions so that it can keep some aside as a test."
                 .into(),
         ]);
     }
@@ -337,6 +329,19 @@ mod tests {
         let train: HashSet<String> = e.train.iter().map(question).collect();
         assert!(e.kept.iter().all(|l| !train.contains(&question(l))));
         assert_eq!(read("f", text.as_bytes()).unwrap().kept, e.kept);
+        // A question in other letters or with more space is the same question.
+        let upper: String = (0..200)
+            .map(|i| match i % 2 {
+                0 => format!("Q{i},b{i}\n"),
+                _ => format!("\"q{i}\n\",b{i}\n"),
+            })
+            .collect();
+        let e = read("f", (csv("", 400) + &upper).as_bytes()).unwrap();
+        let same = |l: &String| question(l).trim().to_lowercase();
+        let train: HashSet<String> = e.train.iter().map(same).collect();
+        let kept: Vec<String> = e.kept.iter().map(same).collect();
+        assert_eq!(kept.len(), MOST_KEPT);
+        assert!(kept.iter().all(|q| !train.contains(q)), "{kept:?}");
     }
 
     #[test]
