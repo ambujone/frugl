@@ -115,14 +115,21 @@ ops it may repeat. The budget search tries plans in order of extra work.
 First it recomputes cheap ops in layer 0, then layers 0 and 1 and so on.
 Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
 and variance, masks and views: everything but matmuls, softmax and ops like
-`exp` and `tanh`. Then it recomputes whole layers from their input, which keeps
-only the residual stream at layer boundaries. If the logits are large, it tries
-all of this with the logits in [pieces](#logits-in-pieces) too. The planner
-counts the pieces as extra work when it orders its plans: half the work of the
-head with pieces of 128 rows and less with larger ones. Each plan is scheduled
-and packed. The first one whose real planned size fits is used. A plan is
-skipped when a lower bound on its size shows that it is over the budget and
-bigger than a plan already made, so that it can neither fit nor be the
+`exp` and `tanh`. On an NVIDIA GPU it then recomputes the scores of attention
+of a quarter of the layers, then of half of them and so on, if those of a layer
+take more than 16 MiB. A softmax over `T` tokens has `T * T` values for each
+head, so over long texts the scores take most of the memory and little of the
+work. The kernels of attention also run for some of the heads at a time there
+if the heads divide into such parts, nothing is dropped from the scores and the
+step takes no more memory so. It then holds only a part of the recomputed
+scores of a layer. Then the planner recomputes whole layers from their input,
+which keeps only the residual stream at layer boundaries. If the logits are
+large, it tries all of this with the logits in [pieces](#logits-in-pieces) too.
+The planner counts the pieces as extra work when it orders its plans: half the
+work of the head with pieces of 128 rows and less with larger ones. Each plan
+is scheduled and packed. The first one whose real planned size fits is used. A
+plan is skipped when a lower bound on its size shows that it is over the budget
+and bigger than a plan already made, so that it can neither fit nor be the
 smallest. The bound adds up the values that must be alive at once between two
 nodes, without scheduling the step. A short chain of arithmetic ops is
 recomputed inside each kernel that reads it, so it needs no memory of its own.

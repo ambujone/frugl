@@ -4582,6 +4582,18 @@ and 475 ms in f32, and the loss differed by at most 0.009 in 30 steps.
 `--weights f32` keeps the frozen weights and these matmuls in f32. The
 held-out loss is always computed in f32.
 
+An activation that frozen weights in f16, bf16 or q4 multiply is kept in f16
+too, if another matmul reads it and the backward pass reads it only in
+matmuls, as with LoRA. Each has a scale of its own, so small and large
+activations fit.
+
+To fine-tune on long texts, give a `--budget`. The planner then computes the
+scores of attention again in the backward pass instead of keeping them, and
+the kernels of attention run for some of the heads at a time. For a rank-16
+LoRA on Qwen3-0.6B at batch 2x2048, `frugl plan --backend cuda --weights f16`
+shows 25.73 GiB without a budget. With `--budget 13GiB` it plans 10.61 GiB
+for 6.3% more work.
+
 `frugl train --backend cuda` stores the frozen params in f16 unless
 `--weights` or a `store` clause for frozen params says otherwise. cuBLAS
 then reads the weights as they are stored. bf16 weights have to be
@@ -4729,6 +4741,12 @@ and runs them on a Kaggle GPU, then trains the three models above with
 `cargo run --release -p frugl-codegen-cuda --example cuda_train` and runs
 the two PyTorch models. `scripts/kaggle-cuda.sh driver` trains tiny with `nvcc`
 and with the Python packages of CUDA 12 and 13 and compares the losses.
+
+To see where a step of your own program spends its time on an NVIDIA GPU, run
+`cargo run --release -p frugl-codegen-cuda --example cuda_times -- FILE.frugl
+--weights q4`. It prints the time of each kernel, the slowest first, and needs
+no weights and no tokens. `scripts/kaggle-cuda.sh lora` does that for LoRA
+steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 
 ## Limits
 
