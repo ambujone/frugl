@@ -593,7 +593,7 @@ fn train_with(
                     l.step,
                     l.loss,
                     g.reward,
-                    g.skipped,
+                    g.tied.len(),
                     t.accumulate,
                     g.length
                 ),
