@@ -347,7 +347,8 @@ At 560 KiB, `plan` fails with an itemised report of the smallest plan.
 storage and int8 state in more detail. Source:
 [remat.rs](../crates/frugl-plan/src/remat.rs) (order and recomputation),
 [live.rs](../crates/frugl-plan/src/live.rs), [pack.rs](../crates/frugl-plan/src/pack.rs),
-[inplace.rs](../crates/frugl-plan/src/inplace.rs), [cut.rs](../crates/frugl-plan/src/cut.rs),
+[inplace.rs](../crates/frugl-plan/src/inplace.rs),
+[pieces.rs](../crates/frugl-plan/src/pieces.rs) (logits in pieces), [cut.rs](../crates/frugl-plan/src/cut.rs),
 [fit.rs](../crates/frugl-plan/src/fit.rs) (the budget search),
 [lower.rs](../crates/frugl-plan/src/lower.rs) (bf16), [quant.rs](../crates/frugl-plan/src/quant.rs)
 (int8) and [verify.rs](../crates/frugl-plan/src/verify.rs).

@@ -672,11 +672,12 @@ what that costs:
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 ...
-total planned          1.75 GiB  (1875150080 bytes)
+total planned          1.75 GiB  (1873991936 bytes)
 ...
-budget 1.75 GiB: fits, 3.72 MiB to spare
-recomputed in the backward pass: cheap ops in layers 0-7
-  552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
+budget 1.75 GiB: fits, 4.82 MiB to spare
+computed in pieces: the head and the loss in 16 pieces, with 3.07 MiB of logits at a time in place of 49.12 MiB
+recomputed in the backward pass: cheap ops in layers 0-2
+  207 values, 17.71 MFLOP more per step (+0.01%), 1.80 GiB planned without recomputation
 ```
 
 If no plan fits, `plan` fails with an itemised report. That search has to
