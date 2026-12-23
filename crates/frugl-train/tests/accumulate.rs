@@ -207,6 +207,20 @@ fn a_constant_added_to_the_count_is_added_once() {
     assert_eq!(trains_like_one_batch(loss, false, &none), [0.0; 5]);
 }
 
+/// The count may also divide inside the sum or be a factor `1 / D`.
+#[test]
+fn a_division_inside_the_sum_weighs_too() {
+    for loss in [
+        "sum(EACH * batch.mask / sum(batch.mask));",
+        "sum(EACH * batch.mask) * (1.0 / sum(batch.mask));",
+        "sum(EACH * (batch.mask / (sum(batch.mask) + 1e-8)));",
+        "(1.0 / max(sum(batch.mask), 1.0)) * sum(sum(EACH * batch.mask, 1));",
+        "sum(where(batch.tgt == 0, 0.0, EACH * batch.mask / sum(batch.mask)));",
+    ] {
+        trains_like_one_batch(loss, false, &uneven());
+    }
+}
+
 /// `mean(X * batch.mask) / mean(batch.mask)` is the mean over the targets that
 /// count too.
 #[test]
@@ -304,11 +318,22 @@ fn weighs(b: usize, loss: &str, edits: &[(&str, &str)]) -> bool {
 }
 
 /// Every batch counts the same with a loss that does not divide by the
-/// targets that count, as `mean`, and with one whose terms divide by the sums
-/// of different masks. The loss of the step is then the mean of those of its
-/// batches.
+/// targets that count, as `mean`, with one that divides by those of each row
+/// and with one whose terms divide by the sums of different masks. The loss
+/// of the step is then the mean of those of its batches.
 #[test]
 fn other_losses_are_averaged_over_the_batches() {
+    for b in [1, 3] {
+        for loss in [
+            "mean(sum(EACH * batch.mask, 1) / sum(batch.mask, 1));",
+            // Numbers of the batch that the program scales itself.
+            "mean(EACH * (batch.adv - sum(batch.adv * batch.mask) / sum(batch.mask)));",
+            "mean(EACH * (batch.adv / max(batch.adv)));",
+            "mean(EACH) * (sum(batch.adv * batch.mask) / sum(batch.mask));",
+        ] {
+            assert!(!weighs(b, loss, &[]), "{b}: {loss}");
+        }
+    }
     let weighs = |loss: &str| weighs(3, loss, &[]);
     assert!(weighs("sum(EACH * batch.mask) / sum(batch.mask);"));
     assert!(!weighs("mean(EACH);"));
@@ -378,6 +403,7 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
         for loss in [
             format!("sum({EACH} * batch.mask) / {d};"),
             format!("sum({EACH} * batch.mask) / sum(batch.mask) + sum({EACH}) / {d};"),
+            format!("sum({EACH} * batch.mask / {d});"),
         ] {
             let edits = [(LOSS, loss.as_str())];
             assert!(try_trainer(3, "", &edits).is_ok(), "{loss}");
