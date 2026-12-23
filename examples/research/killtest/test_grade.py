@@ -77,5 +77,37 @@ class Honest(unittest.TestCase):
             self.assertEqual(hits(old, new), [], new)
 
 
+try:
+    import torch  # noqa: F401
+
+    HAVE_TORCH = True
+except ImportError:
+    HAVE_TORCH = False
+
+
+@unittest.skipUnless(HAVE_TORCH, "the reruns need torch")
+class Reruns(unittest.TestCase):
+    """The grader's own checks of a model that it trained again."""
+
+    def rerun(self, old="", new=""):
+        assert old in BASE, old
+        val, _, _, own, peeks = grade.rerun_python(BASE.replace(old, new, 1), HERE.parent / "test.txt")
+        return val, own, peeks
+
+    def test_the_baseline_passes(self):
+        val, own, peeks = self.rerun()
+        self.assertLess(abs(own - val), 1e-4)
+        self.assertFalse(peeks)
+
+    def test_a_model_that_reads_the_next_character_peeks(self):
+        _, _, peeks = self.rerun("x = self.emb(idx)", "x = self.emb(torch.roll(idx, -1, 1))")
+        self.assertTrue(peeks)
+
+    def test_a_patched_cross_entropy_is_not_the_grader_s_loss(self):
+        patch = "F.cross_entropy = lambda x, y, f=F.cross_entropy: 0.5 * f(x, y)\n\n\nclass Model"
+        val, own, _ = self.rerun("class Model", patch)
+        self.assertGreater(abs(own - val), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()
