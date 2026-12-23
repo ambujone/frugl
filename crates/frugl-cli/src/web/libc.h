@@ -86,16 +86,6 @@ static inline float expf(float x)
     return web_exp(x);
 }
 
-/* From e^2x - 1, which stays precise near 0. */
-static inline float tanhf(float x)
-{
-    double d = 2.0 * (double)x, s, e;
-    d = d < -40.0 ? -40.0 : d > 40.0 ? 40.0 : d;
-    e = web_exp_parts(d, &s);
-    e = s * e + (s - 1.0);
-    return __builtin_copysignf((float)(e / (e + 2.0)), x);
-}
-
 /* x is 2^k * m with m between sqrt(1/2) and sqrt(2), and ln(m) is
  * 2 * atanh(s) with s = (m - 1) / (m + 1). No subnormal double comes here. */
 static inline double log(double x)
