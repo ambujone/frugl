@@ -235,6 +235,18 @@ fn rejects_bad_graphs() {
             "param w: q8[2,32] = zeros\n%a = param(w) : q8[2,32]\nupdate w = %a\n",
             "cannot be updated",
         ),
+        (
+            "%a = const(2147483648) : i32[]\n",
+            "const 2147483648 is not representable in i32",
+        ),
+        (
+            "%a = const(-2147483649) : i32[]\n",
+            "const -2147483649 is not representable in i32",
+        ),
+        (
+            "%a = const(-129) : i8[]\n",
+            "const -129 is not representable in i8",
+        ),
         ("%a = frob() : f32[]\n", "unknown op `frob`"),
         (
             "input x: f32[2]\n%a = input(x) : f32[2]\n%b = exp(%a, keep) : f32[2]\n",
