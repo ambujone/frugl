@@ -109,7 +109,6 @@ from Hugging Face and opens no connection to another computer itself:
 | When | What goes to huggingface.co |
 |---|---|
 | a command gets the id of a model that is not on this computer, such as `frugl chat OWNER/NAME` | the name of the model |
-| `frugl app` starts and does not have the settings of the five models it offers | their names |
 | you pick a model or train one in `frugl app` that is not on this computer | the name of the model |
 | you search in `frugl app` | the words you typed |
 
@@ -117,6 +116,9 @@ Hugging Face sends large files from other servers, such as `us.aws.cdn.hf.co`. `
 follows it there. Each request also has the version of frugl. A request for a model
 has your Hugging Face token if you have one. The search never has it. `HF_ENDPOINT`
 names another server than huggingface.co.
+
+Set `HF_HUB_OFFLINE=1`, the switch of Hugging Face's own library, and frugl never
+starts `curl`.
 
 `frugl serve` and `frugl app` listen on 127.0.0.1, which only programs on the same
 computer reach.
