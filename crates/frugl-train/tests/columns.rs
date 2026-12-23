@@ -449,6 +449,49 @@ fn the_smallest_table_is_the_limit_of_a_column() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A program that picks with a part of a column checks that part before the
+/// run: of a slice, also of a turned column, and of two that are joined. The
+/// rest may hold any number.
+#[test]
+fn a_part_of_a_column_is_checked_before_the_run() {
+    let dir = dir("part");
+    let src = numbered(2)
+        .replace(
+            "param w",
+            "param large: f32[9] = ones; param small: f32[4] = ones; param w",
+        )
+        .replace("batch y: f32[2]", "batch y: i32[2, 3]");
+    let new = |loss: &str| {
+        let m = frugl_front::compile(&src.replace("mean(batch.y)", loss)).unwrap();
+        Trainer::new(&m, &dir, None)
+    };
+    let file = |file: &str, v: [i64; 6]| {
+        write(&dir.join(file), &[("y", "I64", vec![2, 3], i64s(v))]);
+    };
+    // The first place of a row picks from 9 rows and the others from 4.
+    let sliced = "mean(model.large[batch.y]) + mean(model.small[batch.y[:, 1:3].T])";
+    let turned = "mean(model.large[batch.y]) + mean(model.small[batch.y.reshape(2, 3, 1).permute(1, 2, 0)[1:3]])";
+    let joined = "mean(model.large[batch.y]) \
+                  + mean(model.small[concat(batch.y[:, 1:3], batch.y[:, 1:3], axis = 1)[:, 1:4]])";
+    file("val.safetensors", [0; 6]);
+    for loss in [sliced, turned, joined] {
+        file("train.safetensors", [8, 1, 2, 5, 3, 0]);
+        let t = new(loss).unwrap();
+        t.run::<f32>(RunOptions::new(2, 0), |_| {}).unwrap();
+        for (bad, what) in [
+            ([0, 1, 2, 0, 3, 4], "4, but param `small` has 4 rows"),
+            ([0, 1, 2, 9, 3, 0], "9, but param `large` has 9 rows"),
+            ([0, 1, 2, 0, 3, 9], "9, but param `small` has 4 rows"),
+        ] {
+            file("train.safetensors", bad);
+            let e = new(loss).err().unwrap();
+            let want = format!("row 1 of `y`, counted from 0, holds {what}");
+            assert!(e.contains(&want), "{loss}: {e}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Batches of the held-out rows are spread evenly over their file.
 #[test]
 fn eval_spreads_its_batches_over_the_file() {

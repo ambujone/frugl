@@ -1270,8 +1270,9 @@ the file does not matter and the file may have more of them.
   `B` times the number of batches equal to the number of rows, each row counts
   once. The file that trains cannot be the file of another source.
 
-`frugl train` checks every column before the first step. An error names the file,
-the column and the row, counted from 0, and says what to write:
+`frugl train` checks every column before the first step, also the part that a
+slice such as `batch.text[:, 0:T]` picks with. An error names the file, the
+column and the row, counted from 0, and says what to write:
 
 ```
 $ frugl train digits.frugl

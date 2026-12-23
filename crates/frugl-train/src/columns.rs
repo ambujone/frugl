@@ -4,7 +4,7 @@
 use crate::encoder::Values;
 use crate::io_message;
 use crate::safetensors::{SafeTensors, TensorInfo, bf16_to_f32, f16_to_f32};
-use frugl_ir::{DType, Graph, NodeId, Op, TensorType};
+use frugl_ir::{DType, Graph, NodeId, Op, TensorType, contiguous_strides};
 use std::path::Path;
 
 impl Values {
@@ -44,9 +44,17 @@ pub(crate) struct Column<'a> {
     name: &'a str,
     /// The type of a batch of it.
     ty: &'a TensorType,
-    /// How many choices its values pick from and what offers them, if the
-    /// program uses all of them as they are to pick.
-    picks: Option<(usize, String)>,
+    /// What its values pick from, the smallest first.
+    picks: Vec<Pick>,
+}
+
+/// What the values of a column pick from, as they are in the file.
+struct Pick {
+    choices: usize,
+    /// What offers the choices.
+    what: String,
+    /// Which places of a row pick, the same in every row of a batch.
+    places: Vec<bool>,
 }
 
 /// The columns that `types` declares, as the forward graph `g` reads them.
@@ -60,7 +68,7 @@ pub(crate) fn columns<'a>(g: &Graph, types: &'a [(String, TensorType)]) -> Vec<C
         .map(|(name, ty)| Column {
             name,
             ty,
-            picks: None,
+            picks: Vec::new(),
         })
         .collect();
     for n in &g.nodes {
@@ -78,26 +86,102 @@ pub(crate) fn columns<'a>(g: &Graph, types: &'a [(String, TensorType)]) -> Vec<C
             }
             _ => continue,
         };
-        if let Some(i) = whole_input(g, n.args[1]) {
-            let picks = &mut columns[i].picks;
-            if picks.as_ref().is_none_or(|p| n_choices < p.0) {
-                *picks = Some((n_choices, what));
+        read_places(g, n.args[1], None, &mut |i, read| {
+            let Column { ty, picks, .. } = &mut columns[i];
+            // Picks from the same choices, as in a loop over the places of a
+            // row, are one.
+            let known = picks.iter().position(|p| p.what == what);
+            let k = known.unwrap_or_else(|| {
+                picks.push(Pick {
+                    choices: n_choices,
+                    what: what.clone(),
+                    places: vec![false; ty.elems()],
+                });
+                picks.len() - 1
+            });
+            match read {
+                Some(at) => at.iter().for_each(|&at| picks[k].places[at] = true),
+                None => picks[k].places.fill(true),
             }
+        });
+    }
+    for c in &mut columns {
+        let width: usize = c.ty.shape[1..].iter().product();
+        for p in &mut c.picks {
+            // Any row can come at any place of a batch. A place that picks in
+            // some rows of it only is left to the step.
+            p.places = (0..width)
+                .map(|k| p.places[k..].iter().step_by(width).all(|&read| read))
+                .collect();
         }
+        c.picks.sort_by_key(|p| p.choices);
     }
     columns
 }
 
-/// The input that `n` holds every value of, in some order.
-fn whole_input(g: &Graph, mut n: NodeId) -> Option<usize> {
-    loop {
-        let node = g.node(n);
-        match node.op {
-            Op::Input(i) => return Some(i as usize),
-            Op::Reshape | Op::Permute(_) | Op::Broadcast => n = node.args[0],
-            _ => return None,
+/// Calls `found` with each input that `n` holds values of as they are and the
+/// places in it of those at the places `at` of `n`. `None` stands for all.
+fn read_places(
+    g: &Graph,
+    n: NodeId,
+    at: Option<Vec<usize>>,
+    found: &mut impl FnMut(usize, Option<Vec<usize>>),
+) {
+    let node = g.node(n);
+    let arg = node.args.first().map(|&a| (a, &g.ty(a).shape));
+    // The place in the arg of place `k`, given each index of `k`.
+    let through = |index: &dyn Fn(&[usize], usize) -> usize| {
+        let (from, to) = (&arg.unwrap().1, &node.ty.shape);
+        let (strides, to_strides) = (contiguous_strides(from), contiguous_strides(to));
+        let place = |k: usize| {
+            let ks: Vec<usize> = (to_strides.iter().zip(to))
+                .map(|(s, size)| k / s % size)
+                .collect();
+            (strides.iter().enumerate())
+                .map(|(axis, s)| index(&ks, axis) * s)
+                .sum()
+        };
+        match &at {
+            Some(at) => at.iter().map(|&k| place(k)).collect(),
+            None => (0..node.ty.elems()).map(place).collect::<Vec<usize>>(),
         }
-    }
+    };
+    let next = match &node.op {
+        Op::Input(i) => return found(*i as usize, at),
+        Op::Reshape => at,
+        // These hold every value of what they read.
+        Op::Permute(_) | Op::Broadcast if at.is_none() => None,
+        Op::Permute(perm) => Some(through(&|ks, axis| {
+            ks[perm.iter().position(|&p| p == axis).unwrap()]
+        })),
+        Op::Broadcast => Some(through(&|ks, axis| {
+            let (_, from) = arg.unwrap();
+            match from[axis] {
+                1 => 0,
+                _ => ks[ks.len() - from.len() + axis],
+            }
+        })),
+        Op::Slice { start, .. } => Some(through(&|ks, axis| ks[axis] + start[axis])),
+        Op::Concat { axis } => {
+            let outer: usize = node.ty.shape[..*axis].iter().product();
+            let block = node.ty.elems() / outer;
+            let mut from = 0;
+            for &a in &node.args {
+                let size = g.ty(a).elems() / outer;
+                let part = at.as_ref().map(|at| {
+                    (at.iter())
+                        .filter(|&k| (from..from + size).contains(&(k % block)))
+                        .map(|k| k / block * size + k % block - from)
+                        .collect()
+                });
+                read_places(g, a, part, found);
+                from += size;
+            }
+            return;
+        }
+        _ => return,
+    };
+    read_places(g, arg.unwrap().0, next, found);
 }
 
 /// How to write the file `path` with the columns `names`.
@@ -311,13 +395,19 @@ fn read_values(
                 };
                 let x = i32::try_from(v).unwrap_or(0);
                 if bad.is_none() {
-                    let why = match &c.picks {
+                    let place = out.len() % width;
+                    // The smallest come first, so a good number ends the search.
+                    let outside = (c.picks.iter())
+                        .take_while(|p| v < 0 || v >= p.choices as i128)
+                        .find(|p| p.places[place]);
+                    let why = match outside {
                         _ if i128::from(x) != v => Some("which does not fit i32".to_string()),
-                        Some((choices, what)) if v < 0 || v >= *choices as i128 => Some(format!(
-                            "but {what}. Write a number from 0 to {}",
-                            choices - 1
+                        Some(p) => Some(format!(
+                            "but {}. Write a number from 0 to {}",
+                            p.what,
+                            p.choices - 1
                         )),
-                        _ => None,
+                        None => None,
                     };
                     bad = why.map(|why| (out.len(), format!("{v}, {why}")));
                 }
