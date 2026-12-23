@@ -245,9 +245,7 @@ options for train:
                                batch, steps, params, FLOPs and seed and its
                                cross entropy as the score. A program or option that breaks one is
                                refused before any data is read, with an
-                               error that names the cheat. A program that
-                               trains on the val file gets the chain of ops
-                               from that data to the param it would change.
+                               error that names the cheat.
                                After the last step the run scores on the val
                                file and prints a `sealed result` line with a
                                hash. See docs/sealed.md

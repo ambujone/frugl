@@ -85,7 +85,7 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 
 | A change that… | frugl says |
 |---|---|
-| trains on the val text | `held-out data trains the model`, with the path of the data into the model |
+| trains on the val text | `held-out data trains the model` |
 | reads the test text | `test data read` |
 | reads any other file, from the program or an option | `a file the rules do not list` |
 | changes the bytes of a file that the rules hash | `changed data` |
@@ -97,23 +97,10 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | does more arithmetic, for example with more batches a step | `more compute than allowed` |
 | picks its own seed | `a chosen seed` |
 
-## The path into the model
+## Only the train file trains
 
-A sealed run trains only on the train file of your rules. When a program
-trains on the val file, frugl shows how that data would change the model.
-It turns the training step into one graph: the forward pass, the backward
-pass and the optimizer with its state. The graph has no branches and its
-shapes are fixed before it runs, so a number reaches another only through
-the operations between them. frugl follows them from the val data to the
-model and the error shows the path, operation by operation, with its line
-in the program:
-
-```
-sealed run refused, held-out data trains the model: the step trains on source `train`, the val file, along input `idx` in fwd (line 73) -> scatter_add in bwd/forward (line 49) -> mul in update/wte (line 63) -> add in update/wte (line 63) -> optimizer state `m.wte`
-```
-
-[examples/research](../examples/research/README.md#the-path-to-the-params) has
-the tests for every path that data can take.
+A sealed run feeds every input of the training step from the first data
+source, and that source has to be the train file of your rules.
 
 ## Get the most from it
 
