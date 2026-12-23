@@ -833,6 +833,27 @@ fn sums_of_fused_planes_stay_parallel() {
     assert!(l.parallel);
 }
 
+/// A sum over the last axis of a value that reads one number for each row,
+/// as the sum of squares around a row's mean does, stays a loop over the
+/// rows. Summing it by columns would stride through the rows.
+#[test]
+fn row_sums_with_a_value_of_each_row_stay_parallel() {
+    let g = text::parse(
+        "input x: f32[4,5]\ninput m: f32[4,1]\n%x = input(x) : f32[4,5]\n\
+         %m = input(m) : f32[4,1]\n%b = broadcast(%m) : f32[4,5]\n\
+         %d = sub(%x, %b) : f32[4,5]\n%q = mul(%d, %d) : f32[4,5]\n\
+         %s = reduce_sum(%q, axes=[1], keep) : f32[4,1]\noutput s = %s\n",
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        panic!("a loop kernel")
+    };
+    assert_eq!(l.outer, [4]);
+    assert_eq!(l.passes[0].inner, [5]);
+    assert!(l.parallel);
+}
+
 fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
