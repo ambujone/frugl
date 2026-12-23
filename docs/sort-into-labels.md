@@ -107,3 +107,9 @@ paste -d '\t' right.txt got.txt | awk -F '\t' '$1 != $2' | sort | uniq -c | sort
 
 Two labels that it often mixes up may mean the same thing to a reader too.
 Join them or say in `ASK` how they differ and train again.
+
+## 6. See what your model gains
+
+`frugl score smol/mine.frugl --load smol/mine.ck` asks the kept-back rows again
+and prints the right answers of your model next to those of a plain method that
+only counts words, with the gain in points.
