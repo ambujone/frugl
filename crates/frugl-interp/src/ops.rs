@@ -203,7 +203,7 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             out
         }
-        Op::MatMul { ta, tb } => {
+        Op::MatMul { ta, tb } | Op::MatMulAdd { ta, tb } => {
             let (x, y) = (a[0], a[1]);
             let (rx, ry, r) = (x.shape.len(), y.shape.len(), shape.len());
             let (m, n) = (shape[r - 2], shape[r - 1]);
@@ -222,7 +222,10 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                 let (xo, yo) = (b * xb, b * yb);
                 for i in 0..m {
                     for j in 0..n {
-                        let mut acc = F::ZERO;
+                        let mut acc = match a.get(2) {
+                            Some(from) => from.data[out.len()],
+                            None => F::ZERO,
+                        };
                         for l in 0..k {
                             let xv = x.data[xo + if *ta { l * m + i } else { i * k + l }];
                             let yv = y.data[yo + if *tb { j * k + l } else { l * n + j }];

@@ -309,6 +309,31 @@ fn matmul_flags_batches_and_views() {
     });
 }
 
+/// A product cut along `k` has the bits of the whole one.
+#[test]
+fn matmul_add_goes_on_with_the_sums() {
+    let src = include_str!("graphs/matmul_add.fgir");
+    let g = text::parse(src).unwrap();
+    let mut env = Env::<f32>::new(&g, 3);
+    env.set(&g, "c", Tensor::new(vec![7, 9], vec![0.5; 63]))
+        .unwrap();
+    let out = eval_graph(&g, &mut env).unwrap();
+    let [whole, cut, added, ..] = &out[..] else {
+        panic!("{} outputs", out.len())
+    };
+    assert_eq!(cut, whole);
+    assert_ne!(added, whole);
+    let case = Case {
+        name: "matmul_add",
+        src,
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check_within(case, 0.0);
+}
+
 #[test]
 fn large_gemm_and_parallel_loops() {
     check(Case {

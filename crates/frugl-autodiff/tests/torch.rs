@@ -768,6 +768,7 @@ fn every_rule_has_cases() {
         | Op::Scalar(_)
         | Op::Const(_)
         | Op::Iota { .. }
+        | Op::MatMulAdd { .. }
         | Op::PutAlongAxis { .. } => false,
     };
     let mut seen = BTreeSet::new();

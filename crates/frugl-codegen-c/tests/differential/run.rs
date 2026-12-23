@@ -124,13 +124,13 @@ pub fn sums_are_exact(p: &Program, g: &Graph) -> bool {
                 (v.iter().all(whole)).then(|| v.iter().fold(0.0f64, |m, v| m.max(v.abs())) * UNIT)
             };
             let bound = match n.op {
-                Op::MatMul { ta, .. } => {
+                Op::MatMul { ta, .. } | Op::MatMulAdd { ta, .. } => {
                     let shape = &g.ty(n.args[0]).shape;
                     let k = shape[shape.len() - if ta { 2 } else { 1 }];
                     // An add may join the product, so its result counts too.
-                    size(n.args[0])
-                        .zip(size(n.args[1]))
-                        .map(|(a, b)| k as f64 * a * b * 2.0)
+                    let acc = n.args.get(2).map_or(Some(0.0), |&acc| size(acc));
+                    (size(n.args[0]).zip(size(n.args[1])).zip(acc))
+                        .map(|((a, b), acc)| k as f64 * a * b * 2.0 + acc * UNIT)
                 }
                 Op::Reduce { .. } => size(n.args[0]).map(|a| a * g.ty(n.args[0]).elems() as f64),
                 _ => Some(0.0),

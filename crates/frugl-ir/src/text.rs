@@ -134,7 +134,7 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                     parts.push("keep".into());
                 }
             }
-            Op::MatMul { ta, tb } => {
+            Op::MatMul { ta, tb } | Op::MatMulAdd { ta, tb } => {
                 if *ta {
                     parts.push("ta".into());
                 }
@@ -821,6 +821,10 @@ fn node_op(
                 keep: take_flag(&mut attrs.flags, "keep"),
             },
             "matmul" => Op::MatMul {
+                ta: take_flag(&mut attrs.flags, "ta"),
+                tb: take_flag(&mut attrs.flags, "tb"),
+            },
+            "matmul_add" => Op::MatMulAdd {
                 ta: take_flag(&mut attrs.flags, "ta"),
                 tb: take_flag(&mut attrs.flags, "tb"),
             },

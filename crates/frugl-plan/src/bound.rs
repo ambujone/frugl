@@ -132,7 +132,10 @@ impl Bound {
 
             let view = is_view(&node.op);
             let forward = self.forward[i] && !copy;
+            // A matmul_add adds to the value or to a copy as large.
+            let sum = matches!(node.op, Op::MatMulAdd { .. }).then(|| node.args[2]);
             for a in &node.args {
+                let view = view || sum == Some(*a);
                 let x = self.g.node(*a);
                 let a = a.index();
                 // A view of the whole value keeps it for the view's readers.
@@ -143,7 +146,7 @@ impl Bound {
                 };
                 last[a] = last[a].max(until);
                 // A view of a sum may fuse with it.
-                let stores = matches!(node.op, Op::MatMul { .. })
+                let stores = matches!(node.op, Op::MatMul { .. } | Op::MatMulAdd { .. })
                     || view && !matches!(x.op, Op::Reduce { .. });
                 if forward {
                     stored[a] |= stores && !marked[a];

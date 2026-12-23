@@ -226,7 +226,7 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
                 continue;
             }
             let read = match node.op {
-                Op::MatMul { tb, .. } if k == 1 => {
+                Op::MatMul { tb, .. } | Op::MatMulAdd { tb, .. } if k == 1 => {
                     let (sum, col) = if tb { (1, 2) } else { (2, 1) };
                     at + sum == from.rank() || columns && at + col == from.rank()
                 }

@@ -127,6 +127,7 @@ pub(crate) fn is_costly(op: &Op) -> bool {
         ),
         Op::Binary(b) => *b == BinaryOp::Pow,
         Op::MatMul { .. }
+        | Op::MatMulAdd { .. }
         | Op::DecayMul { .. }
         | Op::DecaySolve { .. }
         | Op::Conv2d { .. }
@@ -345,7 +346,7 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
     let out = n.ty.elems() as u64;
     let arg = |k: usize| g.ty(n.args[k]).elems() as u64;
     match &n.op {
-        Op::MatMul { ta, .. } => {
+        Op::MatMul { ta, .. } | Op::MatMulAdd { ta, .. } => {
             let a = g.ty(n.args[0]);
             let r = a.rank();
             let k = if *ta { a.shape[r - 2] } else { a.shape[r - 1] };

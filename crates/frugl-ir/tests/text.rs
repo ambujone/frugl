@@ -272,6 +272,18 @@ fn shape_rules() {
     assert_eq!(mm(false, true, &[5, 2, 3], &[4, 3]), Ok(f(&[5, 2, 4])));
     assert_eq!(mm(false, false, &[2, 3], &[5, 3, 4]), Ok(f(&[5, 2, 4])));
     assert!(mm(false, false, &[5, 2, 3], &[6, 3, 4]).is_err());
+    let add = |acc: &[usize]| {
+        let op = Op::MatMulAdd {
+            ta: false,
+            tb: true,
+        };
+        infer_type(&op, &[&f(&[2, 3]), &f(&[4, 3]), &f(acc)], None)
+    };
+    assert_eq!(add(&[2, 4]), Ok(f(&[2, 4])));
+    assert_eq!(
+        add(&[4, 2]).unwrap_err().to_string(),
+        "matmul_add accumulator f32[4,2] does not match the product f32[2,4]"
+    );
     assert!(mm(false, false, &[5, 2, 3], &[1, 3, 4]).is_err());
     let g =
         |axis, t: &[usize], ix: &[usize]| infer_type(&Op::Gather { axis }, &[&f(t), &i(ix)], None);

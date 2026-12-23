@@ -319,6 +319,16 @@ pub fn infer_type(
             shape.extend([m, n]);
             a.with_shape(shape)
         }
+        Op::MatMulAdd { ta, tb } => {
+            let (ta, tb, acc) = (*ta, *tb, args[2]);
+            let product = infer_type(&Op::MatMul { ta, tb }, &args[..2], None)?;
+            if *acc != product {
+                return Err(format!(
+                    "matmul_add accumulator {acc} does not match the product {product}"
+                ));
+            }
+            product
+        }
         Op::DecayMul { .. } | Op::DecaySolve { .. } => {
             let (a, b, x, g) = (args[0], args[1], args[2], args[3]);
             float(op, x)?;
