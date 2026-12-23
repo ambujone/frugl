@@ -6640,6 +6640,12 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         ),
         (
             "a.csv",
+            "review,comment,label\na,b,x\n".into(),
+            "labels",
+            &["which column of a.csv is the text. Its columns are review, comment and label."],
+        ),
+        (
+            "a.csv",
             "text,x,x\na,b,c\n".into(),
             "fields",
             &["two columns with the name \"x\""],
@@ -6965,6 +6971,24 @@ fn new_job_fields_and_answers_write_the_rows() {
     let chats: String = (0..20)
         .map(|i| format!(r#"{{"messages": [{{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a"}}]}}"#) + "\n")
         .collect();
+    // A system message that only one conversation has is not that of all.
+    let system = r#"{"messages": [{"role": "system", "content": "Be short."}, "#;
+    let one = chats.replacen(r#"{"messages": ["#, system, 1);
+    let said = stdout(new("one.jsonl", &one, "answers", "one", &[]));
+    assert!(!dir.join("one/system.txt").exists());
+    // A row fills the context and one more token, its last target.
+    let (_, longest) = said.split_once("The longest row has ").unwrap();
+    let longest: usize = longest.split(' ').next().unwrap().parse().unwrap();
+    let context = (longest - 1).to_string();
+    let said = stdout(new(
+        "one.jsonl",
+        &one,
+        "answers",
+        "fits",
+        &["--context", &context],
+    ));
+    assert!(!said.contains("Left out"), "{said}");
+    assert_eq!(all("fits").len(), 20);
     // The template of this model writes no tools.
     let call = r#"{"messages": [{"role": "user", "content": "t"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}], "tools": [{"type": "function"}], "parallel_tool_calls": false}"#;
     // One that differs only in its tools is another row.
