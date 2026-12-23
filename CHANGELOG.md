@@ -17,6 +17,8 @@ User-visible changes in each release. A pull request that changes what users see
 - The test of `frugl app` never asks a question that the training data has in other letters or spacing.
 - Training starts again after a system update that removed a library of a cached step: frugl compiles the step again.
 - A model with a param that is a single number can be planned with q8 or q4 weights.
+- Give each layer of a loop its own block with `if`, as in `if l % 2 == 0 { } else { }`. Conditions take `and`, `or` and `not`, and `floor(a / b)` divides whole numbers. [examples/autoresearch](examples/autoresearch/README.md) shows it with the same losses as PyTorch.
+- Errors say what to write for Python's `//`, `a if c else b`, `in [...]`, `=` in a condition, default parameters and more than one return value.
 
 ## 0.5.13 (2026-12-23)
 
