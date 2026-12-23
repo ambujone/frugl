@@ -359,6 +359,11 @@ machine code is written at run time. Every sum adds in the interpreter's
 order, so the bits are those of the interpreter and of the C with the
 portable GEMM.
 
+If the computer has Accelerate or OpenBLAS, frugl loads it (`own.rs` in
+`crates/frugl-train`) and `blas.rs` hands it the matrix products in the same
+blocks as the C does. The library adds in an order of its own, so the bits are
+then those of the library. `--portable-gemm` keeps to frugl's own product.
+
 ### On a GPU
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
