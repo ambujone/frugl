@@ -91,6 +91,13 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
 #pragma STDC FP_CONTRACT OFF
 #endif
 
+/* For a CPU with AVX-512, GCC 13 may compile (c ? x : 0) + (c ? 0 : x) as
+ * c ? x : 0, and so with a product. It does so only where arithmetic may
+ * trap. No value depends on that. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13
+#pragma GCC optimize("no-trapping-math")
+#endif
+
 /* Kernels stay separate functions. Inlining hundreds of them into the step
  * function makes compilers very slow and does not make the step faster.
  * With noipa, GCC also makes no assumptions about a kernel at its calls.
