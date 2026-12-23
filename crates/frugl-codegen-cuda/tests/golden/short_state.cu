@@ -247,3 +247,8 @@ void short_state_release(void *arena)
 {
     frugl_cuda_release((uint8_t *)arena);
 }
+
+int short_state_device(int gpu)
+{
+    return frugl_cuda_device(gpu);
+}

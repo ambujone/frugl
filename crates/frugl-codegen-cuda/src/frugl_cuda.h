@@ -38,6 +38,10 @@
  *       largest model that shares it needs, so that no step grows it.
  *   <model>_release frees the device memory of an arena. Call it before
  *       freeing or reusing an arena that ran a step.
+ *   <model>_device makes a GPU the one that the calling thread's steps run
+ *       on, for a caller that trains on several GPUs at once. Each GPU
+ *       then needs a copy of the library of its own, whose state such as
+ *       the cuBLAS handle and the loaded kernels belong to that GPU.
  *
  * Kernels and GEMMs run in order on the default stream. A failed CUDA or
  * cuBLAS call sets the step status to FRUGL_ERR_GPU and prints why.
@@ -1107,6 +1111,23 @@ static inline void frugl_cuda_gemm_stored_a(frugl_cuda_model *m, int q, int ta, 
                          pa + (ta ? ra * lda : ra), lda, (const uint16_t *)w, cols,
                          ra ? &f->one : factors + 1, pc + rc, ldc);
     }
+}
+
+/* Makes GPU `gpu` the one that this thread's calls run on. Returns
+ * FRUGL_OK, or FRUGL_ERR_GPU and prints why. */
+static inline int frugl_cuda_device(int gpu)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    (void)gpu;
+    return FRUGL_OK;
+#else
+    cudaError_t e = cudaSetDevice(gpu);
+    if (e != cudaSuccess) {
+        fprintf(stderr, "frugl: cannot use GPU %d: %s\n", gpu, cudaGetErrorString(e));
+        return FRUGL_ERR_GPU;
+    }
+    return FRUGL_OK;
+#endif
 }
 
 /* The index of the tensor at `at` in `r`, or -1. */
