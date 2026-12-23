@@ -569,6 +569,31 @@ fn resumes(loss: &str, weighed: bool) {
     assert_eq!(native.env.states, whole.env.states);
 }
 
+/// An optimizer may call its own state `accumulate`. A checkpoint holds that
+/// state and a resumed run goes on with it, with and without sums.
+#[test]
+fn a_state_named_accumulate_is_saved() {
+    let edits = [
+        ("state m = zeros;", "state accumulate = zeros;"),
+        ("m = b1 * m +", "accumulate = b1 * accumulate +"),
+        ("mh = m /", "mh = accumulate /"),
+    ];
+    for grads in ["", "accumulate 3;"] {
+        let t = trainer(4, grads, &edits);
+        let whole = t.run::<f32>(RunOptions::new(5, 4), |_| {}).unwrap();
+        let first = t.run::<f32>(RunOptions::new(3, 4), |_| {}).unwrap();
+        let ck = t.checkpoint(first.env, 3).unwrap();
+        assert!(ck.states.iter().any(|s| s.name.starts_with(ACCUM)));
+        let o = RunOptions {
+            resume: Some(ck),
+            ..RunOptions::new(2, 4)
+        };
+        let rest = t.run::<f32>(o, |_| {}).unwrap();
+        assert_eq!(rest.losses, whole.losses[3..], "{grads}");
+        assert_eq!(rest.env.params, whole.env.params, "{grads}");
+    }
+}
+
 /// The batches of one step get different dropout masks. With a learning
 /// rate of 0, a step on the same rows twice has the loss of one batch
 /// only if both drop the same elements.
