@@ -13,6 +13,7 @@
 <meta name="theme-color" content="#06080c">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="teach/build.css">
+<link rel="stylesheet" href="code.css">
 <style>
   /* What the visitor gets. It leaves with the first press. */
   #get { margin: 6px auto 0; max-width: 420px; color: var(--gray); font-size: 17px; line-height: 24px; text-wrap: balance; }
@@ -21,8 +22,8 @@
   .small { color: var(--gray); font-size: 14px; line-height: 20px; }
   @media (min-width: 900px) and (min-height: 500px) {
     #stage > #title { margin-bottom: 16px; } #stage > #get { grid-row: 2; margin: 0 0 28px; max-width: none; font-size: 20px; line-height: 28px; }
-    #stage { grid-template-rows: 1fr repeat(8, auto) 1fr auto; } #stage > #room { grid-row: 1 / 11; } #stage > #chat { grid-row: 3; } #stage > #line { grid-row: 4; } #stage > #live { grid-row: 5; }
-    #stage > :is(#bar, #tell, #link) { grid-row: 6; } #stage > #row { grid-row: 7; } #stage > #talk { grid-row: 8; } #stage > .links { grid-row: 11; }
+    #stage { grid-template-rows: 1fr repeat(9, auto) 1fr auto; } #stage > #room { grid-row: 1 / 12; } #stage > #chat { grid-row: 3; } #stage > #line { grid-row: 4; } #stage > #live { grid-row: 5; }
+    #stage > :is(#bar, #tell, #link) { grid-row: 6; } #stage > #row { grid-row: 7; } #stage > #see { grid-row: 8; } #stage > #talk { grid-row: 9; } #stage > .links { grid-row: 12; }
   }
 </style>
 </head>
@@ -39,6 +40,7 @@
   <form id="tell" hidden><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><button class="go"></button></form>
   <input id="link" type="text" readonly aria-label="The link for your friend" hidden>
   <div id="row"><button class="go" type="button" hidden></button><button class="go second" type="button" hidden></button><button class="third" type="button" hidden></button></div>
+  <button id="see" class="go second" type="button" hidden>See the code that did this</button>
   <div id="talk" hidden>
     <div id="chips" role="group" aria-label="Messages to send"></div>
     <form><input id="free" type="text" maxlength="200" placeholder="Or type a message" aria-label="Type a message" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"><button id="send" aria-label="Send">&uarr;</button></form>
@@ -64,6 +66,7 @@
   <p class="small">Our run on 8 processor cores with SmolLM2-135M-Instruct. The download and the training took 8 minutes.</p>
 </section>
 </main>
+<script src="code.js"></script>
 <script src="teach/talk.js"></script>
 <script src="teach/dots.js"></script>
 <script>
