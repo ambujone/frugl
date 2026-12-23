@@ -1347,8 +1347,13 @@ now plan 2.34 GiB and 854 MiB. The held-out loss is 3.5663 before training:
 | `frugl plan` | 2.59 GiB (2776811520 bytes) | 1.10 GiB (1183759296 bytes) |
 | params and optimizer state | 1.50 GiB | 261.84 MiB |
 | held-out loss after 20 steps at lr 1e-4 | 3.3370 | 3.5425 |
-| held-out loss after 20 steps at lr 1e-3 | 4.1939 | 3.3985 |
+| held-out loss after 20 steps at lr 1e-3 | see the note | 3.3985 |
 | process peak at lr 1e-4 | 2.87 GB | 1.26 GB |
+
+Keep a full fine-tune at lr 1e-4 and give LoRA the higher rate. At 1e-3
+every weight of the full fine-tune moves that far at once and the run
+diverged, ending at a held-out loss of 4.1939, above the 3.5663 it
+started from. LoRA trains 0.3% of the values and takes 1e-3 well.
 
 The peak is the peak memory footprint that `/usr/bin/time -l` reports.
 LoRA keeps optimizer state for 0.3% of the values, computes no gradient
@@ -1362,9 +1367,9 @@ plan is now 1.08 GiB.
 In back-to-back runs on the CPU a step took about as long either way:
 0.93 s with bf16 and 0.91 s with f32.
 
-LoRA learns more slowly at the same learning rate. At 1e-3 the full
-fine-tune diverged and LoRA reached 3.3985, against 3.3370 for the full
-fine-tune at 1e-4. After the 20 steps at 1e-3, `frugl export` wrote the
+LoRA learns more slowly at the same learning rate, so it takes the higher
+one: at 1e-3 it reached 3.3985, against 3.3370 for the full fine-tune at
+1e-4. After the 20 steps at 1e-3, `frugl export` wrote the
 model's 272 tensors with exactly the values in `model.safetensors`, as
 f32 where the file has bf16.
 
