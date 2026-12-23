@@ -1494,6 +1494,53 @@ fn thread_count_does_not_change_results() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A softmax and a loss compute their exponentials FRUGL_CHUNK at a time
+/// and then add them up in order, so a build with chunks, as for a
+/// processor whose SIMD has an exp, gives the bytes of a build without.
+/// 5 does not divide the lengths of the loops.
+#[test]
+fn sums_in_chunks_give_the_same_bits() {
+    if !have_cc() {
+        eprintln!("chunks: skipped, no `cc` found");
+        return;
+    }
+    let steps = 3;
+    let (p, layout, feed) = wide_tiny(steps);
+    let opts = Options {
+        name: "chunks".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "chunks.c").unwrap().1;
+    let chunked = c.matches("+= FRUGL_CHUNK)").count();
+    assert!(chunked >= 3, "{chunked}");
+
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-chunks", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let _slot = slot();
+    let dumps = [
+        ("one", ""),
+        ("five", "-DFRUGL_CHUNK=5"),
+        ("many", "-DFRUGL_CHUNK=16"),
+    ]
+    .map(|(exe, chunk)| {
+        let more = ["-DFRUGL_NO_THREADS", chunk];
+        let more = &more[..if chunk.is_empty() { 1 } else { 2 }];
+        let sources = ["chunks.c", "chunks_main.c"];
+        build_model(&dir, more, &sources, exe, &GemmLib::Portable);
+        dump_of(&dir, exe, steps, None)
+    });
+    assert!(dumps[1] == dumps[0], "chunks of 5 give other results");
+    assert!(dumps[2] == dumps[0], "chunks of 16 give other results");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A step split over several files, each compiled on its own with the
 /// strictest warnings, runs its parallel kernels on one shared pool and
 /// gives the same bytes as the step in one file. So does one whose parts

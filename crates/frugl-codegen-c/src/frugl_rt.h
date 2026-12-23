@@ -23,6 +23,12 @@
  *                        FRUGL_GEMM_DEFINE before it includes this header
  *                        and is compiled with the same options. The files
  *                        of a model then do not each compile the GEMMs.
+ *   FRUGL_CHUNK          how many values a loop computes before it adds them
+ *                        to a sum, 1 unless set. The sum adds them in the
+ *                        same order for every value, so the results do not
+ *                        change. With more than 1 the loop of the values can
+ *                        use SIMD where the compiler has the functions it
+ *                        calls, such as exp, as code and not as a call.
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread
@@ -43,6 +49,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if !defined(FRUGL_CHUNK)
+#define FRUGL_CHUNK 1
+#endif
 
 #if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) &&                                             \
     (defined(__unix__) || defined(__APPLE__) || defined(__MINGW32__))
