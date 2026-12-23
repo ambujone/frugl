@@ -58,6 +58,23 @@ assert.deepEqual(colours("  eval every 50 on val batches 4;"), [
   "batches keyword.other",
   "4 constant.numeric",
 ]);
+assert.deepEqual(colours("  } else if l % 2 == 0 and not l == L {"), [
+  "else keyword.control",
+  "if keyword.control",
+  "% keyword.operator",
+  "2 constant.numeric",
+  "== keyword.operator",
+  "0 constant.numeric",
+  "and keyword.operator.word",
+  "not keyword.operator.word",
+  "== keyword.operator",
+]);
+assert.deepEqual(colours("  if true or false {"), [
+  "if keyword.control",
+  "true constant.language",
+  "or keyword.operator.word",
+  "false constant.language",
+]);
 assert.deepEqual(colours("  model     GPT2;"), ["model keyword.other.clause"]);
 assert.deepEqual(colours("model GPT2 {"), [
   "model keyword.declaration",

@@ -41,6 +41,13 @@ fn block(a: &Analysis, b: &Block, out: &mut Vec<(usize, String)>) {
                 out.push((name.span.hi as usize, format!(": {}{more}", shapes[0])));
             }
             StmtKind::For { body, .. } => block(a, body, out),
+            StmtKind::If {
+                then, otherwise, ..
+            } => {
+                for b in std::iter::once(then).chain(otherwise) {
+                    block(a, b, out);
+                }
+            }
             _ => {}
         }
     }
