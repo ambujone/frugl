@@ -232,7 +232,7 @@ const $ = (id) => document.getElementById(id);
 const { models, tiny } = JSON.parse($("plans").textContent);
 const KINDS = {
   mac: { plan: "c", on: "your Mac", needs: "You need a Mac with Apple silicon and Apple's free tools. Run xcode-select --install to get them." },
-  nvidia: { plan: "cuda", on: "your NVIDIA card", needs: "You need Linux, the NVIDIA driver, the CUDA toolkit with nvcc and a C compiler." },
+  nvidia: { plan: "cuda", on: "your NVIDIA card", needs: "You need Linux, the NVIDIA driver and a C++ compiler. On Ubuntu run sudo apt install build-essential python3-venv to get the compiler. Then run python3 -m venv ~/.frugl-cuda && ~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12 to get NVIDIA's compiler for the card, a download of 671 MB." },
   cpu: { plan: "c", on: "your computer", needs: "You need Linux and a C compiler. On Ubuntu run sudo apt install build-essential libopenblas-dev to get it. For Windows follow the link below." },
 };
 const TINY = {

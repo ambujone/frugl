@@ -229,7 +229,7 @@ ADDED = [
         "--backend interp runs without it",
     ),
     (LINUX, OPTIONAL, "openblas", "OpenBLAS", "Multiplies matrices if it is installed"),
-    (LINUX, OPTIONAL, "cuda", "NVIDIA CUDA", "nvcc, cuBLAS and the driver, for --backend cuda"),
+    (LINUX, OPTIONAL, "cuda", "NVIDIA CUDA", "nvcc or NVRTC, cuBLAS and the driver, for --backend cuda"),
     (["macos-arm64"], RUNTIME, "accelerate", "Accelerate", "Multiplies matrices"),
     (["macos-arm64"], OPTIONAL, "metal", "Metal", "For --backend metal"),
     (PLATFORMS, OPTIONAL, "curl", "curl", "Downloads models from Hugging Face"),

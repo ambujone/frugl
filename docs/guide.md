@@ -122,8 +122,9 @@ fine-tune of SmolLM2-135M-Instruct ran 3 steps and answered in `frugl chat`.
 `frugl serve` answered two requests.
 
 NVIDIA says that CUDA works in WSL 2 with GeForce and RTX cards. Install the
-NVIDIA driver in Windows only and the CUDA toolkit in Ubuntu, as
-[its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows. We
+NVIDIA driver in Windows only, as
+[its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows, and
+the [CUDA](#cuda) compiler in Ubuntu. We
 have not tested frugl on an NVIDIA card in WSL yet.
 
 ### From source
@@ -174,8 +175,8 @@ greatly depending on your preferences, budget, and interests."
 On an M4 MacBook Air the 100 steps took 48 seconds plus 14 seconds of
 compiling the first time. On a free 4-CPU Kaggle machine without a GPU they
 took 9 to 14 minutes plus 1.5 to 2.5 minutes of compiling. With an NVIDIA GPU
-and `nvcc` from the CUDA toolkit, add `--backend cuda` to the `train` and
-`chat` lines. If the download stops, run the command again and it picks up
+add `--backend cuda` to the `train` and `chat` lines. [CUDA](#cuda) shows what
+to install for it. If the download stops, run the command again and it picks up
 where it stopped.
 
 **Your own data.** frugl uses the chats in `val.jsonl` to check the model on
@@ -620,7 +621,7 @@ C backend. A tiny-model step takes 0.95 ms with the tiled kernel, 2.2 ms
 with MPS and 0.47 ms with the C backend. The
 [benchmarks](benchmarks.md#training-on-a-mac) have the 3.2M-param GPT too.
 
-With an NVIDIA GPU and `nvcc` from the CUDA toolkit, `--backend cuda`
+With an NVIDIA GPU, `--backend cuda`
 runs the kernels on that GPU. See [CUDA](#cuda).
 
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
@@ -4350,10 +4351,27 @@ on the GPU and its matrix products in cuBLAS:
 frugl train examples/tiny/tiny.frugl --backend cuda
 ```
 
-It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
-step, and the NVIDIA driver. Without them the command stops and says what
-is missing. The step's kernels and the code that starts them compile in
-several `nvcc`. They run one per CPU and at most 6 at once, or as many as
+It needs the NVIDIA driver, version 525.60.13 or newer, a C++ compiler and
+NVIDIA's compiler for the GPU with cuBLAS. These commands install all but the
+driver on Ubuntu and Debian:
+
+```
+sudo apt install build-essential python3-venv
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12
+```
+
+The last one downloads 671 MB, which take 1.1 GB on the disk. On other Linux
+systems install a C++ compiler such as `g++` and run the last two commands.
+frugl looks for the packages in the `python3` next to the `frugl` command, as in
+a virtual environment, then in `~/.frugl-cuda` and then in the `python3` on the
+`PATH`. PyTorch for CUDA installs the same packages, so an environment that has
+it needs no other one. With `nvcc` from the CUDA toolkit on the `PATH` frugl
+uses the toolkit and needs no Python. If something is missing the command stops
+and says what to install.
+
+The step's kernels and the code that starts them compile in several parts.
+They run one per CPU and at most 6 at once, or as many as
 `FRUGL_JOBS` says. After an edit of the program only the kernels that the
 edit changed compile again. The others come from `~/.cache/frugl`, which
 keeps the ones used last. The models that write text compile while the step
@@ -4515,7 +4533,8 @@ as C, which runs the threads of every kernel one after another on the
 CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
 and runs them on a Kaggle GPU, then trains the three models above with
 `cargo run --release -p frugl-codegen-cuda --example cuda_train` and runs
-the two PyTorch models.
+the two PyTorch models. `scripts/kaggle-cuda.sh driver` trains tiny with `nvcc`
+and with the Python packages of CUDA 12 and 13 and compares the losses.
 
 ## Limits
 
@@ -4564,7 +4583,7 @@ the two PyTorch models.
   size but slower on the tiny model. Its training step has not been
   compared with a GPU framework. [Against Ollama](#against-ollama-on-a-mac)
   compares how it generates text.
-- The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is new.
+- The CUDA backend (`--backend cuda`, needs an NVIDIA GPU) is new.
   Most of its measurements are from a Tesla T4. Some larger models ran on an L4
   or an A10. The [benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4) have the times
   next to other tools.

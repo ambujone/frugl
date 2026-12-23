@@ -221,7 +221,7 @@ Most messages of frugl say what to do. These need a little more:
 | `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
 | `note: this question is not in the text that this AI learned from` | A tiny model knows each question as it is in the file. Add a line for each way to ask it or take `--job answers` |
 | A tiny model gets worse near the end with `--steps` | Its steps are set with `STEPS` in the program or with `--steps` of `frugl new` and not of `frugl train` |
-| Training is slow and the computer has an NVIDIA GPU with `nvcc` | Add `--backend cuda` to `train`, `score` and `chat` |
+| Training is slow and the computer has an NVIDIA GPU | Add `--backend cuda` to `train`, `score` and `chat`. It needs the NVIDIA driver and a C++ compiler. On Ubuntu or Debian run `sudo apt install build-essential python3-venv` once, then `python3 -m venv ~/.frugl-cuda && ~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12`, a download of 671 MB |
 
 ## What frugl cannot do
 
