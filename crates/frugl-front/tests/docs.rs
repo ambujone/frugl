@@ -27,15 +27,9 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "There are no `and`, `or` and `not` operators",
+        "To join bool tensors nest `where` calls.",
         "h = where(x > 0.0 and x < 1.0, x, y);",
         "h = where(x > 0.0, where(x < 1.0, x, y), y);",
-    ),
-    (
-        LANGUAGE,
-        "There are no `and`, `or` and `not` operators",
-        "h = where(x < 0.0 or x > 1.0, y, x);",
-        "h = where(x < 0.0, y, where(x > 1.0, y, x));",
     ),
     (
         LANGUAGE,

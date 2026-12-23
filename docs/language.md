@@ -136,7 +136,9 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
-  `optimizer`, `state`, `step`, `train` and `as`.
+  `optimizer`, `state`, `step`, `train` and `as`. `and`, `or` and `not`
+  are operators only where a value cannot stand, so they may still name a
+  value.
 - A constant or function may not take the name of a builtin. A local
   variable may. Any item may take the name of a part that comes with frugl.
 
@@ -161,7 +163,11 @@ indices, slice bounds and constants are compile-time numbers.
   give a float. `abs` of an integer stays an integer.
 - A dim or a loop bound must be an integer. `sqrt(16)` is the float `4.0`
   and cannot be a dim.
-- Comparisons need a tensor on one side. `1 < 2` is an error.
+- A comparison of two numbers, such as `l % 2 == 0`, is a compile-time
+  condition: true or false. `and`, `or` and `not` join conditions as in
+  Python. The right side of `and` and `or` is read only when the left side
+  does not decide, so `n > 0 and 8 % n == 0` is false for `n = 0`. A `let`
+  can name a condition and a function can return one.
 - `pi` is the float 3.141592653589793.
 
 ## Types and shapes
@@ -372,7 +378,10 @@ Operators, from loosest to tightest:
 
 | Operators | Notes |
 | --- | --- |
-| `==` `!=` `<` `<=` `>` `>=` | Give a `bool` tensor. They do not chain: `a < x < b` is an error. |
+| `or` | Joins compile-time conditions. |
+| `and` | Joins compile-time conditions. |
+| `not` | `not a < b` is `not (a < b)`. Before a `-` write the parentheses: `not (-1 < l)`, since `not -1` subtracts from a value named `not`. |
+| `==` `!=` `<` `<=` `>` `>=` | Give a `bool` tensor, or a compile-time condition for two numbers. They do not chain: `a < x < b` is an error. |
 | `+` `-` | |
 | `*` `/` `%` `@` | `@` is matrix multiply. `%` takes integers. |
 | `as` | `x as f32`. |
@@ -549,8 +558,9 @@ fn count_pad(idx: i32[8, 16]) -> f32 {
 
 `where(c, a, b)` takes a `bool` tensor and picks `a` where it is true and
 `b` elsewhere. The branches are tensors of one dtype or numbers. All
-three arguments broadcast. There are no `and`, `or` and `not` operators:
-nest `where` calls instead.
+three arguments broadcast. `and`, `or` and `not` take
+[compile-time conditions](#constants-and-compile-time-numbers). To join bool
+tensors nest `where` calls.
 
 `x as dtype` converts a tensor. A `bool` becomes 0 or 1. A float
 converted to an integer is truncated toward zero.
@@ -1216,7 +1226,6 @@ Data and training:
 Language:
 
 - No `if`, `while`, recursion or `+=`.
-- No `and`, `or` or `not`.
 - No integer arithmetic on tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.

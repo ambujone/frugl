@@ -54,7 +54,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == b'&' || c == b'|' {
             return Err(Diagnostic::new(
                 Span::new(i, i + 1),
-                "there is no `&&` or `||`, nest `where` instead, as in `where(a, where(b, p, q), q)`",
+                "there is no `&&` or `||`, write `and` or `or` between compile-time conditions such as `l % 2 == 0`, or for tensors nest `where`, as in `where(a, where(b, p, q), q)`",
             ));
         }
         if c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
@@ -82,6 +82,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
             let ch = src[i..].chars().next().unwrap();
             let hint = match ch {
                 '^' => ", write `x ** 2` for a power",
+                '!' => ", write `not` before a compile-time condition",
                 '\'' => ", a string has double quotes",
                 _ => "",
             };
