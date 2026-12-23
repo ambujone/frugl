@@ -26,6 +26,22 @@
 //! after the `end` line come the values of every
 //! tensor in header order, each row-major, as raw little-endian f32.
 //!
+//! A run with `freeze` and `model ... from` leaves out the frozen params that
+//! it took from the model's file. The header then has these lines after
+//! `vocab`:
+//!
+//! ```text
+//! base 1b2e8d1c3f0a5b77
+//! frozen wte q4 32 32
+//! ```
+//!
+//! `base` is the hash of the params left out, as a learned file has it (see
+//! `learned.rs`). Each `frozen` line names one, with the dtype that the run
+//! stored it in and its shape. Reading the checkpoint takes the values from
+//! the model's file and rounds them to that dtype, so they are those that the
+//! run used. Runs that stored the param in different dtypes one after another
+//! give each, as in `q4,bf16`.
+//!
 //! The file in a `model ... from "file"` clause holds the params a run
 //! starts from. It is a frugl checkpoint, whose step and optimizer state are
 //! not used, or a GPT-2 model file in the format of llm.c's
@@ -63,7 +79,7 @@
 //! described in `learned.rs`.
 
 use crate::hf::other_part;
-use crate::learned::{BASE_KEY, places};
+use crate::learned::{BASE_KEY, Base, Frozen, places};
 use crate::lora::{Update, merged};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
@@ -73,7 +89,7 @@ use frugl_autodiff::ACCUM;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
 };
-use frugl_ir::{DType, Init, ParamInfo, Persistent, StateInfo, TensorType};
+use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, StateInfo, TensorType};
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -303,6 +319,10 @@ pub struct Params {
     held: Vec<Held>,
     /// Whether they are the text model's in a multimodal model's file.
     pub(crate) multimodal: bool,
+    /// Those that a checkpoint left out and its model's file gives. `None`
+    /// for params that are not a checkpoint's to resume, which a run finds
+    /// again in the file they came from.
+    pub(crate) frozen: Option<Vec<Frozen>>,
 }
 
 enum Held {
@@ -319,7 +339,13 @@ pub(crate) struct FileParam {
 }
 
 /// A param or optimizer state that a run or sampler takes from [`Params`].
-pub(crate) enum Param<'a> {
+pub(crate) struct Param<'a> {
+    values: Taken<'a>,
+    /// The dtypes that its values are rounded to, one after another.
+    stored: &'a [DType],
+}
+
+enum Taken<'a> {
     Data(SavedData),
     File(&'a mut SafeTensors<std::fs::File>, &'a [TensorInfo]),
 }
@@ -329,6 +355,7 @@ impl From<Vec<Saved>> for Params {
         Params {
             held: vec![Held::Read(params)],
             multimodal: false,
+            frozen: None,
         }
     }
 }
@@ -360,6 +387,7 @@ impl Params {
         Ok(Params {
             held: vec![Held::File(st, params)],
             multimodal: false,
+            frozen: None,
         })
     }
 
@@ -501,48 +529,89 @@ impl Params {
         let Some(held) = self.held.iter_mut().find(|h| h.names().contains(&name)) else {
             return Ok(None);
         };
-        Ok(Some(match held {
+        let left_out = self.frozen.iter().flatten().find(|f| f.name == name);
+        let stored = left_out.map_or(&[][..], |f| &f.stored);
+        let values = match held {
             Held::Read(v) => {
                 let Some(s) = v.iter_mut().find(|s| s.name == name) else {
                     return Ok(None);
                 };
                 check_shape(kind, name, &s.shape, shape)?;
-                Param::Data(std::mem::take(&mut s.data))
+                Taken::Data(std::mem::take(&mut s.data))
             }
             Held::File(st, v) => {
                 let Some(p) = v.iter().find(|p| p.name == name) else {
                     return Ok(None);
                 };
                 check_shape(kind, name, &p.shape, shape)?;
-                Param::File(st, &p.tensors)
+                Taken::File(st, &p.tensors)
             }
-        }))
+        };
+        Ok(Some(Param { values, stored }))
     }
 }
 
 impl Param<'_> {
-    /// Passes the values to `f` in pieces, in order.
-    pub(crate) fn pieces(self, mut f: impl FnMut(Piece)) -> Result<(), String> {
-        match self {
-            Param::Data(d) => {
+    /// Passes the values to `f` in pieces, in order, for a tensor that stores
+    /// them as `into`.
+    pub(crate) fn pieces(self, into: DType, mut f: impl FnMut(Piece)) -> Result<(), String> {
+        // The tensor rounds the values itself. Without the same rounding
+        // before it, it gets just what the run that saved the param got.
+        let stored = match self.stored {
+            [first @ .., last] if *last == into => first,
+            all => all,
+        };
+        let mut wait = vec![Vec::new(); stored.len()];
+        let mut f = |piece: Piece| round_pieces(stored, &mut wait, piece, &mut f);
+        match self.values {
+            Taken::Data(d) => {
                 f(d.piece());
                 Ok(())
             }
-            Param::File(st, tensors) => {
-                for t in tensors {
-                    st.read_pieces(t, &mut f)?;
-                }
-                Ok(())
-            }
+            Taken::File(st, tensors) => tensors.iter().try_for_each(|t| st.read_pieces(t, &mut f)),
         }
     }
 
     fn into_data(self) -> Result<SavedData, String> {
-        match self {
-            Param::Data(d) => Ok(d),
-            Param::File(st, tensors) => read_param(st, tensors),
+        match self.values {
+            Taken::Data(d) if self.stored.is_empty() => Ok(d),
+            Taken::File(st, tensors) if self.stored.is_empty() => read_param(st, tensors),
+            _ => {
+                let mut data = None;
+                self.pieces(DType::F32, |p| match &mut data {
+                    None => {
+                        let mut d = match p {
+                            Piece::Bf16(_) => SavedData::Bf16(Vec::new()),
+                            Piece::F32(_) => SavedData::default(),
+                        };
+                        d.extend(p);
+                        data = Some(d);
+                    }
+                    Some(d) => d.extend(p),
+                })?;
+                Ok(data.unwrap_or_default())
+            }
         }
     }
+}
+
+/// Passes `piece` to `f`, rounded to each dtype of `stored` in turn. Quantized
+/// dtypes round whole blocks, so `wait` keeps the values of a block that is
+/// not whole yet for each dtype.
+fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut dyn FnMut(Piece)) {
+    let ([dtype, stored @ ..], [now, wait @ ..]) = (stored, wait) else {
+        return f(piece);
+    };
+    if let (Piece::Bf16(_), DType::BF16) = (piece, dtype) {
+        return round_pieces(stored, wait, piece, f);
+    }
+    piece.extend_f32(now);
+    let rest = match dtype.is_quantized() {
+        true => now.split_off(now.len() / QBLOCK * QBLOCK),
+        false => Vec::new(),
+    };
+    let whole = round_values(*dtype, std::mem::replace(now, rest));
+    round_pieces(stored, wait, Piece::F32(&whole), f);
 }
 
 /// The names that `from` gives the tensors of `p` in a file and the shape
@@ -647,22 +716,41 @@ pub(crate) enum Source {
 
 impl Checkpoint {
     pub fn write(&self, path: &Path) -> Result<(), String> {
+        self.write_parts(None, path)
+    }
+
+    /// As [`Checkpoint::write`], without the params that `base` has.
+    pub fn write_on(&self, base: &Base, path: &Path) -> Result<(), String> {
+        self.write_parts(Some(base), path)
+    }
+
+    fn write_parts(&self, base: Option<&Base>, path: &Path) -> Result<(), String> {
         let tensors: Vec<_> = (self.params.iter().map(|s| (true, s)))
             .chain(self.states.iter().map(|s| (false, s)))
+            .filter(|(param, s)| !(*param && base.is_some_and(|b| b.has(&s.name))))
             .collect();
         let heads: Vec<_> = (tensors.iter())
             .map(|(param, s)| (*param, s.name.as_str(), s.shape.as_slice()))
             .collect();
-        write_parts(path, self.step, &self.vocab, &heads, |i, out| {
+        write_parts(path, self.step, &self.vocab, base, &heads, |i, out| {
             out(&tensors[i].1.data.to_f32())
         })
     }
 
+    /// Reads a checkpoint that holds every param.
+    /// [`Trainer::open_checkpoint`] reads any.
     pub fn read(path: &Path) -> Result<Checkpoint, String> {
-        let ck = Resume::open(path).and_then(Resume::read);
-        ck.map_err(|e| format!("{}: {e}", path.display()))
+        let at = |e: String| format!("{}: {e}", path.display());
+        let (ck, base) = Resume::open(path).map_err(at)?;
+        match base {
+            None => ck.read().map_err(at),
+            Some(_) => Err(at(format!("{TRAINED_ONLY}, so it needs its program"))),
+        }
     }
 }
+
+/// What a checkpoint that leaves out frozen params is.
+const TRAINED_ONLY: &str = "this checkpoint has only what a run trained";
 
 /// What to do with a checkpoint of another program.
 const ITS_PROGRAM: &str = "Use the program that trained it, with the same model, LoRA rank and \
@@ -700,8 +788,8 @@ impl Resume {
         })
     }
 
-    /// The checkpoint in the file at `path`.
-    fn open(path: &Path) -> Result<Resume, String> {
+    /// The checkpoint in the file at `path` and what it leaves out.
+    fn open(path: &Path) -> Result<(Resume, Option<Base>), String> {
         let io = |e: std::io::Error| io_message(&e);
         let mut file = std::fs::File::open(path).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
@@ -752,8 +840,8 @@ impl Resume {
             let dims = dims.iter().map(|d| num(d).map(|d| d as usize));
             dims.collect::<Result<Vec<_>, _>>()
         };
-        let (mut step, mut vocab) = (0, None);
-        let (mut params, mut states) = (Vec::new(), Vec::new());
+        let (mut step, mut vocab, mut hash) = (0, None, None);
+        let (mut frozen, mut params, mut states) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = header.len() as u64;
         for line in lines.take_while(|&l| l != "end") {
             let words: Vec<&str> = line.split(' ').collect();
@@ -772,6 +860,17 @@ impl Resume {
                         })
                         .collect::<Result<_, _>>()?;
                     vocab = Some(Vocab { chars });
+                }
+                ["base", h] => hash = Some(h.to_string()),
+                ["frozen", name, stored, ref dims @ ..] => {
+                    let stored = stored.split(',').map(|d| {
+                        DType::from_name(d).ok_or_else(|| format!("bad header line `{line}`"))
+                    });
+                    frozen.push(Frozen {
+                        name: name.to_string(),
+                        stored: stored.collect::<Result<_, _>>()?,
+                        shape: shape(dims)?,
+                    });
                 }
                 [kind @ ("param" | "state"), name, "f32", ref dims @ ..] => {
                     let t = TensorInfo::f32(name, shape(dims)?, &mut at)
@@ -795,12 +894,13 @@ impl Resume {
         }
         let file = file.into_inner();
         let again = file.try_clone().map_err(io)?;
-        Ok(Resume {
+        let ck = Resume {
             step,
             vocab,
             params: Params::in_file(SafeTensors::raw(file), params)?,
             states: Params::in_file(SafeTensors::raw(again), states)?,
-        })
+        };
+        Ok((ck, hash.map(|hash| Base { hash, frozen })))
     }
 }
 
@@ -810,11 +910,12 @@ pub(crate) type PieceOut<'a> = dyn FnMut(&[f32]) -> Result<(), String> + 'a;
 /// Writes a checkpoint after `step` steps of the tensors `heads`, each
 /// `(param, name, shape)`. `values(i, out)` passes the values of tensor `i`
 /// to `out`, in order and in as many pieces as it likes. Writing holds no
-/// more than the piece it is given.
+/// more than the piece it is given. `base` has the params left out.
 pub(crate) fn write_parts(
     path: &Path,
     step: u64,
     vocab: &Option<Vocab>,
+    base: Option<&Base>,
     heads: &[(bool, &str, &[usize])],
     values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -826,13 +927,23 @@ pub(crate) fn write_parts(
         }
         out.push('\n');
     }
-    for &(param, name, shape) in heads {
-        let kind = if param { "param" } else { "state" };
-        out += &format!("{kind} {name} f32");
+    let mut line = |what: String, shape: &[usize]| {
+        out += &what;
         for d in shape {
             out += &format!(" {d}");
         }
         out.push('\n');
+    };
+    if let Some(b) = base {
+        line(format!("base {}", b.hash), &[]);
+        for f in &b.frozen {
+            let stored: Vec<&str> = f.stored.iter().map(|d| d.name()).collect();
+            line(format!("frozen {} {}", f.name, stored.join(",")), &f.shape);
+        }
+    }
+    for &(param, name, shape) in heads {
+        let kind = if param { "param" } else { "state" };
+        line(format!("{kind} {name} f32"), shape);
     }
     out += "end\n";
     let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
@@ -1067,13 +1178,15 @@ impl Trainer {
     /// [`Trainer::start_value`] gives it in f32, to `f` in pieces, in the
     /// type the file holds it in. A bf16 value then reaches a param stored
     /// in bf16 without a copy in f32, and a param still in its file is read
-    /// a piece at a time. Call it in the same order.
+    /// a piece at a time. The values go to a tensor that stores them as
+    /// `into`. Call it in the same order.
     pub(crate) fn start_param(
         &self,
         start: &mut Start,
         i: u32,
         ty: &TensorType,
         init: &Init,
+        into: DType,
         mut f: impl FnMut(Piece),
     ) -> Result<(), String> {
         let name = &self.step.params[i as usize].name;
@@ -1089,7 +1202,7 @@ impl Trainer {
             };
         };
         start.params_used += 1;
-        x.pieces(f)
+        x.pieces(into, f)
     }
 
     /// Fails if `start` holds params or state that the program does not,
@@ -1168,10 +1281,12 @@ impl Trainer {
     }
 
     /// The checkpoint at `path`, for a run that goes on where the one that
-    /// saved it ended.
+    /// saved it ended. The frozen params that the file leaves out come from
+    /// the file that the program's model starts from.
     pub fn open_checkpoint(&self, path: &Path) -> Result<Resume, String> {
-        let ck = self.open_params(path)?;
+        let mut ck = self.open_params(path)?;
         (self.fits(&ck)).map_err(|e| format!("{}: {e}. {ITS_PROGRAM}", path.display()))?;
+        ck.params.frozen.get_or_insert_default();
         Ok(ck)
     }
 
@@ -1179,8 +1294,21 @@ impl Trainer {
     /// program's.
     fn open_params(&self, path: &Path) -> Result<Resume, String> {
         let at = |e: String| format!("{}: {e}", path.display());
-        let ck = Resume::open(path).map_err(at)?;
+        let (mut ck, base) = Resume::open(path).map_err(at)?;
         self.same_data(&ck.vocab).map_err(at)?;
+        if let Some(base) = base {
+            let file = self.base_file(path, TRAINED_ONLY)?;
+            let frozen = base.frozen.iter().map(|f| (&f.name[..], &f.shape[..]));
+            for (name, shape) in frozen.chain(ck.params.held.iter().flat_map(Held::shapes)) {
+                let p = self.fwd.params.iter().find(|p| p.name == name);
+                (p.ok_or_else(|| format!("the program has no param `{name}` of the checkpoint")))
+                    .and_then(|p| check_shape("param", name, shape, &p.ty.shape))
+                    .map_err(|e| at(format!("{e}. {ITS_PROGRAM}")))?;
+            }
+            let rest = self.open_rest(file, path, TRAINED_ONLY, &base.hash, |p| !base.has(p))?;
+            ck.params.append(rest);
+            ck.params.frozen = Some(base.frozen);
+        }
         Ok(ck)
     }
 

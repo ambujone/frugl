@@ -76,7 +76,7 @@ pub use hf::{
     hf_text_config,
 };
 pub use kv::{Kv, prefill_chunk};
-pub use learned::Learned;
+pub use learned::{Base, Learned};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,

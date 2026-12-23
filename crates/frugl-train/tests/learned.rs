@@ -645,10 +645,7 @@ fn a_learned_file_needs_its_base_and_program() {
     );
     // A resumed run may have other frozen values than the base.
     let e = t.learned(&learned, None).unwrap_err();
-    assert!(
-        e.contains("a run that resumes a checkpoint cannot save only"),
-        "{e}"
-    );
+    assert!(e.contains("with every param cannot save only"), "{e}");
     assert!(e.contains("learned.ck"), "{e}");
 
     // Weights of the same shapes from another model, weights of other
