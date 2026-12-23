@@ -65,6 +65,10 @@ a dataset first, its guide link has the download.
   `python3 examples/cnn/mnist.py`,
   `frugl train examples/cnn/cnn.frugl --save cnn.ck` and
   `frugl score examples/cnn/cnn.frugl --load cnn.ck --no-untrained`
+- [cifar](cifar): a small CNN that tells cats, ships and eight other kinds of
+  things apart on color photos. Its README compares it with the same model in
+  PyTorch. `python3 examples/cifar/cifar.py` downloads the photos.
+  `frugl train examples/cifar/cifar.frugl --save cifar.ck`
 - [shakespeare](shakespeare/shakespeare.frugl): a small GPT that writes
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).
