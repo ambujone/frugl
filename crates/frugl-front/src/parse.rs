@@ -9,6 +9,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::lex::{Tok, Token, lex};
 use crate::near::nearest;
 use frugl_ir::{DType, text};
+use std::collections::HashSet;
 
 /// Words that cannot name a constant, variable or parameter. `var` is not
 /// one: it starts a statement only when a name follows, so `let var = ...`
@@ -50,11 +51,7 @@ const CLAUSES: [&str; 14] = [
 /// Parses a memory size on its own, such as a `--budget` value, the same
 /// way as in a `budget` clause.
 pub(crate) fn size(src: &str) -> Result<(Expr, Option<Ident>), Diagnostic> {
-    let mut p = Parser {
-        toks: lex(src)?,
-        pos: 0,
-        callee: None,
-    };
+    let mut p = Parser::new(lex(src)?);
     let size = p.size()?;
     if p.peek() != &Tok::Eof {
         return p.error("the end of the size");
@@ -73,16 +70,15 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
         t.span.lo += at;
         t.span.hi += at;
     }
-    let mut p = Parser {
-        toks,
-        pos: 0,
-        callee: None,
-    };
-    let mut items = Vec::new();
-    while p.peek() != &Tok::Eof {
-        items.push(p.item()?);
-    }
-    Ok(Program { items })
+    Parser::new(toks).program()
+}
+
+/// The tokens of a program that parses and the indices of those that take no
+/// space before them where their text alone does not say so.
+pub(crate) fn glued(src: &str) -> Result<(Vec<Token>, HashSet<usize>), Diagnostic> {
+    let mut p = Parser::new(lex(src)?);
+    p.program()?;
+    Ok((p.toks, p.glued))
 }
 
 struct Parser {
@@ -90,6 +86,9 @@ struct Parser {
     pos: usize,
     /// The function whose arguments are being parsed, for messages.
     callee: Option<String>,
+    /// The tokens that belong to the one before them: the bracket of a list,
+    /// the operand of a unary `-` and the parts of a pattern such as `ln*`.
+    glued: HashSet<usize>,
 }
 
 fn describe(t: &Tok) -> String {
@@ -104,6 +103,23 @@ fn describe(t: &Tok) -> String {
 }
 
 impl Parser {
+    fn new(toks: Vec<Token>) -> Parser {
+        Parser {
+            toks,
+            pos: 0,
+            callee: None,
+            glued: HashSet::new(),
+        }
+    }
+
+    fn program(&mut self) -> Result<Program, Diagnostic> {
+        let mut items = Vec::new();
+        while self.peek() != &Tok::Eof {
+            items.push(self.item()?);
+        }
+        Ok(Program { items })
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
     }
@@ -268,6 +284,9 @@ impl Parser {
                 _ if name.is_empty() => return self.error("a param name, such as `ln*` or `*_b`"),
                 _ => break,
             }
+            if span != next {
+                self.glued.insert(self.pos);
+            }
             self.bump();
             span = span.to(next);
         }
@@ -281,6 +300,7 @@ impl Parser {
         close: &str,
         mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
     ) -> Result<Vec<T>, Diagnostic> {
+        self.glued.insert(self.pos);
         self.expect(open)?;
         let mut v = Vec::new();
         while !self.is(close) {
@@ -881,6 +901,7 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr, Diagnostic> {
         if self.is("-") {
             let lo = self.bump().span;
+            self.glued.insert(self.pos);
             let e = self.unary()?;
             return Ok(Expr {
                 span: lo.to(e.span),
