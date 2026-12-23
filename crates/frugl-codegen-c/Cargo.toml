@@ -14,6 +14,7 @@ frugl-sched.workspace = true
 
 [dev-dependencies]
 frugl-interp.workspace = true
+frugl-kernels.workspace = true
 frugl-plan.workspace = true
 frugl-front.workspace = true
 frugl-autodiff.workspace = true
