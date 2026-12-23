@@ -21,8 +21,8 @@
 //! buffers where no later kernel needs the old values, so those values take
 //! no transient memory.
 //!
-//! [`verify`] checks any layout against the program and [`Report`] sums up
-//! a plan and compares it with a byte budget.
+//! [`verify`] checks any layout against the program, without the code that
+//! made it, and [`Report`] sums up a plan and compares it with a byte budget.
 
 mod bound;
 mod cut;

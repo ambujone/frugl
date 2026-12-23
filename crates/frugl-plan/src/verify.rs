@@ -1,8 +1,10 @@
-//! A check of any layout against its program, independent of how the layout
-//! was packed.
+//! A check of any layout against its program that shares no code with the
+//! planner, so that a mistake there does not hide itself here.
 
-use crate::live::{Interval, liveness};
-use frugl_sched::{ALIGN, Arena, BufKind, BufferId, KernelProgram, Layout};
+use frugl_sched::{
+    ALIGN, Access, Arena, BufferId, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass,
+};
+use std::collections::BTreeMap;
 use std::fmt;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -22,13 +24,15 @@ impl std::error::Error for VerifyError {}
 ///   and all others in the transient arena.
 /// - every offset is a multiple of [`ALIGN`] and every buffer fits in its
 ///   arena.
-/// - no two buffers that are live at the same time share a byte, except a
-///   buffer that takes over another's memory (see
-///   [`Liveness::takes`](crate::Liveness)) at the same offset, from the
-///   kernel where the other dies. Persistent buffers are live for the
-///   whole step.
-/// - no kernel reads a computed buffer before some kernel has written it,
-///   since with reuse its bytes may belong to another value.
+/// - no two persistent buffers share a byte.
+/// - every kernel that reads a transient buffer runs after one that wrote it
+///   and before another buffer is written over it. This replays the step: the
+///   caller writes the inputs and scalars, each kernel reads and writes its
+///   buffers in order and the caller reads the outputs. A write takes its
+///   bytes from the buffers that held them and nothing may use a buffer
+///   after it lost bytes.
+/// - a kernel that writes over a buffer it reads loads each element before
+///   it stores there.
 ///
 /// Returns the first problem found.
 pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
@@ -40,21 +44,13 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
             p.buffers.len()
         ));
     }
-    let live = liveness(p);
-    let always = Interval {
-        first: 0,
-        last: live.exit,
+    let mut step = Step {
+        p,
+        layout,
+        holders: BTreeMap::new(),
+        state: vec![State::Unwritten; p.buffers.len()],
     };
-    let name = |b: usize| format!("{} `{}`", BufferId(b as u32), p.buffers[b].name);
-    let when = |iv: Interval| {
-        format!(
-            "live {}..{}",
-            live.time_name(iv.first),
-            live.time_name(iv.last)
-        )
-    };
-    // (offset, end, live interval, buffer) per arena.
-    let mut arenas: [Vec<(u64, u64, Interval, usize)>; 2] = [Vec::new(), Vec::new()];
+    let mut persistent = Vec::new();
     for (b, buf) in p.buffers.iter().enumerate() {
         let (arena, off) = layout.place[b];
         let (want, size) = if buf.kind.is_persistent() {
@@ -62,72 +58,261 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
         } else {
             (Arena::Transient, layout.transient_bytes)
         };
+        let name = || step.name(b);
         if arena != want {
-            return err(format!("{} is in the {arena:?} arena", name(b)));
+            return err(format!("{} is in the {arena:?} arena", name()));
         }
         if off % ALIGN != 0 {
-            return err(format!("{} is at offset {off}, not aligned", name(b)));
+            return err(format!("{} is at offset {off}, not aligned", name()));
         }
         let end = off + buf.bytes();
         if end > size {
             return err(format!(
                 "{} ends at {end}, past the end of the {arena:?} arena ({size} bytes)",
-                name(b)
+                name()
             ));
         }
-        let iv = if buf.kind.is_persistent() {
-            Some(always)
-        } else {
-            live.live[b]
-        };
-        if let Some(iv) = iv
-            && end > off
-        {
-            arenas[buf.kind.is_persistent() as usize].push((off, end, iv, b));
+        if buf.kind.is_persistent() && end > off {
+            persistent.push((off, end, b));
         }
     }
-    for mut items in arenas {
-        items.sort_unstable_by_key(|x| (x.0, x.3));
-        let mut active: Vec<(u64, u64, Interval, usize)> = Vec::new();
-        for x in items {
-            active.retain(|a| a.1 > x.0);
-            let shared = |a: &(u64, u64, Interval, usize)| {
-                let takes = |b: usize, o: usize| live.takes[b] == Some(BufferId(o as u32));
-                a.0 == x.0
-                    && ((takes(x.3, a.3) && a.2.last == x.2.first)
-                        || (takes(a.3, x.3) && x.2.last == a.2.first))
-            };
-            if let Some(a) = active.iter().find(|a| a.2.overlaps(x.2) && !shared(a)) {
-                return err(format!(
-                    "{} at [{}, {}) {} overlaps {} at [{}, {}) {}",
-                    name(a.3),
-                    a.0,
-                    a.1,
-                    when(a.2),
-                    name(x.3),
-                    x.0,
-                    x.1,
-                    when(x.2)
-                ));
-            }
-            active.push(x);
-        }
+    persistent.sort_unstable();
+    if let Some(w) = persistent.windows(2).find(|w| w[1].0 < w[0].1) {
+        let [a, b] = [w[0].2, w[1].2].map(|b| step.place(b));
+        return err(format!("{a} overlaps {b}"));
     }
 
-    let mut written = vec![false; p.buffers.len()];
+    for b in p.inputs.iter().chain(&p.scalars) {
+        step.write(b.index(), "the caller");
+    }
     for (i, k) in p.kernels.iter().enumerate() {
-        let writes = k.writes();
-        for b in k.reads() {
-            if p.buffer(b).kind == BufKind::Temp && !written[b.index()] && !writes.contains(&b) {
-                return err(format!(
-                    "k{i} reads {} before any kernel writes it",
-                    name(b.index())
-                ));
-            }
-        }
-        for b in writes {
-            written[b.index()] = true;
-        }
+        step.run(k, &format!("k{i}"))?;
+    }
+    for (_, b) in &p.outputs {
+        step.uses(b.index(), "the caller", false)?;
     }
     Ok(())
+}
+
+/// What a transient buffer holds at some point of the step.
+#[derive(Clone)]
+enum State {
+    Unwritten,
+    Held,
+    /// The named writer stored another buffer over it.
+    Lost(String, usize),
+}
+
+struct Step<'p> {
+    p: &'p KernelProgram,
+    layout: &'p Layout,
+    /// The end and the buffer of each range of the transient arena that
+    /// holds a buffer, by its start. No two of them overlap.
+    holders: BTreeMap<u64, (u64, usize)>,
+    state: Vec<State>,
+}
+
+impl Step<'_> {
+    fn name(&self, b: usize) -> String {
+        format!("{} `{}`", BufferId(b as u32), self.p.buffers[b].name)
+    }
+
+    fn range(&self, b: usize) -> (u64, u64) {
+        let off = self.layout.place[b].1;
+        (off, off + self.p.buffers[b].bytes())
+    }
+
+    fn place(&self, b: usize) -> String {
+        let (off, end) = self.range(b);
+        format!("{} at [{off}, {end})", self.name(b))
+    }
+
+    fn transient(&self, b: usize) -> bool {
+        !self.p.buffers[b].kind.is_persistent()
+    }
+
+    /// Checks that `by` finds in `b` what was written there. Only a kernel
+    /// that `fills` it may find nothing.
+    fn uses(&self, b: usize, by: &str, fills: bool) -> Result<(), VerifyError> {
+        Err(VerifyError(match &self.state[b] {
+            State::Unwritten if self.transient(b) && !fills => {
+                format!("{by} reads {} before any kernel writes it", self.name(b))
+            }
+            State::Lost(writer, over) => format!(
+                "{} overlaps {}, which {writer} writes before {by} uses {}",
+                self.place(b),
+                self.place(*over),
+                self.name(b)
+            ),
+            _ => return Ok(()),
+        }))
+    }
+
+    fn write(&mut self, b: usize, by: &str) {
+        let (off, end) = self.range(b);
+        let held = matches!(self.state[b], State::Held);
+        self.state[b] = State::Held;
+        if held || !self.transient(b) || off == end {
+            return;
+        }
+        while let Some((&at, &(until, old))) = self.holders.range(..end).next_back()
+            && until > off
+        {
+            self.holders.remove(&at);
+            self.state[old] = State::Lost(by.to_string(), b);
+        }
+        self.holders.insert(off, (end, b));
+    }
+
+    /// Runs the kernel `k`, called `by`.
+    fn run(&mut self, k: &Kernel, by: &str) -> Result<(), VerifyError> {
+        let (reads, writes) = touched(k);
+        for b in reads.iter().chain(&writes) {
+            self.uses(b.index(), by, !reads.contains(b) || fills(k, *b))?;
+        }
+        for w in writes.iter().filter(|w| self.transient(w.index())) {
+            let (off, end) = self.range(w.index());
+            for x in reads.iter().chain(&writes) {
+                let (from, to) = self.range(x.index());
+                let shared = x != w && self.transient(x.index()) && from < end && off < to;
+                if shared && (writes.contains(x) || !self.loads_first(k, *x, *w)) {
+                    let [x, w] = [x, w].map(|b| self.place(b.index()));
+                    return Err(VerifyError(format!("{x} overlaps {w} in {by}")));
+                }
+            }
+        }
+        for w in &writes {
+            self.write(w.index(), by);
+        }
+        Ok(())
+    }
+
+    /// True if the kernel `k` loads every element of `a` before it stores to
+    /// `b` over it. Its outer iterations may run in any order, so none may
+    /// store where another one loads. Within one, a pass before the store
+    /// may load anything and the pass of the store only the element that the
+    /// same iteration stores.
+    fn loads_first(&self, k: &Kernel, a: BufferId, b: BufferId) -> bool {
+        let KernelBody::Loop(l) = &k.body else {
+            return false;
+        };
+        l.passes.iter().enumerate().all(|(i, pass)| {
+            let mut loads = pass.insts.iter().filter_map(|(_, inst)| match inst {
+                Inst::Load(x) if x.buf == a => Some(self.reach(l, pass, x)),
+                _ => None,
+            });
+            pass.limit.is_none_or(|limit| limit.buf != a)
+                && loads.all(|x| {
+                    (l.passes.iter().enumerate()).all(|(j, pass)| {
+                        let mut stores = pass.stores.iter().filter(|s| s.access.buf == b);
+                        stores.all(|s| {
+                            let y = self.reach(l, pass, &s.access);
+                            let row = x.end.max(y.end) - x.start.min(y.start);
+                            x.outer == y.outer
+                                && apart(&y.outer, row)
+                                && (i < j
+                                    || i == j && x == y && !y.indexed && apart(&y.inner, y.size))
+                        })
+                    })
+                })
+        })
+    }
+
+    /// The bytes that access `a` of a pass of `l` reaches.
+    fn reach(&self, l: &LoopNest, pass: &Pass, a: &Access) -> Reach {
+        let size = self.p.buffer(a.buf).dtype.size() as i64;
+        let at = self.range(a.buf.index()).0 as i64 + a.offset as i64 * size;
+        let (outer, inner) = a.strides.split_at(l.outer.len());
+        let loops = |strides: &[isize], extents: &[usize]| -> Vec<(i64, i64)> {
+            let loops = strides.iter().zip(extents);
+            let loops = loops.map(|(&s, &n)| (s as i64 * size, n as i64));
+            loops.filter(|&(_, n)| n > 1).collect()
+        };
+        let mut inner = loops(inner, &pass.inner);
+        // A runtime index may have any value below its bound.
+        let index = a.index.as_ref().map(|ix| (ix.stride, ix.bound));
+        inner.extend(index.iter().flat_map(|&(s, n)| loops(&[s], &[n])));
+        let far = |to: fn(i64) -> i64| inner.iter().map(|&(s, n)| to(s * (n - 1))).sum::<i64>();
+        Reach {
+            size,
+            start: at + far(|s| s.min(0)),
+            end: at + size + far(|s| s.max(0)),
+            outer: loops(outer, &l.outer),
+            indexed: index.is_some(),
+            inner,
+        }
+    }
+}
+
+/// What an access reaches: the bytes from `start` to `end` in the first
+/// outer iteration, elements of `size` bytes, and the bytes from one
+/// iteration of each loop to the next with the number of its iterations.
+#[derive(PartialEq)]
+struct Reach {
+    size: i64,
+    start: i64,
+    end: i64,
+    outer: Vec<(i64, i64)>,
+    inner: Vec<(i64, i64)>,
+    indexed: bool,
+}
+
+/// True if ranges of `width` bytes, one for each iteration of `loops`, do not
+/// overlap.
+fn apart(loops: &[(i64, i64)], width: i64) -> bool {
+    let mut loops: Vec<(i64, i64)> = loops.iter().map(|&(s, n)| (s.abs(), n)).collect();
+    loops.sort_unstable();
+    let mut taken = width;
+    loops.iter().all(|&(s, n)| {
+        let ok = s >= taken;
+        taken += s * (n - 1);
+        ok
+    })
+}
+
+/// True if the kernel `k` stores new values in `b` itself, as a scan does in
+/// the state that it then reads.
+fn fills(k: &Kernel, b: BufferId) -> bool {
+    let KernelBody::Loop(l) = &k.body else {
+        return false;
+    };
+    let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+    stores.any(|s| s.access.buf == b && !s.accumulate)
+}
+
+/// The buffers that `k` reads and those that it writes, each once.
+fn touched(k: &Kernel) -> (Vec<BufferId>, Vec<BufferId>) {
+    let (mut reads, mut writes) = (Vec::new(), Vec::new());
+    match &k.body {
+        KernelBody::Loop(l) => {
+            for pass in &l.passes {
+                reads.extend(pass.limit.map(|l| l.buf));
+                reads.extend(pass.insts.iter().filter_map(|(_, inst)| match inst {
+                    Inst::Load(a) => Some(a.buf),
+                    _ => None,
+                }));
+                let sums = pass.stores.iter().filter(|s| s.accumulate);
+                reads.extend(sums.map(|s| s.access.buf));
+                writes.extend(pass.stores.iter().map(|s| s.access.buf));
+            }
+        }
+        KernelBody::Gemm(g) => {
+            reads.extend([g.a.buf, g.b.buf]);
+            reads.extend((g.beta != 0.0).then_some(g.c.buf));
+            reads.extend([g.n_limit, g.k_limit].into_iter().flatten().map(|l| l.buf));
+            reads.extend(g.pick.map(|i| i.buf));
+            reads.extend(g.factors);
+            writes.push(g.c.buf);
+        }
+        KernelBody::Conv(c) => {
+            reads.extend(c.args.map(|a| a.0));
+            writes.push(c.out);
+            writes.extend(c.room);
+        }
+    }
+    for v in [&mut reads, &mut writes] {
+        v.sort_unstable();
+        v.dedup();
+    }
+    (reads, writes)
 }

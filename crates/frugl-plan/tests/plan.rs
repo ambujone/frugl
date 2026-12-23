@@ -7,8 +7,8 @@ use frugl_plan::{
     GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, update_in_place, verify,
 };
 use frugl_sched::{
-    ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, Target, schedule,
-    schedule_for,
+    ALIGN, Access, Arena, BufKind, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody,
+    KernelProgram, Layout, Limit, LoopNest, Pass, Pick, Reg, Target, schedule, schedule_for,
 };
 
 const GRAPHS: &[(&str, &str)] = &[
@@ -200,6 +200,264 @@ fn the_summary_of_the_peak_adds_up() {
     };
     assert_eq!(items.lines().map(bytes).sum::<u64>(), r.peak.bytes, "{s}");
     assert!(s.ends_with("         408 B  alignment padding\n"), "{s}");
+}
+
+/// The program that computes `%y` from `%h` in one kernel, with the lines
+/// `body`, and reads it in the next one, planned with `%y` at the memory of
+/// `%h`. Gives also the two buffers.
+fn over_its_operand(body: &str) -> (KernelProgram, Layout, BufferId, BufferId) {
+    let src = format!(
+        "input x: f32[8,8]\n%x = input(x) : f32[8,8]\n\
+         %h = matmul(%x, %x) : f32[8,8]\n{body}\
+         %z = matmul(%y, %x) : f32[8,8]\noutput z = %z\n"
+    );
+    let p = schedule(&text::parse(&src).unwrap()).unwrap();
+    let [h, y] = [0, 1].map(|k| p.kernels[k].writes()[0]);
+    assert!(p.kernels[1].reads().contains(&h), "{body}");
+    let mut layout = Layout::no_reuse(&p);
+    layout.place[y.index()] = layout.place[h.index()];
+    (p, layout, h, y)
+}
+
+/// The loops of kernel `k`.
+fn loops(p: &mut KernelProgram, k: usize) -> &mut LoopNest {
+    match &mut p.kernels[k].body {
+        KernelBody::Loop(l) => l,
+        _ => panic!("k{k} is no loop"),
+    }
+}
+
+/// Changes each load of the first pass of kernel 1.
+fn loads(p: &mut KernelProgram, change: impl Fn(&mut Access)) {
+    for (_, inst) in &mut loops(p, 1).passes[0].insts {
+        if let Inst::Load(a) = inst {
+            change(a);
+        }
+    }
+}
+
+/// A kernel may write its result over an operand only if it loads each
+/// element before it stores there, whatever the planner says.
+#[test]
+fn verifier_rejects_a_kernel_that_reads_what_it_wrote_over() {
+    let (p, layout, h, y) = over_its_operand("%y = exp(%h) : f32[8,8]\n");
+    verify(&p, &layout).unwrap();
+    for body in [
+        // An iteration reads the element of the next one, or of another row.
+        "%s = slice(%h, start=[0,1], end=[8,8]) : f32[8,7]\n\
+         %c = slice(%x, start=[0,0], end=[8,1]) : f32[8,1]\n\
+         %y = concat(%s, %c, axis=1) : f32[8,8]\n",
+        "%t = permute(%h, perm=[1,0]) : f32[8,8]\n%y = exp(%t) : f32[8,8]\n",
+        // No matmul may write over its operand.
+        "%y = matmul(%h, %x) : f32[8,8]\n",
+    ] {
+        let (p, layout, ..) = over_its_operand(body);
+        rejects(&p, &layout, "overlaps");
+    }
+
+    // All iterations of a row load and store the same element.
+    let mut q = p.clone();
+    loads(&mut q, |a| a.strides[1] = 0);
+    loops(&mut q, 1).passes[0].stores[0].access.strides[1] = 0;
+    rejects(&q, &layout, "overlaps");
+    // The load and the store each take one of two elements by an index, which
+    // need not be the same.
+    let index = Indexed {
+        reg: Reg(0),
+        stride: 1,
+        bound: 2,
+    };
+    let pair = |a: &mut Access| {
+        a.strides[1] = 2;
+        a.index = Some(index.clone());
+    };
+    let mut q = p.clone();
+    loads(&mut q, pair);
+    let pass = &mut loops(&mut q, 1).passes[0];
+    pass.inner = vec![4];
+    pair(&mut pass.stores[0].access);
+    rejects(&q, &layout, "overlaps");
+
+    // The same exp with a pass that only loads, first before the store, then
+    // with the row after its own and then after the store.
+    let only_loads = Pass {
+        stores: Vec::new(),
+        ..loops(&mut p.clone(), 1).passes[0].clone()
+    };
+    let mut q = p.clone();
+    loops(&mut q, 1).passes.insert(0, only_loads.clone());
+    verify(&q, &layout).unwrap();
+    let mut next = q.clone();
+    loads(&mut next, |a| a.offset += 8);
+    rejects(&next, &layout, "overlaps");
+    // The loop goes back into the row before.
+    let mut before = q.clone();
+    loads(&mut before, |a| {
+        a.offset += 3;
+        a.strides[1] = -1;
+    });
+    rejects(&before, &layout, "overlaps");
+    // An index may reach the next row.
+    let mut next = q.clone();
+    loads(&mut next, |a| {
+        a.index = Some(Indexed {
+            stride: 8,
+            ..index.clone()
+        })
+    });
+    rejects(&next, &layout, "overlaps");
+    // Every row loads the first one.
+    loads(&mut q, |a| a.strides[0] = 0);
+    rejects(&q, &layout, "overlaps");
+    let mut q = p.clone();
+    loops(&mut q, 1).passes.push(only_loads);
+    rejects(&q, &layout, "overlaps");
+
+    // A pass that takes its length from the operand.
+    let mut q = p.clone();
+    loops(&mut q, 1).passes[0].limit = Some(Limit { buf: h, offset: 0 });
+    rejects(&q, &layout, "overlaps");
+
+    // Two results over one operand, of which only the second is read.
+    let mut q = p.clone();
+    let twin = BufferId(q.buffers.len() as u32);
+    q.buffers.push(p.buffer(y).clone());
+    let mut store = loops(&mut q, 1).passes[0].stores[0].clone();
+    store.access.buf = twin;
+    loops(&mut q, 1).passes[0].stores.push(store);
+    let KernelBody::Gemm(g) = &mut q.kernels[2].body else {
+        panic!("a matmul is a GEMM")
+    };
+    g.a.buf = twin;
+    let mut both = layout.clone();
+    both.place.push(layout.of(y));
+    rejects(&q, &both, "overlaps");
+}
+
+/// No later kernel may use a buffer that another one was written over, nor
+/// may the caller.
+#[test]
+fn verifier_rejects_uses_of_a_buffer_that_was_written_over() {
+    let (p, layout, h, y) = over_its_operand("%y = exp(%h) : f32[8,8]\n");
+    let limit = Limit { buf: h, offset: 0 };
+    let pick = Pick {
+        buf: h,
+        offset: 0,
+        stride: 0,
+        bound: 1,
+    };
+    let uses: [fn(&mut Gemm, Limit, Pick); 5] = [
+        |g, l, _| g.a.buf = l.buf,
+        |g, l, _| g.n_limit = Some(l),
+        |g, l, _| g.k_limit = Some(l),
+        |g, _, p| g.pick = Some(p),
+        |g, l, _| g.factors = Some(l.buf),
+    ];
+    for set in uses {
+        let mut q = p.clone();
+        let KernelBody::Gemm(g) = &mut q.kernels[2].body else {
+            panic!("a matmul is a GEMM")
+        };
+        set(g, limit, pick);
+        rejects(&q, &layout, "which k1 writes before k2 uses");
+    }
+
+    // A loop that takes its length from the operand after that.
+    let mut q = p.clone();
+    loads(&mut q, |a| a.buf = y);
+    let mut again = q.kernels.remove(1);
+    let KernelBody::Loop(l) = &mut again.body else {
+        panic!("an exp is a loop")
+    };
+    l.passes[0].limit = Some(limit);
+    q.kernels.insert(1, p.kernels[1].clone());
+    q.kernels.insert(2, again);
+    rejects(&q, &layout, "which k1 writes before k2 uses");
+
+    // A kernel that writes the operand again would leave it half old.
+    let mut q = p.clone();
+    q.kernels.insert(2, p.kernels[0].clone());
+    assert_eq!(q.kernels[2].writes(), [h]);
+    rejects(&q, &layout, "which k1 writes before k2 uses");
+
+    let mut q = p.clone();
+    q.outputs.push(("h".into(), h));
+    rejects(&q, &layout, "which k1 writes before the caller uses");
+
+    // The room of a convolution is written too.
+    let conv = "input x: f32[1,2,6,6]\ninput w: f32[3,2,3,3]\n\
+                %x = input(x) : f32[1,2,6,6]\n%w = input(w) : f32[3,2,3,3]\n\
+                %c = conv2d(%x, %w, stride=1) : f32[1,3,4,4]\noutput c = %c\n";
+    let p = schedule(&text::parse(conv).unwrap()).unwrap();
+    let KernelBody::Conv(c) = &p.kernels[0].body else {
+        panic!("a conv2d is a convolution")
+    };
+    let mut layout = Layout::no_reuse(&p);
+    verify(&p, &layout).unwrap();
+    layout.place[c.args[1].0.index()] = layout.place[c.room.unwrap().index()];
+    rejects(&p, &layout, "overlaps");
+}
+
+/// An input keeps its bytes until its last use and a write takes those of
+/// every buffer it reaches.
+#[test]
+fn verifier_rejects_a_write_over_an_input_and_over_two_buffers() {
+    let src = "input x: f32[8,8]\ninput v: f32[4,8]\n%x = input(x) : f32[8,8]\n\
+               %v = input(v) : f32[4,8]\n%a = matmul(%v, %x) : f32[4,8]\n\
+               %b = matmul(%x, %x) : f32[8,8]\n%c = matmul(%a, %b) : f32[4,8]\n\
+               output c = %c\n";
+    let p = schedule(&text::parse(src).unwrap()).unwrap();
+    let none = Layout::no_reuse(&p);
+    let [x, v] = [0, 1].map(|i| p.inputs[i].index());
+    let [a, b] = [0, 1].map(|k| p.kernels[k].writes()[0].index());
+    let mut layout = none.clone();
+    layout.place[v] = layout.place[x];
+    rejects(&p, &layout, "which the caller writes before k0 uses");
+
+    // The result of k1 covers v, which nothing reads any more, and a.
+    let at = none.place[b].1;
+    for (dead, live) in [(at, at + 128), (at + 128, at)] {
+        let mut layout = none.clone();
+        layout.place[v].1 = dead;
+        verify(&p, &layout).unwrap();
+        layout.place[a].1 = live;
+        rejects(&p, &layout, "which k1 writes before k2 uses");
+    }
+}
+
+/// A sum into a buffer that nothing has filled starts from stale bytes.
+#[test]
+fn verifier_rejects_a_sum_into_a_buffer_that_nothing_filled() {
+    let mut p = tiny_gpt();
+    let sum = |k: &Kernel, b: BufferId| match &k.body {
+        KernelBody::Loop(l) => {
+            let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+            stores.all(|s| s.access.buf != b || s.accumulate)
+        }
+        _ => false,
+    };
+    let filled = |p: &KernelProgram, i: usize, b: BufferId| {
+        p.kernels[..i].iter().position(|k| k.writes().contains(&b))
+    };
+    let first = (p.kernels.iter().enumerate())
+        .find_map(|(i, k)| {
+            let mut writes = k.writes().into_iter();
+            writes.find_map(|b| {
+                let temp = p.buffer(b).kind == BufKind::Temp;
+                (temp && sum(k, b)).then(|| filled(&p, i, b)).flatten()
+            })
+        })
+        .unwrap();
+    p.kernels.remove(first);
+    rejects(&p, &Layout::no_reuse(&p), "before any kernel writes it");
+
+    // A GEMM that adds to its result.
+    let (mut p, layout, ..) = over_its_operand("%y = exp(%h) : f32[8,8]\n");
+    let KernelBody::Gemm(g) = &mut p.kernels[2].body else {
+        panic!("a matmul is a GEMM")
+    };
+    g.beta = 1.0;
+    rejects(&p, &layout, "before any kernel writes it");
 }
 
 /// Every access of a transient buffer lies in its interval, inputs and
