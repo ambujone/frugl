@@ -1,0 +1,46 @@
+{
+  "name": "frugl",
+  "displayName": "frugl",
+  "description": "Colours, errors and shapes for .frugl programs",
+  "version": "0.0.1",
+  "publisher": "ambujone",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ambujone/frugl",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.67.0" },
+  "categories": ["Programming Languages", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:frugl"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "contributes": {
+    "languages": [
+      {
+        "id": "frugl",
+        "aliases": ["frugl"],
+        "extensions": [".frugl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "frugl",
+        "scopeName": "source.frugl",
+        "path": "./frugl.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "frugl",
+      "properties": {
+        "frugl.path": {
+          "type": "string",
+          "default": "frugl",
+          "scope": "machine",
+          "description": "The frugl program that checks and formats your files."
+        }
+      }
+    }
+  }
+}
