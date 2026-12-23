@@ -362,7 +362,8 @@ fn cause(p: &Pair, pairs: &[Pair], penalties: &[(&'static str, f64)]) -> String 
     let differs = |p: &&Pair| matches!(p.outcome, Outcome::Reply(_));
     let length = |p: &Pair| p.ours.prompt.len();
     let shortest = pairs.iter().filter(differs).map(length).min();
-    let longest = pairs.iter().filter(|p| !differs(p)).map(length).max();
+    let same = |p: &&Pair| matches!(p.outcome, Outcome::Same | Outcome::Tie);
+    let longest = pairs.iter().filter(same).map(length).max();
     match (longest, shortest) {
         (Some(same), Some(other)) if same < other => format!(
             "the RoPE scaling in the file, as prompts of up to {same} tokens match and those \
@@ -499,6 +500,13 @@ mod tests {
             text.contains("up to 4 tokens match and those from 9 tokens"),
             "{text}"
         );
+        // A prompt that differs itself does not count as one that matches.
+        let cut = Answer {
+            prompt: vec![5; 20],
+            ..ours(20)
+        };
+        let text = of(&[other(9), same(4), pair(ours(20), cut)], &[]);
+        assert!(text.contains("up to 4 tokens match"), "{text}");
         let text = of(&[other(2), same(4)], &[]);
         assert!(text.contains("the weights or the RoPE settings"), "{text}");
     }
