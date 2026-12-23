@@ -2569,6 +2569,90 @@ fn quantized_ties_and_zeros() {
     }
 }
 
+/// A product with bf16 weights whose rows of op(B) are long, as in the
+/// gradient of a tied LM head, gives the library blocks of 64 columns of C,
+/// or as many as 16 MiB hold: it reads all of A for each block. The blocks
+/// give the product of the widened weights, also where the block does not
+/// divide the columns, and write nothing past a row of C.
+#[test]
+fn a_bf16_product_with_long_rows_runs_in_wide_blocks() {
+    // Counts the calls of the library in a file of its own, where the name
+    // still means the library's function.
+    const COUNT: &str = r#"
+void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                 int lda, const float *b, int ldb, float beta, float *c, int ldc);
+int calls;
+void counted_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                   int lda, const float *b, int ldb, float beta, float *c, int ldc)
+{
+    calls++;
+    cblas_sgemm(order, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+}
+"#;
+    const MAIN: &str = r#"
+#define cblas_sgemm counted_sgemm
+#include "frugl_rt.h"
+extern int calls;
+enum { M = 9, N = 200, LDC = N + 3, K = 70000 };
+static float a[M * K], wide[N * K], c[M * LDC], want[M * LDC];
+static uint16_t half[N * K];
+int main(void)
+{
+    /* Columns, the length of a row of op(B) and the blocks. 64 columns of
+       70000 values are more than 16 MiB, which hold 59. */
+    static const int cases[7][3] = {{1, 3000, 1}, {63, 3000, 1}, {64, 3000, 1}, {65, 3000, 2},
+                                    {N, 3000, 4},  {59, K, 1},     {64, K, 2}};
+    uint32_t x = 1;
+    int s, tb, i, j;
+    for (i = 0; i < M * K; i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (i = 0; i < N * K; i++) {
+        x = x * 1664525u + 1013904223u;
+        half[i] = frugl_bf16_store((float)(int32_t)x / 1e9f);
+        wide[i] = frugl_bf16_load(half[i]);
+    }
+    for (s = 0; s < 7; s++)
+        for (tb = 0; tb < 2; tb++) {
+            int n = cases[s][0], k = cases[s][1], ldb = tb ? k : n;
+            for (i = 0; i < M * LDC; i++)
+                want[i] = c[i] = 7.0f;
+            frugl_sgemm(0, tb, M, n, k, 1.0f, a, k, wide, ldb, 0.0f, want, LDC);
+            calls = 0;
+            frugl_sgemm_bf16(0, tb, M, n, k, 1.0f, a, k, half, ldb, 0.0f, c, LDC);
+            if (calls != cases[s][2]) {
+                printf("%d columns of %d, tb %d: %d calls of the library\n", n, k, tb, calls);
+                return 1;
+            }
+            for (i = 0; i < M; i++)
+                for (j = 0; j < LDC; j++) {
+                    float got = c[i * LDC + j], w = want[i * LDC + j];
+                    if (j >= n ? got != 7.0f : fabsf(got - w) > 1e-4f * (fabsf(w) + 1.0f)) {
+                        printf("%d columns of %d, tb %d: C[%d][%d] is %g, not %g\n", n, k, tb, i, j,
+                               got, w);
+                        return 1;
+                    }
+                }
+        }
+    return 0;
+}
+"#;
+    let Some(lib) = cblas() else {
+        eprintln!("bf16_blocks: skipped, no CBLAS library found");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-bf16-blocks", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("blocks.c"), MAIN).unwrap();
+    std::fs::write(dir.join("count.c"), COUNT).unwrap();
+    let _slot = slot();
+    build_model(&dir, &[], &["blocks.c", "count.c"], "blocks", &lib);
+    run(&mut Command::new(dir.join("blocks")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The portable GEMM does what `frugl_rt.h` says for every alpha and beta,
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
