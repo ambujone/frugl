@@ -84,6 +84,13 @@ const SPLIT_BYTES: usize = 512 << 10;
 /// small parts, so the other devices keep theirs.
 const CPU_SPLIT_BYTES: usize = 64 << 10;
 
+/// As [`CPU_SPLIT_BYTES`] on Linux. Kernels with the same loops share one
+/// function, so even a large step has little C in functions. With parts
+/// this small every core has work. Steps were measured with them on Linux
+/// only, with OpenBLAS and with the portable GEMM, so other systems keep
+/// theirs.
+const LINUX_CPU_SPLIT_BYTES: usize = 16 << 10;
+
 /// The most `cc` or `nvcc` that compile a step at once, unless
 /// `$FRUGL_JOBS` says.
 const MAX_JOBS: usize = 6;
@@ -1876,10 +1883,7 @@ fn sources<'a>(
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
-            split: Some(match device {
-                Device::Cpu => CPU_SPLIT_BYTES,
-                _ => SPLIT_BYTES,
-            }),
+            split: Some(split_bytes(device, cfg!(target_os = "linux"))),
         };
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
@@ -2166,6 +2170,16 @@ fn compile_in(
         }
     }
     Library::open(keep)
+}
+
+/// The least bytes of C in each part of a step for `device`, on Linux or
+/// on another system.
+fn split_bytes(device: Device, linux: bool) -> usize {
+    match device {
+        Device::Cpu if linux => LINUX_CPU_SPLIT_BYTES,
+        Device::Cpu => CPU_SPLIT_BYTES,
+        _ => SPLIT_BYTES,
+    }
 }
 
 /// How many `cc` or `nvcc` compile the parts of a step at once:
@@ -3257,6 +3271,19 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// The part sizes and the limit of compilers that `docs/compiler.md`
+    /// gives.
+    #[test]
+    fn a_cpu_step_has_parts_of_16_kb_on_linux_and_of_64_kb_elsewhere() {
+        assert_eq!(split_bytes(Device::Cpu, true), 16 << 10);
+        assert_eq!(split_bytes(Device::Cpu, false), 64 << 10);
+        for gpu in [Device::Metal, Device::Cuda, Device::CudaEmulated] {
+            assert_eq!(split_bytes(gpu, true), 512 << 10);
+            assert_eq!(split_bytes(gpu, false), 512 << 10);
+        }
+        assert_eq!(MAX_JOBS, 6);
+    }
 
     /// When one of several files does not compile, the error is the
     /// compiler's and nothing is kept.
