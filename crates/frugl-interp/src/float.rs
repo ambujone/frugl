@@ -89,12 +89,16 @@ macro_rules! impl_float {
     };
 }
 
-// `frugl_rt.h` uses frugl's own exp only where it was measured. Elsewhere
-// both sides call the system's.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-impl_float!(f32, tanh_f32, exp_f32);
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-impl_float!(f32, tanh_f32, f32::exp);
+impl_float!(f32, tanh_f32, exp);
+
+/// The IR's exp in f32. `frugl_rt.h` uses frugl's own exp only where it was
+/// measured, on x86-64 Linux. Elsewhere both sides call the system's.
+fn exp(x: f32) -> f32 {
+    match cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        true => exp_f32(x),
+        false => x.exp(),
+    }
+}
 impl_float!(f64, f64::tanh, f64::exp);
 
 /// The IR's tanh in f32, with the bits of `frugl_tanhf` in the C runtime,
