@@ -197,3 +197,13 @@ fn weights_in_host_memory_come_one_layer_at_a_time() {
         assert_eq!(step.matches(&copy).count(), 1, "{step}");
     }
 }
+
+/// NVRTC gets the options that nvcc compiles kernels with, so a model trains
+/// to the same numbers with either.
+#[test]
+fn nvrtc_compiles_kernels_as_nvcc_does() {
+    let nvcc = &frugl_codegen_cuda::halves("step")[0];
+    let options = nvcc.split(' ').filter(|o| o.starts_with('-'));
+    let options: Vec<&str> = options.filter(|o| !["-fatbin", "-o"].contains(o)).collect();
+    assert_eq!(options, frugl_codegen_cuda::NVRTC_FLAGS);
+}
