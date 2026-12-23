@@ -260,10 +260,11 @@ fn cuda_gpu() -> Result<(c_int, c_int, usize), String> {
     }
 }
 
-/// The free and the total bytes of memory of the GPU that the steps of
-/// [`Device::Cuda`] run on, the first CUDA GPU, as the NVIDIA driver
-/// reports them. Free memory counts what other programs hold.
-pub fn cuda_memory() -> Result<(u64, u64), String> {
+/// The free and the total bytes of memory of CUDA GPU `gpu`, from 0, as
+/// the NVIDIA driver reports them. The steps of [`Device::Cuda`] run on GPU
+/// 0, and with [`Trainer::devices`] on the ones after it too. Free memory
+/// counts what other programs hold.
+pub fn cuda_memory(gpu: i32) -> Result<(u64, u64), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
     let h = unsafe { sys::open(Path::new("libcuda.so.1")) }
@@ -299,7 +300,7 @@ pub fn cuda_memory() -> Result<(u64, u64), String> {
         let info: Info = std::mem::transmute(sym(c"cuMemGetInfo_v2")?);
         check("cuInit", init(0))?;
         let mut dev = 0;
-        check("cuDeviceGet", get(&mut dev, 0))?;
+        check("cuDeviceGet", get(&mut dev, gpu))?;
         let mut ctx = std::ptr::null_mut();
         check("cuDevicePrimaryCtxRetain", retain(&mut ctx, dev))?;
         let (mut free, mut total) = (0, 0);
