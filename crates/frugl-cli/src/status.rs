@@ -428,6 +428,14 @@ fn show(save: &Path, found: &Found) -> bool {
         true => command.to_string(),
         false => format!("cd {} && {command}", shell_arg(&s.dir)),
     };
+    // Each line of `text` with its command, if it gives one.
+    let from_here = |s: &Status, text: &str| {
+        let lines = text.lines().map(|line| match line.split_once(": frugl ") {
+            Some((what, rest)) => format!("{what}: {}", there(s, &format!("frugl {rest}"))),
+            None => line.to_string(),
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    };
     let file = |s: &Status| match s.saved {
         true => format!("It had saved {} before that.", save.display()),
         false => format!("It did not save {}.", save.display()),
@@ -476,22 +484,20 @@ fn show(save: &Path, found: &Found) -> bool {
                 save.display()
             );
             output(s);
-            // The words of a command can go over several lines.
-            for line in s.next.iter().flat_map(|n| n.lines()) {
-                match line.split_once(": frugl ") {
-                    Some((what, rest)) => {
-                        println!("{what}: {}", there(s, &format!("frugl {rest}")))
-                    }
-                    None => println!("{line}"),
-                }
+            if let Some(next) = &s.next {
+                println!("{}", from_here(s, next));
             }
             true
         }
         Found::Ended(s) => {
             println!("failed: {}. {}", s.progress(), file(s));
             output(s);
-            eprintln!("error: {}", s.error.as_deref().unwrap_or("unknown"));
-            again(s, "after a fix run it again");
+            let error = s.error.as_deref().unwrap_or("unknown");
+            eprintln!("error: {}", from_here(s, error));
+            // Running it again would write over the steps that it saved.
+            if !s.saved {
+                again(s, "after a fix run it again");
+            }
             false
         }
         Found::Died(s) => {
@@ -505,7 +511,9 @@ fn show(save: &Path, found: &Found) -> bool {
                 "Somebody stopped it, the memory ran out, frugl crashed or the computer restarted."
             );
             output(s);
-            again(s, "run it again");
+            if !s.saved {
+                again(s, "run it again");
+            }
             false
         }
     }

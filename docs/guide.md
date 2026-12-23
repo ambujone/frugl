@@ -2335,7 +2335,9 @@ group of replies, with the prompt's line as `task`:
 
 It answers with one line, `{"rewards": [1.0, ...]}`, a number for each
 reply. If the command fails, writes something else or takes more than 300
-seconds, training stops with its error and the end of its stderr.
+seconds, training stops with its error and the end of its stderr. A run
+with `--save` keeps the steps before that, and the error gives the command
+that goes on from there.
 
 The program is the one `frugl new --grpo --lora 16` writes for the model,
 with 50 steps and a learning rate of 3e-4 instead of 1e-3. `--grpo` writes

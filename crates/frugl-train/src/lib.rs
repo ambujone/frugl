@@ -675,7 +675,14 @@ pub struct Run<F> {
     pub env: Env<F>,
     /// Time spent in each training step, without evaluation.
     pub times: Vec<Duration>,
+    /// Why the rewards of a GRPO run failed, which ended it after the steps
+    /// in `losses`.
+    pub failed: Option<String>,
 }
+
+/// The loss and the time of each step of a run, and the error of its rewards
+/// if that ended it.
+type Steps = (Vec<f64>, Vec<Duration>, Option<String>);
 
 impl Trainer {
     /// Prepares `module` for training. Data paths are relative to `dir`.
@@ -1089,8 +1096,13 @@ impl Trainer {
             env: &mut env,
             seed: o.seed,
         };
-        let (losses, times) = self.train(&mut engine, &o, done, log)?;
-        Ok(Run { losses, env, times })
+        let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
+        Ok(Run {
+            losses,
+            env,
+            times,
+            failed,
+        })
     }
 
     /// The params and optimizer state a run with `o` starts from: those of
@@ -1132,7 +1144,7 @@ impl Trainer {
         o: &RunOptions,
         done: u64,
         mut log: impl FnMut(&Log),
-    ) -> Result<(Vec<f64>, Vec<Duration>), String> {
+    ) -> Result<Steps, String> {
         self.need_data()?;
         if let Some(g) = &self.grpo {
             return self.train_grpo(engine, o, done, g, &mut log);
@@ -1193,7 +1205,7 @@ impl Trainer {
                 break;
             }
         }
-        Ok((losses, times))
+        Ok((losses, times, None))
     }
 
     /// The error `e` of step `k` with the rows of columns that `at` drew last.
