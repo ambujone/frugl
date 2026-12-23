@@ -12,6 +12,8 @@ on:
       - "examples/**"
       - "scripts/app-*"
       - "scripts/what-can-you-train.*"
+      - "scripts/teach-space.py"
+      - "spaces/**"
       - "crates/frugl-cli/src/app/page/**"
       - ".github/workflows/docs.yml"
       - "!**.md"
@@ -40,6 +42,8 @@ jobs:
           cmp examples/gpt2-124m/gpt2.frugl docs/gpt2/gpt2.frugl
       - name: Check that the web copy of the page of frugl app is current
         run: python3 scripts/app-page.py --check
+      - name: Check that the Hugging Face Space has the current files of teach.html
+        run: python3 scripts/teach-space.py --check
       # The answers that take longest to plan are left out here.
       - name: Check the stored answers of the web page's planner
         run: node scripts/app-fits.mjs --check --quick

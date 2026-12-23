@@ -4,7 +4,7 @@ name: test
 on:
   push:
     branches: [main]
-    paths-ignore: &pages ["docs/**", "assets/**", "notebooks/**", "**.md"]
+    paths-ignore: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: *pages
