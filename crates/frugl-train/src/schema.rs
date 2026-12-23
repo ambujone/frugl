@@ -190,22 +190,47 @@ impl Automaton {
                 }
             }
             let close = a.state();
-            let mut known = false;
-            for tool in tools {
-                let tool = Json::parse(tool.as_bytes())?;
-                let f = tool.get("function").unwrap_or(&tool);
+            let tools: Vec<Json> = (tools.iter())
+                .map(|t| Json::parse(t.as_bytes()))
+                .collect::<Result<_, _>>()?;
+            let mut calls = Vec::new();
+            for tool in &tools {
+                let f = tool.get("function").unwrap_or(tool);
                 let name = (f.get("name").and_then(Json::as_str)).ok_or("a tool has no `name`")?;
                 if matches!(&shape.choice, Choice::Named(n) if n != name) {
                     continue;
                 }
-                known = true;
-                let end = a
-                    .call(open, template, name, f)
-                    .map_err(|e| format!("the tool {name}: {e}"))?;
-                a.skip(end, close);
+                let at = a.word(open, &opening(template, name))?;
+                calls.push((f, name, at));
             }
-            if let (Choice::Named(n), false) = (&shape.choice, known) {
+            if let (Choice::Named(n), true) = (&shape.choice, calls.is_empty()) {
                 return Err(format!("`tools` has no tool {n}"));
+            }
+            // The size of the others does not make a strict tool too large.
+            calls.sort_by_key(|c| !strict(c.0));
+            // Where the arguments of a tool that is too large start. They may
+            // be any. Built first, as the tools can take all the room.
+            let any = a.state();
+            let end = a.arguments(any, template, &Json::Obj(Vec::new()))?;
+            a.skip(end, close);
+            // The states built for tools that were too large, which takes time.
+            let mut spent = 0;
+            for (f, name, at) in calls {
+                let size = a.states.len();
+                if strict(f) || spent <= MAX_STATES {
+                    match a.arguments(at, template, f) {
+                        Ok(end) => {
+                            a.skip(end, close);
+                            continue;
+                        }
+                        Err(e) if strict(f) => return Err(format!("the tool {name}: {e}")),
+                        Err(_) => {}
+                    }
+                }
+                spent += a.states.len() - size;
+                a.states.truncate(size);
+                a.states[at as usize] = State::default();
+                a.skip(at, any);
             }
             match free && !shape.one_call {
                 true => a.skip(close, text),
@@ -214,7 +239,6 @@ impl Automaton {
         } else if shape.schema.is_none() {
             return Ok(None);
         }
-        a.fits()?;
         Ok(Some(a))
     }
 
@@ -501,12 +525,11 @@ impl Automaton {
         Ok(end)
     }
 
-    /// Reads the rest of a call of the function `f`, `name`, after
-    /// `<tool_call>`, as `template` writes it.
-    fn call(&mut self, from: u32, template: &Template, name: &str, f: &Json) -> Built {
-        let unknown = match f.get("strict") {
-            Some(Json::Bool(true)) => Unknown::Refuse,
-            _ => Unknown::Open,
+    /// Reads the rest of a call of the function `f` after its [`opening`].
+    fn arguments(&mut self, from: u32, template: &Template, f: &Json) -> Built {
+        let unknown = match strict(f) {
+            true => Unknown::Refuse,
+            false => Unknown::Open,
         };
         let nothing = Json::Obj(Vec::new());
         let schema = f.get("parameters").unwrap_or(&nothing);
@@ -514,19 +537,11 @@ impl Automaton {
         let within = Within::new(schema, unknown);
         // Says what is wrong with the schema itself.
         ways(schema, &within)?;
-        let json = match template {
-            Template::Qwen3_5 { json } => Some(*json),
-            Template::Qwen3_8 => Some(true),
-            _ => None,
-        };
-        if let Some(json) = json {
-            let at = self.word(from, &format!("\n<function={name}>\n"))?;
-            let at = self.parameters(at, schema, &within, json)?;
+        if let Some(json) = in_tags(template) {
+            let at = self.parameters(from, schema, &within, json)?;
             return Ok(self.text(at, &format!("</function>\n{CALL_END}")));
         }
-        let head = format!("\n{{\"name\": {}, \"arguments\": ", quote(name));
-        let at = self.word(from, &head)?;
-        let end = self.object(at, schema, &within)?;
+        let end = self.object(from, schema, &within)?;
         Ok(self.text(end, &format!("}}\n{CALL_END}")))
     }
 
@@ -583,6 +598,31 @@ impl Automaton {
             self.skip(end, close);
         }
         Ok(close)
+    }
+}
+
+/// Whether the tool with the function `f` asks for an error where its calls
+/// cannot be kept to its `parameters`.
+fn strict(f: &Json) -> bool {
+    f.get("strict") == Some(&Json::Bool(true))
+}
+
+/// Whether true is `true` or Python's `True` in calls as `template` writes
+/// them, if it writes each argument in a tag.
+fn in_tags(template: &Template) -> Option<bool> {
+    match template {
+        Template::Qwen3_5 { json } => Some(*json),
+        Template::Qwen3_8 => Some(true),
+        _ => None,
+    }
+}
+
+/// What `template` writes between `<tool_call>` and the arguments of a call of
+/// the function `name`.
+fn opening(template: &Template, name: &str) -> String {
+    match in_tags(template) {
+        Some(_) => format!("\n<function={name}>\n"),
+        None => format!("\n{{\"name\": {}, \"arguments\": ", quote(name)),
     }
 }
 
