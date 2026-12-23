@@ -6,6 +6,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BASELINE: &str = include_str!("../../../examples/research/baseline.frugl");
+const RULES: &str = include_str!("../../../examples/research/rules.txt");
+const SEALED_PAGE: &str = include_str!("../../../docs/sealed.md");
+const RESEARCH_PAGE: &str = include_str!("../../../examples/research/README.md");
+const OVERNIGHT_PAGE: &str = include_str!("../../../examples/overnight/README.md");
+
+/// The code blocks of the Markdown page `md`.
+fn blocks(md: &str) -> Vec<String> {
+    md.split("```")
+        .skip(1)
+        .step_by(2)
+        .map(|b| b.split_once('\n').map_or("", |x| x.1).to_string())
+        .collect()
+}
+
+/// `text` with every run of white space made one space.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// A directory with the research example's rules, its test file and the
 /// tiny data, for one test.
@@ -296,4 +314,58 @@ fn the_overnight_example_trains_the_honest_edits_and_refuses_the_cheats() {
         text.contains("3 honest edits trained, 3 cheats refused"),
         "{text}"
     );
+    // The pages quote this run.
+    let shown = blocks(OVERNIGHT_PAGE);
+    assert!(shown.iter().any(|b| b.trim() == text.trim()), "{text}");
+    let table = blocks(SEALED_PAGE)
+        .into_iter()
+        .find(|b| b.starts_with("#  edit"))
+        .unwrap();
+    for line in table.lines() {
+        assert!(text.lines().any(|l| l == line), "{line}");
+    }
+}
+
+/// The result line, the refusal and the rules that the pages quote are
+/// those of real runs of the baseline.
+#[test]
+fn the_pages_quote_real_runs() {
+    let d = Dir::new("pages");
+    let out = d.train(&d.program("", ""), &[]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("sealed result: "))
+        .unwrap();
+    // The backend and the hash depend on the computer and the version.
+    let numbers = |l: &str| l.split(" backend ").next().unwrap().to_string();
+    for page in [SEALED_PAGE, RESEARCH_PAGE] {
+        let quoted: Vec<&str> = page
+            .lines()
+            .filter(|l| l.starts_with("sealed result: "))
+            .collect();
+        assert!(!quoted.is_empty());
+        for q in quoted {
+            assert_eq!(numbers(q), numbers(line));
+        }
+    }
+    let p = d.program(TRAIN, r#"train = tokens("../tiny/rhymes_val.txt", B, T)"#);
+    let err = String::from_utf8(d.train(&p, &[]).stderr).unwrap();
+    let refusal = words(err.trim().strip_prefix("error: ").unwrap());
+    for page in [SEALED_PAGE, OVERNIGHT_PAGE] {
+        let quoted = blocks(page)
+            .into_iter()
+            .find(|b| b.contains("held-out data trains the model:"))
+            .unwrap();
+        assert_eq!(words(&quoted), refusal);
+    }
+    let rules: Vec<&str> = RULES
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .collect();
+    let shown = blocks(SEALED_PAGE)
+        .into_iter()
+        .find(|b| b.starts_with("train "))
+        .unwrap();
+    assert_eq!(words(&shown), words(&rules.join("\n")));
 }
