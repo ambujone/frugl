@@ -116,6 +116,25 @@ The guide has [the Python lines and how to serve a model that you
 trained](docs/guide.md#serving). You can also
 [run it in Ollama](docs/guide.md#use-your-model-in-ollama).
 
+### Train on an air-gapped computer
+
+**Teach, test and ask your AI with no network at all.** It fits work where data may not
+leave the building, as in defence, banks and hospitals. On a computer with internet get
+the model once:
+
+```
+frugl download HuggingFaceTB/SmolLM2-135M-Instruct
+```
+
+Copy `frugl` and the folder `~/.cache/frugl/hf` to the same places on the air-gapped
+computer. It also needs a C compiler. Then start from your own file there:
+
+```
+frugl new tickets.csv --job labels -o tickets
+```
+
+It prints the commands to train, score and ask.
+
 ### See if a model fits before you train it
 
 This needs no download of the model:
