@@ -34,8 +34,8 @@ From the folder that holds `examples`:
 ```sh
 python3 examples/cifar/cifar.py
 frugl train examples/cifar/cifar.frugl --seed 0 --save cifar.ck
-sed 's/^const B = 64/const B = 1/' examples/cifar/cifar.frugl > one.frugl
-frugl score one.frugl --load cifar.ck --no-untrained
+sed 's/^const B = 64/const B = 1/' examples/cifar/cifar.frugl > examples/cifar/one.frugl
+frugl score examples/cifar/one.frugl --load cifar.ck --no-untrained
 ```
 
 The first command downloads CIFAR-10 (170 MB) and writes its photos as text. The third
