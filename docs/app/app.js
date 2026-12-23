@@ -238,7 +238,7 @@ const NOT_OLLAMA = "frugl cannot write this kind of model for Ollama yet. You ca
 
 function showReady() {
   const m = choice(), e = now.examples;
-  $("go").disabled = !(m?.fits && e && now.cc);
+  $("go").disabled = !(m?.fits && e);
   let plan = "Pick a model and give it examples first.";
   if (m?.fits === null) plan = "frugl still checks if " + m.name + " can train here.";
   else if (m && e) {
@@ -582,20 +582,8 @@ addEventListener("resize", () => now?.run && !closed && draw(now.run));
 
 function showAlert(error) {
   const box = $("alert");
-  box.hidden = !error && now.cc;
+  box.hidden = !error;
   if (error) box.textContent = error;
-  else if (!now.cc) {
-    const command = {
-      macos: "xcode-select --install",
-      windows: "winget install MartinStorsjo.LLVM-MinGW.UCRT",
-    }[now.os] ?? "sudo apt install build-essential";
-    // Only a new terminal on Windows knows where the compiler is.
-    const then = now.os === "windows"
-      ? "When it is done close all terminals, open a new one and start frugl app again."
-      : "When it is done load this page again.";
-    box.replaceChildren("frugl needs a C compiler and this computer does not have one yet. Open a terminal, paste ",
-      el("code", {}, command), " and press Enter. " + then);
-  }
 }
 
 function show() {

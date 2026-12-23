@@ -119,7 +119,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
   <h3>On your own computer</h3>
   <p><b>frugl app</b> opens a page like this one and trains for real. Your file stays on your computer. On an M4 MacBook Air 100 steps with the model above and 207 of the pirate chats took 48 seconds.</p>
   <ol>
-    <li><b>Get a C compiler.</b> Open a terminal and paste the line for your computer.
+    <li><b>Get a C compiler for faster training.</b> Open a terminal and paste the line for your computer.
       <p>On a Mac with Apple silicon:</p>
       {command("mac", "xcode-select --install")}
       <p>On Ubuntu or Debian:</p>

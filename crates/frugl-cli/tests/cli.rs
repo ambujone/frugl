@@ -7663,11 +7663,18 @@ struct AppServer {
 impl AppServer {
     fn start(dir: &Path, steps: &str) -> AppServer {
         // The other models are not there and nothing downloads them.
-        AppServer::start_with(dir, steps, "http://127.0.0.1:9", None)
+        AppServer::start_with(dir, steps, "http://127.0.0.1:9", None, true)
     }
 
-    /// With Hugging Face at `hub` and an access token for it.
-    fn start_with(dir: &Path, steps: &str, hub: &str, token: Option<&str>) -> AppServer {
+    /// With Hugging Face at `hub` and an access token for it. Without `path`
+    /// the app finds no program of this computer, such as a C compiler.
+    fn start_with(
+        dir: &Path,
+        steps: &str,
+        hub: &str,
+        token: Option<&str>,
+        path: bool,
+    ) -> AppServer {
         use std::io::BufRead;
         let cache = dir.join("cache");
         let model = cache.join("frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct");
@@ -7687,6 +7694,9 @@ impl AppServer {
                 fake_program(&dir.join("bin"), name, r#"echo "$@" > "$0.log""#);
             }
             command.env("PATH", path_with(&dir.join("bin")));
+        }
+        if !path {
+            command.env("PATH", "");
         }
         match token {
             Some(t) => command.env("HF_TOKEN", t),
@@ -8036,12 +8046,10 @@ echo "$@" >> "$0.log"
 }
 
 /// The weights of many models are split across files with an index. Such a
-/// model also answers before and after the training and on the page.
+/// model also answers before and after the training and on the page. None of
+/// it needs another program.
 #[test]
 fn app_trains_a_model_with_split_weights() {
-    if !have_cc() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("frugl-cli-app-split-{}", std::process::id()));
     tiny_chat_model(&dir);
     let part = "model-00001-of-00001.safetensors";
@@ -8059,7 +8067,7 @@ fn app_trains_a_model_with_split_weights() {
     let index = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
     std::fs::write(dir.join("model/model.safetensors.index.json"), index).unwrap();
     std::fs::rename(&whole, dir.join("model").join(part)).unwrap();
-    let app = AppServer::start(&dir, "6");
+    let app = AppServer::start_with(&dir, "6", "http://127.0.0.1:9", None, false);
     let rows: String = (0..20)
         .map(|i| {
             format!(
@@ -8330,7 +8338,7 @@ fn app_trains_a_model_that_the_user_found() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-app-find-{}", std::process::id()));
     tiny_chat_model(&dir);
     let (url, log) = fake_hub(&dir.join("model"));
-    let app = AppServer::start_with(&dir, "6", &url, Some("hf_secret"));
+    let app = AppServer::start_with(&dir, "6", &url, Some("hf_secret"), true);
     let (status, text) = app.send("POST", "/api/search", r#"{"words":"tiny &limit=1"}"#);
     assert_eq!(status, 200, "{text}");
     assert_eq!(
@@ -8385,7 +8393,7 @@ fn app_says_why_a_model_cannot_train() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-app-why-{}", std::process::id()));
     tiny_chat_model(&dir);
     let (url, log) = fake_hub(&dir.join("model"));
-    let app = AppServer::start_with(&dir, "6", &url, None);
+    let app = AppServer::start_with(&dir, "6", &url, None, true);
     let first = "HuggingFaceTB/SmolLM2-135M-Instruct";
     app.look(first);
     for (id, why) in [
