@@ -5,7 +5,7 @@ use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{BinaryOp, DType, Init, Origin, QBLOCK, ReduceOp, UnaryOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, Gemm, Inst, Kernel, KernelBody,
-    KernelProgram, Layout, LoopNest, Pass, Reduction,
+    KernelProgram, Layout, LoopNest, Pass, Reduction, Store,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -1062,7 +1062,10 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        for pass in passes {
+        // `pi` is the number of a pass in the nest, also after a first
+        // pass that ran above.
+        let done = l.passes.len() - passes.len();
+        for (pi, pass) in l.passes.iter().enumerate().skip(done) {
             let base = depth;
             for red in &pass.reductions {
                 let init = match red.op {
@@ -1081,6 +1084,21 @@ impl<'a> Model<'a> {
                 writeln!(w, "{}{{", ind(d)).unwrap();
                 d += 1;
             }
+            // A pass with a limit stops there. The zeros past it are
+            // stored below, without computing them.
+            // The function gets the limit as one more parameter.
+            let limit = pass.limit.filter(|_| stops_at_limit(self.p, pass));
+            let end = limit.map(|limit| {
+                let n = pass.inner[0];
+                params.push(format!("const int32_t *l{pi}"));
+                let limit = self.addr(limit.buf) + 4 * limit.offset as u64;
+                args.push(format!("(const int32_t *)({})", at.addr(limit)));
+                writeln!(w, "{}ptrdiff_t e{pi} = frugl_limit(*l{pi}, {n});", ind(d)).unwrap();
+                // Without a filled position every place is NaN, as in the
+                // interpreter.
+                writeln!(w, "{}e{pi} = e{pi} == 0 ? {n} : e{pi};", ind(d)).unwrap();
+                format!("e{pi}")
+            });
             // A sum in order keeps a loop from using SIMD. Such a pass
             // computes FRUGL_CHUNK values of its last loop, which can use
             // SIMD. Then it reduces them in the same order.
@@ -1103,6 +1121,7 @@ impl<'a> Model<'a> {
                 let k = l.outer.len() + j;
                 if (chunked || lanes) && j + 1 == pass.inner.len() {
                     let pad = ind(d);
+                    let n = end.clone().unwrap_or(n.to_string());
                     writeln!(
                         w,
                         "{pad}for (ptrdiff_t c{k} = 0; c{k} < {n}; c{k} += FRUGL_CHUNK) {{"
@@ -1124,7 +1143,10 @@ impl<'a> Model<'a> {
                     d += 2;
                     continue;
                 }
-                let (lo, hi) = bounds(k, n);
+                let (lo, hi) = match &end {
+                    Some(end) => ("0".to_string(), end.clone()),
+                    None => bounds(k, n),
+                };
                 writeln!(
                     w,
                     "{}for (ptrdiff_t i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
@@ -1196,6 +1218,33 @@ impl<'a> Model<'a> {
                 )
                 .unwrap();
                 writeln!(w, "{pad}    {}", reduce(red, &value)).unwrap();
+            }
+            if let Some(end) = end {
+                // Later passes that all stop at the same limit read nothing
+                // past it, and the last one that stores a place stores its
+                // zeros.
+                let rest = &l.passes[pi + 1..];
+                let stop = (rest.iter()).all(|q| (q.limit, &q.inner) == (pass.limit, &pass.inner));
+                let later = |a: &Access| {
+                    stop && rest.iter().flat_map(|q| &q.stores).any(|s| s.access == *a)
+                };
+                let zeros: Vec<_> = (pass.stores.iter())
+                    .filter(|s| !later(&s.access))
+                    .map(|s| element(&ptrs.local(&s.access), None))
+                    .collect();
+                if !zeros.is_empty() {
+                    let (k, n) = (l.outer.len(), pass.inner[0]);
+                    writeln!(
+                        w,
+                        "{}for (ptrdiff_t i{k} = {end}; i{k} < {n}; i{k}++) {{",
+                        ind(base)
+                    )
+                    .unwrap();
+                    for at in zeros {
+                        writeln!(w, "{}{at} = 0.0f;", ind(base + 1)).unwrap();
+                    }
+                    writeln!(w, "{}}}", ind(base)).unwrap();
+                }
             }
             for red in &pass.reductions {
                 if red.wide {
@@ -1561,6 +1610,16 @@ fn indexed(l: &LoopNest) -> bool {
             .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
             || p.stores.iter().any(|st| st.access.index.is_some())
     })
+}
+
+/// Whether the C of `pass` stops at its limit: it has one inner loop and
+/// stores only f32 values at places that no runtime index picks, so the
+/// zeros past the limit can be stored without computing them.
+fn stops_at_limit(p: &KernelProgram, pass: &Pass) -> bool {
+    let plain = |s: &Store| {
+        !s.accumulate && s.access.index.is_none() && p.buffer(s.access.buf).dtype == DType::F32
+    };
+    pass.inner.len() == 1 && pass.stores.iter().all(plain)
 }
 
 /// Whether `g` is a single GEMM, not a batch of them, with enough work to
