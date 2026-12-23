@@ -210,3 +210,69 @@ fn apart(
         ok
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frugl_sched::RowLaunch;
+
+    /// Two sums of rows that need other numbers of threads, with a kernel
+    /// of wider rows between them and without.
+    const SUMS: [&str; 2] = [
+        "input a: f32[4,128]\ninput b: f32[4,128,1024]\ninput c: f32[4,700]\n\
+         %a = input(a) : f32[4,128]\n%b = input(b) : f32[4,128,1024]\n\
+         %c = input(c) : f32[4,700]\n%sa = reduce_sum(%a, axes=[1]) : f32[4]\n\
+         %n = neg(%b) : f32[4,128,1024]\n%sc = reduce_sum(%c, axes=[1]) : f32[4]\n\
+         output sa = %sa\noutput n = %n\noutput sc = %sc\n",
+        "input a: f32[4,128]\ninput c: f32[4,700]\n%a = input(a) : f32[4,128]\n\
+         %c = input(c) : f32[4,700]\n%sa = reduce_sum(%a, axes=[1]) : f32[4]\n\
+         %sc = reduce_sum(%c, axes=[1]) : f32[4]\noutput sa = %sa\noutput sc = %sc\n",
+    ];
+
+    /// [`frugl_sched::rows`] joins the kernels of Metal by the same rules. If
+    /// one of the two let rows run at once that touch each other's bytes, a
+    /// step there would give wrong numbers. So both have to join the same
+    /// kernels, also with buffers at places that a planner never picks, where
+    /// rows overlap in part.
+    #[test]
+    fn joins_the_kernels_that_the_scheduler_joins() {
+        let (mut joined, mut kept) = (0, 0);
+        for src in [
+            include_str!("../tests/graphs/norm.fgir"),
+            include_str!("../tests/graphs/small_kernels.fgir"),
+            SUMS[0],
+            SUMS[1],
+        ] {
+            let g = frugl_ir::text::parse(src).unwrap();
+            let p = frugl_sched::schedule_for(&g, frugl_sched::Target::Cuda).unwrap();
+            let mut x = 1u64;
+            // Buffers far apart, some rows apart and less than a row apart.
+            for (spread, unit) in [(1 << 20, 160), (4, 160), (2, 4), (4, 40)].repeat(50) {
+                let mut near = |n: u64| {
+                    x = x
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (x >> 33) % n
+                };
+                let addr: Vec<u64> = (p.buffers.iter())
+                    .map(|_| (near(p.buffers.len() as u64) << 24) + near(spread) * unit)
+                    .collect();
+                let ours = rows(&p, &addr);
+                let shared = frugl_sched::rows(&p, &addr, |k| match &k.body {
+                    KernelBody::Loop(l) => match launch(&p, &addr, l) {
+                        Launch::Rows { threads, .. } => RowLaunch::Rows { threads },
+                        Launch::Elementwise => RowLaunch::Elementwise,
+                        _ => RowLaunch::Other,
+                    },
+                    _ => RowLaunch::Other,
+                });
+                assert_eq!(ours, shared, "buffers at {addr:?}");
+                match ours.kernels.len() < p.kernels.len() {
+                    true => joined += 1,
+                    false => kept += 1,
+                }
+            }
+        }
+        assert!(joined > 50 && kept > 50, "{joined} joined, {kept} not");
+    }
+}
