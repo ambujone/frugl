@@ -626,11 +626,18 @@ fn check_logits(fwd: &Graph, kv: &Result<Kv, String>) -> Result<(), String> {
     }
 }
 
+/// Why a program that trains on columns has no logits to sample from.
+pub const NO_TEXT: &str = "the program reads `columns`, so its model writes no text. \
+     `frugl export` writes its params for other programs";
+
 /// How many rows lie between the logits of a token and those of the next in
 /// the output of the forward graph `fwd`, as [`places::stride`] finds it.
 /// Fails if there is not one row for each token of a batch or if they are in
 /// another order.
 pub(crate) fn stride(fwd: &Graph) -> Result<usize, String> {
+    if fwd.lookup("idx").is_none() {
+        return Err(NO_TEXT.into());
+    }
     let [b, t] = context(fwd);
     let logits = fwd
         .output(LOGITS)
@@ -672,13 +679,16 @@ pub(crate) fn context(fwd: &Graph) -> [usize; 2] {
 /// `kv`, and what each computes: the prefill and next-token models of
 /// [`Kv`], or the whole forward model if there is no KV cache.
 fn sampling_graphs<'a>(fwd: &'a Graph, kv: &'a Result<Kv, String>) -> Vec<(String, &'a Graph)> {
-    let [b, t] = context(fwd);
     match kv {
         Ok(kv) => vec![
             (format!("prefill, {} tokens at once", kv.chunk), &kv.prefill),
             ("next token".to_string(), &kv.step),
         ],
-        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), fwd)],
+        Err(_) if fwd.lookup("idx").is_none() => vec![("whole forward model".into(), fwd)],
+        Err(_) => {
+            let [b, t] = context(fwd);
+            vec![(format!("whole forward model on {b} x {t} tokens"), fwd)]
+        }
     }
 }
 

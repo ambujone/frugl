@@ -434,6 +434,13 @@ mod tests {
         assert!(of((1..=1024).collect(), 1024).len() <= MOST);
     }
 
+    fn next_tokens(t: &Trainer, at: &mut crate::Batches) -> crate::Batch {
+        match t.next_batch(at) {
+            crate::Inputs::Tokens(b) => b,
+            crate::Inputs::Columns(_) => panic!("not lines"),
+        }
+    }
+
     /// A pass takes every row once in batches of one group. Rows that do not
     /// fill a batch go to the next longer group and those left at the end are
     /// filled up with others. The next pass has another order.
@@ -452,7 +459,7 @@ mod tests {
             let b_token = t.vocab.as_ref().unwrap().id('b').unwrap() as f64;
             let batch = |at: &mut crate::Batches| -> Vec<usize> {
                 let count = |r: &[f64]| r.iter().filter(|&&x| x == b_token).count();
-                t.next_batch(at).idx.chunks(64).map(count).collect()
+                next_tokens(&t, at).idx.chunks(64).map(count).collect()
             };
             let per = n.div_ceil(8);
             let mut at = t.batches(5, 0);
@@ -505,7 +512,7 @@ mod tests {
             let mut at = t.batches(5, 0);
             let mut seen = Vec::new();
             for _ in 0..n.div_ceil(8) {
-                let rows = counts(&t.next_batch(&mut at));
+                let rows = counts(&next_tokens(&t, &mut at));
                 for pair in rows.chunks(2) {
                     // Line k has k letters, so a pair is an odd count and the next.
                     assert!(pair[0] % 2 == 1 && pair[1] == pair[0] + 1, "{rows:?}");

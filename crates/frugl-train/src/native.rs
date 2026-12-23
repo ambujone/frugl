@@ -34,8 +34,8 @@ use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
 };
 use crate::{
-    Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run, RunOptions,
-    Sampled, Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
+    Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run,
+    RunOptions, Sampled, Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
@@ -1308,19 +1308,25 @@ impl Trainer {
     /// params.
     fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
+        let inputs: Vec<&str> = match self.columns.is_empty() {
+            true => BATCH.to_vec(),
+            false => self.columns.iter().map(|c| c.0.as_str()).collect(),
+        };
         Ok(Native {
             t: self,
             c,
-            step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, BATCH)?,
+            step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, &inputs)?,
             short: (CUTS.iter().zip(&c.short))
-                .map(|(name, p)| Model::new(&c.lib, c.device, name, p, &arena, BATCH))
+                .map(|(name, p)| Model::new(&c.lib, c.device, name, p, &arena, &inputs))
                 .collect::<Result<_, _>>()?,
-            fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?,
+            fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, &inputs)?,
             arena,
-            idx: vec![0; self.shape[0] * self.shape[1]],
-            tgt: vec![0; self.shape[0] * self.shape[1]],
-            mask: vec![1.0; self.shape[0] * self.shape[1]],
-            adv: vec![1.0; self.shape[0] * self.shape[1]],
+            tokens: TokenBuffers {
+                idx: vec![0; self.shape[0] * self.shape[1]],
+                tgt: vec![0; self.shape[0] * self.shape[1]],
+                mask: vec![1.0; self.shape[0] * self.shape[1]],
+                adv: vec![1.0; self.shape[0] * self.shape[1]],
+            },
             seed,
         })
     }
@@ -2041,12 +2047,7 @@ pub(crate) fn run_once(
         value.pieces(f.dtype, |x| f.put(x))?;
         f.finish();
     }
-    let data: Vec<Input> = (inputs.iter())
-        .map(|(_, v)| match v {
-            Values::F32(v) => Input::F32(v),
-            Values::I32(v) => Input::I32(v),
-        })
-        .collect();
+    let data: Vec<Input> = inputs.iter().map(|(_, v)| v.into()).collect();
     m.run(&data)?;
     Ok(m.output_data(0).to_vec())
 }
@@ -2688,15 +2689,34 @@ struct Native<'a> {
     fwd: Model<'a>,
     /// The arena of the models.
     arena: Rc<Arena>,
-    idx: Vec<i32>,
-    tgt: Vec<i32>,
-    mask: Vec<f32>,
-    adv: Vec<f32>,
+    tokens: TokenBuffers,
     /// The seed of the run.
     seed: u64,
 }
 
-impl Native<'_> {
+/// The buffers that a model reads a batch of tokens from.
+struct TokenBuffers {
+    idx: Vec<i32>,
+    tgt: Vec<i32>,
+    mask: Vec<f32>,
+    adv: Vec<f32>,
+}
+
+impl TokenBuffers {
+    /// Runs `model` on `inputs` and returns its loss.
+    fn run(&mut self, model: &mut Model, inputs: &Inputs, counted: &[i32]) -> Result<f64, String> {
+        match inputs {
+            Inputs::Tokens(batch) => {
+                self.load(batch);
+                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted)
+            }
+            Inputs::Columns(values) => {
+                let values: Vec<Input> = values.iter().map(Input::from).collect();
+                model.run(&values)
+            }
+        }
+    }
+
     /// Copies `batch`, which may have fewer than `T` tokens a row, to the
     /// start of the buffers that a model reads.
     fn load(&mut self, batch: &Batch) {
@@ -2716,14 +2736,16 @@ impl Native<'_> {
 }
 
 impl Engine for Native<'_> {
-    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
-        self.load(batch);
-        let tokens = self.t.row_tokens(batch);
-        let (step, g) = match self.t.short.iter().position(|s| s.0 == tokens) {
-            Some(i) => (&mut self.short[i], &self.t.short[i].1),
-            None => (&mut self.step, &self.t.step),
-        };
-        let counted = replies::of_batch(g, batch)?;
+    fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
+        let (mut step, mut counted) = (&mut self.step, Vec::new());
+        if let Inputs::Tokens(batch) = inputs {
+            let tokens = self.t.row_tokens(batch);
+            let mut g = &self.t.step;
+            if let Some(i) = self.t.short.iter().position(|s| s.0 == tokens) {
+                (step, g) = (&mut self.short[i], &self.t.short[i].1);
+            }
+            counted = replies::of_batch(g, batch)?;
+        }
         let mut set = |name: &str, v: f32| {
             if let Some(i) = step.scalar_names.iter().position(|n| n == name) {
                 step.scalars[i] = v;
@@ -2734,16 +2756,13 @@ impl Engine for Native<'_> {
             set(MICRO, j as f32);
             set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
-        step.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, &counted)
+        self.tokens.run(step, inputs, &counted)
     }
 
-    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
+    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
-            self.load(batch);
-            sum += self
-                .fwd
-                .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, &[])?;
+            sum += self.tokens.run(&mut self.fwd, batch, &[])?;
         }
         Ok(sum / batches.len() as f64)
     }
@@ -2880,6 +2899,15 @@ type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 enum Input<'a> {
     F32(&'a [f32]),
     I32(&'a [i32]),
+}
+
+impl<'a> From<&'a Values> for Input<'a> {
+    fn from(v: &'a Values) -> Input<'a> {
+        match v {
+            Values::F32(v) => Input::F32(v),
+            Values::I32(v) => Input::I32(v),
+        }
+    }
 }
 
 impl Input<'_> {

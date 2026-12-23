@@ -24,6 +24,7 @@ extern crate self as frugl_train;
 mod answers;
 mod chat;
 mod checkpoint;
+mod columns;
 mod data;
 mod draw;
 mod encoder;
@@ -61,6 +62,7 @@ pub use chat::{
 };
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Resume, Saved, SavedData, reads_tokens};
+pub use columns::Columns;
 pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,
     read_data, write_tokens,
@@ -88,8 +90,8 @@ pub use pictures::{Picture, Placed};
 pub use reward::{Reward, Scores};
 use sample::Each;
 pub use sample::{
-    Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
-    Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
+    Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
+    TokenSampling, Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
 };
 pub use schema::{Choice, Shape};
 pub use tokenizer::{Encoder, Tokenizer};
@@ -99,7 +101,7 @@ use frugl_autodiff::{
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, dropout};
+use frugl_ir::{DType, Graph, NodeId, Op, Output, TensorType, dropout};
 use frugl_plan::{quantizable, store_params};
 use frugl_sched::Target;
 use pictures::Shown;
@@ -122,8 +124,11 @@ pub struct Trainer {
     pub vocab: Option<Vocab>,
     /// Turns the tokens of token files into text.
     tokenizer: Option<Tokenizer>,
-    /// The batch shape `[B, T]`.
+    /// The batch shape `[B, T]`, or `[B, 1]` for data in columns.
     pub shape: [usize; 2],
+    /// The inputs that read the columns of a batch, with their types. Empty
+    /// for data of tokens.
+    columns: Vec<(String, TensorType)>,
     /// Steps for batches of fewer than `T` tokens a row, as the length of
     /// their rows and the graph, the shortest first, and last a step of `T`
     /// tokens that computes only the logits that count, if there is one
@@ -235,7 +240,8 @@ pub(crate) fn needed(g: &Graph, from: &[NodeId]) -> Vec<bool> {
 /// The forward graph that evaluation and sampling run: that of `module`
 /// without dropout, with the logits that its loss reads as the output [`LOGITS`].
 /// Also gives the number of classes of the loss and the graphs of [`Kv`],
-/// or why there are none. The prefill reads `chunk` tokens at once, or
+/// or why there are none. A program that reads columns has no logits, no
+/// classes and none of those graphs. The prefill reads `chunk` tokens at once, or
 /// [`prefill_chunk`] of the context, and the cache stores its values as
 /// `cache`.
 fn forward_model(
@@ -244,6 +250,9 @@ fn forward_model(
     cache: DType,
 ) -> Result<(Graph, usize, Result<Kv, String>), String> {
     let mut fwd = module.graph.eval_mode();
+    if (module.train.as_ref()).is_some_and(|t| !t.columns.is_empty()) {
+        return Ok((fwd, 0, Err(NO_TEXT.into())));
+    }
     let [b, t] = sample::context(&fwd);
     // Of the losses with the fewest classes, the first that reads the logits
     // of every token, as sampling does, of a model that trains. The logits
@@ -355,10 +364,11 @@ pub fn missing_files(module: &Module, dir: &Path, data: Option<&Path>, from: boo
     missing
 }
 
-/// How to get the missing `files` of a program in `dir`: its fetch script,
+/// How to get the missing `files` of `module`, a program in `dir`: its fetch
+/// script, the Python line that writes columns,
 /// `frugl encode` for token files next to a tokenizer, or the guide for a
 /// Hugging Face model's files and llm.c's `.bin` files.
-pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
+pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<String> {
     let (it, they) = match files {
         [] => return None,
         [_] => ("it", "It comes"),
@@ -367,6 +377,14 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
     if let Some(f) = fetch_script(dir) {
         return Some(format!("Run {} to download {it}", f.display()));
     }
+    let columns = module.train.as_ref().map_or(&[][..], |t| &t.columns);
+    if let Some(f) = files.iter().find(|f| f.source.is_some())
+        && !columns.is_empty()
+    {
+        let names = columns.iter().map(|c| c.0.as_str());
+        return Some(columns::how_to_write(names, &f.path));
+    }
+    let files: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
     let any = |ext: &str| {
         files
             .iter()
@@ -583,7 +601,8 @@ fn store_frozen(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
 pub struct Log {
     pub step: u64,
     pub loss: f64,
-    /// The tokens that the step read, with padding.
+    /// The tokens that the step read, with padding, or for data in columns
+    /// the rows.
     pub tokens: usize,
     /// The evaluation loss, or for GRPO the mean reward on the evaluation
     /// prompts.
@@ -671,9 +690,20 @@ impl Trainer {
         weights: Weights,
     ) -> Result<Trainer, String> {
         let prompts = module.train.as_ref().is_some_and(|t| t.grpo.is_some());
+        let types = module.train.as_ref().map_or(&[][..], |t| &t.columns);
+        let columns = columns::columns(&module.graph, types);
+        let mut first = None;
         let mut t = Trainer::build(module, weights, |k, file| {
             let path = data_path(dir, data, k, file);
-            Ok((path.display().to_string(), Some(read_data(&path, prompts)?)))
+            let d = match types.is_empty() {
+                true => read_data(&path, prompts)?,
+                false => {
+                    let d = Columns::read(&path, &columns)?;
+                    columns::check_kept_back(first.get_or_insert_with(|| path.clone()), &path, k)?;
+                    Data::Columns(d)
+                }
+            };
+            Ok((path.display().to_string(), Some(d)))
         })?;
         t.set_dir(module, dir);
         Ok(t)
@@ -690,16 +720,17 @@ impl Trainer {
     }
 
     /// Prepares `module` for sampling and export, which need no tokens: a
-    /// token file that does not exist and a file of conversations are not
-    /// read and the trainer cannot train. Text files are read, since they
+    /// token file that does not exist and a file of conversations or columns
+    /// are not read and the trainer cannot train. Text files are read, since they
     /// give the vocabulary. The params stay f32, and the models that sample
     /// store them as they ask.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
+        let columns = (module.train.as_ref()).is_some_and(|t| !t.columns.is_empty());
         let mut t = Trainer::build(module, Weights::F32, |k, file| {
             let path = data_path(dir, data, k, file);
             // Sampling needs no conversations either.
             let ext = path.extension().and_then(|e| e.to_str());
-            let skip = ext == Some("jsonl") || !path.exists() && ext == Some("bin");
+            let skip = columns || ext == Some("jsonl") || !path.exists() && ext == Some("bin");
             let d = if skip {
                 None
             } else {
@@ -731,6 +762,9 @@ impl Trainer {
     /// source of the `train` block, in order, with the frozen params
     /// stored as the train block says.
     pub fn from_texts(module: &Module, texts: &[&str]) -> Result<Trainer, String> {
+        if (module.train.as_ref()).is_some_and(|t| !t.columns.is_empty()) {
+            return Err("the program reads `columns`, which do not come from a text".into());
+        }
         let n = module.train.as_ref().map_or(0, |t| t.data.len());
         if module.train.is_some() && texts.len() != n {
             return Err(format!(
@@ -798,11 +832,15 @@ impl Trainer {
             chunk: kv.chunk,
             recurrent: kv.recurrent,
         });
-        let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
-            unreachable!("the forward graph reads the batch as `idx`")
+        let columns: Vec<_> = match train.columns.is_empty() {
+            true => Vec::new(),
+            false => (fwd.inputs.iter())
+                .map(|i| (i.name.clone(), i.ty.clone()))
+                .collect(),
         };
-        let [b, bt] = fwd.inputs[i as usize].ty.shape[..] else {
-            unreachable!("batches are [B, T]")
+        let [b, bt] = match columns.first() {
+            Some((_, ty)) => [ty.shape[0], 1],
+            None => sample::context(&fwd),
         };
 
         let mut data = Vec::new();
@@ -913,6 +951,10 @@ impl Trainer {
                     sources.push((name, Source::Prompts(Prompts::new(label, p))));
                     continue;
                 }
+                Some(Data::Columns(c)) => {
+                    sources.push((name, Source::Columns(c)));
+                    continue;
+                }
                 None => {
                     has_data = false;
                     sources.push((name, Source::Tokens(Vec::<u16>::new().into())));
@@ -940,6 +982,7 @@ impl Trainer {
             vocab,
             tokenizer: None,
             shape: [b, bt],
+            columns,
             short: Vec::new(),
             groups: Vec::new(),
             accumulate: train.accumulate as usize,
@@ -1079,7 +1122,7 @@ impl Trainer {
             && done == 0
             && let Some(e) = &self.eval
         {
-            let val = engine.eval(&self.eval_batches(e))?;
+            let val = engine.eval(&self.eval_inputs(e))?;
             log(&Log {
                 step: 0,
                 loss: f64::NAN,
@@ -1094,15 +1137,15 @@ impl Trainer {
             let loss = self.step_on(|j| {
                 let part = |v: &[f64]| v[(j - 1) * rows..j * rows].to_vec();
                 let batch = match o.batch {
-                    Some(b) => Batch {
+                    Some(b) => Inputs::Tokens(Batch {
                         idx: part(&b.idx),
                         tgt: part(&b.tgt),
                         mask: b.mask.as_deref().map(part),
                         adv: b.adv.as_deref().map(part),
-                    },
+                    }),
                     None => self.next_batch(&mut batches),
                 };
-                tokens += batch.idx.len();
+                tokens += self.read_by(&batch);
                 let start = Instant::now();
                 let loss = engine.step(k, j, &batch);
                 time += start.elapsed();
@@ -1167,6 +1210,9 @@ impl Trainer {
 
     /// Fails unless `b` has the rows of `batches` batches.
     fn check_batch(&self, b: &Batch, batches: usize) -> Result<(), String> {
+        if !self.columns.is_empty() {
+            return Err("the program reads `columns`, not a batch of tokens".into());
+        }
         let [rows, t] = self.shape;
         let rows = rows * batches;
         let mask = b.mask.as_ref().map_or(rows * t, Vec::len);
@@ -1230,7 +1276,7 @@ impl Trainer {
             match s {
                 Source::Chats(c) => c.tokenize(tk, template, t, self.classes)?,
                 Source::Prompts(p) => p.tokenize(tk, template, t)?,
-                Source::Tokens(_) | Source::Lines(_) => {}
+                Source::Tokens(_) | Source::Lines(_) | Source::Columns(_) => {}
             }
         }
         if self.grpo.is_some() {
@@ -1240,41 +1286,67 @@ impl Trainer {
     }
 
     /// The next batch of the training source: random windows of its
-    /// tokens or the next lines or conversations of a pass over them all.
-    fn next_batch(&self, at: &mut Batches) -> Batch {
+    /// tokens or the next lines, conversations or rows of columns of a pass
+    /// over them all.
+    fn next_batch(&self, at: &mut Batches) -> Inputs {
         let [b, t] = self.shape;
-        match &self.sources[0].1 {
+        Inputs::Tokens(match &self.sources[0].1 {
             Source::Tokens(train) => {
                 let starts: Vec<usize> = (0..b).map(|_| at.rng.below(train.len() - t)).collect();
                 batch(train, t, &starts)
             }
             Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
-                let n = all.len().div_ceil(b) as u64;
-                let (pass, i) = (at.drawn / n, (at.drawn % n) as usize);
-                if i == 0 || at.order.is_empty() {
-                    at.order = self.pass(all, at.seed, pass);
-                }
-                at.drawn += 1;
-                let rows = &at.order[i * b..][..b];
+                // A preference pair moves as one unit of two rows.
+                let unit = if all.paired { 2 } else { 1 };
+                let rows = self.next_rows(at, all.len(), unit, |r| all.end(r));
                 let end = rows.iter().map(|&r| all.end(r)).max().unwrap_or(0);
                 let fits = self.short.iter().find(|s| s.0 >= end);
                 all.batch(rows, fits.map_or(t, |s| s.0))
             }
+            Source::Columns(all) => {
+                let rows = self.next_rows(at, all.len(), 1, |_| 0);
+                return Inputs::Columns(all.batch(rows));
+            }
             Source::Prompts(_) => unreachable!("GRPO makes its own batches"),
-        }
+        })
     }
 
-    /// The rows of the batches of pass `pass` over `all` in a run with
-    /// `seed`. Each row comes once, in a new random order for each pass. The
+    /// The rows of the next batch of a source of `n` rows (see
+    /// [`Trainer::pass`]).
+    fn next_rows<'b>(
+        &self,
+        at: &'b mut Batches,
+        n: usize,
+        unit: usize,
+        end: impl Fn(usize) -> usize,
+    ) -> &'b [usize] {
+        let b = self.shape[0];
+        let batches = n.div_ceil(b) as u64;
+        let (pass, i) = (at.drawn / batches, (at.drawn % batches) as usize);
+        if i == 0 || at.order.is_empty() {
+            at.order = self.pass(n, unit, end, at.seed, pass);
+        }
+        at.drawn += 1;
+        &at.order[i * b..][..b]
+    }
+
+    /// The rows of the batches of pass `pass` over `n` rows in a run with
+    /// `seed`. `unit` rows in a row move as one and row `r` has `end(r)`
+    /// tokens. Each row comes once, in a new random order for each pass. The
     /// batches are made inside the groups of rows of about the same length
     /// and come in a random order too. The rows left over in a group go with
     /// those of the next longer one. If the last of them do not fill a
     /// batch, it ends the pass and rows of the same pass fill it.
-    fn pass(&self, all: &Rows, seed: u64, pass: u64) -> Vec<usize> {
-        // A preference pair moves as one unit of two rows.
-        let unit = if all.paired { 2 } else { 1 };
-        let (b, units) = (self.shape[0] / unit, all.len() / unit);
-        let end = |u: usize| (u * unit..(u + 1) * unit).map(|r| all.end(r)).max();
+    fn pass(
+        &self,
+        n: usize,
+        unit: usize,
+        end: impl Fn(usize) -> usize,
+        seed: u64,
+        pass: u64,
+    ) -> Vec<usize> {
+        let (b, units) = (self.shape[0] / unit, n / unit);
+        let end = |u: usize| (u * unit..(u + 1) * unit).map(&end).max();
         let mut rng = Rng(Rng(seed ^ pass.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)).next_u64());
         let mut rows: Vec<usize> = (0..units).collect();
         rng.shuffle(&mut rows);
@@ -1290,6 +1362,15 @@ impl Trainer {
         (order.into_iter())
             .flat_map(|u| u * unit..(u + 1) * unit)
             .collect()
+    }
+
+    /// What a step reads as `batch`, for its speed: tokens, or rows of
+    /// columns.
+    fn read_by(&self, batch: &Inputs) -> usize {
+        match batch {
+            Inputs::Tokens(b) => b.idx.len(),
+            Inputs::Columns(_) => self.shape[0],
+        }
     }
 
     /// The tokens of each row of `batch`: `T`, or the length of one of the
@@ -1308,11 +1389,30 @@ impl Trainer {
     ) -> Result<(Option<f64>, Option<String>), String> {
         Ok(match &self.eval {
             Some(e) if k.is_multiple_of(e.every) => (
-                Some(engine.eval(&self.eval_batches(e))?),
+                Some(engine.eval(&self.eval_inputs(e))?),
                 s.map(|s| engine.sample(s)).transpose()?,
             ),
             _ => (None, None),
         })
+    }
+
+    /// What `e` evaluates on: [`Trainer::eval_batches`], or as many batches
+    /// of rows of columns, spread evenly in the same way.
+    fn eval_inputs(&self, e: &Eval) -> Vec<Inputs> {
+        let source = self.sources.iter().find(|s| s.0 == e.on);
+        let Some((_, Source::Columns(all))) = source else {
+            let batches = self.eval_batches(e).into_iter();
+            return batches.map(Inputs::Tokens).collect();
+        };
+        let b = self.shape[0];
+        let rows = e.batches as usize * b;
+        (0..e.batches as usize)
+            .map(|j| {
+                let picked: Vec<usize> =
+                    (j * b..(j + 1) * b).map(|r| r * all.len() / rows).collect();
+                Inputs::Columns(all.batch(&picked))
+            })
+            .collect()
     }
 
     /// `e.batches` batches of windows, lines or conversations spread evenly
@@ -1339,9 +1439,27 @@ impl Trainer {
                         all.batch(&picked, t)
                     }
                     Source::Prompts(_) => unreachable!("GRPO evaluates with its reward"),
+                    Source::Columns(_) => unreachable!("columns make no batch of tokens"),
                 }
             })
             .collect()
+    }
+
+    /// Binds the inputs of `g`, the step or the forward graph, to `batch`.
+    fn set_inputs<F: Float>(
+        &self,
+        g: &Graph,
+        env: &mut Env<F>,
+        batch: &Inputs,
+    ) -> Result<(), String> {
+        match batch {
+            Inputs::Tokens(b) => {
+                let shape = vec![self.shape[0], self.row_tokens(b)];
+                set_batch(g, env, shape, b)
+            }
+            Inputs::Columns(values) => (self.columns.iter().zip(values))
+                .try_for_each(|((name, ty), v)| set(g, env, name, ty.shape.clone(), &v.to_f64())),
+        }
     }
 
     /// The forward graph's environment with the trained params of `env`.
@@ -1738,13 +1856,20 @@ struct Batches {
     order: Vec<usize>,
 }
 
+/// What one run of the step or of the forward graph reads.
+enum Inputs {
+    Tokens(Batch),
+    /// The values of [`Trainer::columns`], in order.
+    Columns(Vec<encoder::Values>),
+}
+
 /// Runs training steps and evaluations for [`Trainer::train`].
 trait Engine {
     /// Runs the step graph on `batch`, batch `j` (1-based) of optimizer
     /// step `k` (1-based), and returns its loss.
-    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String>;
+    fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String>;
     /// The mean forward loss over `batches` with the current params.
-    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String>;
+    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String>;
     /// Text generated with the current params.
     fn sample(&mut self, s: &Sampling) -> Result<String, String>;
     /// Tokens generated with the current params for each of `s`, given to
@@ -1804,7 +1929,7 @@ impl<F: Float> Session<F> {
         let mut tokens = 0;
         let loss = t.step_on(|j| {
             let batch = t.next_batch(&mut self.batches);
-            tokens += batch.idx.len();
+            tokens += t.read_by(&batch);
             engine.step(k, j, &batch)
         })?;
         let (val, _) = t.evaluate(&mut engine, k, None)?;
@@ -1833,10 +1958,13 @@ struct Interp<'a, F> {
 }
 
 impl<F: Float> Engine for Interp<'_, F> {
-    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
+    fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String> {
         let env = &mut *self.env;
-        let shape = vec![self.t.shape[0], self.t.row_tokens(batch)];
-        let short = self.t.short.iter().find(|s| s.0 == shape[1]);
+        let tokens = match batch {
+            Inputs::Tokens(b) => self.t.row_tokens(b),
+            Inputs::Columns(_) => 1,
+        };
+        let short = self.t.short.iter().find(|s| s.0 == tokens);
         let g = short.map_or(&self.t.step, |s| &s.1);
         set_scalar(g, env, &self.t.t, k as f64)?;
         if self.t.accumulate > 1 {
@@ -1844,18 +1972,17 @@ impl<F: Float> Engine for Interp<'_, F> {
             let seed = Trainer::batch_seed(self.seed, j);
             set_scalar(g, env, dropout::SEED, seed.into())?;
         }
-        set_batch(g, env, shape, batch)?;
+        self.t.set_inputs(g, env, batch)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[self.t.loss].data[0].to_f64())
     }
 
-    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
+    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
         let g = &self.t.fwd;
-        let shape = self.t.shape.to_vec();
         let mut fenv = self.t.forward_env(self.env);
         let mut sum = 0.0;
         for batch in batches {
-            set_batch(g, &mut fenv, shape.clone(), batch)?;
+            self.t.set_inputs(g, &mut fenv, batch)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             sum += outs[0].data[0].to_f64();
         }

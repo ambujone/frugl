@@ -1075,16 +1075,20 @@ impl Trainer {
         if self.any_text || *vocab == self.vocab {
             return Ok(());
         }
-        let data = |v: &Option<Vocab>| {
-            v.as_ref().map_or("token files".into(), |v| {
+        let data = |v: &Option<Vocab>, other: &str| {
+            v.as_ref().map_or(other.into(), |v| {
                 format!("text of {} distinct characters", v.len())
             })
+        };
+        let own = match self.columns.is_empty() {
+            true => "token files",
+            false => "columns",
         };
         Err(format!(
             "the checkpoint was trained on {}, the data is {}: \
              train and sample on the same data",
-            data(vocab),
-            data(&self.vocab)
+            data(vocab, "token files or columns"),
+            data(&self.vocab, own)
         ))
     }
 
