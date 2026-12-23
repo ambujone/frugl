@@ -58,6 +58,12 @@ is `x86_64-w64-mingw32-clang` from
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 
+`cargo run --release -p frugl-train --example step_times -- tune.frugl` times
+a training step on a Mac and each kind of kernel in it. It needs no weights and
+no data. `bench/mlx_lora.py` times the same step of mlx-lm. The label
+`mac-speed` on a pull request runs both on GitHub's Mac, before and after the
+change.
+
 One test asks `frugl serve` through OpenAI's Python client. It runs if
 `python3` has the package `openai`. `FRUGL_PYTHON=PATH` names another Python,
 such as that of a virtual environment, and makes the test fail without it.
