@@ -382,6 +382,13 @@ impl Planner {
     /// The model `name`: an id, whose config.json downloads if it has to,
     /// a directory or a config.json.
     fn find(name: &str) -> Result<Planner, String> {
+        if name.ends_with(".frugl") && !Path::new(name).is_dir() {
+            return Err(format!(
+                "`frugl fit` takes a model and `{name}` is a program. This prints the memory \
+                 that it needs:\n  frugl plan {}",
+                crate::shell_arg(name)
+            ));
+        }
         let file = hub::local(name, hub::Need::Config)?;
         let file = match Path::new(&file).is_dir() {
             true => Path::new(&file).join("config.json"),

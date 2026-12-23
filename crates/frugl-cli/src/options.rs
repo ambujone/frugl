@@ -221,12 +221,30 @@ impl<'a> Common<'a> {
                          its prompts and to read the replies it draws: pass --tokenizer with the \
                          tokenizer.json of an instruct model"
                     .into(),
-                false => "the data holds conversations: pass --tokenizer with the tokenizer.json \
-                          of an instruct model, whose chat template turns them into tokens"
-                    .into(),
+                false => {
+                    let need = "the data holds conversations: pass --tokenizer with the \
+                                tokenizer.json of an instruct model, whose chat template turns \
+                                them into tokens";
+                    // `frugl new` puts the one of the model there.
+                    let here = dir.join("tokenizer.json");
+                    match here.is_file() {
+                        true => format!(
+                            "{need}. Such as:\n  --tokenizer {}",
+                            crate::shell_arg(&here.display().to_string())
+                        ),
+                        false => need.into(),
+                    }
+                }
             });
         }
         Ok(t)
+    }
+
+    /// The file of `--load`, which `cmd` needs.
+    pub fn loaded(&self, cmd: &str) -> Result<&'a Path, String> {
+        self.load.ok_or_else(|| {
+            format!("{cmd} needs --load FILE, the file that `frugl train` wrote with --save")
+        })
     }
 
     pub fn c_options(&self) -> frugl_train::COptions {

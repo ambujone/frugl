@@ -106,7 +106,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             _ => return Err(unknown_option("score", a)),
         }
     }
-    let load = o.load.ok_or("score needs --load FILE")?;
+    let load = o.loaded("score")?;
     let train = m.train.as_ref().ok_or("the program has no train block")?;
     if train.grpo.is_some() {
         return Err(
