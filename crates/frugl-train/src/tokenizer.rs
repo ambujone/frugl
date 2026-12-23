@@ -843,11 +843,22 @@ impl Tokenizer {
         let special = |added: &Added, rest: &str| {
             (added.at(rest)).is_some_and(|(_, id)| bpe.special_ids.contains(&id))
         };
+        // A normalized token matches the normalized text. With Llama 2's
+        // normalizer `</s>` is `▁</s>` there, so the start of the rest that
+        // can hold a token is normalized too. A character of n bytes is
+        // composed of fewer than 2 n.
+        let longest = bpe.normalized.lens.iter().flatten().max();
+        let normal = |rest: &str| {
+            longest.is_some_and(|&n| {
+                let end = rest.char_indices().nth(2 * n).map_or(rest.len(), |c| c.0);
+                special(&bpe.normalized, &bpe.normalizer.apply(&rest[..end]))
+            })
+        };
         let mut out = String::with_capacity(text.len());
         for (i, c) in text.char_indices() {
             out.push(c);
             let rest = &text[i..];
-            if special(&bpe.raw, rest) || special(&bpe.normalized, rest) {
+            if special(&bpe.raw, rest) || normal(rest) {
                 out.push(' ');
             }
         }
@@ -3290,6 +3301,21 @@ mod tests {
                     .map(|i| k.len() <= i && i < m.len())
                     .collect();
                 assert_eq!(marks, want, "{form}: {before:?} {reply:?}");
+            }
+        }
+    }
+
+    /// Text that names a special token stays text, also when the token
+    /// matches the normalized text.
+    #[test]
+    fn plain_text_has_no_special_token_in_any_form() {
+        let golden = golden();
+        for form in ["llama2", "normalized", "metaspace", "split", "unk"] {
+            let tk = llama2(&golden, form);
+            for text in ["</s>", "hi </s> there", "hi</s><s>", "  </s>", "a <s></s>"] {
+                let tokens = tk.encoder().encode(&tk.plain(text)).unwrap();
+                let special = tokens.iter().any(|t| [1, 2].contains(t));
+                assert!(!special, "{form}: {text:?} gives {tokens:?}");
             }
         }
     }
