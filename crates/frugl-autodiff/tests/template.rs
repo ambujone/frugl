@@ -177,6 +177,23 @@ fn values_shared_by_all_params_are_computed_once() {
     );
 }
 
+/// A state starts as the optimizer says for every param.
+#[test]
+fn states_keep_their_initializer() {
+    let src = "optimizer Ones(lr: f32) {
+  state v = ones;
+  step(p, g, t) { v = 0.9 * v + 0.1 * g * g; p = p - lr * g * rsqrt(v); }
+}
+";
+    let tiny = TINY.replace("AdamW(lr = 3e-3, wd = 0.1)", "Ones(lr = 3e-3)");
+    let m = frugl_front::compile(&format!("{src}{tiny}")).unwrap();
+    let g = build_template_step(&m.graph, "loss", &m.step.unwrap().graph)
+        .unwrap()
+        .graph;
+    assert!(!g.states.is_empty());
+    assert!(g.states.iter().all(|s| s.init == Init::Ones));
+}
+
 #[test]
 fn steps_with_non_scalar_values_are_rejected() {
     let m = tiny();
