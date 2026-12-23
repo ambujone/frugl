@@ -370,6 +370,59 @@ fn lowered_graph_survives_the_text_format() {
     assert_eq!(text::parse(&printed).unwrap(), m.graph);
 }
 
+/// `state` and `step` name anything, also in an optimizer that has a state and
+/// a step and next to `batch.step`. The program computes what it does with other
+/// names.
+#[test]
+fn state_and_step_are_names() {
+    let src = |state: &str, step: &str| {
+        format!(
+            "
+model M {{ param w: f32[3, 3] = normal(0.1);  param {step}: f32[3] = zeros; }}
+fn act(m: M, {state}: f32[2, 3, 3]) -> f32[2, 3, 3] {{
+  var x = {state};
+  for {step} in 0..2 {{ x = tanh(x @ m.w.T) + {state} * ({step} + 1); }}
+  let {step} = x + m.{step};
+  return {step};
+}}
+fn rate({step}: f32) -> f32 {{ return min({step} / 100, 1.0); }}
+optimizer Own(lr: f32) {{
+  state {state} = zeros;
+  state {step} = zeros;
+  step(p, g, t) {{
+    {state} = 0.9 * {state} + g;
+    {step} = {step} + g * g;
+    p = p - lr * {state} / (sqrt({step}) + 1.0);
+  }}
+}}
+train t {{
+  model     M;
+  data      d = tokens(\"d.bin\", 2, 3);
+  loss      mean(cross_entropy(act(model, model.w[batch.idx]), batch.tgt)) * rate(batch.step);
+  optimizer Own(lr = 0.1 * rate(batch.step));
+}}
+"
+        )
+    };
+    let graphs = |src: &str| {
+        let m = compile(src).unwrap_or_else(|e| {
+            panic!("{}", frugl_front::render_all(&e, "t.frugl", src));
+        });
+        let act = compile_fn(src, "act").unwrap().graph;
+        [m.graph, m.step.unwrap().graph, act]
+    };
+    let shapes = |g: &Graph| -> Vec<_> {
+        let node = |n: &frugl_ir::Node| (n.op.clone(), n.args.clone(), n.ty.clone());
+        g.nodes.iter().map(node).collect()
+    };
+    let (named, other) = (graphs(&src("state", "step")), graphs(&src("kept", "at")));
+    for (a, b) in named.iter().zip(&other) {
+        assert_eq!(shapes(a), shapes(b));
+        // The text format reads the names back.
+        assert_eq!(&text::parse(&text::print(a)).unwrap(), a);
+    }
+}
+
 #[test]
 fn adamw_step_matches_its_formula() {
     let m = tiny();

@@ -10,7 +10,7 @@ mod topk;
 
 use crate::ast::*;
 use crate::axes::{self, Written};
-use crate::check::{names_in, no_argument};
+use crate::check::{STEP, names_in, no_argument};
 use crate::diag::{Diagnostic, Span};
 use crate::near::did_you_mean;
 use crate::num::{Num, cast, fold_binary, fold_unary, math_fn};
@@ -721,6 +721,7 @@ impl<'a> Lowerer<'a> {
             return err(span, format!("`{name}` is a function, not a value"));
         }
         let hint = match did_you_mean(name, self.cx.consts.keys().copied()) {
+            _ if name == "step" => STEP.into(),
             none if none.is_empty() => {
                 format!(", write `const {name} = ...;` outside of the braces to give it a value")
             }

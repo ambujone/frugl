@@ -24,6 +24,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Short texts train in shorter steps on Qwen 3.5 models too.
 - See what your model will learn before you train it: `frugl check MODEL --chat FILE` marks every word of a chat that TRL, Unsloth, mlx-lm or frugl learns from and says what to change where training is not what the model reads in chat. `--page OUT.html` writes it as a page to share. [How it works](docs/see-what-it-learns.md).
 - Write noise, distillation targets and learning rate schedules in your program: `rand` and `randn` give new random numbers in each step, `stop_gradient(x)` keeps the gradient out of `x`, `batch.step` is the number of the step and `optimizer AdamW(lr = 3e-3 * rate(batch.step))` follows a schedule. A function can return two values, as in `let lo, hi = rope(x, c, s);`. `silu` and `layernorm` come with frugl.
+- Name a value `state` or `step`, such as the state of a robot: both words are free now, also in an optimizer.
 
 ## 0.5.15 (2026-12-28)
 
