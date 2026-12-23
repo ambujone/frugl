@@ -1797,7 +1797,7 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
 /// less, since a larger plan does not run there.
 pub fn serve_budget(device: Device) -> fit::Budget {
     if device == Device::Cuda {
-        return match frugl_train::cuda_memory() {
+        return match frugl_train::cuda_memory(0) {
             Ok((free, _)) => fit::Budget::cuda(free),
             Err(e) => {
                 eprintln!("note: {e}, so frugl cannot check that the model fits on the GPU");
