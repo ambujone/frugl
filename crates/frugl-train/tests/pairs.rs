@@ -60,7 +60,7 @@ const DPO: &str = "
 const BETA = 0.5;
 
 fn softplus[..S](x: f32[..S]) -> f32[..S] {
-  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));
 }
 
 fn replies(logits: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -> f32[B / 2, 2] {

@@ -2203,8 +2203,9 @@ Then add the loss and use it in the `train` block in place of the one that
 ```
 const BETA = 0.1;
 
+// log(1 + exp(x)). Its slope at 0, where training starts, is 0.5.
 fn softplus[..S](x: f32[..S]) -> f32[..S] {
-  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));
 }
 
 // The log-probability of the reply of each row, as [pairs, chosen or rejected].
