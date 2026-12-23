@@ -1133,6 +1133,17 @@ You steer a few things by how you write them:
 - A comment after code stays in its column. If the code grows into it, the
   comments that share the column move together.
 
+## Shapes while you type
+
+[Set up your editor](../editors/README.md) and it shows the errors of
+`frugl check` as you type and the shape of every `let`:
+
+```
+let q: f32[B, NH, T, HS] = qkv[:, :, 0:C].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+```
+
+Hover over an expression for its sizes and the memory it takes.
+
 ## What the planner sees
 
 The compiler inlines every call and unrolls every loop, so the planner
