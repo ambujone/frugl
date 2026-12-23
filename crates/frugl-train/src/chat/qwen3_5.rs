@@ -95,10 +95,7 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
             return Err(format!("the parameter {key} comes twice"));
         }
         let read = match parameters(tools, name) {
-            Some(p) => match p.get("properties").and_then(|all| all.get(key)) {
-                Some(schema) => argument(schema, &p, value).unwrap_or_else(|| read_value(value)),
-                None => Json::Str(value.into()),
-            },
+            Some(p) => argument(&p, key, value).unwrap_or_else(|| read_value(value)),
             None => Json::Str(value.into()),
         };
         arguments.push((key.to_string(), read));

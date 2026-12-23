@@ -535,14 +535,21 @@ impl Automaton {
         let schema = f.get("parameters").unwrap_or(&nothing);
         small(schema)?;
         let within = Within::new(schema, unknown);
-        // Says what is wrong with the schema itself.
-        ways(schema, &within)?;
-        if let Some(json) = in_tags(template) {
-            let at = self.parameters(from, schema, &within, json)?;
-            return Ok(self.text(at, &format!("</function>\n{CALL_END}")));
+        let end = self.state();
+        for (schema, within) in objects(schema, &within)? {
+            let start = self.state();
+            self.skip(from, start);
+            let at = match in_tags(template) {
+                Some(json) => self.parameters(start, schema, &within, json)?,
+                None => self.object(start, schema, &within)?,
+            };
+            self.skip(at, end);
         }
-        let end = self.object(from, schema, &within)?;
-        Ok(self.text(end, &format!("}}\n{CALL_END}")))
+        let close = match in_tags(template) {
+            Some(_) => "</function>",
+            None => "}",
+        };
+        Ok(self.text(end, &format!("{close}\n{CALL_END}")))
     }
 
     /// Reads the arguments of a call as Qwen 3.5 and later write them, each
@@ -740,6 +747,29 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     Ok(())
 }
 
+/// The schemas of the objects that match `schema`, that of the arguments of a
+/// call, or `schema` itself if it takes any.
+fn objects<'a>(
+    schema: &'a Json,
+    within: &Within<'a>,
+) -> Result<Vec<(&'a Json, Within<'a>)>, String> {
+    let ways = ways(schema, within)?;
+    let any = ways.iter().any(|(way, _)| matches!(way, Way::Any));
+    let list: Vec<_> = (ways.into_iter())
+        .filter_map(|(way, within)| match way {
+            Way::Type("object", schema) => Some((schema, within)),
+            _ => None,
+        })
+        .collect();
+    match list.is_empty() {
+        false if !any => Ok(list),
+        true if !any && within.unknown == Unknown::Refuse => {
+            Err("`parameters` must be the schema of an object".into())
+        }
+        _ => Ok(vec![(schema, within.clone())]),
+    }
+}
+
 /// The part of `root` that the `$ref` `to` names.
 fn part<'a>(root: &'a Json, to: &str) -> Option<&'a Json> {
     let mut names = to.strip_prefix("#/")?.split('/');
@@ -748,11 +778,20 @@ fn part<'a>(root: &'a Json, to: &str) -> Option<&'a Json> {
     })
 }
 
-/// The value that `text` stands for as an argument of `schema`, a property
-/// of `parameters`: one of an `enum` that is written so, or text if `schema`
-/// takes text. `None` leaves it to the text itself.
-pub(crate) fn argument(schema: &Json, parameters: &Json, text: &str) -> Option<Json> {
-    let ways = ways(schema, &Within::new(parameters, Unknown::Open)).ok()?;
+/// The value that `text` stands for as the argument `name` of a call with the
+/// schema `parameters`: one of an `enum` that is written so, or text if the
+/// schema takes text there or does not have the name. `None` leaves it to the
+/// text itself.
+pub(crate) fn argument(parameters: &Json, name: &str, text: &str) -> Option<Json> {
+    let mut ways = Vec::new();
+    for (schema, within) in objects(parameters, &Within::new(parameters, Unknown::Open)).ok()? {
+        if let Some(schema) = schema.get("properties").and_then(|all| all.get(name)) {
+            ways.extend(self::ways(schema, &within).ok()?);
+        }
+    }
+    if ways.is_empty() {
+        return Some(Json::Str(text.into()));
+    }
     let known = ways.iter().find_map(|(way, _)| match way {
         Way::Values(list) => (list.iter())
             .find(|v| [true, false].iter().any(|&json| written(v, json) == text))
