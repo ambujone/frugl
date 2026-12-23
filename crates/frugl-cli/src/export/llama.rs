@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROGRAM: &str = "llama-server";
 
@@ -17,6 +17,10 @@ const LAST_LINES: usize = 20;
 
 /// How many of the likeliest tokens to ask for at each token of a reply.
 const TOP: usize = 10;
+
+/// How long the server may take to load the model. A large file on a slow
+/// disk takes minutes.
+const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Fails if there is no `llama-server` to start.
 pub fn find() -> Result<(), String> {
@@ -59,10 +63,9 @@ pub struct Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        // The reader ends with the output. That can stay open longer than the
+        // server if `llama-server` is a script, so nothing waits for it.
         let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
     }
 }
 
@@ -103,27 +106,24 @@ impl Server {
             last,
             reader: Some(reader),
         };
-        // It answers 503 while it loads.
-        while !matches!(request(port, "GET", "/health", ""), Ok((200, _))) {
-            if let Ok(Some(status)) = server.child.try_wait() {
-                if let Some(reader) = server.reader.take() {
-                    let _ = reader.join();
-                }
-                let last = server.last.lock().unwrap();
-                let last: Vec<&str> = last.iter().map(String::as_str).collect();
-                return Err(format!(
-                    "{PROGRAM} stopped with {status}:\n{}",
-                    last.join("\n")
-                ));
+        let loaded = wait_until_loaded(port, LOAD_LIMIT, || {
+            let status = server.child.try_wait().ok()??;
+            if let Some(reader) = server.reader.take() {
+                let _ = reader.join();
             }
-            std::thread::sleep(Duration::from_millis(100));
+            Some(format!("stopped with {status}"))
+        });
+        if let Err(e) = loaded {
+            let last = server.last.lock().unwrap();
+            let last: Vec<&str> = last.iter().map(String::as_str).collect();
+            return Err(format!("{PROGRAM} {e}:\n{}", last.join("\n")));
         }
         Ok(server)
     }
 
     fn ask(&self, method: &str, path: &str, body: &str) -> Result<Json, String> {
         let bad = |e: String| format!("{PROGRAM} {path}: {e}");
-        let (status, answer) = request(self.port, method, path, body)
+        let (status, answer) = request(self.port, method, path, body, None)
             .map_err(|e| bad(frugl_train::io_message(&e).to_string()))?;
         if status != 200 {
             return Err(bad(format!(
@@ -199,6 +199,34 @@ impl Server {
     }
 }
 
+/// Waits until the server on `port` has loaded its model. Fails after `limit`
+/// or when `stopped` says how the server ended.
+fn wait_until_loaded(
+    port: u16,
+    limit: Duration,
+    mut stopped: impl FnMut() -> Option<String>,
+) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        // A server that hangs may take the request and never answer it.
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(format!(
+                "did not load the model in {} seconds. Its last lines",
+                limit.as_secs()
+            ));
+        }
+        // It answers 503 while it loads.
+        if let Ok((200, _)) = request(port, "GET", "/health", "", Some(left)) {
+            return Ok(());
+        }
+        if let Some(how) = stopped() {
+            return Err(how);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// The token ids in member `tokens` of `v`.
 fn tokens(v: &Json) -> Option<Vec<u32>> {
     let Some(Json::Arr(list)) = v.get("tokens") else {
@@ -226,9 +254,17 @@ fn likeliest(v: &Json) -> Vec<Vec<(u32, f64)>> {
 }
 
 /// Sends a request to the server on `port` of this computer. Returns the
-/// status and the body of the answer.
-fn request(port: u16, method: &str, path: &str, body: &str) -> std::io::Result<(u16, Vec<u8>)> {
+/// status and the body of the answer. Fails if the server says nothing for
+/// `limit`.
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: &str,
+    limit: Option<Duration>,
+) -> std::io::Result<(u16, Vec<u8>)> {
     let mut conn = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    conn.set_read_timeout(limit)?;
     // An answer in HTTP/1.0 comes whole and not in chunks.
     write!(
         conn,
@@ -293,7 +329,7 @@ mod tests {
     fn asks_over_http() {
         let (port, asked) = once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}more");
         assert_eq!(
-            request(port, "POST", "/tokenize", "[1]").unwrap(),
+            request(port, "POST", "/tokenize", "[1]", None).unwrap(),
             (200, b"{}".to_vec())
         );
         let r = asked.join().unwrap();
@@ -303,13 +339,36 @@ mod tests {
         );
         let (port, _asked) = once("HTTP/1.1 503 Service Unavailable\r\n\r\nloading");
         assert_eq!(
-            request(port, "GET", "/health", "").unwrap(),
+            request(port, "GET", "/health", "", None).unwrap(),
             (503, b"loading".to_vec())
         );
         let (port, _asked) = once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort");
-        assert!(request(port, "GET", "/props", "").is_err());
+        assert!(request(port, "GET", "/props", "", None).is_err());
         let (port, _asked) = once("nonsense\r\n\r\n");
-        assert!(request(port, "GET", "/props", "").is_err());
+        assert!(request(port, "GET", "/props", "", None).is_err());
+    }
+
+    #[test]
+    fn stops_waiting_for_a_server() {
+        let (port, _asked) = once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        assert_eq!(
+            wait_until_loaded(port, Duration::from_secs(60), || None),
+            Ok(())
+        );
+        // It takes the request and never answers.
+        let hangs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = hangs.local_addr().unwrap().port();
+        let e = wait_until_loaded(port, Duration::from_millis(200), || None).unwrap_err();
+        assert!(e.starts_with("did not load the model in"), "{e}");
+        // Nobody listens, as when the server hangs before it opens the port.
+        drop(hangs);
+        let e = wait_until_loaded(port, Duration::from_millis(200), || None).unwrap_err();
+        assert!(e.starts_with("did not load the model in"), "{e}");
+        let ended = || Some("stopped with 1".to_string());
+        assert_eq!(
+            wait_until_loaded(port, Duration::from_secs(60), ended),
+            Err("stopped with 1".to_string())
+        );
     }
 
     #[test]

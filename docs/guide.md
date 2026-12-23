@@ -2814,6 +2814,8 @@ Things to know:
   context cannot find it.
 - Merges in another order show only if a prompt has text that they cut
   another way.
+- If `llama-server` has not loaded the model after 10 minutes the check stops
+  with an error. The GGUF file is written by then.
 - It checks the GGUF file and not the Modelfile.
 
 Without `--gguf`, `frugl export` writes a folder that `frugl chat` and
