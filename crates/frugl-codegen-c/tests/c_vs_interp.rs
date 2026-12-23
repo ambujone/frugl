@@ -557,6 +557,37 @@ fn conv2d_trains_like_the_interpreter() {
     same_bits_each_step("conv2d", &g, 3, &[("lr", 1e-4)]);
 }
 
+/// And with sizes at which the C splits a convolution: between threads, into
+/// blocks of 256 rows and 256 places, by channel and by the classes of a stride.
+#[test]
+fn conv2d_in_blocks_has_the_interpreters_bits() {
+    let sizes = [
+        ([2, 40, 19, 20], [6, 40, 3, 3], 1),
+        ([3, 5, 37, 40], [70, 5, 4, 4], 2),
+        ([1, 270, 34, 36], [70, 270, 4, 2], 2),
+        ([2, 3, 11, 13], [4, 3, 1, 2], 3),
+        ([1, 2, 9, 7], [3, 2, 9, 7], 4),
+    ];
+    for (i, (x, w, stride)) in sizes.into_iter().enumerate() {
+        let y = [
+            x[0],
+            w[0],
+            (x[2] - w[2]) / stride + 1,
+            (x[3] - w[3]) / stride + 1,
+        ];
+        let src = format!(
+            "param x: f32{x:?} = normal(0.5)\nparam w: f32{w:?} = normal(0.5)\n\
+             %x = param(x) : f32{x:?}\n%w = param(w) : f32{w:?}\n\
+             %y = conv2d(%x, %w, stride={stride}) : f32{y:?}\n\
+             %yy = mul(%y, %y) : f32{y:?}\n\
+             %loss = reduce_sum(%yy, axes=[0,1,2,3]) : f32[]\noutput loss = %loss\n"
+        );
+        let fwd = text::parse(&src).unwrap();
+        let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+        same_bits_each_step(&format!("conv{i}"), &g, 1, &[("lr", 1e-4)]);
+    }
+}
+
 /// So does a step of `examples/cnn` on two pictures.
 #[test]
 fn cnn_example_trains_like_the_interpreter() {
