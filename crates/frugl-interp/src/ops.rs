@@ -102,6 +102,8 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                     BinaryOp::Div => x / y,
                     BinaryOp::Max => x.max(y),
                     BinaryOp::Min => x.min(y),
+                    BinaryOp::Pow if y == F::from_f64(2.0) => x * x,
+                    BinaryOp::Pow if y == -F::ONE => F::ONE / x,
                     BinaryOp::Pow => x.powf(y),
                     BinaryOp::Eq => bool_of(x == y),
                     BinaryOp::Ne => bool_of(x != y),
