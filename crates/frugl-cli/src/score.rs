@@ -212,7 +212,7 @@ fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
 
 /// The questions and answers on the lines of the file `path`.
 fn read_lines(path: &Path, separator: &str) -> Result<Vec<Pair>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| file_error(path, &e))?;
+    let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
     let pairs: Vec<Pair> = (text.lines().enumerate())
         .filter(|(_, line)| !line.trim().is_empty())
         .map(|(i, line)| {
@@ -709,7 +709,7 @@ fn score_text(
     // The score writes no text, and the models for that take long to compile.
     t.kv = Err("the score writes no text".into());
     let vocab = t.vocab.clone().ok_or("the program does not read text")?;
-    let text = std::fs::read_to_string(test).map_err(|e| file_error(test, &e))?;
+    let text = frugl_train::read_text(test).map_err(|e| file_error(test, &e))?;
     let [rows, context] = t.shape;
     let tokens = vocab.encode(&text).map_err(|c| {
         format!(
@@ -726,8 +726,7 @@ fn score_text(
             context + 1
         ));
     }
-    let learned =
-        std::fs::read_to_string(&files.train).map_err(|e| file_error(&files.train, &e))?;
+    let learned = frugl_train::read_text(&files.train).map_err(|e| file_error(&files.train, &e))?;
     if learned.contains(text.trim()) {
         print(&format!(
             "warning: the text of {} is also in {}, so this is no test\n",

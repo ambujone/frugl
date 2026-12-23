@@ -231,8 +231,8 @@ fn score(prog: &str, ck: &str, more: &[&str]) -> Output {
 
 /// `frugl score` asks a model that learned from lines its own lines if there
 /// are no others, and says that this is no test. A question that the model
-/// cannot read is wrong and does not stop the others. A file with CRLF
-/// reads the same.
+/// cannot read is wrong and does not stop the others. A file with CRLF and
+/// a mark at its start reads the same.
 #[test]
 fn score_counts_the_right_answers_from_lines() {
     let d = Dir::new("score-lines");
@@ -259,7 +259,7 @@ fn score_counts_the_right_answers_from_lines() {
 
     let test = d.write(
         "test.txt",
-        "SEA? > salt\r\n\r\nsea!? > salt\r\nsea sea sea? > salt\r\nday? > pong\r\n",
+        "\u{feff}SEA? > salt\r\n\r\nsea!? > salt\r\nsea sea sea? > salt\r\nday? > pong\r\n",
     );
     let text = stdout(score(&prog, &ck, &["--test", &test]));
     for want in [

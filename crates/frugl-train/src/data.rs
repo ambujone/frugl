@@ -434,7 +434,7 @@ pub fn read_data(path: &Path, prompts: bool) -> Result<Data, String> {
         return Err(format!("cannot find the data file {}", path.display()));
     }
     match ext {
-        Some("txt") => std::fs::read_to_string(path)
+        Some("txt") => crate::read_text(path)
             .map(Data::Text)
             .map_err(|e| err(crate::io_message(&e))),
         Some("jsonl") if prompts => read_prompts(path).map(Data::Prompts),
@@ -750,6 +750,33 @@ impl Rng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mark that Windows programs write at the start of a UTF-8 file is
+    /// no part of the data.
+    #[test]
+    fn a_mark_at_the_start_is_left_out() {
+        let dir = std::env::temp_dir().join(format!("frugl-mark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str, text: &str, prompts| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+            read_data(&path, prompts).unwrap()
+        };
+        let Data::Text(text) = read("a.txt", "a > b\n", false) else {
+            panic!("no text")
+        };
+        assert_eq!(text, "a > b\n");
+        let user = r#"{"role": "user", "content": "a"}"#;
+        let reply = r#"{"role": "assistant", "content": "b"}"#;
+        let chat = format!(r#"{{"messages": [{user}, {reply}]}}"#);
+        assert!(matches!(read("a.jsonl", &chat, false), Data::Chats(c) if c.len() == 1));
+        let pair = format!(r#"{{"prompt": "a", "chosen": [{reply}], "rejected": [{reply}]}}"#);
+        assert!(matches!(read("a.jsonl", &pair, false), Data::Pairs(c) if c.len() == 2));
+        assert!(
+            matches!(read("a.jsonl", r#"{"prompt": "a"}"#, true), Data::Prompts(p) if p.len() == 1)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A row is one line from its start. Only its answer and the line break
     /// after it count, and the rest of the row is padding.

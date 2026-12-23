@@ -376,6 +376,28 @@ pub const CC_HINT: &str = if cfg!(target_os = "macos") {
 /// disks read small pieces many times slower than large ones.
 pub(crate) const READ: usize = 16 << 20;
 
+/// The mark that Notepad and Excel may write at the start of a UTF-8 file.
+const MARK: &str = "\u{feff}";
+
+/// The text of the data file `path` without a [`MARK`], which a model would
+/// learn as a character that nobody types.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    let mut text = std::fs::read_to_string(path)?;
+    if text.starts_with(MARK) {
+        text.drain(..MARK.len());
+    }
+    Ok(text)
+}
+
+/// The bytes of the JSONL file `path` without a [`MARK`].
+pub(crate) fn read_jsonl(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = std::fs::read(path)?;
+    if bytes.starts_with(MARK.as_bytes()) {
+        bytes.drain(..MARK.len());
+    }
+    Ok(bytes)
+}
+
 /// The message of `e` without the OS error code that std adds to it, nor
 /// the period that Windows ends its messages with.
 pub fn io_message(e: &std::io::Error) -> String {
