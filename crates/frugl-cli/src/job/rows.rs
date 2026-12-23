@@ -2,7 +2,9 @@
 //! answer, whatever its format, and noting the lines with a problem.
 
 use super::{Job, Options, free};
-use crate::datafile::{self, LABELS, TEXTS, chat, object, one_line, records, shared_system};
+use crate::datafile::{
+    self, LABELS, TEXTS, chat, chat_line, object, one_line, records, shared_system,
+};
 use crate::shell_arg;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned};
@@ -41,6 +43,14 @@ impl Row {
             chat: None,
             tools: false,
             offered: String::new(),
+        }
+    }
+
+    /// The line of the row in a file of conversations.
+    pub fn line_of(&self, system: Option<&str>) -> String {
+        match &self.chat {
+            Some(json) => json.clone(),
+            None => chat_line(system, &self.question, &self.answer),
         }
     }
 }
