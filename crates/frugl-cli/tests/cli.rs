@@ -3191,6 +3191,16 @@ fn train_with_a_reward_runs_grpo() {
         "while read -r l; do echo '{\"rewards\": [1, 1]}'; done\n",
     )
     .unwrap();
+    // Every group ties, but the two prompts tie at different rewards, so
+    // the mean of a step that drew both is 0.5, which no reply scored.
+    std::fs::write(
+        path("split.sh"),
+        "while read -r l; do case \"$l\" in\n\
+         *ping*) echo '{\"rewards\": [1, 1]}';;\n\
+         *) echo '{\"rewards\": [0, 0]}';;\n\
+         esac; done\n",
+    )
+    .unwrap();
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
     // The reward command runs in the program's directory.
     let grpo = |script: &str| {
@@ -3206,6 +3216,7 @@ fn train_with_a_reward_runs_grpo() {
     };
     std::fs::write(path("grpo.frugl"), grpo("score.sh")).unwrap();
     std::fs::write(path("tie.frugl"), grpo("tie.sh")).unwrap();
+    std::fs::write(path("split.frugl"), grpo("split.sh")).unwrap();
     let train = |prog: &str, backend: &[&str]| {
         let (prog, tokenizer) = (path(prog), path("tokenizer.json"));
         let args = [
@@ -3235,6 +3246,8 @@ fn train_with_a_reward_runs_grpo() {
     assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
     let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
     assert_eq!(c, interp);
+    // A run that had groups to train on says nothing about ties.
+    assert!(!text.contains("every group of all"), "{text}");
     let (text, tie) = train("tie.frugl", &["--backend", "interp"]);
     for line in &tie[1..] {
         assert!(
@@ -3242,6 +3255,27 @@ fn train_with_a_reward_runs_grpo() {
             "{text}"
         );
     }
+    // Every reply scored the one reward, which is also what a model that
+    // always gets it right scores, so the end of the run says both.
+    assert!(
+        text.contains("every group of all 3 steps tied, with every reply scoring 1.0000"),
+        "{text}"
+    );
+    assert!(
+        text.contains("already gets its best number on every reply"),
+        "{text}"
+    );
+    // Here the groups tied at 1 and at 0. Their mean of 0.5 is a reward no
+    // reply got, so the line reads the rewards the groups tied at. The log
+    // of the run still reports that mean, which is why the line may not be
+    // built from it.
+    let (text, _) = train("split.frugl", &["--backend", "interp"]);
+    let tied = (text.lines())
+        .find(|l| l.starts_with("every group of all"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(tied.contains("at rewards from 0.0000 to 1.0000"), "{tied}");
+    assert!(!tied.contains("0.5000"), "{tied}");
+    assert!(text.contains("  0.5000  2 of 2 groups tied"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

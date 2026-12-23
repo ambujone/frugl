@@ -572,11 +572,16 @@ fn train_with(
     let wall = Instant::now();
     // The tokens that each step read.
     let tokens = RefCell::new(Vec::new());
+    // The reward each tied group of a GRPO step agreed on, a step a row.
+    let ties = RefCell::new(Vec::new());
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
         status::step(l.step, l.loss);
         if l.step > 0 {
             tokens.borrow_mut().push(l.tokens);
+        }
+        if let Some(g) = &l.grpo {
+            ties.borrow_mut().push(g.tied.clone());
         }
         let k = l.step - done;
         let val = match &t.grpo {
@@ -672,6 +677,9 @@ fn train_with(
             tokens[warmup as usize..].iter().sum::<usize>() as f64 / secs
         );
     }
+    if let Some(line) = tied_line(&ties.take(), t.accumulate) {
+        say!("{line}");
+    }
     if let Some(text) = sampled {
         say!("sample at temperature {}:", s.temperature);
         say!("{}{text}", s.prompt);
@@ -692,6 +700,48 @@ fn train_with(
     Ok(())
 }
 
+/// How far apart two rewards must be to count as different, so that one
+/// reward reached by adding up different replies still reads as one.
+const SAME_REWARD: f64 = 1e-9;
+
+/// The line that says every group of the run tied, so that no step had
+/// anything to train on. `steps` holds the reward each tied group of a
+/// step agreed on, a step a row, and `groups` is how many groups a step
+/// has.
+///
+/// Two very different runs end this way and the count of tied groups does
+/// not tell them apart: a reward that gives every reply to one prompt the
+/// same number, and a model that already gets the reward's best number on
+/// every reply. The line names both and says how to look. Where the
+/// groups tied at rewards that differ, the reward does tell the prompts
+/// apart and only the replies to one prompt score alike, which is a third
+/// thing to say and not the mean of the first two.
+pub fn tied_line(steps: &[Vec<f64>], groups: usize) -> Option<String> {
+    if steps.is_empty() || steps.iter().any(|tied| tied.len() != groups) {
+        return None;
+    }
+    let all = steps.iter().flatten().copied();
+    let low = all.clone().fold(f64::INFINITY, f64::min);
+    let high = all.fold(f64::NEG_INFINITY, f64::max);
+    let (n, draw) = (
+        steps.len(),
+        "`frugl sample MODEL --prompts FILE` draws replies",
+    );
+    Some(match high - low <= SAME_REWARD {
+        true => format!(
+            "every group of all {n} steps tied, with every reply scoring {low:.4}: either \
+             the reward gives the replies to one prompt the same number, or the model \
+             already gets its best number on every reply. {draw} to score by hand and tell \
+             the two apart"
+        ),
+        false => format!(
+            "every group of all {n} steps tied, at rewards from {low:.4} to {high:.4}: the \
+             reward tells the prompts apart but never the replies to one of them, which is \
+             what GRPO trains on. {draw} to one prompt to see what could separate them"
+        ),
+    })
+}
+
 /// The line that names the params a run starts from their init because
 /// the file it loads does not hold them, so that a typo in a name shows.
 pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Option<String> {
@@ -707,6 +757,40 @@ pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run where some step had a group to train on is not a run where
+    /// nothing trained, and the runs that do end that way read very
+    /// differently, so the line reads the rewards the groups tied at.
+    #[test]
+    fn a_run_whose_groups_all_tied_reads_the_rewards_they_tied_at() {
+        assert_eq!(tied_line(&[], 2), None);
+        // A step with a group that was trained on.
+        assert_eq!(
+            tied_line(&[vec![0.0, 1.0], vec![0.5], vec![0.0, 0.0]], 2),
+            None
+        );
+        assert_eq!(tied_line(&[vec![]], 2), None);
+        // Every reply of every group got one reward, so the model may be
+        // getting it right every time or never: the line says both.
+        let line = tied_line(&[vec![1.0, 1.0], vec![1.0, 1.0]], 2).unwrap();
+        assert!(
+            line.contains("all 2 steps tied, with every reply scoring 1.0000"),
+            "{line}"
+        );
+        assert!(
+            line.contains("already gets its best number on every reply"),
+            "{line}"
+        );
+        // Groups that tied at 1 and at 0 have a mean of 0.5, which no
+        // reply scored, so the line reads the rewards and not the mean.
+        let line = tied_line(&[vec![1.0, 0.0], vec![0.0, 1.0]], 2).unwrap();
+        assert!(line.contains("at rewards from 0.0000 to 1.0000"), "{line}");
+        assert!(line.contains("never the replies to one of them"), "{line}");
+        assert!(!line.contains("0.5000"), "{line}");
+        // One reward summed in a different order is still one reward.
+        let line = tied_line(&[vec![0.3], vec![0.1 + 0.2]], 1).unwrap();
+        assert!(line.contains("every reply scoring 0.3000"), "{line}");
+    }
 
     /// The hint is made before the run writes its file, so the name of that
     /// file is not free either.
