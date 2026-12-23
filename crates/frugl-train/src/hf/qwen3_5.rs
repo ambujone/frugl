@@ -648,7 +648,7 @@ fn silu[..S](x: f32[..S]) -> f32[..S] {{
 }}
 
 fn softplus[..S](x: f32[..S]) -> f32[..S] {{
-  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
 }}
 
 // A causal convolution over time, for each channel alone.
