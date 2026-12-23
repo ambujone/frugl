@@ -1364,3 +1364,16 @@ fn the_flops_of_a_large_convolution_are_counted() {
     let n = 1 << 30;
     assert_eq!(flops([1, n, 1, 1], [n, n, 1, 1], [1, n, 1, 1]), 1 << 61);
 }
+
+/// A value that a kernel reads twice is looked at once, also when what it is
+/// made of is read twice as well.
+#[test]
+fn an_optimizer_that_squares_a_value_many_times_plans() {
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let mh = "let mh = m";
+    assert!(src.contains(mh));
+    let squares = format!("for i in 0..60 {{ v = v * v; }}\n    {mh}");
+    let f = fit(&step(&src.replace(mh, &squares)), None, Allow::default()).unwrap();
+    let label = |k: &Kernel| k.label.matches("mul").count() > 60;
+    assert!(f.program.kernels.iter().any(|k| label(k)));
+}
