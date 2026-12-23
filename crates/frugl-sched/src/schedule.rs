@@ -13,6 +13,7 @@ use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
     TensorType, UnaryOp, contiguous_strides, dropout,
 };
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -152,8 +153,32 @@ struct Fused {
     args: Vec<(Val, DType)>,
     /// Compute dtype of the result.
     out: DType,
-    /// The nodes computed, this one last.
-    nodes: Vec<NodeId>,
+    /// The node computed.
+    id: NodeId,
+}
+
+impl Fused {
+    /// The nodes computed, this one last. Each argument's come before it.
+    fn nodes(&self) -> Vec<NodeId> {
+        let (mut nodes, mut seen) = (Vec::new(), HashSet::from([self.id]));
+        // The ops around the next node, each with its arguments still to do.
+        let mut around = vec![(self, self.args.iter())];
+        while let Some((f, args)) = around.last_mut() {
+            match args.next() {
+                Some((Val::Fused(a), _)) => {
+                    if seen.insert(a.id) {
+                        around.push((a, a.args.iter()));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    nodes.push(f.id);
+                    around.pop();
+                }
+            }
+        }
+        nodes
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -271,7 +296,7 @@ impl Lb {
     /// arguments with the same strides and computes its value. A fused op
     /// that `v` reads more than once is computed once.
     fn load(&mut self, v: &Val, dtype: DType, strides: impl Fn(&View) -> Vec<isize>) -> Reg {
-        self.load_with(v, dtype, &strides, &mut Vec::new())
+        self.load_with(v, dtype, &strides, &mut HashMap::new())
     }
 
     /// As [`Lb::load`]. `done` holds the register of each fused op computed
@@ -281,14 +306,14 @@ impl Lb {
         v: &Val,
         dtype: DType,
         strides: &dyn Fn(&View) -> Vec<isize>,
-        done: &mut Vec<(*const Fused, Reg)>,
+        done: &mut HashMap<*const Fused, Reg>,
     ) -> Reg {
         let ct = cdt(dtype);
         match v {
             Val::Const(c) => self.def(ct, Inst::Const(*c)),
             Val::View(w) => self.def(ct, Inst::Load(access(w.buf, w.offset, strides(w)))),
             Val::Fused(f) => {
-                if let Some(&(_, r)) = done.iter().find(|d| d.0 == Rc::as_ptr(f)) {
+                if let Some(&r) = done.get(&Rc::as_ptr(f)) {
                     return r;
                 }
                 if let EwOp::Mask { row, fill, window } = f.op {
@@ -296,7 +321,7 @@ impl Lb {
                     let r = self.masked(row, fill, window, f.out, |lb| {
                         lb.load_with(x, *d, strides, done)
                     });
-                    done.push((Rc::as_ptr(f), r));
+                    done.insert(Rc::as_ptr(f), r);
                     return r;
                 }
                 let args: Vec<Reg> = f
@@ -324,7 +349,7 @@ impl Lb {
                         self.bin(BinaryOp::Mul, args[0], t)
                     }
                 };
-                done.push((Rc::as_ptr(f), r));
+                done.insert(Rc::as_ptr(f), r);
                 r
             }
             Val::Picked(_) => unreachable!("{PICKED_READERS}"),
@@ -1659,16 +1684,17 @@ impl Sched<'_> {
             unreachable!("only fused ops are computed")
         };
         let mut label = label;
-        if f.nodes.len() > 1 {
-            let ops: Vec<&str> = f.nodes.iter().map(|&n| self.g.node(n).op.name()).collect();
+        let nodes = f.nodes();
+        if nodes.len() > 1 {
+            let ops: Vec<&str> = nodes.iter().map(|&n| self.g.node(n).op.name()).collect();
             label = format!("{} {ty}", ops.join("+"));
         }
         let src = Src {
             origin: src.origin.clone(),
-            nodes: f.nodes.clone(),
+            nodes,
         };
         let mut dots = Vec::new();
-        softmax_grads(v, &mut dots);
+        softmax_grads(v, &mut dots, &mut HashSet::new());
         if !dots.is_empty() {
             // A row kernel sums up what the gradients of softmaxes subtract
             // and then computes the elements.
@@ -1689,7 +1715,7 @@ impl Sched<'_> {
             return out;
         }
         let mut cuts: Vec<Vec<usize>> = ty.shape.iter().map(|&d| vec![0, d]).collect();
-        cut(v, &vec![0; ty.rank()], &mut cuts, &mut Vec::new());
+        cut(v, &vec![0; ty.rank()], &mut cuts, &mut HashSet::new());
         if cuts.iter().all(|c| c.len() == 2) {
             return self.ew(&src, label, name, ty, |lb| lb.load_same(v, ty.dtype));
         }
@@ -1715,7 +1741,13 @@ impl Sched<'_> {
                 .collect();
         }
         let parts: Vec<(Val, &TensorType, Vec<usize>)> = (boxes.iter())
-            .map(|(at, bty)| (boxed(v, at, &bty.shape, &mut Vec::new()), bty, at.clone()))
+            .map(|(at, bty)| {
+                (
+                    boxed(v, at, &bty.shape, &mut HashMap::new()),
+                    bty,
+                    at.clone(),
+                )
+            })
             .collect();
         self.place(&src, label, name, ty, false, &parts)
     }
@@ -2549,7 +2581,7 @@ impl Sched<'_> {
                         op: f.op.clone(),
                         args: args.collect(),
                         out: f.out,
-                        nodes: f.nodes.clone(),
+                        id: f.id,
                     }))
                 }
                 Val::View(w) if w.is_contiguous() => Val::View(View {
@@ -2647,7 +2679,7 @@ impl Sched<'_> {
                     .map(|x| (x, aty(0).dtype))
                     .collect(),
                 out: out_dt,
-                nodes: vec![id],
+                id,
             })),
             Op::Reduce { op, axes, .. } => {
                 let (x, xty) = (arg(0), aty(0));
@@ -3160,24 +3192,13 @@ impl Sched<'_> {
 /// The fused op `op` of node `id` over `args`, the values of the nodes
 /// `ids`, with a result of compute dtype `out`.
 fn fused(op: EwOp, args: &[Val], ids: &[NodeId], g: &Graph, out: DType, id: NodeId) -> Val {
-    // A fused op read through two arguments is listed once.
-    let mut nodes: Vec<NodeId> = Vec::new();
-    for a in args {
-        let Val::Fused(f) = a else { continue };
-        for n in &f.nodes {
-            if !nodes.contains(n) {
-                nodes.push(*n);
-            }
-        }
-    }
-    nodes.push(id);
     Val::Fused(Rc::new(Fused {
         op,
         args: (args.iter().zip(ids))
             .map(|(a, &i)| (a.clone(), g.ty(i).dtype))
             .collect(),
         out,
-        nodes,
+        id,
     }))
 }
 
@@ -3185,12 +3206,16 @@ fn fused(op: EwOp, args: &[Val], ids: &[NodeId], g: &Graph, out: DType, id: Node
 /// of a kernel's loops, cut those loops into: for each axis, the starts
 /// and ends of the pads on it, added to `cuts`. `seen` holds the fused ops
 /// already visited and where.
-fn cut(v: &Val, at: &[usize], cuts: &mut [Vec<usize>], seen: &mut Vec<(*const Fused, Vec<usize>)>) {
+fn cut(
+    v: &Val,
+    at: &[usize],
+    cuts: &mut [Vec<usize>],
+    seen: &mut HashSet<(*const Fused, Vec<usize>)>,
+) {
     let Val::Fused(f) = v else { return };
-    if seen.iter().any(|(p, a)| *p == Rc::as_ptr(f) && a == at) {
+    if !seen.insert((Rc::as_ptr(f), at.to_vec())) {
         return;
     }
-    seen.push((Rc::as_ptr(f), at.to_vec()));
     match &f.op {
         EwOp::Pad { start, end } => {
             for (k, c) in cuts.iter_mut().enumerate() {
@@ -3211,7 +3236,7 @@ fn boxed(
     v: &Val,
     at: &[usize],
     shape: &[usize],
-    done: &mut Vec<(*const Fused, Vec<usize>, Val)>,
+    done: &mut HashMap<(*const Fused, Vec<usize>), Val>,
 ) -> Val {
     match v {
         Val::Const(c) => Val::Const(*c),
@@ -3224,8 +3249,8 @@ fn boxed(
             ..w.clone()
         }),
         Val::Fused(f) => {
-            let p = Rc::as_ptr(f);
-            if let Some((_, _, v)) = done.iter().find(|d| d.0 == p && d.1 == at) {
+            let key = (Rc::as_ptr(f), at.to_vec());
+            if let Some(v) = done.get(&key) {
                 return v.clone();
             }
             let part = match &f.op {
@@ -3251,10 +3276,10 @@ fn boxed(
                         .map(|(a, d)| (boxed(a, at, shape, done), *d))
                         .collect(),
                     out: f.out,
-                    nodes: f.nodes.clone(),
+                    id: f.id,
                 })),
             };
-            done.push((p, at.to_vec(), part.clone()));
+            done.insert(key, part.clone());
             part
         }
         Val::Picked(_) => unreachable!("{PICKED_READERS}"),
@@ -3262,12 +3287,16 @@ fn boxed(
 }
 
 /// The gradients of softmaxes fused into `v`, each once, added to `found`.
-fn softmax_grads(v: &Val, found: &mut Vec<Rc<Fused>>) {
+/// `seen` holds the fused ops already visited.
+fn softmax_grads(v: &Val, found: &mut Vec<Rc<Fused>>, seen: &mut HashSet<*const Fused>) {
     let Val::Fused(f) = v else { return };
-    if matches!(f.op, EwOp::SoftmaxBwd) && !found.iter().any(|g| Rc::ptr_eq(f, g)) {
+    if !seen.insert(Rc::as_ptr(f)) {
+        return;
+    }
+    if matches!(f.op, EwOp::SoftmaxBwd) {
         found.push(f.clone());
     }
-    f.args.iter().for_each(|(a, _)| softmax_grads(a, found));
+    (f.args.iter()).for_each(|(a, _)| softmax_grads(a, found, seen));
 }
 
 /// What a reduction of `x`, stored with `shape`, over `axes` adds up, in
