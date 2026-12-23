@@ -40,6 +40,7 @@ It can also learn a style:
 **[Pick a quickstart](#quickstarts)** or
 **[build your own AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
+[Try it now on Hugging Face](https://huggingface.co/spaces/ambuj1/build-your-own-ai) in 3 presses.
 
 ## Quickstarts
 
@@ -204,12 +205,33 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
   [Check your model](https://ambujone.github.io/frugl/) in your browser.
 - **No outside packages.** You install frugl and a C compiler.
 
-frugl is a special-purpose programming language for LLMs, like SQL is for
-databases. You describe the model and the compiler plans the memory and writes
-the code.
+frugl is a programming language and compiler for training LLMs. You describe the
+model and the compiler plans the memory and writes the code.
 [The evidence](#the-evidence) has the numbers behind each line above.
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
+
+## For LLM researchers
+
+**Write the model, the loss and the optimizer in one file.** frugl works out the
+gradients and compiles the training step.
+
+- **Your own optimizer.** [Muon takes 13 lines](docs/language.md#optimizers-that-see-the-whole-param)
+  of frugl: `frugl train examples/muon/muon.frugl`
+- **Your own loss.** [Train on preference pairs with DPO](docs/guide.md#training-on-preferences-dpo).
+  The loss is a few lines in your program.
+- **Benchmarks.** [Score HellaSwag, ARC and MMLU](docs/guide.md#multiple-choice-benchmarks)
+  the way lm-evaluation-harness does:
+  `frugl score HuggingFaceTB/SmolLM2-135M --choices arc_easy.jsonl`
+- **Sharpness.** [See how sharp the loss is](docs/how-it-works.md#gradients-of-gradients)
+  while a GPT trains. PyTorch gives the same largest eigenvalue on two small GPTs.
+- **Images.** [`conv2d`](docs/language.md#convolutions-with-conv2d) has the gradients of
+  PyTorch and you can take gradients of them again. [A small CNN](examples/cnn/cnn.frugl)
+  reads handwritten digits.
+- **Quick reruns.** frugl keeps the [compiled step](docs/guide.md#the-tiny-example), so the
+  next run of the same program starts without compiling.
+
+More to run is in the [examples](examples/README.md).
 
 ## Try it in 5 minutes
 
