@@ -110,8 +110,10 @@ Mac. mlx-lm generated 565 in the same rounds. The
 - **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
   on a Tesla T4 one training step took it 142 ms against 166 ms for frugl. It also
   used less memory.
-- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode. frugl computes a step of
-  GPT-2 in 32 bits.
+- **PyTorch** is faster at small models on an NVIDIA GPU. On a Tesla T4 a step of a
+  3.2M-param GPT took it 3.1 ms against 5.1 ms for frugl with `--matmul f16`. For
+  GPT-2 124M frugl took 36.85 ms and PyTorch 41.3 ms. The
+  [guide](guide.md#cuda) has the method.
 - **Ollama, llama.cpp or LM Studio** are for running many different models that you
   do not want to change.
 - **MLX and mlx-lm** suit Python work on a Mac.
