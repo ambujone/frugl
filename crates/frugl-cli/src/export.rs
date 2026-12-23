@@ -245,6 +245,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_model_keeps_its_chat_template() {
+        let dir = std::env::temp_dir().join(format!("frugl-export-{}", std::process::id()));
+        let (src, dst) = (dir.join("src"), dir.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("chat_template.jinja"), "{{ messages }}").unwrap();
+        let copied = copy_model_files(&src, &dst);
+        assert_eq!(copied, Ok((vec!["chat_template.jinja"], false)));
+        let text = std::fs::read_to_string(dst.join("chat_template.jinja")).unwrap();
+        assert_eq!(text, "{{ messages }}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn names_a_model_for_ollama() {
         let name = |out: &str| ollama_name(&stem(Path::new(out)));
         assert_eq!(name("out/pirate.gguf"), "pirate");
