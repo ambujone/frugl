@@ -8,8 +8,10 @@ Each model trains for 300 steps of AdamW, once in full and once with PEFT's
 LoRA on all seven linear layers. The loss is the one that transformers
 computes from `labels`. The weights and the text follow from formulas and the
 batches are the windows that `frugl train --seed 0` draws, so the file holds no
-weights and no tokens. Needs torch, transformers and peft. The numbers are from
-torch 2.16.0, transformers 5.27.1 and peft 0.22.0 on a CPU.
+weights and no tokens. The Qwen3 also trains with transformers' own Trainer,
+which accumulates two batches of 2 rows in each of 20 steps. Different numbers
+of targets count in the rows. Needs torch, transformers, peft and accelerate.
+The numbers are from torch 2.16.0, transformers 5.27.1 and peft 0.22.0 on a CPU.
 
 The model runs in float64, but transformers computes the norms and RoPE in
 float32 in any case, so the numbers have an error of about that size.
@@ -18,14 +20,16 @@ With a directory as an argument it also writes all weights after the last step
 there, as NAME.safetensors for each run.
 """
 
+import contextlib
 import json
 import sys
+import tempfile
 
 import torch
 from peft import LoraConfig, get_peft_model
 from qwen3_moe_reference import value
 from safetensors.torch import save_file
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM, Trainer, TrainingArguments
 
 B, T, STEPS, EVERY = 4, 16, 300, 25
 RANK, ALPHA = 4, 8.0
@@ -142,12 +146,52 @@ def train(name, config, lora):
     if len(sys.argv) > 1:
         whole = {n: p.detach().clone().contiguous() for n, p in params.items()}
         save_file(whole, f"{sys.argv[1]}/{name}.safetensors")
-    weights = {}
-    for n, p in params.items():
-        v = p.detach().flatten()
+    return {"losses": [float(f"{x:.10g}") for x in losses], "weights": probes(params)}
+
+
+def probes(tensors):
+    """Four values of each tensor."""
+    out = {}
+    for n, v in tensors.items():
+        v = v.detach().flatten()
         k = len(v)
-        weights[n] = [float(f"{v[i].item():.9g}") for i in (0, k // 3, k // 2, k - 1)]
-    return {"losses": [float(f"{x:.10g}") for x in losses], "weights": weights}
+        out[n] = [float(f"{v[i].item():.9g}") for i in (0, k // 3, k // 2, k - 1)]
+    return out
+
+
+def accumulate(config):
+    """The Trainer on 4 rows of the text, of which the last 2, 3, 12 and 15
+    targets count."""
+    model = build(config, False)
+    data = text()
+    rows = []
+    for r, counted in enumerate((2, 3, 12, 15)):
+        ids = data[40 * r : 40 * r + T + 1]
+        labels = ids.clone()
+        labels[: T + 1 - counted] = -100
+        rows.append({"input_ids": ids, "labels": labels})
+    with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(sys.stderr):
+        args = TrainingArguments(
+            output_dir=d,
+            use_cpu=True,
+            report_to="none",
+            save_strategy="no",
+            disable_tqdm=True,
+            logging_steps=1,
+            per_device_train_batch_size=2,
+            gradient_accumulation_steps=2,
+            max_steps=20,
+            learning_rate=1e-3,
+            lr_scheduler_type="constant",
+            adam_beta2=0.95,
+            weight_decay=0.0,
+            max_grad_norm=0.0,
+        )
+        trainer = Trainer(model, args, train_dataset=rows)
+        trainer.train()
+    losses = [float(x["loss"]) for x in trainer.state.log_history if "loss" in x]
+    assert len(losses) == 20
+    return {"losses": losses, "weights": probes(dict(model.named_parameters()))}
 
 
 def main():
@@ -156,6 +200,7 @@ def main():
     for name, config in CONFIGS.items():
         full = train(name, config, False)
         out[name] = {"config": json.dumps(config), "full": full, "lora": train(f"{name}-lora", config, True)}
+    out["qwen3"]["accumulated"] = accumulate(CONFIGS["qwen3"])
     print(json.dumps(out, indent=1))
 
 

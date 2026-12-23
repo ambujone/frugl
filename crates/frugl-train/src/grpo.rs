@@ -306,7 +306,7 @@ mod finetuned;
 mod tests {
     use super::{advantages, finetuned, group_batch, reply_budget};
     use crate::json::Json;
-    use crate::{Lora, NewOptions, RunOptions, Sampled, Stop, Trainer, Tune, hf_program};
+    use crate::{Batch, Lora, NewOptions, RunOptions, Sampled, Stop, Trainer, Tune, hf_program};
 
     #[test]
     fn advantages_are_standard_scores_and_ties_teach_nothing() {
@@ -350,13 +350,14 @@ mod tests {
         }
     }
 
-    /// 50 steps on a fixed group of replies end at the weights of TRL's
-    /// GRPOTrainer. `tests/grpo_reference.py` writes them. TRL divides by
+    /// 50 steps on one fixed group of replies and on two of different
+    /// lengths end at the weights of TRL's GRPOTrainer.
+    /// `tests/grpo_reference.py` writes them. TRL divides by
     /// the standard deviation of a sample, with n - 1, and frugl by that of
     /// the group, with n. That scales every gradient by the same factor,
     /// which AdamW all but cancels.
     #[test]
-    fn a_group_trains_as_in_trl() {
+    fn groups_train_as_in_trl() {
         let read = |text: &[u8]| Json::parse(text).unwrap();
         let golden = read(include_bytes!("../tests/finetune_golden.json"));
         let config = golden.get("qwen3").unwrap().get("config").unwrap();
@@ -372,7 +373,7 @@ mod tests {
         // The replies are given, so nothing is drawn or scored and the files
         // do not matter.
         let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
-        let src: String = (src.lines())
+        let program: String = (src.lines())
             .filter(|l| {
                 let l = l.trim_start();
                 !["reward ", "sample ", "accumulate "]
@@ -381,37 +382,76 @@ mod tests {
             })
             .map(|l| l.replace(".jsonl", ".bin") + "\n")
             .collect();
-        let m = frugl_front::compile(&src)
-            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "grpo.frugl", &src)));
         let dir = std::env::temp_dir().join(format!("frugl-grpo-trl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for file in ["train.bin", "val.bin"] {
             crate::write_tokens(&dir.join(file), &[1; 64], 64).unwrap();
         }
-        let mut t = Trainer::new(&m, &dir, None).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        t.fit(None).unwrap();
 
         let reply = |tokens: &[u32]| Sampled {
             tokens: tokens.to_vec(),
             stop: Stop::Token(1),
         };
-        let group = [&[20, 21][..], &[22], &[23, 24, 25, 26], &[27, 28, 29]].map(reply);
-        let adv = advantages(&[1.0, 0.0, 0.5, 0.0]).unwrap();
-        let off = |scale: f64| {
-            let adv: Vec<f64> = adv.iter().map(|a| a * scale).collect();
-            let batch = group_batch(16, &[5, 9, 13], &group, Some(&adv));
-            let o = RunOptions {
-                from: Some(finetuned::start(&m)),
-                batch: Some(&batch),
-                ..RunOptions::new(50, 0)
+        let groups = [
+            (
+                &[5, 9, 13][..],
+                [&[20, 21][..], &[22], &[23, 24, 25, 26], &[27, 28, 29]].map(reply),
+                [1.0, 0.0, 0.5, 0.0],
+            ),
+            (
+                &[7, 40, 41, 42, 8],
+                [
+                    &[30][..],
+                    &[31, 32, 33, 34, 35, 36],
+                    &[37],
+                    &[38, 39, 50, 51, 52, 53, 54],
+                ]
+                .map(reply),
+                [0.0, 2.0, 0.0, 0.0],
+            ),
+        ];
+        for (n, name) in [(1, "one"), (2, "two")] {
+            let src = program.replace("  steps ", &format!("  accumulate {n};\n  steps "));
+            let m = frugl_front::compile(&src)
+                .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "grpo.frugl", &src)));
+            let mut t = Trainer::new(&m, &dir, None).unwrap();
+            t.fit(None).unwrap();
+            let off = |sample: bool| {
+                let (mut idx, mut tgt) = (Vec::new(), Vec::new());
+                let (mut mask, mut weights) = (Vec::new(), Vec::new());
+                for (prompt, replies, rewards) in &groups[..n] {
+                    let mut adv = advantages(rewards).unwrap();
+                    if sample {
+                        let mean = rewards.iter().sum::<f64>() / 4.0;
+                        let squares = rewards.iter().map(|r| (r - mean).powi(2)).sum::<f64>();
+                        let std = (squares / 3.0).sqrt();
+                        adv = rewards.map(|r| (r - mean) / (std + 1e-4)).to_vec();
+                    }
+                    let b = group_batch(16, prompt, replies, Some(&adv));
+                    idx.extend(b.idx);
+                    tgt.extend(b.tgt);
+                    mask.extend(b.mask.unwrap());
+                    weights.extend(b.adv.unwrap());
+                }
+                let batch = Batch {
+                    idx,
+                    tgt,
+                    mask: Some(mask),
+                    adv: Some(weights),
+                };
+                let o = RunOptions {
+                    from: Some(finetuned::start(&m)),
+                    batch: Some(&batch),
+                    ..RunOptions::new(50, 0)
+                };
+                let run = t.run::<f64>(o, |_| {}).unwrap();
+                finetuned::weights_off(&m, &run.env, want.get(name).unwrap())
             };
-            let run = t.run::<f64>(o, |_| {}).unwrap();
-            finetuned::weights_off(&m, &run.env, &want)
-        };
-        let (ours, sample) = (off(1.0), off(0.75f64.sqrt()));
-        println!("weights off by {ours:.1e} and with n - 1 by {sample:.1e}");
-        assert!(ours < 1e-4, "{ours}");
-        assert!(sample < 1e-5, "{sample}");
+            let (ours, sample) = (off(false), off(true));
+            println!("{name}: weights off by {ours:.1e} and with n - 1 by {sample:.1e}");
+            assert!(ours < 1e-4, "{name}: {ours}");
+            assert!(sample < 1e-5, "{name}: {sample}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

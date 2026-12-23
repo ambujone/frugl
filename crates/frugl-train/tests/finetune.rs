@@ -14,7 +14,7 @@ mod tools;
 
 use frugl_interp::{Env, Float};
 use frugl_train::json::Json;
-use frugl_train::{COptions, Lora, NewOptions, RunOptions, Trainer, Tune, hf_program};
+use frugl_train::{Batch, COptions, Lora, NewOptions, RunOptions, Trainer, Tune, hf_program};
 use std::path::PathBuf;
 use tools::have_cc;
 
@@ -181,4 +181,70 @@ fn a_change_shows_in_the_losses() {
         println!("{model} {run}, {edit:?}: loss off by {loss:.1e}, weights by {weight:.1e}");
         assert!(loss > LOSS, "{edit:?}: {loss}");
     }
+}
+
+/// The chat program with two batches of 2 rows in each step trains as the
+/// Trainer of transformers does with `gradient_accumulation_steps=2`, where
+/// 2, 3, 12 and 15 targets count in the rows. One batch of the 4 rows does
+/// the same.
+#[test]
+fn accumulated_chats_train_as_in_transformers() {
+    let golden = golden();
+    let golden = golden.get("qwen3").unwrap();
+    let config = golden.get("config").unwrap().as_str().unwrap();
+    let want = golden.get("accumulated").unwrap();
+    let dir = data("accumulate");
+    let text = text();
+    let row = |shift: usize| {
+        let at = move |r: usize| (0..16).map(move |i| 40 * r + i + shift);
+        (0..4).flat_map(at).map(|i| text[i] as f64).collect()
+    };
+    let mask = (0..4 * 16).map(|i| f64::from(i % 16 + [2, 3, 12, 15][i / 16] >= 16));
+    let batch = Batch {
+        idx: row(0),
+        tgt: row(1),
+        mask: Some(mask.collect()),
+        adv: None,
+    };
+    for (b, accumulate) in [(2, 2), (4, 1)] {
+        let o = NewOptions {
+            batch: b,
+            context: 16,
+            file: "chat.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: Tune::Chat,
+        };
+        let src = (hf_program(config.as_bytes(), &o).unwrap())
+            .replace(".jsonl", ".bin")
+            .replace("lr = 1e-5", "lr = 1e-3")
+            .replace("  steps ", &format!("  accumulate {accumulate};\n  steps "));
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "chat.frugl", &src)));
+        let mut t = Trainer::new(&m, &dir, None).unwrap();
+        t.fit(None).unwrap();
+        let o = RunOptions {
+            from: Some(start(&m)),
+            batch: Some(&batch),
+            ..RunOptions::new(20, 0)
+        };
+        let losses = numbers(want.get("losses").unwrap());
+        let check = |what: &str, loss: f64, weight: f64| {
+            println!(
+                "{accumulate} of {b} rows, {what}: loss off by {loss:.1e}, weights by {weight:.1e}"
+            );
+            assert!(loss < LOSS && weight < WEIGHT, "{what}: {loss}, {weight}");
+        };
+        let weights = want.get("weights").unwrap();
+        let wide = t.run::<f64>(o.clone(), |_| {}).unwrap();
+        let weight = weights_off(&m, &wide.env, weights);
+        check("f64", worst(&wide.losses, &losses), weight);
+        if have_cc() {
+            let c = t.build_c(&COptions::default()).unwrap();
+            let native = t.run_c(&c, o, |_| {}).unwrap();
+            let weight = weights_off(&m, &native.env, weights);
+            check("C", worst(&native.losses, &losses), weight);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
