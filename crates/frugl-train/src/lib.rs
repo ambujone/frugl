@@ -74,7 +74,7 @@ pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
-pub use peek::peek;
+pub use peek::{peek, peek_every};
 pub use pictures::{Picture, Placed};
 pub use reward::{Reward, Scores};
 use sample::Each;
