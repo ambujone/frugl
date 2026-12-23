@@ -24,7 +24,7 @@ mod split;
 mod sweep;
 mod template;
 
-pub use gather::{ACCUM, MICRO, StepOptions};
+pub use gather::{ACCUM, LOSS_SUM, MICRO, StepOptions};
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
 pub use sweep::{grad, hvp, vjp};

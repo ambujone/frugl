@@ -52,7 +52,7 @@ pub struct Train {
     /// The largest global norm of the gradients (`clip_grad_norm 1.0`).
     /// Larger gradients are scaled down to it before the optimizer step.
     pub clip_grad_norm: Option<f64>,
-    /// The batches whose gradients are averaged for one optimizer step
+    /// The batches whose gradients go into one optimizer step
     /// (`accumulate 4`). 1 without the clause.
     pub accumulate: u64,
     /// The number of optimizer steps.

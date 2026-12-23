@@ -93,7 +93,7 @@ pub use schema::{Choice, Shape};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{
-    AdError, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
+    AdError, LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
@@ -131,7 +131,7 @@ pub struct Trainer {
     /// length, the shortest first. A batch takes rows of one group. Empty
     /// if it takes any rows.
     groups: Vec<usize>,
-    /// The batches of one optimizer step, whose gradients are averaged.
+    /// The batches of one optimizer step.
     pub accumulate: usize,
     /// Name and data of each data source, the training source first.
     /// Empty tokens for files that were not read.
@@ -1101,11 +1101,16 @@ impl Trainer {
     }
 
     /// Runs one optimizer step: `run` for each of its batches, numbered
-    /// from 1. Returns the mean of the losses that `run` returns.
+    /// from 1. Returns the loss of all of them: the last one that `run`
+    /// returns if the step sums the losses itself and their mean if not.
     fn step_on(&self, mut run: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
-        let mut sum = 0.0;
+        let (mut sum, mut last) = (0.0, 0.0);
         for j in 1..=self.accumulate {
-            sum += run(j)?;
+            last = run(j)?;
+            sum += last;
+        }
+        if self.step.states.iter().any(|s| s.name == LOSS_SUM) {
+            return Ok(last);
         }
         Ok(sum / self.accumulate as f64)
     }
