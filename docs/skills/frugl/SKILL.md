@@ -220,6 +220,6 @@ Most messages of frugl say what to do. These need a little more:
 ## What frugl cannot do
 
 - A model this small gets many facts wrong. For answers from many documents use a search over them.
-- It learns text. It does not train on pictures or sound.
+- The jobs on this page learn from text. To sort pictures start from [examples/cifar](https://github.com/ambujone/frugl/tree/main/examples/cifar). It does not train on sound.
 - It opens the [model families in the guide](https://ambujone.github.io/frugl/guide.md#limits) and no others.
 - It is pre-alpha and needs macOS on Apple silicon, Linux (x86_64 or arm64) or Windows x86_64.
