@@ -4818,6 +4818,27 @@ and 0.3% higher. The plan and `--budget` count the extra memory. A weight or a
 forward value above 65504 stops the step with an error before the model
 changes.
 
+### Several GPUs
+
+`--devices N` trains on N GPUs of one machine, such as the two T4s of a
+Kaggle notebook:
+
+```
+frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
+```
+
+Each GPU holds the whole model and takes one batch at a time. A step takes
+N times the batches of the program's `accumulate` clause, or N batches
+without one. The GPUs compute the gradients of their batches at once, the
+host adds them in the order of the batches and every GPU makes the same
+update. So `--devices 2` trains to the bit as `accumulate 2` on one GPU,
+with the same losses and the same checkpoint. `--save`, `--load`, frozen
+params and LoRA work as on one GPU. A run that goes on from a checkpoint
+with `--load` takes as many batches a step as it is given, so give it the
+same `--devices` to keep the bits of a run that never stopped. The budget
+and the GPU memory that `frugl train` prints hold for each GPU. A program
+with a `reward` clause trains on one GPU.
+
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
 frugl on a free Kaggle GPU. You can

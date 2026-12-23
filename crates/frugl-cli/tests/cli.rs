@@ -2086,6 +2086,56 @@ fn matmul_needs_the_cuda_backend() {
     }
 }
 
+/// `--devices` trains a CUDA step on several GPUs, so it needs `--backend
+/// cuda` and a step that takes batches from the data.
+#[test]
+fn devices_need_the_cuda_backend() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let tiny = &format!("{examples}/tiny/tiny.frugl")[..];
+    let grpo = &format!("{examples}/grpo/grpo.frugl")[..];
+    let dir = std::env::temp_dir().join(format!("frugl-cli-devices-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(tiny).unwrap();
+    let two = dir.join("two.frugl");
+    std::fs::write(&two, src.replace("  steps ", "  accumulate 2;\n  steps ")).unwrap();
+    let two = two.to_str().unwrap();
+    let line = std::fs::read_to_string(grpo).unwrap();
+    let line = 1 + line
+        .lines()
+        .position(|l| l.starts_with("  reward "))
+        .unwrap();
+    for (args, err) in [
+        (
+            &[tiny, "--devices", "2"][..],
+            "--devices needs --backend cuda".into(),
+        ),
+        (
+            &[tiny, "--backend", "cuda", "--devices", "0"],
+            "--devices needs at least 1".into(),
+        ),
+        (
+            &[grpo, "--backend", "cuda", "--devices", "2"],
+            format!(
+                "{grpo}:{line}:3: the `reward` clause draws its own batches and trains on \
+                 one GPU, leave out --devices"
+            ),
+        ),
+        (
+            &[two, "--backend", "cuda", "--devices", "9223372036854775808"],
+            "--devices 9223372036854775808 is too large. Give the number of GPUs to train on"
+                .into(),
+        ),
+    ] {
+        let out = frugl(&[&["train"][..], args, &["--steps", "1"]].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: {err}\n")
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--backend cuda` trains and samples on a machine with `nvcc` and a CUDA
 /// GPU and elsewhere fails and says what is missing.
 #[test]
