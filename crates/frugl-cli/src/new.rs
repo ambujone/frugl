@@ -1,4 +1,4 @@
-//! `frugl new`: a program for a Hugging Face model. `job.rs` has `--job`.
+//! `frugl new`: a program for a model of Hugging Face or PyTorch. `job.rs` has `--job`.
 
 use crate::help::unknown_option;
 use crate::options::{count, parse_weights};
@@ -9,6 +9,14 @@ use std::path::Path;
 pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--job") {
         return job::command(path, args);
+    }
+    // The files of `torch.save` get the error that says how to export.
+    let kind = Path::new(path).extension().unwrap_or_default();
+    if ["pt2", "pt", "pth"]
+        .iter()
+        .any(|e| kind.eq_ignore_ascii_case(e))
+    {
+        return from_torch(Path::new(path), args);
     }
     if job::is_data(path) {
         return Err(job::choose(path));
@@ -63,12 +71,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
     };
     let out = out.ok_or("new needs -o FILE.frugl")?;
-    if out.extension().is_none_or(|e| e != "frugl") {
-        return Err(format!(
-            "{}: the program needs a .frugl name",
-            out.display()
-        ));
-    }
+    program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
     let path = &hub::local(path, hub::Need::Config)?;
     // Larger models split their weights across several files with an
@@ -93,6 +96,64 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     // On stderr, as scripts read what was written.
     eprintln!("{}", new_next(out, &o));
     Ok(())
+}
+
+/// `frugl new MODEL.pt2`: a program for a model that PyTorch exported.
+fn from_torch(path: &Path, args: &[String]) -> Result<(), String> {
+    let out = match args {
+        [o, out] if o == "-o" => Path::new(out),
+        _ => {
+            return Err(format!(
+                "write `frugl new {} -o FILE.frugl`: the batch, the context and all else come \
+                 from the exported model",
+                shell_arg(&path.display().to_string())
+            ));
+        }
+    };
+    program_name(out)?;
+    let weights = out.with_extension("safetensors");
+    for file in [out, &weights] {
+        if file.exists() {
+            return Err(format!(
+                "{} exists. frugl writes the program and its weights to {} and {}, so move it \
+                 or choose another -o",
+                file.display(),
+                out.display(),
+                weights.display()
+            ));
+        }
+    }
+    let name = weights.file_name().unwrap().to_string_lossy();
+    if name.contains(['"', '\\', '\n']) {
+        return Err(format!(
+            "{}: a program cannot name a file with a quote, a backslash or a line break. Choose \
+             another -o",
+            out.display()
+        ));
+    }
+    let at = |e| format!("{}: {e}", path.display());
+    let model = frugl_train::Torch::read(path, &name).map_err(at)?;
+    model.write_weights(&weights)?;
+    if let Err(e) = std::fs::write(out, &model.program) {
+        // Weights without a program would stop the next try.
+        let _ = std::fs::remove_file(&weights);
+        return Err(file_error(out, &e));
+    }
+    println!("wrote {}", out.display());
+    println!("wrote {}", weights.display());
+    let arg = shell_arg(&out.display().to_string());
+    eprintln!("see how much memory it takes: frugl plan {arg}");
+    Ok(())
+}
+
+fn program_name(out: &Path) -> Result<(), String> {
+    match out.extension().is_some_and(|e| e == "frugl") {
+        true => Ok(()),
+        false => Err(format!(
+            "{}: the program needs a .frugl name",
+            out.display()
+        )),
+    }
 }
 
 /// What to do with the program `out` that `frugl new` wrote with the options
