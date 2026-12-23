@@ -1,10 +1,10 @@
 //! What a program's optimizer step reads as the gradient: the gradient of
-//! one batch, or the mean over several batches, clipped by its global norm.
+//! one batch or of several batches together, clipped by its global norm.
 
 use crate::emit::Emit;
 use crate::optim::{scalar, splat, state, update_origin};
 use crate::{AdError, Step};
-use frugl_ir::{BinaryOp, DType, Init, NodeId, Op, Persistent, TensorType, UnaryOp};
+use frugl_ir::{BinaryOp, DType, Graph, Init, NodeId, Op, Persistent, TensorType, UnaryOp};
 
 /// How the gradients of a `train` block reach its optimizer step.
 #[derive(Clone, PartialEq, Debug)]
@@ -19,8 +19,8 @@ pub struct StepOptions {
     /// PyTorch's `clip_grad_norm_` does: by `max / (norm + 1e-6)` when
     /// that is below 1.
     pub clip_grad_norm: Option<f64>,
-    /// The number of batches whose gradients are averaged for one optimizer
-    /// step. With more than one, the step graph is run once for each batch.
+    /// The number of batches that one optimizer step reads. With more than
+    /// one, the step graph is run once for each batch.
     pub accumulate: u64,
 }
 
@@ -39,11 +39,19 @@ impl Default for StepOptions {
 /// dot.
 pub const MICRO: &str = "accumulate.batch";
 
-/// The prefix of the states that hold the sum of the gradients of a param
-/// over the batches of an optimizer step, as in `accumulate.grad.wte`. They
-/// are scratch memory: the first batch of every step starts them again, so
-/// they are not part of a checkpoint.
-pub const ACCUM: &str = "accumulate.grad.";
+/// The prefix of the states that hold sums over the batches of an optimizer
+/// step: the gradients of each param, as in `accumulate.grad.wte`,
+/// [`LOSS_SUM`] and `accumulate.divisor`. They are scratch memory: the first
+/// batch of every step starts them again, so they are not part of a
+/// checkpoint.
+pub const ACCUM: &str = "accumulate.";
+
+/// The state that sums the losses of a step whose loss divides by a number
+/// of its batch, such as the targets that count, each times that number.
+/// The output of a step that has it is the loss of the batches so far
+/// together, so that of the last batch is the loss of the optimizer step.
+/// Without it each output is the loss of one batch.
+pub const LOSS_SUM: &str = "accumulate.loss";
 
 /// The most elements added into one f32 sum. A longer sum is split in two
 /// levels, so that small squares are not rounded away against a large
@@ -58,10 +66,20 @@ const RUN: usize = 4096;
 /// `accumulate.grad.<param>` that sums the gradients of the batches. The
 /// first batch starts it again. The optimizer reads the sum divided by the
 /// number of batches, which is the gradient of the mean loss over all of
-/// them. Clipping applies to what the optimizer reads, so with both, the
-/// norm is that of the averaged gradient.
+/// them.
+///
+/// If the output `loss` divides by a number of its batch (see [`divisor`]),
+/// such as the targets that count, each gradient is first multiplied by that
+/// number and the sum is divided by the sum of these numbers. For a loss
+/// `X / D` that is the gradient of the sum of every `X` over the sum of
+/// every `D`, the loss of one large batch. The output becomes that loss too
+/// (see [`LOSS_SUM`]).
+///
+/// Clipping applies to what the optimizer reads, so with both, the norm is
+/// that of the gradient of all batches.
 pub(crate) fn gather(
     step: &mut Step,
+    loss: &str,
     o: &StepOptions,
 ) -> Result<(Vec<NodeId>, Option<NodeId>), AdError> {
     let mut e = Emit {
@@ -77,6 +95,38 @@ pub(crate) fn gather(
         let n = e.konst(o.accumulate as f64, &f32s);
         let later = e.bin(BinaryOp::Gt, micro, one);
         last = Some(e.bin(BinaryOp::Ge, micro, n));
+        // Adds `x` to its sum over the batches so far.
+        let sum = |e: &mut Emit, name: &str, x: NodeId| -> Result<NodeId, AdError> {
+            let ty = e.ty(x);
+            let acc = state(e.g, &format!("{ACCUM}{name}"), &ty, Init::Zeros, None)?;
+            let old = e.op(Op::State(acc), &[]);
+            let zero = e.konst(0.0, &ty);
+            let later = e.broadcast(later, &ty.with_dtype(DType::Bool));
+            let kept = e.select(later, old, zero);
+            let sum = e.add(kept, x);
+            e.g.add_update(Persistent::State(acc), sum);
+            Ok(sum)
+        };
+        // What the gradients of this batch are multiplied by and what their
+        // sum is divided by.
+        let out = e.g.outputs.iter().position(|x| x.name == loss);
+        let out = out.expect("the loss has a gradient");
+        let mut weights = None;
+        if let Some(d) = divisor(e.g, e.g.outputs[out].node) {
+            let value = e.g.outputs[out].node;
+            let ty = e.ty(value);
+            let d = e.reshape(d, &TensorType::scalar(e.ty(d).dtype));
+            let d = cast(&mut e, d, &f32s);
+            let total = sum(&mut e, "divisor", d)?;
+            let x = e.reshape(value, &TensorType::scalar(ty.dtype));
+            let x = cast(&mut e, x, &f32s);
+            let x = e.mul(x, d);
+            let losses = sum(&mut e, "loss", x)?;
+            let mean = e.div(losses, total);
+            let mean = cast(&mut e, mean, &TensorType::scalar(ty.dtype));
+            e.g.outputs[out].node = e.reshape(mean, &ty);
+            weights = Some((d, total));
+        }
         for (d, &(p, _)) in ds.iter_mut().zip(&step.grads) {
             let (name, ty) = {
                 let info = &e.g.params[p as usize];
@@ -84,15 +134,16 @@ pub(crate) fn gather(
             };
             let wide = ty.with_dtype(DType::F32);
             e.origin = update_origin(&format!("update/{name}"));
-            let acc = state(e.g, &format!("{ACCUM}{name}"), &wide, Init::Zeros, None)?;
-            let old = e.op(Op::State(acc), &[]);
-            let zero = e.konst(0.0, &wide);
-            let later = e.broadcast(later, &ty.with_dtype(DType::Bool));
-            let kept = e.select(later, old, zero);
-            let g = cast(&mut e, *d, &wide);
-            let sum = e.add(kept, g);
-            e.g.add_update(Persistent::State(acc), sum);
-            let n = e.konst(o.accumulate as f64, &wide);
+            let mut g = cast(&mut e, *d, &wide);
+            if let Some((w, _)) = weights {
+                let w = e.broadcast(w, &wide);
+                g = e.mul(g, w);
+            }
+            let sum = sum(&mut e, &format!("grad.{name}"), g)?;
+            let n = match weights {
+                Some((_, total)) => e.broadcast(total, &wide),
+                None => e.konst(o.accumulate as f64, &wide),
+            };
             let mean = e.div(sum, n);
             *d = cast(&mut e, mean, &ty);
         }
@@ -122,6 +173,56 @@ pub(crate) fn gather(
         }
     }
     Ok((ds, last))
+}
+
+/// The number of the batch that `loss` divides by: `D` of a loss `X / D`
+/// where `D` has one element and depends on an input of the batch but on no
+/// param or state, as `sum(batch.mask)` does. The loss may also be a sum of
+/// terms and have constant factors. `None` if no term divides by such a
+/// number or if two terms divide by different ones.
+fn divisor(g: &Graph, loss: NodeId) -> Option<NodeId> {
+    // Whether each node depends on an input and whether on a param or state.
+    let mut reads: Vec<(bool, bool)> = Vec::with_capacity(g.nodes.len());
+    for n in &g.nodes {
+        let own = (
+            matches!(n.op, Op::Input(_)),
+            matches!(n.op, Op::Param(_) | Op::State(_)),
+        );
+        let all = n.args.iter().map(|a| reads[a.index()]);
+        reads.push(all.fold(own, |x, y| (x.0 || y.0, x.1 || y.1)));
+    }
+    let constant = |x: NodeId| reads[x.index()] == (false, false);
+    let mut found: Option<NodeId> = None;
+    let mut terms = vec![loss];
+    while let Some(x) = terms.pop() {
+        let node = g.node(x);
+        match (&node.op, &node.args[..]) {
+            (Op::Binary(BinaryOp::Div), &[_, d])
+                if reads[d.index()] == (true, false) && g.ty(d).elems() == 1 =>
+            {
+                if found.is_some_and(|f| !same(g, f, d)) {
+                    return None;
+                }
+                found = Some(d);
+            }
+            (Op::Binary(BinaryOp::Add | BinaryOp::Sub), &[a, b]) => terms.extend([a, b]),
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if constant(a) => terms.push(b),
+            (Op::Binary(BinaryOp::Mul | BinaryOp::Div), &[a, b]) if constant(b) => terms.push(a),
+            (Op::Unary(UnaryOp::Neg) | Op::Reshape | Op::Cast, &[a]) => terms.push(a),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether two nodes are computed in the same way.
+fn same(g: &Graph, a: NodeId, b: NodeId) -> bool {
+    let (x, y) = (g.node(a), g.node(b));
+    a == b
+        || x.op == y.op
+            && x.ty == y.ty
+            && x.args.len() == y.args.len()
+            && x.args.iter().zip(&y.args).all(|(&a, &b)| same(g, a, b))
 }
 
 pub fn cast(e: &mut Emit, x: NodeId, ty: &TensorType) -> NodeId {

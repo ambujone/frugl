@@ -87,7 +87,7 @@ pub fn build_template_step_with(
         .map(|(_, t)| vec![None; t.nodes.len()])
         .collect();
     let mut step = differentiate(fwd, loss, &o.frozen)?;
-    let (ds, last) = gather(&mut step, o)?;
+    let (ds, last) = gather(&mut step, loss, o)?;
     for (&(p, _), d) in step.grads.iter().zip(ds) {
         let g = &step.graph;
         let name = &g.params[root(g, p) as usize].name;

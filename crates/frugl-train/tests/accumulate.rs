@@ -1,10 +1,11 @@
 //! Gradient accumulation on the tiny example: several small batches for
-//! each optimizer step train like one large batch.
+//! each optimizer step train like one large batch, also when different
+//! numbers of targets count in them.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_autodiff::ACCUM;
+use frugl_autodiff::{ACCUM, LOSS_SUM};
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
@@ -117,6 +118,80 @@ fn small_batches_match_one_large_batch() {
     assert!(native[0] < 2e-6 && native[1] < 2e-4, "{native:?}");
 }
 
+const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));";
+const EACH: &str = "cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)";
+
+/// The rows of [`rows`] with 1 to 8 targets that count in each, between 5 and
+/// 21 in a batch of 3 rows.
+fn uneven() -> Batch {
+    let counted = [1, 2, 2, 8, 6, 7, 3, 1, 4, 5, 8, 8];
+    let mask = (0..12 * 8).map(|i| f64::from(i % 8 < counted[i / 8]));
+    Batch {
+        mask: Some(mask.collect()),
+        ..rows()
+    }
+}
+
+/// With a loss that divides by the targets that count, 4 batches train like
+/// one batch of all rows too, although different numbers of targets count in
+/// them: every target weighs the same. So does the loss of the step. The
+/// interpreter and C give the same bits.
+#[test]
+fn every_target_weighs_the_same() {
+    let batch = uneven();
+    let o = RunOptions {
+        batch: Some(&batch),
+        ..RunOptions::new(5, 3)
+    };
+    for (loss, clipped) in [
+        ("sum(EACH * batch.mask) / sum(batch.mask);", false),
+        ("sum(EACH * batch.mask) / sum(batch.mask);", true),
+        // A constant factor, a term with the same divisor and one without.
+        (
+            "0.5 * (sum(EACH * batch.mask) / sum(batch.mask)) - sum(EACH * batch.mask * 0.25) / sum(batch.mask) + 1.0;",
+            false,
+        ),
+    ] {
+        let loss = loss.replace("EACH", EACH);
+        let clip = if clipped { "clip_grad_norm 0.1;" } else { "" };
+        let edits = [(LOSS, loss.as_str())];
+        let four = format!("accumulate 4; {clip}");
+        let (big, small) = (trainer(12, clip, &edits), trainer(3, &four, &edits));
+        let wide = gap(&interp::<f64>(&big, &o).1, &interp::<f64>(&small, &o).1);
+        println!("losses differ by {:e}, params by {:e}", wide[0], wide[1]);
+        assert!(wide[0] < 1e-13 && wide[1] < 1e-12, "{loss}: {wide:?}");
+        if !have_cc() {
+            eprintln!("C part skipped, no `cc` found");
+            continue;
+        }
+        let (logs, run) = interp::<f32>(&small, &o);
+        let c = small.build_c(&portable()).unwrap();
+        let mut native = Vec::new();
+        let c_run = (small.run_c(&c, o.clone(), |l| native.push(l.clone()))).unwrap();
+        assert_eq!(native, logs);
+        assert_eq!(c_run.env.params, run.env.params);
+        assert_eq!(c_run.env.states, run.env.states);
+    }
+}
+
+/// Every batch counts the same with a loss that does not divide by a number
+/// of its batch, as `mean`, and with one whose terms divide by different
+/// numbers. The loss of the step is then the mean of those of its batches.
+#[test]
+fn other_losses_are_averaged_over_the_batches() {
+    let weighs = |loss: &str| {
+        let loss = loss.replace("EACH", EACH);
+        let t = trainer(3, "accumulate 4;", &[(LOSS, &loss)]);
+        t.step.states.iter().any(|s| s.name == LOSS_SUM)
+    };
+    assert!(weighs("sum(EACH * batch.mask) / sum(batch.mask);"));
+    assert!(!weighs("mean(EACH);"));
+    assert!(!weighs("sum(EACH * batch.mask) / (B * T);"));
+    assert!(!weighs(
+        "sum(EACH * batch.mask) / sum(batch.mask) + sum(EACH * batch.adv) / sum(batch.adv);"
+    ));
+}
+
 /// Each optimizer step draws its batches one after the other, so with the
 /// same seed, two batches of 4 rows are the rows of one batch of 8. Steps
 /// and evaluations are counted in optimizer steps.
@@ -224,7 +299,9 @@ fn int8_state_goes_with_accumulation_and_clipping() {
 #[test]
 fn resuming_continues_a_run_that_accumulates() {
     let grads = "accumulate 3; clip_grad_norm 1.0;";
-    let t = trainer(4, grads, &[]);
+    let loss = format!("sum({EACH} * batch.mask) / sum(batch.mask);");
+    let t = trainer(4, grads, &[(LOSS, &loss)]);
+    assert!(t.step.states.iter().any(|s| s.name == LOSS_SUM));
     let whole = t.run::<f32>(RunOptions::new(7, 4), |_| {}).unwrap();
     let first = t.run::<f32>(RunOptions::new(4, 4), |_| {}).unwrap();
     let ck = t.checkpoint(first.env, 4).unwrap();
