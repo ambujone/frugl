@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 mod muse_glimmer;
 mod qwen3_5;
-pub(crate) use qwen3_5::{is_text, written};
+pub(crate) use qwen3_5::written;
 
 /// Who wrote a message.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

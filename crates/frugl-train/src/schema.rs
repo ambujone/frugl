@@ -1,13 +1,13 @@
 //! What a reply may be when a request gives a JSON Schema or tools: an
 //! automaton that reads the reply a byte at a time.
 //!
-//! JSON of a schema without references nests only as deep as the schema,
-//! so a finite automaton reads it and no stack is needed. The JSON has the
+//! JSON of a schema that does not refer to itself nests only as deep as the
+//! schema, so a finite automaton reads it and no stack is needed. The JSON has the
 //! spaces that Python's `json.dumps` writes and the members of an object in
 //! the order of the schema, as chat templates show JSON to a model.
 
 use crate::Template;
-use crate::chat::{is_text, written};
+use crate::chat::written;
 use crate::json::{Json, quote};
 
 /// The members of a schema that say nothing about what is valid.
@@ -25,6 +25,27 @@ const NOTES: [&str; 11] = [
     "$comment",
 ];
 
+/// The parts of a schema that say what is valid and that frugl reads.
+const RULES: [&str; 11] = [
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "enum",
+    "const",
+    "anyOf",
+    "$ref",
+    "$defs",
+    "definitions",
+];
+
+/// How deep a schema nests, with what its `$ref`s name.
+const MAX_DEPTH: usize = 64;
+
+/// The most ways in which one value may match a schema.
+const MAX_WAYS: usize = 256;
+
 /// How deep lists and objects nest in a value that a schema leaves open.
 const OPEN_DEPTH: usize = 3;
 
@@ -37,6 +58,8 @@ const MAX_STATES: usize = 1 << 18;
 
 const CALL: &str = "<tool_call>";
 const CALL_END: &str = "</tool_call>";
+/// The end of an argument as Qwen 3.5 and later write it.
+const END: &str = "</parameter>";
 
 /// Which tools a reply may call.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -89,6 +112,50 @@ enum Unknown {
 
 type Built = Result<u32, String>;
 
+/// Where a schema stands in the one that a request gives.
+#[derive(Clone)]
+struct Within<'a> {
+    unknown: Unknown,
+    /// The whole schema, of which a `$ref` names a part.
+    root: &'a Json,
+    /// The `$ref`s that lead here.
+    refs: Vec<&'a str>,
+    depth: usize,
+}
+
+impl<'a> Within<'a> {
+    fn new(root: &'a Json, unknown: Unknown) -> Within<'a> {
+        Within {
+            unknown,
+            root,
+            refs: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn deeper(&self) -> Result<Within<'a>, String> {
+        let depth = self.depth + 1;
+        match depth > MAX_DEPTH {
+            true => Err("the schema nests too deeply".into()),
+            false => Ok(Within {
+                depth,
+                ..self.clone()
+            }),
+        }
+    }
+}
+
+/// One of the ways in which a value may match a schema.
+enum Way<'a> {
+    /// It is one of these.
+    Values(Vec<&'a Json>),
+    /// It has this type and what the schema says of values of the type.
+    Type(&'a str, &'a Json),
+    Any,
+}
+
+type Ways<'a> = Vec<(Way<'a>, Within<'a>)>;
+
 impl Automaton {
     /// The automaton of the replies that keep to `shape`, with calls of
     /// `tools` as `template` writes them. `None` if any reply does.
@@ -100,7 +167,7 @@ impl Automaton {
         let mut a = Automaton::default();
         let start = a.state();
         if let Some(schema) = &shape.schema {
-            let end = a.value(start, schema, Unknown::Refuse)?;
+            let end = a.value(start, schema, &Within::new(schema, Unknown::Refuse))?;
             a.states[end as usize].ends = true;
         }
         if !tools.is_empty() {
@@ -142,10 +209,15 @@ impl Automaton {
         } else if shape.schema.is_none() {
             return Ok(None);
         }
-        if a.states.len() > MAX_STATES {
-            return Err("the schema is too large".into());
-        }
+        a.fits()?;
         Ok(Some(a))
+    }
+
+    fn fits(&self) -> Result<(), String> {
+        match self.states.len() > MAX_STATES {
+            true => Err("the schema is too large".into()),
+            false => Ok(()),
+        }
     }
 
     fn state(&mut self) -> u32 {
@@ -332,71 +404,65 @@ impl Automaton {
     }
 
     /// Reads a value of `schema`.
-    fn value(&mut self, from: u32, schema: &Json, unknown: Unknown) -> Built {
-        match self.typed(from, schema, unknown) {
-            // What was built for the part leads to no end, so no reply
-            // goes there.
-            Err(_) if unknown == Unknown::Open => self.open(from, OPEN_DEPTH),
+    fn value(&mut self, from: u32, schema: &Json, within: &Within) -> Built {
+        // A few `$ref`s can name a schema of any size.
+        self.fits()?;
+        let end = self.state();
+        for (way, within) in ways(schema, within)? {
+            let at = self.way(from, &way, &within)?;
+            self.skip(at, end);
+        }
+        Ok(end)
+    }
+
+    /// Reads a value that matches a schema in the way `way`.
+    fn way(&mut self, from: u32, way: &Way, within: &Within) -> Built {
+        match self.exact(from, way, within) {
+            // What was built for the way leads to no end, so no reply goes
+            // there.
+            Err(_) if within.unknown == Unknown::Open && self.fits().is_ok() => {
+                self.open(from, OPEN_DEPTH)
+            }
             r => r,
         }
     }
 
-    fn typed(&mut self, from: u32, schema: &Json, unknown: Unknown) -> Built {
-        let Json::Obj(members) = schema else {
-            return Err("a schema must be an object".into());
+    fn exact(&mut self, from: u32, way: &Way, within: &Within) -> Built {
+        let (kind, schema) = match way {
+            Way::Any => return self.open(from, OPEN_DEPTH),
+            Way::Values(list) => {
+                let texts: Vec<String> = list.iter().map(|v| v.tojson()).collect();
+                return Ok(self.one_of(from, &texts));
+            }
+            Way::Type(kind, schema) => (*kind, schema),
         };
-        let known = |k: &str| {
-            let read = ["type", "enum", "properties", "required", "items"];
-            NOTES.contains(&k) || read.contains(&k) || k == "additionalProperties"
-        };
-        if let Some((k, _)) = members.iter().find(|(k, _)| !known(k))
-            && unknown == Unknown::Refuse
-        {
-            return Err(format!(
-                "`{k}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
-                 `properties`, `required`, `items` and `enum`"
-            ));
-        }
-        let kind = match schema.get("type") {
-            Some(Json::Str(t)) => Some(t.as_str()),
-            Some(_) => return Err("`type` must be one name".into()),
-            None if schema.get("properties").is_some() => Some("object"),
-            None if schema.get("items").is_some() => Some("array"),
-            None => None,
-        };
-        if let Some(list) = choices(schema)? {
-            let texts: Vec<String> = list.iter().map(|v| v.tojson()).collect();
-            return Ok(self.one_of(from, &texts));
-        }
         match kind {
-            Some("string") => Ok(self.string(from)),
-            Some("integer") => Ok(self.integer(from)),
-            Some("number") => Ok(self.number(from)),
-            Some("boolean") => Ok(self.one_of(from, &["true", "false"].map(String::from))),
-            Some("array") => match schema.get("items") {
-                Some(items) => self.list(from, "[", "]", &mut |a, at| {
-                    (a.value(at, items, unknown)).map_err(|e| format!("`items`: {e}"))
-                }),
+            "string" => Ok(self.string(from)),
+            "integer" => Ok(self.integer(from)),
+            "number" => Ok(self.number(from)),
+            "boolean" => Ok(self.one_of(from, &["true", "false"].map(String::from))),
+            "null" => Ok(self.text(from, "null")),
+            "array" => match schema.get("items") {
+                Some(items) => {
+                    let within = within.deeper()?;
+                    self.list(from, "[", "]", &mut |a, at| {
+                        (a.value(at, items, &within)).map_err(|e| format!("`items`: {e}"))
+                    })
+                }
                 None => self.list(from, "[", "]", &mut |a, at| a.open(at, OPEN_DEPTH - 1)),
             },
-            Some("object") => self.object(from, schema, unknown),
-            None if matches!(unknown, Unknown::Open) || !has_rules(members) => {
-                self.open(from, OPEN_DEPTH)
-            }
-            None => Err("it has no `type`".into()),
-            Some(t) => Err(format!(
-                "the type \"{t}\" is not one of object, array, string, number, integer and boolean"
-            )),
+            _ => self.object(from, schema, within),
         }
     }
 
     /// Reads an object: the properties of `schema` in their order, of
     /// which those that are not required may be left out. Without
     /// `properties` it is any object.
-    fn object(&mut self, from: u32, schema: &Json, unknown: Unknown) -> Built {
-        let Some(list) = properties(schema, unknown)? else {
+    fn object(&mut self, from: u32, schema: &Json, within: &Within) -> Built {
+        let Some(list) = properties(schema, within.unknown)? else {
             return self.open_object(from, OPEN_DEPTH);
         };
+        let within = within.deeper()?;
         // The states before each property, if none or some were written.
         let mut none = self.text(from, "{");
         let mut some = self.state();
@@ -406,7 +472,7 @@ impl Automaton {
             let other = self.text(comma, &quote(name));
             self.skip(other, key);
             let value = self.text(key, ": ");
-            let end = (self.value(value, property, unknown))
+            let end = (self.value(value, property, &within))
                 .map_err(|e| format!("the property {name}: {e}"))?;
             let [next_none, next_some] = [(); 2].map(|_| self.state());
             self.skip(end, next_some);
@@ -431,6 +497,9 @@ impl Automaton {
         };
         let nothing = Json::Obj(Vec::new());
         let schema = f.get("parameters").unwrap_or(&nothing);
+        let within = Within::new(schema, unknown);
+        // Says what is wrong with the schema itself.
+        ways(schema, &within)?;
         let json = match template {
             Template::Qwen3_5 { json } => Some(*json),
             Template::Qwen3_8 => Some(true),
@@ -438,20 +507,19 @@ impl Automaton {
         };
         if let Some(json) = json {
             let at = self.text(from, &format!("\n<function={name}>\n"));
-            let at = self.parameters(at, schema, unknown, json)?;
+            let at = self.parameters(at, schema, &within, json)?;
             return Ok(self.text(at, &format!("</function>\n{CALL_END}")));
         }
         let head = format!("\n{{\"name\": {}, \"arguments\": ", quote(name));
         let at = self.text(from, &head);
-        let end = self.object(at, schema, unknown)?;
+        let end = self.object(at, schema, &within)?;
         Ok(self.text(end, &format!("}}\n{CALL_END}")))
     }
 
     /// Reads the arguments of a call as Qwen 3.5 and later write them, each
     /// in a tag. `json` says whether true is `true` or Python's `True`.
-    fn parameters(&mut self, from: u32, schema: &Json, unknown: Unknown, json: bool) -> Built {
-        const END: &str = "</parameter>";
-        let Some(list) = properties(schema, unknown)? else {
+    fn parameters(&mut self, from: u32, schema: &Json, within: &Within, json: bool) -> Built {
+        let Some(list) = properties(schema, within.unknown)? else {
             let at = self.text(from, "<parameter=");
             let name = self.state();
             for (first, last) in [(b'a', b'z'), (b'A', b'Z'), (b'0', b'9'), (b'_', b'_')] {
@@ -467,26 +535,8 @@ impl Automaton {
         let mut at = from;
         for (name, property, required) in list {
             let value = self.text(at, &format!("<parameter={name}>\n"));
-            let kind = property.get("type").and_then(Json::as_str);
-            let end = if let Some(list) = choices(property)? {
-                let texts: Vec<String> = list.iter().map(|v| written(v, json)).collect();
-                self.one_of(value, &texts)
-            } else if is_text(Some(property)) {
-                // Text without quotes, up to the end of the tag.
-                let (_, end) = self.until(value, END.as_bytes());
-                let end = self.text(end, "\n");
-                if !required {
-                    self.skip(at, end);
-                }
-                at = end;
-                continue;
-            } else if kind == Some("boolean") && !json {
-                self.one_of(value, &["True", "False"].map(String::from))
-            } else {
-                (self.value(value, property, unknown))
-                    .map_err(|e| format!("the property {name}: {e}"))?
-            };
-            let end = self.text(end, &format!("\n{END}\n"));
+            let end = (self.argument(value, property, within, json))
+                .map_err(|e| format!("the property {name}: {e}"))?;
             if !required {
                 self.skip(at, end);
             }
@@ -494,11 +544,158 @@ impl Automaton {
         }
         Ok(at)
     }
+
+    /// Reads a value of `schema` as [`Automaton::parameters`] has it, and the
+    /// end of its tag.
+    fn argument(&mut self, from: u32, schema: &Json, within: &Within, json: bool) -> Built {
+        let close = self.state();
+        for (way, within) in ways(schema, &within.deeper()?)? {
+            let value = match &way {
+                // Text without quotes, up to the end of the tag.
+                Way::Any | Way::Type("string", _) => {
+                    let (_, end) = self.until(from, END.as_bytes());
+                    let end = self.text(end, "\n");
+                    self.skip(end, close);
+                    continue;
+                }
+                Way::Values(list) => {
+                    let texts: Vec<String> = list.iter().map(|v| written(v, json)).collect();
+                    self.one_of(from, &texts)
+                }
+                Way::Type("boolean", _) if !json => {
+                    self.one_of(from, &["True", "False"].map(String::from))
+                }
+                Way::Type("null", _) if !json => self.text(from, "None"),
+                way => self.way(from, way, &within)?,
+            };
+            let end = self.text(value, &format!("\n{END}\n"));
+            self.skip(end, close);
+        }
+        Ok(close)
+    }
 }
 
-/// Whether a schema with `members` says anything about what is valid.
-fn has_rules(members: &[(String, Json)]) -> bool {
-    members.iter().any(|(k, _)| !NOTES.contains(&k.as_str()))
+/// The ways in which a value may match `schema`. What frugl does not know is
+/// refused or left out, as `within` says.
+fn ways<'a>(schema: &'a Json, within: &Within<'a>) -> Result<Ways<'a>, String> {
+    let mut list = Vec::new();
+    match add_ways(schema, within, &mut list) {
+        Err(_) if within.unknown == Unknown::Open => Ok(vec![(Way::Any, within.clone())]),
+        Err(e) => Err(e),
+        Ok(()) => Ok(list),
+    }
+}
+
+fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> Result<(), String> {
+    let Json::Obj(members) = schema else {
+        return Err("a schema must be an object".into());
+    };
+    let strict = within.unknown == Unknown::Refuse;
+    let has = |name: &str| members.iter().any(|(k, _)| k == name);
+    let rules = || {
+        let keys = members.iter().map(|(k, _)| k.as_str());
+        keys.filter(|k| !NOTES.contains(k) && !["$defs", "definitions"].contains(k))
+    };
+    if strict && let Some(k) = rules().find(|k| !RULES.contains(k)) {
+        return Err(format!(
+            "`{k}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
+             `properties`, `required`, `items`, `enum`, `const`, `anyOf` and `$ref`"
+        ));
+    }
+    if list.len() >= MAX_WAYS {
+        return Err("the schema has too many alternatives".into());
+    }
+    for name in ["$ref", "anyOf"] {
+        // Without `strict`, a type says more than an `anyOf` next to it.
+        if !has(name) || !strict && has("type") && name == "anyOf" {
+            continue;
+        }
+        if strict && let Some(other) = rules().find(|k| *k != name) {
+            return Err(format!("`{name}` must stand without `{other}` next to it"));
+        }
+        let mut within = within.deeper()?;
+        if name == "anyOf" {
+            let Some(Json::Arr(any)) = schema.get(name) else {
+                return Err("`anyOf` must be a list of schemas".into());
+            };
+            if any.is_empty() {
+                return Err("`anyOf` is empty".into());
+            }
+            return (any.iter()).try_for_each(|s| add_ways(s, &within, list));
+        }
+        let to = (schema.get(name).and_then(Json::as_str)).ok_or("`$ref` must be a string")?;
+        if within.refs.contains(&to) {
+            return Err(format!(
+                "`$ref` {to} leads back to itself, and frugl needs to know how deep a reply nests"
+            ));
+        }
+        within.refs.push(to);
+        let part = part(within.root, to).ok_or_else(|| format!("the schema has no {to}"))?;
+        return add_ways(part, &within, list);
+    }
+    let kinds: Vec<&str> = match schema.get("type") {
+        Some(Json::Str(t)) => vec![t],
+        Some(Json::Arr(types)) if !types.is_empty() => (types.iter().map(Json::as_str))
+            .collect::<Option<_>>()
+            .ok_or("`type` must be a name or a list of names")?,
+        Some(_) => return Err("`type` must be a name or a list of names".into()),
+        None if has("properties") => vec!["object"],
+        None if has("items") => vec!["array"],
+        None => Vec::new(),
+    };
+    const KINDS: [&str; 7] = [
+        "object", "array", "string", "number", "integer", "boolean", "null",
+    ];
+    if let Some(t) = kinds.iter().find(|k| !KINDS.contains(k)) {
+        return Err(format!(
+            "the type \"{t}\" is not one of object, array, string, number, integer, boolean and null"
+        ));
+    }
+    let values = match members.iter().find(|(k, _)| k == "const" || k == "enum") {
+        Some((k, v)) if k == "const" => Some(std::slice::from_ref(v)),
+        Some((_, Json::Arr(values))) => Some(&values[..]),
+        Some(_) => return Err("`enum` must be a list".into()),
+        None => None,
+    };
+    if let Some(values) = values {
+        let values: Vec<&Json> = (values.iter())
+            .filter(|v| kinds.is_empty() || kinds.iter().any(|k| is_a(v, k)))
+            .collect();
+        if values.is_empty() {
+            return Err("`enum` or `const` has no value of its `type`".into());
+        }
+        list.push((Way::Values(values), within.clone()));
+    } else if !kinds.is_empty() {
+        list.extend(kinds.iter().map(|k| (Way::Type(k, schema), within.clone())));
+    } else if strict && rules().next().is_some() {
+        return Err("it has no `type`".into());
+    } else {
+        list.push((Way::Any, within.clone()));
+    }
+    Ok(())
+}
+
+/// The part of `root` that the `$ref` `to` names.
+fn part<'a>(root: &'a Json, to: &str) -> Option<&'a Json> {
+    let mut names = to.strip_prefix("#/")?.split('/');
+    names.try_fold(root, |at, name| {
+        at.get(&name.replace("~1", "/").replace("~0", "~"))
+    })
+}
+
+/// The value that `text` stands for as an argument of `schema`, a property
+/// of `parameters`: one of an `enum` that is written so, or text if `schema`
+/// takes text. `None` leaves it to the text itself.
+pub(crate) fn argument(schema: &Json, parameters: &Json, text: &str) -> Option<Json> {
+    let ways = ways(schema, &Within::new(parameters, Unknown::Open)).ok()?;
+    let known = ways.iter().find_map(|(way, _)| match way {
+        Way::Values(list) => (list.iter())
+            .find(|v| [true, false].iter().any(|&json| written(v, json) == text))
+            .map(|v| (*v).clone()),
+        _ => None,
+    });
+    let is_text = |way: &Way| matches!(way, Way::Any | Way::Type("string", _));
+    known.or_else(|| (ways.iter().any(|(w, _)| is_text(w))).then(|| Json::Str(text.into())))
 }
 
 /// The name of a property, its schema and whether it is required.
@@ -534,24 +731,6 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
         list.map(|(k, v)| (k.as_str(), v, required.contains(&k.as_str())))
             .collect(),
     ))
-}
-
-/// The values of the `enum` of `schema`, if it has one, that are of its
-/// `type`.
-fn choices(schema: &Json) -> Result<Option<Vec<&Json>>, String> {
-    let list = match schema.get("enum") {
-        None => return Ok(None),
-        Some(Json::Arr(list)) => list,
-        Some(_) => return Err("`enum` must be a list".into()),
-    };
-    let kind = schema.get("type").and_then(Json::as_str);
-    let list: Vec<&Json> = (list.iter())
-        .filter(|v| kind.is_none_or(|k| is_a(v, k)))
-        .collect();
-    match list.is_empty() {
-        true => Err("`enum` has no value of its `type`".into()),
-        false => Ok(Some(list)),
-    }
 }
 
 /// Whether `v` is of the JSON Schema type `kind`.
