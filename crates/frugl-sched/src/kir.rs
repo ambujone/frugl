@@ -399,7 +399,8 @@ pub struct Conv {
     /// its elements lie in order.
     pub args: [(BufferId, usize); 2],
     pub out: BufferId,
-    /// Room for a copy of the filters, for a gradient of the input.
+    /// Room for a copy of the filters in the order in which a CPU reads them,
+    /// of [`Conv::room_elems`] elements. A gradient of the filters needs none.
     pub room: Option<BufferId>,
 }
 
@@ -417,6 +418,17 @@ impl Conv {
             ConvOf::Output => [x, w, y],
             ConvOf::Input => [y, w, x],
             ConvOf::Weight => [y, x, w],
+        }
+    }
+
+    /// The elements of `room`: those of the filters, with the channels that
+    /// share a vector rounded up to the 16 of the widest one.
+    pub fn room_elems(&self) -> usize {
+        let [o, c, kh, kw] = self.w;
+        match self.of {
+            ConvOf::Output => o.next_multiple_of(16) * c * kh * kw,
+            ConvOf::Input => o * c.next_multiple_of(16) * kh * kw,
+            ConvOf::Weight => 0,
         }
     }
 

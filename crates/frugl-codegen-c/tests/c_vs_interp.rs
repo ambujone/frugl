@@ -35,6 +35,9 @@ enum GemmImpl {
     Cblas,
 }
 
+/// The warnings that a generated model compiles without.
+const STRICT: [&str; 4] = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
+
 /// Builds the program `exe` from the C `sources` in `dir` with the GEMM `gemm`
 /// and the flags `more`.
 fn build_model(dir: &Path, more: &[&str], sources: &[&str], exe: &str, gemm: &GemmLib) {
@@ -60,21 +63,33 @@ fn build_and_dump(
     gemm: GemmImpl,
 ) -> Vec<u8> {
     let exe = format!("{n}_{gemm:?}");
-    let dump = dir.join(format!("{n}_{gemm:?}.dump"));
     let lib = match gemm {
         GemmImpl::Portable => GemmLib::Portable,
         GemmImpl::Accelerate => GemmLib::Accelerate,
         GemmImpl::Cblas => cblas().unwrap(),
     };
-    let strict = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
     build_model(
         dir,
-        &strict,
+        &STRICT,
         &[&format!("{n}.c"), &format!("{n}_main.c")],
         &exe,
         &lib,
     );
-    let mut prog = Command::new(dir.join(&exe));
+    run_and_dump(dir, &exe, steps, seed, scalars, feed)
+}
+
+/// Runs `steps` steps of the driver `exe` in `dir` on `feed` and returns its
+/// dump.
+fn run_and_dump(
+    dir: &Path,
+    exe: &str,
+    steps: usize,
+    seed: u64,
+    scalars: &[(&str, f64)],
+    feed: &Path,
+) -> Vec<u8> {
+    let dump = dir.join(format!("{exe}.dump"));
+    let mut prog = Command::new(dir.join(exe));
     prog.args(["-q", "-n", &steps.to_string()])
         .args(["--seed", &seed.to_string()])
         .arg("--feed")
@@ -570,6 +585,8 @@ fn conv2d_trains_like_the_interpreter() {
 
 /// And with sizes at which the C splits a convolution: between threads, into
 /// blocks of 256 rows and 256 places, by channel and by the classes of a stride.
+/// The planes of the last one are too large for the memory of a thread. The bits
+/// depend on neither the width of the vectors nor whether the C unfolds images.
 #[test]
 fn conv2d_in_blocks_has_the_interpreters_bits() {
     let sizes = [
@@ -578,8 +595,24 @@ fn conv2d_in_blocks_has_the_interpreters_bits() {
         ([1, 270, 34, 36], [70, 270, 4, 2], 2),
         ([2, 3, 11, 13], [4, 3, 1, 2], 3),
         ([1, 2, 9, 7], [3, 2, 9, 7], 4),
+        ([1, 2, 370, 372], [3, 2, 2, 2], 1),
     ];
-    for (i, (x, w, stride)) in sizes.into_iter().enumerate() {
+    let mut builds = vec![
+        vec![],
+        vec!["-DFRUGL_CONV_GEMM"],
+        vec!["-DFRUGL_NO_THREADS"],
+    ];
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            builds.push(vec!["-mavx2", "-mfma", "-ffp-contract=off"]);
+        }
+        if is_x86_feature_detected!("avx512f") {
+            builds.push(vec!["-mavx512f", "-mfma", "-ffp-contract=off"]);
+        }
+    }
+    let builds = &builds;
+    let step = &|i: usize, (x, w, stride): ([usize; 4], [usize; 4], usize)| {
         let y = [
             x[0],
             w[0],
@@ -595,8 +628,13 @@ fn conv2d_in_blocks_has_the_interpreters_bits() {
         );
         let fwd = text::parse(&src).unwrap();
         let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
-        same_bits_each_step(&format!("conv{i}"), &g, 1, &[("lr", 1e-4)]);
-    }
+        same_bits_in(builds, &format!("conv{i}"), &g, 1, &[("lr", 1e-4)]);
+    };
+    std::thread::scope(|s| {
+        for (i, size) in sizes.into_iter().enumerate() {
+            s.spawn(move || step(i, size));
+        }
+    });
 }
 
 /// So does a step of `examples/cnn` on two pictures.
@@ -1049,6 +1087,18 @@ fn same_bits_each_step(
     steps: usize,
     scalars: &[(&str, f64)],
 ) -> Vec<Vec<(String, Vec<f64>)>> {
+    same_bits_in(&[vec![]], name, g, steps, scalars)
+}
+
+/// As [`same_bits_each_step`], with the C built once with each of the flags
+/// `builds`.
+fn same_bits_in(
+    builds: &[Vec<&str>],
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    scalars: &[(&str, f64)],
+) -> Vec<Vec<(String, Vec<f64>)>> {
     let mut p = schedule(g).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
@@ -1112,19 +1162,25 @@ fn same_bits_each_step(
     }
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed).unwrap();
-    let dump = {
-        let _slot = slot();
-        build_and_dump(&dir, name, steps, 1, &[], &feed_path, GemmImpl::Portable)
-    };
-    let got = parse_dump(&p, &dump, steps);
-    assert_eq!(got.len(), expect.len());
-    for (k, (c, r)) in got.iter().zip(&expect).enumerate() {
-        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
-            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
-            assert!(
-                cb == rb || cv.is_nan() && rv.is_nan(),
-                "{name}: tensor {k}[{i}]: C {cv} ({cb:#010x}) vs interpreter {rv} ({rb:#010x})"
-            );
+    for flags in builds {
+        let dump = {
+            let _slot = slot();
+            let files = [format!("{name}.c"), format!("{name}_main.c")];
+            let files = [files[0].as_str(), files[1].as_str()];
+            let flags = [&STRICT[..], flags].concat();
+            build_model(&dir, &flags, &files, name, &GemmLib::Portable);
+            run_and_dump(&dir, name, steps, 1, &[], &feed_path)
+        };
+        let got = parse_dump(&p, &dump, steps);
+        assert_eq!(got.len(), expect.len());
+        for (k, (c, r)) in got.iter().zip(&expect).enumerate() {
+            for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+                let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+                assert!(
+                    cb == rb || cv.is_nan() && rv.is_nan(),
+                    "{name} {flags:?}: tensor {k}[{i}]: C {cv} ({cb:#010x}) vs interpreter {rv} ({rb:#010x})"
+                );
+            }
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();

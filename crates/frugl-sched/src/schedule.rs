@@ -1833,20 +1833,20 @@ impl Sched<'_> {
                 v => (self.materialize(v, ty, src, "conv2d"), 0),
             }
         });
-        let room = (of == ConvOf::Input).then(|| {
-            let ty = self.g.ty(n.args[1]);
-            self.temp(format!("{name}.filters"), ty, &src.origin)
-        });
-        let out = self.temp(name, &n.ty, &src.origin);
-        let conv = Conv {
+        let mut conv = Conv {
             of,
             x,
             w,
             stride,
             args,
-            out,
-            room,
+            out: self.temp(name.clone(), &n.ty, &src.origin),
+            room: None,
         };
+        let out = conv.out;
+        if of != ConvOf::Weight {
+            let ty = TensorType::new(DType::F32, [conv.room_elems()]);
+            conv.room = Some(self.temp(format!("{name}.filters"), &ty, &src.origin));
+        }
         self.push(src, label, KernelBody::Conv(conv));
         out
     }
