@@ -184,7 +184,7 @@ fn unary(u: UnaryOp, x: Reg) -> String {
         UnaryOp::Sqrt => format!("sqrtf({x})"),
         UnaryOp::Rsqrt => format!("1.0f / sqrtf({x})"),
         UnaryOp::Recip => format!("1.0f / {x}"),
-        UnaryOp::Tanh => format!("tanhf({x})"),
+        UnaryOp::Tanh => format!("frugl_tanhf({x})"),
         UnaryOp::Sin => format!("sinf({x})"),
         UnaryOp::Cos => format!("cosf({x})"),
     }
