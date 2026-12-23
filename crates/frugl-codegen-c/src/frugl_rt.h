@@ -1782,14 +1782,22 @@ static inline void frugl_conv_give(frugl_conv *g, int slot)
 }
 
 /* Rows and columns of zeros above and left of dy that the gradient of x reads,
- * and the size of a plane of dy with these and those after it. */
-static inline ptrdiff_t frugl_conv_edge(const frugl_conv *g, ptrdiff_t *top, ptrdiff_t *left,
-                                        ptrdiff_t *cols)
+ * the columns of dy with these and those after it, and the rows of a class that
+ * run at a time. That many rows of all planes of dy fit in `floats` floats, or if
+ * these are few, enough that most rows of dy are copied once. Returns the floats
+ * of a plane of dy for them. */
+static inline ptrdiff_t frugl_conv_band(const frugl_conv *g, ptrdiff_t floats, ptrdiff_t *top,
+                                        ptrdiff_t *left, ptrdiff_t *cols, ptrdiff_t *band)
 {
     int s = g->stride;
+    ptrdiff_t rows = (g->h + s - 1) / s, few;
     *top = (g->kh - 1) / s, *left = (g->kw - 1) / s;
     *cols = *left + (g->w + s - 1) / s;
-    return (*top + (g->h + s - 1) / s) * *cols;
+    few = 2 * *top + 4;
+    *band = floats / (g->o * *cols) - *top;
+    *band = frugl_min(rows, *band > few ? *band : few);
+    *band = (rows + (rows + *band - 1) / *band - 1) / ((rows + *band - 1) / *band);
+    return (*top + *band) * *cols;
 }
 
 /* Parts [lo, hi) of the images of the gradient of x, with the classes of
@@ -1801,61 +1809,70 @@ static inline void frugl_direct_x(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int
     float sums[FRUGL_GROUP * FRUGL_WIDE] __attribute__((aligned(64)));
     float turned[FRUGL_GROUP * FRUGL_WIDE];
     const float *from[FRUGL_GROUP];
-    ptrdiff_t top, left, cols, plane = frugl_conv_edge(g, &top, &left, &cols);
-    ptrdiff_t dense = (ptrdiff_t)g->h * g->w, item, o0, o, i, i0, m, c, r, j, wide;
+    ptrdiff_t top, left, cols, band;
+    ptrdiff_t plane = frugl_conv_band(g, FRUGL_CONV_ROOM, &top, &left, &cols, &band);
+    ptrdiff_t dense = (ptrdiff_t)g->h * g->w, item, o0, o, b, i, i0, m, c, r, j, wide;
     ptrdiff_t os = frugl_min(g->o, g->floats / plane);
     int s = g->stride, p, q, slot;
     float *dy = frugl_conv_take(g, &slot);
     (void)status;
-    for (item = lo; item < hi; item++)
-        for (o0 = 0; o0 < g->o; o0 += os) {
-            ptrdiff_t t = item / g->parts, part = item % g->parts, oc = frugl_min(os, g->o - o0);
-            const float *a = g->a;
-            memset(dy, 0, sizeof(float) * (size_t)(oc * plane));
-            for (o = 0; o < oc; o++)
-                for (i = 0; i < g->oh; i++)
-                    memcpy(dy + o * plane + (top + i) * cols + left,
-                           g->b + ((t * g->o + o0 + o) * g->oh + i) * g->ow,
-                           sizeof(float) * (size_t)g->ow);
-            for (p = 0; p < s && p < g->h; p++)
-                for (q = 0; q < s && q < g->w; q++) {
-                    ptrdiff_t kh = p < g->kh ? (g->kh - p + s - 1) / s : 0;
-                    ptrdiff_t kw = q < g->kw ? (g->kw - q + s - 1) / s : 0;
-                    ptrdiff_t w = (g->w - q + s - 1) / s, places = (g->h - p + s - 1) / s * w;
-                    ptrdiff_t end = places * (part + 1) / g->parts;
-                    frugl_walk walk = {top * cols + left, {oc, kh, kw}, {plane, -cols, -1}};
-                    for (i0 = places * part / g->parts; i0 < end; i0 += FRUGL_GROUP) {
-                        ptrdiff_t count = frugl_min(FRUGL_GROUP, end - i0);
-                        for (i = 0; i < count; i++)
-                            from[i] = dy + (i0 + i) / w * cols + (i0 + i) % w;
-                        for (c = 0; c < g->c; c += FRUGL_WIDE) {
-                            ptrdiff_t chans = frugl_conv_chans(g->c, c, FRUGL_WIDE, &wide);
-                            float *x = g->out + (t * g->c + c) * dense + p * g->w + q;
-                            memset(sums, 0, sizeof sums);
-                            for (i = 0; o0 && i < count; i++)
-                                for (r = 0; r < chans; r++)
-                                    sums[i * FRUGL_WIDE + r] =
-                                        x[r * dense + ((i0 + i) / w * g->w + (i0 + i) % w) * s];
-                            frugl_conv_tiles(&walk, from, count, chans,
-                                             a + c * g->o * kh * kw + o0 * kh * kw * wide, sums);
-                            if (s == 1) {
-                                frugl_turn(sums, FRUGL_WIDE, count, chans, x + i0, dense);
-                                continue;
-                            }
-                            frugl_turn(sums, FRUGL_WIDE, count, chans, turned, FRUGL_GROUP);
-                            for (r = 0; r < chans; r++)
-                                for (i = 0; i < count; i += m) {
-                                    float *row = x + r * dense + (i0 + i) / w * s * g->w;
-                                    m = frugl_min(count - i, w - (i0 + i) % w);
-                                    for (j = 0; j < m; j++)
-                                        row[((i0 + i) % w + j) * s] =
-                                            turned[r * FRUGL_GROUP + i + j];
+    for (item = lo; item < hi; item++) {
+        ptrdiff_t t = item / g->parts, part = item % g->parts, all = (g->h + s - 1) / s;
+        /* The rows of the part: other classes than the first may have one less. */
+        ptrdiff_t b1 = (all * (part + 1) + g->parts - 1) / g->parts;
+        for (b = (all - 1) * part / g->parts; b < b1; b += band)
+            for (o0 = 0; o0 < g->o; o0 += os) {
+                ptrdiff_t oc = frugl_min(os, g->o - o0);
+                const float *a = g->a;
+                memset(dy, 0, sizeof(float) * (size_t)(oc * plane));
+                for (o = 0; o < oc; o++)
+                    for (i = b > top ? 0 : top - b; i < top + band && b - top + i < g->oh; i++)
+                        memcpy(dy + o * plane + i * cols + left,
+                               g->b + ((t * g->o + o0 + o) * g->oh + b - top + i) * g->ow,
+                               sizeof(float) * (size_t)g->ow);
+                for (p = 0; p < s && p < g->h; p++)
+                    for (q = 0; q < s && q < g->w; q++) {
+                        ptrdiff_t kh = p < g->kh ? (g->kh - p + s - 1) / s : 0;
+                        ptrdiff_t kw = q < g->kw ? (g->kw - q + s - 1) / s : 0;
+                        ptrdiff_t w = (g->w - q + s - 1) / s, places = (g->h - p + s - 1) / s * w;
+                        ptrdiff_t start = places * part / g->parts;
+                        ptrdiff_t end = frugl_min(places * (part + 1) / g->parts, (b + band) * w);
+                        frugl_walk walk = {top * cols + left, {oc, kh, kw}, {plane, -cols, -1}};
+                        for (i0 = start > b * w ? start : b * w; i0 < end; i0 += FRUGL_GROUP) {
+                            ptrdiff_t count = frugl_min(FRUGL_GROUP, end - i0);
+                            for (i = 0; i < count; i++)
+                                from[i] = dy + ((i0 + i) / w - b) * cols + (i0 + i) % w;
+                            for (c = 0; c < g->c; c += FRUGL_WIDE) {
+                                ptrdiff_t chans = frugl_conv_chans(g->c, c, FRUGL_WIDE, &wide);
+                                float *x = g->out + (t * g->c + c) * dense + p * g->w + q;
+                                memset(sums, 0, sizeof sums);
+                                for (i = 0; o0 && i < count; i++)
+                                    for (r = 0; r < chans; r++)
+                                        sums[i * FRUGL_WIDE + r] =
+                                            x[r * dense +
+                                              ((i0 + i) / w * g->w + (i0 + i) % w) * s];
+                                frugl_conv_tiles(&walk, from, count, chans,
+                                                 a + c * g->o * kh * kw + o0 * kh * kw * wide,
+                                                 sums);
+                                if (s == 1) {
+                                    frugl_turn(sums, FRUGL_WIDE, count, chans, x + i0, dense);
+                                    continue;
                                 }
+                                frugl_turn(sums, FRUGL_WIDE, count, chans, turned, FRUGL_GROUP);
+                                for (r = 0; r < chans; r++)
+                                    for (i = 0; i < count; i += m) {
+                                        float *row = x + r * dense + (i0 + i) / w * s * g->w;
+                                        m = frugl_min(count - i, w - (i0 + i) % w);
+                                        for (j = 0; j < m; j++)
+                                            row[((i0 + i) % w + j) * s] =
+                                                turned[r * FRUGL_GROUP + i + j];
+                                    }
+                            }
                         }
+                        a += (g->c + FRUGL_LANES - 1) / FRUGL_LANES * FRUGL_LANES * g->o * kh * kw;
                     }
-                    a += (g->c + FRUGL_LANES - 1) / FRUGL_LANES * FRUGL_LANES * g->o * kh * kw;
-                }
-        }
+            }
+    }
     frugl_conv_give(g, slot);
 }
 
@@ -1965,7 +1982,8 @@ static inline void frugl_conv2d_input(frugl_pool *pool, int n, int o, int c, int
     g.parts = frugl_conv_parts(pool, n, (ptrdiff_t)h * w);
 #if defined(FRUGL_CONV_DIRECT)
     {
-        ptrdiff_t top, left, cols, plane = frugl_conv_edge(&g, &top, &left, &cols);
+        ptrdiff_t top, left, cols, band;
+        ptrdiff_t plane = frugl_conv_band(&g, FRUGL_CONV_ROOM, &top, &left, &cols, &band);
         if (plane <= FRUGL_CONV_MOST &&
             frugl_conv_rooms(pool, &g, plane > FRUGL_CONV_ROOM ? plane : FRUGL_CONV_ROOM)) {
             frugl_direct_pack(&g, f, room);
