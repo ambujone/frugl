@@ -127,14 +127,30 @@ pub fn round_to<F: Float>(dtype: DType, v: F) -> F {
     let x = v.to_f64();
     let r = match dtype {
         DType::F32 => return v,
-        DType::BF16 => f32::from_bits(bf16_bits(x as f32) << 16) as f64,
-        DType::F16 => f16_round(x as f32) as f64,
+        DType::BF16 => f32::from_bits(bf16_bits(to_f32_odd(x)) << 16) as f64,
+        DType::F16 => f16_round(to_f32_odd(x)) as f64,
         DType::I32 => (x as i32) as f64,
         DType::I8 => (x as i8) as f64,
         DType::Bool => (x != 0.0) as u8 as f64,
         DType::Q8 | DType::Q4 => panic!("{dtype} rounds values by blocks"),
     };
     F::from_f64(r)
+}
+
+/// `x` as f32, where a value between two of f32 becomes the one with an odd
+/// last bit. Rounding that to a shorter format gives what rounding `x` once
+/// does, while the nearest f32 can be the middle of two shorter values.
+fn to_f32_odd(x: f64) -> f32 {
+    let y = x as f32;
+    if y as f64 == x || !y.is_finite() || y.to_bits() & 1 == 1 {
+        return y;
+    }
+    // The neighbor of `y` on the side of `x` is odd.
+    let bits = y.to_bits();
+    f32::from_bits(match (y as f64).abs() < x.abs() {
+        true => bits + 1,
+        false => bits - 1,
+    })
 }
 
 /// The bits of `x` rounded to bf16, to nearest even. A NaN stays a NaN,
@@ -239,6 +255,31 @@ mod tests {
         assert_eq!(round_to(DType::I8, 300.0f64), 127.0);
         assert_eq!(round_to(DType::I32, f64::NAN), 0.0);
         assert_eq!(round_to(DType::Bool, -0.5f64), 1.0);
+    }
+
+    /// A value next to the middle of two rounds to the nearer one, also when
+    /// f32 only holds the middle.
+    #[test]
+    fn f64_rounds_once() {
+        for (dtype, half) in [(DType::F16, 2f64.powi(-11)), (DType::BF16, 2f64.powi(-8))] {
+            let (even, odd) = (1.0, 1.0 + 2.0 * half);
+            let (middle, bit) = (1.0 + half, 2f64.powi(-40));
+            for sign in [1.0, -1.0] {
+                let r = |x: f64| sign * round_to(dtype, sign * x);
+                assert_eq!(
+                    [r(middle - bit), r(middle), r(middle + bit)],
+                    [even, even, odd]
+                );
+                let (next, end) = (middle + 2.0 * half, 1.0 + 4.0 * half);
+                assert_eq!([r(next - bit), r(next), r(next + bit)], [odd, end, end]);
+            }
+        }
+        // Half of the smallest f16 is the middle of 0 and that.
+        let tiny = 2f64.powi(-25);
+        assert_eq!(round_to(DType::F16, tiny), 0.0);
+        assert_eq!(round_to(DType::F16, tiny * (1.0 + 1e-12)), 2.0 * tiny);
+        assert_eq!(round_to(DType::F16, 1e-300), 0.0);
+        assert_eq!(round_to(DType::BF16, 1e300), f64::INFINITY);
     }
 
     #[test]
