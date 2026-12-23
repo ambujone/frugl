@@ -1,0 +1,39 @@
+// Press 1 of teach.html: it learns which word often follows which. It sees one word and nothing before it.
+const WORDS = 320;  const LINE = 32;  const BATCH = 8;  const WIDTH = 32;
+
+model Talk {
+  param meaning: f32[WORDS, WIDTH] = normal(0.5);
+  param scale:   f32[WIDTH]        = ones;
+  param guess:   f32[WORDS, WIDTH] = zeros;
+}
+
+fn norm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn forward(m: Talk, said: i32[BATCH, LINE]) -> f32[BATCH, LINE, WORDS] {
+  let x = m.meaning[said];
+  return norm(x, m.scale) @ m.guess.T;
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    // It warms up for 50 steps and then follows a cosine.
+    let rate = lr * min(t / 50.0, 1.0) * (0.02 + 0.49 * (1.0 + cos(3.14159265 * t / 800.0)));
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train count {
+  model     Talk;
+  data      train = tokens("talk.txt", BATCH, LINE);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 8e-3, wd = 0.05);
+  steps     800;
+}
