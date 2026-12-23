@@ -53,7 +53,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             _ => return Err(unknown_option("export", a)),
         }
     }
-    let load = o.load.ok_or("export needs --load FILE")?;
+    let load = o.loaded("export")?;
     if let Some(dir) = torch {
         let named = modelfile.is_some() || system.is_some() || check.is_some();
         if out.is_some() || hf || merge || gguf || ollama || bf16.is_some() || named {

@@ -51,7 +51,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         None => None,
     };
     o.prompt = prompts.first().copied();
-    let load = o.load.ok_or("sample needs --load FILE")?;
+    let load = o.loaded("sample")?;
     let weights = o.sampling_weights(m);
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
