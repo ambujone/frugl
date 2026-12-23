@@ -1823,6 +1823,38 @@ A [checkpoint](#save-only-what-trained) names the format of the frozen
 weights. So `frugl chat --load` and `frugl export --merge-lora` use the
 quantized model, which is the one the LoRA params learned on.
 
+To answer in 4 bits with what a q4 run learned, keep the LoRA params apart:
+
+```
+frugl serve tune.frugl --load tuned.ck --tokenizer tokenizer.json --weights q4
+```
+
+The base stays in q4 and the update is added in f32, as in the training
+step. Do not store the merged model of a q4 run in 4 bits. A LoRA update
+is smaller than a step of the 4-bit grid, and the merged weights lie on
+that grid plus the update, so rounding them again removes most of what
+the run learned. llama.cpp's Q4_0 rounds by the same rule. If one merged
+4-bit file is what you need, train on bf16 weights and merge those.
+
+Measured on SmolLM2-135M-Instruct with rank-16 LoRA after 300 steps on
+the chats of the [support](../examples/support) example, by the replies
+to 400 chats kept back that are right as a whole:
+
+| trained on | answers with | right |
+|---|---|---|
+| bf16 | merged, bf16 | 52.8% |
+| bf16 | merged, q8 | 52.2% |
+| bf16 | merged, q4 | 44.2% |
+| bf16 | merged, Q4_0 in llama.cpp | 45.0% |
+| bf16 | q4 base, LoRA apart | 46.8% |
+| q4 | q4 base, LoRA apart | 53.0% |
+| q4 | merged, bf16 | 52.5% |
+| q4 | merged, q4 | 13.2% |
+| q4 | merged, Q4_0 in llama.cpp | 12.5% |
+
+A difference of 4 points between two rows is inside the noise of 400
+chats.
+
 ## Chat
 
 `frugl chat` talks to an instruct model. Give it the model's Hugging
