@@ -224,6 +224,25 @@ fn binary_ops() {
     );
 }
 
+/// At a tie with a constant `x` gets half, on either side of the op.
+#[test]
+fn max_and_min_of_a_constant() {
+    for (op, slope) in [("max", [0.0, 0.5, 1.0]), ("min", [1.0, 0.5, 0.0])] {
+        for args in ["%x, %c", "%c, %x"] {
+            let body = format!("%c = const(0.0) : f32[3]\n%y = {op}({args}) : f32[3]");
+            let mut g = text::parse(&graph(&[("x", "f32[3]")], &body)).unwrap();
+            let y = g.output("y").unwrap();
+            let one = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+            let d = vjp(&mut g, y, one, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+            let mut env = Env::<f64>::new(&g, 0);
+            env.set(&g, "x", Tensor::from_f64([3], &[-1.0, 0.0, 1.0]))
+                .unwrap();
+            let vals = eval_nodes(&g, &env).unwrap();
+            assert_eq!(vals[d.index()].to_f64(), slope, "{op}({args})");
+        }
+    }
+}
+
 /// `x^z` is 1 for `z` = 0 whatever `x` is, so its slope there is 0 and not
 /// the NaN of `0 * 0^-1`.
 #[test]
