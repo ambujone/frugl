@@ -1420,15 +1420,14 @@ fn content(s: &str) -> String {
 /// The port of `frugl serve`.
 const SERVE_PORT: u16 = 8080;
 
-/// The calls that `frugl serve` runs at once on a GPU without `--rows`.
-const SERVE_ROWS: usize = 8;
-
 /// `frugl serve`: OpenAI's chat completions API on 127.0.0.1 with the
 /// model of a Hugging Face directory or of a program.
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
-    let (mut port, mut context, mut budget, mut rows) = (SERVE_PORT, None, None, None);
+    let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
+    // More rows take more memory, so only a server that is asked to has them.
+    let mut rows = 1;
     // Pictures take memory, so only a server that is asked to reads them.
     let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
@@ -1451,7 +1450,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--rows" => match num("--rows", rest.next())? {
                 0 => return Err("--rows must be a positive integer".into()),
-                n => rows = Some(n as usize),
+                n => rows = n as usize,
             },
             "--stop-with-stdin" => with_stdin = true,
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
@@ -1473,10 +1472,6 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     o.pick_backend(false);
     o.check_backend()?;
-    let rows = rows.unwrap_or(match o.device() {
-        Device::Cpu => 1,
-        _ => SERVE_ROWS,
-    });
     // Before loading the weights, pick what fits or refuse the model. A
     // model given by its id is refused before its weights download.
     let mut fitted = None;

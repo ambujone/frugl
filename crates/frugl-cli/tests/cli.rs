@@ -4126,6 +4126,16 @@ fn serve_picks_a_context_that_fits() {
     assert!(out.starts_with(want), "{out}");
     let out = start(&["--budget", "4MiB", "--context", "512"]);
     assert!(out.starts_with("memory plan: "), "{out}");
+    // More rows take more memory, so no backend has them without --rows.
+    let help = String::from_utf8(frugl(&["help", "serve"]).stdout).unwrap();
+    let rows = help.split("  --rows N ").nth(1).unwrap();
+    let rows = rows.split("\n  --").next().unwrap();
+    let rows: Vec<&str> = rows.split_whitespace().collect();
+    assert!(rows.join(" ").contains("(default: 1,"), "{rows:?}");
+    if have_cc() {
+        let out = start(&["--context", "64", "--backend", "c"]);
+        assert!(!out.contains("calls at once"), "{out}");
+    }
     // Only a backend that runs rows says what they take.
     let out = start(&["--rows", "8"]);
     assert!(!out.contains("calls at once"), "{out}");

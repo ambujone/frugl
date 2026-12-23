@@ -2415,11 +2415,10 @@ does not use, such as `model` and `frequency_penalty`, are ignored. A
 message with the role `developer` is read as one with the role `system`.
 `/v1/models` answers at once, also while the model writes replies.
 
-Several requests can run together. On a GPU `frugl serve` answers up to 8 at
-once with models such as Llama, Qwen2.5 and Gemma 3. `--rows N` sets how
-many with `--backend metal`, `cuda` or `c`. On the CPU, `c` is the default
-backend and runs 1 row unless you ask for more. Ask for as many as the
-requests that you send at once:
+Several requests can run together. `--rows N` answers up to N at once with
+models such as Llama, Qwen2.5 and Gemma 3 and `--backend metal`, `cuda` or
+`c`, the default. Without it, requests run one after another and take no more
+memory. Ask for as many rows as the requests that you send at once:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --rows 8
