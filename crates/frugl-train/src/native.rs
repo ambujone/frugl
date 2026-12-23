@@ -195,7 +195,7 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
                     .into(),
             );
         }
-        let (driver, gpu) = cuda_gpu()?;
+        let (driver, gpu, _) = cuda_gpu()?;
         let nvcc = Command::new("nvcc").arg("--version").output();
         if nvcc.is_ok_and(|o| o.status.success()) {
             return Ok(None);
@@ -208,9 +208,10 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
     }
 }
 
-/// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, and
-/// the compute capability of the first GPU, such as 75 for 7.5.
-fn cuda_gpu() -> Result<(c_int, c_int), String> {
+/// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, the
+/// compute capability of the first GPU, such as 75 for 7.5, and how many
+/// GPUs there are, at least 1.
+fn cuda_gpu() -> Result<(c_int, c_int, usize), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
     let h = unsafe { sys::open(Path::new("libcuda.so.1")) }.map_err(|e| {
@@ -252,7 +253,7 @@ fn cuda_gpu() -> Result<(c_int, c_int), String> {
         or(e, &mut || attribute(&mut minor, MINOR, dev))
     };
     match e {
-        0 => Ok((version, major * 10 + minor)),
+        0 => Ok((version, major * 10 + minor, gpus as usize)),
         _ => Err(format!(
             "the NVIDIA driver finds no CUDA GPU (CUDA error {e})"
         )),
@@ -365,6 +366,17 @@ pub struct Compiled {
     step: KernelProgram,
     /// The steps for short rows, in the order of the trainer's.
     short: Vec<KernelProgram>,
+    /// The update of a step that trains on several devices.
+    update: Option<KernelProgram>,
+    /// The persistent tensors of the step that sum over its batches, which
+    /// devices add up.
+    sums: Vec<usize>,
+    /// Bytes of the arena of each device but the first, which runs only
+    /// the steps and the update. The first device's arena is
+    /// `arena_bytes`.
+    pub device_bytes: usize,
+    /// A copy of `lib` for each device but the first.
+    copies: Vec<Library>,
     fwd: KernelProgram,
     /// The prefill and step models of [`Kv`].
     kv: Option<[KernelProgram; 2]>,
@@ -527,6 +539,10 @@ const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
 const SHORT_ROWS: &str = "frugl_train_short_rows";
 const ONCE: &str = "frugl_train_once";
+/// The update of a step that trains on several devices, which reads the
+/// sums of the gradients of all batches (see
+/// [`frugl_autodiff::update_of_sums`]).
+const UPDATE: &str = "frugl_train_update";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does, and a step
 /// the positions whose loss counts only if it computes only their logits.
@@ -549,7 +565,8 @@ const TOKENS: &[&str] = &[
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
         PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS => Widen::F16,
-        n if n != STEP && !CUTS.contains(&n) => Widen::F32,
+        // The update multiplies as the step it is part of does.
+        n if n != STEP && n != UPDATE && !CUTS.contains(&n) => Widen::F32,
         _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
         _ => Widen::F16Step,
     }
@@ -584,6 +601,28 @@ impl Trainer {
             true => frugl_codegen_cuda::wide_bytes(p, widen(STEP, f16_matmuls)).max(others),
             false => 0,
         })
+    }
+
+    /// Fails unless the step can train on `n` devices of `device` at once.
+    fn check_devices(&self, device: Device, n: usize) -> Result<(), String> {
+        if self.grpo.is_some() {
+            return Err(
+                "a step with a `reward` clause draws its own batches and trains on one device"
+                    .into(),
+            );
+        }
+        match device {
+            Device::Metal => Err("Metal trains on one GPU".into()),
+            Device::Cuda => match cuda_gpu()?.2 {
+                found if found < n => Err(format!(
+                    "the NVIDIA driver finds {found} GPU{}, not the {n} asked for. Give \
+                     --devices {found} or less",
+                    if found == 1 { "" } else { "s" }
+                )),
+                _ => Ok(()),
+            },
+            Device::Cpu | Device::CudaEmulated => Ok(()),
+        }
     }
 
     /// Generates the C step for this program and compiles it, or loads it
@@ -689,6 +728,20 @@ impl Trainer {
             }
             short.push((p, plan));
         }
+        let update = match self.devices {
+            1 => None,
+            n => {
+                self.check_devices(device, n)?;
+                Some(frugl_autodiff::update_of_sums(&self.step)?)
+            }
+        };
+        let update = (update.as_ref())
+            .map(|g| {
+                let (p, _, mut plan) = prepare(g, target)?;
+                share(&step, &step_plan.layout, &p, &mut plan.layout)?;
+                Ok::<_, String>((p, plan))
+            })
+            .transpose()?;
         let mut kv = match &self.kv {
             Ok(Kv { prefill, step, .. }) => Some([program(prefill)?, program(step)?]),
             Err(_) => None,
@@ -712,18 +765,27 @@ impl Trainer {
         // compile while the step trains.
         let f16_matmuls = self.f16_matmuls;
         let later = matches!(device, Device::Cuda | Device::CudaEmulated);
+        let update_model = update.iter().map(|(p, plan)| (UPDATE, p, plan));
         let models = (models.chain(short_models))
+            .chain(update_model)
             .chain(kv_models.filter(|_| !later))
             .chain(row_models)
             .map(|(n, p, plan)| (n, p, &plan.layout));
-        let (lib, cached, gemm) = load(opts, device, f16_matmuls, models, compiling)?;
+        let copies = self.devices - 1;
+        let (mut lib, cached, gemm) = load(opts, device, f16_matmuls, copies, models, compiling)?;
+        let copies = std::mem::take(&mut lib.copies);
         // SAFETY: the generated header declares this type and the function only
         // returns a constant.
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
-        let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
-        let kv_models = kv.iter().flatten().map(|(p, _, plan)| (p, plan));
-        for (p, plan) in kv_models.chain(short.iter().map(|(p, plan)| (p, plan))) {
+        // The other devices run only the steps and the update.
+        let mut device_bytes = step_arena_bytes;
+        for (p, plan) in short.iter().chain(&update) {
+            let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
+            device_bytes = device_bytes.max(bytes as usize);
+        }
+        let mut arena_bytes = device_bytes.max(bytes(FWD)?);
+        for (p, _, plan) in kv.iter().flatten() {
             let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
             arena_bytes = arena_bytes.max(bytes as usize);
         }
@@ -736,15 +798,28 @@ impl Trainer {
                 let opts = opts.clone();
                 Later::new(move || {
                     let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
-                    load(&opts, device, f16_matmuls, models, || {}).map(|(lib, ..)| lib)
+                    load(&opts, device, f16_matmuls, 0, models, || {}).map(|(lib, ..)| lib)
                 })
             });
         if rows.is_some() {
             arena_bytes = arena_bytes.max(bytes(PREFILL_ROWS)?).max(bytes(NEXT_ROWS)?);
         }
+        let sums = (persistents(&self.step).enumerate())
+            .filter(|(_, (x, ..))| {
+                matches!(x, Persistent::State(s) if frugl_autodiff::is_sum(&self.step.states[*s as usize]))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<usize>>();
+        if (sums.iter()).any(|&i| step.buffer(step.persistent[i]).dtype != DType::F32) {
+            return Err("internal error: a sum over the batches is not stored in f32".into());
+        }
         Ok(Compiled {
             step,
             short: short.into_iter().map(|(p, _)| p).collect(),
+            update: update.map(|(p, _)| p),
+            sums,
+            device_bytes,
+            copies,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             text,
@@ -915,7 +990,14 @@ impl Trainer {
         let row_models = (beside.iter())
             .flat_map(|(_, models, layouts)| ROWS.iter().zip(models).zip(layouts))
             .map(|((&n, p), l)| (n, p, l));
-        let (lib, cached, _) = load(opts, device, false, programs.chain(row_models), compiling)?;
+        let (lib, cached, _) = load(
+            opts,
+            device,
+            false,
+            0,
+            programs.chain(row_models),
+            compiling,
+        )?;
         // A greedy or draw model with a kernel that runs in C cannot queue
         // steps.
         let queues = |name| {
@@ -1280,7 +1362,25 @@ impl Trainer {
             }
             self.finish_start(&start)?;
         }
-        let steps = std::iter::once(&mut engine.step).chain(&mut engine.short);
+        // Every device starts from the params and states of the first. A
+        // device that has not run reads and writes only its host memory.
+        let Native {
+            step,
+            short,
+            update,
+            others,
+            ..
+        } = &mut engine;
+        for o in &mut others.0 {
+            for i in 0..c.step.persistent.len() {
+                o.step.persistent(i).copy_from_slice(step.persistent(i));
+            }
+        }
+        let others = others.0.iter_mut().flat_map(|o| {
+            let steps = std::iter::once(&mut o.step).chain(&mut o.short);
+            steps.chain(std::iter::once(&mut o.update))
+        });
+        let steps = (std::iter::once(step).chain(short).chain(update)).chain(others);
         for (name, v) in steps.flat_map(|m| m.scalar_names.iter().zip(&mut m.scalars)) {
             match self.values.iter().find(|x| x.0 == *name) {
                 Some(x) => *v = x.1 as f32,
@@ -1341,6 +1441,30 @@ impl Trainer {
             true => BATCH.to_vec(),
             false => self.columns.iter().map(|c| c.0.as_str()).collect(),
         };
+        // Each device's memory is made on a thread that runs on it.
+        let mut others = Others(Vec::new());
+        if !c.copies.is_empty() {
+            let (p, rows) = (&c.programs()?, self.shape[0] * self.shape[1]);
+            let inputs = &inputs[..];
+            let made: Vec<_> = std::thread::scope(|s| {
+                let jobs: Vec<_> = (c.copies.iter().enumerate())
+                    .map(|(i, lib)| s.spawn(move || Replica::new(p, inputs, rows, lib, i + 1)))
+                    .collect();
+                jobs.into_iter().map(joined).collect()
+            });
+            // Those that were made are freed on their GPU.
+            let mut failed = Ok(());
+            for (i, r) in made.into_iter().enumerate() {
+                match r {
+                    Ok(r) => others.0.push(r),
+                    Err(e) => failed = failed.and(Err(on_device(i + 1, e))),
+                }
+            }
+            failed?;
+        }
+        let update = (c.update.as_ref())
+            .map(|p| Model::new(&c.lib, c.device, UPDATE, p, &arena, &[]))
+            .transpose()?;
         Ok(Native {
             t: self,
             c,
@@ -1348,15 +1472,12 @@ impl Trainer {
             short: (CUTS.iter().zip(&c.short))
                 .map(|(name, p)| Model::new(&c.lib, c.device, name, p, &arena, &inputs))
                 .collect::<Result<_, _>>()?,
+            update,
             fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, &inputs)?,
             arena,
-            tokens: TokenBuffers {
-                idx: vec![0; self.shape[0] * self.shape[1]],
-                tgt: vec![0; self.shape[0] * self.shape[1]],
-                mask: vec![1.0; self.shape[0] * self.shape[1]],
-                adv: vec![1.0; self.shape[0] * self.shape[1]],
-            },
+            tokens: TokenBuffers::new(self.shape[0] * self.shape[1]),
             seed,
+            others,
         })
     }
 }
@@ -2058,6 +2179,7 @@ pub(crate) fn run_once(
         opts,
         device,
         false,
+        0,
         [(ONCE, &p, &plan.layout)].into_iter(),
         compiling,
     )?;
@@ -2083,13 +2205,15 @@ pub(crate) fn run_once(
 
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the
-/// cache. `f16_matmuls` is [`Trainer::f16_matmuls`]. Gives the library,
+/// cache, with `copies` copies of it (see [`Library::open_with`]).
+/// `f16_matmuls` is [`Trainer::f16_matmuls`]. Gives the library,
 /// whether it came from the cache and the GEMM of its C. Calls `compiling`
 /// just before it compiles.
 fn load<'p>(
     opts: &COptions,
     device: Device,
     f16_matmuls: bool,
+    copies: usize,
     models: impl Iterator<Item = (&'static str, &'p KernelProgram, &'p Layout)>,
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
@@ -2109,7 +2233,7 @@ fn load<'p>(
         let key = sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, None)?.key;
         let path = kept(dir, key);
         if path.exists()
-            && let Ok(mut lib) = Library::open(&path)
+            && let Ok(mut lib) = Library::open_with(&path, copies)
         {
             sys::touch(&path);
             lib.find_pools(&names);
@@ -2136,7 +2260,7 @@ fn load<'p>(
     // One that does not load compiles again: an update of cuBLAS or of a CBLAS
     // library can remove the file that it links to.
     let old = (kept.as_ref().filter(|path| path.exists()))
-        .and_then(|path| Some((path, Library::open(path).ok()?)));
+        .and_then(|path| Some((path, Library::open_with(path, copies).ok()?)));
     let (mut lib, cached) = match old {
         Some((path, lib)) => {
             // Mark it as used, so that pruning keeps it longer.
@@ -2145,7 +2269,7 @@ fn load<'p>(
         }
         None => {
             compiling();
-            let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
+            let lib = compile(&files, &cc, kept.as_deref(), copies).or_else(|e| {
                 if !matches!(cc.halves, Some(Halves::Nvcc)) || e.starts_with(NOT_LOADED) {
                     return Err(e);
                 }
@@ -2154,7 +2278,7 @@ fn load<'p>(
                      compiles both now, which takes longer. The error was: {e}"
                 );
                 cc.halves = None;
-                compile(&files, &cc, kept.as_deref())
+                compile(&files, &cc, kept.as_deref(), copies)
             })?;
             if let Some(dir) = &opts.cache {
                 prune(dir, "step-", ".so", CACHE_KEEP);
@@ -2396,16 +2520,17 @@ enum Compile {
     Kernels(&'static Nvrtc, String),
 }
 
-/// Compiles the source `files` into one shared library and loads it. The
-/// library is kept at `keep` if that is given.
+/// Compiles the source `files` into one shared library and loads it with
+/// `copies` copies of it. The library is kept at `keep` if that is given.
 fn compile(
     files: &[(String, String)],
     cc: &Compiler,
     keep: Option<&Path>,
+    copies: usize,
 ) -> Result<Library, String> {
     let dir = frugl_codegen_c::new_temp_dir("train")
         .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
-    let mut lib = compile_in(&dir, files, cc, keep);
+    let mut lib = compile_in(&dir, files, cc, keep, copies);
     // A loaded library no longer needs its files, but Windows removes them
     // only once it is unloaded.
     if std::fs::remove_dir_all(&dir).is_err()
@@ -2421,6 +2546,7 @@ fn compile_in(
     files: &[(String, String)],
     compiler: &Compiler,
     keep: Option<&Path>,
+    copies: usize,
 ) -> Result<Library, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     let mut sources = Vec::new();
@@ -2543,7 +2669,7 @@ fn compile_in(
             .args(&compiler.link))?,
     };
     let Some(keep) = keep else {
-        return Library::open(&lib);
+        return Library::open_with(&lib, copies);
     };
     // Copy, then rename within the cache, so that no process ever loads a
     // partly written library.
@@ -2563,10 +2689,10 @@ fn compile_in(
                 parent.display(),
                 crate::io_message(&e)
             );
-            return Library::open(&lib);
+            return Library::open_with(&lib, copies);
         }
     }
-    Library::open(keep)
+    Library::open_with(keep, copies)
 }
 
 /// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
@@ -2724,12 +2850,16 @@ struct Native<'a> {
     /// The steps for short rows, which run on the params and states of
     /// `step`.
     short: Vec<Model<'a>>,
+    /// The update of a step on several devices.
+    update: Option<Model<'a>>,
     fwd: Model<'a>,
     /// The arena of the models.
     arena: Rc<Arena>,
     tokens: TokenBuffers,
     /// The seed of the run.
     seed: u64,
+    /// The other devices.
+    others: Others<'a>,
 }
 
 /// The buffers that a model reads a batch of tokens from.
@@ -2741,6 +2871,16 @@ struct TokenBuffers {
 }
 
 impl TokenBuffers {
+    /// Room for batches of `n` tokens.
+    fn new(n: usize) -> TokenBuffers {
+        TokenBuffers {
+            idx: vec![0; n],
+            tgt: vec![0; n],
+            mask: vec![1.0; n],
+            adv: vec![1.0; n],
+        }
+    }
+
     /// Runs `model` on `inputs` and returns its loss.
     fn run(&mut self, model: &mut Model, inputs: &Inputs, counted: &[i32]) -> Result<f64, String> {
         match inputs {
@@ -2773,28 +2913,272 @@ impl TokenBuffers {
     }
 }
 
+/// Runs the step of `t` that holds the rows of `inputs`, `step` or one of
+/// the steps for short rows `short`, as batch `j` of optimizer step `k` of a
+/// run with `seed`, with the runtime scalar [`MICRO`] at `micro`, and gives
+/// its loss.
+#[allow(clippy::too_many_arguments)]
+fn run_step<'m, 'a>(
+    t: &Trainer,
+    mut step: &'m mut Model<'a>,
+    short: &'m mut [Model<'a>],
+    tokens: &mut TokenBuffers,
+    seed: u64,
+    k: u64,
+    j: usize,
+    micro: usize,
+    inputs: &Inputs,
+) -> Result<f64, String> {
+    let mut counted = Vec::new();
+    if let Inputs::Tokens(batch) = inputs {
+        let row = t.row_tokens(batch);
+        let mut g = &t.step;
+        if let Some(i) = t.short.iter().position(|s| s.0 == row) {
+            (step, g) = (&mut short[i], &t.short[i].1);
+        }
+        counted = replies::of_batch(g, batch)?;
+    }
+    step.set(&t.t, k as f32);
+    if t.accumulate > 1 {
+        step.set(MICRO, micro as f32);
+        step.set(dropout::SEED, Trainer::batch_seed(seed, j));
+    }
+    tokens.run(step, inputs, &counted)
+}
+
+type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
+
+/// Error `e` of device `d`, counted from 0.
+fn on_device(d: usize, e: String) -> String {
+    format!("device {d}: {e}")
+}
+
+/// A device after the first, with the models that train on it in an arena
+/// of its own.
+struct Replica<'a> {
+    step: Model<'a>,
+    short: Vec<Model<'a>>,
+    update: Model<'a>,
+    tokens: TokenBuffers,
+    /// For a CUDA step, the function of the device's library that makes
+    /// the calling thread run on it, and the number of the GPU.
+    gpu: Option<(DeviceFn, c_int)>,
+}
+
+// SAFETY: the models of a replica are the only owners of its arena and they
+// move together. They call only the library that is the replica's own.
+unsafe impl Send for Replica<'_> {}
+
+/// What each device after the first trains with: the programs of
+/// [`Compiled`] that it runs and the bytes of its arena.
+struct Programs<'a> {
+    device: Device,
+    step: &'a KernelProgram,
+    short: &'a [KernelProgram],
+    update: &'a KernelProgram,
+    bytes: usize,
+}
+
+impl Compiled {
+    fn programs(&self) -> Result<Programs<'_>, String> {
+        Ok(Programs {
+            device: self.device,
+            step: &self.step,
+            short: &self.short,
+            update: self.update.as_ref().ok_or("internal error: no update")?,
+            bytes: self.device_bytes,
+        })
+    }
+}
+
+impl<'a> Replica<'a> {
+    /// Device `d` of a run of `p` on `inputs` with `rows` tokens a batch,
+    /// whose library is `lib`, with its params and optimizer state unset. It is made on
+    /// the calling thread, which then runs on its GPU.
+    fn new(
+        p: &Programs<'a>,
+        inputs: &[&str],
+        rows: usize,
+        lib: &'a Library,
+        d: usize,
+    ) -> Result<Replica<'a>, String> {
+        let gpu = match p.device {
+            // SAFETY: frugl_cuda.h defines `<model>_device` as a DeviceFn.
+            Device::Cuda => Some((unsafe { lib.sym::<DeviceFn>(STEP, "device")? }, d as c_int)),
+            _ => None,
+        };
+        select(gpu)?;
+        let arena = Rc::new(Arena::new(p.bytes)?);
+        Ok(Replica {
+            step: Model::new(lib, p.device, STEP, p.step, &arena, inputs)?,
+            short: (CUTS.iter().zip(p.short))
+                .map(|(name, s)| Model::new(lib, p.device, name, s, &arena, inputs))
+                .collect::<Result<_, _>>()?,
+            update: Model::new(lib, p.device, UPDATE, p.update, &arena, &[])?,
+            tokens: TokenBuffers::new(rows),
+            gpu,
+        })
+    }
+}
+
+/// What the thread of `job` gave, or its panic.
+fn joined<T>(job: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    job.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// Makes the calling thread run on `gpu`, if it is given.
+fn select(gpu: Option<(DeviceFn, c_int)>) -> Result<(), String> {
+    match gpu {
+        // SAFETY: the function only selects a GPU.
+        Some((f, d)) if unsafe { f(d) } != 0 => Err(format!("cannot use GPU {d}")),
+        _ => Ok(()),
+    }
+}
+
+/// The devices after the first. Each one's models run on a thread that
+/// runs on its GPU, also when they are dropped and free its memory.
+struct Others<'a>(Vec<Replica<'a>>);
+
+impl Drop for Others<'_> {
+    fn drop(&mut self) {
+        std::thread::scope(|s| {
+            for r in self.0.drain(..) {
+                s.spawn(move || {
+                    let _ = select(r.gpu);
+                    drop(r);
+                });
+            }
+        });
+    }
+}
+
+impl Native<'_> {
+    /// Runs the batches of one optimizer step on all devices at once and
+    /// gives the losses of the batches and that of the update. Each round
+    /// gives each device one batch, which starts its sums again. The host
+    /// adds up the sums in the order of the batches, which is the order in
+    /// which one device adds them. Every device then reads the sums of all
+    /// batches and makes the update. An error comes with the number of its
+    /// batch, or 0 for the update.
+    fn step_rounds(
+        &mut self,
+        k: u64,
+        batches: &[Inputs],
+    ) -> Result<(Vec<f64>, f64), (usize, String)> {
+        let Native {
+            t,
+            c,
+            step,
+            short,
+            update,
+            tokens,
+            seed,
+            others,
+            ..
+        } = self;
+        let (t, seed, at) = (*t, *seed, &c.sums[..]);
+        let update = update
+            .as_mut()
+            .ok_or((0, "internal error: no update".into()))?;
+        let n = 1 + others.0.len();
+        let mut sums: Vec<Vec<f32>> = Vec::new();
+        let mut losses = Vec::with_capacity(batches.len());
+        for (r, round) in batches.chunks(n).enumerate() {
+            let (first, rest) = round.split_first().expect("a round has a batch");
+            let j = |i: usize| r * n + i + 1;
+            // A device reads its sums back where it runs, which for a CUDA
+            // step downloads them from its GPU.
+            let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
+                let jobs: Vec<_> = (others.0.iter_mut().zip(rest).enumerate())
+                    .map(|(i, (o, b))| {
+                        s.spawn(move || {
+                            select(o.gpu)?;
+                            let (step, short) = (&mut o.step, &mut o.short);
+                            let tokens = &mut o.tokens;
+                            let loss = run_step(t, step, short, tokens, seed, k, j(i + 1), 1, b)
+                                .map_err(|e| on_device(i + 1, e))?;
+                            at.iter().for_each(|&p| _ = o.step.persistent(p));
+                            Ok(loss)
+                        })
+                    })
+                    .collect();
+                let own = run_step(t, step, short, tokens, seed, k, j(0), 1, first);
+                at.iter().for_each(|&p| _ = step.persistent(p));
+                std::iter::once(own)
+                    .chain(jobs.into_iter().map(joined))
+                    .collect()
+            });
+            for (i, loss) in got.into_iter().enumerate() {
+                losses.push(loss.map_err(|e| (j(i), e))?);
+                let m = match i {
+                    0 => &mut *step,
+                    i => &mut others.0[i - 1].step,
+                };
+                for (x, &p) in at.iter().enumerate() {
+                    let new = floats(m.persistent(p));
+                    match sums.get_mut(x) {
+                        Some(sum) => (sum.iter_mut().zip(new)).for_each(|(s, v)| *s += *v),
+                        None => sums.push(new.to_vec()),
+                    }
+                }
+            }
+        }
+        // The update reads the sums from the states and the number of
+        // batches from MICRO.
+        let (sums, micro) = (&sums[..], batches.len() as f32);
+        let update_on = move |m: &mut Model, u: &mut Model| {
+            // On a GPU the sums are uploaded before the update, which also
+            // makes the next step make the f16 copies of the params again.
+            for (&p, sum) in at.iter().zip(sums) {
+                floats(m.persistent(p)).copy_from_slice(sum);
+            }
+            u.set(&t.t, k as f32);
+            u.set(MICRO, micro);
+            u.run(&[])
+        };
+        let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (others.0.iter_mut())
+                .map(|o| {
+                    s.spawn(move || {
+                        select(o.gpu)?;
+                        update_on(&mut o.step, &mut o.update)
+                    })
+                })
+                .collect();
+            let own = update_on(step, update);
+            std::iter::once(own)
+                .chain(jobs.into_iter().map(joined))
+                .collect()
+        });
+        let mut got = got.into_iter();
+        let loss = got
+            .next()
+            .expect("the first device updates")
+            .map_err(|e| (0, e))?;
+        for (i, other) in got.enumerate() {
+            other.map_err(|e| (0, on_device(i + 1, e)))?;
+        }
+        Ok((losses, loss))
+    }
+}
+
 impl Engine for Native<'_> {
     fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
-        let (mut step, mut counted) = (&mut self.step, Vec::new());
-        if let Inputs::Tokens(batch) = inputs {
-            let tokens = self.t.row_tokens(batch);
-            let mut g = &self.t.step;
-            if let Some(i) = self.t.short.iter().position(|s| s.0 == tokens) {
-                (step, g) = (&mut self.short[i], &self.t.short[i].1);
-            }
-            counted = replies::of_batch(g, batch)?;
-        }
-        let mut set = |name: &str, v: f32| {
-            if let Some(i) = step.scalar_names.iter().position(|n| n == name) {
-                step.scalars[i] = v;
-            }
-        };
-        set(&self.t.t, k as f32);
-        if self.t.accumulate > 1 {
-            set(MICRO, j as f32);
-            set(dropout::SEED, Trainer::batch_seed(self.seed, j));
-        }
-        self.tokens.run(step, inputs, &counted)
+        let (t, seed) = (self.t, self.seed);
+        let (step, short) = (&mut self.step, &mut self.short);
+        run_step(t, step, short, &mut self.tokens, seed, k, j, j, inputs)
+    }
+
+    fn devices(&self) -> usize {
+        1 + self.others.0.len()
+    }
+
+    fn step_all(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, (usize, String)> {
+        let (losses, update) = self.step_rounds(k, batches)?;
+        Ok(match self.t.sums_losses() {
+            true => update,
+            false => self.t.mean_loss(&losses),
+        })
     }
 
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
@@ -3085,6 +3469,13 @@ impl<'a> Model<'a> {
                 scalars: vec![0.0; p.scalars.len()],
                 _lib: PhantomData,
             })
+        }
+    }
+
+    /// Sets the runtime scalar `name` of the model, if it has one, to `v`.
+    fn set(&mut self, name: &str, v: f32) {
+        if let Some(i) = self.scalar_names.iter().position(|n| n == name) {
+            self.scalars[i] = v;
         }
     }
 
@@ -3662,10 +4053,19 @@ struct Library {
     stop_pools: Vec<StopFn>,
     /// The directory of the library, to remove once it is unloaded.
     dir: Option<PathBuf>,
+    /// Copies of the library, each loaded from a file of its own, with
+    /// statics of its own: the thread pools of a C step, and the cuBLAS
+    /// handle and the kernels of a CUDA step, which belong to one GPU.
+    copies: Vec<Library>,
 }
 
 // SAFETY: any thread may call the functions of a library and unload it.
 unsafe impl Send for Library {}
+// SAFETY: a shared library only finds symbols, which dlsym and
+// GetProcAddress do on any thread, and nothing in it changes once it is
+// open. Whoever calls a function it finds decides whether other threads
+// may call it at the same time.
+unsafe impl Sync for Library {}
 
 impl Library {
     fn open(path: &Path) -> Result<Library, String> {
@@ -3677,12 +4077,40 @@ impl Library {
             handle: h,
             stop_pools: Vec::new(),
             dir: None,
+            copies: Vec::new(),
         })
+    }
+
+    /// Opens the library at `path` with `copies` copies of it. A copy is
+    /// loaded from a file of its own, since loading the same file again
+    /// gives the same library.
+    fn open_with(path: &Path, copies: usize) -> Result<Library, String> {
+        let mut lib = Library::open(path)?;
+        for _ in 0..copies {
+            let dir = frugl_codegen_c::new_temp_dir("copy")
+                .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
+            let to = dir.join("step.so");
+            let copy = std::fs::copy(path, &to)
+                .map_err(|e| format!("{}: {}", to.display(), crate::io_message(&e)));
+            let mut copy = copy.and_then(|_| Library::open(&to));
+            // As in `compile`, Windows removes the file only once the copy
+            // is unloaded.
+            if std::fs::remove_dir_all(&dir).is_err()
+                && let Ok(copy) = &mut copy
+            {
+                copy.dir = Some(dir);
+            }
+            lib.copies.push(copy?);
+        }
+        Ok(lib)
     }
 
     /// Finds the thread pools of the models `names`, so that dropping the
     /// library stops them first. A model without parallel kernels has none.
     fn find_pools(&mut self, names: &[&str]) {
+        for copy in &mut self.copies {
+            copy.find_pools(names);
+        }
         if cfg!(windows) {
             // SAFETY: frugl_rt.h defines `<model>_pool_stop` as a StopFn.
             let stop = |n: &&str| unsafe { self.sym(n, "pool_stop") }.ok();
@@ -3778,7 +4206,7 @@ mod tests {
             file("good.c", "int good(void) { return 1; }\n"),
             file("broken.c", "int broken(void) { return missing; }\n"),
         ];
-        let e = compile(&files, &cc, Some(&keep)).err().unwrap();
+        let e = compile(&files, &cc, Some(&keep), 0).err().unwrap();
         assert!(e.contains("broken.c") && e.contains("missing"), "{e}");
         assert!(!keep.parent().unwrap().exists());
     }
@@ -3864,6 +4292,7 @@ mod tests {
                 &opts,
                 Device::CudaEmulated,
                 false,
+                0,
                 models.into_iter(),
                 || {},
             );
@@ -3987,6 +4416,40 @@ mod tests {
             .sampler_arena(&sampler, Params::from(Vec::new()), 3)
             .unwrap();
         Some((t, sampler, arena))
+    }
+
+    /// After each step every device holds the params and optimizer state
+    /// of the first, so each made the update and the run used them all.
+    #[test]
+    fn every_device_ends_a_step_as_the_first() {
+        if Command::new(CC).arg("--version").output().is_err() {
+            eprintln!("skipped, no `cc` found");
+            return;
+        }
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let src = src.replace("  steps ", "  accumulate 3;\n  steps ");
+        assert!(src.contains("accumulate 3"));
+        let texts = [
+            include_str!("../../../examples/tiny/rhymes.txt"),
+            include_str!("../../../examples/tiny/rhymes_val.txt"),
+        ];
+        let mut t = Trainer::from_texts(&frugl_front::compile(&src).unwrap(), &texts).unwrap();
+        t.devices = 2;
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c = t.build_native(&opts, Device::Cpu, || {}).unwrap();
+        for steps in [0, 2] {
+            let mut run = t.train_c(&c, RunOptions::new(steps, 1), |_| {}).unwrap();
+            let e = &mut run.engine;
+            assert_eq!(e.devices(), 2);
+            let (first, other) = (&mut e.step, &mut e.others.0[0].step);
+            let same = (0..c.step.persistent.len())
+                .filter(|&i| first.persistent(i) == other.persistent(i))
+                .count();
+            assert_eq!(same, c.step.persistent.len(), "after {steps} steps");
+        }
     }
 
     /// The params that all cores draw are those that the interpreter draws
