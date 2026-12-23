@@ -495,17 +495,19 @@ characters in all the files of its `data` clause.
 **What it cannot do yet.** `accumulate`, `lines` data, `reward` and pictures get
 an error.
 
-**How close it is to the native step.** The file holds two builds. One uses
-relaxed SIMD, which not every browser has, and `create` picks it where it runs.
-It may round a multiply and an add once instead of twice, so its last bits
-depend on the processor. The other build adds in the same order as the C step
-of `frugl build` with the portable GEMM. Only functions such as `exp` and `tanh`
-differ, often in the last bit, because each system has its own. With frugl's
-versions of them in the native step too, all params had the same bits after 50
-steps of `examples/tiny`. Against the ones of Linux on x86-64 the 5 losses of
-the first 5 steps were the same and no param was more than 5e-6 apart. After 50
-steps the losses were 1.6e-6 apart and the params at most 6.2e-4. The fine-tune
-above was closer: after 50 steps its params were at most 2.4e-7 apart.
+**How close it is to the native step.** One build in the file adds in the same
+order as the C step of `frugl build` with the portable GEMM and has the same
+`tanh`, which is frugl's own. After 5 steps of `examples/tiny` its losses were
+within 3.4e-9 of the native ones on Linux on x86-64 and no param or optimizer
+state was more than 3.5e-6 apart. A small model that starts from a file and has
+frozen params was closer: 3 of its 1980 numbers differed, by at most 3e-11. What
+differs comes from functions such as `exp` and `log`, where each system has its
+own. The tests `the_browser_and_the_native_step_agree` and
+`the_browser_and_the_native_step_agree_on_a_fine_tune` in
+`crates/frugl-cli/tests/web.rs` print these numbers. The other build in the file
+uses relaxed SIMD and `create` picks it where the browser runs it. It may round
+a multiply and an add once instead of twice, so its last bits depend on the
+processor.
 
 The sizes of the `.wasm` for some programs, with both builds in it:
 
