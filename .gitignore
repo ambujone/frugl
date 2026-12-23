@@ -7,5 +7,6 @@ __pycache__
 /examples/web/words.wasm
 /examples/cnn/*.txt
 /examples/cifar/*.txt
+/examples/wine/*.safetensors
 /examples/cifar/one.frugl
 *.vsix

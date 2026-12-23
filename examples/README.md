@@ -69,6 +69,12 @@ a dataset first, its guide link has the download.
   things apart on color photos. Its README compares it with the same model in
   PyTorch. `python3 examples/cifar/cifar.py` downloads the photos.
   `frugl train examples/cifar/cifar.frugl --save cifar.ck`
+- [wine](wine): a small model that guesses the grade of a wine from twelve
+  numbers about it. It shows how to train on
+  [columns of your own](https://github.com/ambujone/frugl/blob/main/docs/guide.md#your-own-columns)
+  and its README compares it with the same model in PyTorch.
+  `python3 examples/wine/wine.py` downloads the wines.
+  `frugl train examples/wine/wine.frugl --save wine.ck`
 - [shakespeare](shakespeare/shakespeare.frugl): a small GPT that writes
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).

@@ -1,0 +1,33 @@
+// Guesses the grade that tasters gave a wine, a number, from twelve numbers
+// about it. wine.py writes the two files with the columns x and y.
+const B = 64;                  // wines in a batch
+const F = 12;                  // numbers about a wine
+const H = 64;
+
+model MLP {
+  param in_w:  f32[H, F] = normal(sqrt(2.0 / F));
+  param in_b:  f32[H]    = zeros;
+  param mid_w: f32[H, H] = normal(sqrt(2.0 / H));
+  param mid_b: f32[H]    = zeros;
+  param out_w: f32[1, H] = zeros;
+  param out_b: f32[1]    = zeros;
+}
+
+fn relu[..N](x: f32[..N]) -> f32[..N] { return max(x, 0.0); }
+
+// A grade for each wine.
+fn forward(m: MLP, x: f32[B, F]) -> f32[B] {
+  let h = relu(linear(x, m.in_w) + m.in_b);
+  let h = relu(linear(h, m.mid_w) + m.mid_b);
+  return reshape(linear(h, m.out_w) + m.out_b, B);
+}
+
+train wine {
+  model     MLP;
+  data      train = columns("train.safetensors"), test = columns("test.safetensors");
+  batch     x: f32[B, F], y: f32[B];
+  loss      mean((forward(model, batch.x) - batch.y) ** 2);
+  optimizer AdamW(lr = 1e-3, wd = 0.1);
+  steps     2000;
+  eval      every 200 on test batches 16;   // all 1,024 test wines
+}
