@@ -58,7 +58,7 @@ const seeCode = (() => {
     const title = make("h2", { id: "code-title" }, text ? game.title(count, facts) : "The program did not load.");
     const box = make("dialog", { id: "code" }, close, title, make("p", {}, text ? game.small : "Please try again or read it on GitHub."), make("div", { className: "program short" }, ...show(text, game.marks(facts))), all, make("p", { className: "tiny" }, game.note),
       make("h3", {}, "Run it on your own computer"), make("p", {}, "Paste these lines into a terminal."), run, copy, make("p", {}, game.then(dog)),
-      make("p", { className: "tiny" }, "This works on a Mac with Apple silicon and on Linux with Homebrew and a C compiler. ", link(REPO + "/blob/main/docs/guide.md#install", "Other ways to install"), "."),
+      make("p", { className: "tiny" }, "This works on a Mac with Apple silicon and on Linux with Homebrew. ", link(REPO + "/blob/main/docs/guide.md#install", "Other ways to install"), "."),
       make("p", {}, link(REPO, "See frugl on GitHub", "repo"), " It is free."));
     // First only the marked lines, so that the way home is near. One press shows the rest.
     all.onclick = () => { box.querySelector(".program").classList.remove("short"); all.remove(); };

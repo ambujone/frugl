@@ -181,7 +181,7 @@ frugl download HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
 Copy `frugl` and the folder `~/.cache/frugl/hf` to the same places on the air-gapped
-computer. It also needs a C compiler. Then start from your own file there:
+computer. With a C compiler there it trains faster. Then start from your own file:
 
 ```
 frugl new tickets.csv --job labels -o tickets
@@ -284,7 +284,8 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
 - **It checks before it starts.** Training can need more memory than you have.
   frugl works that out first and tells you what to change.
   [Check your model](https://ambujone.github.io/frugl/) in your browser.
-- **No outside packages.** You install frugl and a C compiler.
+- **No outside packages.** You install frugl and can train on the CPU. A C compiler
+  makes it faster.
 
 frugl is a programming language and compiler for training LLMs. You describe the
 model and the compiler plans the memory and writes the code.
@@ -322,7 +323,7 @@ These steps teach a model that can already chat. You can also start from nothing
 and go [from a file of questions to a chat with your own tiny
 AI](docs/from-questions-to-chat.md).
 
-You need a C compiler: `xcode-select --install` on macOS or
+Install a C compiler for the fastest training: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian.
 
@@ -459,7 +460,8 @@ seconds the first time.
   tried ([what it finds](docs/guide.md#when-the-loss-turns-nan)).
 - **No outside packages.** All 14 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
-  frugl's own. It needs a C compiler.
+  frugl's own. It compiles each step with your C compiler or runs it on its own
+  kernels.
 
 Here frugl refuses a training step that needs too much memory and names the
 line that makes it fit:
