@@ -9,6 +9,9 @@ use crate::options::{Common, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
+use frugl_train::{Saved, Trainer};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -16,7 +19,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
     let mut ollama = false;
     let (mut bf16, mut modelfile, mut system) = (None, None, None);
-    let mut check = None;
+    let (mut check, mut torch) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -41,6 +44,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 })
             }
             "--gguf" => gguf = true,
+            "--torch" => torch = Some(Path::new(rest.next().ok_or("--torch needs a folder")?)),
             "--check" => {
                 let file = rest.as_slice().first().filter(|f| !f.starts_with('-'));
                 check = Some(file.map(Path::new));
@@ -52,7 +56,15 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     let load = o.load.ok_or("export needs --load FILE")?;
-    let out = out.ok_or("export needs -o FILE")?;
+    if let Some(dir) = torch {
+        let named = modelfile.is_some() || system.is_some() || check.is_some();
+        if out.is_some() || hf || merge || gguf || ollama || bf16.is_some() || named {
+            return Err("--torch DIR goes with --load and --data and no other option".into());
+        }
+        let t = o.trainer(path, src, m, false)?;
+        return write_torch(path, src, &t, &t.load_from(load)?, dir);
+    }
+    let out = out.ok_or("export needs -o FILE, or --torch DIR for PyTorch")?;
     keep_data(path, m, o.data, out)?;
     if ollama {
         if hf {
@@ -159,6 +171,68 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Writes the program as `model.py` and its params as `model.safetensors`
+/// to `dir`, for PyTorch.
+fn write_torch(
+    path: &str,
+    src: &str,
+    t: &Trainer,
+    params: &[Saved],
+    dir: &Path,
+) -> Result<(), String> {
+    let name = Path::new(path).file_name().unwrap_or_default();
+    let model = frugl_front::torch(src, &name.to_string_lossy())
+        .map_err(|e| frugl_front::render_all(&e, path, src))?;
+    let (code, weights) = (dir.join("model.py"), dir.join("model.safetensors"));
+    // People go on with both files, so they may hold their work.
+    let other = |file: &Path, what: &str| {
+        Err(format!(
+            "{} is there with other {what}. Move it or give --torch another folder",
+            file.display()
+        ))
+    };
+    if std::fs::read(&code).is_ok_and(|old| old != model.text.as_bytes()) {
+        return other(&code, "text");
+    }
+    std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
+    if weights.exists() {
+        let new = dir.join(format!("model.safetensors.new-{}", std::process::id()));
+        t.write_torch(params, &model.renamed, &new)?;
+        let same = same_bytes(&weights, &new);
+        std::fs::remove_file(&new).map_err(|e| file_error(&new, &e))?;
+        if !same.map_err(|e| file_error(&weights, &e))? {
+            return other(&weights, "params");
+        }
+    } else {
+        t.write_torch(params, &model.renamed, &weights)?;
+    }
+    std::fs::write(&code, model.text).map_err(|e| file_error(&code, &e))?;
+    println!("wrote {}", code.display());
+    println!("wrote {}", weights.display());
+    Ok(())
+}
+
+/// Whether two files hold the same bytes. They can be larger than memory.
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (a, b) = (File::open(a)?, File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return Ok(true);
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 /// The name of the GGUF file `out` without `.gguf`. Other dots stay, as in

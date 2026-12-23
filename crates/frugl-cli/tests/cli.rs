@@ -2091,6 +2091,51 @@ fn export_writes_params_that_sample_reads() {
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         String::from_utf8(out.stderr).unwrap()
     };
+    // For PyTorch the same params go next to a model.py.
+    let torch = path("torch");
+    let (code, weights) = (
+        dir.join("torch").join("model.py"),
+        dir.join("torch").join("model.safetensors"),
+    );
+    let to_torch = ["export", tiny, "--load", &ck, "--torch", &torch];
+    for _ in 0..2 {
+        let out = frugl(&to_torch);
+        assert!(out.status.success(), "{out:?}");
+        let want = format!("wrote {}\nwrote {}\n", code.display(), weights.display());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), want);
+    }
+    let golden = include_str!("../../frugl-front/tests/golden/tiny.py");
+    assert_eq!(std::fs::read_to_string(&code).unwrap(), golden);
+    assert_eq!(
+        std::fs::read(&weights).unwrap(),
+        std::fs::read(&st).unwrap()
+    );
+    // It keeps a model.py that someone went on with.
+    std::fs::write(&code, "mine").unwrap();
+    let e = err(&to_torch);
+    assert!(
+        e.ends_with("Move it or give --torch another folder\n"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read_to_string(&code).unwrap(), "mine");
+    // And a model.safetensors, which can differ in a single value.
+    std::fs::write(&code, golden).unwrap();
+    let mut trained = std::fs::read(&weights).unwrap();
+    *trained.last_mut().unwrap() ^= 1;
+    std::fs::write(&weights, &trained).unwrap();
+    let e = err(&to_torch);
+    assert!(
+        e.ends_with("with other params. Move it or give --torch another folder\n"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&weights).unwrap(), trained);
+    assert_eq!(std::fs::read_dir(&torch).unwrap().count(), 2);
+    let e = err(&[&to_torch[..], &["--gguf"]].concat());
+    assert_eq!(
+        e,
+        "error: --torch DIR goes with --load and --data and no other option\n"
+    );
+
     let e = err(&["export", tiny, "--load", &ck, "-o", &st, "--hf-gpt2"]);
     assert_eq!(
         e,
@@ -2114,7 +2159,10 @@ fn export_writes_params_that_sample_reads() {
     ]);
     assert_eq!(e, "error: --merge-lora does not go with --hf-gpt2\n");
     let e = err(&["export", tiny, "--load", &ck]);
-    assert_eq!(e, "error: export needs -o FILE\n");
+    assert_eq!(
+        e,
+        "error: export needs -o FILE, or --torch DIR for PyTorch\n"
+    );
     let e = err(&["train", tiny, "--load", &st]);
     assert!(e.contains("has params but no optimizer state"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
