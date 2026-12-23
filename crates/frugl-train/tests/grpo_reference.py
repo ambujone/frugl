@@ -4,10 +4,11 @@ crates/frugl-train/src/grpo.rs.
     python grpo_reference.py > grpo_golden.json
 
 The model is the small Qwen3 of finetune_reference.py with LoRA from PEFT.
-Each of 50 steps trains on the same group of 4 replies of different lengths.
+Each of 50 steps trains on the same group of 4 replies of different lengths,
+in `one`, or on two such groups whose gradients it accumulates, in `two`.
 TRL gets them from its `rollout_func` and computes the rest itself: the
-advantages, the loss and the AdamW steps. The file holds some of the weights
-at the end. Needs torch, transformers, peft, trl and datasets. The numbers are
+advantages, the loss, how the groups weigh and the AdamW steps. The file holds
+some of the weights at the end. Needs torch, transformers, peft, trl and datasets. The numbers are
 from trl 1.20.0 with its default loss.
 """
 
@@ -18,15 +19,21 @@ import tempfile
 
 import torch
 from datasets import Dataset
-from finetune_reference import CONFIGS, base_name, build
+from finetune_reference import CONFIGS, base_name, build, probes
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 from trl import GRPOConfig, GRPOTrainer
 
 STEPS = 50
-# The replies to the prompt, each with its stop token 1, and their rewards.
-PROMPT = [5, 9, 13]
-REPLIES = [([20, 21, 1], 1.0), ([22, 1], 0.0), ([23, 24, 25, 26, 1], 0.5), ([27, 28, 29, 1], 0.0)]
+# The two prompts, each with its replies, which end with the stop token 1, and
+# their rewards.
+GROUPS = [
+    ([5, 9, 13], [([20, 21, 1], 1.0), ([22, 1], 0.0), ([23, 24, 25, 26, 1], 0.5), ([27, 28, 29, 1], 0.0)]),
+    (
+        [7, 40, 41, 42, 8],
+        [([30, 1], 0.0), ([31, 32, 33, 34, 35, 36, 1], 2.0), ([37, 1], 0.0), ([38, 39, 50, 51, 52, 53, 54, 1], 0.0)],
+    ),
+]
 
 
 def run(steps, groups, **options):
@@ -77,15 +84,10 @@ def run(steps, groups, **options):
 
 def main():
     torch.set_num_threads(1)
-    weights = {}
     # TRL prints its log to stdout.
     with contextlib.redirect_stdout(sys.stderr):
-        trained = run(STEPS, [(PROMPT, REPLIES)])
-    for n, v in trained.items():
-        v = v.flatten()
-        k = len(v)
-        weights[n] = [float(f"{v[i].item():.9g}") for i in (0, k // 3, k // 2, k - 1)]
-    print(json.dumps(weights, indent=1))
+        out = {"one": probes(run(STEPS, GROUPS[:1])), "two": probes(run(STEPS, GROUPS))}
+    print(json.dumps(out, indent=1))
 
 
 if __name__ == "__main__":
