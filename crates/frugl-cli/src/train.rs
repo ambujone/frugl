@@ -690,7 +690,7 @@ fn train_with(
         say!("{line}");
     }
     let (low, high) = range.take();
-    if let Some(line) = fell_line(&vals.take(), high - low, val_replies(t)) {
+    if let Some(line) = fell_line(&vals.take(), done, high - low, val_replies(t)) {
         say!("{line}");
     }
     if let Some(text) = sampled {
@@ -781,15 +781,27 @@ fn val_replies(t: &frugl_train::Trainer) -> Option<usize> {
 /// The line that says the mean reward on the evaluation prompts ended
 /// below the best of the run, and names the step that best was at, so
 /// that a shorter run can keep it. `vals` holds the step and mean reward
-/// of each evaluation in order, `spread` is the highest reward of any
-/// reply of the run less the lowest, and `replies` is how many replies an
-/// evaluation scores.
+/// of each evaluation in order, `done` is the step the run started from,
+/// `spread` is the highest reward of any reply of the run less the
+/// lowest, and `replies` is how many replies an evaluation scores.
+///
+/// The steps of `vals` count from the start of training, as the log
+/// prints them, while `--steps` counts the steps of this run, so the line
+/// names the step and offers `--steps` for how far into the run it is. An
+/// evaluation at the step the run started from is the one before it
+/// trained, which no number of steps reaches, so the line names it and
+/// offers nothing.
 ///
 /// The fall has to be more than `FALL_REPLIES` replies' worth of the
 /// reward's own spread, so that the line means the same for a reward
 /// scored out of 1 and for one scored out of 100, and does not fire on
 /// the step a long evaluation can resolve.
-pub fn fell_line(vals: &[(u64, f64)], spread: f64, replies: Option<usize>) -> Option<String> {
+pub fn fell_line(
+    vals: &[(u64, f64)],
+    done: u64,
+    spread: f64,
+    replies: Option<usize>,
+) -> Option<String> {
     let replies = replies.filter(|n| *n > 0)?;
     let &(_, last) = vals.last()?;
     let best = (vals.iter()).fold(vals.first()?, |b, v| match v.1 > b.1 {
@@ -807,10 +819,13 @@ pub fn fell_line(vals: &[(u64, f64)], spread: f64, replies: Option<usize>) -> Op
     // means happened to round.
     let moved = (best.1 - last) * replies as f64 / spread;
     (moved > FALL_REPLIES + 1e-9).then(|| {
+        let stop = match best.0.saturating_sub(done) {
+            0 => ", which is the evaluation from before this run trained".into(),
+            steps => format!(": `--steps {steps}` stops a run there"),
+        };
         format!(
-            "the val reward ended at {last:.4}, below the {:.4} of step {}: `--steps {}` \
-             stops the run there",
-            best.1, best.0, best.0
+            "the val reward ended at {last:.4}, below the {:.4} of step {}{stop}",
+            best.1, best.0
         )
     })
 }
@@ -871,10 +886,10 @@ mod tests {
     /// and the number of replies an evaluation scores.
     #[test]
     fn a_val_reward_falls_by_what_the_evaluation_can_resolve() {
-        let fell = |v: &[(u64, f64)], spread, replies| fell_line(v, spread, Some(replies));
+        let fell = |v: &[(u64, f64)], spread, replies| fell_line(v, 0, spread, Some(replies));
         assert_eq!(fell(&[], 1.0, 16), None);
         assert_eq!(fell(&[(10, 0.5)], 1.0, 16), None);
-        assert_eq!(fell_line(&[(10, 0.9), (20, 0.1)], 1.0, None), None);
+        assert_eq!(fell_line(&[(10, 0.9), (20, 0.1)], 0, 1.0, None), None);
         assert_eq!(fell(&[(10, 0.9), (20, 0.1)], 1.0, 0), None);
         // A run that only climbed, and one that ended where it peaked.
         assert_eq!(fell(&[(10, 0.1), (20, 0.4), (30, 0.9)], 1.0, 16), None);
@@ -902,6 +917,42 @@ mod tests {
         // The earliest step with the best reward is the one to stop at.
         let line = fell(&[(5, 0.9), (10, 0.9), (15, 0.1)], 1.0, 16).unwrap();
         assert!(line.contains("of step 5"), "{line}");
+    }
+
+    /// `--steps` counts the steps of one run and takes a positive number,
+    /// while the steps of the log count from the start of training. A run
+    /// that resumed therefore offers fewer steps than the step it names,
+    /// and a best from before the run trained offers none.
+    #[test]
+    fn the_steps_a_fall_offers_are_the_steps_of_this_run() {
+        let fell = |v: &[(u64, f64)], done| fell_line(v, done, 1.0, Some(16));
+        // A run from scratch: the step of the log is the step to ask for.
+        let line = fell(&[(10, 0.9), (20, 0.1)], 0).unwrap();
+        assert!(
+            line.contains("the 0.9000 of step 10: `--steps 10`"),
+            "{line}"
+        );
+        // A run that resumed at step 50 reached its best 10 steps in.
+        let line = fell(&[(60, 0.9), (70, 0.1)], 50).unwrap();
+        assert!(
+            line.contains("the 0.9000 of step 60: `--steps 10`"),
+            "{line}"
+        );
+        // The evaluation at step 0 is the one before training, which no
+        // number of steps reaches, and `--steps 0` is not a run at all.
+        let line = fell(&[(0, 0.9), (10, 0.1)], 0).unwrap();
+        assert!(
+            line.contains("of step 0, which is the evaluation"),
+            "{line}"
+        );
+        assert!(!line.contains("--steps"), "{line}");
+        // The same at the step a resumed run started from.
+        let line = fell(&[(50, 0.9), (60, 0.1)], 50).unwrap();
+        assert!(
+            line.contains("of step 50, which is the evaluation"),
+            "{line}"
+        );
+        assert!(!line.contains("--steps"), "{line}");
     }
 
     /// The hint is made before the run writes its file, so the name of that
