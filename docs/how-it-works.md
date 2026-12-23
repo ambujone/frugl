@@ -175,6 +175,25 @@ curvature along v, vHv / vv     1.440914
 H v against two gradients       within 1e-6
 ```
 
+A second example finds the sharpest direction of the loss while the model
+trains. It multiplies a vector by the Hessian over and over, which turns it to
+the direction of the largest eigenvalue. That number says how strongly the loss
+curves there and how large a step plain gradient descent can take:
+
+```
+cargo run --release -p frugl-autodiff --example sharpness
+step   loss    largest eigenvalue   products
+   0   3.4047               19.224        381
+  50   2.7244               17.084         28
+ 100   2.4660               15.190         33
+ 150   2.4054               17.524         16
+ 200   2.2756               15.792         29
+```
+
+PyTorch gives the same eigenvalues at the same weights, to every digit shown.
+Copy [sharpness.rs](../crates/frugl-autodiff/examples/sharpness.rs) to measure
+a model of your own.
+
 The fused backward ops have rules of their own. With `p = softmax(x)`,
 `softmax_bwd(p, d)` is `p * (d - sum(p * d))`. For a cotangent `u` its
 gradients are
