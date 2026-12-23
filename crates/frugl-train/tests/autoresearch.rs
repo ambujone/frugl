@@ -196,3 +196,62 @@ fn builds_with_an_odd_number_of_layers() {
         assert_eq!(ve.ty.shape[0], even.len());
     }
 }
+
+/// Small models whose layers differ by four conditions of `%`, `floor`,
+/// `and`, `or` and `not`: the portable C step gives the bits of the f32
+/// interpreter for each.
+#[test]
+fn chosen_layers_give_the_bits_of_the_interpreter() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let conditions = [
+        "l % 2 == 0",
+        "floor(l / 2) == 1 or l == L - 1",
+        "not (l % 3 == 1) and l >= 1",
+        "(l + 1) % 4 != 0 and not (l < 2)",
+    ];
+    for c in conditions {
+        let src = format!(
+            "const V = 8; const B = 2; const T = 4; const C = 8; const L = 5;\n\
+             model M {{\n  param wte: f32[V, C] = normal(0.5);\n  param w: f32[L, C, C] = normal(0.3);\n  \
+             param b: f32[L, C] = normal(0.1);\n  param out: f32[V, C] = normal(0.3);\n}}\n\
+             fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{\n  var h = m.wte[idx];\n  \
+             for l in 0..L {{\n    if {c} {{\n      h = h + tanh(h @ m.w[l].T);\n    }} \
+             else if l % 2 == 1 {{\n      h = h * exp(m.b[l]);\n    }} else {{\n      \
+             h = softmax(h, -1) + m.b[l];\n    }}\n  }}\n  return h @ m.out.T;\n}}\n\
+             train t {{\n  model M;\n  data train = tokens(\"a.txt\", B, T);\n  \
+             loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));\n  \
+             optimizer AdamW(lr = 1e-2);\n  steps 3;\n}}\n"
+        );
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", &src)));
+        let t = Trainer::from_texts(&m, &["abcdefgh"]).unwrap();
+        let tokens = |a: usize, b: usize| (0..8).map(|i| ((i * a + b) % 8) as f64).collect();
+        let batch = Batch {
+            idx: tokens(3, 1),
+            tgt: tokens(5, 2),
+            mask: None,
+            adv: None,
+        };
+        let options = || RunOptions {
+            batch: Some(&batch),
+            ..RunOptions::new(3, 0)
+        };
+        let mut logs = Vec::new();
+        let run = t.run::<f32>(options(), |l| logs.push(l.clone())).unwrap();
+        let portable = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c_build = t.build_c(&portable).unwrap();
+        let mut native = Vec::new();
+        let c_run = t
+            .run_c(&c_build, options(), |l| native.push(l.clone()))
+            .unwrap();
+        assert_eq!(native, logs, "{c}");
+        assert_eq!(c_run.env.params, run.env.params, "{c}");
+        assert_eq!(c_run.env.states, run.env.states, "{c}");
+    }
+}
