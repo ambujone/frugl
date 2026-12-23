@@ -2175,14 +2175,17 @@ OpenAI's preference files and TRL's:
 {"input": {"messages": [{"role": "user", "content": "2+2?"}]}, "preferred_output": [{"role": "assistant", "content": "4"}], "non_preferred_output": [{"role": "assistant", "content": "22"}]}
 {"chosen": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}], "rejected": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "22"}]}
 {"prompt": [{"role": "user", "content": "2+2?"}], "chosen": [{"role": "assistant", "content": "4"}], "rejected": [{"role": "assistant", "content": "22"}]}
+{"prompt": "2+2?", "chosen": "4", "rejected": "22"}
 ```
 
 In TRL's form `chosen` and `rejected` are whole conversations, or only the
-replies when a `prompt` list comes first. Name the file in `tokens` as you
-would a file of conversations. Each pair takes two rows of a batch:
-row `2i` is the conversation with the chosen reply and row `2i + 1` the one
-with the rejected reply. `batch.mask` counts the replies, so `B` is even and
-the val file holds pairs too.
+replies when a `prompt` comes first. A `prompt` string is the user's
+message, and the replies after it can be plain strings too. Name the file
+in `tokens` as you would a file of conversations. Each pair takes two rows
+of a batch: row `2i` is the conversation with the chosen reply and row
+`2i + 1` the one with the rejected reply. A batch holds whole pairs, so `B`
+is even, and the val file holds pairs too. `batch.mask` marks the tokens of
+each reply.
 
 Start from a LoRA program and add the reference model, the model as it was
 before training. With LoRA that is the same forward pass without the LoRA
@@ -2230,9 +2233,9 @@ The loss is frugl source like the rest of the program, so other preference
 losses take a few lines too. SimPO needs no reference: divide each
 log-probability by the length of its reply,
 `sum(mask, 1).reshape(B / 2, 2)`. ORPO needs no reference either: it adds
-the masked cross-entropy of the chosen rows to a margin of their log-odds. On a tiny model, `crates/frugl-train/tests/pairs.rs` trains the
-loss above from ln 2 to below 0.5 and the C step gives the interpreter's
-losses bit for bit.
+the masked cross-entropy of the chosen rows to a margin of their log-odds.
+On a tiny model the loss above falls from ln 2 to below 0.5, and the C step
+gives the interpreter's losses bit for bit.
 
 ## Serving
 

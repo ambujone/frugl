@@ -4061,6 +4061,51 @@ fn chat_answers_what_a_fine_tune_taught() {
                  every one whole. frugl plan says whether that fits in memory\n";
     assert!(out.contains(whole), "{out}");
 
+    // Training on preference pairs counts pairs, also those that T cuts,
+    // and frugl score says that pairs have no right answers.
+    let pair = |q: &str, good: &str, bad: &str| {
+        format!("{{\"prompt\": \"{q}\", \"chosen\": \"{good}\", \"rejected\": \"{bad}\"}}\n")
+    };
+    let pairs = pair("ping", "pong", "salt") + &pair("sea", &"salt ".repeat(20), "pong");
+    std::fs::write(path("pairs.jsonl"), pairs).unwrap();
+    let paired = src_with(&prog, "paired", "train.jsonl", "pairs.jsonl");
+    let paired = src_with(&paired, "paired", "val.jsonl", "pairs.jsonl");
+    let run = frugl(&[
+        "train",
+        &paired,
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &tk,
+        "--steps",
+        "1",
+        "--save",
+        &path("paired.ck"),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        out.contains(", 2 preference pairs, 208 tokens with 39 in replies"),
+        "{out}"
+    );
+    let cut = "pairs.jsonl: 1 of 2 preference pairs are longer than T + 1 = 65 tokens \
+               and are cut there (lines 2)\n";
+    assert!(out.contains(cut), "{out}");
+    let run = frugl(&[
+        "score",
+        &paired,
+        "--load",
+        &path("paired.ck"),
+        "--tokenizer",
+        &tk,
+    ]);
+    assert!(!run.status.success(), "{run:?}");
+    let err = String::from_utf8(run.stderr).unwrap();
+    let want = "pairs.jsonl holds preference pairs and no questions with right answers. Look \
+                at `val` in what `frugl train` prints: step 0 is the model before training\n";
+    assert!(err.ends_with(want), "{err}");
+
     // The error names the line, counting the blank one.
     let bad = format!(
         "{}\n\n{{\"messages\": 3}}\n",
