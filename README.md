@@ -97,20 +97,15 @@ score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
 
 **$0 for a million receipts with your own AI and about $9,000 with Claude Opus.** Your
 data stays with you. [See the test](https://ambujone.github.io/frugl/receipts.html).
-This runs a small model on your computer behind OpenAI's API. The first run downloads
-269 MB:
+This runs a small model on your computer behind OpenAI's API at
+`http://127.0.0.1:8080/v1`. The first run downloads 269 MB:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="any")
-```
-
-To serve a model that you trained [give its files](docs/guide.md#serving). You can also
+The guide has [the Python lines and how to serve a model that you
+trained](docs/guide.md#serving). You can also
 [run it in Ollama](docs/guide.md#use-your-model-in-ollama).
 
 ### See if a model fits before you train it
@@ -165,9 +160,8 @@ was right. This tiny AI knows only the questions in your file. For questions in 
 words ask your agent to teach a small open model.
 
 It can also learn to sort your support tickets or pull the fields out of your
-receipts from a table with examples. Then your agent tests it on rows that it never
-saw. It shows you how many are right and how many you get right by always giving the
-most common answer.
+receipts. Then your agent [tests it on rows that it never
+saw](docs/guide.md#from-a-data-file-to-a-model).
 
 The training sends your data nowhere, but the company behind your agent gets what the
 agent reads.
@@ -286,9 +280,8 @@ echo "Where should I go on holiday?" |
 Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
-On an M4 MacBook Air the training took 48 seconds plus 14 seconds of compiling
-the first time. On a free 4-CPU Kaggle machine it took 9 to 14 minutes. With
-an NVIDIA GPU and `nvcc` add `--backend cuda` to the `train` and `chat` lines.
+With an NVIDIA GPU and `nvcc` add `--backend cuda` to the `train` and `chat` lines.
+The guide has [the times](docs/guide.md#the-quick-start-in-detail).
 
 **4. Run it in Ollama.** This writes your model as one GGUF file that
 [Ollama](https://ollama.com/download) can run:
