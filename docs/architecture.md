@@ -75,7 +75,8 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
   the same bits as in the interpreter.
 - `frugl-kernels`: runs a Kernel IR program on the CPU without a C compiler,
   with kernels that are compiled with frugl. It gives the same bits as the
-  interpreter and as the C with the portable GEMM.
+  interpreter and as the C with the portable GEMM. It can also call the
+  `cblas_sgemm` of a library, which adds in its own order.
 - `frugl-codegen-metal`: the Metal backend for Apple silicon. It runs the
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.
