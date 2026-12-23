@@ -816,6 +816,23 @@ fn column_sums_of_fused_values_read_memory_in_order() {
     assert!(l.passes[1].stores[0].accumulate);
 }
 
+/// With several kept axes such a sum stays a parallel loop over its outputs,
+/// which the C backend computes side by side.
+#[test]
+fn sums_of_fused_planes_stay_parallel() {
+    let g = text::parse(
+        "input x: f32[4,3,5]\n%x = input(x) : f32[4,3,5]\n%m = mul(%x, %x) : f32[4,3,5]\n\
+         %s = reduce_sum(%m, axes=[0]) : f32[3,5]\noutput s = %s\n",
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        panic!("a loop kernel")
+    };
+    assert_eq!(l.outer, [3, 5]);
+    assert!(l.parallel);
+}
+
 fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
