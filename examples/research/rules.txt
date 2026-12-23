@@ -1,0 +1,13 @@
+# What an agent may not change in a sealed run of examples/research.
+# frugl train PROGRAM --sealed examples/research/rules.txt
+train    ../tiny/rhymes.txt
+val      ../tiny/rhymes_val.txt
+# Never read, not even to score. A person scores the final model on it.
+test     test.txt
+# The score is the mean cross entropy over the 30 letters.
+classes  30
+eval_batches 4
+steps    200
+params   40_000
+flops    5e9
+seed     0
