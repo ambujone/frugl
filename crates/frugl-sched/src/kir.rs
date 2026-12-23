@@ -287,7 +287,7 @@ pub struct Matrix {
     pub buf: BufferId,
     /// The dtype of the buffer's elements: f32, or bf16, q8 or q4 for a `B`
     /// that is a param stored so. Its elements widen to f32 as loads do. With
-    /// [`Gemm::factors`] both operands are f16.
+    /// [`Gemm::factors`] one or both operands are f16.
     pub dtype: DType,
     pub offset: usize,
     pub ld: usize,
@@ -299,9 +299,9 @@ pub struct Matrix {
 /// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
 /// `B` may be bf16, q8 or q4. The products and sums are f32.
 ///
-/// With `factors`, both operands are f16 and hold values times scales that
-/// kernels compute when the step runs. The kernel before the GEMM that stores
-/// `factors` makes up for both scales there.
+/// With `factors`, one or both operands are f16 and hold values times scales
+/// that kernels compute when the step runs. A kernel before the GEMM stores
+/// `factors` and makes up for the scales there.
 ///
 /// With `pick`, `B` holds a table of matrices and each batch reads the one
 /// its index picks, as the experts of a mixture-of-experts layer are read.

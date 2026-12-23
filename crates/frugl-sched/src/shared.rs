@@ -1,0 +1,225 @@
+//! One f16 value of each activation that frozen weights multiply, for
+//! [`Target::Cuda`](crate::Target::Cuda).
+//!
+//! A training step rounds what frozen weights in bf16, f16 or q4 multiply
+//! to f16 for the tensor cores of the GPU. Each such GEMM did that for
+//! itself: it read the activation once to find its largest magnitude and
+//! once to round it. The query, key and value of a layer multiply the same
+//! value, and so do the matrices that LoRA adds to them. [`share`] rounds
+//! the activation once, right after the kernel that computes it, and every
+//! matmul that multiplies it reads that copy. The backward pass then keeps
+//! half the bytes. A value that a loop of the backward pass reads is left
+//! alone, since it would be kept in f32 as well.
+//!
+//! The copy holds the value times a scale of its own, as a gradient has in
+//! [`half`](crate::half). So no value is too large for f16, and a value
+//! whose largest magnitude is small keeps its bits too.
+//!
+//! Which GEMMs read f16 depends on the values they multiply and not on the
+//! kernels around them. So a plan that computes an activation again gets the
+//! same bits.
+
+use crate::half::{GEMV_ROWS, copy, factors, stored, temp};
+use crate::schedule::is_view;
+use crate::{BufKind, BufferId, Gemm, Kernel, KernelBody, KernelProgram};
+use frugl_ir::{DType, Graph, NodeId, Op, Phase};
+use std::collections::{HashMap, HashSet};
+
+/// Stores the activations that frozen weights multiply in f16 after the loop
+/// that computes them, and lets the GEMMs read them there. `p` is the program of
+/// `g`. A program without a backward pass keeps its f32 values: the
+/// held-out loss is computed in f32.
+pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
+    if !g.nodes.iter().any(|n| n.origin.phase == Phase::Backward) {
+        return;
+    }
+    let values = Values::of(g);
+    if values.shared.is_empty() {
+        return;
+    }
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); p.buffers.len()];
+    let mut writers = readers.clone();
+    for (i, k) in p.kernels.iter().enumerate() {
+        k.reads().iter().for_each(|b| readers[b.index()].push(i));
+        k.writes().iter().for_each(|b| writers[b.index()].push(i));
+    }
+    // The kernels to run after each one.
+    let mut after: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len()];
+    for b in (0..p.buffers.len()).map(|b| BufferId(b as u32)) {
+        let &[maker] = &writers[b.index()][..] else {
+            continue;
+        };
+        if p.buffer(b).dtype != DType::F32 || !makes(p, maker, b) {
+            continue;
+        }
+        // The GEMMs that read it in f16, and the operand of each.
+        let gemms: Vec<(usize, usize)> = (readers[b.index()].iter())
+            .filter_map(|&i| {
+                let KernelBody::Gemm(m) = &p.kernels[i].body else {
+                    return None;
+                };
+                let o = (0..2).find(|&o| [&m.a, &m.b][o].buf == b)?;
+                (values.multiplied(g, &p.kernels[i].nodes) && fits(p, m, o)).then_some((i, o))
+            })
+            .collect();
+        if gemms.is_empty() {
+            continue;
+        }
+        let x = p.buffer(b).clone();
+        let origin = p.kernels[maker].origin.clone();
+        let half = temp(
+            p,
+            format!("{} in f16", x.name),
+            DType::F16,
+            x.elems,
+            &origin,
+        );
+        let (scale, kernels) = copy(p, b, half, Some(Some(maker)), &origin);
+        after[maker].extend(kernels);
+        let mut made: Vec<([f32; 2], BufferId)> = Vec::new();
+        for (i, o) in gemms {
+            let KernelBody::Gemm(m) = &mut p.kernels[i].body else {
+                unreachable!("kernel {i} is a GEMM")
+            };
+            let operand = if o == 0 { &mut m.a } else { &mut m.b };
+            (operand.buf, operand.dtype) = (half, DType::F16);
+            let by = [m.alpha, m.beta];
+            let known = made.iter().find(|(k, _)| *k == by).map(|k| k.1);
+            let f = known.unwrap_or_else(|| {
+                let name = format!("factors of {}", x.name);
+                let (f, store) = factors(p, name, ([scale, None], by), &origin);
+                after[maker].push(store);
+                made.push((by, f));
+                f
+            });
+            if let KernelBody::Gemm(m) = &mut p.kernels[i].body {
+                m.factors = Some(f);
+            }
+        }
+    }
+    let kernels = std::mem::take(&mut p.kernels);
+    for (k, after) in kernels.into_iter().zip(after) {
+        p.kernels.push(k);
+        p.kernels.extend(after);
+    }
+}
+
+/// The values of a graph that frozen weights multiply.
+struct Values {
+    /// A number for each node, the same for a node and a copy that computes
+    /// its value again.
+    number: Vec<usize>,
+    /// The numbers of the values that frozen weights and another matmul
+    /// multiply and that the backward pass reads in matmuls only.
+    shared: HashSet<usize>,
+}
+
+impl Values {
+    fn of(g: &Graph) -> Values {
+        let mut known = HashMap::new();
+        let mut number: Vec<usize> = Vec::with_capacity(g.nodes.len());
+        for n in &g.nodes {
+            let args: Vec<usize> = n.args.iter().map(|a| number[a.index()]).collect();
+            let next = known.len();
+            number.push(
+                *known
+                    .entry(format!("{:?} {:?} {args:?}", n.op, n.ty))
+                    .or_insert(next),
+            );
+        }
+        let mut shared: HashSet<usize> = by_frozen(g).map(|x| number[x]).collect();
+        // A copy for one matmul saves nothing.
+        let mut matmuls = vec![0; known.len()];
+        for n in g
+            .nodes
+            .iter()
+            .filter(|n| n.origin.phase != Phase::Recompute)
+        {
+            if matches!(n.op, Op::MatMul { .. }) {
+                n.args
+                    .iter()
+                    .for_each(|a| matmuls[number[root(g, *a)]] += 1);
+            }
+        }
+        shared.retain(|&x| matmuls[x] > 1);
+        // One that a loop of the backward pass reads too stays in f32 until
+        // then, so a copy would take more memory.
+        let loops = (g.nodes.iter())
+            .filter(|n| n.origin.phase == Phase::Backward && !is_view(&n.op))
+            .filter(|n| !matches!(n.op, Op::MatMul { .. }));
+        for a in loops.flat_map(|n| &n.args) {
+            shared.remove(&number[root(g, *a)]);
+        }
+        Values { number, shared }
+    }
+
+    /// True if one of `nodes` is a matmul of a value that frozen weights
+    /// multiply.
+    fn multiplied(&self, g: &Graph, nodes: &[NodeId]) -> bool {
+        let shared = |a: &NodeId| self.shared.contains(&self.number[root(g, *a)]);
+        (nodes.iter().map(|&n| g.node(n)))
+            .any(|n| matches!(n.op, Op::MatMul { .. }) && n.args.iter().any(shared))
+    }
+}
+
+/// The values of the forward pass that [`share`] may store in f16, as node
+/// indices.
+pub fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
+    (g.nodes.iter())
+        .filter(|n| matches!(n.op, Op::MatMul { .. }) && n.origin.phase == Phase::Forward)
+        .filter(|n| frozen(g, n.args[1]))
+        .map(|n| root(g, n.args[0]))
+}
+
+/// The node that `n` is a view of.
+fn root(g: &Graph, n: NodeId) -> usize {
+    let mut i = n.index();
+    while is_view(&g.nodes[i].op) {
+        i = g.nodes[i].args[0].index();
+    }
+    i
+}
+
+/// True if `n` reads a param that a CUDA step multiplies by in f16 as it is
+/// stored. One in q8 is widened to f32.
+fn frozen(g: &Graph, n: NodeId) -> bool {
+    let mut n = &g.nodes[root(g, n)];
+    if n.op == Op::Cast {
+        n = &g.nodes[root(g, n.args[0])];
+    }
+    matches!(n.op, Op::Param(_)) && narrow(n.ty.dtype)
+}
+
+fn narrow(d: DType) -> bool {
+    matches!(d, DType::F16 | DType::BF16 | DType::Q4)
+}
+
+/// True if `m` can read its operand `o` in f16: it is a cuBLAS call and its
+/// other operand is frozen weights or no larger, as a matrix of LoRA is. That
+/// one is rounded to f16 for this GEMM alone.
+fn fits(p: &KernelProgram, m: &Gemm, o: usize) -> bool {
+    let (x, other) = if o == 0 { (&m.a, &m.b) } else { (&m.b, &m.a) };
+    let elems = |o: usize| stored(m)[o].iter().product::<usize>();
+    let weights = o == 0 && narrow(other.dtype) && p.buffer(other.buf).kind == BufKind::Param;
+    (m.batch == 1 && m.m > GEMV_ROWS)
+        && (m.pick.is_none() && m.factors.is_none() && m.limits().next().is_none())
+        && (x.buf != other.buf && x.buf != m.c.buf)
+        && (weights || other.dtype == DType::F32 && elems(1 - o) <= elems(o))
+}
+
+/// True if kernel `k` is a loop of the forward pass, or of one that computes
+/// it again, that stores each element of temp `b` once.
+fn makes(p: &KernelProgram, k: usize, b: BufferId) -> bool {
+    let k = &p.kernels[k];
+    let KernelBody::Loop(l) = &k.body else {
+        return false;
+    };
+    p.buffer(b).kind == BufKind::Temp
+        && matches!(k.origin.phase, Phase::Forward | Phase::Recompute)
+        && k.reads().binary_search(&b).is_err()
+        && l.ordered == 0
+        && l.passes.iter().all(|pass| {
+            let mut to = pass.stores.iter().filter(|s| s.access.buf == b);
+            to.all(|s| pass.limit.is_none() && !s.accumulate && s.access.index.is_none())
+        })
+}

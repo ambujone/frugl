@@ -8,6 +8,7 @@ use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
+use crate::shared::share;
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
     TensorType, UnaryOp, contiguous_strides, dropout,
@@ -745,6 +746,9 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     s.updates();
     if target.gpu() {
         drop_copies(&mut s.p);
+    }
+    if target.cuda() {
+        share(&mut s.p, g);
     }
     s.p.check_size().map_err(SchedError)?;
     Ok(s.p)

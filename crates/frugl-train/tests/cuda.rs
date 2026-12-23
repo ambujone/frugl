@@ -1026,21 +1026,16 @@ fn lower_precision_steps_are_close_to_c() {
     }
 }
 
-/// LoRA on the tiny program with every other param frozen and stored in
-/// bf16 or f16, or in q8 or q4 as QLoRA trains, stays close to the
-/// interpreter and to C for 50 steps and an evaluation. Its GEMMs widen
-/// the frozen weights for cuBLAS, which reads those in f16 as they are.
-/// Those of bf16, f16 and q4 weights round the step's activations to f16.
-#[test]
-fn narrow_frozen_params_train_as_in_c() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
-        return;
-    }
+/// The tiny program with a LoRA on the matmul of the queries, keys and
+/// values and with every other param frozen.
+fn tiny_lora(rank: usize) -> String {
+    let params = format!(
+        "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, {rank}, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, {rank}] = zeros;\n"
+    );
     let lora = [
         (
             "  param lnf_b:  f32[C]          = zeros;\n",
-            "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, 4] = zeros;\n",
+            params.as_str(),
         ),
         (
             "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
@@ -1053,7 +1048,21 @@ fn narrow_frozen_params_train_as_in_c() {
         assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
-    let m = frugl_front::compile(&src).unwrap();
+    src
+}
+
+/// LoRA on the tiny program with every other param frozen and stored in
+/// bf16 or f16, or in q8 or q4 as QLoRA trains, stays close to the
+/// interpreter and to C for 50 steps and an evaluation. Its GEMMs widen
+/// the frozen weights for cuBLAS, which reads those in f16 as they are.
+/// Those of bf16, f16 and q4 weights round the step's activations to f16.
+#[test]
+fn narrow_frozen_params_train_as_in_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let m = frugl_front::compile(&tiny_lora(4)).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
         let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
@@ -1068,6 +1077,59 @@ fn narrow_frozen_params_train_as_in_c() {
         eprintln!(
             "{weights:?}, 50 steps: largest loss error {a:.1e} against the interpreter, {b:.1e} against C"
         );
+    }
+}
+
+/// What frozen weights multiply can be small or large. A LoRA step trains
+/// the same then, as in C.
+#[test]
+fn a_lora_trains_on_small_and_large_activations() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let src = tiny_lora(4);
+    let from = "linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T";
+    let to = "(linear(sized(h), m.qkv_w[l], m.qkv_b[l] * SIZE) + (sized(h) @ m.lora_down[l].T) @ m.lora_up[l].T) * (1.0 / SIZE)";
+    assert!(src.contains(from));
+    let src = src.replacen(from, to, 1);
+    for (size, weights) in [("0.00000001", Weights::F16), ("100000000.0", Weights::Q4)] {
+        let sized = format!(
+            "const SIZE = {size};\nfn sized[..S](h: f32[..S]) -> f32[..S] {{\n  return h * SIZE * exp(h * 0.01);\n}}\n"
+        );
+        let m = frugl_front::compile(&(sized + &src)).unwrap();
+        let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let o = RunOptions::new(5, 1);
+        let what = format!("activations times {size} with {weights:?} weights");
+        close(&what, &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
+    }
+}
+
+/// The smallest plan of a LoRA step computes activations again and stores
+/// those that frozen weights multiply in f16, as the plan that keeps them
+/// does. Both give the same bits.
+#[test]
+fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let m = frugl_front::compile(&tiny_lora(12)).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    for weights in [Weights::Bf16, Weights::F16, Weights::Q4] {
+        let new = || {
+            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            t.allow = Allow::default();
+            t
+        };
+        let (mut base, mut least) = (new(), new());
+        base.fit_for(None, Target::Cuda).unwrap();
+        let budget = smallest(&least, Target::Cuda);
+        let f = least.fit_for(Some(budget), Target::Cuda).unwrap();
+        assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+        let o = RunOptions::new(30, 1);
+        same(&cuda(&base, &o), &cuda(&least, &o));
     }
 }
 
