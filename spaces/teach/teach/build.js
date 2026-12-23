@@ -63,7 +63,7 @@
     $("said").textContent = kind === "raw" ? words.slice(0, 9).join(" ") + (words.length > 9 ? " ..." : "") || "..." : pretty(text);
   }
   function chat(on, asked) { $("chat").hidden = !on; if (asked !== undefined) $("asked").textContent = asked; }
-  function quiet() { for (const x of row) x.hidden = true; $("talk").hidden = true; $("tell").hidden = true; }
+  function quiet() { for (const x of row) x.hidden = true; $("talk").hidden = true; $("tell").hidden = true; $("see").hidden = true; }
   // Shows up to three buttons and gives the number of the one that is pressed. A label can come with something to do, then the buttons stay.
   function offer(...labels) {
     const key = document.activeElement === document.body || document.activeElement?.closest("#stage");
@@ -97,7 +97,10 @@
     $("chips").replaceChildren(...chips.slice(0, 9).map((q) => Object.assign(document.createElement("button"), { type: "button", className: "chip", textContent: q, onclick: () => ask(q) })));
     $("chips").scrollLeft = 0;
     $("talk").hidden = false;
+    // The way to the code comes when the reader has taught it something.
+    $("see").hidden = !!person.owner || !facts().length;
   }
+  $("see").onclick = () => seeCode("teach", person.facts);
   let asked = 0;
   async function ask(q) {
     const text = Talk.tidy(q).slice(0, 200), me = ++asked;

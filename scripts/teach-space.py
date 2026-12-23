@@ -15,7 +15,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCS, SPACE = ROOT / "docs", ROOT / "spaces/teach"
 
-COPIES = ["favicon.svg", "memory/shape.js", "teach/build.css", "teach/build.js", "teach/dots.js", "teach/talk.js"]
+COPIES = ["code.css", "code.js", "favicon.svg", "memory/shape.js", "teach/build.css", "teach/build.js", "teach/dots.js",
+          "teach/talk.js"]
 
 
 def program(steps):
