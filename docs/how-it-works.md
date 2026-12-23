@@ -187,7 +187,7 @@ gradients are
 `x` is `softmax_bwd(softmax(x), u) * d` and for `d` it is the sum of
 `u * (softmax(x) - onehot(t))` over the classes.
 
-The derivative of `sqrt` at 0 is 0. AdamW divides by `sqrt(v) + eps` and `v` is
+frugl takes the derivative of `sqrt` at 0 as 0. AdamW divides by `sqrt(v) + eps` and `v` is
 0 for a value whose gradients were all 0, such as a padding row of an
 embedding. The chain rule would multiply infinity by 0 there. With 0 the
 gradient through the step is finite and exact: the first step is
