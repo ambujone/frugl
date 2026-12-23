@@ -790,6 +790,38 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_k(int half, int q, const uint8_t *b, con
     }
 }
 
+/* frugl_cuda_widen_k for a B in q4 to f16 at its own scale, whose rows are
+ * whole blocks of FRUGL_QBLOCK values. One thread widens a block: it loads
+ * the codes and the scale once and stores 8 values at a time. */
+FRUGL_CUDA_KERNEL void frugl_cuda_widen_q4_k(const uint8_t *b, const uint16_t *s, long first,
+                                             long ld, frugl_u4 *w, int rows, int cols)
+{
+    unsigned t = blockIdx.x * blockDim.x + threadIdx.x, each = (unsigned)cols / FRUGL_QBLOCK;
+    if (t < (unsigned)rows * each) {
+        long at = first / FRUGL_QBLOCK + frugl_cuda_at(t, each, ld / FRUGL_QBLOCK);
+        frugl_u4 c = frugl_load_u4((const uint16_t *)(b + at * (FRUGL_QBLOCK / 2)));
+        uint32_t words[4];
+        float scale = frugl_bf16_load(s[at]);
+        int i, j;
+        words[0] = c.x, words[1] = c.y, words[2] = c.z, words[3] = c.w;
+        /* Value j is in the low half of byte j and value j + 16 in the high
+         * half, so 8 values come from two words. */
+        FRUGL_UNROLL_ALL
+        for (i = 0; i < 4; i++) {
+            uint32_t v[4];
+            FRUGL_UNROLL_ALL
+            for (j = 0; j < 4; j++) {
+                uint32_t two = words[i % 2 * 2 + j / 2] >> (j % 2 * 16 + i / 2 * 4);
+                float lo = (float)((int)(two & 15) - 8) * scale;
+                float hi = (float)((int)(two >> 8 & 15) - 8) * scale;
+                v[j] = frugl_cuda_to_f16(lo) | (uint32_t)frugl_cuda_to_f16(hi) << 16;
+            }
+            c.x = v[0], c.y = v[1], c.z = v[2], c.w = v[3];
+            w[(long)t * 4 + i] = c;
+        }
+    }
+}
+
 /* Raises *most to the bits of the largest magnitude of `rows` rows of
  * `cols` values of a, `ld` values apart. */
 FRUGL_CUDA_KERNEL void frugl_cuda_top_k(const float *a, long ld, unsigned rows, unsigned cols,
@@ -893,6 +925,22 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
 }
 #endif
 
+/* Launches the kernel that widens `rows` rows of a B as frugl_cuda_widen_k
+ * does. */
+static inline void frugl_cuda_widen(frugl_cuda_model *m, int half, int q, const uint8_t *b,
+                                    const uint16_t *s, long first, long ld, void *w, int rows,
+                                    int cols, const frugl_cuda_factors *f)
+{
+    unsigned values = (unsigned)rows * (unsigned)cols;
+    if (half == 1 && q == 2 && cols % FRUGL_QBLOCK == 0)
+        FRUGL_LAUNCH(m, frugl_cuda_widen_q4_k, (values / FRUGL_QBLOCK + 255) / 256, 256, 1,
+                     (b, s, first, ld, (frugl_u4 *)w, rows, cols));
+    else
+        FRUGL_LAUNCH(m, frugl_cuda_widen_k, (values + 255) / 256, 256, 1,
+                     (half, q, b, s, first, ld, w, rows, cols, f, (int *)m->dev));
+    frugl_cuda_check(m);
+}
+
 /* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1), q4 (q = 2) or, to
  * round it to f16, f32 (q = 3), for a GEMM that no GEMV kernel takes: a C
  * of many rows, or a q8 or q4 B as stored. B's first element is at byte
@@ -946,15 +994,11 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
         }
         for (r = 0; r < rows; r += step) {
             int nr = rows - r < step ? rows - r : step;
-            unsigned threads = (unsigned)nr * (unsigned)cols;
             /* The rows of op(A) that a slice of B as stored multiplies, and
              * the columns of C that one of a transposed B gives. */
             long ra = tb ? 0 : r, rc = tb ? r : 0;
             int nn = tb ? nr : n, nk = tb ? k : nr;
-            FRUGL_LAUNCH(m, frugl_cuda_widen_k, (threads + 255) / 256, 256, 1,
-                         (half, q, pb, ps, p * sb + (long)r * ldb, ldb, w, nr, cols, f,
-                          (int *)m->dev));
-            frugl_cuda_check(m);
+            frugl_cuda_widen(m, half, q, pb, ps, p * sb + (long)r * ldb, ldb, w, nr, cols, f);
             if (half) {
                 const uint16_t *hr = ha + (ta ? ra * acols : ra), *hb = (const uint16_t *)w;
                 frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, hr, acols, hb, cols,
@@ -1057,10 +1101,8 @@ static inline void frugl_cuda_gemm_stored_a(frugl_cuda_model *m, int q, int ta, 
     for (r = 0; r < rows; r += step) {
         int nr = rows - r < step ? rows - r : step;
         long ra = tb ? 0 : r, rc = tb ? r : 0;
-        FRUGL_LAUNCH(m, frugl_cuda_widen_k, ((unsigned)nr * (unsigned)cols + 255) / 256, 256, 1,
-                     (q == 3 ? 2 : 1, q, pb, (const uint16_t *)(m->dev + s), (long)r * ldb, ldb, w,
-                      nr, cols, f, (int *)m->dev));
-        frugl_cuda_check(m);
+        frugl_cuda_widen(m, q == 3 ? 2 : 1, q, pb, (const uint16_t *)(m->dev + s), (long)r * ldb,
+                         ldb, w, nr, cols, f);
         frugl_cuda_hgemm(m, ta, tb, mm, tb ? nr : n, tb ? k : nr, factors,
                          pa + (ta ? ra * lda : ra), lda, (const uint16_t *)w, cols,
                          ra ? &f->one : factors + 1, pc + rc, ldc);
