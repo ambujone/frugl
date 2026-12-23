@@ -417,6 +417,7 @@ mod tests {
         let is = |dir: &Path, files: [&str; 2]| Ok((dir.join(files[0]), dir.join(files[1])));
         assert_eq!(find(&[&old, &new], 13000, 75), is(&new, CUDA13));
         assert_eq!(find(&[&old, &new], 12080, 75), is(&old, CUDA12));
+        assert_eq!(find(&[&old, &new], 12000, 75), is(&old, CUDA12));
         assert_eq!(find(&[&old, &new], 13000, 60), is(&old, CUDA12));
         assert_eq!(find(&[&old], 13000, 75), is(&old, CUDA12));
         let split = Ok((nvrtc.join(CUDA12[0]), cublas.join(CUDA12[1])));
