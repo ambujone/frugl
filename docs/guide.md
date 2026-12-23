@@ -294,7 +294,7 @@ leave those lines out.
 | `content` as a list of text parts | write the text as one string |
 | images | leave the conversation out |
 | `tools`, `tool_calls` or the role `tool` | leave the conversation out, as `frugl score` cannot compare such replies |
-| `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies |
+| `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies, or [train on the pairs with DPO](#training-on-preferences-dpo) |
 
 If an OpenAI model wrote replies in your file check
 [OpenAI's terms](https://openai.com/policies/) first. They say what you may use its
@@ -2164,6 +2164,75 @@ says whether a step and its replies fit in memory. A task where the model
 never gets a reward right, or always does, ties every group and teaches
 nothing, so check the base model first with `frugl sample --prompts` and
 your reward.
+
+## Training on preferences (DPO)
+
+DPO teaches a model which of two replies people prefer. Each line of the
+data holds a prompt, a chosen reply and a rejected reply. frugl reads
+OpenAI's preference files and TRL's:
+
+```
+{"input": {"messages": [{"role": "user", "content": "2+2?"}]}, "preferred_output": [{"role": "assistant", "content": "4"}], "non_preferred_output": [{"role": "assistant", "content": "22"}]}
+{"chosen": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}], "rejected": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "22"}]}
+{"prompt": [{"role": "user", "content": "2+2?"}], "chosen": [{"role": "assistant", "content": "4"}], "rejected": [{"role": "assistant", "content": "22"}]}
+```
+
+In TRL's form `chosen` and `rejected` are whole conversations, or only the
+replies when a `prompt` list comes first. Name the file in `tokens` as you
+would a file of conversations. Each pair takes two rows of a batch:
+row `2i` is the conversation with the chosen reply and row `2i + 1` the one
+with the rejected reply. `batch.mask` counts the replies, so `B` is even and
+the val file holds pairs too.
+
+Start from a LoRA program and add the reference model, the model as it was
+before training. With LoRA that is the same forward pass without the LoRA
+updates, which this line copies into a function `reference`:
+
+```
+frugl new HuggingFaceTB/SmolLM2-135M-Instruct --chat --lora 16 -o dpo.frugl
+sed -e '/^fn forward/,/^}/!d' -e 's/fn forward/fn reference/' -e 's/ + lora([^)]*)//g' dpo.frugl > reference.frugl
+cat reference.frugl >> dpo.frugl
+```
+
+Then add the loss and use it in the `train` block in place of the one that
+`frugl new` wrote:
+
+```
+const BETA = 0.1;
+
+fn softplus[..S](x: f32[..S]) -> f32[..S] {
+  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+}
+
+// The log-probability of the reply of each row, as [pairs, chosen or rejected].
+fn replies(logits: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -> f32[B / 2, 2] {
+  return (-sum(cross_entropy(logits, tgt) * mask, 1)).reshape(B / 2, 2);
+}
+
+fn dpo(m: Llama, idx: i32[B, T], tgt: i32[B, T], mask: f32[B, T]) -> f32 {
+  let d = replies(forward(m, idx), tgt, mask) - replies(reference(m, idx), tgt, mask);
+  return mean(softplus(BETA * (d[:, 1] - d[:, 0])));   // -log sigmoid of the margin
+}
+```
+
+```
+  loss      dpo(model, batch.idx, batch.tgt, batch.mask);
+```
+
+Write the model's name from the program in place of `Llama`. Before the
+first step LoRA adds nothing, so every margin is 0 and the loss is ln 2,
+0.6931. It falls as the model gives the chosen replies more of its
+probability than the reference does. `eval` reports the same loss on the val
+pairs. `frugl chat` and `frugl serve` then run the trained model as after any
+LoRA fine-tune.
+
+The loss is frugl source like the rest of the program, so other preference
+losses take a few lines too. SimPO needs no reference: divide each
+log-probability by the length of its reply,
+`sum(mask, 1).reshape(B / 2, 2)`. ORPO needs no reference either: it adds
+the masked cross-entropy of the chosen rows to a margin of their log-odds. On a tiny model, `crates/frugl-train/tests/pairs.rs` trains the
+loss above from ln 2 to below 0.5 and the C step gives the interpreter's
+losses bit for bit.
 
 ## Serving
 
