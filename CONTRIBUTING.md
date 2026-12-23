@@ -50,13 +50,21 @@ the tests of all binaries in parallel. `cargo nextest run --workspace` does
 that locally too if you have it installed.
 
 `FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or
-OpenBLAS on Linux (`libopenblas-dev`) fail instead of skipping when the
+OpenBLAS or NVRTC on Linux (`libopenblas-dev` and the command below) fail instead of skipping when the
 tool is missing. The Metal tests run only on macOS. CI runs them for a pull
 request that changes code they depend on and every night. On Windows the C compiler
 is `x86_64-w64-mingw32-clang` from
 [llvm-mingw](docs/guide.md#windows). The CUDA tests
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
+
+One test compiles kernels with NVRTC, which needs no GPU either. This installs
+NVRTC, a download of 90 MB:
+
+```
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cuda-nvrtc-cu12
+```
 
 `cargo run --release -p frugl-train --example step_times -- tune.frugl` times
 a training step on a Mac and each kind of kernel in it. It needs no weights and
