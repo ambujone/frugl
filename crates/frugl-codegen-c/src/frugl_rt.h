@@ -480,7 +480,9 @@ typedef struct {
  * thread waits, which leaves the core to its other thread and makes a
  * poll long enough that FRUGL_SPIN of them outlast the serial kernels
  * between two jobs of a sampler's step. Without it the workers slept
- * there and each job waited for them to wake. */
+ * there and each job waited for them to wake. A pool with more threads
+ * than CPUs does not pause: a thread that polls there keeps a CPU from
+ * one that has work, so it should sleep soon. */
 #if defined(__x86_64__) || defined(__i386__)
 #define FRUGL_PAUSE() __builtin_ia32_pause()
 #else
@@ -498,6 +500,7 @@ typedef struct {
     pthread_cond_t wake, done;
     int threads; /* the caller included, 0 before the first job */
     int stop;
+    int pause;    /* whether a poll pauses: each thread has a CPU */
     int sleeping; /* workers waiting on `wake` */
     int err;      /* the first index error of the job */
     unsigned long long next;
@@ -507,6 +510,16 @@ typedef struct {
     ptrdiff_t count, blocks;
     pthread_t tid[FRUGL_MAX_THREADS];
 } frugl_pool;
+
+/* The CPUs that are online. */
+static inline long frugl_cpus(void)
+{
+#if defined(_WIN32)
+    return pthread_num_processors_np();
+#else
+    return sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
 
 static inline int frugl_default_threads(void)
 {
@@ -528,13 +541,8 @@ static inline int frugl_default_threads(void)
             n = v;
     }
 #endif
-#if defined(_WIN32)
     if (n <= 0)
-        n = pthread_num_processors_np();
-#else
-    if (n <= 0)
-        n = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
+        n = frugl_cpus();
     return n < 1 ? 1 : n > FRUGL_MAX_THREADS ? FRUGL_MAX_THREADS : (int)n;
 }
 
@@ -575,7 +583,8 @@ static inline void *frugl_worker_main(void *arg)
             job = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE) >> 32;
             if (job != seen)
                 break;
-            FRUGL_PAUSE();
+            if (p->pause)
+                FRUGL_PAUSE();
         }
         if (job == seen) {
             pthread_mutex_lock(&p->mu);
@@ -619,6 +628,7 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, p
         FRUGL_CBLAS_ONE_THREAD();
 #endif
         p->threads = 1;
+        p->pause = want <= frugl_cpus();
         for (i = 1; i < want; i++) {
             if (pthread_create(&p->tid[i], NULL, frugl_worker_main, p) != 0)
                 break;
@@ -645,7 +655,8 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, p
     for (spin = 0; spin < FRUGL_SPIN; spin++) {
         if (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) == p->blocks)
             break;
-        FRUGL_PAUSE();
+        if (p->pause)
+            FRUGL_PAUSE();
     }
     if (spin == FRUGL_SPIN) {
         pthread_mutex_lock(&p->mu);
