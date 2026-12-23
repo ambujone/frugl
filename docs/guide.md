@@ -1710,6 +1710,55 @@ of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
 weights they were within 1e-7. Not checked yet: the files in vLLM or
 llama.cpp.
 
+### Several adapters in one step
+
+[examples/adapters/adapters.frugl](../examples/adapters/adapters.frugl)
+trains four LoRA adapters of SmolLM2-135M at the same time, such as one for
+each customer or four settings to compare. Each has its own text and its own
+learning rate. It ends with the params that it gets when it trains alone from
+the same start on the same rows in the same order. An adapter whose params grow
+to infinity does not change the others. A
+[test](../crates/frugl-train/tests/adapters.rs) checks both bit for bit with
+the portable GEMM.
+
+Put `model.safetensors`, `config.json` and `tokenizer.json` of
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) and one text
+for each adapter in `examples/adapters`. Then in that folder:
+
+```
+pip install numpy safetensors
+for k in a b c d; do frugl encode $k.txt --tokenizer tokenizer.json -o $k.bin; done
+python3 adapters.py pack a.bin b.bin c.bin d.bin
+frugl train adapters.frugl --save learned.safetensors
+python3 adapters.py split learned.safetensors
+```
+
+Each text needs more than 1280 tokens. The longest one sets the number of rows
+and the rows of a shorter one repeat, so all adapters train to the end.
+
+`split` writes `adapter-0.safetensors` for `a.txt`, `adapter-1.safetensors`
+for `b.txt` and so on. The program that `frugl new` writes for one adapter
+reads each of them:
+
+```
+frugl new config.json --lora 8 -o one.frugl
+frugl sample one.frugl --load adapter-0.safetensors --tokenizer tokenizer.json --prompt "Hello"
+```
+
+These are the lines that differ from a program with one adapter:
+
+- `K` is the number of adapters and `ROWS` the rows of each in a batch. Every
+  LoRA param has the axis `K` after `L`.
+- `lora` multiplies the rows of each adapter by the params of that adapter.
+- `losses` adds up the mean loss of each adapter, so the gradient of an adapter
+  comes from its own rows. The loss that frugl prints is this sum. It becomes
+  NaN when one adapter breaks. The others train on and `split` names the
+  broken one.
+- `step` of the optimizer picks the learning rate by adapter.
+
+Leave `clip_grad_norm` out of such a program. It scales all gradients by one
+number, so each adapter would depend on the others.
+
 ### QLoRA
 
 QLoRA trains LoRA on a model whose frozen weights are stored in q8 or q4,

@@ -116,6 +116,10 @@ a dataset first, its guide link has the download.
 - [lora](lora/lora.frugl): LoRA on SmolLM2-135M in a few added lines
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).
   `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
+- [adapters](adapters/adapters.frugl): four LoRA adapters of SmolLM2-135M in one
+  step, each with its own text and learning rate
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#several-adapters-in-one-step)).
+  `frugl train examples/adapters/adapters.frugl --save examples/adapters/learned.safetensors`
 
 **Train on preferences**
 
