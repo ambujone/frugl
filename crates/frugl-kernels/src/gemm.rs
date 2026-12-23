@@ -141,6 +141,18 @@ unsafe fn kernel_avx2(kc: usize, a: Rows, b: *const f32, c: *mut f32, ldc: usize
 }
 
 impl Product {
+    /// Loads `n` elements of B as f32 to `to`, from element `at` after
+    /// [`Product::b_at`] on.
+    ///
+    /// # Safety
+    ///
+    /// The elements lie in B, and `to` has room for them.
+    pub unsafe fn widen(&self, at: usize, n: usize, to: *mut f32) {
+        let first = self.b_at + at;
+        // SAFETY: as the caller says.
+        unsafe { self.b.loads(Widen { first, to, n }) }
+    }
+
     /// The tiles of C, numbered down each column of tiles.
     pub fn tiles(&self) -> usize {
         self.m.div_ceil(MC) * self.n.div_ceil(NC)

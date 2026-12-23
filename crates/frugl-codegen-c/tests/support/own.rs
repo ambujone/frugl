@@ -17,7 +17,7 @@ pub fn own_dump(
     threads: usize,
 ) -> (Vec<u8>, Result<(), IndexError>) {
     let addr = frugl_codegen_c::addresses(p, layout);
-    let step = Step::new(p, &addr, threads);
+    let step = Step::new(p, &addr, threads, None);
     let words = frugl_codegen_c::arena_bytes(p, layout).div_ceil(16) as usize;
     let mut arena = vec![0u128; words];
     let arena = arena.as_mut_ptr().cast::<u8>();
