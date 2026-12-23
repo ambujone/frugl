@@ -3643,6 +3643,17 @@ fn train_with_a_reward_runs_grpo() {
         );
     }
 
+    // Skipped steps have no speed.
+    let (text, _) = run("tie.frugl", &["--backend", "c", "--warmup", "1"]);
+    assert!(
+        text.contains(", 3 skipped because every group tied\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("tokens/s") && !text.contains("ms/step"),
+        "{text}"
+    );
+
     // A penalty on the params has a gradient of its own, so it trains in
     // steps whose groups all tie, and the log shows it.
     let penalty = grpo("tie.sh").replace(

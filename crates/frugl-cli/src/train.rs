@@ -754,24 +754,8 @@ fn train_with(
             (run.times, wall, text, last)
         }
     };
-    let steps = times.len();
-    let tokens = tokens.take();
-    let secs = times.iter().sum::<Duration>().as_secs_f64();
-    say!(
-        "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} {read}/s",
-        wall.as_secs_f64(),
-        tokens.iter().sum::<usize>() as f64 / secs
-    );
-    let warmup = report.warmup;
-    let timed = times.get(warmup as usize..).unwrap_or_default();
-    if warmup > 0 && !timed.is_empty() {
-        let secs = timed.iter().sum::<Duration>().as_secs_f64();
-        say!(
-            "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} {read}/s",
-            timed.len(),
-            1000.0 * secs / timed.len() as f64,
-            tokens[warmup as usize..].iter().sum::<usize>() as f64 / secs
-        );
+    for line in speed_lines(&times, (&tokens.take(), read), report.warmup, wall) {
+        say!("{line}");
     }
     if let Some(line) = tied_line(&ties.take(), t.accumulate) {
         say!("{line}");
@@ -803,6 +787,46 @@ fn train_with(
         }
     }
     Ok(())
+}
+
+/// The lines that give the time of a run and, after `warmup` steps, that of
+/// the steps after them. `times` and `counts` hold the time of each step and
+/// the tokens it read, or the rows, as `unit` says. A GRPO step that skipped
+/// the training because every group tied has 0 and counts in neither speed.
+fn speed_lines(
+    times: &[Duration],
+    (counts, unit): (&[usize], &str),
+    warmup: u64,
+    wall: Duration,
+) -> Vec<String> {
+    let trained = |from: usize| {
+        let steps = times.iter().zip(counts).skip(from).filter(|s| *s.1 > 0);
+        steps.fold((0, 0.0, 0), |(n, secs, sum), (time, count)| {
+            (n + 1, secs + time.as_secs_f64(), sum + count)
+        })
+    };
+    let (n, secs, read) = trained(0);
+    let mut line = format!(
+        "{} steps in {secs:.2} s ({:.2} s with evaluation)",
+        times.len(),
+        wall.as_secs_f64()
+    );
+    if n > 0 {
+        line += &format!(", {:.0} {unit}/s", read as f64 / secs);
+    }
+    if n < times.len() {
+        line += &format!(", {} skipped because every group tied", times.len() - n);
+    }
+    let mut lines = vec![line];
+    let (n, secs, read) = trained(warmup as usize);
+    if warmup > 0 && n > 0 {
+        lines.push(format!(
+            "after {warmup} warmup steps: {n} steps in {secs:.3} s, {:.3} ms/step, {:.0} {unit}/s",
+            1000.0 * secs / n as f64,
+            read as f64 / secs
+        ));
+    }
+    lines
 }
 
 /// How far apart two rewards must be to count as different, so that one
@@ -937,6 +961,40 @@ pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A skipped step takes no time and reads no tokens, so it counts in
+    /// neither speed, and a run or a warmup with nothing else gives none.
+    #[test]
+    fn skipped_steps_do_not_count_in_the_speed() {
+        let s = Duration::from_secs;
+        let lines = |times: &[Duration], tokens: &[usize], warmup| {
+            speed_lines(times, (tokens, "tokens"), warmup, s(9))
+        };
+        assert_eq!(
+            lines(&[s(2), s(2)], &[100, 100], 1),
+            [
+                "2 steps in 4.00 s (9.00 s with evaluation), 50 tokens/s",
+                "after 1 warmup steps: 1 steps in 2.000 s, 2000.000 ms/step, 50 tokens/s"
+            ]
+        );
+        let o = Duration::ZERO;
+        assert_eq!(
+            lines(&[s(2), o, s(2), o], &[100, 0, 100, 0], 1),
+            [
+                "4 steps in 4.00 s (9.00 s with evaluation), 50 tokens/s, 2 skipped because every group tied",
+                "after 1 warmup steps: 1 steps in 2.000 s, 2000.000 ms/step, 50 tokens/s"
+            ]
+        );
+        assert_eq!(lines(&[s(2), o], &[100, 0], 1).len(), 1);
+        // Data in columns counts rows.
+        for line in speed_lines(&[s(2), s(2)], (&[8, 8], "rows"), 1, s(9)) {
+            assert!(line.ends_with(", 4 rows/s"), "{line}");
+        }
+        assert_eq!(
+            lines(&[o, o], &[0, 0], 1),
+            ["2 steps in 0.00 s (9.00 s with evaluation), 2 skipped because every group tied"]
+        );
+    }
 
     /// A run where some step had a group to train on is not a run where
     /// nothing trained, and the runs that do end that way read very
