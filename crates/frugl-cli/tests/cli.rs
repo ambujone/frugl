@@ -2038,8 +2038,8 @@ fn lora_params_start_from_their_init_and_plan_less() {
 
     // Training creates the folder of the file it saves.
     let lora_ck = path("new/lora.ck");
-    // The model is f32, so a run that keeps it in bf16 saves rounded values
-    // of it in the full checkpoint.
+    // The model is f32, so a run that keeps it in bf16 trains on rounded
+    // values of it.
     let lora = path("lora.frugl");
     let train = |save: &str| {
         let train = ["train", &lora, "--weights", "f32", "--save", save];
@@ -2099,7 +2099,8 @@ fn lora_params_start_from_their_init_and_plan_less() {
         "{stdout}"
     );
     let size = |file: &str| std::fs::metadata(file).unwrap().len();
-    assert!(size(&small) * 20 < size(&lora_ck));
+    // The checkpoint leaves out the frozen params too.
+    assert!(size(&small) < size(&lora_ck) && size(&lora_ck) * 20 < size(&ck));
     assert_eq!(sample("lora.frugl", &small), sample("lora.frugl", &lora_ck));
     let again = path("again.safetensors");
     let export = ["export", &path("lora.frugl"), "--merge-lora", "-o", &again];
@@ -2107,35 +2108,25 @@ fn lora_params_start_from_their_init_and_plan_less() {
     assert!(run.status.success(), "{run:?}");
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&merged).unwrap());
 
-    // No run resumes from it, and one that resumes a checkpoint cannot save
-    // one. Both end before the first step and leave the files alone.
+    // No run resumes from it. That ends before the first step and leaves the
+    // file alone.
     let before = std::fs::read(&small).unwrap();
-    for (load, save, want) in [
-        (
-            &small,
-            &lora_ck,
-            "no optimizer state, so no run can resume from it",
-        ),
-        (
-            &lora_ck,
-            &small,
-            "a run that resumes a checkpoint cannot save only what it trained",
-        ),
-    ] {
-        let resume = ["train", &path("lora.frugl"), "--load", load, "--save", save];
-        let run = frugl(&[&resume[..], &args[..]].concat());
-        assert_eq!(run.status.code(), Some(1));
-        let err = String::from_utf8(run.stderr).unwrap();
-        assert!(err.contains(want), "{err}");
-    }
+    let resume = ["train", &lora, "--load", &small, "--save", &lora_ck];
+    let run = frugl(&[&resume[..], &args[..]].concat());
+    assert_eq!(run.status.code(), Some(1));
+    let err = String::from_utf8(run.stderr).unwrap();
+    let want = "no optimizer state, so no run can resume from it";
+    assert!(err.contains(want), "{err}");
     assert!(std::fs::read(&small).unwrap() == before);
 
     // Without the model it was trained on it does not load.
     std::fs::rename(&ck, path("moved.ck")).unwrap();
-    let run = frugl(&["sample", &path("lora.frugl"), "--load", &small]);
-    assert_eq!(run.status.code(), Some(1));
-    let err = String::from_utf8(run.stderr).unwrap();
-    assert!(err.contains(&format!("but there is no {ck}")), "{err}");
+    for file in [&small, &lora_ck] {
+        let run = frugl(&["sample", &path("lora.frugl"), "--load", file]);
+        assert_eq!(run.status.code(), Some(1));
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains(&format!("but there is no {ck}")), "{err}");
+    }
     std::fs::rename(path("moved.ck"), &ck).unwrap();
 
     // The bytes of the plan report line that starts with `what`, with
@@ -3308,6 +3299,75 @@ fn train_with_a_reward_runs_grpo() {
     assert!(tied.contains("at rewards from 0.0000 to 1.0000"), "{tied}");
     assert!(!tied.contains("0.5000"), "{tied}");
     assert!(text.contains("  0.5000  2 of 2 groups tied"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A GRPO run on LoRA params stops, goes on from its checkpoint and ends as
+/// the run that never stopped: it draws the same prompts and replies. The
+/// checkpoint leaves out the frozen weights, and a resumed run saves only
+/// what trained too.
+#[test]
+fn a_grpo_run_goes_on_from_its_checkpoint() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-grpo-resume-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let prompts = "{\"prompt\": \"ping\"}\n{\"prompt\": \"salt\"}\n{\"prompt\": \"sea\"}\n";
+    std::fs::write(path("model/prompts.jsonl"), prompts).unwrap();
+    let score = "export LC_ALL=C\n\
+        while read -r line; do echo \"{\\\"rewards\\\": [$(( ${#line} % 3 )), 1]}\"; done\n";
+    std::fs::write(path("model/score.sh"), score).unwrap();
+    let prog = path("model/grpo.frugl");
+    let new = [
+        "new",
+        &path("model/config.json"),
+        "-o",
+        &prog,
+        "--batch",
+        "2",
+        "--context",
+        "64",
+        "--chat",
+        "--lora",
+        "2",
+        "--weights",
+        "q4",
+    ];
+    let run = frugl(&new);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&prog).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  \
+                   sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;";
+    let src = src
+        .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+        .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-3);", clauses)
+        .replace("every 50 on val batches 10", "every 50 on val batches 2");
+    std::fs::write(&prog, src).unwrap();
+    let tk = path("model/tokenizer.json");
+    let train = |args: &[&str]| {
+        let all = ["train", &prog, "--tokenizer", &tk, "--backend", "c"];
+        let out = frugl(&[&all[..], &["--portable-gemm"], args].concat());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}{err}");
+        text
+    };
+    let (whole, part) = (path("whole.ck"), path("part.ck"));
+    train(&["--steps", "4", "--save", &whole]);
+    let text = train(&["--steps", "2", "--save", &part]);
+    let keep = "Keep the model it started from, which has the frozen weights";
+    assert!(text.contains(keep), "{text}");
+    // The small file of the resumed run is the one of a run that never
+    // stopped, and a run may save over the checkpoint it resumes.
+    let small = |name: &str| std::fs::read(path(name)).unwrap();
+    train(&["--steps", "4", "--save", &path("whole.safetensors")]);
+    let go_on = ["--load", &part, "--steps", "2", "--save"];
+    train(&[&go_on[..], &[&path("part.safetensors")]].concat());
+    assert!(small("part.safetensors") == small("whole.safetensors"));
+    let text = train(&[&go_on[..], &[&part]].concat());
+    assert!(text.contains("resuming after step 2"), "{text}");
+    assert!(small("part.ck") == small("whole.ck"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
