@@ -384,6 +384,21 @@ impl Report<'_> {
         if self.own && right == n {
             return writeln!(s, "It learned every line of its file.");
         }
+        // A plain method that does no better than one answer knows nothing.
+        let beats_one_answer = |words: &[bool]| {
+            (rivals.iter().filter(|r| r.name.starts_with("always "))).all(|r| {
+                let (lead, need) = lead(words, &r.right);
+                lead >= need
+            })
+        };
+        let write_words = |s: &mut String| match by_words(rows) {
+            Some(w) if count(&w) >= right && beats_one_answer(&w) => writeln!(
+                s,
+                "Counting words, a plain method without a model, does as well on these \
+                 questions. This job may not need a model."
+            ),
+            _ => Ok(()),
+        };
         let learned = right > 0 && leads.iter().all(|l| l.1 >= l.2);
         if learned {
             let by: Vec<String> = (leads.iter())
@@ -402,7 +417,7 @@ impl Report<'_> {
             }
             // What is right on most questions may need no more training.
             if !self.own && right * 2 >= n {
-                return Ok(());
+                return write_words(s);
             }
         } else if sentences {
             // The count says too little for a verdict.
@@ -429,6 +444,7 @@ impl Report<'_> {
                 l.2
             )?;
         }
+        write_words(s)?;
         writeln!(s, "To make it better try one of these and score it again:")?;
         for tip in &self.tips {
             writeln!(s, "- {tip}")?;
@@ -559,9 +575,28 @@ mod tests {
                 format!("counting words: {words} of 40, your model: 39 of 40, {gain} points\n");
             let text = text(words);
             assert!(text.contains(&line), "{text}");
-            // Nothing else is new.
-            assert_eq!(text.replace(&line, ""), plain);
+            // The verdict says when a model gains nothing. Nothing else is new.
+            let as_well = "Counting words, a plain method without a model, does as well on these \
+                           questions. This job may not need a model.\n";
+            assert_eq!(text.contains(as_well), words >= 39, "{text}");
+            assert_eq!(text.replace(&line, "").replace(as_well, ""), plain);
         }
+        // It also says so of a model that did not learn.
+        let mut rows = sorted(4);
+        for r in &mut rows {
+            r.words = Some(meaning(&r.right));
+        }
+        let text = report(&rows, &TRAIN).text();
+        assert!(text.contains("That can be luck"), "{text}");
+        assert_eq!(text.matches("Counting words, a plain").count(), 1, "{text}");
+        // Neither the model nor the words beat always answering "a".
+        let mut rows = sorted(0);
+        for r in &mut rows {
+            r.words = Some(meaning("a"));
+        }
+        let text = report(&rows, &TRAIN).text();
+        assert!(text.contains("It is no better than always"), "{text}");
+        assert!(!text.contains("Counting words, a plain"), "{text}");
     }
 
     #[test]
