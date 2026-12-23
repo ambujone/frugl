@@ -1761,6 +1761,29 @@ impl Trainer {
         })
     }
 
+    /// Writes the root params of `params` to a safetensors file for the
+    /// PyTorch `model.py` of the program, as they are in it. Those in
+    /// `renamed` get the second name there.
+    pub fn write_torch(
+        &self,
+        params: &[Saved],
+        renamed: &[(String, String)],
+        path: &Path,
+    ) -> Result<(), String> {
+        let mine = self.own_params(params)?;
+        let tensors: Vec<Out> = (mine.iter())
+            .map(|p| Out {
+                name: match renamed.iter().find(|r| r.0 == p.name) {
+                    Some((_, name)) => name.clone(),
+                    None => p.name.clone(),
+                },
+                shape: p.shape.clone(),
+                data: Box::new(|| p.data.to_f32()),
+            })
+            .collect();
+        self.write_tensors(path, DType::F32, &tensors)
+    }
+
     /// Writes the root params of `params` as [`Trainer::write_safetensors`]
     /// does without `hf_gpt2`, with the program's LoRA updates merged into
     /// the weights they adapt and without the LoRA params. An update is a
@@ -1888,14 +1911,19 @@ impl Trainer {
         updates: &[Update],
         dtype: DType,
     ) -> Result<(), String> {
-        let tensors = self.named_tensors(mine, updates);
+        self.write_tensors(path, dtype, &self.named_tensors(mine, updates))
+    }
+
+    /// Writes `tensors` to a safetensors file with the characters of a model
+    /// trained on text.
+    fn write_tensors(&self, path: &Path, dtype: DType, tensors: &[Out]) -> Result<(), String> {
         let vocab = self.vocab_meta();
         let mut meta = vec![("format", "pt")];
         if let Some(v) = &vocab {
             meta.push((VOCAB_KEY, v));
         }
         write_file(path, |w| {
-            safetensors::write_as(w, &meta, dtype, &tensors)
+            safetensors::write_as(w, &meta, dtype, tensors)
                 .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
         })
     }
