@@ -4462,6 +4462,15 @@ fn a_downloaded_model_needs_no_internet() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Whether llama.cpp's server is on the PATH. Says so if it is not.
+fn has_llama_cpp() -> bool {
+    let run = Command::new("llama-server").arg("--version").output();
+    if run.is_err() {
+        eprintln!("skipping: no llama-server on the PATH");
+    }
+    run.is_ok()
+}
+
 /// `--check` says what it needs before the file is written. With llama.cpp
 /// on the PATH, which CI does not have, it also compares the replies.
 #[test]
@@ -4499,12 +4508,7 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     );
     let e = err(export(Some(""), &["--gguf", "--check"]));
     assert!(e.contains("cannot start its `llama-server`"), "{e}");
-    if Command::new("llama-server")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: no llama-server on the PATH");
+    if !has_llama_cpp() {
         std::fs::remove_dir_all(&dir).unwrap();
         return;
     }
@@ -4520,6 +4524,44 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     assert!(note.contains("leaves out 1 prompts without room"), "{note}");
     let out = String::from_utf8(run.stdout).unwrap();
     assert_eq!(out, format!("wrote {gguf}\n2 of 2 replies match\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// llama.cpp gives the replies of frugl for a Gemma 3 whose sliding window is
+/// shorter than the prompts and whose layer with full attention scales RoPE,
+/// as the larger sizes do.
+#[test]
+fn export_checks_a_gemma_3_in_llama_cpp() {
+    if !has_llama_cpp() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-gemma3-{}", std::process::id()));
+    let config = r#"{"architectures": ["Gemma3ForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "head_dim": 16, "num_hidden_layers": 6, "query_pre_attn_scalar": 16,
+        "sliding_window": 24, "max_position_embeddings": 128, "vocab_size": 259,
+        "rope_scaling": {"rope_type": "linear", "factor": 8.0}}"#;
+    tiny_chat_model_of(&dir, config);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
+    let lines = ["ping", "hi", "what is 2 + 2?", "a b c d e f g h i j"]
+        .map(|p| format!("{{\"prompt\": \"{p}\"}}\n"));
+    std::fs::write(path("prompts.jsonl"), lines.concat()).unwrap();
+    let run = frugl(&[
+        "export",
+        &path("export.frugl"),
+        "--load",
+        &path("tiny.ck"),
+        "--gguf",
+        "-o",
+        &path("tiny.gguf"),
+        "--check",
+        &path("prompts.jsonl"),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains(" of 4 replies match"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
