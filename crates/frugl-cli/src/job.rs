@@ -348,7 +348,7 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut repeated = Vec::new();
     found.rows.retain(|r| {
-        let new = seen.insert((r.key.clone(), r.answer.clone()));
+        let new = seen.insert((r.key.clone(), r.answer.clone(), r.offered.clone()));
         if !new {
             repeated.push(r.line);
         }
@@ -389,8 +389,8 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
         if !several.is_empty() {
             let at: Vec<usize> = several.iter().map(|b| b.line).collect();
             say.push(format!(
-                "{} ask what another one asks and have another answer. The model learns all of \
-                 them.",
+                "{} ask what another one asks and have another answer or other tools. The \
+                 model learns all of them.",
                 rows_on(&at)
             ));
         }
