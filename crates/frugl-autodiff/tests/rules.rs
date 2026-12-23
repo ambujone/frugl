@@ -415,6 +415,25 @@ fn reduce_max_shares_the_gradient_of_a_tie() {
     );
 }
 
+/// bf16 has no 257, so the number of equal maximums is counted in f32.
+#[test]
+fn a_tie_of_many_bf16_values_is_counted_exactly() {
+    let src = graph(
+        &[("x", "bf16[257]")],
+        "%y = reduce_max(%x, axes=[0]) : bf16[]",
+    );
+    let mut g = text::parse(&src).unwrap();
+    let mut env = Env::<f32>::new(&g, 0);
+    env.set(&g, "x", Tensor::from_f64([257], &[0.0; 257]))
+        .unwrap();
+    let y = g.output("y").unwrap();
+    let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+    let got = eval_nodes(&g, &env).unwrap()[d.index()].to_f64();
+    // The bf16 next to 1/257 and not 1/256.
+    assert_eq!(got, [0.0038909912109375; 257]);
+}
+
 #[test]
 fn matmul_flags_and_batching() {
     // (a type, b type, flags, result type) covering all transpose flags, a
