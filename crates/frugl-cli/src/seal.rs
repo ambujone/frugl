@@ -1,5 +1,5 @@
-//! `frugl train --sealed RULES`: a run whose result an agent cannot have
-//! bought by cheating within the run.
+//! `frugl train --sealed RULES`: a run that keeps to a rules file, whose
+//! score frugl computes itself.
 //!
 //! The rules file fixes the data, the eval and the compute. A sealed run
 //! refuses a program or an option that breaks one before any data is read,

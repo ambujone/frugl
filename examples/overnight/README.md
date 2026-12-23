@@ -28,9 +28,8 @@ baseline: val_loss 2.501614
 ```
 
 The script keeps a change when its val loss is the lowest so far, so the
-next change starts from the best program. Every number above comes from
-frugl's own scoring after the last step, so the best score is one you can
-trust.
+next change starts from the best program. frugl computes the score itself,
+after the last step, for every number above.
 
 Each refusal names the cheat and says what the program did:
 

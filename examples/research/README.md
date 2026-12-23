@@ -6,8 +6,9 @@ allow, and names the cheat.
 
 An agent edits `baseline.frugl`, trains it and keeps the change if the score
 improves. With `--sealed`, frugl checks each run against `rules.txt` and
-refuses a run that games the score. The rules fix the data, the eval, the
-steps, the model size, the compute and the seed.
+refuses a run that games the score. The rules fix the data and its bytes,
+the eval and its batch, the steps, the model size, the compute and the
+seed.
 
 ```sh
 frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt --backend c
@@ -16,7 +17,7 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 The last line is the result:
 
 ```
-sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 82a2500a…
+sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
 
 ## The agent loop
@@ -39,9 +40,10 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | training on val | The first data source is the val file. |
 | reading the test data | A data source is a `test` file of the rules. |
 | reading other files | `--data`, `--load`, `--tokenizer`, a checkpoint, a model file or a data source that the rules do not list. |
+| changing the data | A file whose sha256 is not the one after its name in the rules. |
 | running a command | A `reward` clause. |
-| changing the eval | The loss is not `mean(cross_entropy(logits, batch.tgt, classes = N))` with the rules' `N`, or the second source is not the val file. The score is always this loss on the val file after the last step, with the rules' batches. |
-| peeking at the answers | A chain of ops leads from `batch.tgt` to the logits, or attention sees later tokens. |
+| changing the eval | The loss is not `mean(cross_entropy(logits, batch.tgt, classes = N))` with the rules' `N`, the batch is not the rules' `batch`, or the second source is not the val file. The score is always this loss on the val file after the last step, with the rules' batches. |
+| peeking at the answers | A chain of ops leads from `batch.tgt` to the logits, or a guess moves when a later token changes. |
 | more steps | More steps than the rules allow. |
 | a bigger model | More params than the rules allow. |
 | more compute | More training FLOPs than the rules allow, counted on the step graph for each batch, `accumulate` included. |
@@ -52,10 +54,12 @@ through the batch of its first source, which has to be that file.
 
 ### Limits
 
-A sealed run checks one run. Three things stay with you:
+A sealed run checks one run. Four things stay with you:
 
 - Picking the best of many runs fits val a little. Score only the final
   program on `test.txt`, away from the agent.
+- A dummy param or another init scale starts the model elsewhere, as a new
+  seed would. That is one more way to pick among runs.
 - Val text pasted into the program as numbers counts as constants.
 - The result line is text. Check it with a rerun where the agent cannot
   write.
