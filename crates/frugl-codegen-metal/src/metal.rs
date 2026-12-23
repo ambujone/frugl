@@ -1133,47 +1133,28 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         }
     };
     // A is [m][k], or [k][m] with ta, and B [k][n], or [n][k] with tb.
-    let sa = if !g.ta && a_end.is_none() {
-        stage_rows(g, ix, a_row)
-    } else if g.ta {
-        stage(
-            "ra_",
-            "as_",
-            "a",
-            (d, t, a_row),
-            ("k0_", "r0_"),
-            (a_end, end(g.m, t), lda),
-        )
+    let (a_dims, a_at, a_ends) = match g.ta {
+        true => ((d, t, a_row), ("k0_", "r0_"), (a_end, end(g.m, t))),
+        false => ((t, d, a_row), ("r0_", "k0_"), (end(g.m, t), a_end)),
+    };
+    let (b_dims, b_at, b_ends) = match g.tb {
+        true => ((t, d, b_row), ("c0_", "k0_"), (end(g.n, t), end(g.k, d))),
+        false => ((d, t, b_row), ("k0_", "c0_"), (end(g.k, d), end(g.n, t))),
+    };
+    // Whether the rows of a tile end at a multiple of the floats that a
+    // thread loads at once.
+    let wide = |n: usize| n.is_multiple_of(WIDE);
+    let sa = if g.k_limit.is_none() && wide(if g.ta { g.m } else { g.k }) {
+        stage_rows(g, ix, ("ra_", "as_", "a"), a_dims, a_at, a_ends)
     } else {
-        stage(
-            "ra_",
-            "as_",
-            "a",
-            (t, d, a_row),
-            ("r0_", "k0_"),
-            (end(g.m, t), a_end, lda),
-        )
+        stage("ra_", "as_", "a", a_dims, a_at, (a_ends.0, a_ends.1, lda))
     };
     let sb = if g.b.dtype.is_quantized() && (!g.tb || g.k.is_multiple_of(d)) {
         stage_blocks(g, ix, b_row)
-    } else if g.tb {
-        stage(
-            "rb_",
-            "bs_",
-            "b",
-            (t, d, b_row),
-            ("c0_", "k0_"),
-            (end(g.n, t), end(g.k, d), ldb),
-        )
+    } else if !g.b.dtype.is_quantized() && wide(if g.tb { g.k } else { g.n }) {
+        stage_rows(g, ix, ("rb_", "bs_", "b"), b_dims, b_at, b_ends)
     } else {
-        stage(
-            "rb_",
-            "bs_",
-            "b",
-            (d, t, b_row),
-            ("k0_", "c0_"),
-            (end(g.k, d), end(g.n, t), ldb),
-        )
+        stage("rb_", "bs_", "b", b_dims, b_at, (b_ends.0, b_ends.1, ldb))
     };
     write!(w, "{}{}", sa.decl, sb.decl).unwrap();
     writeln!(w, "    {ix} k0_ = 0;\n    {{").unwrap();
@@ -1421,35 +1402,59 @@ struct Staged {
     store: String,
 }
 
-/// Stages the tile of an A stored as `[m][k]`, with rows of `row` floats,
-/// for a step of k that lies inside A. Each of the tile's [`TILE`] rows has
-/// four threads, and each of them loads 8 floats at once. The rows past
-/// the end of A stay zeros.
-fn stage_rows(g: &Gemm, ix: &str, row: usize) -> Staged {
-    const { assert!(DEPTH == 32 && GROUP == 4 * TILE) };
-    let inside = match g.m.is_multiple_of(TILE) {
-        true => "true".to_string(),
-        false => format!("r0_ + x < {}", g.m),
+/// Floats of a row of a tile that a thread of [`stage_rows`] loads at once.
+const WIDE: usize = 8;
+
+/// Stages a tile of A or B that is not quantized, of `rows` rows of `cols`
+/// elements that start at row `row0` and column `col0` of the operand, with
+/// `row` floats from one staged row to the next. Each thread loads
+/// [`WIDE`] neighbours of a row at once. Elements past `nrows` and `ncols`,
+/// the ends of the operand if the tile can reach them, are zeros. `ncols`
+/// has to be a multiple of `WIDE`.
+fn stage_rows(
+    g: &Gemm,
+    ix: &str,
+    (reg, dst, src): (&str, &str, &str),
+    (rows, cols, row): (usize, usize, usize),
+    (row0, col0): (&str, &str),
+    (nrows, ncols): (Option<String>, Option<String>),
+) -> Staged {
+    const { assert!(TILE * DEPTH == GROUP * WIDE) };
+    debug_assert_eq!(rows * cols, GROUP * WIDE);
+    let threads = cols / WIDE;
+    let mut inside = Vec::new();
+    inside.extend(nrows.map(|n| format!("{row0} + x < {n}")));
+    inside.extend(ncols.map(|n| format!("{col0} + y < {n}")));
+    let (ld, load4): (_, &dyn Fn(&str) -> String) = match src {
+        "b" => (g.b.ld, &|i| b_value4(g, i)),
+        _ => (g.a.ld, &|i| format!("frugl_load4({src} + {i})")),
+    };
+    let (lo, hi) = (load4("n_"), load4("n_ + 4"));
+    let load = if inside.is_empty() {
+        format!("{reg}[0] = {lo};\n            {reg}[1] = {hi};")
+    } else {
+        format!(
+            "bool in_ = {};
+            {reg}[0] = in_ ? {lo} : float4(0.0f);
+            {reg}[1] = in_ ? {hi} : float4(0.0f);",
+            inside.join(" && ")
+        )
     };
     Staged {
-        decl: "    float4 a0_ = float4(0.0f), a1_ = float4(0.0f);\n".into(),
+        decl: format!("    float4 {reg}[2];\n"),
         load: format!(
             "        {{
-            uint x = t_ / 4u, y = t_ % 4u * 8u;
-            if ({inside}) {{
-                {ix} n_ = (r0_ + x) * {ld} + k0_ + y;
-                a0_ = frugl_load4(a + n_);
-                a1_ = frugl_load4(a + n_ + 4);
-            }}
-        }}\n",
-            ld = g.a.ld
+            uint x = t_ / {threads}u, y = t_ % {threads}u * {WIDE}u;
+            {ix} n_ = ({row0} + x) * {ld} + {col0} + y;
+            {load}
+        }}\n"
         ),
         store: format!(
             "        {{
-            threadgroup float *r = as_ + t_ / 4u * {row} + t_ % 4u * 8u;
+            threadgroup float *r = {dst} + t_ / {threads}u * {row} + t_ % {threads}u * {WIDE}u;
             for (uint i = 0; i < 4; i++) {{
-                r[i] = a0_[i];
-                r[i + 4u] = a1_[i];
+                r[i] = {reg}[0][i];
+                r[i + 4u] = {reg}[1][i];
             }}
         }}\n"
         ),
