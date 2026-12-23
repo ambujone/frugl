@@ -766,7 +766,7 @@ fn no_tools(param: &'static str) -> ApiError {
     ApiError::new(
         400,
         "this model's chat template does not write tools: frugl serve answers with tools only \
-         for a model with Qwen3's chat template"
+         for a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen 3.8"
             .into(),
     )
     .param(param)
