@@ -124,7 +124,7 @@ pub(crate) fn gather(
     Ok((ds, last))
 }
 
-fn cast(e: &mut Emit, x: NodeId, ty: &TensorType) -> NodeId {
+pub fn cast(e: &mut Emit, x: NodeId, ty: &TensorType) -> NodeId {
     if e.ty(x) == *ty {
         x
     } else {

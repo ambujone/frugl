@@ -56,12 +56,6 @@ def dropout_mask(n, step, run, seed, p):
     return torch.tensor(keep)
 
 
-def reduce_max(x, axes, shape):
-    rest = [k for k in range(x.dim()) if k not in axes]
-    x = x.permute(rest + axes)
-    return x.reshape([x.shape[k] for k in range(len(rest))] + [-1]).max(-1).values.reshape(shape)
-
-
 def node(op, a, at, dtype, shape):
     axis = int(at.get("axis", 0))
     match op:
@@ -96,7 +90,7 @@ def node(op, a, at, dtype, shape):
         case "reduce_sum":
             return a[0].sum(ints(at["axes"])).reshape(shape)
         case "reduce_max":
-            return reduce_max(a[0], ints(at["axes"]), shape)
+            return a[0].amax(ints(at["axes"])).reshape(shape)
         case "matmul":
             x, y = (t.mT if f in at else t for t, f in zip(a, ("ta", "tb")))
             return x @ y
