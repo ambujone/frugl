@@ -73,11 +73,18 @@ use frugl_autodiff::ACCUM;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
 };
-use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
+use frugl_ir::{DType, Init, ParamInfo, Persistent, StateInfo, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
+
+/// Whether `s` is a sum over the batches of a step, which no checkpoint
+/// holds. An optimizer's own state may be called `accumulate` too, and
+/// belongs to a param.
+fn is_sum(s: &StateInfo) -> bool {
+    s.param.is_none() && s.name.starts_with(ACCUM)
+}
 
 /// Trained params and optimizer state, and the step and vocabulary they
 /// belong to.
@@ -826,7 +833,9 @@ impl Trainer {
                 Persistent::State(k) => Some(k),
                 Persistent::Param(_) => None,
             };
-            if name.starts_with(ACCUM) || self.stored.iter().any(|q| Some(q.scales) == state) {
+            if state.is_some_and(|k| is_sum(&g.states[k as usize]))
+                || self.stored.iter().any(|q| Some(q.scales) == state)
+            {
                 continue;
             }
             let base = i - state.unwrap_or(0) as usize;
@@ -972,7 +981,7 @@ impl Trainer {
             }
             (Persistent::State(i), states) => {
                 let name = &g.states[i as usize].name;
-                let Some(saved) = states.as_mut().filter(|_| !name.starts_with(ACCUM)) else {
+                let Some(saved) = states.as_mut().filter(|_| !is_sum(&g.states[i as usize])) else {
                     return initial(name, ty, init);
                 };
                 if let Some((k, true)) = stored {
@@ -1040,11 +1049,7 @@ impl Trainer {
         if start.params.len() != start.params_used {
             return Err("the checkpoint has params the program does not".into());
         }
-        let sums = self
-            .step
-            .states
-            .iter()
-            .filter(|s| s.name.starts_with(ACCUM));
+        let sums = self.step.states.iter().filter(|s| is_sum(s));
         if let Some(states) = &start.states
             && states.len() != self.step.states.len() - self.stored.len() - sums.count()
         {
