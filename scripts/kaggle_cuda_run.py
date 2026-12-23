@@ -16,6 +16,9 @@ and STAGES, the checks to run:
             with NVIDIA's Python packages of CUDA 12 and, if the driver runs
             them, of CUDA 13. Compares the losses of tiny with those of the
             step that nvcc built
+    lora    the time of each kernel of a step of a rank-16 LoRA at batch
+            4x128, on Qwen3-0.6B in f16 and q4 and on Qwen3-8B in q4. It
+            reads no weights and takes about ten minutes.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -35,6 +38,7 @@ import time
 REPO = "https://github.com/ambujone/frugl"
 WORK = "/tmp/frugl"
 TRAIN = "target/release/examples/cuda_train"
+TIMES = "target/release/examples/cuda_times"
 RHYMES = "examples/tiny/rhymes.txt"
 TINY = "examples/tiny/tiny.frugl"
 EDITS = {
@@ -223,6 +227,14 @@ def main():
         stage("torch 124m", "python bench/torch_gpt.py --device cuda --config gpt2-4x64 --steps 12 --warmup 2 --eval-every 10")
     if "driver" in stages:
         driver_only()
+    if "lora" in stages:
+        sh("cargo build --release -q -p frugl-cli")
+        sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_times")
+        for model, weights, steps in [("0.6B", "f16", 20), ("0.6B", "q4", 20), ("8B", "q4", 4)]:
+            program = f"/tmp/qwen3-{model}.frugl"
+            if not os.path.exists(program):
+                sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16")
+            stage(f"lora {model} {weights}", f"{TIMES} {program} --weights {weights} --steps {steps}")
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
