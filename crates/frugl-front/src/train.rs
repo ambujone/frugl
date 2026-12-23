@@ -189,6 +189,7 @@ pub(crate) fn lower_step(
     let name = &o.name.name;
     let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
     lw.elementwise = o.param_ty.is_none();
+    lw.part_at = call.map(|c| c.1);
     let in_group = |p: &str| group.and_then(|(_, a)| named_arg(a, p));
     let given = |p: &str| in_group(p).or_else(|| args.and_then(|a| named_arg(a, p)));
     // The call's arguments are checked when it is lowered without a group.

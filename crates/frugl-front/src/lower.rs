@@ -146,6 +146,9 @@ pub(crate) struct Lowerer<'a> {
     /// How many expressions and blocks the one being lowered is in, also
     /// through the functions being inlined.
     depth: usize,
+    /// Where the program calls the part that comes with frugl that is being
+    /// lowered. Its nodes belong to that line, which is one the user wrote.
+    pub part_at: Option<Span>,
     /// Scope path below the root: function names and loop iterations.
     scope: Vec<String>,
     root: String,
@@ -212,6 +215,7 @@ impl<'a> Lowerer<'a> {
             locals: Vec::new(),
             calls: Vec::new(),
             depth: 0,
+            part_at: None,
             scope: Vec::new(),
             root: root.into(),
             phase,
@@ -345,6 +349,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn origin(&self, span: Span, scoped: bool) -> Origin {
+        let span = self.part_at.filter(|_| span.in_part()).unwrap_or(span);
         let mut scope = self.root.clone();
         if scoped {
             for s in &self.scope {
@@ -2131,7 +2136,12 @@ impl<'a> Lowerer<'a> {
         let saved = std::mem::take(&mut self.locals);
         self.calls.push(name.clone());
         self.scope.push(name.clone());
+        let part_at = self.part_at;
+        if !span.in_part() {
+            self.part_at = Some(span);
+        }
         let result = self.inline(f, args, Some((span, layer)));
+        self.part_at = part_at;
         self.scope.pop();
         self.calls.pop();
         self.locals = saved;
