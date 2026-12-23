@@ -5,117 +5,22 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+#[path = "support/lora.rs"]
+mod lora;
+
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{SafeTensors, f16_to_f32};
 use frugl_train::{
-    COptions, Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
-    Weights, hf_program, write_tokens,
+    Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights,
+    hf_program,
 };
-use std::path::{Path, PathBuf};
+use lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
+use std::path::Path;
 use tools::{have_cc, have_metal};
-
-/// Tiny configs of the families that `frugl new` writes.
-const CONFIGS: [&str; 4] = [
-    r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32, "intermediate_size": 64,
-        "num_attention_heads": 4, "num_key_value_heads": 2, "num_hidden_layers": 2,
-        "rms_norm_eps": 1e-05, "tie_word_embeddings": true, "vocab_size": 64}"#,
-    r#"{"architectures": ["Qwen2ForCausalLM"], "hidden_size": 32, "intermediate_size": 64,
-        "num_attention_heads": 4, "num_key_value_heads": 2, "num_hidden_layers": 2,
-        "rms_norm_eps": 1e-06, "tie_word_embeddings": false, "vocab_size": 64}"#,
-    r#"{"architectures": ["Qwen3ForCausalLM"], "head_dim": 16, "hidden_size": 32,
-        "intermediate_size": 64, "num_attention_heads": 4, "num_key_value_heads": 2,
-        "num_hidden_layers": 2, "rms_norm_eps": 1e-06, "tie_word_embeddings": true,
-        "vocab_size": 64}"#,
-    r#"{"architectures": ["Gemma3ForCausalLM"], "head_dim": 16, "hidden_size": 32,
-        "intermediate_size": 64, "num_attention_heads": 4, "num_key_value_heads": 1,
-        "num_hidden_layers": 2, "layer_types": ["sliding_attention", "full_attention"],
-        "sliding_window": 8, "vocab_size": 64}"#,
-];
 
 /// How the model of each config stores its frozen weights.
 const WEIGHTS: [Weights; 4] = [Weights::Bf16, Weights::F32, Weights::Q8, Weights::Q4];
-
-/// A directory with token files.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-learned-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let tokens: Vec<u32> = (0..200u32).map(|i| (i * i + 3 * i) % 61).collect();
-    for f in ["train.bin", "val.bin"] {
-        write_tokens(&dir.join(f), &tokens, 64).unwrap();
-    }
-    dir
-}
-
-/// The LoRA program of `frugl new` for `config`, with `rank` on `targets`
-/// and a learning rate that moves the params in a few steps.
-fn program(config: &str, rank: usize, targets: &str) -> String {
-    let o = NewOptions {
-        batch: 2,
-        context: 8,
-        file: "model.frugl".into(),
-        sharded: false,
-        lora: Some(Lora {
-            rank,
-            alpha: 3.0 * rank as f64,
-            targets: Lora::targets(targets).unwrap(),
-            weights: Weights::Bf16,
-        }),
-        tune: Tune::Text,
-    };
-    let src = hf_program(config.as_bytes(), &o).unwrap();
-    assert!(src.contains("lr = 1e-3"), "{src}");
-    src.replace("lr = 1e-3", "lr = 3e-2")
-}
-
-fn compile(src: &str) -> frugl_front::Module {
-    frugl_front::compile(src)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "model.frugl", src)))
-}
-
-fn trainer(dir: &Path, src: &str, weights: Weights) -> Trainer {
-    Trainer::with_weights(&compile(src), dir, None, weights).unwrap()
-}
-
-/// Writes the params of `src` but those named in `without`, drawn with
-/// `seed`, to the file its model starts from.
-fn write_base(dir: &Path, src: &str, without: &[&str], seed: u64) {
-    let plain: String = (src.lines())
-        .filter(|l| !l.trim_start().starts_with("freeze") && !l.trim_start().starts_with("store"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let t = trainer(dir, &plain, Weights::F32);
-    let env = t.start_env::<f32>(RunOptions::new(0, seed)).unwrap();
-    let params = t.checkpoint(env, 0).unwrap().params;
-    let all = dir.join("all.safetensors");
-    t.write_safetensors(&params, &all, false).unwrap();
-    // The tensors of a param named with `{}` have its own name nowhere, so
-    // only params without `from` can be left out.
-    let mut st = SafeTensors::open(&all).unwrap();
-    let kept: Vec<_> = (st.tensors.clone().into_iter())
-        .filter(|t| !without.iter().any(|w| t.name.contains(w)))
-        .collect();
-    let values: Vec<Vec<f32>> = kept.iter().map(|t| st.read(t).unwrap()).collect();
-    let out: Vec<_> = (kept.iter().zip(&values))
-        .map(|(t, v)| frugl_train::safetensors::Out {
-            name: t.name.clone(),
-            shape: t.shape.clone(),
-            data: Box::new(move || v.into()),
-        })
-        .collect();
-    let mut file = std::fs::File::create(dir.join("model.safetensors")).unwrap();
-    frugl_train::safetensors::write(&mut file, &[("format", "pt")], &out).unwrap();
-}
-
-/// The compiled models are kept in `dir`, since a test loads the same ones
-/// from several files.
-fn opts(dir: &Path) -> COptions {
-    COptions {
-        portable_gemm: true,
-        cache: Some(dir.join("compiled")),
-        ..COptions::default()
-    }
-}
 
 /// Trains the program of `t` on `device` for 3 steps from its base and
 /// saves both the full checkpoint and the learned file.
@@ -345,27 +250,6 @@ fn params_without_lora_keep_their_names() {
     whole.sort_by_key(|p| ck.params.iter().position(|c| c.name == p.name));
     assert_eq!(whole, ck.params);
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// `src` with a loss that also reads the model before training: its forward
-/// pass without LoRA, as in DPO.
-fn with_reference(src: &str) -> String {
-    let forward = &src[src.find("fn forward").unwrap()..];
-    let forward = &forward[..forward.find("\n}\n").unwrap() + 3];
-    let mut parts = forward.split(" + lora(");
-    let mut reference = parts.next().unwrap().replace("fn forward", "fn reference");
-    for part in parts {
-        reference += part.split_once(')').unwrap().1;
-    }
-    let loss = (src.lines().find(|l| l.starts_with("  loss "))).unwrap();
-    let loss = loss
-        .trim_start_matches("  loss")
-        .trim()
-        .trim_end_matches(';');
-    let before = loss.replace("forward(", "reference(");
-    assert!(before != loss && reference != forward, "{src}");
-    let src = src.replace(loss, &format!("{loss} - {before}"));
-    format!("{src}\n{reference}")
 }
 
 /// A file named as PEFT names an adapter gets its config, also next to a
