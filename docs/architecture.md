@@ -41,7 +41,8 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the
   vector-Jacobian product that is each op's backward step, for every
   forward op except `put_along_axis`, which fills the cache of a model that
-  generates text), param split for
+  generates text), [gradients of gradients](how-it-works.md#gradients-of-gradients),
+  param split for
   stacked per-layer params and step assembly. A program's own optimizer
   step is copied for every param. `.fgir` graphs, which have no optimizer,
   use the built-in SGD or AdamW.
