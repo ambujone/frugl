@@ -2419,6 +2419,88 @@ fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl score --choices` scores each choice of a question by the sum of
+/// its log probabilities, in the interpreter as in C, and skips a question
+/// with a choice longer than the context.
+#[test]
+fn score_with_choices_counts_the_likeliest_choices() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-choices-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, tk, ck) = (path("t.frugl"), path("tokenizer.json"), path("t.ck"));
+    std::fs::write(&tk, TOKENIZER_JSON).unwrap();
+    for (bin, n) in [("train.bin", 60), ("val.bin", 30)] {
+        std::fs::write(path("text.txt"), "ab abc\n".repeat(n)).unwrap();
+        let out = frugl(&["encode", &path("text.txt"), "--tokenizer", &tk, "-o", &path(bin)]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let src = include_str!("../../../examples/tiny/tiny.frugl")
+        .replace("rhymes.txt", "train.bin")
+        .replace("rhymes_val.txt", "val.bin");
+    std::fs::write(&prog, src).unwrap();
+    let train = ["train", &prog, "--backend", "interp", "--f32", "--steps", "20"];
+    let out = frugl(&[&train[..], &["--sample", "0", "--save", &ck]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let long = format!("a{}", " a".repeat(16));
+    let lines = [
+        r#"{"question": "ab", "choices": ["abc", "c"], "answer": 0}"#.to_string(),
+        r#"{"question": "ab abc\nab", "choices": ["c", "abc", "a"], "answer": 1}"#.to_string(),
+        format!(r#"{{"question": "a", "choices": ["b", "{long}"], "answer": 0}}"#),
+    ];
+    std::fs::write(path("q.jsonl"), lines.join("\n")).unwrap();
+    let score = |backend: &str, out: &str| {
+        let args = ["score", &prog, "--load", &ck, "--tokenizer", &tk, "--choices"];
+        let more = [&path("q.jsonl"), "--backend", backend, "-o", out];
+        frugl(&[&args[..], &more].concat())
+    };
+    let run = score("interp", &path("interp.jsonl"));
+    assert!(run.status.success(), "{run:?}");
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert!(stdout.contains(": 2 questions\nacc       "), "{stdout}");
+    assert!(stdout.contains("chance    0.4167"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "skipped lines 3: a choice has more than the 16 tokens that the model reads. \
+             --context sets how many it reads\n"
+        ),
+        "{stdout}"
+    );
+    let read = |file: &str| -> Vec<Json> {
+        (std::fs::read_to_string(path(file)).unwrap().lines())
+            .map(|l| Json::parse(l.as_bytes()).unwrap())
+            .collect()
+    };
+    let interp = read("interp.jsonl");
+    assert_eq!(interp.len(), 2);
+    let logprobs = |j: &Json| -> Vec<f64> {
+        match j.get("logprobs") {
+            Some(Json::Arr(a)) => a.iter().map(|x| x.as_f64().unwrap()).collect(),
+            _ => panic!("{j:?}"),
+        }
+    };
+    for j in &interp {
+        let lp = logprobs(j);
+        assert!(lp.iter().all(|x| *x < 0.0), "{lp:?}");
+        let best = (0..lp.len()).fold(0, |b, i| if lp[i] > lp[b] { i } else { b });
+        assert_eq!(j.get("picked").unwrap().as_u64(), Some(best as u64));
+    }
+    if have_cc() {
+        let run = score("c", &path("c.jsonl"));
+        assert!(run.status.success(), "{run:?}");
+        for (a, b) in interp.iter().zip(&read("c.jsonl")) {
+            assert_eq!(a.get("picked"), b.get("picked"));
+            for (x, y) in logprobs(a).iter().zip(logprobs(b)) {
+                assert!((x - y).abs() < 1e-4, "{x} {y}");
+            }
+        }
+    }
+    let run = frugl(&["score", &prog, "--load", &ck, "--choices", &path("q.jsonl")]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(stderr.contains("needs --tokenizer"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A token file that is missing next to a tokenizer is one to write from a
 /// text, which the error shows.
 #[test]
