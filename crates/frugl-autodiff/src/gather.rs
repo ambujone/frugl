@@ -4,7 +4,9 @@
 use crate::emit::Emit;
 use crate::optim::{scalar, splat, state, update_origin};
 use crate::{AdError, Step};
-use frugl_ir::{BinaryOp, DType, Graph, Init, NodeId, Op, Persistent, TensorType, UnaryOp};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, NodeId, Op, Persistent, ReduceOp, TensorType, UnaryOp,
+};
 
 /// How the gradients of a `train` block reach its optimizer step.
 #[derive(Clone, PartialEq, Debug)]
@@ -47,7 +49,7 @@ pub const MICRO: &str = "accumulate.batch";
 pub const ACCUM: &str = "accumulate.";
 
 /// The state that sums the losses of a step whose loss divides by a number
-/// of its batch, such as the targets that count, each times that number.
+/// of its batch, the sum of a mask, each times that number.
 /// The output of a step that has it is the loss of the batches so far
 /// together, so that of the last batch is the loss of the optimizer step.
 /// Without it each output is the loss of one batch.
@@ -68,8 +70,8 @@ const RUN: usize = 4096;
 /// number of batches, which is the gradient of the mean loss over all of
 /// them.
 ///
-/// If the output `loss` divides by a number of its batch (see [`divisor`]),
-/// such as the targets that count, each gradient is first multiplied by that
+/// If the output `loss` divides by how many targets of its batch count (see
+/// [`divisor`]), each gradient is first multiplied by that
 /// number and the sum is divided by the sum of these numbers. For a loss
 /// `X / D` that is the gradient of the sum of every `X` over the sum of
 /// every `D`, the loss of one large batch. The output becomes that loss too
@@ -112,7 +114,7 @@ pub(crate) fn gather(
         let out = e.g.outputs.iter().position(|x| x.name == loss);
         let out = out.expect("the loss has a gradient");
         let mut weights = None;
-        if let Some(d) = divisor(e.g, e.g.outputs[out].node) {
+        if let Some(d) = divisor(e.g, e.g.outputs[out].node)? {
             let value = e.g.outputs[out].node;
             let ty = e.ty(value);
             let d = e.reshape(d, &TensorType::scalar(e.ty(d).dtype));
@@ -175,12 +177,14 @@ pub(crate) fn gather(
     Ok((ds, last))
 }
 
-/// The number of the batch that `loss` divides by: `D` of a loss `X / D`
-/// where `D` has one element and depends on an input of the batch but on no
-/// param or state, as `sum(batch.mask)` does. The loss may also be a sum of
-/// terms and have constant factors. `None` if no term divides by such a
-/// number or if two terms divide by different ones.
-fn divisor(g: &Graph, loss: NodeId) -> Option<NodeId> {
+/// The number of targets that `loss` divides by: `D` of a loss `X / D` where
+/// `D` is the sum of a mask of the batch, as `sum(batch.mask)` is. The loss
+/// may also be a sum of terms and have constant factors. `None` if no term
+/// divides by a number of the batch or if two terms divide by the sums of
+/// different masks. Any other number that depends on the batch but on no
+/// param or state is an error: it can be 0 or negative, so it is no weight
+/// for a batch.
+fn divisor(g: &Graph, loss: NodeId) -> Result<Option<NodeId>, AdError> {
     // Whether each node depends on an input and whether on a param or state.
     let mut reads: Vec<(bool, bool)> = Vec::with_capacity(g.nodes.len());
     for n in &g.nodes {
@@ -192,7 +196,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Option<NodeId> {
         reads.push(all.fold(own, |x, y| (x.0 || y.0, x.1 || y.1)));
     }
     let constant = |x: NodeId| reads[x.index()] == (false, false);
-    let mut found: Option<NodeId> = None;
+    let mut found: Vec<NodeId> = Vec::new();
     let mut terms = vec![loss];
     while let Some(x) = terms.pop() {
         let node = g.node(x);
@@ -200,10 +204,15 @@ fn divisor(g: &Graph, loss: NodeId) -> Option<NodeId> {
             (Op::Binary(BinaryOp::Div), &[_, d])
                 if reads[d.index()] == (true, false) && g.ty(d).elems() == 1 =>
             {
-                if found.is_some_and(|f| !same(g, f, d)) {
-                    return None;
+                if !counts(g, d) {
+                    return Err(AdError::new(
+                        None,
+                        "with `accumulate`, the only number of the batch that the loss can \
+                         divide by is the sum of a mask. Divide by `sum(batch.mask)` or by a \
+                         constant such as `(B * T)`",
+                    ));
                 }
-                found = Some(d);
+                found.push(d);
             }
             (Op::Binary(BinaryOp::Add | BinaryOp::Sub), &[a, b]) => terms.extend([a, b]),
             (Op::Binary(BinaryOp::Mul), &[a, b]) if constant(a) => terms.push(b),
@@ -212,7 +221,39 @@ fn divisor(g: &Graph, loss: NodeId) -> Option<NodeId> {
             _ => {}
         }
     }
-    found
+    let first = found.first().copied();
+    Ok(first.filter(|&f| found.iter().all(|&d| same(g, f, d))))
+}
+
+/// Whether `x` is the sum of a mask.
+fn counts(g: &Graph, x: NodeId) -> bool {
+    let node = g.node(x);
+    match node.op {
+        Op::Reduce {
+            op: ReduceOp::Sum, ..
+        } => is_mask(g, node.args[0]) || counts(g, node.args[0]),
+        Op::Reshape | Op::Cast => counts(g, node.args[0]),
+        _ => false,
+    }
+}
+
+/// Whether every element of `x` is 0 or 1: `batch.mask`, a condition as a
+/// number and what is picked from or the product of such values.
+fn is_mask(g: &Graph, x: NodeId) -> bool {
+    let node = g.node(x);
+    let all = |args: &[NodeId]| args.iter().all(|&a| is_mask(g, a));
+    match node.op {
+        Op::Input(i) => g.inputs[i as usize].name == "mask",
+        Op::Const(c) => c == 0.0 || c == 1.0,
+        Op::Cast => g.ty(node.args[0]).dtype == DType::Bool || all(&node.args),
+        Op::Where => all(&node.args[1..]),
+        Op::Binary(BinaryOp::Mul)
+        | Op::Reshape
+        | Op::Broadcast
+        | Op::Permute(_)
+        | Op::Slice { .. } => all(&node.args),
+        _ => false,
+    }
 }
 
 /// Whether two nodes are computed in the same way.
