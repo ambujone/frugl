@@ -1,0 +1,42 @@
+{
+  "name": "frugl",
+  "scopeName": "source.frugl",
+  "patterns": [
+    { "name": "comment.line.double-slash.frugl", "match": "//.*$" },
+    { "name": "string.quoted.double.frugl", "match": "\"(\\\\.|[^\"\\\\])*\"?" },
+    {
+      "match": "^\\s*(train|model|optimizer)\\s+([A-Za-z_]\\w*)\\s*(?=[{(])",
+      "captures": {
+        "1": { "name": "keyword.declaration.frugl" },
+        "2": { "name": "entity.name.type.frugl" }
+      }
+    },
+    {
+      "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.frugl" },
+        "2": { "name": "entity.name.function.frugl" }
+      }
+    },
+    {
+      "match": "\\b(const|param|state|let|var)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.frugl" },
+        "2": { "name": "variable.other.definition.frugl" }
+      }
+    },
+    {
+      "name": "keyword.other.clause.frugl",
+      "match": "^\\s*(model|data|loss|optimizer|freeze|clip_grad_norm|accumulate|steps|eval|budget|allow|store|reward|sample)\\b(?=\\s+[\\w\"*])"
+    },
+    { "name": "keyword.control.frugl", "match": "\\b(for|in|return)\\b" },
+    {
+      "name": "keyword.other.frugl",
+      "match": "\\b(as|with|from|step(?=\\s*[\\[(])|every(?=\\s+\\w)|on(?=\\s+\\w+\\s+batches)|batches(?=\\s+\\w)|store(?=\\s+\\w+\\s+for))\\b"
+    },
+    { "name": "storage.type.frugl", "match": "\\b(f32|bf16|f16|i32|i8|int8|bool|q8|q4|int)\\b" },
+    { "name": "constant.numeric.frugl", "match": "\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b" },
+    { "name": "entity.name.function.call.frugl", "match": "\\b[A-Za-z_]\\w*(?=\\()" },
+    { "name": "keyword.operator.frugl", "match": "\\*\\*|->|\\.\\.|[=!<>]=|[-+*/@=<>]" }
+  ]
+}

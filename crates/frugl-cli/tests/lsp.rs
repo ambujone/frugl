@@ -528,3 +528,24 @@ fn answers_about_any_text() {
     e.errors(version);
     assert!(e.stop());
 }
+
+/// The extension for VS Code shows what the server says and its grammar
+/// colours a program.
+#[test]
+fn the_vscode_extension() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node found");
+        return;
+    }
+    let out = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vscode.mjs"))
+        .arg(env!("CARGO_BIN_EXE_frugl"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/tiny/tiny.frugl"
+        ))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+}
