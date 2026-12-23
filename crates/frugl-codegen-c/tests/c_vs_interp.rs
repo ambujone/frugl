@@ -1509,6 +1509,7 @@ fn gpu_schedule_gives_the_same_bits() {
     let gather = text::parse(include_str!("graphs/gather.fgir")).unwrap();
     let pad = text::parse(PAD).unwrap();
     let concat = text::parse(include_str!("graphs/concat.fgir")).unwrap();
+    let copies = text::parse(include_str!("graphs/copies.fgir")).unwrap();
     let (tiny, classes) = tiny_step();
     let [(_, hvp), (_, meta)] = tiny_twice();
     let tiny_scalars = [("lr", 1e-3), ("t", 1.0)];
@@ -1517,6 +1518,7 @@ fn gpu_schedule_gives_the_same_bits() {
         ("gather_gpu", gather, 3, 4, &[("lr", 0.25)]),
         ("pad_gpu", pad, 1, 1, &[]),
         ("concat_gpu", concat, 1, 1, &[]),
+        ("copies_gpu", copies, 1, 4, &[]),
         ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
         ("tiny_hvp_gpu", hvp, 1, classes, &[]),
         ("tiny_meta_gpu", meta, 1, classes, &tiny_scalars),

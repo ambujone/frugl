@@ -1,0 +1,39 @@
+// Copies of which a GPU schedule makes one only where they are the same. The
+// reshapes of a and b copy a cube in two orders. Those of c, d and e are
+// equal, but the one of d is written to before the matmul of e reads the
+// third.
+input x: f32[4,4,4]
+input w: f32[4,2]
+input z: f32[3,4]
+input v: f32[6,2]
+input i: i32[1,3]
+input s: f32[1,3]
+
+%x = input(x) : f32[4,4,4]
+%w = input(w) : f32[4,2]
+%z = input(z) : f32[3,4]
+%v = input(v) : f32[6,2]
+%i = input(i) : i32[1,3]
+%s = input(s) : f32[1,3]
+%u = exp(%x) : f32[4,4,4]
+%ap = permute(%u, perm=[0,2,1]) : f32[4,4,4]
+%ar = reshape(%ap) : f32[16,4]
+%bp = permute(%u, perm=[1,0,2]) : f32[4,4,4]
+%br = reshape(%bp) : f32[16,4]
+%a = matmul(%ar, %w) : f32[16,2]
+%b = matmul(%br, %w) : f32[16,2]
+
+%f = exp(%z) : f32[3,4]
+%t = permute(%f, perm=[1,0]) : f32[4,3]
+%cr = reshape(%t) : f32[2,6]
+%n = put_along_axis(%t, %i, %s, axis=0) : f32[4,3]
+%d = reduce_sum(%n, axes=[0]) : f32[3]
+%er = reshape(%t) : f32[2,6]
+%c = matmul(%cr, %v) : f32[2,2]
+%e = matmul(%er, %v) : f32[2,2]
+
+output a = %a
+output b = %b
+output c = %c
+output d = %d
+output e = %e
