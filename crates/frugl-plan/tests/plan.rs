@@ -375,6 +375,28 @@ fn softmax_takes_over_an_input_that_dies() {
     }
 }
 
+/// Rows moved by a column do not take over the memory they are read from: a
+/// store would write over an element that is still to be read. Rows that stay
+/// in place do.
+#[test]
+fn moved_rows_do_not_take_over_their_input() {
+    for (start, end, over) in [(0, 63, true), (1, 64, false)] {
+        let src = format!(
+            "input x: f32[64,64]\n%x = input(x) : f32[64,64]\n\
+             %h = matmul(%x, %x) : f32[64,64]\n\
+             %s = slice(%h, start=[0,{start}], end=[64,{end}]) : f32[64,63]\n\
+             %l = slice(%x, start=[0,0], end=[64,1]) : f32[64,1]\n\
+             %c = concat(%s, %l, axis=1) : f32[64,64]\n\
+             %y = matmul(%c, %x) : f32[64,64]\n\
+             output y = %y\n"
+        );
+        let p = schedule(&text::parse(&src).unwrap()).unwrap();
+        let (h, c) = (p.kernels[0].writes()[0], p.kernels[1].writes()[0]);
+        assert!(p.kernels[1].label.starts_with("concat"), "{start}");
+        assert_eq!(liveness(&p).takes[c.index()], over.then_some(h), "{start}");
+    }
+}
+
 /// The gradient of a cross entropy takes over the memory of logits that
 /// die in it, also when the last columns are padding that takes no part in
 /// the loss. It cannot when a later node reads the logits or when it reads
