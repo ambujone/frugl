@@ -10,6 +10,32 @@
 // A row is an array of tokens and a token is a whole number from 0 up to
 // model.vocab - 1. A row has model.context + 1 tokens.SHORT_ROWS
 
+// A module with one function, which calls f32x4.relaxed_madd.
+const RELAXED = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 1, 96, 3, 123, 123, 123, 1, 123,
+  3, 2, 1, 0, 10, 13, 1, 11, 0, 32, 0, 32, 1, 32, 2, 253, 133, 2, 11]);
+
+// The custom sections of a WebAssembly file by name. After 8 bytes each
+// section is a byte for its kind, its size and its bytes. A custom one, of
+// kind 0, starts with the length of its name and the name. Sizes are LEB128.
+function customSections(bytes) {
+  const found = new Map();
+  let at = 8;
+  const size = () => {
+    let n = 0, shift = 0, b;
+    do n += ((b = bytes[at++]) & 127) * 2 ** shift, shift += 7; while (b & 128);
+    return n;
+  };
+  while (at < bytes.length) {
+    const kind = bytes[at++], end = size() + at;
+    if (kind === 0) {
+      const name = size();
+      found.set(String.fromCharCode(...bytes.subarray(at, at + name)), bytes.subarray(at + name, end));
+    }
+    at = end;
+  }
+  return found;
+}
+
 /** Loads the model. The seed, a whole number, draws the params that come from
  * no file and the dropout. */
 export async function create(seed = 0) {
@@ -23,11 +49,11 @@ export async function create(seed = 0) {
     code = await reply.arrayBuffer();
   }
   // The file is a build that runs everywhere and holds a faster one, which
-  // needs relaxed SIMD. Not every browser has that.
-  let module = await WebAssembly.compile(code);
-  const file = module, section = (name) => WebAssembly.Module.customSections(file, name)[0];
-  const fast = section("fast");
-  if (WebAssembly.validate(fast)) module = await WebAssembly.compile(fast);
+  // needs relaxed SIMD. Not every browser has that. A module of 37 bytes
+  // tells, so only the build that runs is compiled.
+  const sections = customSections(new Uint8Array(code));
+  const section = (name) => sections.get(name);
+  const module = await WebAssembly.compile(WebAssembly.validate(RELAXED) ? section("fast") : code);
   const c = (await WebAssembly.instantiate(module, {})).exports;
   c.init(BigInt(seed));
 
@@ -42,7 +68,7 @@ export async function create(seed = 0) {
   // out those that are frozen, since they are in this file already.
   const kept = pieces.filter((p, i) => {
     const frozen = section(`frozen${i}`), start = frozen ?? section(`param${i}`);
-    if (start) p.set(new Uint8Array(start));
+    if (start) p.set(start);
     return !frozen;
   });
   const size = kept.reduce((sum, p) => sum + p.length, 0);
