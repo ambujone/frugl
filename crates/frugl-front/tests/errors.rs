@@ -1799,6 +1799,26 @@ fn syntax_from_python() {
     compile(&f("for i in 0..2 { } return x * 2.sqrt();")).unwrap();
 }
 
+/// A model without params trains nothing, so an optimizer that names the
+/// type of a param has none to go by.
+#[test]
+fn a_model_without_params_has_no_type_for_a_step() {
+    let src = |step: &str| {
+        format!(
+            "model M {{ }}\n\
+             optimizer S(lr: f32) {{ {step} {{ p = p - lr * g; }} }}\n\
+             train t {{ model M; data d = tokens(\"a.bin\", 2, 4); \
+             loss mean(batch.idx as f32); optimizer S(lr = 0.1); }}\n"
+        )
+    };
+    fails(
+        &src("step[R, C](p: f32[R, C], g, t)"),
+        "M {",
+        "model `M` has no params, but optimizer `S` needs the type of one",
+    );
+    compile(&src("step(p, g, t)")).unwrap();
+}
+
 #[test]
 fn constants_come_before_their_use() {
     let src = "const D = C / 2;\nconst C = 4;";

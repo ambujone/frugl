@@ -849,6 +849,19 @@ fn lower_for(
         let layer = (ty.rank() > 0).then(|| ty.with_shape(&ty.shape[1..]));
         std::iter::once(ty.clone()).chain(layer)
     };
+    if types.is_empty() {
+        return Err(Diagnostic::new(
+            model.decl.name.span,
+            format!(
+                "model `{}` has no params, but optimizer `{}` needs the type of one",
+                model.decl.name.name, o.name.name
+            ),
+        )
+        .with_note(
+            None,
+            "declare one, such as `param w: f32[2, 3] = normal(0.02);`",
+        ));
+    }
     // A step with no params left to update still gives the values of its
     // hyperparameters, at the type of any param.
     let wanted: Vec<(usize, Span)> = match params {
