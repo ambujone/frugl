@@ -80,8 +80,10 @@ frugl new tickets.csv --job labels -o tickets
 ```
 
 `labels` sorts each text into one of your categories. `fields` pulls the fields out of
-texts such as invoices and `answers` learns questions with answers or chats.
-[The guide](docs/guide.md#from-a-data-file-to-a-model) says what each file needs.
+texts such as invoices and `answers` learns questions with answers, chats or a voice.
+[The guide](docs/guide.md#from-a-data-file-to-a-model) says what each file needs. If you
+have a folder of sorted texts, such as mail, give `frugl new` the folder. It prints the
+line that makes the file.
 
 ### Make an AI from nothing in 40 seconds
 
@@ -100,6 +102,13 @@ lima
 
 Write your own lines in `questions.txt` and train again. It knows only what is in that
 file. [The guide](docs/from-questions-to-chat.md) shows how.
+
+A tiny model can also learn to go on with a text, such as a book. This prints the
+commands to train it and let it write:
+
+```
+frugl new book.txt --job tiny -o book
+```
 
 ### Teach a small open model your work
 
@@ -123,8 +132,16 @@ This runs a small model on your computer behind OpenAI's API at
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
-The guide has [the Python lines and how to serve a model that you
-trained](docs/guide.md#serving). You can also
+To serve a model that you trained, run the `frugl serve` line that `frugl new` prints.
+If its folder has a `system.txt`, make that text the system message of your program. With
+another one the model answers wrong. A program that uses OpenAI's Python package needs no
+other change:
+
+```
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
+```
+
+The guide has [more on serving](docs/guide.md#serving). You can also
 [run it in Ollama](docs/guide.md#use-your-model-in-ollama).
 
 ### Train on an air-gapped computer
@@ -347,17 +364,23 @@ Ollama then writes the chat format that the model learned. With temperature 0 it
 gave the same reply in Ollama 0.40.21 on an M4 MacBook Air. The guide says
 [which models export this way](docs/guide.md#use-your-model-in-ollama).
 
-**5. Use your own data.** Put your chats in `smol/train.jsonl` with one on each
-line. Put a few others in `smol/val.jsonl` to check the model on chats it does
-not learn from. Then run the same `frugl train` line:
+**5. Use your own data.** Put your chats in a file such as `chats.jsonl` with one on
+each line:
 
 ```
 {"messages": [{"role": "user", "content": "How do I reset my password?"}, {"role": "assistant", "content": "Open Settings, then Account, and choose Reset password."}]}
 ```
 
-These 100 steps teach a style. Do you want it to know facts, such as those in a
-handbook? [Turn the text into questions](docs/guide.md#teach-a-model-facts-from-your-own-text)
-and train for more steps.
+This gets the model, keeps some chats back for the score and prints the commands to
+train, score and ask:
+
+```
+frugl new chats.jsonl --job answers -o my-model
+```
+
+A few hundred chats teach a style, such as the voice of a character. Do you want it to
+know facts, such as those in a handbook? [Turn the text into
+questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for more steps.
 
 The guide has [longer chats and timings](docs/guide.md#the-quick-start-in-detail)
 and [tool calls](docs/guide.md#fine-tuning-on-conversations).
