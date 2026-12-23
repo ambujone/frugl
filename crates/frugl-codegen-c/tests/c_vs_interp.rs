@@ -589,6 +589,7 @@ fn conv2d_in_blocks_has_the_interpreters_bits() {
         ([1, 3, 12, 300], [30, 3, 3, 3], 1),
         ([1, 2, 3, 40000], [3, 2, 2, 2], 1),
     ];
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut builds = vec![
         vec![],
         vec!["-DFRUGL_CONV_GEMM"],
