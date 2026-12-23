@@ -5,7 +5,7 @@
 mod rows;
 mod tiny;
 
-use crate::datafile::{self, FEWEST, NotText, chat_line, first_few, shuffled};
+use crate::datafile::{self, FEWEST, NotText, asked_once, chat_line, first_few, shuffled};
 use crate::{hub, shell_arg, tune};
 use rows::{Bad, Found, Row};
 use std::collections::{HashMap, HashSet};
@@ -426,7 +426,7 @@ fn same_labels(rows: &mut [Row]) -> Vec<String> {
         letters.to_lowercase()
     };
     for r in rows.iter_mut() {
-        r.answer = rows::one_line(&r.answer);
+        r.answer = datafile::one_line(&r.answer);
         let all = spellings.entry(key(&r.answer)).or_default();
         match all.iter_mut().find(|s| s.0 == r.answer) {
             Some(s) => s.1.push(r.line),
@@ -564,16 +564,13 @@ fn label_table(rows: &[Row]) -> Vec<String> {
 /// them, as the model learns the other. Each label has about the same share
 /// of them as of all rows, and keeps half its rows or more for training.
 fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
-    let mut asked: HashMap<String, usize> = HashMap::new();
     let mut of_label: HashMap<&str, usize> = HashMap::new();
     for r in rows {
-        *asked.entry(r.key.to_lowercase()).or_default() += 1;
         *of_label.entry(&r.answer).or_default() += 1;
     }
     let n = rows.len();
     let most = (n / 10).max(KEPT.0.min(n / 5)).min(KEPT.1);
-    let once = (0..n).filter(|&i| asked[&rows[i].key.to_lowercase()] == 1);
-    let mut once = shuffled(once.collect());
+    let mut once = shuffled(asked_once(rows.iter().map(|r| &r.key)));
     if o.job == Job::Labels {
         // How far into its label each row is, so that the first ones of all
         // rows have as much of every label.

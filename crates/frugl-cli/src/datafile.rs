@@ -6,6 +6,7 @@ use frugl_train::json::{Json, quote};
 use frugl_train::{
     ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, tools_of,
 };
+use std::collections::HashMap;
 
 /// The fewest examples to teach an open model.
 pub const FEWEST: usize = 10;
@@ -157,6 +158,33 @@ pub fn first_few(mut problems: Vec<String>) -> Vec<String> {
         problems.push(format!("And {more} more line{s}."));
     }
     problems
+}
+
+/// `s` with one space for all that is between two words.
+pub fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What the model reads before the answer, the same with any weights.
+pub fn question(asked: &[Message]) -> String {
+    let read = |m: &Message| format!("{:?}\0{}\0{:?}\0", m.role, m.content, m.tool_calls);
+    asked.iter().map(read).collect()
+}
+
+/// The rows of `questions` that no other row asks, whatever the case of the
+/// letters and the space between the words. Only such a row can be kept back
+/// for a score: of the others the model learns the answer.
+pub fn asked_once(questions: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<usize> {
+    let keys: Vec<String> = (questions.into_iter())
+        .map(|q| one_line(&q.as_ref().to_lowercase()))
+        .collect();
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for k in &keys {
+        *times.entry(k).or_default() += 1;
+    }
+    (0..keys.len())
+        .filter(|&i| times[&keys[i][..]] == 1)
+        .collect()
 }
 
 /// `items` in a random order that is always the same, so that the same file

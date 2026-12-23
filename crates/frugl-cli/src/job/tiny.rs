@@ -1,9 +1,9 @@
 //! `frugl new --job tiny`: a tiny model from nothing that learns questions
 //! and answers by heart or continues a text. Its tokens are characters.
 
-use super::rows::{Row, one_line};
+use super::rows::Row;
 use super::{Options, write_file};
-use crate::datafile::shuffled;
+use crate::datafile::{one_line, shuffled};
 use crate::tune::swap;
 use frugl_train::json::quote;
 use frugl_train::{SEPARATORS, Vocab};
