@@ -77,6 +77,10 @@ a dataset first, its guide link has the download.
   README compares the losses with those of the PyTorch original. Run
   `examples/shakespeare/fetch.sh` first to download the text.
   `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
+- [autoresearch](autoresearch): the GPT of Karpathy's autoresearch on nursery
+  rhymes. Its layers differ from each other and one loop writes them all. Its
+  README compares the losses with those of the PyTorch original.
+  `frugl train examples/autoresearch/autoresearch.frugl --save autoresearch.ck`
 - [muon/nanogpt](muon/nanogpt.frugl): the same nanoGPT with Muon. It reaches
   each loss in about 60% of the steps of AdamW
   ([results](muon/README.md)).

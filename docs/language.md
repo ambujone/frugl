@@ -436,6 +436,8 @@ fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
 Both blocks must use names and functions that exist. Shapes and values are
 checked in the block that is built, so the block above may compute
 `(l - 1) / 2`, which is exact for odd `l` only.
+[examples/autoresearch](../examples/autoresearch/README.md) is a GPT whose
+layers differ in what they see and what they add.
 
 ## Expressions
 
