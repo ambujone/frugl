@@ -3111,6 +3111,46 @@ runner. That runner does not read SmolLM2's tokenizer yet, so
 `ollama run pirate` stops with `unsupported pretokenizer "Digits"`. It
 does read Qwen3's.
 
+## Take your own model to PyTorch
+
+A model that you wrote yourself goes to PyTorch with one command, together
+with what it learned:
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.ck
+frugl export examples/tiny/tiny.frugl --load tiny.ck --torch tiny
+```
+
+`tiny/model.py` is your program in Python. Your functions, loops, names and
+comments are still there, the `model` block is an `nn.Module` and the shapes
+stand in comments. It needs only PyTorch, so you can read it, change it and go
+on training there. `tiny/model.safetensors` holds the params. In the folder
+`tiny`:
+
+```python
+import torch
+from safetensors.torch import load_file
+from model import GPT2
+
+model = GPT2()
+model.load_state_dict(load_file("model.safetensors"))
+logits = model(torch.tensor([[1, 2, 3]]))
+```
+
+`model.loss(idx, tgt)` is the loss of the train block. Params that the program
+freezes have `requires_grad=False`.
+
+The model also takes another batch size and shorter rows if the program gives
+both a name, as `B` and `T` in `tokens("rhymes.txt", B, T)`, and uses those
+names for its shapes. It reads them from the shape of `idx` and computes from
+them what the program computes from the constants. A param with an axis of `T`,
+such as `wpe: f32[T, C]`, is cut to the length of the rows. The logits and the
+loss are the same as frugl's up to the rounding of f32.
+
+The tokens are those of your training data. In a model that learned from a
+`.txt` file each character is a token and its number is its place in
+`sorted(set(text))`, where `text` is all the text of the `data` clause.
+
 ## Models checked against transformers
 
 The largest difference between frugl's logits and those of transformers in
