@@ -151,6 +151,54 @@ Source: [split.rs](../crates/frugl-autodiff/src/split.rs),
 [checked](architecture.md#how-it-is-checked) against central differences) and
 [template.rs](../crates/frugl-autodiff/src/template.rs) for the optimizer.
 
+### Gradients of gradients
+
+The backward pass is made of ordinary nodes, so it can be differentiated
+again. This gives exact second derivatives of a whole GPT: matmul, softmax,
+cross entropy, layer norm and RMS norm, GELU and SiLU and the AdamW step. They
+are what you need to measure the sharpness of a loss, to trace what a training
+row did to a model, to learn a learning rate and to penalize the size of a
+gradient.
+
+`hvp` in `frugl-autodiff` appends the product of the Hessian of a loss `L`
+with a vector `v`: how the gradient changes along `v`. It builds no Hessian and
+costs about as much as a few gradients. For the loss of
+[examples/tiny](../examples/tiny/tiny.frugl), with the gradient as `v`:
+
+```
+cargo run --release -p frugl-autodiff --example hvp
+params                          27008
+loss                            3.421179
+length of the gradient v        2.358791
+length of H v                   43.145215
+curvature along v, vHv / vv     1.440914
+H v against two gradients       within 1e-6
+```
+
+The fused backward ops have rules of their own. With `p = softmax(x)`,
+`softmax_bwd(p, d)` is `p * (d - sum(p * d))`. For a cotangent `u` its
+gradients are
+
+- for `d`: `softmax_bwd(p, u)`, the same op, because the Jacobian of a softmax
+  is symmetric
+- for `p`: `u * (d - sum(p * d)) - d * sum(p * u)`
+
+`softmax_xent_bwd(x, t, d)` is `(softmax(x) - onehot(t)) * d`. Its gradient for
+`x` is `softmax_bwd(softmax(x), u) * d` and for `d` it is the sum of
+`u * (softmax(x) - onehot(t))` over the classes.
+
+The derivative of `sqrt` at 0 is 0. AdamW divides by `sqrt(v) + eps` and `v` is
+0 for a value whose gradients were all 0, such as a padding row of an
+embedding. The chain rule would multiply infinity by 0 there. With 0 the
+gradient through the step is finite and exact: the first step is
+`-lr * g / (|g| + eps)`, whose derivative at `g = 0` is `-lr / eps`, and that is
+what frugl computes.
+
+[The tests](../crates/frugl-autodiff/tests/hvp.rs) compare the products with
+central differences of the gradients and to 10 digits with PyTorch
+differentiated twice. The generated C gives the same bits as the interpreter. Source:
+[the example](../crates/frugl-autodiff/examples/hvp.rs).
+
 ## 4. Memory: `frugl plan`
 
 ```
