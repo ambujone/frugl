@@ -5,6 +5,9 @@ and STAGES, the checks to run:
 
     test    the tests of frugl-codegen-cuda and the CUDA tests of
             frugl-train and the CLI, built with nvcc
+    cache   examples/tiny/tiny.frugl before and after an edit: the wait for
+            the first step, and the losses against those of a run on an
+            empty cache
     tiny    examples/tiny/tiny.frugl, CUDA step against the C step
     gpt3m   bench/gpt_3m.frugl, the same
     gpt2    GPT-2 124M at batch 4x64 for a few steps, the same
@@ -15,17 +18,27 @@ error if a check fails.
 """
 
 import base64
+import json
 import lzma
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 REPO = "https://github.com/ambujone/frugl"
 WORK = "/tmp/frugl"
 TRAIN = "target/release/examples/cuda_train"
 RHYMES = "examples/tiny/rhymes.txt"
+TINY = "examples/tiny/tiny.frugl"
+EDITS = {
+    "one more layer": ("const L = 2; ", "const L = 3; "),
+    "ReLU squared": (
+        "return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));",
+        "let r = max(x, 0.0); return r * r;",
+    ),
+}
 
 failed = []
 
@@ -58,6 +71,49 @@ def unpack():
         subprocess.run(["git", "apply"], input=changes, cwd=WORK, check=True)
 
 
+def train(program, cache):
+    """Trains `program` with compiled code in the directory `cache` only.
+    Returns the seconds until the loss of step 1 and all losses."""
+    log = f"{cache}/log"
+    # The driver keeps the code it compiles for the GPU in a cache too.
+    env = {**os.environ, "XDG_CACHE_HOME": cache, "CUDA_CACHE_PATH": f"{cache}/driver"}
+    cmd = ["target/release/frugl", "train", program, "--backend", "cuda"]
+    cmd += ["--steps", "50", "--sample", "0", "--log", log]
+    start = time.time()
+    wait = None
+    with subprocess.Popen(cmd, cwd=WORK, env=env, stdout=subprocess.PIPE, text=True) as run:
+        for line in run.stdout:
+            if wait is None and line.split()[:1] == ["1"]:
+                wait = time.time() - start
+    if run.returncode != 0 or wait is None:
+        raise RuntimeError(f"training {program} failed")
+    with open(log) as lines:
+        return wait, [json.loads(line)["loss"] for line in lines]
+
+
+def cache():
+    """Trains tiny, then an edit of it on the same cache and on an empty one."""
+    with open(f"{WORK}/{TINY}") as f:
+        source = f.read()
+    ok = True
+    for name, (old, new) in EDITS.items():
+        assert old in source, f"{TINY} no longer has `{old}`"
+        edited = f"{WORK}/examples/tiny/edited.frugl"
+        with open(edited, "w") as f:
+            f.write(source.replace(old, new))
+        with tempfile.TemporaryDirectory() as used, tempfile.TemporaryDirectory() as empty:
+            before, _ = train(TINY, used)
+            after, losses = train(edited, used)
+            alone, want = train(edited, empty)
+        same = losses == want and len(want) == 50
+        ok &= same
+        print(f"{name}: step 1 after {before:.1f} s, after the edit {after:.1f} s", flush=True)
+        print(f"  on an empty cache {alone:.1f} s, same losses: {same}", flush=True)
+    print(f"RESULT cache: {'ok' if ok else 'FAILED'}", flush=True)
+    if not ok:
+        failed.append("cache")
+
+
 def main():
     stages = STAGES.split()
     unpack()
@@ -75,6 +131,13 @@ def main():
         stage("test", f"cargo test --release -q -p frugl-codegen-cuda {run}", env)
         stage("test train", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
         stage("test cli", f"cargo test --release -q -p frugl-cli --test cli cuda_backend {run}", env)
+    if "cache" in stages:
+        sh("cargo build --release -q -p frugl-cli")
+        try:
+            cache()
+        except RuntimeError as e:
+            print(f"{e}\nRESULT cache: FAILED", flush=True)
+            failed.append("cache")
     if "tiny" in stages:
         stage("tiny", f"{TRAIN} examples/tiny/tiny.frugl")
     if "gpt3m" in stages:
