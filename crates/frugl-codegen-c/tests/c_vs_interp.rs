@@ -485,44 +485,51 @@ fn quantized_weights() {
     );
 }
 
-/// With a CBLAS library the dot products of q8 weights use AVX2 where the
-/// compiler has it. They give the same bytes as the plain C.
+/// With a CBLAS library the dot products of q8 and of f32 weights use
+/// AVX2 where the compiler has it. They give the same bytes as the plain C.
 #[test]
 #[cfg(target_arch = "x86_64")]
-fn q8_dot_products_have_the_same_bits_with_avx2() {
+fn dot_products_have_the_same_bits_with_avx2() {
     let Some(lib) = cblas().filter(|_| have_cc()) else {
         return;
     };
     if !std::arch::is_x86_feature_detected!("avx2") {
-        eprintln!("q8_avx2: skipped, this CPU has no AVX2");
+        eprintln!("avx2: skipped, this CPU has no AVX2");
         return;
     }
-    let g = text::parse(include_str!("graphs/quant.fgir")).unwrap();
-    let mut p = schedule(&g).unwrap();
-    frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
-    let opts = Options {
-        name: "q8_avx2".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
-    let dir = std::env::temp_dir().join(format!("frugl-c-{}-q8_avx2", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
-        std::fs::write(dir.join(file), text).unwrap();
+    let graphs = [
+        ("q8_avx2", include_str!("graphs/quant.fgir")),
+        ("f32_avx2", include_str!("graphs/few_rows.fgir")),
+    ];
+    for (name, src) in graphs {
+        let g = text::parse(src).unwrap();
+        let mut p = schedule(&g).unwrap();
+        frugl_plan::update_in_place(&mut p);
+        let layout = frugl_plan::plan(&p).layout;
+        let opts = Options {
+            name: name.into(),
+            emit_main: true,
+            driver_scalars: Vec::new(),
+            split: None,
+        };
+        let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        std::fs::write(dir.join("feed.bin"), random_feed(&g, 2, 7, &[])).unwrap();
+        let _slot = slot();
+        let sources = [format!("{name}.c"), format!("{name}_main.c")];
+        let sources = [sources[0].as_str(), sources[1].as_str()];
+        build_model(&dir, &[], &sources, "plain", &lib);
+        build_model(&dir, &["-mavx2"], &sources, "avx2", &lib);
+        let plain = dump_of(&dir, "plain", 2, Some(1));
+        assert!(
+            dump_of(&dir, "avx2", 2, Some(1)) == plain,
+            "{name}: a build with AVX2 gives different results than one without"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    std::fs::write(dir.join("feed.bin"), random_feed(&g, 2, 7, &[])).unwrap();
-    let _slot = slot();
-    let sources = ["q8_avx2.c", "q8_avx2_main.c"];
-    build_model(&dir, &[], &sources, "plain", &lib);
-    build_model(&dir, &["-mavx2"], &sources, "avx2", &lib);
-    let plain = dump_of(&dir, "plain", 2, Some(1));
-    assert!(
-        dump_of(&dir, "avx2", 2, Some(1)) == plain,
-        "a build with AVX2 gives different results than one without"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Weights stored in f16 give the interpreter's bits with the portable
@@ -2085,6 +2092,11 @@ fn few_rows_of_f32_skip_the_library() {
     build_model(&dir, &[], &["few_pool.c", "few_pool_main.c"], "pool", &lib);
     build_model(&dir, &[], &["rows.c"], "rows", &lib);
     run(&mut Command::new(dir.join("rows")));
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        build_model(&dir, &["-mavx2"], &["rows.c"], "rows_avx2", &lib);
+        run(&mut Command::new(dir.join("rows_avx2")));
+    }
     // The third output comes from the library, which may sum otherwise
     // with more threads.
     let dots = |dump: Vec<u8>| -> Vec<Vec<f64>> {
@@ -2101,27 +2113,56 @@ fn few_rows_of_f32_skip_the_library() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Calls frugl_sgemm with 1 row of A and with 5 rows that start with it and
-/// fails unless the first row of C has the same bits both times, with and
-/// without alpha and beta.
+/// Calls the GEMMs of f32, bf16, q8 and q4 weights with 7 rows of A, which
+/// run four rows at once and then one at a time, and with each row alone.
+/// Fails unless each row of C has the same bits both times, with and
+/// without alpha and beta. The rows of q8 and q4 end in half a block.
 const FEW_ROWS_C: &str = r#"
 #include "frugl_rt.h"
+enum { M = 7, N = 21, K = 37, QK = 80, QLD = 96 };
+static float a[M * QLD], c1[N], c7[M * N];
+static float b[N * K];
+static uint16_t bh[N * K], bs[N * QLD / 32];
+static uint8_t bq[N * QLD];
+
+static void gemm(int kind, int m, const float *x, float alpha, float beta, float *c)
+{
+    if (kind == 0)
+        frugl_sgemm(0, 1, m, N, K, alpha, x, K, b, K, beta, c, N);
+    else if (kind == 1)
+        frugl_sgemm_bf16(0, 1, m, N, K, alpha, x, K, bh, K, beta, c, N);
+    else
+        frugl_sgemm_q(kind == 3, 0, 1, m, N, QK, alpha, x, QLD, bq, bs, QLD, beta, c, N);
+}
+
 int main(void)
 {
-    static float a[5 * 37], b[21 * 37], c1[21], c5[5 * 21];
-    int i, pass;
-    for (i = 0; i < 5 * 37; i++)
+    int i, kind, pass, row;
+    for (i = 0; i < M * QLD; i++)
         a[i] = (float)((i * 7919) % 101) / 64.0f - 0.7f;
-    for (i = 0; i < 21 * 37; i++)
+    for (i = 0; i < N * K; i++) {
         b[i] = (float)((i * 104729) % 211) / 128.0f - 0.8f;
-    for (pass = 0; pass < 2; pass++) {
-        float alpha = pass ? 0.75f : 1.0f, beta = pass ? 0.5f : 0.0f;
-        for (i = 0; i < 21; i++)
-            c1[i] = c5[i] = (float)i;
-        frugl_sgemm(0, 1, 1, 21, 37, alpha, a, 37, b, 37, beta, c1, 21);
-        frugl_sgemm(0, 1, 5, 21, 37, alpha, a, 37, b, 37, beta, c5, 21);
-        if (memcmp(c1, c5, sizeof c1) != 0)
-            return 1 + pass;
+        bh[i] = frugl_bf16_store(b[i]);
+    }
+    for (i = 0; i < N * QLD; i++)
+        bq[i] = (uint8_t)((i * 31) % 251);
+    for (i = 0; i < N * QLD / 32; i++)
+        bs[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.001f);
+    for (kind = 0; kind < 4; kind++) {
+        int lda = kind < 2 ? K : QLD;
+        for (pass = 0; pass < 2; pass++) {
+            float alpha = pass ? 0.75f : 1.0f, beta = pass ? 0.5f : 0.0f;
+            for (i = 0; i < M * N; i++)
+                c7[i] = (float)(i % N);
+            gemm(kind, M, a, alpha, beta, c7);
+            for (row = 0; row < M; row++) {
+                for (i = 0; i < N; i++)
+                    c1[i] = (float)i;
+                gemm(kind, 1, a + row * lda, alpha, beta, c1);
+                if (memcmp(c1, c7 + row * N, sizeof c1) != 0)
+                    return 1 + kind * 2 + pass;
+            }
+        }
     }
     return 0;
 }
