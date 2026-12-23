@@ -457,6 +457,27 @@ fn cuda_step(consts: &str, params: &str, forward: &str) -> Graph {
     ))
 }
 
+/// Computing scores again in a few layers does not hide the plans that
+/// compute every op of the others again and keep the scores of the rest.
+#[test]
+fn plans_that_keep_the_scores_of_a_layer_are_tried() {
+    let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
+    for (from, to) in [
+        ("const B = 8; ", "const B = 2; "),
+        ("const T = 16;", "const T = 2048;"),
+        ("const maxT = 16;", "const maxT = 2048;"),
+        ("const C = 32;", "const C = 256;"),
+        ("const L = 2; ", "const L = 4; "),
+    ] {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let g = step(&src);
+    let f = fit_for(&g, Some(366_171_072), Allow::default(), Target::Cuda).unwrap();
+    assert!(!f.recompute.all.is_empty());
+    assert!(f.recompute.scores.is_empty(), "{}", f.recompute);
+}
+
 /// The update of a param of more than 16 MiB is not split into parts and
 /// writes the param in place.
 #[test]

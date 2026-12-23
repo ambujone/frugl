@@ -995,6 +995,111 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     same(&cuda(&base, &o), &cuda(&least, &o));
 }
 
+/// The scores of attention over 1,100 tokens take 55 MiB in each layer. A
+/// step in a budget that has no room for them computes them again and runs
+/// attention for some of the heads at a time. It gives the bits of the step
+/// that keeps them, also with dropout on the scores, whose kernel needs to
+/// know which head it is at, and if each head reads the scores of the one
+/// before it.
+#[test]
+fn attention_in_parts_gives_the_same_bits() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let softmax = "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)";
+    let dropout = format!("dropout({softmax}, 0.2)");
+    let shift = format!("{softmax} + shift({softmax}, 1, axis=1)");
+    for (what, scores, b) in [
+        ("attention", softmax, 3),
+        ("dropout on the scores", &dropout, 3),
+        ("scores of the head before", &shift, 3),
+        // The heads of one sequence can not run apart from each other.
+        ("scores of the head before in one sequence", &shift, 1),
+    ] {
+        let mut src = TINY.to_string();
+        for (from, to) in [
+            ("const B = 8;", &*format!("const B = {b};")),
+            ("const T = 16;", "const T = 1100;"),
+            ("const maxT = 16;", "const maxT = 1100;"),
+            (softmax, scores),
+        ] {
+            assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+            src = src.replacen(from, to, 1);
+        }
+        let m = frugl_front::compile(&src).unwrap();
+        let text = RHYMES.repeat(2);
+        let new = || {
+            let mut t = Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+            t.allow = Allow::default();
+            t
+        };
+        let (mut base, mut parts) = (new(), new());
+        let whole = base.fit_for(None, Target::Cuda).unwrap();
+        let count = |f: &frugl_plan::Fit| {
+            let labels = f.program.kernels.iter().map(|k| &k.label);
+            labels.filter(|l| l.contains(", part 1 of")).count()
+        };
+        let budget = match b {
+            1 => smallest(&parts, Target::Cuda),
+            _ => whole.total_bytes() * 6 / 10,
+        };
+        let f = parts.fit_for(Some(budget), Target::Cuda).unwrap();
+        match b {
+            1 => assert_eq!(count(&f), 0, "{what}"),
+            _ => assert!(count(&f) > count(&whole), "{what}"),
+        }
+        if scores == softmax {
+            assert!(!f.recompute.scores.is_empty(), "{}", f.recompute);
+        }
+        let o = RunOptions::new(1, 1);
+        let got = cuda(&parts, &o);
+        same(&cuda(&base, &o), &got);
+        close(what, &got.0, &c_step(&new(), &o), 1e-3);
+    }
+}
+
+/// Values of more than 16 MiB that are no scores of attention: a sum over
+/// rows of 96 columns runs in one order, however large the budget is.
+#[test]
+fn a_budget_does_not_change_the_order_of_a_sum() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let src = "const V = 32; const C = 96; const L = 2; const B = 64; const T = 1024;
+        model M {
+          param w: f32[V, C] = normal(0.02);
+          param a: f32[L, C] = ones;
+          param b: f32[L, C] = zeros;
+        }
+        fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+          var x = m.w[idx];
+          for l in 0..L {
+            let y = tanh(x * m.a[l] + m.b[l]);
+            x = x + y * softmax(y, -1);
+          }
+          return x[:, :, 0:V];
+        }
+        optimizer Sgd(lr: f32) { state m = zeros; step(p, g, t) { m = 0.9 * m + g; p = p - lr * m; } }
+        train t {
+          model M;
+          data train = tokens(\"a.txt\", B, T), val = tokens(\"a.txt\", B, T);
+          loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+          optimizer Sgd(lr = 0.1);
+          steps 2;
+        }";
+    let m = frugl_front::compile(src).unwrap();
+    let text = RHYMES.repeat(2);
+    let new = || Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+    let (mut base, mut least) = (new(), new());
+    base.fit_for(None, Target::Cuda).unwrap();
+    let budget = smallest(&least, Target::Cuda);
+    least.fit_for(Some(budget), Target::Cuda).unwrap();
+    let o = RunOptions::new(2, 1);
+    same(&cuda(&base, &o), &cuda(&least, &o));
+}
+
 /// Steps planned within the smallest budget that stores activations in
 /// bf16 or f16, or optimizer state in int8, stay close to the C step.
 #[test]
