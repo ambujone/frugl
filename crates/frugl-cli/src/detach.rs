@@ -132,7 +132,17 @@ pub fn start(save: &Path) -> Result<(), String> {
     let pid = child.id();
     println!("training runs in process {pid} and goes on when this shell ends");
     if !checked {
-        println!("it is still checking the files and the memory, so an error can come later");
+        println!(
+            "it is still checking the files and the memory, so an error or a note can come later"
+        );
+    }
+    // Nobody may look into the file for what the run noted before it began.
+    let text = std::fs::read(&path).map_err(at)?;
+    // A run that ended already repeats them after its losses.
+    let text = String::from_utf8_lossy(&text);
+    let before = text.lines().take_while(|l| !l.starts_with("step  loss"));
+    for line in before.filter(|l| l.starts_with("note: ")) {
+        println!("{line}");
     }
     println!("status file: {}", status_file(save).display());
     println!("all that it prints: {}", path.display());
