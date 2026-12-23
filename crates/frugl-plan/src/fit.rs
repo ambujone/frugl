@@ -5,8 +5,9 @@ use crate::cut::{Tier, choose};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
+use crate::pieces::{Pieces, pieces};
 use crate::quant::{BLOCK, Int8State, quantize};
-use crate::remat::{flops, forward, rewrite};
+use crate::remat::{flops, forward, node_flops, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
@@ -187,6 +188,8 @@ pub struct Fit {
     pub in_place: InPlace,
     pub target: Target,
     pub recompute: Recompute,
+    /// How the logits are cut (see [`pieces`]), if they are.
+    pub pieces: Option<Pieces>,
     /// Forward values stored in lower precision, if any.
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
@@ -244,6 +247,9 @@ impl Fit {
         let pct = |n: u64| 100.0 * n as f64 / self.base_flops.max(1) as f64;
         let casts = (self.lowered.as_ref().map_or(0, |l| l.flops))
             .saturating_add(self.quantized.as_ref().map_or(0, |q| q.flops));
+        if let Some(p) = &self.pieces {
+            s.push(format!("computed in pieces: {p}"));
+        }
         if !self.recompute.is_empty() {
             let extra = (self.flops - casts).saturating_sub(self.base_flops);
             s.push(format!(
@@ -346,6 +352,9 @@ impl fmt::Display for FitError {
                     )?;
                 }
                 writeln!(f, "  recomputing {}", best.recompute)?;
+                if let Some(p) = &best.pieces {
+                    writeln!(f, "  computing {p}")?;
+                }
                 if let Some(l) = &best.lowered {
                     writeln!(f, "  storing {} values in {}", l.values, l.dtype)?;
                 }
@@ -441,6 +450,13 @@ impl std::error::Error for FitError {}
 ///    keeping only the values each layer reads from the one before (the
 ///    residual stream), then also every op outside the layers.
 ///
+/// If the logits are large, each of these plans can also compute the head
+/// and the loss in pieces (see [`pieces`]). That takes no more FLOPs, but
+/// the products of fewer rows run slower, which counts as extra work here
+/// (see [`Pieces::slower`]). The plans in pieces are merged with the others
+/// by extra work, so a step that fits with less recomputation than that
+/// keeps whole logits.
+///
 /// If `allow` gives a type for activations, each of these plans is also
 /// tried with every forward value the backward pass reads stored in that
 /// type. Its extra work is the recomputation plus one FLOP for each
@@ -483,10 +499,13 @@ const F32: Store = Store {
     int8: false,
 };
 
-/// One recomputation.
+/// One recomputation of the step or of the step in pieces.
 struct Known {
+    pieces: bool,
     recompute: Recompute,
     marks: Vec<bool>,
+    /// The FLOPs of what it recomputes and what the pieces count for.
+    extra: u64,
 }
 
 /// The budget search of [`fit`] for one step graph. It keeps the planned
@@ -498,11 +517,18 @@ pub struct Planner<'a> {
     target: Target,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
-    /// The recomputations still to try, in order.
-    cands: std::vec::IntoIter<Recompute>,
+    /// The step in pieces (see [`pieces`]) with its `inline`, if its logits
+    /// can be cut.
+    cut: Option<(Graph, Pieces, Vec<bool>)>,
+    /// The recomputations of the step still to try, in order, and those of
+    /// the step in pieces.
+    cands: [std::vec::IntoIter<Recompute>; 2],
+    /// The next distinct one of each, once it was needed.
+    next: [Option<Known>; 2],
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
-    bound: Option<Bound>,
+    /// The [`Bound`] of the step and that of the step in pieces.
+    bounds: [Option<Bound>; 2],
     /// What [`Bound::transient`] gives for each plan with its activations
     /// stored as given.
     transient: HashMap<(usize, Option<DType>), u64>,
@@ -539,18 +565,38 @@ impl<'a> Planner<'a> {
             r.all.push(g);
             cands.push(r.clone());
         }
+        let cut = pieces(&g).map(|(g, p)| {
+            let inline = inline(&g, target);
+            (g, p, inline)
+        });
+        let in_pieces = if cut.is_some() {
+            cands.clone()
+        } else {
+            Vec::new()
+        };
         Planner {
             inline: inline(&g, target),
+            cut,
             g,
             target,
-            cands: cands.into_iter(),
+            cands: [cands.into_iter(), in_pieces.into_iter()],
+            next: [None, None],
             plans: Vec::new(),
-            bound: None,
+            bounds: [None, None],
             transient: HashMap::new(),
             int8: None,
             work: HashMap::new(),
             bytes: HashMap::new(),
             made: None,
+        }
+    }
+
+    /// The step or the step in pieces, and the values that every plan of it
+    /// computes where it reads them.
+    fn step(&self, pieces: bool) -> (&Graph, &[bool]) {
+        match &self.cut {
+            Some((g, _, inline)) if pieces => (g, inline),
+            _ => (&self.g, &self.inline),
         }
     }
 
@@ -666,17 +712,39 @@ impl<'a> Planner<'a> {
         stores
     }
 
-    /// Makes the next distinct recomputation into a plan. Returns `false`
-    /// if none is left.
+    /// Makes the next distinct recomputation into a plan, the one with less
+    /// extra work of the two that come next. Returns `false` if none is left.
     fn reach(&mut self) -> bool {
-        for c in self.cands.by_ref() {
-            let g = &*self.g;
+        // A step that fits as it is needs no other plan.
+        let lists = if self.plans.is_empty() { 1 } else { 2 };
+        for i in 0..lists {
+            if self.next[i].is_none() {
+                self.next[i] = self.distinct(i == 1);
+            }
+        }
+        let extra = |i: usize| self.next[i].as_ref().map(|p| p.extra);
+        let i = match (extra(0), extra(1)) {
+            (Some(whole), Some(pieces)) => (pieces < whole) as usize,
+            (whole, _) => whole.is_none() as usize,
+        };
+        let next = self.next[i].take();
+        let some = next.is_some();
+        self.plans.extend(next);
+        some
+    }
+
+    /// The next recomputation of the step, or of the step in pieces, that
+    /// differs from the last one reached.
+    fn distinct(&mut self, pieces: bool) -> Option<Known> {
+        while let Some(c) = self.cands[pieces as usize].next() {
+            let (g, inline) = self.step(pieces);
             let mut marks = choose(g, |grp| c.tier(grp));
             // The cut of a group already recomputes them if it is best.
             for (i, m) in marks.iter_mut().enumerate() {
-                *m |= self.inline[i] && c.tier(g.nodes[i].origin.layer) == Tier::Keep;
+                *m |= inline[i] && c.tier(g.nodes[i].origin.layer) == Tier::Keep;
             }
-            if self.plans.last().is_some_and(|p| p.marks == marks) {
+            let last = self.plans.iter().rfind(|p| p.pieces == pieces);
+            if last.is_some_and(|p| p.marks == marks) {
                 continue;
             }
             let used = |grp: &Option<u16>| {
@@ -686,31 +754,53 @@ impl<'a> Planner<'a> {
                 cheap: c.cheap.iter().copied().filter(used).collect(),
                 all: c.all.iter().copied().filter(used).collect(),
             };
-            self.plans.push(Known { recompute, marks });
-            return true;
+            let again = (g.nodes.iter().zip(&marks)).filter(|(_, m)| **m);
+            let extra = again.fold(self.slower(pieces), |sum, (n, _)| {
+                sum.saturating_add(node_flops(g, n))
+            });
+            return Some(Known {
+                pieces,
+                recompute,
+                marks,
+                extra,
+            });
         }
-        false
+        None
     }
 
-    /// The extra work of plan `k` stored as `s`.
+    /// The FLOPs that a plan counts for in the search because it is in
+    /// `pieces`.
+    fn slower(&self, pieces: bool) -> u64 {
+        let cut = self.cut.as_ref().filter(|_| pieces);
+        cut.map_or(0, |c| c.1.slower)
+    }
+
+    /// The work of plan `k` stored as `s`, with what its pieces count for.
     fn work(&mut self, k: usize, s: Store) -> u64 {
-        *self.work.entry((k, s)).or_insert_with(|| {
-            let mut g = rewrite(&self.g, &self.plans[k].marks, self.target);
-            if let Some(d) = s.activations {
-                g = lower(&g, d).0;
-            }
-            if s.int8 {
-                g = quantize(&g).0;
-            }
-            flops(&g)
-        })
+        if let Some(&work) = self.work.get(&(k, s)) {
+            return work;
+        }
+        let p = &self.plans[k];
+        let mut g = rewrite(self.step(p.pieces).0, &p.marks, self.target);
+        if let Some(d) = s.activations {
+            g = lower(&g, d).0;
+        }
+        if s.int8 {
+            g = quantize(&g).0;
+        }
+        let work = flops(&g).saturating_add(self.slower(p.pieces));
+        self.work.insert((k, s), work);
+        work
     }
 
     /// Makes plan `k` stored as `s` and keeps its planned bytes.
     fn make(&mut self, k: usize, s: Store) -> Result<Fit, FitError> {
         let p = &self.plans[k];
-        let mut fit = make(&self.g, &p.recompute, &p.marks, s, self.target)?;
-        self.work.insert((k, s), fit.flops);
+        let g = self.step(p.pieces).0;
+        let mut fit = make(g, &p.recompute, &p.marks, s, self.target)?;
+        fit.pieces = (self.cut.as_ref()).filter(|_| p.pieces).map(|c| c.1);
+        let work = fit.flops.saturating_add(self.slower(p.pieces));
+        self.work.insert((k, s), work);
         self.bytes.insert((k, s), fit.total_bytes());
         debug_assert!(self.least(k, s) <= fit.total_bytes(), "bad lower bound");
         fit.base_flops = self.work(0, F32);
@@ -737,11 +827,18 @@ impl<'a> Planner<'a> {
             true => self.int8_bytes().unwrap(),
             false => persistent_bytes(&self.g),
         };
-        let transient = self.transient.entry((k, s.activations));
-        let transient = *transient.or_insert_with(|| {
-            let bound = (self.bound).get_or_insert_with(|| Bound::new(&self.g, self.target));
-            bound.transient(&self.plans[k].marks, s.activations)
-        });
+        let key = (k, s.activations);
+        let pieces = self.plans[k].pieces;
+        if !self.transient.contains_key(&key) {
+            if self.bounds[pieces as usize].is_none() {
+                let bound = Bound::new(self.step(pieces).0, self.target);
+                self.bounds[pieces as usize] = Some(bound);
+            }
+            let bound = self.bounds[pieces as usize].as_ref().unwrap();
+            let least = bound.transient(&self.plans[k].marks, s.activations);
+            self.transient.insert(key, least);
+        }
+        let transient = self.transient[&key];
         persistent.saturating_add(transient)
     }
 
@@ -830,13 +927,18 @@ impl<'a> Planner<'a> {
     fn smallest(&mut self, stores: &[Store]) -> Result<Vec<(usize, Store)>, FitError> {
         let mut least = u64::MAX;
         let mut picks: Vec<(usize, Store)> = Vec::new();
+        // The likely smallest first, so that the bound rules out more: the
+        // step in pieces and what recomputes most.
+        let mut order: Vec<usize> = (0..self.plans.len()).rev().collect();
+        order.sort_by_key(|&k| !self.plans[k].pieces);
         for &s in stores.iter().rev() {
-            for k in (0..self.plans.len()).rev() {
+            for &k in &order {
                 if self.least(k, s) > least {
                     continue;
                 }
                 let bytes = self.bytes(k, s)?;
-                if bytes <= least {
+                let first = picks.iter().all(|p| p.1 != s || k < p.0);
+                if bytes < least || bytes == least && first {
                     picks.retain(|p| bytes == least && p.1 != s);
                     picks.insert(0, (k, s));
                     least = bytes;
@@ -939,6 +1041,7 @@ fn make(
         in_place,
         target,
         recompute: recompute.clone(),
+        pieces: None,
         lowered,
         quantized,
         base_flops: 0,

@@ -13,8 +13,8 @@ use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, 
 /// The f32 value is then free once the forward pass is done with it.
 /// Only the narrow copy stays alive until the backward pass. The scheduler
 /// fuses each cast back into the elementwise op that reads it, so only
-/// ops like matmuls get an f32 copy, alive just while they run. Outputs
-/// and update values stay as they are.
+/// ops like matmuls get an f32 copy, alive just while they run. Outputs,
+/// update values and what the losses read stay as they are.
 pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
     let fwd = forward(g);
     let n = g.nodes.len();
@@ -33,6 +33,21 @@ pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
         .chain(g.updates.iter().map(|u| u.value))
     {
         kept[base[v.index()]] = true;
+    }
+    // The losses of a step in pieces (see [`crate::pieces()`]) come after the
+    // forward pass and read exact values too.
+    let mut losses = vec![false; n];
+    for (i, node) in g.nodes.iter().enumerate().rev() {
+        losses[i] |= matches!(node.op, Op::SoftmaxXent { .. });
+        if !losses[i] || fwd[i] {
+            continue;
+        }
+        for a in &node.args {
+            match fwd[a.index()] {
+                true => kept[base[a.index()]] = true,
+                false => losses[a.index()] = true,
+            }
+        }
     }
     let mut low = vec![false; n];
     for (i, node) in g.nodes.iter().enumerate() {
