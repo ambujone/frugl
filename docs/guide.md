@@ -661,6 +661,9 @@ runs 3 steps
 and the comment at the top of `mlp_main.c` lists its options. Without
 `--feed`, the inputs are zero and `lr` is 0, and the driver says so.
 With `./mlp -n 3 --scalar lr=0.5` the loss falls.
+Add `-march=native` to the command to use the vector instructions of your
+processor, such as AVX2 and AVX-512. With the portable GEMM the results stay
+the same bits.
 
 `plan` builds a program's training step with its optimizer, plans its
 memory and prints the arena sizes and the largest buffers live at the peak.

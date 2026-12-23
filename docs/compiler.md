@@ -308,7 +308,9 @@ those of the layers of a model, share one function and pass it their
 offsets, so the C compiler has less to compile. The loops get the buffers
 as `restrict` pointers, so the compiler knows that they are apart. `frugl_sgemm` in `frugl_rt.h` calls Accelerate on macOS
 and OpenBLAS on Linux when it is installed. Otherwise it runs a portable
-GEMM.
+GEMM. Its threads share one packed block of the second matrix and take small
+tiles of the output one after another. On x86-64 Linux it uses AVX2 or AVX-512
+when the C is compiled for them.
 
 `conv2d` and its two gradients read the pixels where they lie. A small kernel
 keeps the sums of 14 outputs in registers, or of 6 without AVX-512 on x86-64,
