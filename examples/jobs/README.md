@@ -1,8 +1,21 @@
-# Four jobs for a small model
+# Four jobs that you can teach a small AI
 
-Each job teaches Qwen3-0.6B one thing from public data. Code then checks its
-answers on questions that were not in the training. The
-[jobs page](https://ambujone.github.io/frugl/jobs.html) shows every answer.
+You can teach a small AI one job from examples and run it on your own machine. **It got 17
+of 400 requests to a home assistant right before and 274 after.** The best prompt got 55.
+A call costs nothing and your data stays with you.
+
+See all answers of our run scored on your computer. You need Python 3 and no GPU. From
+this directory:
+
+```sh
+python3 assistant/prepare.py
+python3 score.py assistant --check ../../docs/jobs/assistant.json
+```
+
+In that list `before` is the small AI as downloaded, `before-examples` is its best prompt
+and `after` is after training. You can also read the answers on the
+[jobs page](https://ambujone.github.io/frugl/jobs.html). To train it yourself see
+[Run it](#run-it).
 
 | Job | What goes in | What comes out |
 |---|---|---|
@@ -15,28 +28,23 @@ answers on questions that were not in the training. The
 
 Right answers on the test questions:
 
-| Job | Questions | Task in words | Best prompt | **After training** | Large model | Small model against the large one |
-|---|---|---|---|---|---|---|
-| receipt | 187 | 2 | 87 | **154** | 154 | too close to call |
-| sql | 400 | 271 | 273 | **327** | 352 | behind by 6.2 points |
-| assistant | 400 | 17 | 55 | **274** | 151 | ahead by 30.8 points |
-| report | 400 | 100 | 115 | **247** | 339 | behind by 23.0 points |
+| Job | Questions | Task in words | Best prompt | **After training** |
+|---|---|---|---|---|
+| assistant | 400 | 17 | 55 | **274** |
+| receipt | 187 | 2 | 87 | **154** |
+| report | 400 | 100 | 115 | **247** |
+| sql | 400 | 271 | 273 | **327** |
 
-The first three columns of results are Qwen3-0.6B. "Task in words" and "Best
-prompt" are the model as downloaded. The best prompt also has finished
-examples and for three of the jobs advice. After training the model gets only
-the task in words.
-
-The large model is Qwen3.6-35B-A3B. It was prompted and not trained. A lead
-counts only if its 95% interval leaves out zero. If not then it is too close
-to call.
+The small AI is Qwen3-0.6B. Its answers were checked by code on questions that were not
+in the training. "Task in words" and "Best prompt" are the model as downloaded. The
+best prompt also has finished examples and for three of the jobs advice. After
+training the model gets only the task in words.
 
 All four jobs passed their mark. The marks were written down before the
 training and before any model saw a test question.
 
-The small model ran on one Tesla T4 with frugl 0.5.7. The cloud stopped the
-machine of the report job after the last step. The last 100 of its 2,200
-steps were then repeated from a save with the same settings.
+The small model ran on one Tesla T4 with frugl 0.5.7. [About the test](#about-the-test)
+compares it with a model that is 60 times larger.
 
 ## Run it
 
@@ -84,7 +92,7 @@ It prints a note if a file differs from the one in the run above. No note
 means that you have the same questions.
 
 Try everything once with 5 training steps. This took 8 minutes on a Tesla T4
-and its scores are not a result:
+and only shows that it all works:
 
 ```sh
 python3 run.py receipt --steps 5
@@ -114,12 +122,6 @@ frugl serve receipt/tuned --backend cuda --context 4096
 
 It answers at `http://127.0.0.1:8080/v1` like OpenAI's chat API.
 
-You can also score the published answers again. This needs no GPU:
-
-```sh
-python3 score.py receipt --check ../../docs/jobs/receipt.json
-```
-
 ## The jobs
 
 ### Receipt
@@ -137,7 +139,7 @@ python3 score.py receipt --check ../../docs/jobs/receipt.json
 - **Without AI:** [plain.py](receipt/plain.py) reads the receipts with rules
   that were written on 79 practice receipts. It gets everything right on 126
   and the total on 178. Run it with `python3 receipt/plain.py`.
-- **Limits:** the words come from the dataset and not from a photo. Near
+- **Good to know:** the words come from the dataset and not from a photo. Near
   copies of test receipts were taken out of the training data but the same
   shop can be in both.
 
@@ -167,8 +169,8 @@ $0.76 and not $1.68, both calculated at list price.
   of its answers that Claude Opus checked.
 - It started without its usual trial and the limit for mistakes was 10%.
 - It is one run. Another order of the receipts changes the bill.
-- In an earlier test on receipts the small model was not good enough and the
-  large one kept all the work.
+- In an earlier test on receipts the small model was below the limit and promptjit
+  left all the work to the large one.
 
 #### Energy
 
@@ -196,7 +198,7 @@ the training are not counted.
 - **Pass mark:** 80% right and 8 points ahead of the best prompt. It got
   81.8% and was 13.5 points ahead.
 - **Training time:** 56 minutes.
-- **Limits:** each question is about one table and the queries are simple.
+- **Good to know:** each question is about one table and the queries are simple.
   The model is already good at this before the training. Some questions do not
   fit their own query. No test table is in the training data.
 
@@ -212,7 +214,7 @@ the training are not counted.
 - **Pass mark:** 60% right and 20 points ahead of the best prompt. It got
   68.5% and was 54.8 points ahead.
 - **Training time:** 58 minutes.
-- **Limits:** the labels follow the habits of the people who made them. The
+- **Good to know:** the labels follow the habits of the people who made them. The
   small model learned those habits and the large one saw them only in 120
   examples. An answer that differs is not always a bad one. The large model
   did not finish 12 of its answers and those count as wrong. On the action
@@ -229,12 +231,24 @@ the training are not counted.
 - **Pass mark:** 45% right and 10 points ahead of the best prompt. It got
   61.8% and was 33.0 points ahead.
 - **Training time:** 91 minutes.
-- **Limits:** only pages that fit in 1,024 tokens are in the test. No test
+- **Good to know:** only pages that fit in 1,024 tokens are in the test. No test
   page is in the training data but 119 of the 137 reports in the test have
   another page there. Some of FinQA's own answers are wrong.
 
-## Limits of all four
+## About the test
 
+The large model is Qwen3.6-35B-A3B. It was prompted and not trained. A lead
+counts only if its 95% interval leaves out zero:
+
+| Job | Questions | Small model after training | Large model | Lead |
+|---|---|---|---|---|
+| assistant | 400 | **274** | 151 | small model, 30.8 points |
+| receipt | 187 | **154** | 154 | too close to call |
+| sql | 400 | 327 | **352** | large model, 6.2 points |
+| report | 400 | 247 | **339** | large model, 23.0 points |
+
+- **Try your own questions before you use a model.** Each test covers one kind of
+  receipt, table, request or report.
 - **The data is public.** It has been online for years so both models may
   have seen the test questions before.
 - **The large model got more help in its prompt.** It thinks before it
@@ -242,9 +256,9 @@ the training are not counted.
   for receipt and report and examples for assistant. For sql it has only the
   task in words because that did best on other questions.
 - **This is one run of each job.** The steps were set from the time they take
-  and no other settings were tried.
-- **The test is narrow.** A good score says little about other receipts,
-  tables, requests or reports. Try your own questions before you use a model.
+  and no other settings were tried. The cloud stopped the machine of the report
+  job after the last step. The last 100 of its 2,200 steps were then repeated from
+  a save with the same settings.
 
 ## Add a job
 
