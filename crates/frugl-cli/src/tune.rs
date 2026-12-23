@@ -53,7 +53,12 @@ pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
             .map_err(|e| crate::file_error(&file, &e))?;
         let to = dir.join(&name);
         std::fs::hard_link(&file, &to)
-            .or_else(|_| std::fs::copy(&file, &to).map(|_| ()))
+            .or_else(|e| match e.kind() {
+                // Another run may have put the weights there. A copy of a file
+                // onto its own second name would empty both.
+                std::io::ErrorKind::AlreadyExists => Err(e),
+                _ => std::fs::copy(&file, &to).map(|_| ()),
+            })
             .map_err(|e| crate::file_error(&to, &e))?;
     }
     Ok(())
@@ -132,5 +137,21 @@ mod tests {
             assert_eq!(batch(t), (BATCH_TOKENS / t).min(ROWS));
         }
         assert_eq!((batch(300), batch(4096)), (2, 1));
+    }
+
+    /// Two runs that fill the same folder leave the model's weights whole.
+    #[test]
+    fn weights_already_in_the_folder_stay_whole() {
+        let base = frugl_codegen_c::new_temp_dir("bring-model").unwrap();
+        let (from, dir) = (base.join("model"), base.join("run"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let weights = from.join("model.safetensors");
+        std::fs::write(&weights, "weights").unwrap();
+        bring_model(&from, &dir).unwrap();
+        let e = bring_model(&from, &dir).unwrap_err();
+        assert!(e.contains("model.safetensors: "), "{e}");
+        assert_eq!(std::fs::read(&weights).unwrap(), b"weights");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
