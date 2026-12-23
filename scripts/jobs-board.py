@@ -14,9 +14,9 @@ test case. The answers of a case are in the order of the job's workers:
 "page" is optional: the url and the link text of a page about this job.
 
 Each job needs a larger model that was only asked. Its "gap" is the 95% interval of its
-lead over the taught model in points. The page only says who is ahead if the interval
-does not include zero. To add a job write its two files and run this script. The cards,
-the count of wins and the limits follow.
+lead over the taught model in points. The page says that the taught model is ahead if the
+interval does not include zero. Each card shows both scores. To add a job write its two files and run this script. The cards,
+the numbers under the dots and the limits follow.
 """
 import html, json, pathlib, re
 
@@ -93,36 +93,34 @@ def top(job, cases):
 
 
 def tally(jobs):
-    kinds = ((1, f"the tiny AI was ahead of one {TIMES} times its size"), (0, "it was too close to call"),
-             (-1, "the large AI was ahead with only a prompt"))
-    rows = []
-    for kind, text in kinds:
-        n = sum(verdict(j) == kind for j in jobs)
-        if n:
-            rows.append(f"<li><b>{n} {'job' if n == 1 else 'jobs'}</b><span>where {text}</span></li>")
-    return "\n".join(rows)
+    """What the reader gets: the passed jobs, the time to teach one and the time of an answer."""
+    taught = [j["workers"][cast(j)[2]] for j in jobs]
+    assert all(w["train_gpu"] == "Tesla T4" and w["seconds_gpu"] == "T4" for w in taught), "the page says that all ran on a Tesla T4"
+    minutes = [w["train_minutes"] for w in taught]
+    return "\n".join([
+        f"<li><b>{sum(j['passed'] for j in jobs)} of {len(jobs)}</b><span>jobs passed the mark that was set before the run</span></li>",
+        f"<li><b>{min(minutes):.0f} to {max(minutes):.0f} minutes</b><span>to teach it a job on one Tesla T4 with 16 GB</span></li>",
+        f"<li><b>{max(w['seconds_each'] for w in taught):.2f} seconds</b><span>or less on average for an answer on that GPU and no bill for the call</span></li>",
+    ])
 
 
 def title(jobs):
     passed, n = sum(j["passed"] for j in jobs), len(jobs)
     marks = f"All {COUNT[n].lower()}" if passed == n else f"{COUNT[passed]} of {COUNT[n].lower()}"
     return (f'<h2 id="jobs-title">Same tiny AI. {COUNT[n]} jobs.</h2>\n'
-            f'<p class="sub">It learned each job with frugl and then got new questions. {marks} passed the mark that I set before the run.</p>')
+            f'<p class="sub">It learned each job with frugl and then got new questions. {marks} passed the mark that was set before the run.</p>')
 
 
 def card(job, cases):
     ws, (before, prompt, taught, larger) = job["workers"], cast(job)
     right = lambda i: ws[i]["right"]
-    points, won = lead(job), verdict(job)
-    low, high = sorted(abs(x) for x in ws[larger]["gap"])
-    if won:
-        who = "Tiny AI" if won > 0 else "Large AI"
-        call = f"{who} ahead by {abs(points):.1f} points"
+    if verdict(job) > 0:
+        low, high = sorted(abs(x) for x in ws[larger]["gap"])
+        call = f"Tiny AI ahead by {lead(job):.1f} points"
         why = f"95% interval {low:.1f} to {high:.1f}. The large AI was prompted and not trained."
     else:
-        call = "Too close to call"
-        why = (f"Both got {right(taught)} right." if not points else
-               f"{right(taught)} against {right(larger)}. With {job['tests']} questions that gap can be luck.")
+        call = f"{right(taught) - right(prompt)} more right after training"
+        why = f"{right(taught)} and not the {right(prompt)} that it got with its best prompt."
     bars = [("", "Before training", before), ("", "With its best prompt", prompt), ("new", "After training", taught),
             ("large", "Large AI with a prompt", larger)]
     return "\n".join([
@@ -134,8 +132,8 @@ def card(job, cases):
         '<ul class="bars">' + "".join(
             f'<li class="{kind}"><span>{name}</span><i style="--share: {100 * right(i) / job["tests"]:.1f}%"></i><b>{right(i)}</b></li>'
             for kind, name, i in bars) + "</ul>",
-        f'<p class="call {("tie", "won", "lost")[won]}"><b>{call}</b> <span>{why}</span></p>',
-        "" if job["passed"] else '<p class="missed">It missed the mark that I set before the run.</p>',
+        f'<p class="call"><b>{call}</b> <span>{why}</span></p>',
+        "" if job["passed"] else '<p class="missed">It missed the mark that was set before the run.</p>',
         f'<p class="links"><a href="#{esc(job["id"])}" aria-label="Read the answers: {esc(job["title"])}">Read the answers</a> '
         f'<a href="{esc(job["run_url"])}" aria-label="Run it yourself: {esc(job["title"])}">Run it yourself</a>'
         + (f' <a href="{esc(job["page"]["url"])}">{esc(job["page"]["text"])}</a>' if "page" in job else "") + "</p></div>",

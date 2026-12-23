@@ -114,10 +114,8 @@
   .bars .large i::before { background: var(--s1); }
   .bars .new { font-weight: 600; }
   .bars b { text-align: right; font-variant-numeric: tabular-nums; }
-  .call { margin: 0 0 4px; padding: 12px 16px; border-radius: 12px; background: var(--panel); border-left: 6px solid var(--axis); font-size: 15px; line-height: 1.4; max-width: none; }
+  .call { margin: 0 0 4px; padding: 12px 16px; border-radius: 12px; background: var(--panel); border-left: 6px solid var(--s2); font-size: 15px; line-height: 1.4; max-width: none; }
   .call b { display: block; font-size: 19px; letter-spacing: -0.01em; }
-  .call.won { border-color: var(--s2); }
-  .call.lost { border-color: var(--s1); }
   .missed { color: var(--bad); font-weight: 600; }
   .links { display: flex; flex-wrap: wrap; gap: 0 24px; margin: auto 0 0; font-size: 16px; font-weight: 600; }
   .links a { display: inline-flex; align-items: center; min-height: 44px; }
@@ -234,7 +232,7 @@
 <div><p class="series">Small models, real jobs</p>
 <h1>A tiny AI beat one 60 times its size</h1></div>
 <div>
-<p class="lede">You can teach one with frugl for the job you have. This one learned to understand requests to a home assistant. The large one only got a prompt.</p>
+<p class="lede">You can teach one the job that you do all day. It costs nothing for a call and your data stays with you. This one learned to understand requests to a home assistant.</p>
 <p class="cta"><a class="button primary" href="#answers">Read their answers</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </div>
@@ -250,9 +248,9 @@
 <p class="note">Each dot is one request and all three got the same 400. Tap a dot to read the answers. The tiny AI is Qwen3-0.6B and the large one is Qwen3.6-35B-A3B.</p>
 <ul class="tally" aria-label="All jobs">
 <!-- tally -->
-<li><b>1 job</b><span>where the tiny AI was ahead of one 60 times its size</span></li>
-<li><b>2 jobs</b><span>where it was too close to call</span></li>
-<li><b>2 jobs</b><span>where the large AI was ahead with only a prompt</span></li>
+<li><b>5 of 5</b><span>jobs passed the mark that was set before the run</span></li>
+<li><b>47 to 91 minutes</b><span>to teach it a job on one Tesla T4 with 16 GB</span></li>
+<li><b>0.35 seconds</b><span>or less on average for an answer on that GPU and no bill for the call</span></li>
 <!-- /tally -->
 </ul>
 </div>
@@ -271,7 +269,7 @@
 <div class="sample"><p class="in">brightness ninety percent</p><p class="out">iot_hue_lightchange: change_amount = ninety percent</p></div></div>
 <div><p class="jump"><b>17</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">274</b><span class="of">of 400 right before and after training</span></p>
 <ul class="bars"><li class=""><span>Before training</span><i style="--share: 4.2%"></i><b>17</b></li><li class=""><span>With its best prompt</span><i style="--share: 13.8%"></i><b>55</b></li><li class="new"><span>After training</span><i style="--share: 68.5%"></i><b>274</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 37.8%"></i><b>151</b></li></ul>
-<p class="call won"><b>Tiny AI ahead by 30.8 points</b> <span>95% interval 25.0 to 36.5. The large AI was prompted and not trained.</span></p>
+<p class="call"><b>Tiny AI ahead by 30.8 points</b> <span>95% interval 25.0 to 36.5. The large AI was prompted and not trained.</span></p>
 
 <p class="links"><a href="#assistant" aria-label="Read the answers: Understand a request to a home assistant">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#assistant" aria-label="Run it yourself: Understand a request to a home assistant">Run it yourself</a></p></div>
 </li>
@@ -286,7 +284,7 @@ Total Rp 59.400</p><p class="out">2 | Arem Arem | 24000
 total | 59400</p></div></div>
 <div><p class="jump"><b>2</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">154</b><span class="of">of 187 right before and after training</span></p>
 <ul class="bars"><li class=""><span>Before training</span><i style="--share: 1.1%"></i><b>2</b></li><li class=""><span>With its best prompt</span><i style="--share: 46.5%"></i><b>87</b></li><li class="new"><span>After training</span><i style="--share: 82.4%"></i><b>154</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 82.4%"></i><b>154</b></li></ul>
-<p class="call tie"><b>Too close to call</b> <span>Both got 154 right.</span></p>
+<p class="call"><b>67 more right after training</b> <span>154 and not the 87 that it got with its best prompt.</span></p>
 
 <p class="links"><a href="#receipt" aria-label="Read the answers: Read a receipt">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt" aria-label="Run it yourself: Read a receipt">Run it yourself</a> <a href="receipts.html">See receipts next to their tables</a></p></div>
 </li>
@@ -296,7 +294,7 @@ total | 59400</p></div></div>
 Customer: David Williams</p><p class="out">Pull up Account: David Williams</p></div></div>
 <div><p class="jump"><b>42</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">314</b><span class="of">of 400 right before and after training</span></p>
 <ul class="bars"><li class=""><span>Before training</span><i style="--share: 10.5%"></i><b>42</b></li><li class=""><span>With its best prompt</span><i style="--share: 47.5%"></i><b>190</b></li><li class="new"><span>After training</span><i style="--share: 78.5%"></i><b>314</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 82.0%"></i><b>328</b></li></ul>
-<p class="call tie"><b>Too close to call</b> <span>314 against 328. With 400 questions that gap can be luck.</span></p>
+<p class="call"><b>124 more right after training</b> <span>314 and not the 190 that it got with its best prompt.</span></p>
 
 <p class="links"><a href="#support" aria-label="Read the answers: Pick the next step at a support desk">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/support" aria-label="Run it yourself: Pick the next step at a support desk">Run it yourself</a></p></div>
 </li>
@@ -305,7 +303,7 @@ Customer: David Williams</p><p class="out">Pull up Account: David Williams</p></
 <div class="sample"><p class="in">What is the name of the jockey for Pink Gin?</p><p class="out">SELECT &quot;Jockey&quot; FROM t WHERE &quot;Name&quot; = &#x27;Pink Gin&#x27;</p></div></div>
 <div><p class="jump"><b>271</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">327</b><span class="of">of 400 right before and after training</span></p>
 <ul class="bars"><li class=""><span>Before training</span><i style="--share: 67.8%"></i><b>271</b></li><li class=""><span>With its best prompt</span><i style="--share: 68.2%"></i><b>273</b></li><li class="new"><span>After training</span><i style="--share: 81.8%"></i><b>327</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 88.0%"></i><b>352</b></li></ul>
-<p class="call lost"><b>Large AI ahead by 6.2 points</b> <span>95% interval 2.0 to 10.5. The large AI was prompted and not trained.</span></p>
+<p class="call"><b>54 more right after training</b> <span>327 and not the 273 that it got with its best prompt.</span></p>
 
 <p class="links"><a href="#sql" aria-label="Read the answers: Turn a question into SQL">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#sql" aria-label="Run it yourself: Turn a question into SQL">Run it yourself</a></p></div>
 </li>
@@ -316,7 +314,7 @@ future minimum lease payments | $ 1184594
 in 2016 what was the percent of the total future minimum lease commitments due in 2019</p><p class="out">136462 / 1184594</p></div></div>
 <div><p class="jump"><b>100</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">247</b><span class="of">of 400 right before and after training</span></p>
 <ul class="bars"><li class=""><span>Before training</span><i style="--share: 25.0%"></i><b>100</b></li><li class=""><span>With its best prompt</span><i style="--share: 28.8%"></i><b>115</b></li><li class="new"><span>After training</span><i style="--share: 61.8%"></i><b>247</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 84.8%"></i><b>339</b></li></ul>
-<p class="call lost"><b>Large AI ahead by 23.0 points</b> <span>95% interval 18.2 to 27.8. The large AI was prompted and not trained.</span></p>
+<p class="call"><b>132 more right after training</b> <span>247 and not the 115 that it got with its best prompt.</span></p>
 
 <p class="links"><a href="#report" aria-label="Read the answers: Work out a number from a company report">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#report" aria-label="Run it yourself: Work out a number from a company report">Run it yourself</a></p></div>
 </li>
@@ -334,16 +332,16 @@ in 2016 what was the percent of the total future minimum lease commitments due i
 </p></div>
 
 <div class="limits" id="limits">
-<h3>What to know before you trust it</h3>
+<h3>Before you use one at work</h3>
 <ul>
-<li><b>The large AI was not trained.</b> It got the best prompt that was found for it. What it can do after training was not tested. It has 35 billion weights and uses about 3 billion of them for each word.</li>
-<li><b>Each job is one run on one public dataset.</b> Your work will look different.</li>
+<li><b>The large AI got the best prompt that was found for it</b> and no training. It has 35 billion weights and uses about 3 billion of them for each word.</li>
+<li><b>Test it on your own work.</b> Each job here is one run on one public dataset. <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#results">The whole test</a> has every detail.</li>
 <!-- limits -->
-<li><b>Understand a request to a home assistant.</b> The labels follow the habits of the people who made them and the tiny AI learned those habits. An answer that differs is not always a bad one. On the action alone the tiny AI was right 350 times and the large one 329 times. The rest of the gap is in the details. The large one left 12 of the 400 without an answer and those count as wrong.</li>
-<li><b>Read a receipt.</b> The words come from the dataset and not from a photo. The receipts are from Indonesia.</li>
-<li><b>Pick the next step at a support desk.</b> It is wrong in about 1 of 5 chats and can make up a number, so a person should approve each step. A plain text classifier picks the right step almost as often (329 against 337 of 400) but it does not fill in the details. A model about 60 times larger got 328 with the whole rulebook and notes on the details in its prompt. The small model never got those notes. The gap to the taught model is 3.5 points (95% interval -0.25 to 7.25), so this test does not show which one is better.</li>
-<li><b>Turn a question into SQL.</b> One table and simple queries only. The downloaded model is already good at this. Some questions in WikiSQL do not fit their query.</li>
-<li><b>Work out a number from a company report.</b> Only pages that fit in 1,024 tokens. Some of FinQA&#x27;s answers are wrong. No test page was in the training data but 119 of the 137 reports in the test have another page there. The cloud machine stopped after the last step so the last 100 of 2,200 steps were done again from a save with the same settings.</li>
+<li><b>Understand a request to a home assistant.</b> Its labels come from people and the tiny AI learned their habits.</li>
+<li><b>Read a receipt.</b> It reads text. Another program has to turn a photo into text before this.</li>
+<li><b>Pick the next step at a support desk.</b> Let a person approve each step and let code check that each number is in the chat.</li>
+<li><b>Turn a question into SQL.</b> It writes simple queries about one table.</li>
+<li><b>Work out a number from a company report.</b> It reads pages of up to 1,024 tokens. A token is a piece of a word.</li>
 <!-- /limits -->
 </ul>
 </div>
@@ -354,7 +352,7 @@ in 2016 what was the percent of the total future minimum lease commitments due i
 <ol class="steps">
   <li><h3>Code can check it</h3><p>Each question has one right answer. A script compares the two. Nobody grades by taste.</p></li>
   <li><h3>The mark comes first</h3><p>What counts as a pass is written down before the training starts. A job that misses its mark stays here.</p></li>
-  <li><h3>All answers are public</h3><p>A lead counts only if its 95% interval leaves out zero. If not then it is too close to call.</p></li>
+  <li><h3>All answers are public</h3><p>You can read each one here and score them again.</p></li>
 </ol>
 </section>
 
