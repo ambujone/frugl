@@ -57,7 +57,11 @@ fn fails_closed_with_the_commands_stderr() {
     let cases = [
         (
             r#"read -r l; echo '{"rewards":[1]}'"#,
-            vec!["gave 1 rewards for 2 replies"],
+            vec!["gave 1 rewards for 2 replies. Write a number for each reply"],
+        ),
+        (
+            r#"read -r l; echo '{"rewards":[NaN,1]}'"#,
+            vec!["with a finite number for each of its 2 replies"],
         ),
         (
             r#"read -r l; echo '{"rewards":[1,2,3]}'"#,
@@ -91,13 +95,16 @@ fn fails_closed_with_the_commands_stderr() {
         ),
         (
             "exit 0",
-            vec!["(exit status: 0). It wrote nothing to stderr"],
+            vec!["(exit status: 0). It must answer groups until its input ends. It wrote nothing"],
         ),
         (
             "no-such-frugl-checker",
             vec!["(exit status: 127)", "not found"],
         ),
-        ("read -r l; sleep 30", vec!["gave no scores within 300ms"]),
+        (
+            "read -r l; sleep 30",
+            vec!["gave no scores within 300ms", "flush=True"],
+        ),
     ];
     for (command, want) in cases {
         let start = Instant::now();
