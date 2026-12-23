@@ -149,7 +149,7 @@ impl Kv {
             true => Some(build(Mode::Prefill(SHORT), Some(&step))?.0),
             false => None,
         };
-        let t = fwd.ty(logits).shape[1];
+        let t = crate::sample::context(fwd)[1];
         Ok(Kv {
             prefill: prefill.0,
             greedy: match recurrent {
