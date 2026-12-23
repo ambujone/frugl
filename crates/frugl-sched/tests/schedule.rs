@@ -950,11 +950,11 @@ fn a_kernel_stores_in_the_order_of_a_copy() {
 /// elementwise.
 #[test]
 fn a_softmax_and_its_gradient_compute_their_masks() {
-    let graph = |last: &str| {
+    let graph = |first: &str, last: &str| {
         text::parse(&format!(
             "input s: f32[2,4,4]\ninput dy: f32[2,4,4]\n%s = input(s) : f32[2,4,4]\n\
              %dy = input(dy) : f32[2,4,4]\n%c = const(0.3) : f32[2,4,4]\n\
-             %e = mul(%s, %c) : f32[2,4,4]\n\
+             {first}%e = mul(%s, %c) : f32[2,4,4]\n\
              %m = causal_mask(%e, fill=-inf) : f32[2,4,4]\n\
              %y = softmax(%m) : f32[2,4,4]\n\
              %g = softmax_bwd(%y, %dy) : f32[2,4,4]\n\
@@ -964,7 +964,7 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
         .unwrap()
     };
     let ty = "f32[2,4,4]";
-    let g = graph("%o = mul(%h, %c) : f32[2,4,4]\n");
+    let g = graph("", "%o = mul(%h, %c) : f32[2,4,4]\n");
     let cpu = schedule(&g).unwrap();
     let ops = [
         "causal_mask",
@@ -988,21 +988,36 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
         assert_eq!((l.passes[0].stores.len(), l.passes[1].stores.len()), (0, 1));
 
         // A mask that is read last has the kernel.
-        let p = schedule_for(&graph("%o = reshape(%h) : f32[2,4,4]\n"), target).unwrap();
+        let p = schedule_for(&graph("", "%o = reshape(%h) : f32[2,4,4]\n"), target).unwrap();
         assert_eq!(labels(&p)[1], format!("softmax_bwd+causal_mask {ty}"));
 
         // Two kernels read this gradient, so it is stored.
         let two = "%o = mul(%h, %c) : f32[2,4,4]\n%z = reduce_sum(%g, axes=[0]) : f32[4,4]\n\
                output z = %z\n";
-        let p = schedule_for(&graph(two), target).unwrap();
+        let p = schedule_for(&graph("", two), target).unwrap();
         assert_eq!(labels(&p)[1], format!("softmax_bwd {ty}"));
 
-        // The passes of a kernel with a pad do not cover whole rows.
+        // The passes of a kernel with a pad do not cover whole rows, whether
+        // the pad comes before the mask or after it.
         let pad = "%b = slice(%s, start=[0,0,0], end=[2,4,2]) : f32[2,4,2]\n\
-               %q = pad(%b, start=[0,0,1]) : f32[2,4,4]\n%o = add(%h, %q) : f32[2,4,4]\n";
-        let p = schedule_for(&graph(pad), target).unwrap();
-        let fused = |l: &&str| l.contains("pad") && l.contains("mask");
-        assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
+               %q = pad(%b, start=[0,0,1]) : f32[2,4,4]\n";
+        let add = "%o = add(%h, %q) : f32[2,4,4]\n";
+        // A gradient that no mask reads and a mask without a gradient.
+        let own = "%u = softmax_bwd(%y, %dy) : f32[2,4,4]\n";
+        let mask = "%u = causal_mask(%dy, fill=0.0) : f32[2,4,4]\n";
+        let sum = "%o = add(%u, %q) : f32[2,4,4]\n";
+        for (first, last) in [
+            (pad, add.to_string()),
+            ("", [pad, add].concat()),
+            (pad, [own, sum].concat()),
+            (pad, [mask, sum].concat()),
+            ("", [own, pad, sum].concat()),
+        ] {
+            let p = schedule_for(&graph(first, &last), target).unwrap();
+            let rows = |l: &str| l.contains("mask") || l.contains("softmax_bwd");
+            let fused = |l: &&str| l.contains("pad") && rows(l);
+            assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
+        }
     }
 }
 
