@@ -342,6 +342,27 @@ fn every_node_has_an_origin() {
     assert!(TINY[sp.lo as usize..sp.hi as usize].starts_with("tanh(0.7978845608"));
 }
 
+/// A math function of a number in the source is a number in the graph.
+#[test]
+fn math_of_numbers_folds() {
+    let x = 0.75f64;
+    for (call, value) in [
+        ("exp", x.exp()),
+        ("log", x.ln()),
+        ("sqrt", x.sqrt()),
+        ("rsqrt", 1.0 / x.sqrt()),
+        ("recip", 1.0 / x),
+        ("tanh", x.tanh()),
+        ("abs", x),
+        ("sin", x.sin()),
+        ("cos", x.cos()),
+    ] {
+        let src = format!("fn f(x: f32[2]) -> f32[2] {{ return x * {call}(0.75); }}");
+        let g = text::print(&compile_fn(&src, "f").unwrap().graph);
+        assert!(g.contains(&format!("const({value})")), "{call}: {g}");
+    }
+}
+
 #[test]
 fn lowered_graph_survives_the_text_format() {
     let m = tiny();
