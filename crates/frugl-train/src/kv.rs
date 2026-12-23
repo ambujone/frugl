@@ -778,7 +778,9 @@ pub(crate) fn causal(g: &Graph, logits: NodeId) -> Result<(), (NodeId, String)> 
 /// `g` with the values that its masked attention reads held to finite
 /// numbers. A masked weight is 0 and 0 times infinity is NaN, so without
 /// this a later place could show through a NaN. A finite value of at most
-/// [`LARGEST`] keeps its bits. Fails unless [`causal`] holds for `logits`.
+/// [`LARGEST`] keeps its bits. The cross entropy adds the largest logit to a
+/// log, which a logit such as 1e12 swallows, so logits beyond [`EXACT`] are
+/// moved to 0 before it. Fails unless [`causal`] holds for `logits`.
 pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
     let ax = axes(g, logits).map_err(|(_, e)| e)?;
     let mut out = Graph {
@@ -797,6 +799,11 @@ pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
                 args[1] = push(&mut out, Op::Binary(op), &[args[1], k], None)?;
             }
         }
+        if let Op::SoftmaxXent { classes } = n.op
+            && n.args[0] == logits
+        {
+            args[0] = near_zero(&mut out, args[0], classes)?;
+        }
         at.push(NodeId(out.nodes.len() as u32));
         out.nodes.push(frugl_ir::Node { args, ..n.clone() });
     }
@@ -805,6 +812,36 @@ pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
     }
     Ok(out)
 }
+
+/// `x` less the largest of the first `classes` values of each row of its last
+/// axis, where one of them is beyond [`EXACT`]. The loss reads no others.
+fn near_zero(g: &mut Graph, x: NodeId, classes: usize) -> Result<NodeId, String> {
+    let max = || Op::Reduce {
+        op: ReduceOp::Max,
+        axes: vec![g.ty(x).rank() - 1],
+        keep: true,
+    };
+    let (of_x, of_size) = (max(), max());
+    let ty = g.ty(x).clone();
+    let mut end = ty.shape.clone();
+    *end.last_mut().unwrap() = classes;
+    let start = vec![0; end.len()];
+    let read = push(g, Op::Slice { start, end }, &[x], None)?;
+    let size = push(g, Op::Unary(UnaryOp::Abs), &[read], None)?;
+    let size = push(g, of_size, &[size], None)?;
+    let row = Some(g.ty(size).clone());
+    let exact = push(g, Op::Const(EXACT), &[], row.clone())?;
+    let zero = push(g, Op::Const(0.0), &[], row)?;
+    let large = push(g, Op::Binary(BinaryOp::Gt), &[size, exact], None)?;
+    let most = push(g, of_x, &[read], None)?;
+    let by = push(g, Op::Where, &[large, most, zero], None)?;
+    let by = push(g, Op::Broadcast, &[by], Some(ty))?;
+    push(g, Op::Binary(BinaryOp::Sub), &[x, by], None)
+}
+
+/// The largest logit that the cross entropy adds to a log with an error below
+/// 0.0001.
+const EXACT: f64 = 1024.0;
 
 /// The largest value that [`finite`] keeps. bf16 holds it too.
 const LARGEST: f64 = 1e38;

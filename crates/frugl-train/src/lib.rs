@@ -1431,8 +1431,9 @@ impl Trainer {
     }
 
     /// Makes the evaluation hold for a model that [`peek_proof`] passed: no
-    /// infinite value of a later token shows in a guess. A model whose values
-    /// are finite scores the same bits as before.
+    /// infinite value of a later token shows in a guess and no large logit
+    /// swallows the loss. A model whose values are finite and whose logits stay
+    /// below 1024 scores the same bits as before.
     pub fn score_finite(&mut self) -> Result<(), String> {
         let need = kv::needed(&self.fwd, self.fwd.output("loss"));
         let mut guesses = (self.fwd.nodes.iter().zip(need))
