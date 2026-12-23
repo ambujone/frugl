@@ -238,8 +238,25 @@ fn check_gradient(p: &Program, rng: &mut Rng, counts: &Counts) -> Result<(), Fai
                 counts.rough.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            counts.slopes.fetch_add(1, Ordering::Relaxed);
             let off = (exact - numeric).abs();
+            // An `eq` may hold or a maximum may tie at this one point, where
+            // the gradient is that of no side. Then the gradients on both
+            // sides are right.
+            let mut beside = |h: f64| {
+                let mut x = x.clone();
+                x.data[i] += h;
+                env.set(&g, &name, x).unwrap();
+                let v = eval_nodes(&g, &env).unwrap();
+                let slope = d.map_or(0.0, |d| v[d.index()].data[i]);
+                (slope - numeric).abs() <= bound + (left - right).abs()
+            };
+            if off > bound && beside(-H) && beside(H) {
+                env.set(&g, &name, x.clone()).unwrap();
+                counts.rough.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            env.set(&g, &name, x.clone()).unwrap();
+            counts.slopes.fetch_add(1, Ordering::Relaxed);
             if off.is_nan() || off > bound {
                 let what = format!(
                     "d loss / d {name}[{i}]: {exact:e} vs {numeric:e} by differences (bound {bound:.1e})"
