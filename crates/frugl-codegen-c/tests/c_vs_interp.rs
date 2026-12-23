@@ -1005,6 +1005,21 @@ fn bad_pick_fails_the_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Only the mask of a KV cache lets a GEMM stop early. With one that is
+/// close to it, every score that is read is computed.
+#[test]
+fn other_masks_read_all_scores() {
+    let case = Case {
+        name: "other_masks",
+        src: include_str!("graphs/other_masks.fgir"),
+        steps: 6,
+        seed: 3,
+        int_bounds: &[("id", 6), ("pos", 6), ("end", 6)],
+        scalars: &[],
+    };
+    check_within(case, 0.0);
+}
+
 /// The GEMMs of attention over a KV cache, as the model that generates the
 /// next token runs it, stop at the filled positions and read each
 /// key/value head where the cache holds it. With the portable GEMM the
