@@ -16,7 +16,8 @@ pub fn encode(path: &str, args: &[String]) -> Result<(), String> {
     }
     let tokenizer = tokenizer.ok_or("encode needs --tokenizer FILE")?;
     let out = out.ok_or("encode needs -o FILE")?;
-    let text = std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e))?;
+    let text =
+        frugl_train::read_text(Path::new(path)).map_err(|e| file_error(Path::new(path), &e))?;
     let tk = frugl_train::Tokenizer::read(Path::new(tokenizer))?;
     let mut tokens = vec![tk.start];
     tokens.extend(tk.encoder().encode(&text).map_err(|c| {

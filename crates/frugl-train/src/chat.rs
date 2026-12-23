@@ -1134,7 +1134,7 @@ pub fn last_learned(messages: &[Message]) -> Option<(&Message, &[Message])> {
 /// of the object are ignored. Blank lines are skipped. Each conversation
 /// needs a reply to train on.
 pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
-    let bytes = std::fs::read(path)
+    let bytes = crate::read_jsonl(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
     parse_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
@@ -1194,7 +1194,7 @@ fn is_preference(v: &Json) -> bool {
 /// blank says which. Gives the conversations and whether they come in
 /// pairs.
 pub fn read_conversations(path: &Path) -> Result<(Vec<Conversation>, bool), String> {
-    let bytes = std::fs::read(path)
+    let bytes = crate::read_jsonl(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
     let first = bytes
         .split(|&b| b == b'\n')
@@ -1329,7 +1329,7 @@ pub struct Prompt {
 /// string or a number. Other members of the object are ignored. Blank
 /// lines are skipped.
 pub fn read_prompts(path: &Path) -> Result<Vec<Prompt>, String> {
-    let bytes = std::fs::read(path)
+    let bytes = crate::read_jsonl(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
     parse_prompts(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
