@@ -370,13 +370,20 @@ fn int8_state_goes_with_accumulation_and_clipping() {
 
 /// A checkpoint holds no gradient sums and resuming one continues the
 /// run exactly: 4 steps and 3 more give the losses and params of 7, in
-/// the interpreter and in C.
+/// the interpreter and in C. So it is with a loss averaged over the batches
+/// and with one that weighs them by their targets.
 #[test]
 fn resuming_continues_a_run_that_accumulates() {
+    resumes(LOSS, false);
+    let weighed = format!("sum({EACH} * batch.mask) / sum(batch.mask);");
+    resumes(&weighed, true);
+}
+
+fn resumes(loss: &str, weighed: bool) {
     let grads = "accumulate 3; clip_grad_norm 1.0;";
-    let loss = format!("sum({EACH} * batch.mask) / sum(batch.mask);");
-    let t = trainer(4, grads, &[(LOSS, &loss)]);
-    assert!(t.step.states.iter().any(|s| s.name == LOSS_SUM));
+    let t = trainer(4, grads, &[(LOSS, loss)]);
+    let sums = t.step.states.iter().any(|s| s.name == LOSS_SUM);
+    assert_eq!(sums, weighed);
     let whole = t.run::<f32>(RunOptions::new(7, 4), |_| {}).unwrap();
     let first = t.run::<f32>(RunOptions::new(4, 4), |_| {}).unwrap();
     let ck = t.checkpoint(first.env, 4).unwrap();
