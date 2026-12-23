@@ -411,6 +411,22 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
             .iter()
             .any(|f| f.extension().is_some_and(|e| e == ext))
     };
+    let model = "The .safetensors file is in the folder that `frugl download MODEL` prints";
+    let chats = "For chats `frugl new CHATS.jsonl --job answers -o FOLDER` writes a folder that has them all";
+    match (any("safetensors"), any("jsonl")) {
+        (true, true) => {
+            return Some(format!(
+                "{model} and the .jsonl files are your examples. {chats}"
+            ));
+        }
+        (false, true) => {
+            return Some(format!(
+                "The .jsonl files are your examples, some to learn and some to test. {chats}"
+            ));
+        }
+        (true, false) if files.len() == 1 => return Some(model.into()),
+        _ => {}
+    }
     if any("safetensors") {
         return Some(format!(
             "{they} from a Hugging Face model and a text that `frugl encode` turns into \
