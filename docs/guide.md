@@ -12,9 +12,10 @@ repository.
 
 ## Install
 
-`frugl train`, `sample` and `chat` run on the CPU with nothing else installed.
-With a C compiler frugl compiles each step for your computer and uses its
-matrix library, which trains faster: `xcode-select --install` on macOS or
+frugl trains, answers and opens its page on the CPU with nothing else
+installed. It uses the matrix library of macOS or OpenBLAS on Linux. With a C
+compiler frugl compiles each step for your computer, which trains faster:
+`xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian. The GPUs need the compiler.
 
@@ -629,8 +630,9 @@ too large for the browser, so use `frugl fit` for them.
 ## Commands
 
 `frugl build` writes C99 and `frugl train` compiles it with `cc`. Without `cc`,
-`train`, `sample` and `chat` run on frugl's own kernels. A model trained there has the
-same bits as one trained with `--portable-gemm`. There are no other dependencies.
+every command that runs a model on the CPU uses frugl's own kernels. A model
+trained there with `--portable-gemm` has the same bits as one that `cc` compiled
+with `--portable-gemm`. There are no other dependencies.
 
 ```
 frugl check examples/mlp.fgir
@@ -5509,6 +5511,9 @@ whose first is not, such as a linear layer on the one token of a
 generation step, does not go to OpenBLAS: frugl computes it as dot products
 and splits its columns over the pool. Other products of few rows, such as
 attention over the cached values, go to OpenBLAS.
+Without a C compiler frugl loads
+Accelerate or OpenBLAS itself, so there `FRUGL_BLAS` is `auto`, `portable`,
+`accelerate` on macOS or `openblas` on Linux.
 
 The times are in float32 and the median of 5 runs after 10
 warmup steps, or 7 runs of 2,000 steps for the tiny model. Memory is the

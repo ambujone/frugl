@@ -42,9 +42,10 @@ what you can rely on:
   bits cannot be checked this way.
 - **The C code.** An interpreter written in Rust is the reference. With
   frugl's own matrix multiply a small GPT trains for 50 steps to the same bits
-  in both. Some tests of single ops ask for the same bits and others allow a
-  relative difference of 1e-5. Accelerate and OpenBLAS add in another order, so
-  their results are close but not the same.
+  in both. The kernels that run without a C compiler give these bits too. Some
+  tests of single ops ask for the same bits and others allow a relative
+  difference of 1e-5. Accelerate and OpenBLAS add in another order, so their
+  results are close but not the same.
 - **Memory reuse.** Test models give the same bits with and without reusing
   memory and with and without recomputing values.
 - **Metal.** Over 50 steps the losses of a small GPT stay within 0.01% of the
