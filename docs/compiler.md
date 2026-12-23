@@ -19,6 +19,7 @@ flowchart TD
     step2 -->|"frugl-sched: fusion, views as strides"| kir["Kernel IR"]
     kir -->|"frugl-plan: in-place updates, liveness, packing"| lay["Kernel IR and arena layout"]
     lay --> c["frugl-codegen-c: C99"]
+    lay --> own["frugl-kernels: runs without a C compiler"]
     lay --> metal["frugl-codegen-metal: Metal and C"]
     lay --> cuda["frugl-codegen-cuda: CUDA"]
     fwd -.-> interp["frugl-interp: runs any graph"]
@@ -344,6 +345,21 @@ only its own functions. With a library such as OpenBLAS each part holds
 its own calls of the library, and the dot products of `frugl_rt.h` if it
 has a matmul of few rows or of bf16, q8 or q4 weights. One more `cc`
 links them into the library.
+
+### Without a C compiler
+
+`crates/frugl-kernels` runs the same Kernel IR in the same arena when there is
+no `cc`. Each instruction of a loop has a piece of code that is compiled with
+frugl. A loop runs its instructions one after the other on up to 1,024
+elements at a time, so picking the piece is shared by all of them
+(`loops.rs`). Several short rows go together if they do not depend on each
+other. A matrix product packs B and computes blocks of 6 rows and 16 columns in
+registers (`gemm.rs`). On x86-64 both use AVX2 if the processor has it. No
+machine code is written at run time. Every sum adds in the interpreter's
+order, so the bits are those of the interpreter and of the C with the
+portable GEMM.
+
+### On a GPU
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,

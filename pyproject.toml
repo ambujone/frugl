@@ -28,7 +28,7 @@ You need no Python code. frugl is a programming language and compiler for
 training LLMs and pip installs its `frugl` command. You describe a model in a
 `.frugl` file and run it with `frugl train`. There is nothing to import.
 
-It needs a C compiler. [The guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install)
+With a C compiler on the computer it trains faster. [The guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install)
 shows how to get one and has the example programs.
 """
 

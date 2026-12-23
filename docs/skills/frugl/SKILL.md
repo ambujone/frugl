@@ -20,7 +20,7 @@ frugl --version || brew install ambujone/tap/frugl
 cc --version
 ```
 
-frugl needs a C compiler: `xcode-select --install` on macOS or
+frugl trains fastest with a C compiler: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on Ubuntu.
 Without Homebrew see
 [other ways to install](https://ambujone.github.io/frugl/guide.md#install).

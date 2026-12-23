@@ -12,7 +12,8 @@ planner exist today. The C backend fuses single-use elementwise ops into the
 op that reads them and updates params and optimizer state in place. The
 planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
-a budget. `frugl train` runs the generated C by default, the interpreter
+a budget. `frugl train` runs the generated C by default, frugl's own kernels
+on a computer without a C compiler, the interpreter
 with `--backend interp`, on Apple silicon the GPU with
 `--backend metal` and an NVIDIA GPU with `--backend cuda`. Metal runs
 every example. It is faster than the C backend on the 3.2M-param GPT and
@@ -21,8 +22,8 @@ GPT-2 124M and slower on the tiny model.
 ## The crates
 
 frugl is about 67,000 lines of Rust (not counting tests, comments and blank
-lines) with no third-party crates. It calls the system C compiler plus
-Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
+lines) with no third-party crates. It calls the system C compiler, if there
+is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
 `plan` and `build`).
 
 - `frugl-ir`: the Graph IR (static-shape tensor ops in SSA form, where each
@@ -72,6 +73,9 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   products over the thread pool by tiles of the output, so its results do
   not depend on the thread count. With it a small GPT trains for 50 steps to
   the same bits as in the interpreter.
+- `frugl-kernels`: runs a Kernel IR program on the CPU without a C compiler,
+  with kernels that are compiled with frugl. It gives the same bits as the
+  interpreter and as the C with the portable GEMM.
 - `frugl-codegen-metal`: the Metal backend for Apple silicon. It runs the
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.

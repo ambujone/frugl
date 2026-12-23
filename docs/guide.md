@@ -12,9 +12,11 @@ repository.
 
 ## Install
 
-You need a C compiler: `xcode-select --install` on macOS or
+`frugl train`, `sample` and `chat` run on the CPU with nothing else installed.
+With a C compiler frugl compiles each step for your computer and uses its
+matrix library, which trains faster: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
-Ubuntu and Debian.
+Ubuntu and Debian. The page of `frugl app` and the GPUs need the compiler.
 
 With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64:
 
@@ -626,10 +628,9 @@ too large for the browser, so use `frugl fit` for them.
 
 ## Commands
 
-`frugl build` output and the default `frugl train` need a C99 compiler.
-Without one, `train` and `sample` run on kernels that come with frugl. A model
-trained there has the same bits as one trained with `--portable-gemm`. There
-are no other dependencies.
+`frugl build` writes C99 and `frugl train` compiles it with `cc`. Without `cc`,
+`train`, `sample` and `chat` run on frugl's own kernels. A model trained there has the
+same bits as one trained with `--portable-gemm`. There are no other dependencies.
 
 ```
 frugl check examples/mlp.fgir
