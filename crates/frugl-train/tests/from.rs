@@ -992,6 +992,46 @@ fn lora_merges_next_to_a_reference_model() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A second head with LoRA of its own that only the loss reads is merged
+/// too.
+#[test]
+fn lora_merges_in_a_head_that_only_the_loss_reads() {
+    let dir = temp_dir("heads");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let path = dir.join("merged.safetensors");
+    let edits = [
+        (
+            "  param a: ",
+            "  param aux: f32[V, C] = normal(0.5) from \"aux.weight\";
+  param x_a: f32[R, C] = normal(0.5);
+  param x_b: f32[V, R] = normal(0.5);
+  param a: ",
+        ),
+        (
+            "optimizer SGD",
+            "fn second(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  let h = m.emb[idx];
+  return h @ m.aux.T + (h @ m.x_a.T) @ m.x_b.T * 2.0;
+}
+optimizer SGD",
+        ),
+        (
+            "batch.tgt));",
+            "batch.tgt)) + 0.5 * mean(cross_entropy(second(model, batch.idx), batch.tgt));",
+        ),
+        ("bias, out;", "bias, out, aux;"),
+    ];
+    let t = edited(&dir, LORA, &edits).unwrap();
+    let lines = t.write_merged(&params(&t, 0), &path, false).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("`x_a` and `x_b` into `aux`")),
+        "{lines:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn lora_is_not_merged_where_that_changes_the_model() {
     let dir = temp_dir("nomerge");

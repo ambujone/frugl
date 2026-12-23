@@ -16,8 +16,9 @@
 //! computes the update is inlined in the graph, so any way of writing it
 //! that lowers to these ops is found. The terms must have no other use and
 //! `w`, `a` and `b` no other read, or the merged model would compute
-//! something else. Only what the model's logits need counts: the reference
-//! model of a DPO loss may read `w` too.
+//! something else. If the whole graph breaks these rules, only what the
+//! model's logits need counts: the reference model of a DPO loss reads `w`
+//! too.
 
 use crate::{LOGITS, Saved, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
@@ -42,23 +43,28 @@ pub(crate) struct Update {
     matmuls: [NodeId; 3],
 }
 
-/// The LoRA updates of `g`, a forward graph, in what its logits need, or in
-/// all of it if they are not an output. Fails when it has none, when
+/// The LoRA updates of `g`, a forward graph: those of all of it, or if that
+/// fails, those in what its logits need. The error is that of all of it.
+pub(crate) fn updates(g: &Graph) -> Result<Vec<Update>, String> {
+    let all: Vec<NodeId> = g.outputs.iter().map(|o| o.node).collect();
+    updates_in(g, &all).or_else(|e| match g.output(LOGITS) {
+        Some(logits) => updates_in(g, &[logits]).map_err(|_| e),
+        None => Err(e),
+    })
+}
+
+/// The LoRA updates in what the nodes `roots` need. Fails when it has none, when
 /// a param is both a weight and the `a` or `b` of an update, when a LoRA
 /// param is read anywhere but in an update, or when an adapted weight is
 /// read anywhere but in its own update: merging would change what those
 /// other reads compute.
-pub(crate) fn updates(g: &Graph) -> Result<Vec<Update>, String> {
+fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
     let name = |p: usize| g.params[p].name.as_str();
-    let roots: Vec<NodeId> = match g.output(LOGITS) {
-        Some(logits) => vec![logits],
-        None => g.outputs.iter().map(|o| o.node).collect(),
-    };
-    let needed = needed(g, &roots);
+    let needed = needed(g, roots);
     let nodes = || g.nodes.iter().enumerate().filter(|(i, _)| needed[*i]);
     let mut uses = vec![0; g.nodes.len()];
     let args = nodes().flat_map(|(_, n)| &n.args);
-    args.chain(&roots).for_each(|n| uses[n.index()] += 1);
+    args.chain(roots).for_each(|n| uses[n.index()] += 1);
     let mut found = Vec::new();
     for (_, n) in nodes() {
         if n.op != Op::Binary(BinaryOp::Add) {
