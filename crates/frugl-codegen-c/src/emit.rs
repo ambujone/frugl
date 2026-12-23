@@ -195,7 +195,7 @@ impl<'a> Model<'a> {
     }
 
     /// Parameter names of the typed step function, one per input then one
-    /// per scalar.
+    /// per scalar. Its own names end in `_`.
     fn arg_names(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         self.p
@@ -208,7 +208,7 @@ impl<'a> Model<'a> {
                     || n.ends_with('_')
                     || !seen.insert(n.clone())
                 {
-                    n.push('_');
+                    n.push('1');
                 }
                 n
             })
