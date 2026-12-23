@@ -2,6 +2,8 @@
 //!
 //! The pass is source to source: [`vjp`] and [`grad`] append the backward
 //! pass to the graph as ordinary nodes, so later passes see one joint graph.
+//! Those nodes can be differentiated again: [`hvp`] gives the product of the
+//! Hessian of a loss with a vector.
 //! [`build_step`] turns a forward graph into a training step graph: param
 //! split ([`split_params`]), the gradient of the loss with respect to every
 //! parameter, and one optimizer update per parameter. The update is either
@@ -25,7 +27,7 @@ mod template;
 pub use gather::{ACCUM, MICRO, StepOptions};
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
-pub use sweep::{grad, vjp};
+pub use sweep::{grad, hvp, vjp};
 pub use template::{build_template_step, build_template_step_with};
 
 use frugl_ir::NodeId;
