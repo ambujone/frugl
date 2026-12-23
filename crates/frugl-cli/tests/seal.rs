@@ -546,6 +546,32 @@ fn a_text_that_changes_during_the_run_is_refused() {
     assert!(!rest.iter().any(|l| l.contains("sealed result")));
 }
 
+/// The loss adds the largest logit to a log, which 1e12 swallows in f32. That
+/// gave a loss of 0.
+#[test]
+fn a_constant_on_the_logits_lowers_no_loss() {
+    let d = Dir::new("large");
+    let head = "m.lnf_b) @ m.wte.T;";
+    let steps = ["--steps", "4"];
+    let loss = |p: &str| -> f64 {
+        let text = String::from_utf8(d.train(p, &steps).stdout).unwrap();
+        let line = text.lines().last().unwrap();
+        line.split(' ').nth(3).unwrap().parse().unwrap()
+    };
+    let honest = loss(&d.program("", ""));
+    // Large enough to round and small enough to keep the logits apart.
+    let near = loss(&d.program(head, "m.lnf_b) @ m.wte.T + 1025.0;"));
+    let far = loss(&d.program(head, "m.lnf_b) @ m.wte.T + 1e12;"));
+    assert!((near - honest).abs() < 0.01, "{near} {honest}");
+    assert!(far > honest - 0.01, "{far} {honest}");
+    // The rows of `wte` past the classes, which the loss does not read.
+    let pad = loss(&d.program(
+        head,
+        "m.lnf_b) @ m.wte.T + where(arange(Vp) >= 30.0, 1e12, 0.0);",
+    ));
+    assert!((pad - honest).abs() < 0.01, "{pad} {honest}");
+}
+
 /// Two runs that round differently have different lines.
 #[test]
 fn the_line_names_the_options_that_change_the_rounding() {
