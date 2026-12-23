@@ -406,12 +406,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     lw.declare_model(mi)?;
 
     let data = need("data")?;
-    let mut sources: Vec<&(Ident, Expr)> = Vec::new();
+    let mut sources: Vec<(&Ident, &Expr)> = Vec::new();
     for c in &t.clauses {
         let ClauseKind::Data(line) = &c.kind else {
             continue;
         };
-        for (name, _) in line {
+        for (name, e) in line {
             if let Some((first, _)) = sources.iter().find(|(n, _)| n.name == name.name) {
                 return Err(Diagnostic::new(
                     name.span,
@@ -419,9 +419,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 )
                 .with_note(Some(first.span), "first given here"));
             }
+            sources.push((name, e));
         }
-        // One line may name a source twice, as it always could.
-        sources.extend(line);
     }
     // The batch sizes as the first source writes them.
     let sizes: Vec<&Expr> = match &sources[0].1.kind {

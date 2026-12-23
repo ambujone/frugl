@@ -1296,6 +1296,15 @@ fn two_data_lines_make_one_list() {
         "d = tokens(\"e.bin\"",
         "there are two data sources `d`",
     );
+    // One line may not name a source twice either, so `val` is always one
+    // file.
+    let twice = "  data d = tokens(\"d.bin\", B, T), val = tokens(\"d.bin\", B, T), \
+                 val = tokens(\"v.bin\", B, T);\n";
+    fails(
+        &train(line, twice),
+        "val = tokens(\"v.bin\"",
+        "there are two data sources `val`",
+    );
     let other = two.replace("\"v.bin\", B", "\"v.bin\", 4");
     fails(
         &train(line, &other),
