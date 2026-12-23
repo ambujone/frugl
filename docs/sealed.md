@@ -1,7 +1,8 @@
 # Sealed runs
 
-**Let a computer improve your model while you sleep, and trust every score it
-hands you in the morning.**
+**Let a computer improve your model while you sleep. frugl trains each change
+that keeps to your rules and stops a change that learns from the text that
+scores it, trains longer or changes the score.**
 
 You write down the rules once: which text the model learns from, which text
 tests it, how long it may train and how big it may get. A program, or an AI
@@ -91,22 +92,23 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | does more arithmetic, for example with more batches a step | `more compute than allowed` |
 | picks its own seed | `a chosen seed` |
 
-## The proof inside
+## The path into the model
 
-frugl turns a training step into one graph: the forward pass, the backward
+A sealed run trains only on the train file of your rules. When a program
+trains on the val file, frugl shows how that data would change the model.
+It turns the training step into one graph: the forward pass, the backward
 pass and the optimizer with its state. The graph has no branches and its
-shapes are fixed before it runs, so a number can only reach another through
-the operations between them. frugl follows every one of them from the val
-data and proves that none reaches the model or the optimizer state. When one
-does, the error shows that path, operation by operation, with its line in
-the program:
+shapes are fixed before it runs, so a number reaches another only through
+the operations between them. frugl follows them from the val data to the
+model and the error shows the path, operation by operation, with its line
+in the program:
 
 ```
 sealed run refused, held-out data trains the model: the step trains on source `train`, the val file, along input `idx` in fwd (line 73) -> scatter_add in bwd/forward (line 49) -> mul in update/wte (line 63) -> add in update/wte (line 63) -> optimizer state `m.wte`
 ```
 
-[examples/research](../examples/research/README.md#the-proof) has the tests
-for every path that data can take.
+[examples/research](../examples/research/README.md#the-path-to-the-params) has
+the tests for every path that data can take.
 
 ## Get the most from it
 

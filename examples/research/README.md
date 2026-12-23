@@ -1,6 +1,8 @@
 # Sealed research runs
 
-Let an AI improve your model overnight. frugl makes sure it did not cheat.
+Let an AI improve your model overnight. frugl refuses a run that trains on
+val, reads the test data, changes the score or spends more than your rules
+allow, and names the cheat.
 
 An agent edits `baseline.frugl`, trains it and keeps the change if the score
 improves. With `--sealed`, frugl checks each run against `rules.txt` and
@@ -45,27 +47,26 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | more compute | More training FLOPs than the rules allow, counted on the step graph for each batch, `accumulate` included. |
 | a chosen seed | A `--seed` other than the rules' seed. The seed fixes the init, the data order and the dropout. |
 
-## The proof
+## The path to the params
 
-frugl proves on the training step that held-out data cannot reach a
-param or an optimizer state. The step is the forward pass, the backward pass
-and the optimizer with its state, all in one graph. It has no branches and
-its shapes are fixed before it runs. So a value can only depend on another
-through the args of the ops between them. That includes a `where`, the index
-of a gather and every step of an unrolled loop. The pass finds the shortest
-chain of args from held-out data to an update, in one pass over the graph
-(`frugl_ir::leak`). The tests in `crates/frugl-autodiff/tests/seal.rs` leak
-by every route: through the loss, a gradient scale, a gather index, a
-`where`, a reshape and a mask. A term of the loss that no param moves is
-proven safe, because no gradient reads it.
-
-The `.frugl` language feeds a step only from the first data source. So the
-proof decides when that source is held out, and it guards any new way of
-feeding a step.
+A sealed run trains only on the train file of the rules: a `.frugl` step
+reads data only through the batch of its first source. When a program
+trains on the val file, frugl shows how that data would change the model.
+It builds the whole step, the forward pass, the backward pass and the
+optimizer with its state, as one graph. The graph has no branches and its
+shapes are fixed before it runs, so a value depends on another only through
+the args of the ops between them. That includes a `where`, the index of a
+gather and every step of an unrolled loop. `frugl_ir::leak` finds the
+shortest chain of args from the data to a param or optimizer state in one
+pass, and the error shows it. The tests in
+`crates/frugl-autodiff/tests/seal.rs` find a chain for every route: through
+the loss, a gradient scale, a gather index, a `where`, a reshape and a mask.
+A term of the loss that no param moves gives no chain, because no gradient
+reads it.
 
 ### Limits
 
-A sealed run proves one run honest. Three things stay with you:
+A sealed run checks one run. Three things stay with you:
 
 - Picking the best of many runs fits val a little. Score only the final
   program on `test.txt`, away from the agent.
