@@ -1160,17 +1160,26 @@ FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
  * computes each element of C as a dot product with FRUGL_BF16_LANES
  * partial sums, which compilers vectorize, and the pool splits the
  * columns of C. A larger GEMM, such as one of a training step that reads
- * a frozen param, widens blocks of FRUGL_BF16_FLOATS values of op(B) into
- * a buffer of its own and multiplies each block with the library. Another
- * library gets blocks of 256 KiB, which the pool splits. Accelerate runs
- * its own threads, so it gets blocks of 4 MiB one after another: with
- * smaller ones a LoRA step of SmolLM2-135M ran several times slower. */
+ * a frozen param, widens blocks of columns of op(B) into a buffer of its
+ * own and multiplies each block with the library. A block has
+ * FRUGL_BF16_FLOATS values. Another library gets blocks of 256 KiB, which
+ * the pool splits. Accelerate runs its own threads, so it gets blocks of
+ * 4 MiB one after another: with smaller ones a LoRA step of SmolLM2-135M
+ * ran several times slower.
+ *
+ * The library reads all of A for each block. Where the rows of op(B) are
+ * as long as a vocabulary, as in the gradient of a tied LM head, 256 KiB
+ * hold one column and reading A took most of that step. Such a product
+ * gets blocks of up to FRUGL_BF16_COLS columns in at most 16 MiB for each
+ * thread. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
 #if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
 #define FRUGL_BF16_FLOATS 1048576
 #else
 #define FRUGL_BF16_FLOATS 65536
+#define FRUGL_BF16_COLS 64
+#define FRUGL_BF16_COLS_FLOATS 4194304
 #endif
 
 /* The dot product of the k values of op(A) row i and op(B) column j. */
@@ -1308,6 +1317,12 @@ static inline ptrdiff_t frugl_bf16_init(frugl_gemm *g, frugl_rows_fn *fn, int ta
     (void)tiles;
     if (m > FRUGL_BF16_DOT_ROWS) {
         ptrdiff_t cols = FRUGL_BF16_FLOATS / (k > 0 ? k : 1);
+#if defined(FRUGL_BF16_COLS)
+        if (cols < FRUGL_BF16_COLS) {
+            cols = FRUGL_BF16_COLS_FLOATS / (k > 0 ? k : 1);
+            cols = cols > FRUGL_BF16_COLS ? FRUGL_BF16_COLS : cols;
+        }
+#endif
         g->tiles_m = cols < 1 ? 1 : cols;
         *fn = frugl_bf16_blocks;
         return (n + g->tiles_m - 1) / g->tiles_m;
