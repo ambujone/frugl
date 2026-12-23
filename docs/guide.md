@@ -2411,7 +2411,8 @@ It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
 `--top-p` and `--min-p` set them for requests that give none. Qwen3
 recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
-does not use, such as `model` and `frequency_penalty`, are ignored.
+does not use, such as `model` and `frequency_penalty`, are ignored. A
+message with the role `developer` is read as one with the role `system`.
 `/v1/models` answers at once, also while the model writes replies.
 
 Several requests can run together. On a GPU `frugl serve` answers up to 8 at
@@ -2452,11 +2453,36 @@ schema, so the smallest model writes JSON that parses and matches. When
 `max_tokens` comes near, frugl lets the model draw only what still closes the
 JSON in time. Give it room for the shortest reply, about one token for each
 byte of it. The schema can have `object` with `properties` and `required`,
-`array` with `items`, `string`, `number`, `integer`, `boolean` and `enum`,
-nested as you like. A request with another rule, such as `minLength`, gets a
-400 error that names it. Members come in the order of the schema. Say in your
-message what you want in each, as the model reads the message and not the
-schema. `{"type": "json_object"}` gives any JSON object.
+`array` with `items`, `string`, `number`, `integer`, `boolean`, `null`,
+`enum`, `const`, `anyOf` and `$ref` to its `$defs`, nested as you like. A
+request with another rule, such as `minLength`, gets a 400 error that names
+it. Members come in the order of the schema. Say in your message what you want
+in each, as the model reads the message and not the schema.
+`{"type": "json_object"}` gives any JSON object.
+
+OpenAI's client also writes the schema of a Pydantic class and reads the reply
+as one:
+
+```python
+from typing import Optional
+from pydantic import BaseModel
+
+class City(BaseModel):
+    name: str
+    country: Optional[str]
+
+class Person(BaseModel):
+    name: str
+    age: int
+    home: City
+
+r = client.chat.completions.parse(
+    model="SmolLM2-135M-Instruct",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give her name, age and home as JSON."}],
+    response_format=Person,
+)
+person = r.choices[0].message.parsed
+```
 
 `"logprobs": true` adds the log probability of each token of the content
 to a reply, in the shape of OpenAI's API, also in a stream. `top_logprobs`,
@@ -2494,9 +2520,9 @@ Every call names one of your tools and has arguments that match its
 `tool_choice` `"auto"` the model chooses whether to call a tool. `"required"`
 makes the reply one call. `{"type": "function", "function": {"name": "NAME"}}`
 makes it a call of that tool. `"none"` leaves the tools out of the prompt.
-`"parallel_tool_calls": false` allows at most one call. Where `parameters`
-have a rule outside the list above, the model may write any JSON there. Set
-`"strict": true` in the tool to get an error that names the rule instead.
+`"parallel_tool_calls": false` allows at most one call. A tool may have rules
+outside the list above, and its calls keep to the rest of its `parameters`. Set
+`"strict": true` in the tool to get an error that names such a rule instead.
 With other models a request with tools gets a 400 error that says so.
 
 frugl keeps the conversation of the last request in the KV cache. With
