@@ -673,6 +673,13 @@ fn the_proof_passes_only_models_that_see_no_target() {
         &format!("mean({LOSS})"),
     );
     assert!(proof(&src).is_err());
+    // With other rows a shift takes the end of one row to the next one.
+    let src = program(
+        "let f = x.reshape(B * T, C).reshape(2, 9, C);
+  let y = x + shift(f, 1, 1).reshape(B * T, C).reshape(B, T, C);",
+        &format!("mean({LOSS})"),
+    );
+    assert!(proof(&src).is_err());
     // The first places of a shifted mask read every key.
     let src = program(
         "let y = x + whole(softmax(shift(causal_mask(s), 2, 2), -1) @ v);",
