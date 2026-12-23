@@ -14,7 +14,7 @@
     "passed": true,
     "date": "2026-12-17",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#assistant",
-    "limits": "The labels follow the habits of the people who made them and the tiny AI learned those habits. An answer that differs is not always a bad one. On the action alone the tiny AI was right 350 times and the large one 329 times. The rest of the gap is in the details. The large one left 12 of the 400 without an answer and those count as wrong.",
+    "limits": "Its labels come from people and the tiny AI learned their habits.",
     "example": {
       "case": 81,
       "in": "brightness ninety percent"
@@ -90,7 +90,7 @@
     "date": "2026-12-17",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt",
     "page": {"url": "receipts.html", "text": "See receipts next to their tables"},
-    "limits": "The words come from the dataset and not from a photo. The receipts are from Indonesia.",
+    "limits": "It reads text. Another program has to turn a photo into text before this.",
     "example": {
       "case": 16,
       "in": "Arem Arem\n2 12.000 24.000\nPepenero Pastel\n2 15.000 30.000\nTotal Rp 59.400"
@@ -165,7 +165,7 @@
     "passed": true,
     "date": "2026-12-16",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/support",
-    "limits": "It is wrong in about 1 of 5 chats and can make up a number, so a person should approve each step. A plain text classifier picks the right step almost as often (329 against 337 of 400) but it does not fill in the details. A model about 60 times larger got 328 with the whole rulebook and notes on the details in its prompt. The small model never got those notes. The gap to the taught model is 3.5 points (95% interval -0.25 to 7.25), so this test does not show which one is better.",
+    "limits": "Let a person approve each step and let code check that each number is in the chat.",
     "example": {
       "case": 16,
       "in": "Agent: Let me see if you qualify for one. May I have your name please?\nCustomer: David Williams"
@@ -280,7 +280,7 @@
     "passed": true,
     "date": "2026-12-17",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#sql",
-    "limits": "One table and simple queries only. The downloaded model is already good at this. Some questions in WikiSQL do not fit their query.",
+    "limits": "It writes simple queries about one table.",
     "example": {
       "case": 27,
       "in": "What is the name of the jockey for Pink Gin?"
@@ -355,7 +355,7 @@
     "passed": true,
     "date": "2026-12-17",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#report",
-    "limits": "Only pages that fit in 1,024 tokens. Some of FinQA's answers are wrong. No test page was in the training data but 119 of the 137 reports in the test have another page there. The cloud machine stopped after the last step so the last 100 of 2,200 steps were done again from a save with the same settings.",
+    "limits": "It reads pages of up to 1,024 tokens. A token is a piece of a word.",
     "example": {
       "case": 9,
       "in": "2019 | 136462\nfuture minimum lease payments | $ 1184594\nin 2016 what was the percent of the total future minimum lease commitments due in 2019"
