@@ -309,7 +309,9 @@ the cache that still loads with it starts without `cc`, and a step that
 has to compile looks for the library again. The functions of a step are split
 into files of at least 64 KB of C, or 512 KB for Metal and CUDA, which
 compile at the same time, one `cc` per performance core and at most 6
-(`FRUGL_JOBS` sets how many). One more `cc` links them into the library.
+(`FRUGL_JOBS` sets how many). One more file defines the GEMMs of
+`frugl_rt.h` for all of them, so that no part compiles its own. One more
+`cc` links them into the library.
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,
