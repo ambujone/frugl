@@ -194,6 +194,16 @@ impl Options {
     }
 }
 
+/// `name`, or one like it that no file has yet, for a command that writes it.
+fn free(name: &str) -> String {
+    let path = Path::new(name);
+    if !path.exists() {
+        return name.into();
+    }
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    crate::train::unused(path, &ext).display().to_string()
+}
+
 /// Whether the name `path` ends in one of `kinds`. Older programs write the
 /// ending in capitals, such as DATA.CSV.
 fn ends_in(path: &str, kinds: &[&str]) -> bool {
@@ -261,7 +271,7 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
     // The ending says how to read a file.
     let name = Path::new(data).file_name().unwrap_or_default();
-    let utf8 = shell_arg(&format!("utf8-{}", name.to_string_lossy()));
+    let utf8 = shell_arg(&free(&format!("utf8-{}", name.to_string_lossy())));
     let text = datafile::text(&bytes).map_err(|e| match e {
         NotText::Office => format!(
             "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
@@ -287,8 +297,9 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     if table && text.trim_start().starts_with('[') {
         return Err(format!(
             "{data} is one JSON list and frugl reads one JSON object on each line. This turns it \
-             into that:\n  jq -c '.[]' {} > data.jsonl",
-            shell_arg(data)
+             into that:\n  jq -c '.[]' {} > {}",
+            shell_arg(data),
+            free("data.jsonl")
         ));
     }
     let next = match o.job {
@@ -490,9 +501,10 @@ fn enough(o: &Options, rows: &[Row], least: usize) -> Result<(), String> {
         _ => " and a few hundred work better",
     };
     Err(format!(
-        "{} has {} different rows that frugl can use. This job needs at least {least}{more}",
+        "{} has {} different row{} that frugl can use. This job needs at least {least}{more}",
         o.data,
-        rows.len()
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" }
     ))
 }
 

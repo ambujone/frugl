@@ -7523,7 +7523,8 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             &[
                 "Line 21: this is not one whole JSON",
                 "Line 22: this is not a JSON object",
-                "Line 23: \"text\" is not a text",
+                "Line 23: \"text\" is a list. Write one text there, such as the first one of the \
+                 list.",
                 "Line 24: the text is empty",
             ],
         ),
@@ -7535,6 +7536,29 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "Line 2: the last message must be an answer",
                 "Line 3: there is no list called \"messages\"",
             ],
+        ),
+        (
+            "a.jsonl",
+            "{\n  \"text\": \"a\",\n".into(),
+            "labels",
+            &[
+                "no line of a.jsonl is a JSON object with names, such as {\"text\": ",
+                " Line 1: ",
+            ],
+        ),
+        // A row that is not whole takes no other with it.
+        (
+            "a.jsonl",
+            "{\"text\": \"a\", \"label\": \"b\"\n{\"text\": \"a\", \"label\": \"b\"}\n{\"text\": 1}}\n".into(),
+            "labels",
+            &["2 rows have a problem", "Line 1: ", "Line 3: "],
+        ),
+        // Objects of several lines, one of them not whole.
+        (
+            "a.jsonl",
+            "{\n  \"text\": \"a {\",\n  \"label\": \"b\"\n}\n{\n  \"text\": \"a\",\n}\n".into(),
+            "labels",
+            &["1 row has a problem", "Line 5: "],
         ),
         // What an OpenAI fine-tuning file may have and frugl refuses.
         (
@@ -8033,8 +8057,18 @@ fn new_job_fields_and_answers_write_the_rows() {
         })
         .collect();
     let picked = ["--label", "paid", "--label", "total"];
+    // An object may take several lines.
+    let json = json.replace(", ", ",\n  ");
     stdout(new("a.jsonl", &json, "fields", "json", &picked));
     assert_eq!(all("json")[3][1..], ["03", r#"{"paid":true,"total":3.5}"#]);
+    let mixed: String = (0..20)
+        .map(|i| match i % 2 {
+            0 => format!("{{\"text\": \"{i:02}\", \"label\": \"even\"}}\n"),
+            _ => format!("{{\n  \"text\": \"{i:02}\",\n  \"label\": \"odd\"\n}}\n"),
+        })
+        .collect();
+    stdout(new("m.jsonl", &mixed, "labels", "mixed", &[]));
+    assert_eq!(all("mixed").len(), 20);
 
     // Of two names that differ in capitals the exact one counts.
     let csv: String = (0..20).map(|i| format!("a{i},{i:02},b{i}\n")).collect();
