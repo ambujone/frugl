@@ -274,7 +274,7 @@ impl Seal {
                 "the val file must be the second data source",
             )
         })?;
-        if train.answer_after.is_some() {
+        if train.answer_after.is_some() || !train.columns.is_empty() {
             return Err(refuse(
                 "a changed eval",
                 "the score is the loss of every next token, so the data must be `tokens`",

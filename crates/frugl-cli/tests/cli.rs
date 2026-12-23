@@ -7133,3 +7133,56 @@ fn fmt_writes_and_checks() {
     assert!(stderr.contains("did you mean `--check`?"), "{stderr}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A program that reads columns trains and reports its rows. What needs text
+/// says so and a missing file comes with the Python that writes it.
+#[test]
+fn columns_train_and_the_text_commands_say_why_they_cannot() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-columns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |f: &str| dir.join(f).to_str().unwrap().to_string();
+    let prog = path("mean.frugl");
+    let src = "model M { param w: f32 = zeros; }
+train mean {
+  model M;
+  data train = columns(\"train.safetensors\"), val = columns(\"val.safetensors\");
+  batch y: f32[2];
+  loss mean((batch.y - model.w) ** 2);
+  optimizer AdamW(lr = 0.1);
+  steps 4;
+  eval every 4 on val batches 1;
+}
+";
+    std::fs::write(&prog, src).unwrap();
+    let fails = |args: &[&str]| {
+        let out = frugl(args);
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let train = ["train", &prog, "--backend", "interp"];
+    let e = fails(&train);
+    assert!(e.contains("save_file({\"y\": y.copy()}"), "{e}");
+
+    for file in ["train", "val"] {
+        let head = r#"{"y":{"dtype":"F32","shape":[4],"data_offsets":[0,16]}}"#;
+        let mut bytes = (head.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(head.as_bytes());
+        bytes.extend([1.0f32, 2.0, 3.0, 4.0].map(f32::to_le_bytes).concat());
+        std::fs::write(path(&format!("{file}.safetensors")), bytes).unwrap();
+    }
+    let ck = path("mean.ck");
+    let out = frugl(&[&train[..], &["--save", &ck]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("1 params, 4 training rows, batch 2 rows"),
+        "{text}"
+    );
+    assert!(text.contains(" rows/s"), "{text}");
+
+    let e = fails(&["chat", &prog, "--load", &ck]);
+    assert!(e.contains("the program reads `columns`"), "{e}");
+    let e = fails(&["score", &prog, "--load", &ck]);
+    assert!(e.contains("Its score is the `val`"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

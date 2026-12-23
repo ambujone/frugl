@@ -114,6 +114,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
                 .into(),
         );
     }
+    if !train.columns.is_empty() {
+        return Err(
+            "a program that reads `columns` writes no answers to count. Its score is the `val` \
+             that `frugl train` prints with an `eval` clause"
+                .into(),
+        );
+    }
     let dir = program_dir(path);
     let val = kept_back(train);
     let val = (train.data.get(val)).map(|d| frugl_train::data_path(dir, o.data, val, &d.1));
