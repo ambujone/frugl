@@ -172,22 +172,20 @@ fn a_killed_run_died() {
 #[test]
 fn a_failed_run_gives_its_error() {
     let dir = folder("failed");
+    let mut args = train("1000000", "a.bin");
+    args.push("--detach");
+    let started = frugl(&dir, &args);
+    let pid = number(&text(&started.stdout), "training runs in process ");
+    while !text(&frugl(&dir, &["status", "a.bin"]).stdout).contains(", loss ") {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // A directory in the place of the file: the run fails when it saves.
     std::fs::create_dir(dir.join("a.bin")).unwrap();
-    let mut args = train("5", "a.bin");
-    let plain = frugl(&dir, &args);
-    assert_eq!(plain.status.code(), Some(1));
-    assert!(
-        text(&plain.stderr).starts_with("error: a.bin: "),
-        "{plain:?}"
-    );
-    args.push("--detach");
-    // The run may be over before the command returns.
-    let started = frugl(&dir, &args);
-    let out = wait_for(&dir, "a.bin", "failed: step 5 of 5, loss ");
+    // SAFETY: the run goes on, so the number is its own.
+    unsafe { kill(pid, SIGINT) };
+    let out = wait_for(&dir, "a.bin", "failed: step ");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(out.stderr, plain.stderr);
-    assert!(started.status.success() || started.stderr == plain.stderr);
+    assert!(text(&out.stderr).starts_with("error: a.bin: "), "{out:?}");
 
     let bad = std::fs::read_to_string(TINY).unwrap() + "\nlet";
     std::fs::write(dir.join("bad.frugl"), bad).unwrap();
@@ -195,6 +193,7 @@ fn a_failed_run_gives_its_error() {
     std::fs::write(dir.join("missing.frugl"), missing).unwrap();
     for args in [
         &["train", "none.frugl", "--save", "c.bin"][..],
+        &["train", TINY, "--save", "a.bin"],
         &["train", "bad.frugl", "--save", "c.bin"],
         &["train", "missing.frugl", "--save", "c.bin"],
         &["train", TINY, "--save", "c.bin", "--stepz", "3"],

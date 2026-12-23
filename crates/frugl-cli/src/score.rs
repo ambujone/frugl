@@ -8,7 +8,7 @@ mod words;
 
 use crate::datafile::one_line;
 use crate::help::unknown_option;
-use crate::options::{Backend, Common};
+use crate::options::{Backend, Common, check_output, check_writable};
 use crate::program::program_dir;
 use crate::right::{meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
@@ -130,6 +130,10 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         train: frugl_train::data_path(dir, o.data, 0, &train.data[0].1),
         test: test.map(Path::to_path_buf).or(val),
     };
+    if let Some(out) = out {
+        check_output("-o", out, (path, m), &o, &[load, files.asked()])?;
+        check_writable(out)?;
+    }
     let opts = Options {
         load,
         out,

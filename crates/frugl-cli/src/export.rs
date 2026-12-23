@@ -300,7 +300,7 @@ fn source_model(path: &str, m: &Module, merge: bool) -> Option<PathBuf> {
 
 /// The files of a Hugging Face model's directory besides its weights,
 /// which transformers, Ollama and `frugl chat` read with them.
-const MODEL_META: [&str; 6] = [
+pub const MODEL_META: [&str; 6] = [
     "config.json",
     "generation_config.json",
     "tokenizer.json",
