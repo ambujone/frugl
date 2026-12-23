@@ -1234,9 +1234,9 @@ fn messages_of(v: Option<&Json>, what: &str) -> Result<Vec<Message>, String> {
 /// conversations, or only the replies after a `prompt`. A `prompt` is a
 /// list of messages or a string, the user's message. After a string,
 /// `chosen` and `rejected` may also be the texts of the replies, and a
-/// whole conversation must start with the prompt. Each conversation must
-/// end with a reply to learn. An error starts with `:` and the line it is
-/// on.
+/// whole conversation must start with the prompt. After a list it must hold
+/// the messages of the list in their order. Each conversation must end with
+/// a reply to learn. An error starts with `:` and the line it is on.
 pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
     let mut out = Vec::new();
     for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
@@ -1296,7 +1296,20 @@ pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                      alone or the whole conversation that starts with the prompt"
                 )));
             }
-            if key.ends_with("output") || !whole && !start.is_empty() {
+            let joined = key.ends_with("output");
+            // One of the two may say with a weight that it is not learned.
+            let same = |a: &Message, b: &Message| {
+                (a.role, &a.content, &a.tool_calls) == (b.role, &b.content, &b.tool_calls)
+            };
+            let mut rest = messages.iter();
+            if whole && !joined && !prompt_text && !start.iter().all(|m| rest.any(|n| same(m, n))) {
+                return Err(err(format!(
+                    "`{key}` leaves out a message of `prompt`. Give `{key}` the replies alone, \
+                     from the assistant's first, or the whole conversation that starts with the \
+                     prompt"
+                )));
+            }
+            if joined || !whole && !start.is_empty() {
                 messages.splice(0..0, start.iter().cloned());
             }
             if messages.last().map(|m| m.role) != Some(Role::Assistant) {
@@ -2569,6 +2582,27 @@ mod tests {
             ))
             .starts_with(":1: `prompt` is not the first message of `chosen`."),
         );
+        // A system message in `prompt` alone would not be learned from.
+        let system = r#"{"role": "system", "content": "s"}"#;
+        let whole = |start: &str| {
+            format!(
+                r#"{{"prompt": [{system}], "chosen": [{start}{user}, {good}], "rejected": [{start}{user}, {five}]}}"#
+            )
+        };
+        assert!(bad(whole("")).starts_with(":1: `chosen` leaves out a message of `prompt`."));
+        let pairs = parse_pairs(whole(&format!("{system}, ")).as_bytes()).unwrap();
+        assert!(pairs.iter().all(|p| p.messages.len() == 3));
+        // The same messages in another order are another conversation.
+        let moved = format!(
+            r#"{{"prompt": [{user}, {good}, {user}], "chosen": [{user}, {good}, {five}], "rejected": [{user}, {good}, {user}, {five}]}}"#
+        );
+        assert!(bad(moved).starts_with(":1: `chosen` leaves out a message of `prompt`."));
+        // A weight does not make it another message.
+        let unlearned = r#"{"role": "assistant", "content": "4", "weight": 0}"#;
+        let line = format!(
+            r#"{{"prompt": [{user}, {good}, {other}], "chosen": [{user}, {unlearned}, {other}, {five}], "rejected": [{user}, {good}, {other}, {five}]}}"#
+        );
+        assert_eq!(parse_pairs(line.as_bytes()).unwrap().len(), 2);
     }
 
     #[test]
