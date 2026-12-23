@@ -1154,7 +1154,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             (end(g.m, t), a_end, lda),
         )
     };
-    let sb = if g.tb && g.b.dtype.is_quantized() && g.k.is_multiple_of(d) {
+    let sb = if g.b.dtype.is_quantized() && (!g.tb || g.k.is_multiple_of(d)) {
         stage_blocks(g, ix, b_row)
     } else if g.tb {
         stage(
@@ -1456,13 +1456,16 @@ fn stage_rows(g: &Gemm, ix: &str, row: usize) -> Staged {
     }
 }
 
-/// Stages the tile of a quantized B stored as `[n][k]`, with rows of `row`
-/// floats, for a step of k that is one block of each of the tile's
-/// [`TILE`] rows of B. Each row has four threads, and each of them loads
+/// Stages the tile of a quantized B, with rows of `row` floats, for a step
+/// of k. A tile of a B stored as `[n][k]` is one block of each of [`TILE`]
+/// rows and a tile of one stored as `[k][n]` two blocks of each of
+/// [`DEPTH`] rows. Each block has four threads, and each of them loads
 /// the codes of 8 values at once and the block's scale once. An element is
-/// its code times the scale, as where one is loaded alone.
+/// its code times the scale, as where one is loaded alone. The blocks past
+/// the ends of B are zeros. Columns past the end of C that share a block
+/// with one inside are not, but C leaves them out.
 fn stage_blocks(g: &Gemm, ix: &str, row: usize) -> Staged {
-    const { assert!(DEPTH == QBLOCK && GROUP == 4 * TILE) };
+    const { assert!(DEPTH == QBLOCK && TILE == 2 * QBLOCK && GROUP == 4 * TILE) };
     let Quarter {
         step,
         second,
@@ -1472,28 +1475,41 @@ fn stage_blocks(g: &Gemm, ix: &str, row: usize) -> Staged {
     } = Quarter::of(g.b.dtype);
     let codes = g.b.dtype.code_bytes(QBLOCK);
     let load = load.replace("{at}", &format!("b + n_ * {codes} + y"));
-    let inside = match g.n.is_multiple_of(TILE) {
+    let ld = g.b.ld;
+    // Block `q` of row `x` of the tile, and what is inside B.
+    let (threads, block, inside) = if g.tb {
+        let block = format!("((c0_ + x) * {ld} + k0_) / {QBLOCK}");
+        let inside = (!g.n.is_multiple_of(TILE)).then(|| format!("c0_ + x < {}", g.n));
+        (4, block, inside.into_iter().collect::<Vec<_>>())
+    } else {
+        let k = (!g.k.is_multiple_of(DEPTH)).then(|| format!("k0_ + x < {}", g.k));
+        let n = (!g.n.is_multiple_of(TILE)).then(|| format!("c0_ + q * {QBLOCK} < {}", g.n));
+        let block = format!("((k0_ + x) * {ld} + c0_) / {QBLOCK} + q");
+        (8, block, k.into_iter().chain(n).collect())
+    };
+    let inside = match inside.is_empty() {
         true => "true".to_string(),
-        false => format!("c0_ + x < {}", g.n),
+        false => inside.join(" && "),
     };
     Staged {
-        decl: "    float4 lo_ = float4(0.0f), hi_ = float4(0.0f);\n".into(),
+        decl: "    float4 lo_, hi_;\n".into(),
         load: format!(
             "        {{
-            uint x = t_ / 4u, y = t_ % 4u * {step}u;
+            uint x = t_ / {threads}u, q = t_ % {threads}u / 4u, y = t_ % 4u * {step}u;
+            lo_ = float4(0.0f);
+            hi_ = float4(0.0f);
             if ({inside}) {{
-                {ix} n_ = ((c0_ + x) * {ld} + k0_) / {QBLOCK};
+                {ix} n_ = {block};
                 float s = frugl_bf16_load(bs[n_]);
                 {load}
                 lo_ = {lo} * s;
                 hi_ = {hi} * s;
             }}
-        }}\n",
-            ld = g.b.ld
+        }}\n"
         ),
         store: format!(
             "        {{
-            threadgroup float *r = bs_ + t_ / 4u * {row} + t_ % 4u * {step}u;
+            threadgroup float *r = bs_ + t_ / {threads}u * {row} + t_ % {threads}u / 4u * {QBLOCK}u + t_ % 4u * {step}u;
             for (uint i = 0; i < 4; i++) {{
                 r[i] = lo_[i];
                 r[i + {second}u] = hi_[i];
