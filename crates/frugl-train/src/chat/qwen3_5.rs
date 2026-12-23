@@ -59,7 +59,7 @@ pub(super) fn calls(content: &str, calls: &[ToolCall], json: bool) -> Result<Str
 /// `v` as the template writes the value of a parameter: text as it is and
 /// lists and objects as JSON. The rest is JSON too with `json`, or else
 /// what Python's `str` writes.
-fn written(v: &Json, json: bool) -> String {
+pub(crate) fn written(v: &Json, json: bool) -> String {
     match v {
         Json::Str(s) => s.clone(),
         v if json => v.tojson(),
@@ -129,7 +129,7 @@ fn property(tools: &[String], name: &str, key: &str) -> Option<Json> {
 
 /// Whether a parameter of the schema `property` takes text: its type is
 /// `string`, or it has none.
-fn is_text(property: Option<&Json>) -> bool {
+pub(crate) fn is_text(property: Option<&Json>) -> bool {
     let kind = property.and_then(|p| p.get("type")).and_then(Json::as_str);
     kind.is_none_or(|t| t == "string")
 }
