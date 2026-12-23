@@ -17,6 +17,10 @@
 //!     --tol X        fail if a loss differs from the C step's by more
 //!                    than X, relative to it (default 1e-2)
 //!     --no-c         run only the CUDA step
+//!     --devices N    instead of the C step, train on 1 GPU and on N GPUs
+//!                    with N times the batches of the program's
+//!                    `accumulate` clause, as `frugl train --devices N`
+//!                    does, and fail unless the two give the same bits
 //!
 //! The memory budget and the `allow` lines of the program are not applied.
 
@@ -37,6 +41,7 @@ struct Args {
     warmup: usize,
     tol: f64,
     c: bool,
+    devices: usize,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -49,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
         warmup: 2,
         tol: 1e-2,
         c: true,
+        devices: 1,
     };
     let mut rest = std::env::args().skip(1);
     let mut program = None;
@@ -63,6 +69,7 @@ fn parse_args() -> Result<Args, String> {
             "--text" => a.text = Some(value()?.into()),
             "--emulate" => a.device = Device::CudaEmulated,
             "--no-c" => a.c = false,
+            "--devices" => a.devices = (number(value()?)? as usize).max(1),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             _ => program = Some(PathBuf::from(arg)),
         }
@@ -96,24 +103,89 @@ fn libraries() -> BTreeSet<String> {
 fn run(a: &Args) -> Result<bool, String> {
     let src =
         std::fs::read_to_string(&a.program).map_err(|e| format!("{}: {e}", a.program.display()))?;
-    let module = frugl_front::compile(&src)
+    let mut module = frugl_front::compile(&src)
         .map_err(|errs| frugl_front::render_all(&errs, &a.program.display().to_string(), &src))?;
-    let t = match &a.text {
-        Some(path) => {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let sources = module.train.as_ref().map_or(0, |t| t.data.len());
-            Trainer::from_texts(&module, &vec![text.as_str(); sources])?
-        }
-        None => {
-            let dir = a.program.parent().unwrap_or(Path::new("."));
-            Trainer::new(&module, dir, None)?
-        }
-    };
     let steps = a
         .steps
         .or(module.train.as_ref().and_then(|t| t.steps))
         .ok_or("the program sets no steps, give --steps")?;
+    if a.devices > 1 {
+        if let Some(t) = &mut module.train {
+            t.accumulate = (t.accumulate.checked_mul(a.devices as u64))
+                .ok_or("--devices is too large. Give the number of GPUs to train on")?;
+        }
+        return on_devices(a, &module, steps);
+    }
+    let t = trainer(a, &module)?;
+    run_one(a, &t, steps)
+}
+
+/// The trainer of `module` on the data that `a` names.
+fn trainer(a: &Args, module: &frugl_front::Module) -> Result<Trainer, String> {
+    Ok(match &a.text {
+        Some(path) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let sources = module.train.as_ref().map_or(0, |t| t.data.len());
+            Trainer::from_texts(module, &vec![text.as_str(); sources])?
+        }
+        None => {
+            let dir = a.program.parent().unwrap_or(Path::new("."));
+            Trainer::new(module, dir, None)?
+        }
+    })
+}
+
+/// Trains `module` on 1 GPU and on `a.devices` and compares the losses,
+/// params and optimizer state bit for bit and the time of a step.
+fn on_devices(a: &Args, module: &frugl_front::Module, steps: u64) -> Result<bool, String> {
+    let o = RunOptions::new(steps, a.seed);
+    let opts = COptions::default();
+    let train = |devices| {
+        let mut t = trainer(a, module)?;
+        t.devices = devices;
+        let c = t.build_native(&opts, a.device, || {})?;
+        let mut logs: Vec<Log> = Vec::new();
+        let run = t.run_c(&c, o.clone(), |l| logs.push(l.clone()))?;
+        let ms = median_ms(&run.times, a.warmup);
+        eprintln!(
+            "{devices} device{}: {ms:.3} ms per step of {} batches, arena {:.1} MiB on each",
+            if devices == 1 { "" } else { "s" },
+            t.accumulate,
+            c.step_arena_bytes as f64 / (1 << 20) as f64
+        );
+        Ok::<_, String>((logs, run, ms))
+    };
+    let (one, several) = (train(1)?, train(a.devices)?);
+    for (x, y) in one.0.iter().zip(&several.0) {
+        let mut line = format!("{:>4}  {:<10.6}  {:<10.6}", x.step, x.loss, y.loss);
+        if let (Some(v), Some(w)) = (x.val, y.val) {
+            line += &format!("  val {v:<10.6}  {w:<10.6}");
+        }
+        if x.step <= 5 || x.val.is_some() || x.step % 10 == 0 {
+            println!("{line}");
+        }
+    }
+    let same = one.0 == several.0
+        && one.1.env.params == several.1.env.params
+        && one.1.env.states == several.1.env.states;
+    println!(
+        "{:?}, {} devices: {:.3} ms per step against {:.3} on one ({:.2}x), {}",
+        a.device,
+        a.devices,
+        several.2,
+        one.2,
+        one.2 / several.2,
+        if same {
+            "the same bits"
+        } else {
+            "the losses, params or state differ"
+        }
+    );
+    Ok(same)
+}
+
+fn run_one(a: &Args, t: &Trainer, steps: u64) -> Result<bool, String> {
     let o = RunOptions::new(steps, a.seed);
     let opts = COptions::default();
     let train = |device| {
