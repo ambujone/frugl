@@ -222,8 +222,9 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
     let scalars: Vec<String> = (t.step.scalars.iter())
         .map(|s| match opt.values.iter().find(|(n, _)| *n == s.name) {
             Some((_, v)) => literal(*v, DType::F32),
-            // As frugl_ir::dropout::run_seed.
-            None if s.name == dropout::SEED => "(float)(run.seed & 0xFFFFFF)".into(),
+            None if s.name == dropout::SEED => {
+                format!("(float)(run.seed & {:#X})", dropout::SEED_MASK)
+            }
             None => "(float)run.steps".into(),
         })
         .collect();
