@@ -1036,6 +1036,22 @@ static inline int frugl_gemm_height(int mr)
 #endif
 }
 
+/* Copies n floats, a row of a small block, in pieces of fixed sizes, which
+ * need no call. */
+static inline void frugl_gemm_copy(float *to, const float *from, int n)
+{
+    for (; n >= 16; n -= 16, to += 16, from += 16)
+        memcpy(to, from, 16 * sizeof(float));
+    if (n & 8)
+        memcpy(to, from, 8 * sizeof(float)), to += 8, from += 8;
+    if (n & 4)
+        memcpy(to, from, 4 * sizeof(float)), to += 4, from += 4;
+    if (n & 2)
+        memcpy(to, from, 2 * sizeof(float)), to += 2, from += 2;
+    if (n & 1)
+        *to = *from;
+}
+
 /* Writes `rows` rows of n floats at `from`, which are ld apart, as the first
  * columns of a panel of `width` columns. */
 static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, int n, int width,
@@ -1072,24 +1088,22 @@ static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, in
  * is padded with zeros. */
 static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int kc, float *ap)
 {
-    int ir, r, l;
+    int ir, l;
     for (ir = 0; ir < mc; ir += FRUGL_MR, ap += (ptrdiff_t)FRUGL_MR * kc) {
         int mr = mc - ir < FRUGL_MR ? mc - ir : FRUGL_MR, h = frugl_gemm_height(mr);
         const float *s = g->ta ? g->a + (ptrdiff_t)k0 * g->lda + i0 + ir
                                : g->a + (ptrdiff_t)(i0 + ir) * g->lda + k0;
+        if (mr < h)
+            memset(ap, 0, sizeof(float) * (size_t)h * (size_t)kc);
         if (g->ta && mr == FRUGL_MR)
             /* A panel of a transposed A is already in the order of its rows. */
             for (l = 0; l < kc; l++)
                 memcpy(ap + l * FRUGL_MR, s + (ptrdiff_t)l * g->lda, sizeof(float) * FRUGL_MR);
         else if (g->ta)
             for (l = 0; l < kc; l++)
-                for (r = 0; r < mr; r++)
-                    ap[l * h + r] = s[(ptrdiff_t)l * g->lda + r];
+                frugl_gemm_copy(ap + l * h, s + (ptrdiff_t)l * g->lda, mr);
         else
             frugl_gemm_turn(s, g->lda, mr, kc, h, ap);
-        for (r = mr; r < h; r++)
-            for (l = 0; l < kc; l++)
-                ap[l * h + r] = 0.0f;
         if (g->alpha != 1.0f)
             for (l = 0; l < h * kc; l++)
                 ap[l] = g->alpha * ap[l];
@@ -1105,14 +1119,16 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
         int nr = nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR;
         ptrdiff_t at = g->tb ? (ptrdiff_t)(j0 + jr) * g->ldb + k0
                              : (ptrdiff_t)k0 * g->ldb + j0 + jr;
-        for (jj = nr; jj < FRUGL_NR; jj++)
-            for (l = 0; l < kc; l++)
-                bp[l * FRUGL_NR + jj] = 0.0f;
+        if (nr < FRUGL_NR)
+            memset(bp, 0, sizeof(float) * FRUGL_NR * (size_t)kc);
         if (!g->tb && nr == FRUGL_NR && g->b)
             for (l = 0; l < kc; l++)
                 memcpy(bp + l * FRUGL_NR, g->b + at + (ptrdiff_t)l * g->ldb,
                        sizeof(float) * FRUGL_NR);
-        else if (g->tb && g->b)
+        else if (!g->tb && g->b)
+            for (l = 0; l < kc; l++)
+                frugl_gemm_copy(bp + l * FRUGL_NR, g->b + at + (ptrdiff_t)l * g->ldb, nr);
+        else if (g->b)
             frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
         else
             for (l = 0; l < kc; l++)
@@ -1203,11 +1219,10 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
 {
     float acc[FRUGL_MR][FRUGL_NR];
     int r, jj, h = frugl_gemm_height(mr), whole = nr == FRUGL_NR;
-    if (first && g->beta == 0.0f)
-        memset(acc, 0, sizeof acc[0] * (size_t)h);
-    else {
-        if (mr < h || !whole)
-            memset(acc, 0, sizeof acc[0] * (size_t)h);
+    if ((first && g->beta == 0.0f) || mr < h || !whole)
+        for (r = 0; r < h; r++)
+            memset(acc[r], 0, sizeof acc[r]);
+    if (!first || g->beta != 0.0f) {
         for (r = 0; r < mr; r++) {
             const float *from = c + (ptrdiff_t)r * g->ldc;
             if (first)
@@ -1216,7 +1231,7 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
             else if (whole)
                 memcpy(acc[r], from, sizeof acc[r]);
             else
-                memcpy(acc[r], from, sizeof(float) * (size_t)nr);
+                frugl_gemm_copy(acc[r], from, nr);
         }
     }
     frugl_gemm_kernel(h, kc, ap, bp, acc);
@@ -1224,7 +1239,7 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
         if (whole)
             memcpy(c + (ptrdiff_t)r * g->ldc, acc[r], sizeof acc[r]);
         else
-            memcpy(c + (ptrdiff_t)r * g->ldc, acc[r], sizeof(float) * (size_t)nr);
+            frugl_gemm_copy(c + (ptrdiff_t)r * g->ldc, acc[r], nr);
 }
 
 /* Packs panels [lo, hi) of g's part of op(B). */
