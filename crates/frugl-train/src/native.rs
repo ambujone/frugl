@@ -2038,16 +2038,20 @@ fn load<'p>(
     let Sources { files, mut cc, key } =
         sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags)?;
     let kept = opts.cache.as_ref().map(|d| kept(d, key));
-    let (mut lib, cached) = match kept {
-        Some(path) if path.exists() => {
+    // One that does not load compiles again: an update of cuBLAS or of a CBLAS
+    // library can remove the file that it links to.
+    let old = (kept.as_ref().filter(|path| path.exists()))
+        .and_then(|path| Some((path, Library::open(path).ok()?)));
+    let (mut lib, cached) = match old {
+        Some((path, lib)) => {
             // Mark it as used, so that pruning keeps it longer.
-            sys::touch(&path);
-            (Library::open(&path)?, true)
+            sys::touch(path);
+            (lib, true)
         }
-        kept => {
+        None => {
             compiling();
             let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
-                if !cc.halves {
+                if !cc.halves || e.starts_with(NOT_LOADED) {
                     return Err(e);
                 }
                 eprintln!(
@@ -2066,6 +2070,9 @@ fn load<'p>(
     lib.find_pools(&names);
     Ok((lib, cached, gemm_lib))
 }
+
+/// How the error of a library starts that compiled and does not load.
+const NOT_LOADED: &str = "cannot load the C step";
 
 /// Where the cache `dir` keeps the step with the key `key`.
 fn kept(dir: &Path, key: u64) -> PathBuf {
@@ -3454,7 +3461,7 @@ impl Library {
         // SAFETY: frugl generated and compiled this library or kept it in the
         // user's cache. Loading it runs only the start code of the system
         // libraries that it links.
-        let h = unsafe { sys::open(path) }.map_err(|e| format!("cannot load the C step: {e}"))?;
+        let h = unsafe { sys::open(path) }.map_err(|e| format!("{NOT_LOADED}: {e}"))?;
         Ok(Library {
             handle: h,
             stop_pools: Vec::new(),
@@ -3619,6 +3626,42 @@ mod tests {
         // Another nvcc compiles all of them.
         assert_eq!(build("const L = 2;", "const L = 2;", b"2"), (all, all));
         std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// A step in the cache that no longer loads, as when an update removed
+    /// a library that it links to, compiles again and replaces the old one.
+    #[test]
+    fn a_kept_step_that_does_not_load_compiles_again() {
+        let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
+        let (p, _, plan) = prepare(&t.step, Target::Cuda).unwrap();
+        let opts = COptions {
+            cache: Some(dir.clone()),
+            ..COptions::default()
+        };
+        let cached = || {
+            let models = [(STEP, &p, &plan.layout)];
+            let step = load(
+                &opts,
+                Device::CudaEmulated,
+                false,
+                models.into_iter(),
+                || {},
+            );
+            step.map(|(_, cached, _)| cached)
+        };
+        assert_eq!((cached(), cached()), (Ok(false), Ok(true)));
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|x| x == "so") {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, "no library").unwrap();
+            }
+        }
+        assert_eq!((cached(), cached()), (Ok(false), Ok(true)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A tensor filled a piece at a time, from bf16 or f32 pieces of any
