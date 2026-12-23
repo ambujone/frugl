@@ -231,6 +231,18 @@ FRUGL_FN float frugl_minf(float x, float y)
 #endif
 #endif
 
+/* The IR's pow. A C compiler makes x * x of an exponent of 2 that it knows and
+ * 1 / x of one of -1, whose last bit can differ from that of powf. Here every
+ * such exponent gives these, also one that the compiler cannot see. */
+FRUGL_FN float frugl_powf(float x, float y)
+{
+    if (y == 2.0f)
+        return x * x;
+    if (y == -1.0f)
+        return 1.0f / x;
+    return powf(x, y);
+}
+
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
  * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
  * the key made of seed and the run's seed. */

@@ -730,6 +730,38 @@ fn tanh_has_the_interpreters_bits() {
     assert!(all("t3").iter().all(|v| v.abs() <= 1.0));
 }
 
+/// Powers and their gradients have the interpreter's bits, whether the C
+/// compiler knows the exponent or reads it from a buffer (`w`). It makes a
+/// product of an exponent of 2 that it knows and a division of one of -1,
+/// whose last bit can differ from that of `powf`.
+#[test]
+fn powers_have_the_interpreters_bits() {
+    const N: usize = 1 << 16;
+    let mut src = format!(
+        "param x: f32[{N}] = normal(1.0)\nparam w: f32[1] = ones\n\
+         %x = param(x) : f32[{N}]\n%w = param(w) : f32[1]\n\
+         %half = const(0.5) : f32[{N}]\n%abs = abs(%x) : f32[{N}]\n\
+         %base = add(%abs, %half) : f32[{N}]\n"
+    );
+    let exponents = ["3.0", "2.0", "1.0", "0.0", "-1.0", "-2.0", "0.5"];
+    let mut sum = String::from("%base");
+    for (i, z) in exponents.iter().enumerate() {
+        src += &format!(
+            "%z{i} = const({z}) : f32[{N}]\n%p{i} = pow(%base, %z{i}) : f32[{N}]\n\
+             %s{i} = add({sum}, %p{i}) : f32[{N}]\n\
+             %c{i} = const({z}) : f32[1]\n%m{i} = mul(%w, %c{i}) : f32[1]\n\
+             %v{i} = broadcast(%m{i}) : f32[{N}]\n\
+             %q{i} = pow(%base, %v{i}) : f32[{N}]\n%t{i} = add(%s{i}, %q{i}) : f32[{N}]\n\
+             output p{i} = %p{i}\noutput q{i} = %q{i}\n"
+        );
+        sum = format!("%t{i}");
+    }
+    src += &format!("%loss = reduce_sum({sum}, axes=[0]) : f32[]\noutput loss = %loss\n");
+    let fwd = text::parse(&src).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    same_bits_each_step("powers", &g, 1, &[("lr", 1e-2)]);
+}
+
 /// A training step through concats, forward and backward, gives the
 /// interpreter's bits.
 #[test]

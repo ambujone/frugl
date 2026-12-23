@@ -21,7 +21,7 @@ static inline float sqrtf(float x) { return sqrt(x); }
 static inline float frugl_tanhf(float x) { return precise::tanh(x); }
 static inline float sinf(float x) { return sin(x); }
 static inline float cosf(float x) { return cos(x); }
-static inline float powf(float x, float y) { return pow(x, y); }
+static inline float frugl_powf(float x, float y) { return pow(x, y); }
 
 /* As in frugl_rt.h. Metal's fmax and fmin return either zero. */
 static inline float frugl_maxf(float x, float y)

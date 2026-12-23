@@ -200,7 +200,7 @@ fn binary(b: BinaryOp, x: Reg, y: Reg) -> String {
         BinaryOp::Div => infix("/"),
         BinaryOp::Max => format!("frugl_maxf({x}, {y})"),
         BinaryOp::Min => format!("frugl_minf({x}, {y})"),
-        BinaryOp::Pow => format!("powf({x}, {y})"),
+        BinaryOp::Pow => format!("frugl_powf({x}, {y})"),
         BinaryOp::Eq => infix("=="),
         BinaryOp::Ne => infix("!="),
         BinaryOp::Lt => infix("<"),
