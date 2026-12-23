@@ -780,9 +780,14 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
         for (r = 0; r < FRUGL_MR; r++)
             s[r] = g->ta ? g->a + (ptrdiff_t)k0 * g->lda + i0 + ir + (r < mr ? r : 0)
                          : g->a + (ptrdiff_t)(i0 + ir + (r < mr ? r : 0)) * g->lda + k0;
-        for (l = 0; l < kc; l++)
-            for (r = 0; r < FRUGL_MR; r++)
-                ap[l * FRUGL_MR + r] = s[r][l * step];
+        if (g->ta && mr == FRUGL_MR)
+            /* A panel of a transposed A is already in the order of its rows. */
+            for (l = 0; l < kc; l++)
+                memcpy(ap + l * FRUGL_MR, s[0] + l * step, sizeof(float) * FRUGL_MR);
+        else
+            for (l = 0; l < kc; l++)
+                for (r = 0; r < FRUGL_MR; r++)
+                    ap[l * FRUGL_MR + r] = s[r][l * step];
         for (r = mr; r < FRUGL_MR; r++)
             for (l = 0; l < kc; l++)
                 ap[l * FRUGL_MR + r] = 0.0f;
@@ -810,6 +815,13 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
         for (jj = 0; jj < FRUGL_NR; jj++)
             s[jj] = g->tb ? (ptrdiff_t)(j0 + jr + jj) * g->ldb + k0
                           : (ptrdiff_t)k0 * g->ldb + j0 + jr + jj;
+        if (g->b && nr == FRUGL_NR) {
+            /* Floats of a whole panel need no test for each element. */
+            for (l = 0; l < kc; l++)
+                for (jj = 0; jj < FRUGL_NR; jj++)
+                    bp[l * FRUGL_NR + jj] = g->b[s[jj] + l * step];
+            continue;
+        }
         for (l = 0; l < kc; l++)
             for (jj = 0; jj < FRUGL_NR; jj++)
                 bp[l * FRUGL_NR + jj] = jj < nr ? frugl_gemm_b(g, s[jj] + l * step) : 0.0f;
@@ -817,21 +829,29 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
 }
 
 /* Adds packed panels ap and bp over kc values of k to the mr x nr block of
- * C at c. The first pass starts from 0, or from beta * C. */
+ * C at c. The first pass starts from 0, or from beta * C. Most blocks are
+ * whole and start from 0 or from C, so those copy rows and test nothing for
+ * each element. */
 static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, const float *ap,
                                     const float *bp, float *c, int mr, int nr)
 {
     float acc[FRUGL_MR][FRUGL_NR];
-    int r, jj, l;
-    for (r = 0; r < FRUGL_MR; r++)
-        for (jj = 0; jj < FRUGL_NR; jj++) {
-            float v = 0.0f;
-            if (r < mr && jj < nr && (!first || g->beta != 0.0f)) {
-                v = c[(ptrdiff_t)r * g->ldc + jj];
-                v = first ? g->beta * v : v;
+    int r, jj, l, whole = mr == FRUGL_MR && nr == FRUGL_NR;
+    if (first && g->beta == 0.0f)
+        memset(acc, 0, sizeof acc);
+    else if (whole && !first)
+        for (r = 0; r < FRUGL_MR; r++)
+            memcpy(acc[r], c + (ptrdiff_t)r * g->ldc, sizeof acc[r]);
+    else
+        for (r = 0; r < FRUGL_MR; r++)
+            for (jj = 0; jj < FRUGL_NR; jj++) {
+                float v = 0.0f;
+                if (r < mr && jj < nr) {
+                    v = c[(ptrdiff_t)r * g->ldc + jj];
+                    v = first ? g->beta * v : v;
+                }
+                acc[r][jj] = v;
             }
-            acc[r][jj] = v;
-        }
 #if defined(FRUGL_GEMM_KERNEL)
     FRUGL_GEMM_KERNEL(kc, ap, bp, acc);
 #else
@@ -840,9 +860,13 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
             FRUGL_UNROLL for (jj = 0; jj < FRUGL_NR; jj++)
                 acc[r][jj] = acc[r][jj] + ap[r] * bp[jj];
 #endif
-    for (r = 0; r < mr; r++)
-        for (jj = 0; jj < nr; jj++)
-            c[(ptrdiff_t)r * g->ldc + jj] = acc[r][jj];
+    if (whole)
+        for (r = 0; r < FRUGL_MR; r++)
+            memcpy(c + (ptrdiff_t)r * g->ldc, acc[r], sizeof acc[r]);
+    else
+        for (r = 0; r < mr; r++)
+            for (jj = 0; jj < nr; jj++)
+                c[(ptrdiff_t)r * g->ldc + jj] = acc[r][jj];
 }
 
 /* Computes tiles [lo, hi) one element at a time, with the same sums. */
