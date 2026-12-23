@@ -1,0 +1,88 @@
+// The nanoGPT of ../nanogpt trained with Muon. Muon updates the matrices of the
+// layers and AdamW the embeddings and the norms. Both learning rates come from a
+// sweep (README.md). Run ../shakespeare/fetch.sh first to download the text.
+const V = 65;  const C = 128;  const L = 4;  const HEADS = 4;
+const B = 12;  const T = 64;
+const STEPS = 2000;  const WARMUP = 100;
+
+model GPT {
+  param wte:   f32[V, C]       = normal(0.02);              // also the output layer
+  param wpe:   f32[T, C]       = normal(0.02);
+  param ln1:   f32[L, C]       = ones;
+  param qkv:   f32[L, 3*C, C]  = normal(0.02);
+  param out:   f32[L, C, C]    = normal(0.02 / sqrt(2*L));
+  param ln2:   f32[L, C]       = ones;
+  param up:    f32[L, 4*C, C]  = normal(0.02);
+  param down:  f32[L, C, 4*C]  = normal(0.02 / sqrt(2*L));
+  param lnf:   f32[C]          = ones;
+}
+
+fn layernorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  let xc = x - mean(x, -1, keep);
+  return xc * rsqrt(mean(xc * xc, -1, keep) + 1e-5) * w;
+}
+
+// GELU with the normal distribution as in nn.GELU() and not its tanh form. The
+// tail of the distribution is formula 7.1.26 of Abramowitz and Stegun.
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  let z = abs(x) * sqrt(0.5);
+  let u = recip(1.0 + 0.3275911 * z);
+  let poly = 0.254829592 + u * (-0.284496736 + u * (1.421413741 + u * (-1.453152027 + u * 1.061405429)));
+  let tail = 0.5 * u * poly * exp(-z * z);
+  return x * where(x < 0.0, tail, 1.0 - tail);
+}
+
+fn forward(m: GPT, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx] + m.wpe;
+  for l in 0..L {
+    let h = linear(layernorm(x, m.ln1[l]), m.qkv[l]);
+    let look = attention(h[:, :, 0:C], h[:, :, C:2*C], h[:, :, 2*C:3*C], HEADS);
+    x = x + linear(look, m.out[l]);
+    x = x + linear(gelu(linear(layernorm(x, m.ln2[l]), m.up[l])), m.down[l]);
+  }
+  return linear(layernorm(x, m.lnf), m.wte);
+}
+
+// AdamW with a linear warmup and then a cosine down to min_lr.
+optimizer AdamW(lr: f32, min_lr: f32, wd: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    let cosine = 0.5 + 0.5 * cos(pi * (t - 1.0 - WARMUP) / (STEPS - WARMUP));
+    let rate = where(t <= WARMUP, lr * t / (WARMUP + 1), min_lr + cosine * (lr - min_lr));
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+// Muon with the same warmup and cosine as AdamW.
+optimizer Muon(lr: f32, min_lr: f32, mu: f32 = 0.95, wd: f32 = 0.0) {
+  state m = zeros;
+  step[M, N](p: f32[M, N], g, t) {
+    let cosine = 0.5 + 0.5 * cos(pi * (t - 1.0 - WARMUP) / (STEPS - WARMUP));
+    let rate = where(t <= WARMUP, lr * t / (WARMUP + 1), min_lr + cosine * (lr - min_lr));
+    m = mu * m + (1.0 - mu) * g;
+    let u = (1.0 - mu) * g + mu * m;
+    var x = u / (sqrt(sum(u * u)) + 1e-7);
+    for i in 0..5 {
+      let a = x @ x.T;
+      x = 3.4445 * x + (-4.7750 * a + 2.0315 * (a @ a)) @ x;
+    }
+    p = p - rate * (sqrt(max(1.0, 1.0 * M / N)) * x + wd * p);
+  }
+}
+
+train nanogpt {
+  model     GPT;
+  data      train = tokens("../shakespeare/shakespeare.txt", B, T),
+            val   = tokens("../shakespeare/shakespeare_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 4e-3, min_lr = 4e-4, wd = 0.1) with wd = 0 for ln*
+            with Muon(lr = 0.01, min_lr = 1e-3) for qkv, out, up, down;
+  clip_grad_norm 1.0;
+  steps     STEPS;
+  eval      every 100 on val batches 200;
+}

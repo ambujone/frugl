@@ -350,6 +350,23 @@ fn check_reports_a_param_that_a_typed_step_cannot_update() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The nanoGPT with Muon builds its step for each layer of the stacked
+/// matrices, so `frugl train` starts it without the data in `frugl check`.
+#[test]
+fn nanogpt_with_muon_builds_its_step() {
+    let nanogpt = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/muon/nanogpt.frugl"
+    );
+    let out = frugl(&["check", nanogpt]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("  group 1: ln1, ln2, lnf\n  group 2 with Muon: qkv, out, up, down\n"),
+        "{stdout}"
+    );
+}
+
 /// `frugl parts` lists the parts and prints the source of one, which a
 /// program can hold as it is.
 #[test]
