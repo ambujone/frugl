@@ -4767,6 +4767,12 @@ trains, and not at all with `--sample 0`. `frugl sample --backend cuda` runs
 the forward model the same way.
 `--portable-gemm` and `--threads` do not apply.
 
+Before it compiles the step, `frugl train --backend cuda` compares the
+plan with the memory that is free on the GPU, after what other programs
+hold. A step that does not fit stops the run and the error names a
+`--budget` that fits in what is free, or the smallest plan if none does.
+With `--devices` the GPU with the least free memory counts.
+
 A training step with frozen weights in bf16 or q4, such as a LoRA, runs
 the matmuls that read them in f16 on the GPU's tensor cores and keeps
 their sums in f32. That rounds the activations and their gradients to

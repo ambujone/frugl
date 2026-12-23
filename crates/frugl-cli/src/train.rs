@@ -5,7 +5,7 @@ use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, keep_data, num, parse_budget, parse_matmul, step_name,
 };
-use crate::plan::{budget_place, fit_step, on_cuda};
+use crate::plan::{budget_place, check_free, fit_step, on_cuda};
 use crate::program::{program_dir, warn};
 use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
@@ -155,6 +155,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // steps are scheduled for the GPU.
     let target = o.device().step_target(t.f16_matmuls);
     let cuda = o.device() == Device::Cuda;
+    // The step as it is before the fit, to plan it for the memory a GPU
+    // has free.
+    let unfitted = cuda.then(|| t.step.clone());
     let fit = fit_step(&at, budget, || t.fit_for(budget, target))?;
     let mut total = fit.total_bytes();
     if let Some(b) = budget {
@@ -195,6 +198,30 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             n => format!("each of {n} GPUs: "),
         };
         println!("{each}{}", on_cuda(total, fit.outside));
+        // The GPU with the least free memory counts.
+        let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
+            Ok((free, _)) => Ok((free, gpu)),
+            Err(e) => Err(format!("GPU {gpu}: {e}")),
+        });
+        match free.collect::<Result<Vec<_>, String>>() {
+            Ok(free) => {
+                let (free, gpu) = free.into_iter().min().expect("a run has a GPU");
+                let step = unfitted.as_ref().expect("a CUDA run keeps its step");
+                let plan = |b| {
+                    let fit = t.plan_for(step, Some(b), target)?;
+                    let text = t.text_bytes(&fit, o.device().target());
+                    // Writing text may take more than the step.
+                    Ok(match text.map_err(frugl_plan::FitError::Schedule)? {
+                        Some(n) if n + fit.outside > b => " --sample 0",
+                        _ => "",
+                    })
+                };
+                if let Some(note) = check_free(&at, gpu, free, total, plan)? {
+                    eprintln!("{note}");
+                }
+            }
+            Err(e) => eprintln!("note: {e}, so frugl cannot check that the step fits"),
+        }
     } else if budget.is_none()
         && !asked
         && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))

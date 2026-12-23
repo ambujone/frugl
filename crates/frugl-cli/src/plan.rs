@@ -183,6 +183,57 @@ pub fn fit_step(
     noting_slow_plan(budget, || fit().map_err(|e| format!("{path}: {e}")))
 }
 
+/// Checks a CUDA step of `need` bytes, all that its budget counts, against
+/// the `free` bytes of GPU `gpu`, before it compiles. A step that takes more
+/// than is free fails. A step that leaves less than
+/// [`frugl_train::CUDA_RESERVED`] gives a note, since CUDA may need that
+/// much. Both name the `--budget` in what is free that `fit` plans the step
+/// in, with the options that `fit` says it needs, or the smallest plan. An
+/// error starts with `path`.
+pub fn check_free(
+    path: &str,
+    gpu: usize,
+    free: u64,
+    need: u64,
+    fit: impl FnOnce(u64) -> Result<&'static str, frugl_plan::FitError>,
+) -> Result<Option<String>, String> {
+    let own = frugl_train::CUDA_RESERVED;
+    if need + own <= free {
+        return Ok(None);
+    }
+    let fmt = frugl_plan::fmt_bytes;
+    // A budget in MiB that leaves CUDA its own memory.
+    let mib = free.saturating_sub(own) >> 20;
+    let then = match fit(mib << 20) {
+        Ok(options) => format!(". With --budget {mib}MiB{options} it fits in what is free"),
+        Err(e) => match &e {
+            frugl_plan::FitError::TooBig { best, .. } => {
+                let allow: String = e.allow_lines().iter().map(|l| format!("\n  {l}")).collect();
+                format!(
+                    ". The smallest plan takes {} and CUDA needs up to {} besides. Free \
+                     memory on the GPU or make the model smaller{allow}",
+                    fmt(best.total_bytes()),
+                    fmt(own)
+                )
+            }
+            _ => String::new(),
+        },
+    };
+    let what = format!(
+        "the step takes {} on the GPU besides what CUDA needs for itself, up to {}, and {} \
+         is free on GPU {gpu}",
+        fmt(need),
+        fmt(own),
+        fmt(free)
+    );
+    match need > free {
+        true => Err(format!("{path}: {what}{then}")),
+        false => Ok(Some(format!(
+            "note: {what}, so it may run out of memory{then}"
+        ))),
+    }
+}
+
 /// What a CUDA step takes on the GPU in all: the `total` bytes that its
 /// budget counts, with `outside` of them where its matmuls widen weights,
 /// and what CUDA keeps for itself, which no budget counts.
@@ -200,4 +251,103 @@ pub fn on_cuda(total: u64, outside: u64) -> String {
         frugl_plan::fmt_bytes(total + own),
         frugl_plan::fmt_bytes(own)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frugl_plan::{Allow, FitError, Planner};
+    use frugl_sched::Target;
+    use std::borrow::Cow;
+
+    /// GPT-2 124M at batch 16x64, whose plan shrinks by more than CUDA's
+    /// own memory when it recomputes values.
+    fn gpt2() -> frugl_train::Trainer {
+        let src = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+        let src = src.replacen("const B = 4; ", "const B = 16;", 1);
+        assert!(src.contains("const B = 16;"));
+        let m = frugl_front::compile(&src).unwrap();
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        frugl_train::Trainer::from_texts(&m, &[text, text]).unwrap()
+    }
+
+    /// With the free memory of the GPU in place of the driver's: a step
+    /// that fits gives nothing, one that leaves CUDA too little a note,
+    /// one that does not fit an error. Each names a budget that `frugl
+    /// plan` accepts and that fits in what is free, or the smallest plan.
+    /// All of them count the memory outside the arena once.
+    #[test]
+    fn a_step_is_checked_against_the_free_memory() {
+        let t = gpt2();
+        // Its matmuls take 48 MiB outside the arena here.
+        let plan = |budget| {
+            Planner::new(Cow::Borrowed(&t.step), Target::Cuda)
+                .counting(|_| 48 << 20)
+                .fit(budget, Allow::default())
+        };
+        let whole = plan(None).unwrap();
+        let l = &whole.plan.layout;
+        let need = l.persistent_bytes + l.transient_bytes + (48 << 20);
+        assert_eq!(need, whole.total_bytes());
+        let least = match plan(Some(1)) {
+            Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+            r => panic!("{:?}", r.map(|f| f.total_bytes())),
+        };
+        let own = frugl_train::CUDA_RESERVED;
+        assert!(least + own + (64 << 20) < need, "{least} {need}");
+        let check = |free| check_free("p.frugl", 1, free, need, |b| plan(Some(b)).map(|_| ""));
+        let fmt = frugl_plan::fmt_bytes;
+        assert_eq!(check(need + own), Ok(None));
+        // The budget it names fits with the room CUDA needs.
+        let named = |text: &str| {
+            let (_, mib) = text.split_once("--budget ").unwrap();
+            let mib: u64 = mib.split_once("MiB").unwrap().0.parse().unwrap();
+            let budget = Some(mib << 20);
+            let fit = fit_step("p.frugl", budget, || plan(budget)).unwrap();
+            (mib, fit.total_bytes())
+        };
+
+        let free = need + own - 1;
+        let note = check(free).unwrap().unwrap();
+        let says = format!("note: the step takes {} on the GPU besides", fmt(need));
+        assert!(note.starts_with(&says), "{note}");
+        assert!(note.contains(&format!("and {} is free on GPU 1", fmt(free))));
+        assert!(
+            note.contains("so it may run out of memory. With --budget "),
+            "{note}"
+        );
+        let (mib, total) = named(&note);
+        assert_eq!(mib, (free - own) >> 20);
+        assert!(total < need);
+
+        let free = least + own + (32 << 20);
+        let e = check(free).unwrap_err();
+        assert!(e.starts_with("p.frugl: the step takes "), "{e}");
+        assert!(e.ends_with("MiB it fits in what is free"), "{e}");
+        let (mib, total) = named(&e);
+        assert_eq!(mib, (free - own) >> 20);
+        assert!(total + own <= free);
+        // A plan that has room for the step but not for text says so.
+        let e = check_free("p.frugl", 1, free, need, |_| Ok(" --sample 0")).unwrap_err();
+        assert!(e.ends_with("MiB --sample 0 it fits in what is free"), "{e}");
+
+        // The run stops only when the step takes more than is free.
+        assert!(check(need).unwrap().is_some());
+        let e = check(least + own - 1).unwrap_err();
+        let says = format!(
+            "The smallest plan takes {} and CUDA needs up to",
+            fmt(least)
+        );
+        assert!(e.contains(&says), "{e}");
+        // The `allow` lines are those that `frugl plan` gives for the budget
+        // that leaves CUDA its own memory.
+        let budget = Some((least - 1) >> 20 << 20);
+        let planned = fit_step("p.frugl", budget, || plan(budget)).unwrap_err();
+        let allow = e.split_once("\n  ").map(|(_, lines)| lines).unwrap();
+        assert!(
+            allow.contains("with `allow store int8 for optimizer` it fits"),
+            "{e}"
+        );
+        assert!(planned.contains(allow), "{e}\n{planned}");
+    }
 }
