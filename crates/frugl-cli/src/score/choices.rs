@@ -12,16 +12,19 @@ use super::Progress;
 use crate::chat::ChatModel;
 use crate::help::unknown_option;
 use crate::options::{Common, num};
-use crate::sample::{open_params, with_logits};
+use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
-use frugl_train::{Feed, Logits, Tokenizer};
+use frugl_train::{Feed, Feeds, Logits, RowLogits, Tokenizer};
 use std::io::Write;
 use std::path::Path;
 
 /// The most tokens that a model directory reads, as lm-evaluation-harness
 /// reads at most 2048 by default.
 const CONTEXT: usize = 2048;
+
+/// The choices that run at once, each in a row of the model.
+const ROWS: usize = SAMPLE_ROWS;
 
 /// A question of the file with its choices and the index of the right one.
 #[derive(Debug, PartialEq)]
@@ -167,6 +170,67 @@ pub fn choice_scores(
     Ok(out)
 }
 
+/// The sum of the log probabilities of the tokens of each choice of
+/// `items` after its window of question tokens, for a model of `rows` rows
+/// at once that predicts `classes`. Each row reads its window and then its
+/// choice a token at a time. Every window and choice must have a token and
+/// fit in the model's context together, but for the last token of the
+/// choice. `done` gets the number of items of each group of rows when they
+/// are scored.
+pub fn row_scores(
+    logits: &mut RowLogits,
+    rows: usize,
+    classes: usize,
+    items: &[(&[u32], &[u32])],
+    mut done: impl FnMut(usize),
+) -> Result<Vec<f64>, String> {
+    // Choices of about the same length share a group, so that few rows
+    // wait for the longest.
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| (items[i].1.len(), items[i].0.len()));
+    let sorted: Vec<(&[u32], &[u32])> = order.iter().map(|&i| items[i]).collect();
+    let mut out = vec![0.0; items.len()];
+    for (k, group) in sorted.chunks(rows).enumerate() {
+        // A row without an item reads the first token of the first window.
+        let spare = &group[0].0[..1];
+        let windows: Vec<&[u32]> = (0..rows)
+            .map(|r| group.get(r).map_or(spare, |g| g.0))
+            .collect();
+        let row = |all: &[f64], r: usize| -> Vec<f64> {
+            let width = all.len() / rows;
+            all[r * width..(r + 1) * width].to_vec()
+        };
+        let first = logits(Feeds::Windows(&windows))?;
+        let mut sums: Vec<f64> = (group.iter().enumerate())
+            .map(|(r, (_, c))| log_prob(&row(&first, r), classes, c[0]))
+            .collect();
+        let longest = group.iter().map(|g| g.1.len()).max().unwrap_or(0);
+        for i in 1..longest {
+            // A row that is done reads its last token again where it
+            // already read it, which leaves its cache as it was.
+            let feeds: Vec<(u32, usize)> = (0..rows)
+                .map(|r| match group.get(r) {
+                    Some((w, c)) if i < c.len() => (c[i - 1], w.len() + i - 1),
+                    Some((w, c)) if c.len() > 1 => (c[c.len() - 2], w.len() + c.len() - 2),
+                    Some((w, _)) => (w[w.len() - 1], w.len() - 1),
+                    None => (spare[0], 0),
+                })
+                .collect();
+            let next = logits(Feeds::Next(&feeds))?;
+            for (r, (_, c)) in group.iter().enumerate() {
+                if i < c.len() {
+                    sums[r] += log_prob(&row(&next, r), classes, c[i]);
+                }
+            }
+        }
+        for (r, sum) in sums.into_iter().enumerate() {
+            out[order[k * rows + r]] = sum;
+        }
+        done(group.len());
+    }
+    Ok(out)
+}
+
 /// The index of the first highest of `scores`.
 fn best(scores: impl Iterator<Item = f64>) -> usize {
     let mut at = (0, f64::NEG_INFINITY);
@@ -262,27 +326,64 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let (window, classes) = (t.shape[1], t.classes());
     let params = open_params(&t, &m.load)?;
     let mut progress = Progress::new("the model", questions.len());
-    let (scored, skipped) = with_logits(&o, &t, params, weights, |logits, cache| {
-        let (mut scored, mut skipped) = (Vec::new(), Vec::new());
-        for (q, (ctx, choices)) in questions.iter().zip(&encoded) {
-            let scores = choice_scores(logits, cache, window, classes, ctx, choices)?;
-            progress.add(1);
-            let Some(scores) = scores.into_iter().collect::<Option<Vec<f64>>>() else {
-                skipped.push(q.line);
-                continue;
-            };
-            let per_char =
-                (scores.iter().zip(&q.choices)).map(|(s, c)| s / c.chars().count().max(1) as f64);
-            scored.push(Scored {
-                line: q.line,
-                answer: q.answer,
-                picked: best(scores.iter().copied()),
-                picked_norm: best(per_char),
-                scores,
-            });
+    let scores: Vec<Option<Vec<f64>>> = if t.runs_rows(ROWS) {
+        // The choices of many questions at once, in rows of the model.
+        let fits = |(ctx, choices): &(Vec<u32>, Vec<Vec<u32>>)| {
+            choices.iter().all(|c| !c.is_empty() && c.len() <= window) && !ctx.is_empty()
+        };
+        let mut items = Vec::new();
+        let mut asked = 0;
+        for (ctx, choices) in encoded.iter().filter(|e| fits(e)) {
+            for c in choices {
+                let start = (ctx.len() + c.len() - 1).saturating_sub(window);
+                items.push((&ctx[start..], &c[..]));
+            }
+            asked += 1;
         }
-        Ok((scored, skipped))
-    })?;
+        let mut sums = with_row_logits(&o, &t, params, weights, ROWS, |logits| {
+            let mut scored_items = 0;
+            // The questions are as far as their share of the choices.
+            let of = items.len().max(1);
+            row_scores(logits, ROWS, classes, &items, |n| {
+                scored_items += n;
+                let now = scored_items * asked / of;
+                progress.add(now - progress.done);
+            })
+        })?
+        .into_iter();
+        (encoded.iter())
+            .map(|e| match fits(e) {
+                true => Some(sums.by_ref().take(e.1.len()).collect()),
+                false => None,
+            })
+            .collect()
+    } else {
+        with_logits(&o, &t, params, weights, |logits, cache| {
+            let mut all = Vec::with_capacity(encoded.len());
+            for (ctx, choices) in &encoded {
+                let scores = choice_scores(logits, cache, window, classes, ctx, choices)?;
+                progress.add(1);
+                all.push(scores.into_iter().collect::<Option<Vec<f64>>>());
+            }
+            Ok(all)
+        })?
+    };
+    let (mut scored, mut skipped) = (Vec::new(), Vec::new());
+    for (q, scores) in questions.iter().zip(scores) {
+        let Some(scores) = scores else {
+            skipped.push(q.line);
+            continue;
+        };
+        let per_char =
+            (scores.iter().zip(&q.choices)).map(|(s, c)| s / c.chars().count().max(1) as f64);
+        scored.push(Scored {
+            line: q.line,
+            answer: q.answer,
+            picked: best(scores.iter().copied()),
+            picked_norm: best(per_char),
+            scores,
+        });
+    }
     if let Some(out) = out {
         write_scores(out, &scored)?;
     }
@@ -417,6 +518,29 @@ mod tests {
             assert!((s[2] - 5.0 * half).abs() < 1e-12, "{s:?}");
             assert!((s[3] - half).abs() < 1e-12, "{s:?}");
         }
+        // In rows of a model, two at a time, with a row left over.
+        let mut rows = |feeds: Feeds| -> Result<Vec<f64>, String> {
+            let lasts: Vec<u32> = match feeds {
+                Feeds::Windows(w) => w.iter().map(|w| *w.last().unwrap()).collect(),
+                Feeds::Next(n) => n.iter().map(|x| x.0).collect(),
+            };
+            let mut out = Vec::new();
+            for k in lasts {
+                out.extend(next_after(Feed::Next(k, 0))?);
+            }
+            Ok(out)
+        };
+        let items: Vec<(&[u32], &[u32])> = vec![
+            (&ctx, &choices[0]),
+            (&ctx[1..], &choices[2]),
+            (&ctx, &choices[1]),
+        ];
+        let mut done = 0;
+        let s = row_scores(&mut rows, 2, 4, &items, |n| done += n).unwrap();
+        assert_eq!(done, 3);
+        assert!((s[0] - 2.0 * half).abs() < 1e-12, "{s:?}");
+        assert!((s[1] - 5.0 * half).abs() < 1e-12, "{s:?}");
+        assert!((s[2] - sixth).abs() < 1e-12, "{s:?}");
         let mut model = next_after;
         let long = [vec![1; 5]];
         assert_eq!(

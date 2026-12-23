@@ -191,6 +191,23 @@ fn with_rows<R>(
     }
 }
 
+/// Runs `f` with the logits of a model of `rows` rows at once with
+/// `params`, compiled or with `--backend interp` in the interpreter. Fails
+/// for a recurrent model, which runs one row.
+pub fn with_row_logits<R>(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    params: frugl_train::Params,
+    weights: frugl_train::Weights,
+    rows: usize,
+    f: impl FnOnce(&mut frugl_train::RowLogits) -> Result<R, String>,
+) -> Result<R, String> {
+    with_rows(o, t, params, weights, rows, |model| match model {
+        Rows::Compiled(sampler, params) => t.with_row_sampler(sampler, params, o.seed, f),
+        Rows::Interp(env) => t.with_rows_env(env, rows, f),
+    })
+}
+
 /// Draws a reply to every prompt of `all`, `rows` at once. Gives `each` the
 /// replies of a group of rows as soon as they are done.
 pub fn reply_rows(
