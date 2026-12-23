@@ -60,6 +60,23 @@ pub fn map(bytes: usize) -> *mut u8 {
     }
 }
 
+/// Asks Linux to back a mapping that [`map`] made with huge pages where
+/// the system leaves that to each program. A large mapping then takes
+/// hundreds of times fewer page faults when it is first written. It holds
+/// the same bytes and pages are still taken only once they are touched.
+/// Other systems and a Linux set to never or always do so stay as they are.
+pub fn prefer_huge_pages(ptr: *mut u8, bytes: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        const MADV_HUGEPAGE: c_int = 14;
+        // SAFETY: this only advises the system about a mapping. A failure
+        // leaves the mapping as it is.
+        unsafe { madvise(ptr.cast(), bytes, MADV_HUGEPAGE) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (ptr, bytes);
+}
+
 /// Frees a mapping.
 ///
 /// # Safety

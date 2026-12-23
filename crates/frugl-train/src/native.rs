@@ -3010,9 +3010,14 @@ const PAGE: usize = if cfg!(target_os = "macos") {
     1 << 16
 };
 
+/// The least bytes of an arena that asks for huge pages: one huge page of
+/// x86-64 and of arm64 with pages of 4 KiB. A smaller arena has none.
+const HUGE_ARENA: usize = 2 << 20;
+
 /// A zeroed, page-aligned mapping. Its pages take memory only once a step
 /// touches them, so a model that never runs, or memory that a step never
-/// reaches, costs nothing.
+/// reaches, costs nothing. On Linux a large arena may get huge pages, and
+/// then a touch takes the whole huge page around it.
 struct Arena {
     ptr: *mut u8,
     bytes: usize,
@@ -3027,6 +3032,11 @@ impl Arena {
         let ptr = sys::map(bytes);
         if ptr.is_null() {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
+        }
+        // The first step writes nearly all of the arena. With small pages
+        // the page faults of a large step took as long as the step itself.
+        if bytes >= HUGE_ARENA {
+            sys::prefer_huge_pages(ptr, bytes);
         }
         Ok(Arena {
             ptr,
@@ -3641,6 +3651,24 @@ mod tests {
             assert!(bytes[end..].iter().all(|&b| b == 1), "after {end}");
         }
         assert_eq!(slice()[2 << 16], 0);
+    }
+
+    /// An arena that asks for huge pages starts as zeros, keeps what is
+    /// written to it and gives back parts of a huge page like any other.
+    #[test]
+    fn a_large_arena_is_zeros_and_discards_parts_of_it() {
+        let arena = Arena::new(3 * HUGE_ARENA + PAGE).unwrap();
+        // SAFETY: as in the test above.
+        let slice = || unsafe { std::slice::from_raw_parts_mut(arena.ptr, arena.bytes) };
+        assert!(slice().iter().all(|&b| b == 0));
+        slice().fill(1);
+        let (start, end) = (HUGE_ARENA / 2 + 100, 2 * HUGE_ARENA + PAGE);
+        arena.discard(start, end - start);
+        let bytes = slice();
+        assert!(bytes[..start].iter().all(|&b| b == 1));
+        assert!(bytes[end..].iter().all(|&b| b == 1));
+        let (start, end) = (start.next_multiple_of(PAGE), end / PAGE * PAGE);
+        assert!(bytes[start..end].iter().all(|&b| b == 0));
     }
 
     #[test]
