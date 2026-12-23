@@ -102,9 +102,10 @@ pub fn most_common<'a>(
 }
 
 /// The most tokens of a reply where the longest right answer has `longest`:
-/// room to see an answer that goes on for too long.
+/// room to see an answer that goes on for too long and, at any length, for a
+/// right one to end.
 pub fn reply_tokens(longest: usize) -> usize {
-    (longest * 3 / 2 + 8).clamp(32, 256)
+    (longest * 3 / 2 + 8).clamp(32, 256).max(longest + 1)
 }
 
 /// A reply as it is shown. One that was `cut` off ends in three dots.
@@ -116,6 +117,11 @@ pub fn shown(reply: &str, cut: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_right_answer_has_room_to_end() {
+        assert_eq!([1, 100, 255, 300].map(reply_tokens), [32, 158, 256, 301]);
+    }
 
     #[test]
     fn short_answers_that_repeat_are_labels() {
