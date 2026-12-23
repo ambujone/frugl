@@ -1026,16 +1026,16 @@ impl<'a> Model<'a> {
             let chunked = chunked(l, pass);
             // A maximum does not depend on the order, so a pass that only
             // has those keeps FRUGL_CHUNK of them, one for each place in a
-            // chunk. It reduces these after its loops.
+            // chunk. It reduces these after its loops. A row shorter than
+            // a chunk uses only as many as it has values.
             let lanes = lanes(l, pass);
+            let used = pass.inner.last().map_or(String::new(), |n| {
+                format!("({n} < FRUGL_CHUNK ? {n} : FRUGL_CHUNK)")
+            });
             for red in pass.reductions.iter().filter(|_| lanes) {
                 let (pad, a, k) = (ind(base), red.acc.0, nl - 1);
                 writeln!(w, "{pad}float m{a}[FRUGL_CHUNK];").unwrap();
-                writeln!(
-                    w,
-                    "{pad}for (ptrdiff_t j{k} = 0; j{k} < FRUGL_CHUNK; j{k}++)"
-                )
-                .unwrap();
+                writeln!(w, "{pad}for (ptrdiff_t j{k} = 0; j{k} < {used}; j{k}++)").unwrap();
                 writeln!(w, "{pad}    m{a}[j{k}] = -INFINITY;").unwrap();
             }
             for (j, &n) in pass.inner.iter().enumerate() {
@@ -1130,7 +1130,7 @@ impl<'a> Model<'a> {
                 let (pad, value) = (ind(base), format!("m{}[j{last}]", red.acc.0));
                 writeln!(
                     w,
-                    "{pad}for (ptrdiff_t j{last} = 0; j{last} < FRUGL_CHUNK; j{last}++)"
+                    "{pad}for (ptrdiff_t j{last} = 0; j{last} < {used}; j{last}++)"
                 )
                 .unwrap();
                 writeln!(w, "{pad}    {}", reduce(red, &value)).unwrap();

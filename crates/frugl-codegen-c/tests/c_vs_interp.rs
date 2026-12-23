@@ -2019,7 +2019,8 @@ fn max_and_min_of_nan_zeros_and_infinities() {
 /// A maximum over rows of 70 values, which a step takes as that of 64
 /// running maximums, gives the interpreter's bits with the flags of a
 /// step: over rows of NaN only, of zeros of both signs with the +0 at every
-/// place, of infinities and of random values with NaN among them.
+/// place, of infinities and of random values with NaN among them. Rows of
+/// their first 7 values use 7 running maximums and give its bits too.
 #[test]
 fn maxima_in_lanes_give_the_interpreters_bits() {
     if !have_cc() {
@@ -2049,10 +2050,13 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
     }
     let m = rows.len();
     let src = format!(
-        "input x: f32[{m},{N}]\n\
+        "input x: f32[{m},{N}]\ninput s: f32[{m},7]\n\
          %x = input(x) : f32[{m},{N}]\n\
          %y = reduce_max(%x, axes=[1]) : f32[{m}]\n\
-         output y = %y\n"
+         output y = %y\n\
+         %s = input(s) : f32[{m},7]\n\
+         %t = reduce_max(%s, axes=[1]) : f32[{m}]\n\
+         output t = %t\n"
     );
     let g = text::parse(&src).unwrap();
     let p = schedule(&g).unwrap();
@@ -2064,12 +2068,11 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
         int_bounds: &[],
         scalars: &[],
     };
-    let feed = vec![
-        rows.iter()
-            .flatten()
-            .map(|&v| v as f64)
-            .collect::<Vec<f64>>(),
-    ];
+    let values = |n: usize| -> Vec<f64> {
+        let short = rows.iter().flat_map(|r| &r[..n]);
+        short.map(|&v| v as f64).collect()
+    };
+    let feed = vec![values(N), values(7)];
     let expect = reference(&g, &case, std::slice::from_ref(&feed));
     let opts = Options {
         name: case.name.into(),
@@ -2083,11 +2086,15 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "max_lanes.c").unwrap().1;
     assert!(c.contains("[FRUGL_CHUNK];"), "no lanes:\n{c}");
+    let short = "< (7 < FRUGL_CHUNK ? 7 : FRUGL_CHUNK); ";
+    assert!(c.contains(short), "a short row uses every lane:\n{c}");
     for (file, text) in &files {
         std::fs::write(dir.join(file), text).unwrap();
     }
     let mut feed_bytes = Vec::new();
-    push_values(&mut feed_bytes, DType::F32, &feed[0]);
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed_bytes).unwrap();
     let dump = {
@@ -2096,10 +2103,12 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
         build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
     };
     let got = parse_dump(&p, &dump, 1);
-    assert_eq!((got.len(), got[0].len()), (1, m));
-    for (i, (&cv, &rv)) in got[0].iter().zip(&expect[0].1).enumerate() {
-        let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
-        assert_eq!(cb, rb, "row {i}: C {cv} vs interpreter {rv}");
+    assert_eq!((got.len(), got[0].len(), got[1].len()), (2, m, m));
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            assert_eq!(cb, rb, "{what}, row {i}: C {cv} vs interpreter {rv}");
+        }
     }
     // No NaN comes out, -0 only where every value is -0 and +0 otherwise.
     let bits: Vec<u32> = got[0].iter().map(|&v| (v as f32).to_bits()).collect();
