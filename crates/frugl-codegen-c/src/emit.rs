@@ -1490,9 +1490,6 @@ fn parts(functions: &[(usize, usize)], count: usize, split: Option<usize>) -> Ve
     starts.windows(2).map(|s| s[0]..s[1]).collect()
 }
 
-/// The number of rows of `k` to split over the thread pool, if it has enough
-/// work: the first outer iterations of a loop kernel whose outer iterations
-/// are independent, or the batches of a GEMM.
 /// True if loop nest `l` loads or stores at a runtime index, which it
 /// checks and reports in the step status.
 fn indexed(l: &LoopNest) -> bool {
@@ -1504,6 +1501,9 @@ fn indexed(l: &LoopNest) -> bool {
     })
 }
 
+/// The number of rows of `k` to split over the thread pool, if it has enough
+/// work: the first outer iterations of a loop kernel whose outer iterations
+/// are independent, or the batches of a GEMM.
 fn parallel_rows(k: &Kernel) -> Option<usize> {
     match &k.body {
         KernelBody::Loop(l) => {
