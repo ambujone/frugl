@@ -1,0 +1,15 @@
+// A softmax over the scores of a KV cache of 8 positions that is filled
+// up to `pos`. The softmax is an output, so the places past `pos` show.
+input s: f32[1,8]
+input pos: i32[1]
+
+%s = input(s) : f32[1,8]
+%pos = input(pos) : i32[1]
+%ji = iota(axis=1) : i32[1,8]
+%pb = broadcast(%pos) : i32[1,8]
+%keep = le(%ji, %pb) : bool[1,8]
+%ninf = const(-inf) : f32[1,8]
+%m = where(%keep, %s, %ninf) : f32[1,8] loc("attn/mask")
+%p = softmax(%m) : f32[1,8] loc("attn/softmax")
+
+output p = %p
