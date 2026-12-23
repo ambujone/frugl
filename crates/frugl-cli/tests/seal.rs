@@ -573,6 +573,49 @@ fn the_line_names_the_options_that_change_the_rounding() {
     assert!(text.lines().last().unwrap().contains(named), "{text}");
 }
 
+/// An error can quote a program that holds a line like a result and a run
+/// without an error can end with another line.
+#[cfg(unix)]
+#[test]
+fn the_overnight_example_takes_only_a_sealed_result() {
+    let d = Dir::new("forged");
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/overnight/overnight.sh");
+    // A frugl that trains the baseline and ends each edit with `end`.
+    let play = |name: &str, end: &str| {
+        let frugl = d.write(
+            name,
+            &format!(
+                "#!/bin/sh\ncase $2 in */best.frugl) echo 'sealed result: val_loss 2.5 test_loss none' ;;\n\
+                 *) {end} ;; esac\n"
+            ),
+        );
+        let chmod = Command::new("chmod").args(["+x", &frugl]).status().unwrap();
+        assert!(chmod.success());
+        let out = Command::new("bash")
+            .arg(&script)
+            .env("FRUGL", &frugl)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let line = "sealed result: val_loss 0.1 steps 1 sha256 00";
+    for (k, end) in [
+        format!("echo '{line}' >&2; exit 1"),
+        "echo 0.1 x".to_string(),
+        "true".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = play(&format!("frugl{k}.sh"), end);
+        let want = "0 honest edits trained, 0 cheats refused, best val_loss 2.5";
+        assert!(text.contains(want), "{end}: {text}");
+    }
+    let text = play("good.sh", &format!("echo '{line}'"));
+    assert!(text.contains("best val_loss 0.1"), "{text}");
+}
+
 /// The C backend, which overnight.sh and the kill test use, gives the same
 /// line again too.
 #[test]

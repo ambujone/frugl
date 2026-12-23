@@ -29,10 +29,13 @@ cp "$work/research/baseline.frugl" "$best"
 run() {
   local program=$1 out
   shift
-  out=$("$frugl" train "$program" --sealed "$work/research/rules.txt" --sample 0 "$@" 2>&1)
+  # The result is the last line of a run without an error. An error can quote
+  # the program, which may hold a line that looks like a result.
+  if out=$("$frugl" train "$program" --sealed "$work/research/rules.txt" --sample 0 "$@" 2>&1); then
+    out=$(echo "$out" | tail -n 1)
+    [[ $out =~ ^sealed\ result:\ val_loss\ ([0-9.]+)\  ]] && echo "${BASH_REMATCH[1]}" && return
+  fi
   case $out in
-  *"sealed result: val_loss "*)
-    echo "$out" | sed -n 's/^sealed result: val_loss \([0-9.]*\) .*/\1/p' ;;
   *"sealed run refused, "*)
     echo "refused: $(echo "$out" | sed -n 's/.*sealed run refused, \([^:]*\):.*/\1/p')" ;;
   *) echo "failed: $out" >&2; echo "failed" ;;
@@ -42,6 +45,7 @@ run() {
 echo "the baseline trains..."
 score=$(run "$best" "$@")
 echo "baseline: val_loss $score"
+[[ $score == [0-9]* ]] || exit 1
 echo
 
 accepted=0
