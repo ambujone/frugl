@@ -1,5 +1,5 @@
-//! The tools some tests need: a C compiler, curl, on macOS a Metal device
-//! and elsewhere a CBLAS library. A test whose tool is missing passes with a
+//! The tools some tests need: a C compiler, curl, `unshare`, on macOS a Metal
+//! device and elsewhere a CBLAS library. A test whose tool is missing passes with a
 //! note, unless `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails
 //! instead. Test crates of other packages include this file with `#[path]`.
 //! It also has [`largest`], which those crates share.
@@ -33,6 +33,17 @@ pub fn have_curl() -> bool {
         .output()
         .is_ok_and(|o| o.status.success())
         || missing("`curl`")
+}
+
+/// Whether `unshare -rn` starts a program without a network and `ip` turns
+/// on the loopback device there. Ubuntu 24.04 forbids it unless
+/// `kernel.apparmor_restrict_unprivileged_userns` is 0.
+pub fn have_unshare() -> bool {
+    Command::new("unshare")
+        .args(["-rn", "ip", "link", "set", "lo", "up"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+        || missing("working `unshare -rn ip link set lo up`")
 }
 
 #[cfg(target_os = "macos")]

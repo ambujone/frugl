@@ -5826,6 +5826,119 @@ fn export_check_ends_all_that_llama_server_started() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// One folder with frugl, a model and a table is all that a computer without a
+/// network needs to train, score, chat and serve, besides the C compiler. The
+/// guide says so. `unshare -rn` runs each command without a network and the
+/// fake `curl` shows if one wanted it.
+#[cfg(target_os = "linux")]
+#[test]
+fn one_copied_folder_trains_without_a_network() {
+    use std::io::Write;
+    use std::process::Stdio;
+    if !have_cc() || !tools::have_curl() || !tools::have_unshare() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-copied-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (folder, home) = (dir.join("stick"), dir.join("home"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_frugl"), folder.join("frugl")).unwrap();
+    std::fs::rename(dir.join("model"), folder.join("model")).unwrap();
+    let rows = (0..30).map(|i| format!("ping {i},a\nsea {i},b\n"));
+    let table = format!("text,label\n{}", rows.collect::<String>());
+    std::fs::write(folder.join("data.csv"), table).unwrap();
+    fake_program(&dir.join("bin"), "curl", r#"echo "$@" >> "$0.log"; exit 6"#);
+    let run = |program: &str, args: &[&str]| {
+        let mut child = Command::new("unshare")
+            .args(["-rn", program])
+            .args(args)
+            .current_dir(&folder)
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("HOME", &home)
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .env_remove("HF_ENDPOINT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that does not read its stdin may have ended already.
+        let _ = child.stdin.take().unwrap().write_all(b"ping 1\n");
+        let out = child.wait_with_output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    // Only the loopback device is there and it is down.
+    let (_, devices, _) = run("cat", &["/proc/net/dev"]);
+    assert_eq!(devices.lines().count(), 3, "{devices}");
+
+    let new = "new data.csv --job labels --model model --steps 5 -o ai";
+    let train = "train ai/job.frugl --tokenizer ai/tokenizer.json --save ai/learned.safetensors";
+    let score = "score ai/job.frugl --load ai/learned.safetensors --tokenizer ai/tokenizer.json";
+    let chat = "chat ai/job.frugl --load ai/learned.safetensors --tokenizer ai/tokenizer.json \
+                --tokens 4";
+    for (command, says) in [
+        (new, "Wrote ai/job.frugl"),
+        (train, "saved the "),
+        (score, " right"),
+        (chat, "\n"),
+        ("chat model --tokens 4", "\n"),
+        ("fit model --task lora", "fits in"),
+    ] {
+        let args: Vec<&str> = command.split_whitespace().collect();
+        let (ok, out, err) = run("./frugl", &args);
+        assert!(ok && out.contains(says), "{command}: {out}{err}");
+    }
+    // A server answers on this computer. The real curl asks it, by its path.
+    let which = Command::new("sh").args(["-c", "command -v curl"]).output();
+    let real = String::from_utf8(which.unwrap().stdout).unwrap();
+    let ask = |server: &str, path: &str| {
+        let script = format!(
+            "ip link set lo up; {server} & for i in $(seq 100); do \
+             {} -sf --noproxy '*' http://127.0.0.1:8099/{path} && break; sleep 0.1; done; kill $!",
+            real.trim()
+        );
+        run("sh", &["-c", &script])
+    };
+    let (_, out, err) = ask("./frugl serve model --port 8099", "v1/models");
+    assert!(out.contains(r#""object":"list""#), "{out}{err}");
+    let (_, out, err) = ask("./frugl app --no-open --port 8099 --dir runs", "");
+    assert!(out.contains("<!doctype html>"), "{out}{err}");
+    // The switch of Hugging Face's library stops a download before curl runs.
+    let (_, _, err) = run("sh", &["-c", "HF_HUB_OFFLINE=1 ./frugl chat some/model"]);
+    let off = "error: HF_HUB_OFFLINE is set, so frugl downloads nothing.\n";
+    assert!(err.starts_with(off), "{err}");
+    let curl = dir.join("bin/curl.log");
+    assert!(!curl.exists());
+
+    // A model that is not here is an error that says what to copy where.
+    let cache = home.join(".cache/frugl/hf/some/model");
+    let fails = |lacks: &str| {
+        let (ok, _, err) = run("./frugl", &["chat", "some/model"]);
+        let hint = format!(
+            ".\n{} lacks {lacks}. Without internet: run `frugl download some/model` on a computer \
+             that has it and copy all files of the folder that it prints to this one. Copy with \
+             `cp -RL`, as some can be links\n",
+            cache.display()
+        );
+        assert!(!ok && err.ends_with(&hint), "{err}");
+    };
+    fails(
+        "config.json, tokenizer.json, tokenizer_config.json or chat_template.jinja and \
+         model.safetensors",
+    );
+    assert!(curl.exists());
+    // A copy that lacks a file names it.
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::rename(folder.join("model"), &cache).unwrap();
+    std::fs::remove_file(cache.join("tokenizer.json")).unwrap();
+    fails("tokenizer.json");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.
@@ -6312,7 +6425,8 @@ impl AppServer {
                 .cloned(),
             _ => None,
         };
-        let state = self.wait(|s| find(s).is_some_and(|m| m.get("fits").is_some()));
+        let checked = |m: &Json| m.get("checking") == Some(&Json::Bool(false));
+        let state = self.wait(|s| find(s).is_some_and(|m| checked(&m)));
         let pick = state.get("pick").and_then(Json::as_str).unwrap_or("");
         (find(&state).unwrap(), pick.to_string())
     }
@@ -6894,6 +7008,38 @@ fn app_says_why_a_model_cannot_train() {
     let (model, _) = app.look("owner/tiny");
     let room = text_of(&model, "room");
     assert!(room.contains("cannot reach Hugging Face"), "{room}");
+    assert!(room.contains("run `frugl download owner/tiny`"), "{room}");
+    // A model of the list is checked once it is picked and not before.
+    let id = "HuggingFaceTB/SmolLM2-360M-Instruct";
+    let state = app.wait(|_| true);
+    let Some(Json::Arr(models)) = state.get("models") else {
+        panic!("{state:?}")
+    };
+    let listed = models.iter().find(|m| text_of(m, "id") == id).unwrap();
+    assert_eq!(listed.get("checking"), Some(&Json::Bool(false)));
+    let room = text_of(listed, "room");
+    assert!(room.starts_with("Pick it to see if it fits"), "{room}");
+    let (model, pick) = app.look(id);
+    let room = text_of(&model, "room");
+    assert!(
+        room.contains(&format!("run `frugl download {id}`")),
+        "{room}"
+    );
+    assert_eq!(pick, "");
+    // Once its files are here a second look finds them. One that fails puts
+    // the pick back.
+    let hf = dir.join("cache/frugl/hf/HuggingFaceTB");
+    std::fs::create_dir(hf.join("SmolLM2-360M-Instruct")).unwrap();
+    for f in std::fs::read_dir(hf.join("SmolLM2-135M-Instruct")).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(
+            f.path(),
+            hf.join("SmolLM2-360M-Instruct").join(f.file_name()),
+        )
+        .unwrap();
+    }
+    assert_eq!(app.look(id).1, id);
+    assert_eq!(app.look("Qwen/Qwen3-0.6B").1, id);
     let (status, text) = app.send("POST", "/api/search", r#"{"words":"tiny"}"#);
     assert_eq!(status, 502);
     assert!(text.contains("cannot reach Hugging Face"), "{text}");
@@ -6993,7 +7139,8 @@ fn others(config: &str, template: &str) -> Vec<Other> {
 /// `owner/gated`, whose files need a token it never accepts. It cuts off
 /// the first download of model.safetensors halfway and logs the path and
 /// the first byte asked for of each request, with a word for a token. It
-/// finds two models in a search and has those of [`others`]. Returns its
+/// finds two models in a search and has those of [`others`], of which
+/// `owner/base` has the weights and the tokenizer of `owner/tiny`. Returns its
 /// URL and the log.
 fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
@@ -7103,7 +7250,8 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
                 p if p.starts_with("/owner/tiny/resolve/01d/")
                     || p.starts_with("/owner/tiny/resolve/c0ffee/")
-                    || p.starts_with("/owner/bad/resolve/c0ffee/") =>
+                    || p.starts_with("/owner/bad/resolve/c0ffee/")
+                    || p.starts_with("/owner/base/resolve/c0ffee/") =>
                 {
                     let f = p.rsplit('/').next().unwrap();
                     let bytes = std::fs::read(dir.join(f)).unwrap();
@@ -7411,6 +7559,23 @@ fn a_hugging_face_id_downloads_the_model() {
     );
     let (ok, _, err) = run(&chat, offline, None);
     assert!(ok, "{err}");
+
+    // A base model without a chat template downloads too.
+    let (ok, out, err) = run(&["download", "owner/base"], &url, None);
+    assert!(ok, "{err}");
+    let base = kept.with_file_name("base");
+    assert_eq!(out, format!("{}\n", base.display()));
+    assert!(base.join("model.safetensors").is_file());
+    // It brings the chat template of a chat model that lacks only that.
+    std::fs::remove_file(kept.join("tokenizer_config.json")).unwrap();
+    let (ok, out, err) = run(&["download", "owner/tiny"], offline, None);
+    assert!(!ok && out.is_empty(), "{out}{err}");
+    assert!(
+        err.contains("lacks tokenizer_config.json or chat_template.jinja"),
+        "{err}"
+    );
+    let (ok, _, err) = run(&["download", "owner/tiny"], &url, None);
+    assert!(ok && kept.join("tokenizer_config.json").is_file(), "{err}");
 
     // curl does not read brackets in a name as a range of names.
     let (ok, ..) = run(&["download", "owner/none"], &format!("{url}/[1-9]"), None);
