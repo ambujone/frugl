@@ -7,7 +7,8 @@
 //! The kernels run on a copy of the arena in device memory. The host arena
 //! holds what the caller reads and writes: `frugl_cuda.h` says what is
 //! copied when. Build the file with `nvcc`, [`NVCC_FLAGS`] and
-//! [`NVCC_LINK_FLAGS`].
+//! [`NVCC_LINK_FLAGS`], or without the CUDA toolkit with NVRTC,
+//! [`NVRTC_FLAGS`] and [`host_half`].
 //!
 //! Loop kernels run in one of four ways, chosen as the Metal backend
 //! chooses them. A parallel kernel whose passes store each element at most
@@ -74,6 +75,10 @@ const NO_CONV: &str = "the scheduler writes loops for a convolution on a GPU";
 /// The fixed host header included by every generated `<name>.cu`.
 pub const HOST: &str = include_str!("frugl_cuda.h");
 
+/// What [`HOST`] includes in place of the headers of the CUDA toolkit when
+/// [`host_half`] compiles it.
+const DRIVER: &str = include_str!("frugl_driver.h");
+
 /// `nvcc` flags that compile a `<name>.cu` for a shared library. Without
 /// fused multiply-adds the kernels round like the C backend's. `-O1` is for
 /// the host code, which only launches kernels: `-O2` takes longer to
@@ -93,6 +98,21 @@ pub fn halves(name: &str) -> [String; 2] {
         format!("-fatbin -DFRUGL_CUDA_KERNELS --fmad=false {name}.cu -o {name}.fatbin"),
         format!("-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"),
     ]
+}
+
+/// The options with which NVRTC compiles the kernels of a file of
+/// [`kernels_file`] as the first of the [`halves`] does. It also needs the
+/// GPU's architecture.
+pub const NVRTC_FLAGS: &[&str] = &["-DFRUGL_CUDA_KERNELS", "--fmad=false"];
+
+/// The arguments of the `cc` that compiles the host code of `<name>.cu`
+/// without the CUDA toolkit, to `<name>.cu.o`. It uses nothing of the C++
+/// library, so `cc` can link it. The library also needs cuBLAS.
+pub fn host_half(name: &str) -> String {
+    format!(
+        "-x c++ -std=c++11 -c -O1 -fPIC -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+         -DFRUGL_CUDA_DRIVER -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"
+    )
 }
 
 /// What starts the line of a generated kernel, before its name.
@@ -536,6 +556,7 @@ pub fn emit_with(
 
     let mut files = host.files;
     files.push(("frugl_cuda.h".into(), HOST.into()));
+    files.push(("frugl_driver.h".into(), DRIVER.into()));
     files.push((format!("{n}.cu"), s));
     Ok(CSource { files })
 }

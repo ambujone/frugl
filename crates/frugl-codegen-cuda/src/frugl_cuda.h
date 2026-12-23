@@ -1,7 +1,7 @@
 /* frugl CUDA host for generated training steps.
  *
  * A generated <model>.cu holds the kernels and the API of <model>.h. It
- * builds in three ways:
+ * builds in four ways:
  *
  *   nvcc -shared -Xcompiler -fPIC --fmad=false <model>.cu -lcublas
  *       The kernels run on the GPU and the GEMMs in cuBLAS.
@@ -11,6 +11,10 @@
  *       command above takes one after the other. The first gives the
  *       kernels. The second gives the host code, which loads them from
  *       frugl_cuda_pieces with the NVIDIA driver.
+ *   NVRTC with -DFRUGL_CUDA_KERNELS --fmad=false on a file of only kernels
+ *   cc -x c++ -c -DFRUGL_CUDA_HOST -DFRUGL_CUDA_DRIVER <model>.cu
+ *       The same two halves without the CUDA toolkit. The host code calls
+ *       the NVIDIA driver through frugl_driver.h and links to cuBLAS.
  *   cc -x c -DFRUGL_CUDA_EMULATE <model>.cu
  *       The same source as plain C. Each launch runs the blocks and
  *       threads of its kernel one after another on the CPU. The GEMMs
@@ -47,10 +51,31 @@
 
 #if defined(FRUGL_CUDA_EMULATE)
 #define FRUGL_FN static inline
+#elif defined(__CUDACC_RTC__)
+/* NVRTC has the math functions and the types of cuda_runtime.h but no
+ * headers of a C library. */
+#define FRUGL_FN __device__ static inline
+typedef signed char int8_t;
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef int int32_t;
+typedef unsigned uint32_t;
+typedef long long int64_t;
+typedef unsigned long long uint64_t;
+typedef long ptrdiff_t;
+#define INT32_MAX 2147483647
+#define INT32_MIN (-INT32_MAX - 1)
+#define INFINITY __int_as_float(0x7F800000)
+#define NAN __int_as_float(0x7FC00000)
+#define FRUGL_KERNELS_ONLY
+#else
+#if defined(FRUGL_CUDA_DRIVER)
+#include "frugl_driver.h"
 #else
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#endif
 #if defined(FRUGL_CUDA_HOST)
 #include <dlfcn.h>
 #endif
@@ -208,8 +233,13 @@ FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
  * a GPU has an instruction for. */
 FRUGL_FN float frugl_cuda_f16(uint16_t h)
 {
-#if defined(FRUGL_CUDA_EMULATE)
+#if defined(FRUGL_CUDA_EMULATE) || defined(FRUGL_CUDA_DRIVER)
     return frugl_f16_load(h);
+#elif defined(__CUDACC_RTC__)
+    /* cuda_fp16.h is not part of NVRTC. */
+    float x;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(x) : "h"(h));
+    return x;
 #else
     __half v;
     memcpy(&v, &h, sizeof v);
@@ -221,8 +251,12 @@ FRUGL_FN float frugl_cuda_f16(uint16_t h)
  * which a GPU has an instruction for. */
 FRUGL_FN uint16_t frugl_cuda_to_f16(float x)
 {
-#if defined(FRUGL_CUDA_EMULATE)
+#if defined(FRUGL_CUDA_EMULATE) || defined(FRUGL_CUDA_DRIVER)
     return frugl_f16_store(x);
+#elif defined(__CUDACC_RTC__)
+    uint16_t h;
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(x));
+    return h;
 #else
     __half v = __float2half_rn(x);
     uint16_t h;
@@ -240,6 +274,8 @@ FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
         *status = FRUGL_ERR_F16;
     return frugl_cuda_to_f16(x);
 }
+
+#if !defined(FRUGL_KERNELS_ONLY)
 
 /* The place of a persistent tensor in the arena. */
 typedef struct {
@@ -614,6 +650,8 @@ static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
     return m->wide;
 }
 
+#endif
+
 /* Where value `i` of rows of `cols` values, `ld` values apart, lies. Rows
  * next to each other need no division, which a GPU is slow at. */
 FRUGL_FN long frugl_cuda_at(unsigned i, unsigned cols, long ld)
@@ -632,6 +670,8 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_f16_k(const uint16_t *b, long sb, long l
         w[t] = frugl_cuda_f16(b[(long)(t / (rows * cols)) * sb +
                                 frugl_cuda_at(t % (rows * cols), cols, ld)]);
 }
+
+#if !defined(FRUGL_KERNELS_ONLY)
 
 /* frugl_cuda_gemm with B in f16, such as a KV cache, for a C of many rows.
  * A batch stride of B is in values. cuBLAS has no GEMM of an f32 A and an
@@ -681,6 +721,8 @@ static inline void frugl_cuda_gemm_f16(frugl_cuda_model *m, int ta, int tb, long
         r += step;
     } while (r < rows);
 }
+
+#endif
 
 /* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2) or f32 (q = 3)
  * whose codes, or values, start at b and whose scales start at s. */
@@ -782,6 +824,8 @@ FRUGL_CUDA_KERNEL void frugl_cuda_half_k(const float *a, long ld, unsigned rows,
     if (i < rows * cols)
         h[i] = frugl_cuda_to_f16(a[frugl_cuda_at(i, cols, ld)] * frugl_cuda_pow2(up));
 }
+
+#if !defined(FRUGL_KERNELS_ONLY)
 
 /* Raises *most to the bits of the largest magnitude in a matrix, as
  * frugl_cuda_top_k does. */
@@ -1145,6 +1189,8 @@ static inline const void *frugl_cuda_output(uint8_t *H, size_t at, size_t bytes)
  * queued, the caller must not write to the arena or call anything else on
  * it. */
 
+#endif
+
 #if !defined(FRUGL_CUDA_EMULATE)
 /* The byte offsets in the arena of the states that a step reports. */
 typedef struct {
@@ -1162,6 +1208,8 @@ FRUGL_CUDA_KERNEL void frugl_cuda_report_k(const uint8_t *A, frugl_cuda_places a
         row[t] = *(const int32_t *)(A + at.at[t - 1]);
 }
 #endif
+
+#if !defined(FRUGL_KERNELS_ONLY)
 
 /* Makes the memory of the reports. Returns 0 after a failure. */
 static inline int frugl_cuda_reports(frugl_cuda_model *m)
@@ -1314,5 +1362,7 @@ static inline void frugl_cuda_release(uint8_t *H)
     free(m);
     FRUGL_CUDA_SLOT(H) = NULL;
 }
+
+#endif
 
 #endif
