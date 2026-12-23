@@ -2390,6 +2390,12 @@ these right answers to its 20 prompts at temperature 0:
 | `--seed 1` | 0.056 | 0.788 | 0.806 | 17 of 20 |
 | `--seed 2` | 0.056 | 0.725 | 0.738 | 13 of 20 |
 
+The gain comes from the reward. With the rewards of each group shuffled among
+its replies, so that chance decides which reply gets which, the same three seeds
+ended at 0.044, 0.000 and 0.000. You can check a reward of your own the same
+way. The untrained model, given 8 tries at each prompt at temperature 1.0, had a
+right answer among them for 10 of the 20.
+
 If the val reward of your own task falls while it trains, try a lower learning
 rate first. This example at 1e-3 ended at 0.000, 0.375 and 0.456 on the same
 three seeds. These runs are from the version after frugl 0.5.13.
