@@ -240,15 +240,17 @@ options for train:
                                at once. Needs --save FILE and prints how
                                to check the run. FILE.out gets all that it
                                prints (macOS and Linux)
-  --sealed RULES               train as the rules file fixes the data, the
-                               eval, the steps, the model size, the compute
-                               and the seed, and refuse a program or option
-                               that breaks one with an error that names the
-                               cheat. Proves that no chain of ops leads from
-                               the val data to a param or optimizer state,
-                               scores on the val file after the last step and
-                               prints a `sealed result` line with a hash.
-                               See examples/research
+  --sealed RULES               train only as the rules file allows: its
+                               train and val files, its steps, params,
+                               FLOPs and seed and its cross entropy as the
+                               score. A program or option that breaks one is
+                               refused before any data is read, with an
+                               error that names the cheat. A program that
+                               trains on the val file gets the chain of ops
+                               from that data to the param it would change.
+                               After the last step the run scores on the val
+                               file and prints a `sealed result` line with a
+                               hash. See docs/sealed.md
   --log FILE                   write a JSON line to FILE after each step,
                                with its `step` and `loss`, the held-out
                                loss `val` if the step was evaluated (else
