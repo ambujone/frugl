@@ -222,9 +222,12 @@ pub fn say(m: Miss, id: &str) -> Refusal {
                 ))
             };
         }
-        Miss::Offline(_) => "frugl cannot reach Hugging Face. Check your internet connection and \
-                             press Search again."
-            .into(),
+        Miss::Offline(_) => format!(
+            "frugl cannot reach Hugging Face. Check your internet connection and press Search \
+             again.{}",
+            copy_hint(id)
+        ),
+        Miss::NotAsked(e) => format!("{e}.{}", copy_hint(id)),
         Miss::Other(e) => {
             eprintln!("{id}: {e}");
             "frugl could not ask Hugging Face about this. The terminal window says why. Try \
@@ -233,6 +236,18 @@ pub fn say(m: Miss, id: &str) -> Refusal {
         }
     };
     Refusal::new(text)
+}
+
+/// How to bring model `id` without internet, or nothing if `id` is only
+/// words that somebody searched for.
+fn copy_hint(id: &str) -> String {
+    if !hub::is_id(id) {
+        return String::new();
+    }
+    match hub::cache_dir(id) {
+        Ok(dir) => format!(" {}.", hub::copy_hint(id, &dir, hub::Need::Model)),
+        Err(_) => String::new(),
+    }
 }
 
 #[cfg(test)]
