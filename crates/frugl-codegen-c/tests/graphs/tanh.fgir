@@ -1,0 +1,25 @@
+// tanh from tiny to large operands of both signs: near 0, where it is
+// almost its operand, around 0.625, where its two formulas meet, and past
+// 10, where it is 1.
+input x: f32[16,64]
+
+%x = input(x) : f32[16,64]
+%tiny = const(1e-06) : f32[16,64]
+%mid = const(1.25) : f32[16,64]
+%wide = const(4.0) : f32[16,64]
+%far = const(24.0) : f32[16,64]
+%x1 = mul(%x, %tiny) : f32[16,64]
+%x2 = mul(%x, %mid) : f32[16,64]
+%x3 = mul(%x, %wide) : f32[16,64]
+%x4 = mul(%x, %far) : f32[16,64]
+%t0 = tanh(%x) : f32[16,64] loc("tanh")
+%t1 = tanh(%x1) : f32[16,64] loc("tanh")
+%t2 = tanh(%x2) : f32[16,64] loc("tanh")
+%t3 = tanh(%x3) : f32[16,64] loc("tanh")
+%t4 = tanh(%x4) : f32[16,64] loc("tanh")
+
+output t0 = %t0
+output t1 = %t1
+output t2 = %t2
+output t3 = %t3
+output t4 = %t4

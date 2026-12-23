@@ -561,6 +561,22 @@ fn cnn_example_trains_like_the_interpreter() {
     check_within(case, 0.0);
 }
 
+/// tanh is frugl's own function in the C runtime and in the interpreter:
+/// both give the same bits for small, middle and large operands.
+#[test]
+fn tanh_has_the_interpreters_bits() {
+    let g = text::parse(include_str!("graphs/tanh.fgir")).unwrap();
+    let outs = same_bits_each_step("tanh", &g, 2, &[]);
+    // The operands reach both formulas and the results stay in [-1, 1].
+    let all = |name: &str| {
+        let o = outs[0].iter().find(|o| o.0 == name).unwrap();
+        o.1.clone()
+    };
+    assert!(all("t4").iter().any(|v| v.abs() == 1.0));
+    assert!(all("t1").iter().all(|v| v.abs() < 1e-5));
+    assert!(all("t3").iter().all(|v| v.abs() <= 1.0));
+}
+
 /// A training step through concats, forward and backward, gives the
 /// interpreter's bits.
 #[test]

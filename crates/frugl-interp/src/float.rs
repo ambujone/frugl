@@ -36,7 +36,7 @@ pub trait Float:
 }
 
 macro_rules! impl_float {
-    ($t:ty) => {
+    ($t:ty, $tanh:expr) => {
         impl Float for $t {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
@@ -57,7 +57,7 @@ macro_rules! impl_float {
                 <$t>::sqrt(self)
             }
             fn tanh(self) -> Self {
-                <$t>::tanh(self)
+                $tanh(self)
             }
             fn sin(self) -> Self {
                 <$t>::sin(self)
@@ -89,8 +89,35 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32);
-impl_float!(f64);
+impl_float!(f32, tanh_f32);
+impl_float!(f64, f64::tanh);
+
+/// The IR's tanh in f32, with the bits of `frugl_tanhf` in the C runtime,
+/// which explains the method. It is made of f32 multiplies, adds and one
+/// divide, so its bits are the same on every machine. It is odd and
+/// monotonic and at most 1.4 ulp from tanh.
+pub fn tanh_f32(x: f32) -> f32 {
+    let sign = x.to_bits() & 0x8000_0000;
+    let a = f32::from_bits(x.to_bits() & 0x7FFF_FFFF);
+    // Also turns a NaN into 10, so that k is always a small integer.
+    let c = if a < 10.0 { a } else { 10.0 };
+    let z = c * c;
+    let q = -0.3333333
+        + z * (0.1333325
+            + z * (-0.05394772 + z * (0.021682266 + z * (-0.008081051 + z * 0.002015633))));
+    let low = c + c * (z * q);
+    let t = c + c;
+    // Adding and subtracting 1.5 * 2^23 rounds to the nearest integer.
+    let k = (t * std::f32::consts::LOG2_E + 12582912.0) - 12582912.0;
+    let r = (t - k * 0.6933594) + k * 0.00021219444;
+    let p = 0.5
+        + r * (0.16666667
+            + r * (0.041666467 + r * (0.008333286 + r * (0.001393365 + r * 0.00019907583))));
+    let e = (1.0 + (r + r * r * p)) * f32::from_bits(((k as i32 + 127) as u32) << 23);
+    let high = 1.0 - 2.0 / (e + 1.0);
+    let y = f32::from_bits((if c < 0.625 { low } else { high }).to_bits() | sign);
+    if x.is_nan() { x } else { y }
+}
 
 /// Rounds `v` to a value representable in `dtype`, using the IR's conversion
 /// rules: round to nearest even for floats, truncate toward zero and saturate
@@ -164,6 +191,35 @@ fn f16_round(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The f32 tanh against the f64 one: at most 1.4 ulp away, odd,
+    /// monotonic and exact at the ends.
+    #[test]
+    fn tanh_f32_is_close_odd_and_monotonic() {
+        let ulps = |x: f32| {
+            let (got, want) = (tanh_f32(x), (x as f64).tanh());
+            let ulp =
+                (f32::from_bits((want as f32).abs().to_bits() + 1) - (want as f32).abs()) as f64;
+            (got as f64 - want).abs() / ulp
+        };
+        // Every 4099th f32 from the smallest to 16.
+        let mut prev = 0.0f32;
+        for bits in (1..16.0f32.to_bits()).step_by(4099) {
+            let x = f32::from_bits(bits);
+            let y = tanh_f32(x);
+            assert!(ulps(x) <= 1.4, "tanh({x}) = {y}, {} ulp", ulps(x));
+            assert!(y >= prev && y <= 1.0, "tanh({x}) = {y} after {prev}");
+            assert_eq!(tanh_f32(-x).to_bits(), (-y).to_bits(), "tanh(-{x})");
+            prev = y;
+        }
+        assert_eq!(tanh_f32(0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(tanh_f32(-0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(tanh_f32(1e-30), 1e-30);
+        assert_eq!(tanh_f32(f32::INFINITY), 1.0);
+        assert_eq!(tanh_f32(f32::NEG_INFINITY), -1.0);
+        assert_eq!(tanh_f32(1e30), 1.0);
+        assert!(tanh_f32(f32::NAN).is_nan());
+    }
 
     #[test]
     fn rounding() {

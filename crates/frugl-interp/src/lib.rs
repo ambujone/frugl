@@ -16,7 +16,7 @@ pub mod gradcheck;
 mod ops;
 mod quant;
 
-pub use float::{Float, round_to, to_bf16, to_f16};
+pub use float::{Float, round_to, tanh_f32, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType, sum_bytes};
 pub use ops::eval_op;
 pub use quant::{dequantize, quantize, quantize_into, round_values};

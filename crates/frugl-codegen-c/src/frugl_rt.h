@@ -275,6 +275,40 @@ FRUGL_FN uint16_t frugl_f16_store(float x)
     }
 }
 
+/* The IR's tanh in f32, with the bits of frugl_interp::tanh_f32. It is a
+ * few multiplies, adds and one divide without a branch, so the loop of a
+ * GELU around it becomes vector code, which a call of the C library's
+ * tanhf per element does not. Its bits do not depend on the C library. It
+ * is odd and monotonic and at most 1.4 ulp from tanh.
+ *
+ * Below 0.625 it is x + x^3 q(x^2), with q fitted to tanh. From there on it
+ * is 1 - 2 / (e^2x + 1), with e^2x = 2^k e^r, k the nearest integer to
+ * 2x / ln 2 and e^r = 1 + r + r^2 p(r). r is 2x - k ln 2 with ln 2 in two
+ * parts, so that the first product is exact. From 10 on the result is 1. */
+FRUGL_FN float frugl_tanhf(float x)
+{
+    uint32_t sign = frugl_bits(x) & 0x80000000u;
+    float a = frugl_float(frugl_bits(x) & 0x7FFFFFFFu);
+    /* Also turns a NaN into 10, so that k is always a small integer. */
+    float c = a < 10.0f ? a : 10.0f;
+    float z = c * c;
+    float q = -0.3333333f +
+              z * (0.1333325f +
+                   z * (-0.05394772f + z * (0.021682266f + z * (-0.008081051f + z * 0.002015633f))));
+    float low = c + c * (z * q);
+    float t = c + c;
+    /* Adding and subtracting 1.5 * 2^23 rounds to the nearest integer. */
+    float k = (t * 1.442695f + 12582912.0f) - 12582912.0f;
+    float r = (t - k * 0.6933594f) + k * 0.00021219444f;
+    float p = 0.5f +
+              r * (0.16666667f +
+                   r * (0.041666467f + r * (0.008333286f + r * (0.001393365f + r * 0.00019907583f))));
+    float e = (1.0f + (r + r * r * p)) * frugl_float((uint32_t)((int32_t)k + 127) << 23);
+    float high = 1.0f - 2.0f / (e + 1.0f);
+    float y = frugl_float(frugl_bits(c < 0.625f ? low : high) | sign);
+    return x != x ? x : y;
+}
+
 /* q8 and q4 store weights in blocks of FRUGL_QBLOCK values with one bf16
  * scale each, as frugl_ir::DType describes: a tensor's codes, then its
  * scales. Element i is its code times its block's scale, in f32. A q8 code
