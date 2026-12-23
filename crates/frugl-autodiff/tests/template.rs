@@ -5,7 +5,7 @@ use frugl_autodiff::{
 };
 use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
-use frugl_ir::{Graph, Leaf, Op, Persistent, Phase, text};
+use frugl_ir::{Graph, Init, Leaf, Op, Persistent, Phase, text};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -71,6 +71,22 @@ fn program_adamw_matches_the_built_in_adamw() {
         for (x, y) in a.iter().zip(b) {
             assert!((x - y).abs() <= 1e-12, "{name}: {x} vs {y}");
         }
+    }
+}
+
+/// The states of every param start as the program says.
+#[test]
+fn states_keep_their_first_values() {
+    let src = TINY.replacen("state v = zeros;", "state v = ones;", 1);
+    let m = frugl_front::compile(&src).unwrap();
+    let ours = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    assert!(ours.graph.states.len() > 2);
+    for s in &ours.graph.states {
+        let want = match s.name.starts_with("v.") {
+            true => Init::Ones,
+            false => Init::Zeros,
+        };
+        assert_eq!(s.init, want, "{}", s.name);
     }
 }
 
