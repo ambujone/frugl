@@ -26,7 +26,7 @@ use crate::lora::{Part, Update, updates};
 use crate::native::Fnv;
 use crate::safetensors::{SafeTensors, write_head};
 use crate::{Saved, Trainer, io_message, write_file};
-use frugl_ir::DType;
+use frugl_ir::{DType, ParamInfo};
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
@@ -53,11 +53,36 @@ pub struct Learned {
     /// The params that the file holds.
     pub params: Vec<String>,
     /// The hash of the others, or `None` if the file holds every param.
-    base: Option<u64>,
+    base: Option<String>,
     /// Whether the run starts from a multimodal model's file.
     multimodal: bool,
     /// The `adapter_config.json` of a file saved as PEFT names it.
     config: Option<String>,
+}
+
+/// What a checkpoint leaves out, as [`Trainer::base`] finds it before the
+/// run: the frozen params that are in the file the program's model starts
+/// from.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Base {
+    /// Their hash.
+    pub(crate) hash: String,
+    pub(crate) frozen: Vec<Frozen>,
+}
+
+/// A frozen param that a checkpoint leaves out.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Frozen {
+    pub name: String,
+    /// The dtype that the run stored it in, after those of the runs before.
+    pub stored: Vec<DType>,
+    pub shape: Vec<usize>,
+}
+
+impl Base {
+    pub(crate) fn has(&self, param: &str) -> bool {
+        self.frozen.iter().any(|f| f.name == param)
+    }
 }
 
 /// The values that the hash covers of a tensor with `len` values: all of a
@@ -83,11 +108,12 @@ impl Trainer {
     /// What a run that starts from `from` saves to the learned file `path`:
     /// every param but the frozen ones that `from` holds, which stay as
     /// they are there. Without `from` the run starts from no file, and the
-    /// learned file holds every param. A run that resumes a checkpoint may
-    /// have other frozen values than the file of `model ... from`, so it
-    /// cannot leave them out.
+    /// learned file holds every param. A run that resumes a checkpoint with
+    /// every param may have other frozen values than the file of
+    /// `model ... from`, so it cannot leave them out.
     pub fn learned(&self, path: &Path, from: Option<&mut Params>) -> Result<Learned, String> {
         let shown = path.display();
+        let from = from.filter(|f| f.frozen.as_ref().is_none_or(|f| !f.is_empty()));
         if self.base.as_ref().is_some_and(|b| same_file(b, path)) {
             return Err(format!(
                 "{shown} is the model that the program starts from, so save to another file"
@@ -95,23 +121,18 @@ impl Trainer {
         }
         if let (None, Some(base), false) = (&from, &self.base, self.frozen.is_empty()) {
             return Err(format!(
-                "a run that resumes a checkpoint cannot save only what it trained: its frozen \
-                 params may not be those of {}. Save to a name that does not end in \
-                 .safetensors, such as {}",
+                "a run that resumes a checkpoint with every param cannot save only what it \
+                 trained: its frozen params may not be those of {}. Save to a name that does \
+                 not end in .safetensors, such as {}",
                 base.display(),
                 path.with_extension("ck").display()
             ));
         }
-        let held = from.as_ref().map_or(Vec::new(), |f| f.names());
-        let kept = |p: &str| held.contains(&p) && self.frozen.iter().any(|f| f == p);
-        let params: Vec<String> = (self.fwd.params.iter())
-            .filter(|p| !kept(&p.name))
-            .map(|p| p.name.clone())
-            .collect();
+        let params = self.not_in(from.as_deref());
         let multimodal = from.as_ref().is_some_and(|f| f.multimodal);
         let base = match from {
             Some(from) if params.len() < self.fwd.params.len() => {
-                Some(self.base_hash(from, &params)?)
+                Some(self.base_hash(from, |p| params.iter().any(|q| q == p))?)
             }
             _ => None,
         };
@@ -134,13 +155,65 @@ impl Trainer {
         })
     }
 
+    /// The params that a file which a run from `from` saves has to hold: all
+    /// but the frozen ones that `from` has from the model's file.
+    fn not_in(&self, from: Option<&Params>) -> Vec<String> {
+        let held = match from {
+            None => Vec::new(),
+            Some(Params {
+                frozen: Some(f), ..
+            }) => f.iter().map(|f| f.name.as_str()).collect(),
+            Some(f) => f.names(),
+        };
+        let kept = |p: &str| held.contains(&p) && self.frozen.iter().any(|f| f == p);
+        (self.fwd.params.iter())
+            .filter(|p| !kept(&p.name))
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
+    /// What a run that starts from `from` leaves out of the checkpoint
+    /// `path`: the frozen params that the file of `model ... from` holds. It
+    /// is `None` if there are none, or if the checkpoint replaces that file.
+    pub fn base(&self, path: &Path, from: &mut Params) -> Result<Option<Base>, String> {
+        if !self.base.as_ref().is_some_and(|b| !same_file(b, path)) {
+            return Ok(None);
+        }
+        let saved = self.not_in(Some(from));
+        let left_out = |p: &&ParamInfo| !saved.contains(&p.name);
+        // Every graph stores a frozen param in the same dtype.
+        let frozen: Vec<Frozen> = (self.fwd.params.iter().filter(left_out))
+            .map(|p| {
+                let before = from.frozen.iter().flatten().find(|f| f.name == p.name);
+                let mut stored = before.map_or(Vec::new(), |f| f.stored.clone());
+                if stored.last() != Some(&p.ty.dtype) {
+                    stored.push(p.ty.dtype);
+                }
+                Frozen {
+                    name: p.name.clone(),
+                    stored,
+                    shape: p.ty.shape.clone(),
+                }
+            })
+            .collect();
+        if frozen.is_empty() {
+            return Ok(None);
+        }
+        let hash = self.base_hash(from, |p| saved.iter().any(|q| q == p))?;
+        Ok(Some(Base { hash, frozen }))
+    }
+
     /// A hash of the values at the [`places`] of each tensor of the params
-    /// of `base` that are not in `learned`. It is the same for any file
+    /// of `base` that `learned` does not take. It is the same for any file
     /// that holds the same values. Fails if `base` lacks one of the params.
-    fn base_hash(&self, base: &mut Params, learned: &[String]) -> Result<u64, String> {
+    fn base_hash(
+        &self,
+        base: &mut Params,
+        learned: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
         let mut hash = Fnv::default();
         for p in &self.fwd.params {
-            if learned.contains(&p.name) {
+            if learned(&p.name) {
                 continue;
             }
             let tensors = self.file_tensors(p).0.len();
@@ -151,7 +224,7 @@ impl Trainer {
                 hash.write(&v.to_bits().to_le_bytes());
             }
         }
-        Ok(hash.0)
+        Ok(format!("{:016x}", hash.0))
     }
 
     /// The names and shape of the tensors of each root param in a learned
@@ -291,7 +364,7 @@ impl Trainer {
     ) -> Result<(), String> {
         // A file with every param is a plain model file, as `frugl export`
         // writes it.
-        let tensors = match learned.base {
+        let tensors = match &learned.base {
             Some(_) => self.learned_tensors(learned.multimodal),
             None => self.own_tensors(),
         };
@@ -300,10 +373,10 @@ impl Trainer {
             .collect();
         let heads = (kept.iter())
             .flat_map(|(_, (names, shape))| names.iter().map(|n| (n.as_str(), shape.as_slice())));
-        let (vocab, base) = (self.vocab_meta(), learned.base.map(|h| format!("{h:016x}")));
+        let vocab = self.vocab_meta();
         let mut meta = vec![("format", "pt")];
         meta.extend(vocab.as_deref().map(|v| (VOCAB_KEY, v)));
-        meta.extend(base.as_deref().map(|h| (BASE_KEY, h)));
+        meta.extend(learned.base.as_deref().map(|h| (BASE_KEY, h)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         write_file(path, |file| {
             write_head(file, &meta, DType::F32, heads).map_err(io)?;
@@ -333,27 +406,7 @@ impl Trainer {
     ) -> Result<Params, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         const ONLY: &str = "this file has only the params that a run trained";
-        let base = match &self.base {
-            Some(b) if same_file(b, path) => {
-                return Err(at(format!(
-                    "{ONLY}, so no model can start from it. `model ... from` must name the \
-                     model that the run started from"
-                )));
-            }
-            Some(b) if b.exists() => b,
-            Some(b) => {
-                return Err(at(format!(
-                    "{ONLY}. It needs the model that the run started from, but there is no {}",
-                    b.display()
-                )));
-            }
-            None => {
-                return Err(at(format!(
-                    "{ONLY}. It needs the model that the run started from, and the program \
-                     has no `model ... from FILE` to name it"
-                )));
-            }
-        };
+        let base = self.base_file(path, ONLY)?;
         self.check_vocab(&st).map_err(at)?;
         for t in &mut st.tensors {
             let module = t.name.strip_prefix(PEFT_PREFIX).and_then(text_name);
@@ -375,22 +428,65 @@ impl Trainer {
         })?;
         let mut learned = Params::in_file(st, params).map_err(at)?;
         let names: Vec<String> = learned.names().into_iter().map(String::from).collect();
+        let rest = self.open_rest(base, path, ONLY, hash, |p| names.iter().any(|n| n == p))?;
+        learned.append(rest);
+        Ok(learned)
+    }
+
+    /// The file that the program's model starts from, for the file `path`,
+    /// which leaves out params that are there. `only` says so in errors.
+    pub(crate) fn base_file(&self, path: &Path, only: &str) -> Result<&Path, String> {
+        let at = |e: String| Err(format!("{}: {only}{e}", path.display()));
+        match &self.base {
+            Some(b) if same_file(b, path) => at(format!(
+                ", so no model can start from it. `model ... from` must name the model that the \
+                 run started from. To start a new run from what this one learned, write the \
+                 whole model with `frugl export PROGRAM --load {} -o whole.safetensors` and the \
+                 program that trained it, then start from that file",
+                path.display()
+            )),
+            Some(b) if b.exists() => Ok(b),
+            Some(b) => at(format!(
+                ". It needs the model that the run started from, but there is no {}. Put that \
+                 file back or change `model ... from` to where it is",
+                b.display()
+            )),
+            None => at(
+                ". It needs the model that the run started from, and the program has no \
+                 `model ... from FILE` to name it"
+                    .into(),
+            ),
+        }
+    }
+
+    /// The params that the file `path` leaves out, from `base`, which
+    /// [`Trainer::base_file`] gives. Their hash must be `hash`. `held` tells
+    /// which params `path` has.
+    pub(crate) fn open_rest(
+        &self,
+        base: &Path,
+        path: &Path,
+        only: &str,
+        hash: &str,
+        held: impl Fn(&str) -> bool,
+    ) -> Result<Params, String> {
+        let at = |e: String| format!("{}: {e}", path.display());
         let mut rest = self.open_from(base)?;
-        rest.retain(|name| !names.iter().any(|n| n == name));
-        let found = self.base_hash(&mut rest, &names).map_err(|e| {
+        rest.retain(|name| !held(name));
+        let found = self.base_hash(&mut rest, held).map_err(|e| {
             at(format!(
-                "{e}: {ONLY}, and the rest comes from {}",
+                "{e}: {only}, and the rest comes from {}",
                 base.display()
             ))
         })?;
-        if format!("{found:016x}") != hash {
+        if found != hash {
             return Err(at(format!(
-                "{ONLY}. It was trained on other weights than those in {}",
+                "{only}. It was trained on other weights than those in {}. `model ... from` must \
+                 name the model that the run started from",
                 base.display()
             )));
         }
-        learned.append(rest);
-        Ok(learned)
+        Ok(rest)
     }
 }
 

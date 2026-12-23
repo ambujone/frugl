@@ -26,7 +26,7 @@ use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, wr
 use crate::encoder::Values;
 use crate::kernels::Pieces;
 use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
-use crate::learned::Learned;
+use crate::learned::{Base, Learned};
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
@@ -1105,7 +1105,7 @@ impl Trainer {
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
             let Persistent::Param(k) = x else { break };
             let mut f = m.fill(p, i, ty.elems())?;
-            self.start_param(&mut start, k, ty, init, |x| f.put(x))?;
+            self.start_param(&mut start, k, ty, init, f.dtype, |x| f.put(x))?;
             f.finish();
         }
         self.finish_start(&start)?;
@@ -1192,7 +1192,7 @@ impl Trainer {
                 // with no f32 copy.
                 if let Persistent::Param(k) = p {
                     let mut f = engine.step.fill(&c.step, i, ty.elems())?;
-                    self.start_param(&mut start, k, ty, init, |x| f.put(x))?;
+                    self.start_param(&mut start, k, ty, init, f.dtype, |x| f.put(x))?;
                     f.finish();
                     continue;
                 }
@@ -1991,7 +1991,7 @@ pub(crate) fn run_once(
         let mut f = m.fill(&p, i, ty.elems())?;
         let value = params.take("param", name, &ty.shape)?;
         let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
-        value.pieces(|x| f.put(x))?;
+        value.pieces(f.dtype, |x| f.put(x))?;
         f.finish();
     }
     let data: Vec<Input> = (inputs.iter())
@@ -2693,12 +2693,22 @@ impl NativeRun<'_> {
     /// after `step` steps to `path`, as [`Trainer::checkpoint`] makes it.
     /// It reads them from the step's memory a piece at a time.
     pub fn save(&mut self, path: &Path, step: u64) -> Result<(), String> {
+        self.save_parts(None, path, step)
+    }
+
+    /// As [`NativeRun::save`], without the params that `base` has.
+    pub fn save_on(&mut self, base: &Base, path: &Path, step: u64) -> Result<(), String> {
+        self.save_parts(Some(base), path, step)
+    }
+
+    fn save_parts(&mut self, base: Option<&Base>, path: &Path, step: u64) -> Result<(), String> {
         let Native { t, c, step: m, .. } = &mut self.engine;
-        let parts = t.checkpoint_parts()?;
+        let mut parts = t.checkpoint_parts()?;
+        parts.retain(|p| !(p.param && base.is_some_and(|b| b.has(&p.name))));
         let heads: Vec<_> = (parts.iter())
             .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
             .collect();
-        write_parts(path, step, &t.vocab, &heads, |i, out| {
+        write_parts(path, step, &t.vocab, base, &heads, |i, out| {
             part_pieces(t, c, m, &parts[i], out)
         })
     }
