@@ -1268,7 +1268,9 @@ the file does not matter and the file may have more of them.
   `--seed`. If `B` does not divide the number of rows, other rows of the same
   pass fill its last batch. `eval` spreads its batches evenly over the rows of its source. With
   `B` times the number of batches equal to the number of rows, each row counts
-  once. The file that trains cannot be the file of another source.
+  once. A run that goes on with `--load` reads the files as they are then, so you
+  can add rows in between. The first pass after that can leave some rows for the
+  next one. The file that trains cannot be the file of another source.
 
 `frugl train` checks every column before the first step, also the part that a
 slice such as `batch.text[:, 0:T]` picks with. Numbers that the program computes
