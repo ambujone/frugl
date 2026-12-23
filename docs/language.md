@@ -232,7 +232,10 @@ but ignored. The planner says so when it fits a budget. Params that a
 A model has no methods and no nested modules. The forward pass is a
 function that takes the model as an argument and reads `m.wte`. Per-layer
 weights are stacked in one param with the layer as the first axis. The
-layer loop picks one with `m.attn_w[l]`.
+layer loop picks one with `m.attn_w[l]`. A model holds params and nothing
+else, so a batch norm uses the mean and the variance of the batch it sees,
+in training and in `eval`. For a `[B, T, C]` input that is
+`mean(mean(x, 0, keep), 1, keep)` and the same for the squares around it.
 
 Params are stored in declaration order.
 [gpt2.frugl](../examples/gpt2-124m/gpt2.frugl) declares its params in the
@@ -371,7 +374,12 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
   annotation may use the function's shape variables and a mismatch names
   both shapes. `var` takes an annotation the same way.
 - `var x = e;` binds a name that `x = e;` can assign later. An assignment
-  must keep the type. There is no `+=`.
+  must keep the type, also in every turn of a loop. A block that changes the
+  shape, such as one that halves the length, takes a `let` of its own. To
+  join one tensor for each turn, write the `concat` out, or add up the
+  products that the joined tensor would give:
+  `concat(a, b, axis = -1) @ w.T` is `a @ w[:, 0:C].T + b @ w[:, C:2*C].T`.
+  There is no `+=`.
 - `for l in a..b { ... }` runs with `l = a` up to `b - 1`. The bounds are
   compile-time integers and the loop is unrolled, so `l` is a compile-time
   integer in the body and can index a param or appear in a slice bound.
@@ -762,7 +770,9 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f3
 ```
 
 An optimizer is the update for one param. The compiler copies it for every
-param of the model, at that param's shape. This AdamW
+param of the model, at that param's shape. `wd` is 0 unless you give it.
+`torch.optim.AdamW` has 0.01, so `AdamW(lr = 1e-3, wd = 0.01)` trains as
+PyTorch does. This AdamW
 [comes with frugl](#parts-that-come-with-frugl), so a program that uses it as
 it is can leave it out.
 
@@ -924,8 +934,9 @@ conversations, one on each line as `{"messages": [{"role": "user",
 the instruct model's tokenizer. A `.jsonl` file of preference pairs, each
 with a chosen and a rejected reply, gives each pair two rows of a batch for
 [DPO](guide.md#training-on-preferences-dpo). A program cannot mix these kinds of
-files. The first source is the one trained on. Every source must use the
-same `B` and `T`. Each source may also have a `data` line of its own:
+files. The first source is the one trained on. To hold out part of a text for
+`eval`, cut it into two files, one for each source. Every source must use
+the same `B` and `T`. Each source may also have a `data` line of its own:
 
 ```frugl
   data train = tokens("rhymes.txt", B, T);
@@ -1133,7 +1144,7 @@ printed for a step is that of all its rows, the step number `t` and `eval`
 count optimizer steps, and each batch has its own dropout masks.
 
 **`eval every N on SOURCE batches K;`** prints the mean loss of `K`
-batches of `SOURCE` after every `N`th step. The batches are spread evenly
+batches of one `SOURCE` after every `N`th step. The batches are spread evenly
 over the source and are the same each time.
 
 **`budget 64 MiB;`** limits the memory of one training step: params,
@@ -1215,7 +1226,10 @@ and exits with 1, which is the form for CI.
 
 You steer a few things by how you write them:
 
-- `2*C` and `2 * C` both stay, so `3*C + 1` can show what belongs together.
+- `*` and `/` with no space on either side stay so, so `2*C` and `2 * C`
+  both stay and `3*C + 1` can show what belongs together. Every other
+  operator gets one space on each side: `(k+1)*C` becomes `(k + 1)*C` and
+  `x/ 2.0` becomes `x / 2.0`.
 - Two or more spaces before the `=` of a `let` line up the `=` of the `let`
   lines around it.
 - The space between the columns of a table is the smallest one that you left.
