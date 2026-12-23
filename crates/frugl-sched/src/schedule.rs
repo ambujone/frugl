@@ -686,12 +686,17 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
+    let mut p = in_one(g, target)?;
     if let Target::CudaF16 { least } = target {
-        let mut p = schedule_for(g, Target::Cuda)?;
         halve(&mut p, least);
-        p.check_size().map_err(SchedError)?;
-        return Ok(p);
     }
+    p.check_size().map_err(SchedError)?;
+    Ok(p)
+}
+
+/// The program before its large matmuls share operands in f16.
+fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
+    let target = if target.cuda() { Target::Cuda } else { target };
     check_dtypes(g)?;
     if target == Target::Gpu && g.nodes.iter().any(|n| matches!(n.op, Op::Conv2d { .. })) {
         // Its kernels are plain loops, but no one has run them on Metal.
@@ -747,10 +752,10 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     if target.gpu() {
         drop_copies(&mut s.p);
     }
+    s.p.check_size().map_err(SchedError)?;
     if target.cuda() {
         share(&mut s.p, g);
     }
-    s.p.check_size().map_err(SchedError)?;
     Ok(s.p)
 }
 

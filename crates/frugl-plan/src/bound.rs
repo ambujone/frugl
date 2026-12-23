@@ -4,7 +4,7 @@
 use crate::live::aligned;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_sched::{Target, by_frozen, own_buffers};
+use frugl_sched::{Target, by_frozen, in_parts, own_buffers};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan.
@@ -30,6 +30,10 @@ pub(crate) struct Bound {
     copied: Vec<bool>,
     /// Whether kernels may store the f32 value of a forward node in f16.
     half: Vec<bool>,
+    /// Whether the kernels that make and read a value may run in parts, which
+    /// takes only a part of its memory. A value that the backward pass reads
+    /// from the forward pass is whole.
+    parts: Vec<bool>,
 }
 
 impl Bound {
@@ -69,6 +73,10 @@ impl Bound {
             own,
             copied,
             half,
+            parts: match target.cuda() {
+                true => in_parts(&g),
+                false => vec![false; g.nodes.len()],
+            },
             g,
         }
     }
@@ -86,6 +94,8 @@ impl Bound {
             .map(|i| self.forward[i] && marks[self.node[i]])
             .collect();
         let each = for_each_reader(&self.g, &marked);
+        // The forward pass comes first.
+        let forward_nodes = self.forward.iter().filter(|&&f| f).count();
         // Node `i` runs at time `2 * i + 1`, after the copies made for it.
         // For each value, or the copies of a marked one: the last time that
         // it is read and the first and the last time that a copy is made.
@@ -118,7 +128,8 @@ impl Bound {
                 true => self.copied[i] && !each[i] && !vague[i] && (stored[i] || !fuses),
                 false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
             };
-            if buffer && last[i] > time {
+            let kept = self.forward[i] && !copy && last[i] > 2 * forward_nodes;
+            if buffer && last[i] > time && (kept || !self.parts[i]) {
                 let forward = self.forward[i] && node.ty.dtype == DType::F32;
                 let dtype = match activations {
                     Some(d) if forward && !copy => d,
