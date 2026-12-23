@@ -22,6 +22,18 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     if job::is_data(path) {
         return Err(job::choose(path));
     }
+    let folder = Path::new(path);
+    if folder.is_dir() && !folder.join("config.json").exists() {
+        if folder.join("tokenizer.json").exists() {
+            return Err(format!(
+                "{path} has no config.json. Copy that file of the model into it"
+            ));
+        }
+        return Err(format!(
+            "{path} has no config.json, so it is no model. {}",
+            job::choose(path)
+        ));
+    }
     let mut o = frugl_train::NewOptions {
         batch: 4,
         context: 128,
