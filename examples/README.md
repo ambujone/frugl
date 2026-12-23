@@ -15,6 +15,10 @@ a model or a dataset first. Their guide link has the download.
   written in the program that multiplies matrices in its step. AdamW
   updates the embeddings, the norms and the biases.
   `frugl train examples/muon/muon.frugl`
+- [overnight](overnight): a script tries six changes to a model, three
+  honest and three that cheat, and frugl trains the honest ones and stops each
+  cheat by name. No AI needed.
+  `examples/overnight/overnight.sh`
 - [research](research): let an AI improve a model overnight and know that
   it did not cheat. `frugl train --sealed` refuses a run that trains on val,
   changes the eval or spends more than the rules allow.
