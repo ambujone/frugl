@@ -782,6 +782,19 @@ fn concat_trains_like_the_interpreter() {
     same_bits_each_step("concat", &g, 3, &[("lr", 0.01)]);
 }
 
+#[test]
+fn a_pass_reads_what_the_pass_before_it_read() {
+    let case = Case {
+        name: "half_read",
+        src: include_str!("graphs/half_read.fgir"),
+        steps: 2,
+        seed: 1,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check_within(case, 0.0);
+}
+
 /// A training step whose gradients add pads gives the interpreter's bits.
 /// Each add computes the pads it reads in its own kernel, zeros included.
 #[test]
