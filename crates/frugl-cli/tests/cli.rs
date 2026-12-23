@@ -1647,6 +1647,7 @@ fn train_runs_the_c_step_by_default() {
         std::fs::read(file).unwrap()
     };
     let own = saved("", &[]);
+    assert!(own == saved("", &["--backend", "c"]));
     assert!(own == saved("", &["--threads", "3"]));
     if !cfg!(windows) {
         assert!(own == saved("", &["--f32"]));
