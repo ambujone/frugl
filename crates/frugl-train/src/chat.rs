@@ -1121,7 +1121,8 @@ pub fn template_text(path: &Path) -> Result<Option<String>, String> {
         return Ok(Some(text));
     }
     match read("tokenizer_config.json")? {
-        Some(b) => template_of_config(&b).map_err(|e| format!("tokenizer_config.json: {e}")),
+        Some(b) => template_of_config(&b)
+            .map_err(|e| format!("{}: {e}", dir.join("tokenizer_config.json").display())),
         None => Ok(None),
     }
 }

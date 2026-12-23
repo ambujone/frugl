@@ -286,7 +286,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     let file = file.ok_or("score with --choices needs a file")?;
-    let text = std::fs::read_to_string(file).map_err(|e| file_error(file, &e))?;
+    let text = frugl_train::read_text(file).map_err(|e| file_error(file, &e))?;
     let mut questions = parse_questions(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     questions.truncate(limit.unwrap_or(usize::MAX));
     if path.ends_with(".frugl") && o.tokenizer.is_none() {
