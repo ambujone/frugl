@@ -2016,6 +2016,100 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A maximum over rows of 70 values, which a step takes as that of 64
+/// running maximums, gives the interpreter's bits with the flags of a
+/// step: over rows of NaN only, of zeros of both signs with the +0 at every
+/// place, of infinities and of random values with NaN among them.
+#[test]
+fn maxima_in_lanes_give_the_interpreters_bits() {
+    if !have_cc() {
+        eprintln!("max_lanes: skipped, no `cc` found");
+        return;
+    }
+    const N: usize = 70;
+    let mut rows: Vec<Vec<f32>> = vec![vec![f32::NAN; N], vec![-0.0; N]];
+    // One +0 among -0, at each place.
+    rows.extend((0..N).map(|at| (0..N).map(|i| if i == at { 0.0 } else { -0.0 }).collect()));
+    rows.push(vec![f32::NEG_INFINITY; N]);
+    rows.push((0..N).map(|i| [f32::NAN, -0.0][i % 2]).collect());
+    rows.push(
+        (0..N)
+            .map(|i| [f32::NEG_INFINITY, f32::INFINITY][(i == 69) as usize])
+            .collect(),
+    );
+    let mut rng = Rng(0x5EED);
+    for _ in 0..40 {
+        let bits = |r: &mut Rng| f32::from_bits(r.next() as u32);
+        rows.push((0..N).map(|_| bits(&mut rng)).collect());
+        rows.push(
+            (0..N)
+                .map(|_| (rng.next() % 2000) as f32 / 100.0 - 10.0)
+                .collect(),
+        );
+    }
+    let m = rows.len();
+    let src = format!(
+        "input x: f32[{m},{N}]\n\
+         %x = input(x) : f32[{m},{N}]\n\
+         %y = reduce_max(%x, axes=[1]) : f32[{m}]\n\
+         output y = %y\n"
+    );
+    let g = text::parse(&src).unwrap();
+    let p = schedule(&g).unwrap();
+    let case = Case {
+        name: "max_lanes",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let feed = vec![
+        rows.iter()
+            .flatten()
+            .map(|&v| v as f64)
+            .collect::<Vec<f64>>(),
+    ];
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let layout = frugl_plan::plan(&p).layout;
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-max-lanes", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "max_lanes.c").unwrap().1;
+    assert!(c.contains("[FRUGL_CHUNK];"), "no lanes:\n{c}");
+    for (file, text) in &files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut feed_bytes = Vec::new();
+    push_values(&mut feed_bytes, DType::F32, &feed[0]);
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed_bytes).unwrap();
+    let dump = {
+        let _slot = slot();
+        let gemm = GemmImpl::Portable;
+        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
+    };
+    let got = parse_dump(&p, &dump, 1);
+    assert_eq!((got.len(), got[0].len()), (1, m));
+    for (i, (&cv, &rv)) in got[0].iter().zip(&expect[0].1).enumerate() {
+        let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+        assert_eq!(cb, rb, "row {i}: C {cv} vs interpreter {rv}");
+    }
+    // No NaN comes out, -0 only where every value is -0 and +0 otherwise.
+    let bits: Vec<u32> = got[0].iter().map(|&v| (v as f32).to_bits()).collect();
+    assert_eq!(bits[0], f32::NEG_INFINITY.to_bits());
+    assert_eq!(bits[1], 0x8000_0000);
+    assert!(bits[2..2 + N].iter().all(|&b| b == 0));
+    assert_eq!(bits[2 + N..5 + N], [0xFF80_0000, 0x8000_0000, 0x7F80_0000]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `pow` gives the interpreter's bits when the C is compiled with the flags
 /// of a real step, which let a compiler replace a `powf` it knows: with a
 /// constant exponent of 2, 0.5, 1.5, 0.25, -0.5 and 3, with an exponent
