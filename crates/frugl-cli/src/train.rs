@@ -287,7 +287,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 Some(Backend::Interp) | None if f32 => "interp-f32".to_string(),
                 Some(Backend::Interp) | None => "interp-f64".to_string(),
                 Some(b) => format!("{b:?}").to_lowercase(),
-            };
+            } + &seal::rounding(args);
             println!("{}", seal.result(src, c, &backend, val)?);
         }
         Ok(())

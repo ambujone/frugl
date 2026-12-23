@@ -558,6 +558,26 @@ impl Compute {
     }
 }
 
+/// The options in `args` that change how a run rounds and the BLAS of the
+/// environment, each after a space.
+pub fn rounding(args: &[String]) -> String {
+    let mut out = String::new();
+    for (k, a) in args.iter().enumerate() {
+        let words = match a.as_str() {
+            "--portable-gemm" => 1,
+            "--weights" | "--gemm" | "--matmul" => 2,
+            _ => continue,
+        };
+        for w in &args[k..args.len().min(k + words)] {
+            out += &format!(" {w}");
+        }
+    }
+    if let Some(blas) = std::env::var("FRUGL_BLAS").ok().filter(|v| !v.is_empty()) {
+        out += &format!(" FRUGL_BLAS={blas}");
+    }
+    out
+}
+
 /// The first name that `names` gives twice.
 fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen = Vec::new();
