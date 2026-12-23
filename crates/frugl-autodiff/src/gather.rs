@@ -114,12 +114,16 @@ pub(crate) fn gather(
         let out = e.g.outputs.iter().position(|x| x.name == loss);
         let out = out.expect("the loss has a gradient");
         let mut weights = None;
-        if let Some(d) = divisor(e.g, e.g.outputs[out].node)? {
+        if let Some((d, least)) = divisor(e.g, e.g.outputs[out].node)? {
             let value = e.g.outputs[out].node;
             let ty = e.ty(value);
             let d = e.reshape(d, &TensorType::scalar(e.ty(d).dtype));
             let d = cast(&mut e, d, &f32s);
-            let total = sum(&mut e, "divisor", d)?;
+            let mut total = sum(&mut e, "divisor", d)?;
+            if least > 0.0 {
+                let least = e.konst(least, &f32s);
+                total = e.bin(BinaryOp::Max, total, least);
+            }
             let x = e.reshape(value, &TensorType::scalar(ty.dtype));
             let x = cast(&mut e, x, &f32s);
             let x = e.mul(x, d);
@@ -177,14 +181,15 @@ pub(crate) fn gather(
     Ok((ds, last))
 }
 
-/// The number of targets that `loss` divides by: `D` of a loss `X / D` where
-/// `D` is the sum of a mask of the batch, as `sum(batch.mask)` is. The loss
-/// may also be a sum of terms and have constant factors. `None` if no term
-/// divides by a number of the batch or if two terms divide by the sums of
-/// different masks. Any other number that depends on the batch but on no
-/// param or state is an error: it can be 0 or negative, so it is no weight
-/// for a batch.
-fn divisor(g: &Graph, loss: NodeId) -> Result<Option<NodeId>, AdError> {
+/// The number of targets that weighs the batch, the sum of a mask, and the
+/// least value that the sum over all batches may have as a divisor, or 0. The
+/// first is `D` of a loss `X / D` where `D` is that sum, as `sum(batch.mask)`
+/// is, or stands for it (see [`targets`]). The loss may also be a sum of terms
+/// and have constant factors. `None` if no term divides by a number of the
+/// batch or if two terms divide by the sums of different masks. Any other
+/// number that depends on the batch but on no param or state is an error: it
+/// can be 0 or negative, so it is no weight for a batch.
+fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
     // Whether each node depends on an input and whether on a param or state.
     let mut reads: Vec<(bool, bool)> = Vec::with_capacity(g.nodes.len());
     for n in &g.nodes {
@@ -196,7 +201,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<NodeId>, AdError> {
         reads.push(all.fold(own, |x, y| (x.0 || y.0, x.1 || y.1)));
     }
     let constant = |x: NodeId| reads[x.index()] == (false, false);
-    let mut found: Vec<NodeId> = Vec::new();
+    let mut found: Vec<(NodeId, f64)> = Vec::new();
     let mut terms = vec![loss];
     while let Some(x) = terms.pop() {
         let node = g.node(x);
@@ -204,15 +209,15 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<NodeId>, AdError> {
             (Op::Binary(BinaryOp::Div), &[_, d])
                 if reads[d.index()] == (true, false) && g.ty(d).elems() == 1 =>
             {
-                if !counts(g, d) {
-                    return Err(AdError::new(
+                found.push(targets(g, d).ok_or_else(|| {
+                    AdError::new(
                         None,
                         "with `accumulate`, the only number of the batch that the loss can \
-                         divide by is the sum of a mask. Divide by `sum(batch.mask)` or by a \
-                         constant such as `(B * T)`",
-                    ));
-                }
-                found.push(d);
+                         divide by is how many targets a mask counts. Divide by \
+                         `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, `mean(batch.mask)` or \
+                         a constant such as `(B * T)`",
+                    )
+                })?);
             }
             (Op::Binary(BinaryOp::Add | BinaryOp::Sub), &[a, b]) => terms.extend([a, b]),
             (Op::Binary(BinaryOp::Mul), &[a, b]) if constant(a) => terms.push(b),
@@ -221,8 +226,37 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<NodeId>, AdError> {
             _ => {}
         }
     }
-    let first = found.first().copied();
-    Ok(first.filter(|&f| found.iter().all(|&d| same(g, f, d))))
+    let least = found.iter().fold(0.0, |x: f64, d| x.max(d.1));
+    let first = found.first().map(|d| d.0);
+    let first = first.filter(|&f| found.iter().all(|d| same(g, f, d.0)));
+    Ok(first.map(|f| (f, least)))
+}
+
+/// The sum of a mask that the divisor `d` stands for and the least value that
+/// `d` allows it: the sum itself, `max(sum(m), c)` with a constant `c` of at
+/// most 1, or `mean(m)`, the sum divided by a constant. A batch with a target
+/// is divided by the same as without the `max`. One without a target has the
+/// weight 0, so that it adds nothing to the step.
+fn targets(g: &Graph, d: NodeId) -> Option<(NodeId, f64)> {
+    let node = g.node(d);
+    let number = |x: NodeId| match g.node(x).op {
+        Op::Const(c) => Some(c),
+        _ => None,
+    };
+    match (&node.op, &node.args[..]) {
+        (Op::Binary(BinaryOp::Max), &[a, b]) => {
+            let (sum, least) = match number(a) {
+                Some(c) => (b, c),
+                None => (a, number(b)?),
+            };
+            (counts(g, sum) && least <= 1.0).then_some((sum, least))
+        }
+        (Op::Binary(BinaryOp::Div), &[a, b]) => {
+            (counts(g, a) && number(b)? > 0.0).then_some((a, 0.0))
+        }
+        (Op::Reshape | Op::Cast, &[a]) => targets(g, a),
+        _ => counts(g, d).then_some((d, 0.0)),
+    }
 }
 
 /// Whether `x` is the sum of a mask.
