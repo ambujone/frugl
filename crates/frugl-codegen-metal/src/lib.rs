@@ -131,23 +131,56 @@ pub fn emit_with(
     gemm: GemmKernel,
 ) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
+    let (p, launches) = arrange(p, &addr, gemm);
+    let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
+    let mut src = emit_external(&p, layout, opts, &gpu)?;
+    let host = metal::host(&p, &addr, &opts.name, &launches);
+    src.files.push(("frugl_mtl.h".into(), HOST.into()));
+    src.files.push((format!("{}_metal.m", opts.name), host));
+    Ok(src)
+}
+
+/// The kernels of `p` as a step dispatches them, joined and in order, and how
+/// each runs.
+fn arrange(
+    p: &KernelProgram,
+    addr: &[u64],
+    gemm: GemmKernel,
+) -> (KernelProgram, Vec<Option<Launch>>) {
     let on_gpu = |p: &KernelProgram| -> Vec<bool> {
-        let launches = launches(p, &addr, gemm);
+        let launches = launches(p, addr, gemm);
         launches.iter().map(Option::is_some).collect()
     };
     // The scheduler puts the kernels of an update or a norm next to each
     // other. They are joined before the order by dependency moves the
     // kernels of others in between.
-    let p = &merge::rows(&merge::merge(p, &addr), &addr);
-    let p = &merge::merge(&order::order(p, &addr, &on_gpu(p)), &addr);
-    let p = &group::group(p, &addr);
-    let launches = launches(p, &addr, gemm);
-    let gpu = on_gpu(p);
-    let mut src = emit_external(p, layout, opts, &gpu)?;
-    let host = metal::host(p, &addr, &opts.name, &launches);
-    src.files.push(("frugl_mtl.h".into(), HOST.into()));
-    src.files.push((format!("{}_metal.m", opts.name), host));
-    Ok(src)
+    let p = &merge::rows(&merge::merge(p, addr), addr);
+    let p = &merge::merge(&order::order(p, addr, &on_gpu(p)), addr);
+    let p = group::group(p, addr);
+    let launches = launches(&p, addr, gemm);
+    (p, launches)
+}
+
+/// What each kernel that [`emit_with`] writes for `p` computes and how it
+/// runs, for a table of their times. A GEMM is `batch x m x k x n`.
+pub fn describe(p: &KernelProgram, layout: &Layout, gemm: GemmKernel) -> Vec<String> {
+    let (p, launches) = arrange(p, &addresses(p, layout), gemm);
+    let line = |(k, launch): (&Kernel, &Option<Launch>)| {
+        let way = launch.map_or("C".into(), |l| format!("{l:?}"));
+        match &k.body {
+            KernelBody::Gemm(g) => {
+                let t = |t| if t { "^T" } else { "" };
+                let size = [g.batch, g.m, g.k, g.n].map(|n| n.to_string()).join("x");
+                format!("{way} {size}, A{} B{} {}", t(g.ta), t(g.tb), g.b.dtype)
+            }
+            KernelBody::Loop(l) => {
+                let passes: Vec<_> = l.passes.iter().map(|pass| &pass.inner).collect();
+                format!("{way} {:?} {passes:?} {}", l.outer, k.label)
+            }
+            KernelBody::Conv(_) => format!("{way} {}", k.label),
+        }
+    };
+    p.kernels.iter().zip(&launches).map(line).collect()
 }
 
 /// Where a kernel runs.
