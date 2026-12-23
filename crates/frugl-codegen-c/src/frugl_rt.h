@@ -1048,6 +1048,70 @@ static inline int frugl_f32_few_rows(const frugl_gemm *g)
     return g->m <= FRUGL_F32_DOT_ROWS && !g->ta && g->tb;
 }
 
+/* The dot products of rows i to i + 3 of A with the row b of B, in d. The
+ * four rows go through b together: each has its own partial sums, added in
+ * the same order as for one row, so the bits are the same and the sums of
+ * the rows do not wait for each other. */
+static inline void frugl_f32_dot4(const frugl_gemm *g, int i, const float *b, float *d)
+{
+    const float *a0 = g->a + (ptrdiff_t)i * g->lda, *a1 = a0 + g->lda;
+    const float *a2 = a1 + g->lda, *a3 = a2 + g->lda;
+    float s0[FRUGL_F32_DOT_LANES], s1[FRUGL_F32_DOT_LANES];
+    float s2[FRUGL_F32_DOT_LANES], s3[FRUGL_F32_DOT_LANES];
+    int k4 = g->k / FRUGL_F32_DOT_LANES * FRUGL_F32_DOT_LANES, l, r;
+    for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
+        s0[r] = s1[r] = s2[r] = s3[r] = 0.0f;
+    l = 0;
+#if defined(__AVX2__) && FRUGL_F32_DOT_LANES == 16
+    {
+        /* The loop below with the partial sums in registers: the same
+         * products and sums in the same order, so the same bits. GCC 13
+         * kept them in memory and took twice as long. */
+        __m256 x0 = _mm256_setzero_ps(), x1 = x0, x2 = x0, x3 = x0;
+        __m256 y0 = x0, y1 = x0, y2 = x0, y3 = x0;
+        for (; l < k4; l += 16) {
+            __m256 u = _mm256_loadu_ps(b + l), v = _mm256_loadu_ps(b + l + 8);
+            x0 = _mm256_add_ps(x0, _mm256_mul_ps(_mm256_loadu_ps(a0 + l), u));
+            y0 = _mm256_add_ps(y0, _mm256_mul_ps(_mm256_loadu_ps(a0 + l + 8), v));
+            x1 = _mm256_add_ps(x1, _mm256_mul_ps(_mm256_loadu_ps(a1 + l), u));
+            y1 = _mm256_add_ps(y1, _mm256_mul_ps(_mm256_loadu_ps(a1 + l + 8), v));
+            x2 = _mm256_add_ps(x2, _mm256_mul_ps(_mm256_loadu_ps(a2 + l), u));
+            y2 = _mm256_add_ps(y2, _mm256_mul_ps(_mm256_loadu_ps(a2 + l + 8), v));
+            x3 = _mm256_add_ps(x3, _mm256_mul_ps(_mm256_loadu_ps(a3 + l), u));
+            y3 = _mm256_add_ps(y3, _mm256_mul_ps(_mm256_loadu_ps(a3 + l + 8), v));
+        }
+        _mm256_storeu_ps(s0, x0);
+        _mm256_storeu_ps(s0 + 8, y0);
+        _mm256_storeu_ps(s1, x1);
+        _mm256_storeu_ps(s1 + 8, y1);
+        _mm256_storeu_ps(s2, x2);
+        _mm256_storeu_ps(s2 + 8, y2);
+        _mm256_storeu_ps(s3, x3);
+        _mm256_storeu_ps(s3 + 8, y3);
+    }
+#endif
+    for (; l < k4; l += FRUGL_F32_DOT_LANES)
+        for (r = 0; r < FRUGL_F32_DOT_LANES; r++) {
+            s0[r] = s0[r] + a0[l + r] * b[l + r];
+            s1[r] = s1[r] + a1[l + r] * b[l + r];
+            s2[r] = s2[r] + a2[l + r] * b[l + r];
+            s3[r] = s3[r] + a3[l + r] * b[l + r];
+        }
+    for (l = k4; l < g->k; l++) {
+        s0[l - k4] = s0[l - k4] + a0[l] * b[l];
+        s1[l - k4] = s1[l - k4] + a1[l] * b[l];
+        s2[l - k4] = s2[l - k4] + a2[l] * b[l];
+        s3[l - k4] = s3[l - k4] + a3[l] * b[l];
+    }
+    d[0] = d[1] = d[2] = d[3] = 0.0f;
+    for (r = 0; r < FRUGL_F32_DOT_LANES; r++) {
+        d[0] = d[0] + s0[r];
+        d[1] = d[1] + s1[r];
+        d[2] = d[2] + s2[r];
+        d[3] = d[3] + s3[r];
+    }
+}
+
 /* Columns [lo, hi) of C = alpha * A * B' + beta * C. */
 static inline void frugl_f32_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
@@ -1058,13 +1122,36 @@ static inline void frugl_f32_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi,
     for (j = lo; j < hi; j++) {
         const float *b = g->b + j * g->ldb;
         FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)(ahead * row), sizeof(float) * g->k);
-        for (i = 0; i < g->m; i++) {
+        for (i = 0; i + 4 <= g->m; i += 4) {
+            float d[4];
+            frugl_f32_dot4(g, i, b, d);
+            for (r = 0; r < 4; r++) {
+                float *c = g->c + (ptrdiff_t)(i + r) * g->ldc + j, v = g->alpha * d[r];
+                *c = g->beta != 0.0f ? v + g->beta * *c : v;
+            }
+        }
+        for (; i < g->m; i++) {
             const float *a = g->a + (ptrdiff_t)i * g->lda;
             float *c = g->c + (ptrdiff_t)i * g->ldc + j;
             float acc[FRUGL_F32_DOT_LANES], sum = 0.0f;
             for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
                 acc[r] = 0.0f;
-            for (l = 0; l < k4; l += FRUGL_F32_DOT_LANES)
+            l = 0;
+#if defined(__AVX2__) && FRUGL_F32_DOT_LANES == 16
+            {
+                /* As in frugl_f32_dot4. */
+                __m256 x = _mm256_setzero_ps(), y = x;
+                for (; l < k4; l += 16) {
+                    x = _mm256_add_ps(
+                        x, _mm256_mul_ps(_mm256_loadu_ps(a + l), _mm256_loadu_ps(b + l)));
+                    y = _mm256_add_ps(
+                        y, _mm256_mul_ps(_mm256_loadu_ps(a + l + 8), _mm256_loadu_ps(b + l + 8)));
+                }
+                _mm256_storeu_ps(acc, x);
+                _mm256_storeu_ps(acc + 8, y);
+            }
+#endif
+            for (; l < k4; l += FRUGL_F32_DOT_LANES)
                 for (r = 0; r < FRUGL_F32_DOT_LANES; r++)
                     acc[r] = acc[r] + a[l + r] * b[l + r];
             for (l = k4; l < g->k; l++)
@@ -1276,6 +1363,122 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
     return sum;
 }
 
+/* frugl_bf16_dot for rows i to i + 3 of A and row j of B as stored, in d.
+ * Each value of B widens once for the four rows. Each row keeps its own
+ * partial sums in the order of frugl_bf16_dot, so the bits are the same. */
+static inline void frugl_bf16_dot4(const frugl_gemm *g, int i, int j, float *d)
+{
+    const float *a0 = g->a + (ptrdiff_t)i * g->lda, *a1 = a0 + g->lda;
+    const float *a2 = a1 + g->lda, *a3 = a2 + g->lda;
+    const uint16_t *b = g->bh + (ptrdiff_t)j * g->ldb;
+    float s0[FRUGL_BF16_LANES], s1[FRUGL_BF16_LANES], s2[FRUGL_BF16_LANES], s3[FRUGL_BF16_LANES];
+    int l, r, k4 = g->k / FRUGL_BF16_LANES * FRUGL_BF16_LANES;
+    for (r = 0; r < FRUGL_BF16_LANES; r++)
+        s0[r] = s1[r] = s2[r] = s3[r] = 0.0f;
+    for (l = 0; l < k4; l += FRUGL_BF16_LANES)
+        for (r = 0; r < FRUGL_BF16_LANES; r++) {
+            float w = frugl_bf16_load(b[l + r]);
+            s0[r] = s0[r] + a0[l + r] * w;
+            s1[r] = s1[r] + a1[l + r] * w;
+            s2[r] = s2[r] + a2[l + r] * w;
+            s3[r] = s3[r] + a3[l + r] * w;
+        }
+    for (l = k4; l < g->k; l++) {
+        float w = frugl_bf16_load(b[l]);
+        s0[l - k4] = s0[l - k4] + a0[l] * w;
+        s1[l - k4] = s1[l - k4] + a1[l] * w;
+        s2[l - k4] = s2[l - k4] + a2[l] * w;
+        s3[l - k4] = s3[l - k4] + a3[l] * w;
+    }
+    d[0] = d[1] = d[2] = d[3] = 0.0f;
+    for (r = 0; r < FRUGL_BF16_LANES; r++) {
+        d[0] = d[0] + s0[r];
+        d[1] = d[1] + s1[r];
+        d[2] = d[2] + s2[r];
+        d[3] = d[3] + s3[r];
+    }
+}
+
+/* frugl_q_dot for rows i to i + 3 of A and row j of B as stored, in d.
+ * The codes of a block widen once for the four rows. Each row keeps its
+ * own partial sums in the order of frugl_q_dot, so the bits are the
+ * same. */
+static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
+{
+    enum { H = FRUGL_QBLOCK / 2 };
+    const float *a[4];
+    float acc[4][H];
+    ptrdiff_t b0 = (ptrdiff_t)j * g->ldb;
+    const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
+    int l = 0, r, t;
+    for (t = 0; t < 4; t++)
+        a[t] = g->a + (ptrdiff_t)(i + t) * g->lda;
+    for (t = 0; t < 4; t++)
+        for (r = 0; r < H; r++)
+            acc[t][r] = 0.0f;
+#if defined(__AVX2__) && FRUGL_QBLOCK == 32
+    if (!g->q4) {
+        const int8_t *q = (const int8_t *)g->bq + b0;
+        __m256 lo[4], hi[4];
+        for (t = 0; t < 4; t++)
+            lo[t] = hi[t] = _mm256_setzero_ps();
+        for (; l + 32 <= g->k; l += 32, q += 32) {
+            __m256 scale = _mm256_set1_ps(frugl_bf16_load(*s++));
+            __m256 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
+            __m256 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
+            for (t = 0; t < 4; t++) {
+                const float *x = a[t] + l;
+                __m256 p0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(x), w0),
+                                          _mm256_mul_ps(_mm256_loadu_ps(x + 16), w2));
+                __m256 p1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(x + 8), w1),
+                                          _mm256_mul_ps(_mm256_loadu_ps(x + 24), w3));
+                lo[t] = _mm256_add_ps(lo[t], _mm256_mul_ps(p0, scale));
+                hi[t] = _mm256_add_ps(hi[t], _mm256_mul_ps(p1, scale));
+            }
+        }
+        for (t = 0; t < 4; t++) {
+            _mm256_storeu_ps(acc[t], lo[t]);
+            _mm256_storeu_ps(acc[t] + 8, hi[t]);
+        }
+    }
+#endif
+    for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK) {
+        float w[FRUGL_QBLOCK], scale = frugl_bf16_load(*s++);
+        if (g->q4) {
+            const uint8_t *q = g->bq + (b0 + l) / 2;
+            for (r = 0; r < H; r++) {
+                w[r] = (float)((q[r] & 15) - 8);
+                w[r + H] = (float)((q[r] >> 4) - 8);
+            }
+        } else {
+            const int8_t *q = (const int8_t *)g->bq + b0 + l;
+            int32_t c[FRUGL_QBLOCK];
+            for (r = 0; r < FRUGL_QBLOCK; r++)
+                c[r] = q[r];
+            for (r = 0; r < FRUGL_QBLOCK; r++)
+                w[r] = (float)c[r];
+        }
+        for (t = 0; t < 4; t++) {
+            const float *x = a[t] + l;
+            float p[H];
+            for (r = 0; r < H; r++)
+                p[r] = x[r] * w[r] + x[r + H] * w[r + H];
+            for (r = 0; r < H; r++)
+                acc[t][r] = acc[t][r] + p[r] * scale;
+        }
+    }
+    for (; l < g->k; l++) {
+        float w = frugl_gemm_b(g, b0 + l);
+        for (t = 0; t < 4; t++)
+            acc[t][l % H] = acc[t][l % H] + a[t][l] * w;
+    }
+    for (t = 0; t < 4; t++) {
+        d[t] = 0.0f;
+        for (r = 0; r < H; r++)
+            d[t] = d[t] + acc[t][r];
+    }
+}
+
 /* Columns [lo, hi) of C, as dot products. */
 static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
@@ -1291,7 +1494,19 @@ static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi
     for (j = lo; j < hi; j++) {
         if (g->tb)
             FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)((j + ahead) * row), used);
-        for (i = 0; i < g->m; i++) {
+        for (i = 0; !g->ta && g->tb && i + 4 <= g->m; i += 4) {
+            float d[4];
+            int r;
+            if (g->bq)
+                frugl_q_dot4(g, i, (int)j, d);
+            else
+                frugl_bf16_dot4(g, i, (int)j, d);
+            for (r = 0; r < 4; r++) {
+                float *c = g->c + (ptrdiff_t)(i + r) * g->ldc + j, v = g->alpha * d[r];
+                *c = g->beta != 0.0f ? v + g->beta * *c : v;
+            }
+        }
+        for (; i < g->m; i++) {
             float *c = g->c + (ptrdiff_t)i * g->ldc + j;
             float d = g->bq ? frugl_q_dot(g, i, (int)j) : frugl_bf16_dot(g, i, (int)j);
             float v = g->alpha * d;
