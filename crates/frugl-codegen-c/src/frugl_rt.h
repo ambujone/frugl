@@ -312,8 +312,11 @@ FRUGL_FN float frugl_float(uint32_t u)
  * r^7. Two factors make 2^k, so that neither overflows where the result is
  * finite and a subnormal result is rounded once. The clamp keeps k in
  * range: below -104 the result is 0 and above 89 it is infinity. It also
- * takes a NaN out of the arithmetic, which the last line puts back. */
-#if defined(__x86_64__) && defined(__linux__) && !defined(__CUDACC__)
+ * takes a NaN out of the arithmetic, which the last line puts back.
+ *
+ * Android defines __linux__ too, but it is another system to the interpreter,
+ * which calls the system's exp there. */
+#if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__) && !defined(__CUDACC__)
 FRUGL_FN float frugl_expf(float x)
 {
     float z = x > -104.0f ? x : -104.0f;
