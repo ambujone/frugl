@@ -15,6 +15,7 @@ examples=$(dirname "$here")
 frugl=${FRUGL:-frugl}
 
 # The agent works on its own copy of the baseline, the rules and the data.
+# The rules fix the bytes of the data by their sha256.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/research" "$work/tiny"

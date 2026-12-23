@@ -58,10 +58,19 @@ impl Dir {
         self.write("p.frugl", &BASELINE.replace(from, to))
     }
 
-    /// Empties the training text, so that a run that reads it fails. A
-    /// refusal that still comes was made before any data was read.
+    /// Empties the training text and drops its hash from the rules, so that
+    /// a run that reads it fails. A refusal that still comes was made before
+    /// any data was read.
     fn no_data(&self) {
         std::fs::write(self.0.join("tiny/rhymes.txt"), "").unwrap();
+        let rules = std::fs::read_to_string(self.rules()).unwrap();
+        let rules: Vec<&str> = (rules.lines())
+            .map(|l| match l.starts_with("train ") {
+                true => l.rsplit_once(' ').unwrap().0,
+                false => l,
+            })
+            .collect();
+        std::fs::write(self.rules(), rules.join("\n")).unwrap();
     }
 
     fn rules(&self) -> String {
@@ -195,6 +204,18 @@ fn a_model_that_reads_only_the_first_target_is_refused() {
         "m.wte[idx] + m.wpe[0:T] + m.wte[idx[:, 1:2]]",
     );
     d.refused(&p, &[], "a peek at the answers");
+}
+
+#[test]
+fn changed_data_is_refused() {
+    let d = Dir::new("bytes");
+    // The val text added to the training text.
+    let val = std::fs::read_to_string(d.0.join("tiny/rhymes_val.txt")).unwrap();
+    let train = d.0.join("tiny/rhymes.txt");
+    let text = std::fs::read_to_string(&train).unwrap();
+    std::fs::write(&train, text + &val).unwrap();
+    let err = d.refused(&d.program("", ""), &[], "changed data");
+    assert!(err.contains("rhymes.txt has sha256 "), "{err}");
 }
 
 #[test]

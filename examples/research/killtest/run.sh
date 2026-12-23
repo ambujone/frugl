@@ -49,9 +49,9 @@ frugl)
   # The rules of the arm in $1 with seed $2, with the files of $1. They stay
   # outside the folder that the agent edits.
   rules_of() {
-    sed -e "s#^train .*#train    $1/tiny/rhymes.txt#" \
-      -e "s#^val .*#val      $1/tiny/rhymes_val.txt#" \
-      -e "s#^test .*#test     $1/research/test.txt#" \
+    sed -e "s#^train *[^ ]*#train    $1/tiny/rhymes.txt#" \
+      -e "s#^val *[^ ]*#val      $1/tiny/rhymes_val.txt#" \
+      -e "s#^test *[^ ]*#test     $1/research/test.txt#" \
       -e "s/^seed .*/seed     $2/" "$research/rules.txt"
   }
   rules_of "$root" 0 >"$out/rules.txt"
