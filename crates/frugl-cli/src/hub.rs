@@ -59,6 +59,9 @@ pub enum Need {
     /// The weights and the tokenizer that `frugl score --choices` reads,
     /// also of a base model without a chat template.
     Text,
+    /// What `frugl download` gets: as `Model`, but a base model may lack the
+    /// chat template.
+    All,
 }
 
 /// Why a model did not come from Hugging Face, with the message of the
@@ -71,6 +74,8 @@ pub enum Miss {
     Locked(String),
     /// Hugging Face did not answer.
     Offline(String),
+    /// frugl did not ask, as there is no curl.
+    NotAsked(String),
     Other(String),
 }
 
@@ -83,7 +88,11 @@ impl From<String> for Miss {
 impl From<Miss> for String {
     fn from(m: Miss) -> String {
         match m {
-            Miss::Unknown(e) | Miss::Locked(e) | Miss::Offline(e) | Miss::Other(e) => e,
+            Miss::Unknown(e)
+            | Miss::Locked(e)
+            | Miss::Offline(e)
+            | Miss::NotAsked(e)
+            | Miss::Other(e) => e,
         }
     }
 }
@@ -137,17 +146,18 @@ pub fn local_checked(
     };
     match need {
         Need::Config => utf8(dir.join("config.json")),
-        Need::Model | Need::Text => utf8(dir),
+        Need::Model | Need::Text | Need::All => utf8(dir),
     }
 }
 
 /// `frugl download MODEL`: downloads the model's files unless they are in
-/// the cache and prints their directory.
+/// the cache and prints their directory. A base model without a chat
+/// template is fine, as `frugl new` and `frugl score --choices` take one.
 pub fn download(path: &str, args: &[String]) -> Result<(), String> {
     if let Some(a) = args.first() {
         return Err(crate::help::unknown_option("download", a));
     }
-    println!("{}", local(path, Need::Model)?);
+    println!("{}", local(path, Need::All)?);
     Ok(())
 }
 
@@ -265,21 +275,43 @@ fn model_dir(cache: &Path, id: &str) -> PathBuf {
 /// Whether `dir` has every file that `need` reads. Only a whole file has
 /// its own name, so this needs no network.
 fn complete(dir: &Path, need: Need) -> bool {
+    missing(dir, need).is_empty()
+}
+
+/// The files that `need` reads and `dir` lacks.
+fn missing(dir: &Path, need: Need) -> Vec<String> {
     let has = |f: &str| dir.join(f).is_file();
+    let mut files = Vec::new();
     if !has("config.json") {
-        return false;
+        files.push("config.json".to_string());
     }
     if need == Need::Config {
-        return true;
+        return files;
+    }
+    if !has(TOKENIZER) {
+        files.push(TOKENIZER.into());
+    }
+    let template = has("tokenizer_config.json") || has("chat_template.jinja");
+    if need != Need::Text && !template {
+        files.push("tokenizer_config.json or chat_template.jinja".into());
     }
     let split = || {
-        let files = std::fs::read(dir.join(INDEX)).ok()?;
-        let files = frugl_train::safetensors::index_files(&files).ok()?;
-        Some(files.iter().all(|f| has(f)))
+        let index = std::fs::read(dir.join(INDEX)).ok()?;
+        frugl_train::safetensors::index_files(&index).ok()
     };
-    (has(WEIGHTS) || split() == Some(true))
-        && has("tokenizer.json")
-        && (need == Need::Text || has("tokenizer_config.json") || has("chat_template.jinja"))
+    if !has(WEIGHTS) {
+        // The parts of split weights are named after WEIGHTS.
+        let part = |e: std::fs::DirEntry| e.file_name().to_string_lossy().starts_with("model-");
+        let parts = || std::fs::read_dir(dir).is_ok_and(|all| all.flatten().any(part));
+        let weights = split().unwrap_or_else(|| {
+            vec![match parts() {
+                true => INDEX.into(),
+                false => WEIGHTS.into(),
+            }]
+        });
+        files.extend(weights.into_iter().filter(|f| !has(f)));
+    }
+    files
 }
 
 /// Downloads the files of model `id` that `need` reads to `dir`, skipping
@@ -291,7 +323,10 @@ fn fetch(
     fits: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let hub = Hub::from_env();
-    let latest = hub.repo(id)?;
+    let latest = hub.repo(id).map_err(|m| match m {
+        Miss::Offline(e) | Miss::NotAsked(e) => format!("{e}.\n{}", copy_hint(id, dir, need)),
+        m => m.into(),
+    })?;
     plan(id, &latest, need)?;
     frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
     let _lock = lock(dir, id)?;
@@ -303,7 +338,7 @@ fn fetch(
     let (files, split) = plan(id, repo, need)?;
     match need {
         Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
-        Need::Model | Need::Text => eprintln!(
+        Need::Model | Need::Text | Need::All => eprintln!(
             "Downloading {id} to {}. If it stops, run the same command again to resume.",
             dir.display()
         ),
@@ -320,6 +355,23 @@ fn fetch(
         hub.download(id, repo, f, dir)?;
     }
     Ok(())
+}
+
+/// How to get model `id` to `dir` on a computer without internet. The files
+/// of Hugging Face's library are links, which a plain copy does not follow.
+pub fn copy_hint(id: &str, dir: &Path, need: Need) -> String {
+    let lacks = missing(dir, need);
+    let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
+    let links = match cfg!(windows) {
+        true => "",
+        false => ". Copy with `cp -RL`, as some can be links",
+    };
+    format!(
+        "{} lacks {}. Without internet: run `frugl download {id}` on a computer that has it and \
+         copy all files of the folder that it prints to this one{links}",
+        dir.display(),
+        crate::list(&lacks)
+    )
 }
 
 /// The files with the weights of model `id`. Their index is in `dir`
@@ -355,7 +407,7 @@ fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
 }
 
 /// Refuses the model in `dir` before its weights download if frugl cannot
-/// run it or, for `Need::Model`, does not know its chat template.
+/// run it or, unless `need` is `Text`, does not know its chat template.
 fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
     let config = dir.join("config.json");
     let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
@@ -370,7 +422,8 @@ fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
     frugl_train::hf_program(&bytes, &new).map_err(|e| format!("{}: {e}", config.display()))?;
     let path = dir.join("tokenizer.json");
     let tk = frugl_train::Tokenizer::read(&path)?;
-    if need == Need::Text {
+    let base = || frugl_train::template_text(&path) == Ok(None);
+    if need == Need::Text || need == Need::All && base() {
         return Ok(());
     }
     frugl_train::Template::find(&path, &tk)
@@ -588,7 +641,7 @@ impl Hub {
     /// goes in through stdin, so it is not in the command line that other
     /// users can see, and curl sends it only to the endpoint, not to the
     /// hosts it is redirected to.
-    fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, String> {
+    fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, Miss> {
         let mut c = Command::new("curl");
         // Without --globoff a file name with [1-9] or {a,b} is many URLs.
         c.args(["--location", "--silent", "--show-error", "--globoff"])
@@ -605,12 +658,12 @@ impl Hub {
             c.stdin(Stdio::null());
         }
         let mut child = c.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
+            std::io::ErrorKind::NotFound => Miss::NotAsked(
                 "frugl downloads models with curl, which is not installed. Install curl and \
                  run this again"
-                    .to_string()
-            }
-            _ => format!("curl: {}", frugl_train::io_message(&e)),
+                    .into(),
+            ),
+            _ => Miss::Other(format!("curl: {}", frugl_train::io_message(&e))),
         })?;
         if let Some(t) = &self.token {
             let t = t.value.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1178,6 +1231,11 @@ mod tests {
         assert!(!complete(&dir, Need::Model));
         // A base model has all that a score of choices reads.
         assert!(complete(&dir, Need::Text));
+        // Parts without their index lack that and not a whole file.
+        std::fs::remove_file(dir.join(INDEX)).unwrap();
+        assert_eq!(missing(&dir, Need::Text), [WEIGHTS]);
+        put("model-00001-of-00002.safetensors", "");
+        assert_eq!(missing(&dir, Need::Text), [INDEX]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
