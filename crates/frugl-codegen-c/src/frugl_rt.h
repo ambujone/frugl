@@ -144,6 +144,26 @@ void bli_thread_set_num_threads(ptrdiff_t n);
 #include <Accelerate/Accelerate.h>
 #endif
 
+/* Asks for the cache lines of the n bytes at p ahead of their use. The
+ * dot products of a sampler's step read each row of the weights once,
+ * and a CPU that does not see that far ahead waits for each row. An
+ * address past the weights asks for nothing. */
+#if defined(__GNUC__)
+#define FRUGL_PREFETCH(p, n)                                                                 \
+    do {                                                                                     \
+        uintptr_t at_ = (uintptr_t)(p), end_ = at_ + (uintptr_t)(n);                         \
+        for (; at_ < end_; at_ += 64)                                                        \
+            __builtin_prefetch((const void *)at_);                                           \
+    } while (0)
+#else
+#define FRUGL_PREFETCH(p, n) ((void)0)
+#endif
+
+/* How many rows of `bytes` bytes ahead a dot product asks for: the first
+ * row that starts at least FRUGL_AHEAD bytes on. */
+#define FRUGL_AHEAD 1024
+#define FRUGL_ROWS_AHEAD(bytes) ((FRUGL_AHEAD + (bytes) - 1) / ((bytes) > 0 ? (bytes) : 1))
+
 /* The helpers that kernels call. A backend whose kernels run on another
  * device, such as CUDA, defines FRUGL_FN before it includes this header. */
 #if !defined(FRUGL_FN)
@@ -1030,10 +1050,11 @@ static inline void frugl_f32_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi,
 {
     const frugl_gemm *g = (const frugl_gemm *)args;
     int k4 = g->k / FRUGL_F32_DOT_LANES * FRUGL_F32_DOT_LANES, i, l, r;
-    ptrdiff_t j;
+    ptrdiff_t row = (ptrdiff_t)sizeof(float) * g->ldb, ahead = FRUGL_ROWS_AHEAD(row), j;
     (void)status;
     for (j = lo; j < hi; j++) {
         const float *b = g->b + j * g->ldb;
+        FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)(ahead * row), sizeof(float) * g->k);
         for (i = 0; i < g->m; i++) {
             const float *a = g->a + (ptrdiff_t)i * g->lda;
             float *c = g->c + (ptrdiff_t)i * g->ldc + j;
@@ -1225,16 +1246,24 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
 static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
     const frugl_gemm *g = (const frugl_gemm *)args;
-    ptrdiff_t j;
+    /* The rows of a transposed B as stored: bf16 values, or the codes of
+     * q8 or q4. The scales of a row are few. */
+    const uint8_t *b = g->bq ? g->bq : (const uint8_t *)g->bh;
+    ptrdiff_t row = g->bq ? (g->q4 ? g->ldb / 2 : g->ldb) : 2 * (ptrdiff_t)g->ldb;
+    ptrdiff_t used = g->bq ? (g->q4 ? g->k / 2 : g->k) : 2 * (ptrdiff_t)g->k;
+    ptrdiff_t ahead = FRUGL_ROWS_AHEAD(row), j;
     int i;
     (void)status;
-    for (j = lo; j < hi; j++)
+    for (j = lo; j < hi; j++) {
+        if (g->tb)
+            FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)((j + ahead) * row), used);
         for (i = 0; i < g->m; i++) {
             float *c = g->c + (ptrdiff_t)i * g->ldc + j;
             float d = g->bq ? frugl_q_dot(g, i, (int)j) : frugl_bf16_dot(g, i, (int)j);
             float v = g->alpha * d;
             *c = g->beta != 0.0f ? v + g->beta * *c : v;
         }
+    }
 }
 
 #if defined(FRUGL_GEMM_BLAS)
