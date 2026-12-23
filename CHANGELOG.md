@@ -8,6 +8,7 @@ User-visible changes in each release. A pull request that changes what users see
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
 - Stop a LoRA fine-tune and go on later from a small file: `--save my.ck` now leaves out the frozen weights, so a checkpoint of SmolLM2-135M takes 59 MB in place of 597 MB. Keep the model file that the run started from. Checkpoints of older versions still load. frugl 0.5.13 cannot read the new ones. The [guide](docs/guide.md#save-only-what-trained) shows how.
 - To start another program from a LoRA checkpoint, write the whole model first with `frugl export PROGRAM --load my.ck -o whole.safetensors`.
+- On x86-64 Linux `exp` is now frugl's own function on a CPU, so results that use it differ from 0.5.13 in their last digits. The compiler can run more loops of a training step several values at once.
 - Training a model with `conv2d`, such as one that learns from photos, takes less time a step on a Linux CPU.
 - Update if you train on Linux with GCC 13 and a CPU that has AVX-512: a param that both branches of a `where` read could lose part of its gradient under a `--budget`.
 - `x ** 2` and `x ** -1` give the same bits in C and in the interpreter.
