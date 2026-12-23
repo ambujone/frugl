@@ -305,6 +305,31 @@ fn is_int(p: &FnParam) -> bool {
 /// in order. A list in the braces, such as `{0..3,4..7}`, gives the index
 /// in the name for each index of the axis.
 pub fn tensor_names(from: &str, shape: &[usize]) -> Result<(Vec<String>, Vec<usize>), String> {
+    let (parts, rest) = name_parts(from, shape)?;
+    let mut names = vec![String::new()];
+    let n = parts.len();
+    for (part, runs) in parts {
+        let indices: Vec<usize> = runs.into_iter().flatten().collect();
+        names = (names.iter())
+            .flat_map(|name| indices.iter().map(move |i| format!("{name}{part}{i}")))
+            .collect();
+    }
+    for name in &mut names {
+        name.push_str(rest);
+    }
+    Ok((names, shape[n..].to_vec()))
+}
+
+/// The indices in the name of a tensor along one axis.
+type Runs = Vec<std::ops::Range<usize>>;
+
+/// The text before each `{}` of a tensor name with the indices that it
+/// stands for and the text after the last one.
+type Parts<'n> = (Vec<(&'n str, Runs)>, &'n str);
+
+/// The parts of the tensor name `from`. A size that is half typed can stand
+/// for billions of names, which this does not write out.
+fn name_parts<'n>(from: &'n str, shape: &[usize]) -> Result<Parts<'n>, String> {
     let bad = || {
         "a tensor name is not empty and has no brace but those of `{}` and of lists of indices, \
          such as `{0..3,4..7}`"
@@ -320,7 +345,7 @@ pub fn tensor_names(from: &str, shape: &[usize]) -> Result<(Vec<String>, Vec<usi
             "each `{{}}` is the index of one of the first axes and this param has {rank} {axes}"
         ));
     }
-    let mut names = vec![String::new()];
+    let mut parts = Vec::new();
     let mut rest = from;
     for (axis, &d) in shape[..n].iter().enumerate() {
         let (part, after) = rest.split_once('{').ok_or_else(bad)?;
@@ -336,24 +361,18 @@ pub fn tensor_names(from: &str, shape: &[usize]) -> Result<(Vec<String>, Vec<usi
                 "`{{{list}}}` lists {listed} indices and axis {axis} of this param has {d}"
             ));
         }
-        let indices: Vec<usize> = runs.into_iter().flatten().collect();
-        names = (names.iter())
-            .flat_map(|name| indices.iter().map(move |i| format!("{name}{part}{i}")))
-            .collect();
+        parts.push((part, runs));
         rest = after;
     }
-    if rest.contains(['{', '}']) {
-        return Err(bad());
+    match rest.contains(['{', '}']) {
+        true => Err(bad()),
+        false => Ok((parts, rest)),
     }
-    for name in &mut names {
-        name.push_str(rest);
-    }
-    Ok((names, shape[n..].to_vec()))
 }
 
 /// The runs of indices of a list such as `0..3,5`, or `None` if it is not
 /// one.
-fn indices(list: &str) -> Option<Vec<std::ops::Range<usize>>> {
+fn indices(list: &str) -> Option<Runs> {
     let run = |item: &str| match item.split_once("..") {
         Some((a, b)) => Some(a.parse().ok()?..b.parse().ok()?),
         None => item.parse().ok().map(|i: usize| i..i + 1),
@@ -475,12 +494,7 @@ fn model(cx: &Ctx, m: &ModelDecl) -> Result<Vec<(TensorType, Init)>, Diagnostic>
             lw.note(p.name.span, &Val::Tensor(n));
         }
         if let Some((from, span)) = &p.from {
-            // A size that is half typed can stand for billions of names.
-            let axes = ty.shape.iter().take(from.matches('{').count());
-            let names = axes.fold(1, |n: usize, d| n.saturating_mul(*d));
-            if cx.watch.is_none() || names <= 1 << 16 {
-                tensor_names(from, &ty.shape).map_err(|e| Diagnostic::new(*span, e))?;
-            }
+            name_parts(from, &ty.shape).map_err(|e| Diagnostic::new(*span, e))?;
         }
         if let ExprKind::Call(f, args) = &p.init.kind
             && f.name == "normal"

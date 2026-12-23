@@ -126,6 +126,15 @@ fn the_errors_are_those_of_the_compiler() {
     assert!(wrong > 100, "{wrong}");
 }
 
+/// A name that stands for many tensors is checked as any other.
+#[test]
+fn a_brace_too_many_in_a_tensor_name_is_an_error() {
+    let src = "const A = 1000000; model M { param w: f32[A, A, 2] = ones from \"l.{}.w{\"; }";
+    assert_eq!(messages(src).len(), 1);
+    assert!(messages(src)[0].starts_with("a tensor name is not empty"));
+    assert!(messages(&src.replace("w{", "w{}")).is_empty());
+}
+
 /// Every `let` of the examples in code that the loss reaches has a shape.
 #[test]
 fn every_let_of_the_examples_has_a_value() {
