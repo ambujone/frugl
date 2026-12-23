@@ -6,3 +6,4 @@ __pycache__
 /examples/web/words.js
 /examples/web/words.wasm
 /examples/cnn/*.txt
+/examples/cifar/*.txt
