@@ -25,10 +25,13 @@
 //! `FRUGL_BLESS=1` computes the stored values again.
 //!
 //! At a tie `max` and `min` give half of the gradient to each operand and a
-//! reduction to the maximum shares it evenly, as in PyTorch. The inputs leave
-//! out points without a derivative where frugl has a value of its own: `sqrt`
-//! at 0, whose slope it takes as 0, a division by 0 and a reduction of only
-//! NaN.
+//! reduction to the maximum shares it evenly, as in PyTorch. The elementwise
+//! ops also meet zeros, NaN and infinities. Three infinite slopes differ from
+//! PyTorch's: the one of `sqrt` at 0, which frugl takes as 0, the one of
+//! `rsqrt` at -0, whose sign frugl takes from the zero,
+//! and the second derivative of a division by 0, where PyTorch adds two
+//! infinities to NaN. A reduction with a NaN has no cases: frugl leaves
+//! the NaN out and `amax` returns it.
 
 use frugl_autodiff::{hvp, vjp};
 use frugl_interp::{Env, Tensor, eval_nodes};
@@ -94,13 +97,11 @@ enum Values {
     Within(f64, f64),
     /// Multiples of a half in the range, which are often equal.
     Round(f64, f64),
-    /// Any number of the range but 0.
-    NotZero(f64, f64),
     /// An index below the size.
     Index(usize),
     /// Any number of the range, and now and then -inf.
     Logits(f64, f64),
-    /// Any number of the range, and now and then NaN.
+    /// Any number of the range, and now and then NaN or an infinity.
     Gaps(f64, f64),
 }
 
@@ -169,7 +170,6 @@ impl Gen {
             Values::Index(m) => return (0..n).map(|_| self.rng.pick(m) as f64).collect(),
             Values::Within(lo, hi)
             | Values::Round(lo, hi)
-            | Values::NotZero(lo, hi)
             | Values::Logits(lo, hi)
             | Values::Gaps(lo, hi) => (lo, hi),
         };
@@ -187,8 +187,9 @@ impl Gen {
             let special = matches!(v, Values::Logits(..) | Values::Gaps(..)) && self.rng.one_in(8);
             match v {
                 Values::Logits(..) if special => f64::NEG_INFINITY,
-                Values::Gaps(..) if special => f64::NAN,
-                Values::NotZero(..) if x == 0.0 => hi,
+                Values::Gaps(..) if special => {
+                    self.rng.of(&[f64::NAN, f64::INFINITY, -f64::INFINITY])
+                }
                 _ => x.max(lo),
             }
         };
@@ -203,9 +204,8 @@ impl Gen {
             "neg" | "abs" | "sin" | "cos" | "tanh" | "exp" | "log" | "sqrt" | "rsqrt" | "recip" => {
                 let s = self.shape(0, 4);
                 let range = match kind {
-                    "sqrt" => NotZero(0.0, 4.0),
-                    "log" | "rsqrt" => Within(0.0, 4.0),
-                    _ => Within(-6.0, 6.0),
+                    "sqrt" | "log" | "rsqrt" => Gaps(-0.5, 4.0),
+                    _ => Gaps(-6.0, 6.0),
                 };
                 self.input("x", &s, range);
                 self.node("y", kind, "%x", &s);
@@ -213,10 +213,8 @@ impl Gen {
             "add" | "sub" | "mul" | "div" | "max" | "min" | "pow" => {
                 let s = self.shape(0, 4);
                 let (x, z) = match kind {
-                    "div" => (any, NotZero(-2.0, 2.0)),
-                    "max" | "min" => (Gaps(-2.0, 2.0), Gaps(-2.0, 2.0)),
-                    "pow" => (Within(-2.0, 3.0), Within(-3.0, 3.0)),
-                    _ => (any, any),
+                    "pow" => (Gaps(-2.0, 3.0), Gaps(-3.0, 3.0)),
+                    _ => (Gaps(-2.0, 2.0), Gaps(-2.0, 2.0)),
                 };
                 self.input("a", &s, x);
                 // Both args can be one node, whose gradient is then a sum.
@@ -232,21 +230,20 @@ impl Gen {
                 let p = self
                     .rng
                     .of(&[-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 2.5]);
-                let lo = if p == f64::round(p) { -2.0 } else { 0.0 };
-                self.input("x", &s, Within(lo, 2.0));
+                self.input("x", &s, Gaps(-2.0, 2.0));
                 self.node("p", "const", &format!("{p:?}"), &s);
                 self.node("y", "pow", "%x, %p", &s);
             }
             "where" => {
                 let s = self.shape(0, 4);
-                self.input("a", &s, any);
-                self.input("b", &s, any);
+                self.input("a", &s, Gaps(-2.0, 2.0));
+                self.input("b", &s, Gaps(-2.0, 2.0));
                 self.typed("c", "lt", "%a, %b", "bool", &s);
                 self.node("y", "where", "%c, %a, %b", &s);
             }
             "cast" => {
                 let s = self.shape(0, 4);
-                self.input("x", &s, any);
+                self.input("x", &s, Gaps(-2.0, 2.0));
                 let to = self.rng.of(&["bf16", "f16"]);
                 self.typed("c", "cast", "%x", to, &s);
                 self.node("y", "cast", "%c", &s);
@@ -514,7 +511,14 @@ fn generate(kind: &'static str, seed: u64, most: usize) -> Case {
         let ty = format!("{}{}", if index { "i32" } else { "f32" }, list(shape));
         writeln!(graph, "input {name}: {ty}").unwrap();
         writeln!(nodes, "%{name} = input({name}) : {ty}").unwrap();
-        values.push((name.clone(), g.values(elems(shape), *v)));
+        let mut vals = g.values(elems(shape), *v);
+        // See the module docs for both.
+        match kind {
+            "rsqrt" => vals.iter_mut().for_each(|x| *x += 0.0),
+            "sqrt" => vals.iter_mut().for_each(|x| *x += f64::from(*x == 0.0)),
+            _ => {}
+        }
+        values.push((name.clone(), vals));
         if !index {
             let vector = g.values(elems(shape), Values::Within(-1.0, 1.0));
             values.push((format!("v.{name}"), vector));
@@ -628,7 +632,9 @@ impl Case {
             let most = want.iter().filter(|w| w.is_finite());
             let lost = 1e-12 * most.fold(1.0, |m: f64, w| m.max(w.abs()));
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                let same = g == w || (g.is_nan() && w.is_nan());
+                // The second derivative of a division by 0, see the module docs.
+                let pole = self.kind == "div" && name.starts_with("h.") && g.is_infinite();
+                let same = g == w || (w.is_nan() && (g.is_nan() || pole));
                 if !same
                     && (g - w).abs().partial_cmp(&(1e-9 * w.abs() + lost))
                         != Some(std::cmp::Ordering::Less)
