@@ -725,8 +725,8 @@ with these lines. The optimizer takes 13 lines.
 - The compiler lowers the body for each type of param that the optimizer
   updates. In the body `M` and `N` are compile-time integers, so
   `1.0 * M / N` is a number and `sqrt(max(1.0, 1.0 * M / N))` is folded.
-- The body may use what a function body may: `@`, `.T`, the reductions,
-  `reshape`, `permute` and loops of a fixed count.
+- The body may use `@`, `.T`, the reductions, `reshape`, `permute` and
+  loops of a fixed count.
 - A stacked param such as `qkv_w: f32[L, 3*C, C]` that the model reads one
   layer at a time as `m.qkv_w[l]` is [split](#what-the-planner-sees) into one
   param for each layer. The step then sees one layer, `f32[3*C, C]`.
