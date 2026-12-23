@@ -2688,7 +2688,10 @@ program only when the program computes what transformers computes.
 Otherwise it stops and names the config field it cannot follow: a
 `rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
 context, an activation other than SiLU and extra biases. It also refuses
-other architectures. `Gemma3ForCausalLM` gets a program of its own,
+other architectures and sizes far above those of any model: more than 1,024
+layers, heads, experts or numbers in a head (`head_dim`), a `hidden_size`
+above 1,048,576, an `intermediate_size` above 4,194,304 or a `vocab_size`
+above 4,294,967,296. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
 E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
 [Gemma 4 E4B](#gemma-4-e4b),
