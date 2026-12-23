@@ -50,6 +50,31 @@ train small {
 }
 ";
 
+/// The gradient of a picture that is too wide for the convolution's own kernel.
+/// It runs as GEMMs on memory that the convolution has, and both ask for the one
+/// block of the page.
+const WIDE: &str = "
+const V = 13; const T = 9; const B = 1; const W = 140000;
+model Wide {
+  param picture: f32[1, 1, 1, W] = normal(0.5);
+  param filter: f32[1, 1, 1, 9] = normal(0.5);
+  param shift: f32[1] = zeros;
+  param next: f32[V, V] = normal(0.1);
+}
+fn forward(m: Wide, idx: i32[B, T]) -> f32[B, T, V] {
+  let y = tanh(conv2d(m.picture, m.filter, m.shift));
+  return y.reshape(W - 8)[0:T * V].reshape(B, T, V) + m.next[idx];
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - g / sqrt(t) * lr; } }
+train wide {
+  model Wide;
+  data train = tokens(\"small.txt\", B, T);
+  loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 0.5);
+  steps 100;
+}
+";
+
 const SOFTMAX: &str = "softmax(causal_mask(s), -1)";
 /// Causal too, but frugl makes no model of one row from it.
 const SUMS: &str = "(0.1 * exp(causal_mask(s)))";
@@ -328,6 +353,25 @@ fn the_browser_and_the_native_step_agree() {
     let about = "\"batch\": 8, \"lr\": 3e-3, \"masked\": false, \"dropout\": false";
     let web = check(&dir.0, "tiny", "other", about);
     let Some((losses, tensors)) = native(&dir.0, TINY.as_ref(), "tiny", &[]) else {
+        return;
+    };
+    let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
+    compare((&web, &saved), (&losses, &tensors));
+}
+
+/// So do they for a convolution that shares the page's memory with its GEMMs.
+#[test]
+fn the_browser_and_the_native_step_agree_on_a_wide_picture() {
+    let dir = temp_dir();
+    let (wide, other) = (dir.0.join("wide.frugl"), dir.0.join("other.frugl"));
+    std::fs::write(&wide, WIDE).unwrap();
+    std::fs::write(&other, small(SOFTMAX, "0.0", MEAN)).unwrap();
+    if !built(&wide, &dir.0) || !built(&other, &dir.0) {
+        return;
+    }
+    let about = "\"batch\": 1, \"lr\": 0.5, \"masked\": false, \"dropout\": false";
+    let web = check(&dir.0, "wide", "other", about);
+    let Some((losses, tensors)) = native(&dir.0, &wide, "wide", &[]) else {
         return;
     };
     let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
