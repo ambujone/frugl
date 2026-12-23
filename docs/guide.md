@@ -357,9 +357,9 @@ the line for the terminal passes it on. On Windows the lines are for PowerShell.
 [`frugl export --gguf --modelfile`](#use-your-model-in-ollama) does. If Ollama runs
 on this computer it also gets the model under that name. Ollama keeps a copy of its
 own. If Ollama is missing or not running the page says so and shows the lines to run
-later. frugl does not install Ollama and sends the model nowhere. This works for Llama
-and Qwen3 models. For the others, such as Qwen3.5, the page says before you train that
-they cannot go to Ollama.
+later. frugl does not install Ollama and sends the model nowhere. This works for Llama,
+Qwen2.5, Qwen3 and Gemma 3 text models. For the others, such as Qwen3.5, the page says
+before you train that they cannot go to Ollama.
 
 A run reads twice as many examples as it learns from, picked at random, in at
 least 60 and at most 1,500 steps of 4. `--steps` sets another number.
@@ -2778,7 +2778,7 @@ every chat that has none. For Gemma 3 it goes in the first message of the user,
 as in the model's own template. With only a `FROM` line Ollama picks the format
 itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2
-today's date. The Modelfile has no format for tools.
+today's date.
 
 Models without a fine-tune gave these greedy replies of up to 40 tokens, with a
 context of 1024 tokens. The pirate chats are most of the prompts. In each reply
@@ -2826,7 +2826,7 @@ up to 3000 tokens. `--check my.jsonl` asks your own, in the format of
 tells how many prompts were left out because the program's context has no room
 for 40 more tokens after them.
 
-Checked with build 13209 of llama.cpp only, from conda-forge on Linux. To run
+Checked with build 13209 of llama.cpp on Linux. To run
 the check on models that you downloaded, or on SmolLM2 with five faults put
 into its file on purpose, use:
 
