@@ -1157,6 +1157,34 @@ fn missing_files_are_all_named_in_their_source() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl train` with a home folder where nothing can be written trains
+/// and says that it could not keep the compiled step.
+#[cfg(unix)]
+#[test]
+fn train_runs_where_no_step_can_be_kept() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", tiny, "--steps", "2", "--sample", "0"])
+        // Not a folder, so that not even root can write there.
+        .env("HOME", "/dev/null/home")
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    if have_cc() {
+        let note = "note: /dev/null/home/.cache/frugl cannot hold the compiled step";
+        assert!(stderr.contains(note), "{stderr}");
+        assert!(
+            stderr.contains("Set XDG_CACHE_HOME to a folder that can"),
+            "{stderr}"
+        );
+    }
+}
+
 /// `frugl train` runs the C step when there is a C compiler and falls back
 /// to the interpreter with a note when there is none.
 #[test]
