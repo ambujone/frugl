@@ -11,6 +11,7 @@ mod detach;
 mod encode;
 mod export;
 mod fit;
+mod fmt;
 mod graph;
 mod help;
 mod http;
@@ -117,6 +118,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args[0] == "status" {
         return status::command(&args[1..]);
+    }
+    if args[0] == "fmt" {
+        return fmt::command(&args[1..]);
     }
     if args[0] == "skill" {
         return skill::command(&args[1..]);
