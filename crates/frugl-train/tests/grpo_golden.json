@@ -1,0 +1,170 @@
+{
+ "model.layers.0.self_attn.q_proj.lora_A.default.weight": [
+  -0.0339975929,
+  -0.0669205306,
+  0.00394519304,
+  -0.0475258021
+ ],
+ "model.layers.0.self_attn.q_proj.lora_B.default.weight": [
+  0.0526404041,
+  -0.0189522201,
+  0.0449257681,
+  0.0416881713
+ ],
+ "model.layers.0.self_attn.k_proj.lora_A.default.weight": [
+  -0.0429543155,
+  -0.0559976565,
+  -0.0101090064,
+  -0.0471171362
+ ],
+ "model.layers.0.self_attn.k_proj.lora_B.default.weight": [
+  -0.0522229205,
+  -0.0506146352,
+  0.021847672,
+  0.0154204426
+ ],
+ "model.layers.0.self_attn.v_proj.lora_A.default.weight": [
+  0.00779205308,
+  0.0314563437,
+  0.0451434856,
+  0.0438826854
+ ],
+ "model.layers.0.self_attn.v_proj.lora_B.default.weight": [
+  0.0523414448,
+  -0.0022371983,
+  -0.051498783,
+  -0.0190482222
+ ],
+ "model.layers.0.self_attn.o_proj.lora_A.default.weight": [
+  -0.0567633494,
+  -0.0659616517,
+  0.0642551062,
+  -0.060526516
+ ],
+ "model.layers.0.self_attn.o_proj.lora_B.default.weight": [
+  0.0266497303,
+  0.020532623,
+  -0.0010455016,
+  -0.0522873409
+ ],
+ "model.layers.0.mlp.gate_proj.lora_A.default.weight": [
+  -0.0533853367,
+  0.0590733802,
+  -0.0677380803,
+  -0.0557818434
+ ],
+ "model.layers.0.mlp.gate_proj.lora_B.default.weight": [
+  0.00771518012,
+  -0.0372138265,
+  -0.0226978879,
+  0.0521882478
+ ],
+ "model.layers.0.mlp.up_proj.lora_A.default.weight": [
+  0.0113230636,
+  -0.041487144,
+  -0.0398624011,
+  -0.000441054729
+ ],
+ "model.layers.0.mlp.up_proj.lora_B.default.weight": [
+  -0.0505643303,
+  0.0014018128,
+  -0.0353040494,
+  -0.0493148562
+ ],
+ "model.layers.0.mlp.down_proj.lora_A.default.weight": [
+  -0.0375119502,
+  -0.0618012246,
+  -0.0607097884,
+  0.0252876969
+ ],
+ "model.layers.0.mlp.down_proj.lora_B.default.weight": [
+  0.0320641425,
+  -0.0511301092,
+  -0.0517059118,
+  -0.0111448804
+ ],
+ "model.layers.1.self_attn.q_proj.lora_A.default.weight": [
+  0.0575951205,
+  -0.0663058019,
+  -0.0423812908,
+  -0.0550916056
+ ],
+ "model.layers.1.self_attn.q_proj.lora_B.default.weight": [
+  -0.0219272437,
+  0.0386705616,
+  0.037683379,
+  0.0122329323
+ ],
+ "model.layers.1.self_attn.k_proj.lora_A.default.weight": [
+  -0.0234859707,
+  0.0328089009,
+  0.0378220392,
+  -0.0535111902
+ ],
+ "model.layers.1.self_attn.k_proj.lora_B.default.weight": [
+  -0.0455570092,
+  -0.046099549,
+  0.0147689393,
+  -0.046844744
+ ],
+ "model.layers.1.self_attn.v_proj.lora_A.default.weight": [
+  -0.0539705587,
+  -0.00444267711,
+  -0.02984986,
+  -0.0338250789
+ ],
+ "model.layers.1.self_attn.v_proj.lora_B.default.weight": [
+  0.00180778258,
+  0.0429690526,
+  0.0192808682,
+  0.0527024549
+ ],
+ "model.layers.1.self_attn.o_proj.lora_A.default.weight": [
+  -0.0670363697,
+  0.0103216747,
+  0.0504107749,
+  -0.0491459287
+ ],
+ "model.layers.1.self_attn.o_proj.lora_B.default.weight": [
+  0.0459725672,
+  -0.0464546202,
+  -0.0334169185,
+  -0.0517834767
+ ],
+ "model.layers.1.mlp.gate_proj.lora_A.default.weight": [
+  0.009650944,
+  -0.0656407768,
+  0.0372441463,
+  0.0477952082
+ ],
+ "model.layers.1.mlp.gate_proj.lora_B.default.weight": [
+  0.0527858539,
+  -0.0524946733,
+  0.0440183516,
+  -0.0377098357
+ ],
+ "model.layers.1.mlp.up_proj.lora_A.default.weight": [
+  0.051956127,
+  0.0647176162,
+  0.00746003173,
+  0.0578365897
+ ],
+ "model.layers.1.mlp.up_proj.lora_B.default.weight": [
+  -0.00113361653,
+  -0.051168814,
+  -0.0191550636,
+  0.0184021896
+ ],
+ "model.layers.1.mlp.down_proj.lora_A.default.weight": [
+  -0.0326294789,
+  0.0358098104,
+  -0.0417845576,
+  -0.0534900689
+ ],
+ "model.layers.1.mlp.down_proj.lora_B.default.weight": [
+  -0.0515528295,
+  0.0324184114,
+  0.0508874487,
+  -0.0520381509
+ ]
+}

@@ -296,9 +296,17 @@ fn advantages(rewards: &[f64]) -> Option<Vec<f64>> {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+#[path = "../tests/common/finetuned.rs"]
+mod finetuned;
+
+#[cfg(test)]
 mod tests {
-    use super::{advantages, group_batch, reply_budget};
-    use crate::{Sampled, Stop};
+    use super::{advantages, finetuned, group_batch, reply_budget};
+    use crate::json::Json;
+    use crate::{Lora, NewOptions, RunOptions, Sampled, Stop, Trainer, Tune, hf_program};
 
     #[test]
     fn advantages_are_standard_scores_and_ties_teach_nothing() {
@@ -340,5 +348,70 @@ mod tests {
             let adv = b.adv.unwrap();
             assert!((0..t).all(|i| adv[i] == 2.0 * mask[i]));
         }
+    }
+
+    /// 50 steps on a fixed group of replies end at the weights of TRL's
+    /// GRPOTrainer. `tests/grpo_reference.py` writes them. TRL divides by
+    /// the standard deviation of a sample, with n - 1, and frugl by that of
+    /// the group, with n. That scales every gradient by the same factor,
+    /// which AdamW all but cancels.
+    #[test]
+    fn a_group_trains_as_in_trl() {
+        let read = |text: &[u8]| Json::parse(text).unwrap();
+        let golden = read(include_bytes!("../tests/finetune_golden.json"));
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let want = read(include_bytes!("../tests/grpo_golden.json"));
+        let o = NewOptions {
+            batch: 4,
+            context: 16,
+            file: "grpo.frugl".into(),
+            sharded: false,
+            lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+            tune: Tune::Grpo,
+        };
+        // The replies are given, so nothing is drawn or scored and the files
+        // do not matter.
+        let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+        let src: String = (src.lines())
+            .filter(|l| {
+                let l = l.trim_start();
+                !["reward ", "sample ", "accumulate "]
+                    .iter()
+                    .any(|c| l.starts_with(c))
+            })
+            .map(|l| l.replace(".jsonl", ".bin") + "\n")
+            .collect();
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "grpo.frugl", &src)));
+        let dir = std::env::temp_dir().join(format!("frugl-grpo-trl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["train.bin", "val.bin"] {
+            crate::write_tokens(&dir.join(file), &[1; 64], 64).unwrap();
+        }
+        let mut t = Trainer::new(&m, &dir, None).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        t.fit(None).unwrap();
+
+        let reply = |tokens: &[u32]| Sampled {
+            tokens: tokens.to_vec(),
+            stop: Stop::Token(1),
+        };
+        let group = [&[20, 21][..], &[22], &[23, 24, 25, 26], &[27, 28, 29]].map(reply);
+        let adv = advantages(&[1.0, 0.0, 0.5, 0.0]).unwrap();
+        let off = |scale: f64| {
+            let adv: Vec<f64> = adv.iter().map(|a| a * scale).collect();
+            let batch = group_batch(16, &[5, 9, 13], &group, Some(&adv));
+            let o = RunOptions {
+                from: Some(finetuned::start(&m)),
+                batch: Some(&batch),
+                ..RunOptions::new(50, 0)
+            };
+            let run = t.run::<f64>(o, |_| {}).unwrap();
+            finetuned::weights_off(&m, &run.env, &want)
+        };
+        let (ours, sample) = (off(1.0), off(0.75f64.sqrt()));
+        println!("weights off by {ours:.1e} and with n - 1 by {sample:.1e}");
+        assert!(ours < 1e-4, "{ours}");
+        assert!(sample < 1e-5, "{sample}");
     }
 }

@@ -17,6 +17,10 @@
 //! interpreter one step at a time, for callers that cannot block for a
 //! whole run, such as a web page.
 
+// The unit tests use the helpers of the integration tests.
+#[cfg(test)]
+extern crate self as frugl_train;
+
 mod answers;
 mod chat;
 mod checkpoint;
