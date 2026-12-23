@@ -122,8 +122,8 @@ fn a_change_shows_in_the_losses() {
         ["b2: f32 = 0.999", "b2: f32 = 0.99"],
         ["/ 7.5 - 1.0", "/ 7.5"],
         [
-            "concat(never[:, 0:2], scores",
-            "concat(never[:, 0:2], scores * 1.01",
+            "cnn(m, reshape(x, B, 3, S, S)),",
+            "cnn(m, reshape(x, B, 3, S, S)) * 1.01,",
         ],
     ] {
         let e = error(change, false);

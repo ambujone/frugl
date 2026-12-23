@@ -42,15 +42,27 @@ fn cnn(m: CNN, x: f32[B, 3, S, S]) -> f32[B, KINDS] {
   return linear(h, m.out_w) + m.out_b;
 }
 
-// Logits for the next letter of a line, so `frugl score` can ask the model: the
-// scores of the ten numbers after ` > ` and a line break everywhere else.
-fn forward(m: CNN, text: i32[B, T]) -> f32[B, T, V] {
+// Logits for the letter after ` > `: the ten scores, and -30 for every other letter.
+fn number(m: CNN, text: i32[B, T]) -> f32[B, V] {
   let x = (text[:, 0:PIXELS] as f32 - 13.0) / 7.5 - 1.0;          // A is 13 and P is 28
-  let scores = cnn(m, reshape(x, B, 3, S, S));
   let never = reshape(arange(B * V), B, V) * 0.0 - 30.0;
-  let number = concat(never[:, 0:2], scores, never[:, 12:V], axis = -1);
+  return concat(never[:, 0:2], cnn(m, reshape(x, B, 3, S, S)), never[:, 12:V], axis = -1);
+}
+
+// Logits for every next letter of a line, so `frugl score` can ask the model: the
+// number after ` > ` and a line break everywhere else.
+fn forward(m: CNN, text: i32[B, T]) -> f32[B, T, V] {
   let line_break = where(arange(V) < 1.0, 0.0, -30.0);
-  return where(reshape(arange(T), T, 1) == PIXELS + 2, reshape(number, B, 1, V), line_break);
+  let at_number = reshape(arange(T), T, 1) == PIXELS + 2;
+  return where(at_number, reshape(number(m, text), B, 1, V), line_break);
+}
+
+// The mean loss of the numbers. `frugl score` reads the logits of `every_letter`,
+// which training skips as the loss does not use it.
+fn number_loss(m: CNN, text: i32[B, T], tgt: i32[B, T], mask: f32[B, T]) -> f32 {
+  let every_letter = cross_entropy(forward(m, text), tgt);
+  let at = PIXELS + 2;
+  return sum(cross_entropy(number(m, text), tgt[:, at]) * mask[:, at]) / B;
 }
 
 // AdamW with a linear warmup and then a cosine down to 0.
@@ -71,8 +83,7 @@ train cifar {
   model     CNN;
   data      train = lines("train.txt", B, T, answer_after = " > "),
             test  = lines("test.txt", B, T, answer_after = " > ");
-  // The mean loss of the numbers. The line breaks after them cost nothing.
-  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / B;
+  loss      number_loss(model, batch.idx, batch.tgt, batch.mask);
   optimizer AdamW(lr = 2e-3, wd = 0.05);
   steps     STEPS;
   eval      every 500 on test batches 20;
