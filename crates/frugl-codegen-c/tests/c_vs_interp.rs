@@ -1111,7 +1111,7 @@ fn same_bits_each_step(
         for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
             let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
             assert!(
-                cb == rb,
+                cb == rb || cv.is_nan() && rv.is_nan(),
                 "{name}: tensor {k}[{i}]: C {cv} ({cb:#010x}) vs interpreter {rv} ({rb:#010x})"
             );
         }
@@ -1803,6 +1803,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     assert_eq!(at(z, 0x3300_0000), 0.0);
     assert_eq!(at(z, 0x3300_0001), 2f32.powi(-24));
     assert_eq!(at(z, 0x33C0_0000), 2f32.powi(-23));
+    assert_eq!(at(z, 0x3420_0000), 2f32.powi(-23));
     assert!(at(z, 0x7FC0_0000).is_nan());
     assert_eq!(at(i, 0xC02C_CCCD), -2.0);
     assert_eq!(at(i, 0x42FE_0000), 127.0);
@@ -1811,6 +1812,126 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     assert_eq!(at(i, 0xC301_0000), -128.0);
     assert_eq!(at(i, 0x7F80_0000), 127.0);
     assert_eq!(at(i, 0x7FC0_0000), 0.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A cast to i32 truncates, saturates and gives 0 for NaN.
+#[test]
+fn cast_to_i32_of_nan_and_large_values() {
+    let src = "param x: f32[8] = [NaN, inf, -inf, 2147483648.0, -2147483904.0, 2.7, -2.7, -0.0]\ninput s: f32[1]\n\
+        %x = param(x) : f32[8]\n%i = cast(%x) : i32[8]\noutput i = %i\n";
+    let g = text::parse(src).unwrap();
+    let out = same_bits_each_step("cast_i32", &g, 1, &[]);
+    // The interpreter keeps the largest i32 as an f32, which rounds it.
+    let (min, max) = (i32::MIN as f64, i32::MAX as f32 as f64);
+    assert_eq!(out[0][0].1, [0.0, max, min, max, min, 2.0, -2.0, 0.0]);
+}
+
+/// A product of 0 with an infinity or NaN is NaN, so a matmul cannot leave
+/// out the zeros of A.
+#[test]
+fn matmul_of_zeros_and_infinities() {
+    let src = "param a: f32[3,2] = [0.0, 1.0, -0.0, 0.0, 1.0, 2.0]\n\
+        param b: f32[2,3] = [inf, 1.0, NaN, 1.0, -inf, 2.0]\ninput s: f32[1]\n\
+        %a = param(a) : f32[3,2]\n%b = param(b) : f32[2,3]\n\
+        %y = matmul(%a, %b) : f32[3,3]\noutput y = %y\n";
+    let out = same_bits_each_step("inf_matmul", &text::parse(src).unwrap(), 1, &[]);
+    let nan: Vec<bool> = out[0][0].1.iter().map(|v| v.is_nan()).collect();
+    let (t, f) = (true, false);
+    assert_eq!(nan, [t, f, t, t, t, t, f, f, t]);
+}
+
+/// Quantized params store the interpreter's codes and scales for values
+/// halfway between two codes, which a division by the scale finds and a
+/// product with its inverse can miss, and a block of zeros stores +0.
+#[test]
+fn quantized_ties_and_zeros() {
+    let list = |v: &[f32]| {
+        let v: Vec<String> = v.iter().map(|x| format!("{x:?}")).collect();
+        v.join(", ")
+    };
+    let (mut x8, mut x4) = (vec![0.0; 32], vec![0.0; 32]);
+    // Scales that bf16 holds and whose inverse f32 does not.
+    for s in [1.1015625f32, 1.3046875, 1.6484375, 1.9921875] {
+        for block in 0..8 {
+            x8.push(127.0 * s);
+            x8.extend((0..31).map(|j| ((block * 31 + j) as f32 - 123.5) * s));
+        }
+        x4.push(-8.0 * s);
+        x4.extend((0..31).map(|j| ((j % 14) as f32 - 6.5) * s));
+    }
+    let (n8, n4) = (x8.len(), x4.len());
+    let src = format!(
+        "param a: q8[{n8}] = [{}]\nparam b: q4[{n4}] = [{}]\ninput s: f32[1]\n\
+         %a = param(a) : q8[{n8}]\n%af = cast(%a) : f32[{n8}]\noutput a = %af\n\
+         %b = param(b) : q4[{n4}]\n%bf = cast(%b) : f32[{n4}]\noutput b = %bf\n",
+        list(&x8),
+        list(&x4)
+    );
+    let out = same_bits_each_step("quant_ties", &text::parse(&src).unwrap(), 1, &[]);
+    for (_, v) in &out[0] {
+        assert!(v[..32].iter().all(|v| v.to_bits() == 0));
+    }
+}
+
+/// The portable GEMM does what `frugl_rt.h` says for every alpha and beta,
+/// which the C backend's own kernels leave at 1 and 0: each element of C
+/// starts from beta * C and adds the products in the order of k. With a
+/// beta of 0 it does not read C, and it writes nothing past a row of C.
+#[test]
+fn portable_gemm_with_alpha_and_beta() {
+    const MAIN: &str = r#"
+#include "frugl_rt.h"
+enum { LDA = 310, LDB = 310, LDC = 310 };
+static float a[LDA * 310], b[LDB * 310], c[LDC * 70], want[LDC * 70];
+int main(void)
+{
+    static const int size[4][3] = {{1, 1, 1}, {7, 9, 3}, {61, 17, 300}, {13, 260, 5}};
+    static const float alpha[3] = {1.0f, 0.3f, -1.5f}, beta[3] = {0.0f, 1.0f, 0.7f};
+    uint32_t x = 1;
+    int s, t, p, i, j, l;
+    for (i = 0; i < LDA * 310; i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+        x = x * 1664525u + 1013904223u;
+        b[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (s = 0; s < 4; s++)
+        for (t = 0; t < 4; t++)
+            for (p = 0; p < 9; p++) {
+                int ta = t & 1, tb = t >> 1, m = size[s][0], n = size[s][1], k = size[s][2];
+                float al = alpha[p % 3], be = beta[p / 3];
+                for (i = 0; i < LDC * 70; i++)
+                    want[i] = c[i] = be == 0.0f ? NAN : b[i];
+                for (i = 0; i < m; i++)
+                    for (j = 0; j < n; j++) {
+                        float sum = be == 0.0f ? 0.0f : be * c[i * LDC + j];
+                        for (l = 0; l < k; l++) {
+                            float v = al * (ta ? a[l * LDA + i] : a[i * LDA + l]);
+                            sum = sum + v * (tb ? b[j * LDB + l] : b[l * LDB + j]);
+                        }
+                        want[i * LDC + j] = sum;
+                    }
+                frugl_sgemm(ta, tb, m, n, k, al, a, LDA, b, LDB, be, c, LDC);
+                if (memcmp(c, want, sizeof c)) {
+                    printf("size %d, ta %d, tb %d, alpha %g, beta %g\n", s, ta, tb, al, be);
+                    return 1;
+                }
+            }
+    return 0;
+}
+"#;
+    if !have_cc() {
+        eprintln!("gemm: skipped, no `cc` found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-gemm", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("gemm.c"), MAIN).unwrap();
+    let _slot = slot();
+    build_model(&dir, &[], &["gemm.c"], "gemm", &GemmLib::Portable);
+    run(&mut Command::new(dir.join("gemm")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
