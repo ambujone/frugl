@@ -1118,7 +1118,7 @@ fn given_twice(args: &[Arg]) -> impl Iterator<Item = Diagnostic> {
 
 /// Whether `name` matches `pattern`, in which `*` matches any run of
 /// characters.
-fn glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == name,
         Some((head, rest)) => {
@@ -1151,6 +1151,17 @@ fn clause_name(c: &ClauseKind) -> &'static str {
     }
 }
 
+/// `X` if `e` is `mean(X)`, which on `lines` counts only the answers.
+pub(crate) fn mean_of(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Call(f, args) if f.name == "mean" => match &args[..] {
+            [Arg { name: None, value }] => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The loss `e` on `lines`, where only the answers count. `mean(X)` with a
 /// value of `X` for each target of the batch `bt` is the mean over the
 /// targets that count: `sum(X * batch.mask) / sum(batch.mask)`. Any other
@@ -1169,14 +1180,7 @@ fn answer_loss(lw: &mut Lowerer, e: &Expr, bt: &[usize]) -> R<NodeId> {
              each target. If `X` reads only some places, take the same places of `batch.mask`",
         ))
     };
-    let each = match &e.kind {
-        ExprKind::Call(f, args) if f.name == "mean" => match &args[..] {
-            [Arg { name: None, value }] => Some(value),
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(each) = each else {
+    let Some(each) = mean_of(e) else {
         let loss = lw.tensor(e)?;
         return match lw.g.inputs.iter().any(|i| i.name == "mask") {
             true => Ok(loss),

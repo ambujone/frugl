@@ -23,6 +23,7 @@ mod num;
 mod parse;
 mod parts;
 mod print;
+mod torch;
 mod train;
 
 pub use ast::*;
@@ -34,6 +35,7 @@ pub use near::edit_distance;
 pub use parse::{STACK, parse};
 pub use parts::PARTS;
 pub use print::print;
+pub use torch::Torch;
 pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size};
 
 /// Parses and compiles a program, which can use the [`PARTS`]. On failure,
@@ -46,12 +48,20 @@ pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
 /// value of each expression that has one.
 pub fn analyze(src: &str) -> Analysis {
     let (prog, syntax) = parse::recover(src);
-    check::analyze(src, parts::add(prog), syntax)
+    check::analyze(src, parts::add(prog), syntax, false)
 }
 
 /// Compiles a program parsed from `src`, as [`compile`] does.
 pub fn compile_program(src: &str, prog: Program) -> Result<Module, Vec<Diagnostic>> {
     check::compile(src, &parts::add(prog))
+}
+
+/// Writes the model of a program as a `model.py` for PyTorch: its functions,
+/// its loops, its names and its comments, with an `nn.Module` for the model.
+/// `file` is the name of the program.
+pub fn torch(src: &str, file: &str) -> Result<Torch, Vec<Diagnostic>> {
+    let prog = parts::add(parse(src).map_err(|d| vec![d])?);
+    torch::write(src, &check::analyze(src, prog, Vec::new(), true), file)
 }
 
 /// Parses a program and compiles its function `name` on its own, as a graph
