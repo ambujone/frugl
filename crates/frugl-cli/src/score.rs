@@ -731,21 +731,7 @@ fn score_text(
     let vocab = t.vocab.clone().ok_or("the program does not read text")?;
     let text = frugl_train::read_text(test).map_err(|e| file_error(test, &e))?;
     let [rows, context] = t.shape;
-    let tokens = vocab.encode(&text).map_err(|c| {
-        format!(
-            "{}: the model never saw {c:?} in the text it learned from, so it cannot read this \
-             text",
-            test.display()
-        )
-    })?;
-    if tokens.len() < context + 2 {
-        return Err(format!(
-            "{}: {} characters, need more than {}",
-            test.display(),
-            tokens.len(),
-            context + 1
-        ));
-    }
+    let tokens = t.read_held_out(test)?;
     let learned = frugl_train::read_text(&files.train).map_err(|e| file_error(&files.train, &e))?;
     if learned.contains(text.trim()) {
         print(&format!(
@@ -755,8 +741,7 @@ fn score_text(
         ))?;
     }
     let batches = tokens.len().div_ceil(rows * context).clamp(1, BATCHES);
-    t.sources
-        .push(("score".into(), Source::Tokens(tokens.into())));
+    t.sources.push(("score".into(), Source::Tokens(tokens)));
     let eval = Eval {
         every: 1,
         on: "score".into(),

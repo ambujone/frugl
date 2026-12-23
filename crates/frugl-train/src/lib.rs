@@ -1553,6 +1553,43 @@ impl Trainer {
         }
     }
 
+    /// The tokens of `path`, a text or a token file that no source of the
+    /// program names, as the model reads them.
+    pub fn read_held_out(&self, path: &Path) -> Result<Tokens, String> {
+        let err = |e: String| format!("{}: {e}", path.display());
+        let tokens: Tokens = if let Some(v) = &self.vocab {
+            let text = read_text(path).map_err(|e| err(io_message(&e)))?;
+            let ids = v.encode(&text).map_err(|c| {
+                err(format!(
+                    "the model never saw {c:?} in the text it learned from, so it cannot read \
+                     this text"
+                ))
+            })?;
+            ids.into()
+        } else if let Data::Tokens(tokens) = read_data(path, false)? {
+            let bad = tokens.first_at_least(self.classes).map_err(err)?;
+            if let Some(i) = bad {
+                return Err(err(format!(
+                    "token {} at position {i}, but the loss has {} classes",
+                    tokens.get(i),
+                    self.classes
+                )));
+            }
+            tokens
+        } else {
+            return Err(err("the program reads .bin token files, give one".into()));
+        };
+        let context = self.shape[1];
+        match tokens.len() < context + 2 {
+            true => Err(err(format!(
+                "{} characters or tokens, need more than {}",
+                tokens.len(),
+                context + 1
+            ))),
+            false => Ok(tokens),
+        }
+    }
+
     /// Sets the tokenizer that turns the tokens of token files into text.
     /// It may have fewer tokens than the loss has classes, as Qwen2.5's
     /// 151,665 tokens are padded to 151,936 rows. Sampling never draws the
