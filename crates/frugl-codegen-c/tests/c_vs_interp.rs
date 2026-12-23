@@ -2425,7 +2425,7 @@ fn models_of_a_library_share_functions() {
             split,
         };
         let models = ["first", "next"].map(|n| (&p, &layout, opts(n)));
-        let mut files = emit_library(&models).unwrap().files;
+        let mut files = emit_library(&models, |_| false).unwrap().files;
         let next = &files.iter().find(|f| f.0 == "next.c").unwrap().1;
         assert!(!next.contains("restrict"), "{next}");
         assert!(!files.iter().any(|f| f.0 == "next_1.c"));
