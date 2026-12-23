@@ -515,14 +515,14 @@ fn plan(
     chunk: Option<usize>,
     cache: DType,
 ) -> Result<SamplePlan, String> {
-    let (fwd, _, kv) = forward_model(&module.graph, chunk, cache)?;
+    let (fwd, _, kv) = forward_model(module, chunk, cache)?;
     plan_models(&fwd, &kv, target, weights)
 }
 
 /// The graphs that [`plan_sampling`] plans for the model of `module`,
 /// with their params as the program declares them.
 pub fn sampling_models(module: &Module) -> Result<Vec<Graph>, String> {
-    let (fwd, _, kv) = forward_model(&module.graph, None, DType::F32)?;
+    let (fwd, _, kv) = forward_model(module, None, DType::F32)?;
     let graphs = sampling_graphs(&fwd, &kv).into_iter();
     Ok(graphs.map(|(_, g)| g.clone()).collect())
 }

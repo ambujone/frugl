@@ -347,13 +347,41 @@ fn params_without_lora_keep_their_names() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A file named as PEFT names an adapter gets its config.
+/// `src` with a loss that also reads the model before training: its forward
+/// pass without LoRA, as in DPO.
+fn with_reference(src: &str) -> String {
+    let forward = &src[src.find("fn forward").unwrap()..];
+    let forward = &forward[..forward.find("\n}\n").unwrap() + 3];
+    let mut parts = forward.split(" + lora(");
+    let mut reference = parts.next().unwrap().replace("fn forward", "fn reference");
+    for part in parts {
+        reference += part.split_once(')').unwrap().1;
+    }
+    let loss = (src.lines().find(|l| l.starts_with("  loss "))).unwrap();
+    let loss = loss
+        .trim_start_matches("  loss")
+        .trim()
+        .trim_end_matches(';');
+    let before = loss.replace("forward(", "reference(");
+    assert!(before != loss && reference != forward, "{src}");
+    let src = src.replace(loss, &format!("{loss} - {before}"));
+    format!("{src}\n{reference}")
+}
+
+/// A file named as PEFT names an adapter gets its config, also next to a
+/// reference model.
 #[test]
 fn an_adapter_gets_its_config() {
-    let dir = temp_dir("peft");
     let src = program(CONFIGS[2], 2, "q,v");
-    write_base(&dir, &src, &["_lora_"], 7);
-    let t = trainer(&dir, &src, Weights::Q4);
+    for src in [with_reference(&src), src] {
+        check_adapter(&src);
+    }
+}
+
+fn check_adapter(src: &str) {
+    let dir = temp_dir("peft");
+    write_base(&dir, src, &["_lora_"], 7);
+    let t = trainer(&dir, src, Weights::Q4);
     let file = dir.join("adapter_model.safetensors");
     let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
     let learned = t.learned(&file, Some(&mut from)).unwrap();
@@ -382,33 +410,35 @@ fn an_adapter_gets_its_config() {
 #[test]
 fn lora_params_under_their_own_names_load() {
     let src = program(CONFIGS[2], 2, "q,v");
-    let dir = temp_dir("ownnames");
-    write_base(&dir, &src, &["_lora_"], 7);
-    let t = trainer(&dir, &src, Weights::F32);
-    let file = dir.join("learned.safetensors");
-    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
-    let learned = t.learned(&file, Some(&mut from)).unwrap();
-    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
-    let params = t.checkpoint(env, 0).unwrap().params;
-    t.write_learned(&params, &learned, &file).unwrap();
-    let st = SafeTensors::open(&file).unwrap();
-    assert!((st.tensors.iter()).all(|t| t.name.starts_with("base_model.model.")));
+    for src in [with_reference(&src), src] {
+        let dir = temp_dir("ownnames");
+        write_base(&dir, &src, &["_lora_"], 7);
+        let t = trainer(&dir, &src, Weights::F32);
+        let file = dir.join("learned.safetensors");
+        let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+        let learned = t.learned(&file, Some(&mut from)).unwrap();
+        let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+        let params = t.checkpoint(env, 0).unwrap().params;
+        t.write_learned(&params, &learned, &file).unwrap();
+        let st = SafeTensors::open(&file).unwrap();
+        assert!((st.tensors.iter()).all(|t| t.name.starts_with("base_model.model.")));
 
-    let old = dir.join("old.safetensors");
-    let base = st.meta("frugl.base").unwrap();
-    let lora: Vec<_> = (params.iter())
-        .filter(|p| p.name.contains("_lora_"))
-        .map(|p| frugl_train::safetensors::Out {
-            name: p.name.clone(),
-            shape: p.shape.clone(),
-            data: Box::new(move || p.data.to_f32()),
-        })
-        .collect();
-    assert_eq!(lora.len(), 4);
-    let mut out = std::fs::File::create(&old).unwrap();
-    frugl_train::safetensors::write(&mut out, &[("frugl.base", base)], &lora).unwrap();
-    assert_eq!(t.load_from(&old).unwrap(), t.load_from(&file).unwrap());
-    std::fs::remove_dir_all(&dir).unwrap();
+        let old = dir.join("old.safetensors");
+        let base = st.meta("frugl.base").unwrap();
+        let lora: Vec<_> = (params.iter())
+            .filter(|p| p.name.contains("_lora_"))
+            .map(|p| frugl_train::safetensors::Out {
+                name: p.name.clone(),
+                shape: p.shape.clone(),
+                data: Box::new(move || p.data.to_f32()),
+            })
+            .collect();
+        assert_eq!(lora.len(), 4);
+        let mut out = std::fs::File::create(&old).unwrap();
+        frugl_train::safetensors::write(&mut out, &[("frugl.base", base)], &lora).unwrap();
+        assert_eq!(t.load_from(&old).unwrap(), t.load_from(&file).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// A name, shape and values of a tensor.

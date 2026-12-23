@@ -16,9 +16,10 @@
 //! computes the update is inlined in the graph, so any way of writing it
 //! that lowers to these ops is found. The terms must have no other use and
 //! `w`, `a` and `b` no other read, or the merged model would compute
-//! something else.
+//! something else. Only what the model's logits need counts: the reference
+//! model of a DPO loss may read `w` too.
 
-use crate::Saved;
+use crate::{LOGITS, Saved, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -41,16 +42,25 @@ pub(crate) struct Update {
     matmuls: [NodeId; 3],
 }
 
-/// The LoRA updates of `g`, a forward graph. Fails when it has none, when
+/// The LoRA updates of `g`, a forward graph, in what its logits need, or in
+/// all of it if they are not an output. Fails when it has none, when
 /// a param is both a weight and the `a` or `b` of an update, when a LoRA
 /// param is read anywhere but in an update, or when an adapted weight is
 /// read anywhere but in its own update: merging would change what those
 /// other reads compute.
 pub(crate) fn updates(g: &Graph) -> Result<Vec<Update>, String> {
     let name = |p: usize| g.params[p].name.as_str();
-    let uses = g.use_counts();
+    let roots: Vec<NodeId> = match g.output(LOGITS) {
+        Some(logits) => vec![logits],
+        None => g.outputs.iter().map(|o| o.node).collect(),
+    };
+    let needed = needed(g, &roots);
+    let nodes = || g.nodes.iter().enumerate().filter(|(i, _)| needed[*i]);
+    let mut uses = vec![0; g.nodes.len()];
+    let args = nodes().flat_map(|(_, n)| &n.args);
+    args.chain(&roots).for_each(|n| uses[n.index()] += 1);
     let mut found = Vec::new();
-    for n in &g.nodes {
+    for (_, n) in nodes() {
         if n.op != Op::Binary(BinaryOp::Add) {
             continue;
         }
@@ -81,7 +91,7 @@ pub(crate) fn updates(g: &Graph) -> Result<Vec<Update>, String> {
     }
     // Every read of a LoRA param and of an adapted weight must be one of
     // the updates.
-    for (id, n) in g.nodes.iter().enumerate() {
+    for (id, n) in nodes() {
         if view(g, NodeId(id as u32)).is_some() {
             continue;
         }
