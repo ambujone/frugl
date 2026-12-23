@@ -111,6 +111,11 @@ fn chat_answers_from_windows_of_text() {
     let run = chat(&prog, &ck, &[], "pond?\n");
     let guess = "note: this AI never saw the word \"pond\", so its answer is a guess\n";
     assert_eq!(stderr(run), guess);
+    // It knows both words and not the question.
+    let run = chat(&prog, &ck, &[], "day sea?\n");
+    let guess = "note: this question is not in the text that this AI learned from, so its answer can be a guess\n";
+    let err = stderr(run);
+    assert!(err.starts_with(guess), "{err}");
     for (input, want) in [
         (
             "sea? ok!\n",
@@ -294,6 +299,10 @@ fn score_counts_a_right_answer_that_fills_the_context() {
     train(&prog, &ck, &["--steps", "150"]);
     let text = stdout(score(&prog, &ck, &[]));
     assert!(text.starts_with("2 of 2 right\n"), "{text}");
+    // Nor does chat say that the answer was cut off.
+    let run = chat(&prog, &ck, &[], "sunny?\n");
+    assert!(run.stderr.is_empty(), "{run:?}");
+    assert_eq!(stdout(run), "beaches\n");
     // Any other answer that fills it is cut off.
     let test = d.write("test.txt", "sunny? > beached\n");
     let out = d.path("out.jsonl");

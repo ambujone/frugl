@@ -1,7 +1,7 @@
 //! Who `frugl chat` talks to: an instruct model with its chat format, or
 //! a model that learned questions and answers from text.
 
-use frugl_train::{Answers, Dialog, Logits, Picture, Reply};
+use frugl_train::{Answers, Dialog, End, Logits, Picture, Reply};
 use std::sync::Arc;
 
 pub trait Partner {
@@ -59,8 +59,19 @@ impl Partner for Answers<'_> {
                     .collect::<Vec<_>>()
                     .join(" or ")
             );
+        } else if !self.learned(&read) {
+            eprintln!(
+                "note: this question is not in the text that this AI learned from, so its answer \
+                 can be a guess"
+            );
         }
-        Answers::say(self, &read, logits, cache, out)
+        let mut reply = Answers::say(self, &read, logits, cache, out)?;
+        // A whole answer may fill the context to its last character. The
+        // model then has no room to end it.
+        if reply.end == End::Context && self.whole(&read, &reply.text) {
+            reply.end = End::Stop;
+        }
+        Ok(reply)
     }
 
     /// Every message stands alone, so there is nothing to forget.

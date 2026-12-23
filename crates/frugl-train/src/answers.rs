@@ -5,7 +5,7 @@ use crate::chat::Reply;
 use crate::data::Vocab;
 use crate::generate::{Context, Draw};
 use crate::{Device, Logits, Rng, Source, Trainer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What frugl looks for between a question and its answer on a line of text.
 pub const SEPARATORS: [&str; 6] = [" > ", " => ", " -> ", " = ", " | ", "\t"];
@@ -55,6 +55,9 @@ pub struct Answers<'t> {
     first: String,
     /// The words of the text, see [`known`].
     words: HashMap<String, String>,
+    /// The lines of the text and the question of each.
+    lines: HashSet<String>,
+    questions: HashSet<String>,
     context: Context,
     /// The characters that end an answer: those of a line break.
     stops: Vec<u32>,
@@ -96,7 +99,8 @@ impl Trainer {
                  continue a text with frugl sample --prompt",
             )?,
         };
-        let line = text.lines().find(|l| !l.trim().is_empty()).unwrap();
+        let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let question = |l: &str| l.split(separator).next().unwrap().trim().to_string();
         // A window of the text starts anywhere, so a line break is what
         // tells the model that a question starts. With `lines` a question is
         // always at the start.
@@ -107,9 +111,11 @@ impl Trainer {
         Ok(Answers {
             vocab,
             lead,
-            first: line.split(separator).next().unwrap().to_string(),
+            first: question(lines().next().unwrap()),
             separator: separator.to_string(),
             words: known(&text),
+            lines: lines().map(str::to_string).collect(),
+            questions: lines().map(question).collect(),
             context: self.context(device),
             stops: ['\n', '\r'].iter().filter_map(|&c| vocab.id(c)).collect(),
             rng: Rng(seed),
@@ -199,6 +205,18 @@ impl Answers<'_> {
     /// from.
     pub fn unseen<'m>(&self, message: &'m str) -> Vec<&'m str> {
         words(message).filter(|w| self.word(w).is_none()).collect()
+    }
+
+    /// Whether `message`, as [`Answers::read`] gives it, is a question of the
+    /// text the model learned from.
+    pub fn learned(&self, message: &str) -> bool {
+        self.questions.contains(message.trim())
+    }
+
+    /// Whether `answer` is all that the text has after the question `message`.
+    pub fn whole(&self, message: &str, answer: &str) -> bool {
+        let line = [message.trim(), &self.separator, answer].concat();
+        self.lines.contains(&line)
     }
 
     /// Asks the model `message`, as [`Answers::read`] gives it, and writes
