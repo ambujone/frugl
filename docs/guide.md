@@ -807,10 +807,26 @@ Options set the steps, the seed, another text file, f32 and the sample
 ## Checkpoints and sampling
 
 `--save FILE` writes the trained params and optimizer state to a
-checkpoint and `--load FILE` resumes from one. Checkpoints hold f32, so in
+checkpoint and `--load FILE` resumes from one. To train in parts, load the
+file that the last part saved:
+
+```
+frugl train my.frugl --steps 200 --save my.ck
+frugl train my.frugl --steps 200 --load my.ck --save my.ck
+```
+
+`--steps` counts the steps of each part. Checkpoints hold f32, so in
 f32 and with the C backend, training 200 steps and resuming for 200 more
 gives the same model as training 400. That holds with int8 optimizer
-state too. The format is a short text header
+state too and with `accumulate`, DPO and GRPO. Give each part the same
+`--seed`, `--weights` and `--budget`.
+
+A program with a [`freeze`](language.md#the-train-block) line and
+`model ... from "FILE"` leaves the frozen weights of that file out of the
+checkpoint, so a [LoRA fine-tune](#save-only-what-trained) saves a small file.
+Any other program saves the whole model.
+
+The format is a short text header
 with the step, the vocabulary and each tensor's name and shape, then the
 values as little-endian f32. It is documented in
 `crates/frugl-train/src/checkpoint.rs`. A C program from `frugl build
@@ -820,9 +836,9 @@ says so when given the other's file.
 Ctrl-C during a run with `--save` ends it after the step it is in and
 saves what it learned until then. Press it again to quit without saving.
 
-A name that ends in `.safetensors` saves only the params that trained.
-That file is small for a [LoRA fine-tune](#save-only-what-trained) but no
-run can resume from it.
+A name that ends in `.safetensors` saves only the params that trained,
+without the optimizer state. [Save only what trained](#save-only-what-trained)
+says when to use which.
 
 `sample` generates text with a checkpoint. It runs the forward model in C
 by default or in the interpreter with `--backend interp`. `--tokens`,
@@ -1471,41 +1487,56 @@ what was checked in Ollama.
 
 ### Save only what trained
 
-A checkpoint holds the whole model in f32, which is 33 GB for Qwen3-8B.
-LoRA changes only a small part of it. Give `--save` a name that ends in
-`.safetensors` to save just that part:
+LoRA changes only a small part of a model, so frugl saves only that part.
+There are two kinds of files. A checkpoint lets the run go on later:
 
 ```
-frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save examples/lora/learned.safetensors
-frugl sample examples/lora/lora.frugl --load examples/lora/learned.safetensors --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:"
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --load lora.ck --save lora.ck
 ```
 
-`frugl chat`, `frugl serve` and `frugl export` load it the same way. This
-works for every program with a `freeze` line and not only for LoRA.
+The second command goes on after the step that the first one ended with, with
+its optimizer state and the next batches of the data. Do this after Ctrl-C too,
+or give `--steps` and run the second command as often as you like. For a free
+GPU with a time limit pick `--steps` so that each part ends before it and copy
+`lora.ck` to a place that stays.
 
-This is rank-16 LoRA on all seven linear layers of Qwen3-8B at
-`--weights q4` on a T4:
+When you are done training, or for other tools, give `--save` a name that ends
+in `.safetensors`. That file has no optimizer state:
 
-| | small file | full checkpoint |
-| --- | --- | --- |
-| size | 175 MB | 33 GB |
-| time to save | 0.4 s | 44 s |
-| host memory of `frugl serve` | 5.3 GiB | 62 GiB |
+```
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --load lora.ck --save examples/lora/learned.safetensors
+```
 
-- Keep the model you started from. frugl reads the rest from the file that
-  the program names in `model ... from`. It stops with an error if that
-  file is missing. It also compares 64 values at each of 16 places spread
+`frugl sample`, `frugl chat`, `frugl serve`, `frugl score` and `frugl export`
+load either file with `--load`. This works for every program with a `freeze`
+line and `model ... from`, not only for LoRA.
+
+This is rank-16 LoRA on all seven linear layers with AdamW:
+
+| | checkpoint `.ck` | `.safetensors` | the whole model in f32 |
+| --- | --- | --- | --- |
+| SmolLM2-135M | 59 MB | 20 MB | 538 MB |
+| Qwen3-8B | 524 MB | 175 MB | 33 GB |
+
+- Keep the model you started from. frugl reads the frozen weights from the
+  file that the program names in `model ... from`. It stops with an error if
+  that file is missing. It also compares 64 values at each of 16 places spread
   evenly over every tensor from its first value to its last. Tensors of up
   to 1,024 values are compared whole. If a value differs it stops. A small
-  edit between those places is not noticed.
-- Keep the program too. The file does not load with another rank. frugl
-  does not notice a changed `ALPHA`.
-- No run can resume from this file, since it has no optimizer state. To
-  train more later save to a name such as `tuned.ck` instead. A run that
-  resumes a checkpoint can only save a full checkpoint again.
-- Pass the same `--weights` as in training to get the same text as with the
-  full checkpoint. A q4 run saves the q4 values of the frozen weights in a
-  checkpoint and the small file uses the model's own.
+  edit between those places is not noticed. Do not save another run to the
+  name of that file, or what you trained on it no longer loads.
+- Keep the program too. The files do not load with another rank and no run
+  resumes with an optimizer that keeps other state. frugl does not notice a
+  changed `ALPHA`.
+- A checkpoint knows how its run stored the frozen weights, such as in q4, so
+  the model you load is the one that trained. For a `.safetensors` file pass
+  the same `--weights` as in training.
+- To start a new program from a fine-tuned model write the whole model with
+  `frugl export my.frugl --load my.ck -o whole.safetensors` and name that file
+  in `model ... from`.
+- Checkpoints that frugl 0.5.13 and older saved hold the whole model and load
+  as before. A run that resumes from one saves the whole model again.
 
 The LoRA params have the names that
 [PEFT](https://huggingface.co/docs/peft) uses. PEFT reads a folder with two
@@ -1625,8 +1656,8 @@ when sampling, where a small model loses more to q4. The weights are a
 small part of this step, so q4 saved only 0.18 GiB of its plan. They are
 most of the plan of a large model.
 
-Checkpoints hold the frozen weights as the f32 values that their codes
-give. So `frugl chat --load` and `frugl export --merge-lora` use the
+A [checkpoint](#save-only-what-trained) names the format of the frozen
+weights. So `frugl chat --load` and `frugl export --merge-lora` use the
 quantized model, which is the one the LoRA params learned on.
 
 ## Chat
