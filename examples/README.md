@@ -15,6 +15,10 @@ a model or a dataset first. Their guide link has the download.
   written in the program that multiplies matrices in its step. AdamW
   updates the embeddings, the norms and the biases.
   `frugl train examples/muon/muon.frugl`
+- [research](research): let an AI improve a model overnight and know that
+  it did not cheat. `frugl train --sealed` refuses a run that trains on val,
+  changes the eval or spends more than the rules allow.
+  `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
 - [mlp](mlp.fgir): a two-layer MLP as Graph IR with a hand-written
   backward pass.
   `frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5`
