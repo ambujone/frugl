@@ -139,6 +139,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         out,
         untrained,
     };
+    if let (Some(_), None, Some(asked)) = (o.data, test, &files.test) {
+        eprintln!(
+            "note: --data is the training file, so this still asks the questions of {}. --test \
+             FILE asks others",
+            asked.display()
+        );
+    }
     let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).map(str::to_string);
     let kind = ext(&files.train);
     if kind.as_deref() == Some("jsonl")
