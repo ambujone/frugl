@@ -38,7 +38,14 @@ pub fn modelfile(
     if let Some(s) = system {
         text += &format!("SYSTEM {}\n", quoted(s)?);
     }
-    text += &format!("PARAMETER stop {}\n", quoted(template.end())?);
+    // All that end a reply in `frugl chat`.
+    let mut stops: Vec<String> = Vec::new();
+    for stop in template.stops(&tk)?.iter().map(|&k| tk.decode(&[k])) {
+        if !stops.contains(&stop) {
+            text += &format!("PARAMETER stop {}\n", quoted(&stop)?);
+            stops.push(stop);
+        }
+    }
     text += &format!("PARAMETER temperature {temperature}\n");
     Ok(text)
 }
