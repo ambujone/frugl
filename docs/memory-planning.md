@@ -19,8 +19,9 @@ line such as `budget 64 MiB;`, and `frugl plan`, `frugl build` and
 If the step does not fit, the compiler has three ways to make it smaller:
 
 - It recomputes activations in the backward pass instead of keeping them
-  from the forward pass. The step still gives the same losses and params,
-  bit for bit, so this is always allowed. GPT-2 124M at batch 4x64 fits in
+  from the forward pass. This is always allowed. On the CPU the step still
+  gives the same losses and params, bit for bit, and on an NVIDIA GPU some
+  LoRA losses can differ slightly. GPT-2 124M at batch 4x64 fits in
   1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 6.28 GiB
   to 2.48 GiB with 16% more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
