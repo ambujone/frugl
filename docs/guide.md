@@ -2759,19 +2759,22 @@ model's tensors, its config, its tokenizer and its chat template, taken from the
 folder of the program's `model ... from` file. `--gguf` in place of `--ollama`
 writes only that file.
 
-GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5 and
-Qwen3. It writes the matrices in f16 and the norms in f32, under llama.cpp's
+GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3
+and Gemma 3. It writes the matrices in f16 and the norms in f32, under llama.cpp's
 names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 Exported without a fine-tune, SmolLM2-135M-Instruct gives the same
 tensors, tokens and merges, byte for byte, as Ollama's `smollm2:135m`.
 Qwen2.5-0.5B-Instruct gives the same 290 tensors, tokens and merges, byte
 for byte, as `convert_hf_to_gguf.py`. In llama.cpp on a Linux CPU it
 continued two prompts with the same 40 greedy tokens as `frugl sample`.
+Gemma 3 270M gives the same tensors and tokens, byte for byte, as the f16 file
+of `unsloth/gemma-3-270m-it-GGUF`.
 
 The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
 reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
 another place, also with `--gguf`. `--system TEXT` adds a system message for
-every chat that has none. With only a `FROM` line Ollama picks the format
+every chat that has none. For Gemma 3 it goes in the first message of the user,
+as in the model's own template. With only a `FROM` line Ollama picks the format
 itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2
 today's date. The Modelfile has no format for tools.
@@ -2791,6 +2794,12 @@ Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens. In build 13209
 of llama.cpp, exports of SmolLM2-135M and Qwen3-0.6B gave the greedy replies of
 frugl to 51 prompts each, up to one of Qwen3 where two tokens were about as
 likely and rounding decided.
+
+Gemma 3 270M and 1B gave the greedy replies of frugl to the same 51 prompts in
+that build of llama.cpp, up to one each where rounding decided. In Ollama
+0.40.23 the 1B gave the same 12 of 12 replies and the 270M 48 of 49, again up to
+rounding. Of the 4B the first 6 layers were run in llama.cpp, with its tokenizer
+and RoPE scaling.
 
 Not checked yet: other versions of Ollama, llama.cpp and LM Studio.
 
@@ -3787,6 +3796,9 @@ frugl new config.json -o gemma3-270m.frugl
 frugl plan gemma3-270m.frugl
 ```
 
+After a fine-tune of `unsloth/gemma-3-270m-it`, the model that chats, take it to
+[Ollama](#use-your-model-in-ollama) with `frugl export --ollama`.
+
 Gemma 3 differs from Llama in several places, and the program computes
 each as transformers' `modeling_gemma3.py` does:
 
@@ -3962,7 +3974,7 @@ ones. frugl reads both.
 without a missing or unexpected tensor. If it kept the config of the whole
 model, transformers would start the image part from random weights.
 llama.cpp's `convert_hf_to_gguf.py` takes the folder too. `frugl export
---gguf` does not support Gemma 3 yet.
+--ollama` writes it for [Ollama](#use-your-model-in-ollama).
 
 ### Checked against transformers
 

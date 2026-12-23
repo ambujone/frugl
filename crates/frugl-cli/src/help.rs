@@ -604,8 +604,8 @@ options for export:
                                the config, tokenizer and chat template
                                next to the FILE of `model ... from FILE`,
                                for llama.cpp, Ollama and LM Studio. The
-                               model must be a Llama, a Qwen2.5 or a
-                               Qwen3 and the file must hold only its
+                               model must be a Llama, a Qwen2.5, a Qwen3
+                               or a Gemma 3 and the file must hold only its
                                tensors, as with --merge-lora. Matrices
                                are written in f16
   --ollama                     as --gguf, also write the Modelfile next to
