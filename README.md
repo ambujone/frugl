@@ -322,7 +322,8 @@ ollama create pirate -f pirate.Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
 
-Ollama then writes the chat format that the model learned. The guide says
+Ollama then writes the chat format that the model learned. With temperature 0 it
+gave the same reply in Ollama 0.40.21 on an M4 MacBook Air. The guide says
 [which models export this way](docs/guide.md#use-your-model-in-ollama).
 
 **5. Use your own data.** Put your chats in `smol/train.jsonl` with one on each
