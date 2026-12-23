@@ -787,17 +787,17 @@ mod tests {
     /// after it count, and the rest of the row is padding.
     #[test]
     fn a_row_is_a_line_and_counts_its_answer() {
-        // Windows line ends, a blank line and spaces around the parts. The
-        // answer starts after the first separator.
-        let text = "ab >  c \r\n\r\na > b > c";
+        // A letter of two bytes, Windows line ends, a blank line and spaces
+        // around the parts. The answer starts after the first separator.
+        let text = "äb >  c \r\n\r\na > b > c";
         let lines = Lines::cut(text, " > ", 9).unwrap();
-        assert_eq!(lines.text, "ab > c\na > b > c\n");
+        assert_eq!(lines.text, "äb > c\na > b > c\n");
         let vocab = Vocab::new([lines.text.as_str()]);
         let rows = lines.rows(&vocab);
         assert_eq!((rows.len(), rows.counts()), (2, (7 + 10, 2 + 6)));
         let b = rows.batch(&[0, 1], 9);
         let text = |v: &[f64]| vocab.decode(&v.iter().map(|&k| k as u32).collect::<Vec<_>>());
-        assert_eq!(text(&b.idx), "ab > c\n\n\na > b > c");
+        assert_eq!(text(&b.idx), "äb > c\n\n\na > b > c");
         assert_eq!(text(&b.tgt), "b > c\n\n\n\n > b > c\n");
         let mask: String = (b.mask.unwrap().iter()).map(|m| m.to_string()).collect();
         assert_eq!(mask, "000011000000111111");
