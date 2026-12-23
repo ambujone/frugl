@@ -13,7 +13,7 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Feed, Log, NewOptions, Run, RunOptions, Sampling, Saved,
+    Batch, COptions, Checkpoint, Device, Feed, Log, NewOptions, Run, RunOptions, Sampling, Saved,
     SavedData, Trainer, Weights, hf_program,
 };
 use tools::{have_cc, have_metal, largest};
@@ -43,13 +43,19 @@ fn trainer(src: &str, allow: Allow) -> Trainer {
 /// The tiny program with one layer, 16 channels and smaller batches, as
 /// in train.rs.
 fn small() -> Trainer {
+    small_with(&[])
+}
+
+/// [`small`] with `edits`.
+fn small_with(edits: &[(&str, &str)]) -> Trainer {
     let mut src = TINY.to_string();
-    for (from, to) in [
+    let sizes = [
         ("const C = 32;", "const C = 16;"),
         ("const L = 2; ", "const L = 1; "),
         ("const B = 8; ", "const B = 4; "),
         ("const T = 16;", "const T = 8;"),
-    ] {
+    ];
+    for &(from, to) in sizes.iter().chain(edits) {
         assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
@@ -127,6 +133,43 @@ fn tiny_is_close_to_the_interpreter() {
     same(&got, &metal(&t, &o));
     let worst = close("tiny", &got.0, &want, 1e-4);
     eprintln!("50 steps, two runs identical: max relative loss error {worst:.1e}");
+}
+
+/// A loss that divides by the targets that count, in a step of 2 batches:
+/// the loss of each step stays close to the interpreter's, where 3 targets
+/// count in the first batch and 25 in the second. The step keeps the sums of
+/// the losses and of these numbers in states of one element. accumulate.rs
+/// checks the weights themselves.
+#[test]
+fn accumulation_weighs_every_target_the_same() {
+    if !can_run() {
+        return;
+    }
+    let masked = [
+        (
+            "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) * batch.mask) / sum(batch.mask);",
+        ),
+        ("  steps     200;", "  accumulate 2;\n  steps     200;"),
+    ];
+    let t = small_with(&masked);
+    let mask = (0..2 * 4 * 8).map(|i| f64::from(i % 8 < [1, 1, 1, 0, 8, 8, 8, 1][i / 8]));
+    let batch = Batch {
+        mask: Some(mask.collect()),
+        ..frugl_train::batch(
+            t.sources[0].1.tokens().unwrap(),
+            8,
+            &[5, 102, 199, 296, 393, 490, 587, 684],
+        )
+    };
+    let o = RunOptions {
+        batch: Some(&batch),
+        ..RunOptions::new(30, 2)
+    };
+    let mut interp = Vec::new();
+    t.run::<f32>(o.clone(), |l| interp.push(l.clone())).unwrap();
+    let worst = close("targets", &metal(&t, &o).0, &interp, 1e-4);
+    eprintln!("30 steps: largest loss error {worst:.1e} against the interpreter");
 }
 
 /// The 3.2M-param GPT of bench/ stays close to the C step. Two runs
