@@ -153,8 +153,6 @@ struct App {
 
 /// What changes while the server runs.
 struct State {
-    /// Whether this computer has a C compiler.
-    cc: bool,
     /// The models of [`MODELS`] and then those that the user looked at. None
     /// is ever taken out, so a place in it stays right.
     models: Vec<Offer>,
@@ -174,9 +172,8 @@ struct State {
 }
 
 impl State {
-    fn new(cc: bool) -> State {
+    fn new() -> State {
         State {
-            cc,
             models: MODELS.iter().map(Offer::of).collect(),
             pick: None,
             good: None,
@@ -340,7 +337,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         limit: crate::serve::serve_budget(Device::Cpu).limit,
         memory: crate::serve::memory_bytes(),
         steps,
-        state: Mutex::new(State::new(crate::options::have_cc())),
+        state: Mutex::new(State::new()),
     }));
     end_with_this_process();
     // Before a click nothing goes to the internet, so this checks only the
@@ -455,12 +452,6 @@ impl App {
         }
         match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/") => {
-                // Someone who just installed a compiler loads the page
-                // again.
-                let missing = !self.lock().cc;
-                if missing && crate::options::have_cc() {
-                    self.lock().cc = true;
-                }
                 let page = INDEX.replace("{{token}}", &self.token);
                 Ok(Answer::Page("text/html", page))
             }
@@ -662,9 +653,7 @@ impl App {
         });
         let suggested: Vec<String> = suggested.collect();
         format!(
-            r#"{{"cc":{},"os":{},"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
-            state.cc,
-            quote(std::env::consts::OS),
+            r#"{{"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
             quote(&self.dir.display().to_string()),
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
@@ -901,7 +890,7 @@ mod tests {
             limit: Some(12 << 30),
             memory: Some(16 << 30),
             steps: None,
-            state: Mutex::new(State::new(true)),
+            state: Mutex::new(State::new()),
         }))
     }
 

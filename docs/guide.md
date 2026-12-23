@@ -16,7 +16,7 @@ repository.
 With a C compiler frugl compiles each step for your computer and uses its
 matrix library, which trains faster: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
-Ubuntu and Debian. The page of `frugl app` and the GPUs need the compiler.
+Ubuntu and Debian. The GPUs need the compiler.
 
 With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64:
 
@@ -62,7 +62,7 @@ not run them on an NVIDIA card in an ARM computer yet.
 frugl runs on 64-bit Windows with an Intel or AMD processor. It uses the CPU
 only. Training on an NVIDIA card needs [WSL 2](#windows-with-wsl-2).
 
-First install the C compiler. Open PowerShell and run:
+A C compiler makes training faster. To install it open PowerShell and run:
 
 ```
 winget install MartinStorsjo.LLVM-MinGW.UCRT
@@ -418,7 +418,7 @@ license accept it on the page of the model and start the app with
 `$env:HF_TOKEN = "YOUR_TOKEN"; frugl app`. The page never shows the token.
 `HF_ENDPOINT` picks another address for Hugging Face.
 
-The page needs a C compiler. It trains on the CPU. Only programs on this computer
+The page trains on the CPU. Only programs on this computer
 can reach it and it refuses requests from other websites.
 
 ## A model that learns in your web page
