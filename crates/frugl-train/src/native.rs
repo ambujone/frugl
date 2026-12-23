@@ -2696,6 +2696,7 @@ impl<'a> Model<'a> {
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
         let out = self.logits()?;
+        let stride = crate::sample::stride(&t.fwd)?;
         let [rows, cols] = t.shape;
         let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
         let ones = vec![1.0; rows * cols];
@@ -2709,7 +2710,7 @@ impl<'a> Model<'a> {
             self.run_batch(&idx, &tgt, &ones, &ones, &[])?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
-            Ok(logits[(ctx.len() - 1) * width..][..width]
+            Ok(logits[(ctx.len() - 1) * stride * width..][..width]
                 .iter()
                 .map(|&v| v as f64)
                 .collect())

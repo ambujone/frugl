@@ -803,8 +803,8 @@ scope in it:
 The loss must call `cross_entropy`. The trainer takes the vocabulary size
 from its `classes` and every token in the data must be below it. The loss
 may read the logits of every token or of only some, such as the last ones.
-With a row of logits for every token of `batch.idx` the model also writes
-text.
+With a row of logits for every token of `batch.idx`, as `[B, T, V]`, as
+`[T, B, V]` or on one axis, the model also writes text.
 
 **`optimizer NAME(lr = 1e-4, ...);`** picks the optimizer. The arguments
 are named and their values are compile-time numbers.

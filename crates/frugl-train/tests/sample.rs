@@ -1208,6 +1208,66 @@ fn losses_of_some_tokens_train_without_text() {
     trains_without_text("x[0]", "batch.tgt[0]");
 }
 
+/// Without a KV cache too, a model writes the same text whichever way its
+/// logits or its last activations are laid out: on one
+/// axis, positions first or both.
+#[test]
+fn logits_in_any_order_give_the_same_text() {
+    let plain = tiny();
+    let env = Env::<f32>::new(&plain.step, 1);
+    let s = sampling(24, 0.8, 1);
+    let want = plain.sample(&env, &s).unwrap();
+    let head = "return layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;";
+    for (logits, tgt) in [
+        ("x.reshape(B*T, Vp)", "batch.tgt.reshape(B*T)"),
+        ("x.reshape(T, B, Vp)", "batch.tgt.reshape(T, B)"),
+        ("x.permute(1, 0, 2)", "batch.tgt.permute(1, 0)"),
+        (
+            "x.permute(1, 0, 2).reshape(B*T, Vp)",
+            "batch.tgt.permute(1, 0).reshape(B*T)",
+        ),
+        (
+            "x.permute(1, 0, 2).reshape(T, 2, B/2, Vp)",
+            "batch.tgt.permute(1, 0).reshape(T, 2, B/2)",
+        ),
+    ] {
+        let edit = loss(logits, tgt);
+        let mut t = trainer(TINY, &[(edit[0].0, &edit[0].1)]);
+        assert_eq!(t.sample(&env, &s).unwrap(), want, "{logits}");
+        t.kv = Err("turned off".into());
+        assert_eq!(t.sample(&env, &s).unwrap(), want, "{logits}, no cache");
+        if have_cc() {
+            let opts = COptions {
+                portable_gemm: true,
+                ..COptions::default()
+            };
+            let c = t.build_c(&opts).unwrap();
+            assert_eq!(t.sample_c(&c, &env, &s).unwrap(), want, "{logits}, C");
+        }
+    }
+    // The last matmul on the rows of all tokens, positions first.
+    let new = "let y = layernorm(x, m.lnf_w, m.lnf_b);\n  return y.permute(1, 0, 2).reshape(B*T, C) @ m.wte.T;";
+    let edit = loss("x", "batch.tgt.permute(1, 0).reshape(B*T)");
+    let edits = [
+        (head, new),
+        ("-> f32[B, T, Vp]", "-> f32[B*T, Vp]"),
+        (edit[0].0, &edit[0].1),
+    ];
+    let t = trainer(TINY, &edits);
+    assert!(t.kv.is_err());
+    assert_eq!(t.sample(&env, &s).unwrap(), want);
+}
+
+/// Rows in an order that is neither texts first nor positions first are an
+/// error and not the text of another token.
+#[test]
+fn logits_in_a_mixed_order_give_no_text() {
+    trains_without_text(
+        "x.reshape(B, 2, T/2, Vp).permute(1, 0, 2, 3)",
+        "batch.tgt.reshape(B, 2, T/2).permute(1, 0, 2)",
+    );
+}
+
 /// With a second loss on some of the tokens the model samples as without it,
 /// whichever comes first.
 #[test]
