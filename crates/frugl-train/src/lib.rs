@@ -1335,6 +1335,12 @@ impl Trainer {
         self.tokenizer.as_ref()
     }
 
+    /// The number of classes that the model predicts, one for each token,
+    /// without the padded classes of its logits.
+    pub fn classes(&self) -> usize {
+        self.classes
+    }
+
     /// Whether the model's tokens can be turned into text.
     pub fn can_sample(&self) -> bool {
         self.vocab.is_some() || self.tokenizer.is_some()
