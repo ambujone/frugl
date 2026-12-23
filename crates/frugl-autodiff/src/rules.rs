@@ -196,10 +196,17 @@ fn unary(e: &mut Emit, u: UnaryOp, x: NodeId, y: NodeId, dy: NodeId) -> NodeId {
         }
         UnaryOp::Exp => e.mul(dy, y),
         UnaryOp::Log => e.div(dy, x),
-        // dy / (2 sqrt(x))
+        // dy / (2 sqrt(x)), taken as 0 at x = 0. AdamW takes the root of a
+        // mean of squares, where the chain rule would give inf * 0 = NaN for
+        // a param whose gradients were all 0. Dividing by inf there keeps
+        // the derivatives of this rule finite too.
         UnaryOp::Sqrt => {
             let two = e.konst_like(2.0, y);
             let d = e.mul(y, two);
+            let zero = e.konst_like(0.0, y);
+            let at_zero = e.bin(BinaryOp::Eq, y, zero);
+            let inf = e.konst_like(f64::INFINITY, y);
+            let d = e.select(at_zero, inf, d);
             e.div(dy, d)
         }
         // d/dx x^(-1/2) = -0.5 * y / x
