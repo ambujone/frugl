@@ -145,6 +145,34 @@ tests. To install only the `frugl` binary, without the examples, run
 Older versions are on the
 [releases page](https://github.com/ambujone/frugl/releases).
 
+### Without internet
+
+The [README](../README.md#train-on-an-air-gapped-computer) shows how to train on
+an air-gapped computer. These are the details.
+
+- **The model.** `frugl download MODEL` prints the folder of the model. Copy all its
+  files to `~/.cache/frugl/hf/MODEL` on the other computer. Then every command finds
+  the model by its id and `frugl app` can train it. If you use Hugging Face's Python
+  library the folder can be in its cache, where the files are links, so copy with
+  `cp -RL`. A copy at any other place works too if you give its path instead of the id,
+  as in `frugl new tickets.csv --job labels --model ./model -o tickets`.
+- **The C compiler.** On Ubuntu the packages are `build-essential` and
+  `libopenblas-dev`. Get them and all that they need on a computer with the same Ubuntu
+  version and the same kind of processor:
+
+  ```
+  mkdir -p debs/partial
+  sudo apt-get install --download-only -o Dir::State::status=/dev/null -o Dir::Cache::archives="$PWD/debs" build-essential libopenblas-dev
+  ```
+
+  Copy the folder `debs` and run `sudo dpkg -iGE debs/*.deb` on the other computer. It
+  keeps the packages that are there in the same or a newer version. If it ends with
+  errors run it once more, as some packages need others first.
+
+If frugl does not find a model by its id, the error names what is missing and the
+folder to copy it to. [Check frugl before you bring it in](air-gapped.md#does-it-call-home)
+says when frugl goes online and how to turn that off.
+
 ## The quick start in detail
 
 The [README](../README.md#try-it-in-5-minutes) teaches SmolLM2-135M-Instruct
