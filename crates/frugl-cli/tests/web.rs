@@ -1,11 +1,15 @@
 //! `frugl build --target web`, run in node by `web.mjs`. These tests need
 //! node and a compiler that makes WebAssembly. frugl works without them, so
 //! where one is missing they pass with a note, also with
-//! `FRUGL_REQUIRE_TOOLS=1`.
+//! `FRUGL_REQUIRE_TOOLS=1`. That fails only what misses a C compiler.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
 
 use frugl_codegen_c::{CC, new_temp_dir};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use tools::have_cc;
 
 const TINY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -253,8 +257,7 @@ fn a_model_from_a_file_with_frozen_params_goes_on_after_a_load() {
 /// losses it printed and the tensors after them, or `None` without a C
 /// compiler.
 fn native(dir: &Path, program: &Path, name: &str, load: &[&str]) -> Option<(String, Vec<u8>)> {
-    if Command::new(CC).arg("--version").output().is_err() {
-        eprintln!("skipped: no {CC} found");
+    if !have_cc() {
         return None;
     }
     let run = |c: &mut Command| {
@@ -384,8 +387,7 @@ fn the_browser_and_the_native_step_agree_on_a_fine_tune() {
 /// needs a C compiler and no other tool.
 #[test]
 fn exp_of_the_browser_is_close() {
-    if Command::new(CC).arg("--version").output().is_err() {
-        eprintln!("skipped: no {CC} found");
+    if !have_cc() {
         return;
     }
     let dir = temp_dir();
