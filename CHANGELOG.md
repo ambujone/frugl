@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: when a training step does not fit, the smallest budget that the error names now fits when you type it. Before, it left out the memory that some matmuls take outside the arena, so for a LoRA step it was refused again. The error also shows the budget you gave.
 - A program whose tensors together need more memory than a computer can address gets an error that says so from `frugl plan`, `frugl build` and `frugl train`. Before, the sizes wrapped around, so `frugl build --no-reuse` could write C with an arena of 0 bytes. `frugl run` gives an error when it cannot allocate the values. Before, it crashed. `frugl grad`, `plan` and `build` no longer hang on a param with a very long first axis.
 
 ## 0.5.12 (2026-12-22)
