@@ -163,21 +163,17 @@ impl<'a> Common<'a> {
     }
 
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
-    /// for the interpreter. Without `cc` its steps run on frugl's own
-    /// kernels, which a note says.
+    /// for the interpreter. Without `cc` the steps of the C backend run on
+    /// frugl's own kernels, which a note says.
     pub fn pick_backend(&mut self, interp: bool) {
-        if self.backend.is_none() {
-            self.own_kernels = !interp && !have_cc();
-            if self.own_kernels {
-                interrupt::tell(&format!(
-                    "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
-                    frugl_train::CC_HINT
-                ));
-            }
-            self.backend = Some(match interp {
-                true => Backend::Interp,
-                false => Backend::C,
-            });
+        let usual = if interp { Backend::Interp } else { Backend::C };
+        let backend = *self.backend.get_or_insert(usual);
+        self.own_kernels = backend == Backend::C && !have_cc();
+        if self.own_kernels {
+            interrupt::tell(&format!(
+                "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
+                frugl_train::CC_HINT
+            ));
         }
     }
 
@@ -551,7 +547,7 @@ fn check_files(
     })
 }
 
-pub fn have_cc() -> bool {
+fn have_cc() -> bool {
     std::process::Command::new(CC)
         .arg("--version")
         .output()
