@@ -1004,19 +1004,29 @@ params. They count against the `budget` and a plan report lists them with
 the optimizer state. Checkpoints do not hold them.
 
 Every target weighs the same, however many count in each batch. For a loss
-that divides by a number of its batch, such as `sum(batch.mask)`, the step
-adds up what is divided and these numbers over all `N` batches and divides
-once, as the Trainer of transformers and TRL do by default. The loss may have
-constant factors and more terms. The number must not depend on the params and
-all terms that divide by one must use the same. For any other loss, such as a
-`mean` over a text, the step reads the mean of the `N` gradients.
+that divides by the sum of a mask, such as `sum(batch.mask)`, the step adds up
+what is divided and these sums `D` over all `N` batches and divides once, as
+the Trainer of transformers and TRL do by default. Each batch is weighed by
+its `D` as a whole. So a term of the loss that has no divisor, such as a
+penalty on the params, is weighed by `D` too: the step reads the mean of the
+term over the batches with the weights `D`. A term that is the same in every
+batch keeps its value.
+
+- The mask is `batch.mask` or made of 0 and 1 in the program, as in
+  `where(batch.tgt == 0, 0.0, 1.0)`. The loss may have constant factors.
+- For a loss without such a sum, such as a `mean` over a text, and for one that
+  divides by the sums of different masks, the step reads the mean of the `N`
+  gradients.
+- Another number of the batch as the divisor, such as `sum(batch.adv)`, is an
+  error with `accumulate`, since it can be 0 or negative.
 
 <sub>Changed after frugl 0.5.12, where each batch weighed the same. With
 `accumulate`, GRPO and training on conversations or `lines` now give other
 losses and weights when the batches differ in how many targets count. This
 includes programs that `frugl app` and `frugl new DATA` wrote with an
 `accumulate` line. Other programs train as before and old checkpoints
-load.</sub>
+load. A program that gets the error above can divide by
+`sum(batch.mask)`.</sub>
 
 **`steps N;`** is the number of optimizer steps. `frugl train --steps N`
 overrides it. With `accumulate`, each step reads all its batches. The loss
