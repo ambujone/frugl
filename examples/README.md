@@ -73,6 +73,10 @@ a dataset first, its guide link has the download.
   README compares the losses with those of the PyTorch original. Run
   `examples/shakespeare/fetch.sh` first to download the text.
   `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
+- [muon/nanogpt](muon/nanogpt.frugl): the same nanoGPT with Muon. It reaches
+  each loss in about 60% of the steps of AdamW
+  ([results](muon/README.md)).
+  `frugl train examples/muon/nanogpt.frugl --save nanogpt.ck`
 - [tinystories](tinystories/stories.frugl): a 7.6M-param GPT that writes
   short stories
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#tinystories)).
