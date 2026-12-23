@@ -214,7 +214,12 @@ impl Automaton {
     }
 
     fn fits(&self) -> Result<(), String> {
-        match self.states.len() > MAX_STATES {
+        self.takes(0)
+    }
+
+    /// Says so if `more` states are too many.
+    fn takes(&self, more: usize) -> Result<(), String> {
+        match self.states.len().saturating_add(more) > MAX_STATES {
             true => Err("the schema is too large".into()),
             false => Ok(()),
         }
@@ -241,6 +246,12 @@ impl Automaton {
             self.byte(at, b, b, next);
             next
         })
+    }
+
+    /// Reads `text` that a request gives, which can be of any length.
+    fn word(&mut self, from: u32, text: &str) -> Built {
+        self.takes(text.len())?;
+        Ok(self.text(from, text))
     }
 
     /// Reads any bytes up to the first `end` and that. Returns the first of
@@ -349,13 +360,13 @@ impl Automaton {
     }
 
     /// Reads one of `texts`.
-    fn one_of(&mut self, from: u32, texts: &[String]) -> u32 {
+    fn one_of(&mut self, from: u32, texts: impl IntoIterator<Item = String>) -> Built {
         let end = self.state();
         for t in texts {
-            let at = self.text(from, t);
+            let at = self.word(from, &t)?;
             self.skip(at, end);
         }
-        end
+        Ok(end)
     }
 
     /// Reads any number of what `item` reads between `open` and `close`.
@@ -380,7 +391,7 @@ impl Automaton {
 
     /// Reads any JSON value, with lists and objects in it up to `depth`.
     fn open(&mut self, from: u32, depth: usize) -> Built {
-        let end = self.one_of(from, &["true", "false", "null"].map(String::from));
+        let end = self.one_of(from, ["true", "false", "null"].map(String::from))?;
         let string = self.string(from);
         self.skip(string, end);
         let number = self.number(from);
@@ -405,10 +416,10 @@ impl Automaton {
 
     /// Reads a value of `schema`.
     fn value(&mut self, from: u32, schema: &Json, within: &Within) -> Built {
-        // A few `$ref`s can name a schema of any size.
-        self.fits()?;
         let end = self.state();
         for (way, within) in ways(schema, within)? {
+            // A few `$ref`s can name a schema of any size.
+            self.fits()?;
             let at = self.way(from, &way, &within)?;
             self.skip(at, end);
         }
@@ -430,17 +441,14 @@ impl Automaton {
     fn exact(&mut self, from: u32, way: &Way, within: &Within) -> Built {
         let (kind, schema) = match way {
             Way::Any => return self.open(from, OPEN_DEPTH),
-            Way::Values(list) => {
-                let texts: Vec<String> = list.iter().map(|v| v.tojson()).collect();
-                return Ok(self.one_of(from, &texts));
-            }
+            Way::Values(list) => return self.one_of(from, list.iter().map(|v| v.tojson())),
             Way::Type(kind, schema) => (*kind, schema),
         };
         match kind {
             "string" => Ok(self.string(from)),
             "integer" => Ok(self.integer(from)),
             "number" => Ok(self.number(from)),
-            "boolean" => Ok(self.one_of(from, &["true", "false"].map(String::from))),
+            "boolean" => self.one_of(from, ["true", "false"].map(String::from)),
             "null" => Ok(self.text(from, "null")),
             "array" => match schema.get("items") {
                 Some(items) => {
@@ -467,9 +475,9 @@ impl Automaton {
         let mut none = self.text(from, "{");
         let mut some = self.state();
         for (name, property, required) in list {
-            let key = self.text(none, &quote(name));
+            let key = self.word(none, &quote(name))?;
             let comma = self.text(some, ", ");
-            let other = self.text(comma, &quote(name));
+            let other = self.word(comma, &quote(name))?;
             self.skip(other, key);
             let value = self.text(key, ": ");
             let end = (self.value(value, property, &within))
@@ -506,12 +514,12 @@ impl Automaton {
             _ => None,
         };
         if let Some(json) = json {
-            let at = self.text(from, &format!("\n<function={name}>\n"));
+            let at = self.word(from, &format!("\n<function={name}>\n"))?;
             let at = self.parameters(at, schema, &within, json)?;
             return Ok(self.text(at, &format!("</function>\n{CALL_END}")));
         }
         let head = format!("\n{{\"name\": {}, \"arguments\": ", quote(name));
-        let at = self.text(from, &head);
+        let at = self.word(from, &head)?;
         let end = self.object(at, schema, &within)?;
         Ok(self.text(end, &format!("}}\n{CALL_END}")))
     }
@@ -534,7 +542,7 @@ impl Automaton {
         };
         let mut at = from;
         for (name, property, required) in list {
-            let value = self.text(at, &format!("<parameter={name}>\n"));
+            let value = self.word(at, &format!("<parameter={name}>\n"))?;
             let end = (self.argument(value, property, within, json))
                 .map_err(|e| format!("the property {name}: {e}"))?;
             if !required {
@@ -558,12 +566,9 @@ impl Automaton {
                     self.skip(end, close);
                     continue;
                 }
-                Way::Values(list) => {
-                    let texts: Vec<String> = list.iter().map(|v| written(v, json)).collect();
-                    self.one_of(from, &texts)
-                }
+                Way::Values(list) => self.one_of(from, list.iter().map(|v| written(v, json)))?,
                 Way::Type("boolean", _) if !json => {
-                    self.one_of(from, &["True", "False"].map(String::from))
+                    self.one_of(from, ["True", "False"].map(String::from))?
                 }
                 Way::Type("null", _) if !json => self.text(from, "None"),
                 way => self.way(from, way, &within)?,
@@ -743,5 +748,34 @@ fn is_a(v: &Json, kind: &str) -> bool {
         Json::Str(_) => kind == "string",
         Json::Arr(_) => kind == "array",
         Json::Obj(_) => kind == "object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small schema that stands for a large automaton is refused before
+    /// that is built.
+    #[test]
+    fn a_large_schema_takes_little_memory() {
+        let long = "x".repeat(45_000);
+        let same = vec![r##"{"$ref": "#/$defs/A"}"##; 256].join(", ");
+        let values: Vec<String> = (0..1000)
+            .map(|i| format!("\"{i}{}\"", &long[..1000]))
+            .collect();
+        for schema in [
+            format!(r#"{{"$defs": {{"A": {{"const": "{long}"}}}}, "anyOf": [{same}]}}"#),
+            format!(r#"{{"enum": [{}]}}"#, values.join(", ")),
+            format!(r#"{{"properties": {{"{}": {{}}}}}}"#, long.repeat(20)),
+        ] {
+            let schema = Json::parse(schema.as_bytes()).unwrap();
+            let mut a = Automaton::default();
+            let start = a.state();
+            let e = a.value(start, &schema, &Within::new(&schema, Unknown::Refuse));
+            assert!(e.unwrap_err().ends_with("the schema is too large"));
+            let n = a.states.len();
+            assert!(n <= MAX_STATES + 100, "{n} states");
+        }
     }
 }
