@@ -154,6 +154,10 @@ fn bad_model_files_are_rejected() {
     std::fs::write(&path, &bytes).unwrap();
     let e = t.load_from(&path).unwrap_err();
     assert!(e.ends_with("but the file has 17343 bytes"), "{e}");
+    bytes.extend([0; 2]);
+    std::fs::write(&path, &bytes).unwrap();
+    let e = t.load_from(&path).unwrap_err();
+    assert!(e.ends_with("but the file has 17345 bytes"), "{e}");
 
     for bytes in [&b"GPT-2 weights"[..], b"fr"] {
         std::fs::write(&path, bytes).unwrap();

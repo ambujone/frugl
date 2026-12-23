@@ -946,6 +946,24 @@ mod tests {
         assert_eq!(f32s(&v.3), [0.1, 0.2, 0.3, 0.4, 1e10]);
     }
 
+    /// Gemma 3 27B scales its attention scores by the channels of a head
+    /// that the hidden size gives and not by `head_dim`.
+    #[test]
+    fn gemma3_27b_keeps_its_scale() {
+        let config = |scalar: u32| {
+            let config = format!(
+                r#"{{"architectures": ["Gemma3ForCausalLM"], "model_type": "gemma3_text",
+                "vocab_size": 262208, "hidden_size": 5376, "num_hidden_layers": 62,
+                "num_attention_heads": 32, "num_key_value_heads": 16, "head_dim": 128,
+                "intermediate_size": 21504, "query_pre_attn_scalar": {scalar},
+                "sliding_window": 1024}}"#
+            );
+            Json::parse(config.as_bytes()).unwrap()
+        };
+        assert_eq!(model(&config(168)).err(), None);
+        assert!(model(&config(128)).is_err());
+    }
+
     #[test]
     fn every_f16_value_round_trips() {
         for h in 0..=u16::MAX {

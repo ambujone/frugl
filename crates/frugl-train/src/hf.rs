@@ -2191,6 +2191,11 @@ mod tests {
         );
         let on = on.replace(r#""sliding_window": null"#, r#""sliding_window": 128"#);
         assert!(hf_program(on.as_bytes(), &opts()).is_ok());
+        // One layer with a window is enough to need it.
+        let types =
+            r#""layer_types": ["full_attention", "sliding_attention"], "sliding_window": 64"#;
+        let some = edited(types).replace("LlamaForCausalLM", "Qwen2ForCausalLM");
+        assert!(hf_program(some.as_bytes(), &opts()).is_err());
         // The longest context is the shorter of the window and the
         // positions.
         assert_eq!(hf_longest(on.as_bytes()), Ok(Some(128)));

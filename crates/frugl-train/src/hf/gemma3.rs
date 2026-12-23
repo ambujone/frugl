@@ -857,7 +857,10 @@ mod tests {
         let src = hf_program(full.as_bytes(), &opts()).unwrap();
         assert!(src.contains("full attention in every layer") && !src.contains("WINDOW"));
         assert!(src.contains("for l in 0..L { x = layer(m, x, l, ct, st, T); }"));
+        assert!(src.contains("let angle = pos * exp(arange(R) * (-log(THETA) / R));"));
         compile(&src);
+        let src = hf_program(full.replace("full", "sliding").as_bytes(), &opts()).unwrap();
+        assert!(src.contains("let angle = pos * exp(arange(R) * (-log(LOCAL_THETA) / R));"));
     }
 
     /// The windows of the causal masks of the forward graph, in order.
