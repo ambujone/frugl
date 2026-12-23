@@ -22,8 +22,9 @@ use crate::train::missing_line;
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Device, Draw, End, Feeds, Lead, Logits, Message, Picture, Placed, Read, Rng, Role,
-    RowLogits, Template, Tokenizer, ToolCall, Utf8, Widths, log_softmax, message_of, tools_of,
+    Choice, Context, Device, Draw, End, Feeds, Guide, Lead, Logits, Message, Picture, Pieces,
+    Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
+    log_softmax, message_of, tools_of,
 };
 use std::collections::VecDeque;
 use std::io::Write;
@@ -109,6 +110,8 @@ pub fn serve(
         let mut kept = Kept {
             rng: Rng(model.seed),
             seen: Vec::new(),
+            pieces: None,
+            guide: None,
         };
         let mut waiting = VecDeque::new();
         let mut n = 0;
@@ -190,6 +193,7 @@ struct InRow<'m> {
     call: Call<'m>,
     draw: Draw,
     rng: Rng,
+    guide: Option<Guide>,
     /// The tokens of the prompt that the row's cache held.
     cached: usize,
     /// Whether a prefill read tokens of the prompt.
@@ -245,6 +249,7 @@ impl<'m> Running<'_, 'm> {
                     call: p.call,
                     draw: p.draw,
                     rng: p.rng,
+                    guide: p.guide,
                     cached,
                     prefill: false,
                 });
@@ -325,12 +330,24 @@ impl<'m> Running<'_, 'm> {
                 let (end, drawn) = match c.call.written == c.draw.max {
                     true => (Some(End::Length), false),
                     false => {
-                        let k = c.draw.pick(row, &mut c.rng) as u32;
+                        let most = (c.draw.max - c.call.written).min(self.size - tokens.len());
+                        let kept = match &mut c.guide {
+                            Some(g) => match g.keep(row, &self.model.stops, most) {
+                                Ok(kept) => Some(kept),
+                                Err(e) => {
+                                    calls[r].take().unwrap().call.fail(e);
+                                    continue;
+                                }
+                            },
+                            None => None,
+                        };
+                        let k = c.draw.pick(kept.as_deref().unwrap_or(row), &mut c.rng) as u32;
                         if self.model.stops.contains(&k) {
                             (Some(End::Stop), false)
                         } else {
                             tokens.push(k);
-                            let end = if !c.call.token(k, c.draw.logits.then_some(row)) {
+                            let more = c.guide.as_mut().is_none_or(|g| g.push(k));
+                            let end = if !c.call.token(k, c.draw.logits.then_some(row)) || !more {
                                 Some(End::Stop)
                             } else if tokens.len() == self.size {
                                 Some(End::Context)
@@ -352,6 +369,9 @@ impl<'m> Running<'_, 'm> {
                     true => "in a prefill",
                     false => "one at a time",
                 };
+                if c.guide.is_some() {
+                    self.kept.guide = c.guide;
+                }
                 let new = c.call.prompt - c.cached;
                 let how = format!("read {new} new {how} in row {}", r + 1);
                 c.call.finish(end, c.cached, &how);
@@ -452,6 +472,8 @@ struct ChatRequest {
     pictures: Vec<Vec<u8>>,
     /// The tools the reply may call, as the chat template takes them.
     tools: Vec<String>,
+    /// What the reply keeps to.
+    shape: Shape,
     max_tokens: Option<usize>,
     temperature: Option<f64>,
     top_k: Option<usize>,
@@ -492,19 +514,54 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         None => Vec::new(),
         Some(t) => tools_of(t).map_err(|e| bad(e).param("tools"))?,
     };
+    let mut shape = Shape::default();
     match root.get("tool_choice") {
         None => {}
         Some(Json::Str(c)) if c == "auto" => {}
         // A model that is not told of the tools writes a message.
         Some(Json::Str(c)) if c == "none" => tools.clear(),
-        Some(_) => {
-            return Err(bad(
-                "frugl serve lets the model choose whether to call a tool, so `tool_choice` \
-                 must be \"auto\" or \"none\""
-                    .into(),
-            )
-            .param("tool_choice"));
-        }
+        Some(Json::Str(c)) if c == "required" => shape.choice = Choice::Required,
+        Some(c) => match c.get("function").and_then(|f| f.get("name")) {
+            Some(Json::Str(name)) => shape.choice = Choice::Named(name.clone()),
+            _ => {
+                return Err(bad(
+                    "`tool_choice` must be \"auto\", \"none\", \"required\" or a function with \
+                     its `name`"
+                        .into(),
+                )
+                .param("tool_choice"));
+            }
+        },
+    }
+    if tools.is_empty() && shape.choice != Choice::Auto {
+        return Err(
+            bad("`tool_choice` asks for a call and there are no `tools`".into())
+                .param("tool_choice"),
+        );
+    }
+    shape.one_call = root.get("parallel_tool_calls") == Some(&Json::Bool(false));
+    if let Some(f) = root.get("response_format") {
+        let bad = |e: &str| bad(e.into()).param("response_format");
+        shape.schema = match f.get("type").and_then(Json::as_str) {
+            Some("text") => None,
+            Some("json_object") => {
+                Some(Json::Obj(vec![("type".into(), Json::Str("object".into()))]))
+            }
+            Some("json_schema") => {
+                let schema = f.get("json_schema").and_then(|s| s.get("schema"));
+                Some(
+                    schema
+                        .ok_or_else(|| bad("`json_schema` has no `schema`"))?
+                        .clone(),
+                )
+            }
+            _ => {
+                return Err(bad(
+                    "the `type` of `response_format` must be \"text\", \"json_object\" or \
+                     \"json_schema\"",
+                ));
+            }
+        };
     }
     if !accepts.tools && !tools.is_empty() {
         return Err(no_tools("tools"));
@@ -640,6 +697,7 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         messages,
         pictures,
         tools,
+        shape,
         max_tokens,
         temperature,
         top_k: count("top_k")?.map(|k| k.min(usize::MAX as u64) as usize),
@@ -857,6 +915,11 @@ struct Kept {
     rng: Rng,
     /// The pictures of the last request that had any, each with its file.
     seen: Vec<(Vec<u8>, Arc<Picture>)>,
+    /// The tokens as a [`Guide`] reads them, once a request needs one.
+    pieces: Option<Arc<Pieces>>,
+    /// The guide of the last reply that had one, which knows more of the
+    /// same schema.
+    guide: Option<Guide>,
 }
 
 /// The pictures in the `files` of the `n`th request, which become `seen`.
@@ -914,6 +977,7 @@ fn answer(
     };
     let (mut call, draw, mut rng) = (p.call, p.draw, p.rng);
     context.reuse_with(&p.prompt, p.placed);
+    context.keep_to(p.guide);
     let result = context.generate(
         logits,
         cache,
@@ -922,6 +986,9 @@ fn answer(
         &mut rng,
         &mut |k, row| call.token(k, row),
     );
+    if let Some(guide) = context.keep_to(None) {
+        kept.guide = Some(guide);
+    }
     let (end, read) = match result {
         Ok(r) => r,
         Err(e) => return call.fail(e),
@@ -941,6 +1008,8 @@ struct Prepared<'m> {
     prompt: Vec<u32>,
     /// The pictures in the prompt.
     placed: Vec<Placed>,
+    /// What the reply keeps to.
+    guide: Option<Guide>,
 }
 
 /// The `n`th chat request, that of `job`, made ready for a model that
@@ -971,6 +1040,22 @@ fn prepare<'m>(
         },
         _ => Vec::new(),
     };
+    let mut guide = None;
+    if !r.tools.is_empty() || r.shape.schema.is_some() {
+        let pieces = kept
+            .pieces
+            .get_or_insert_with(|| Arc::new(Pieces::new(model.tk)));
+        match Guide::new(model.template, &r.tools, &r.shape, pieces) {
+            Ok(new) => guide = new.map(|g| g.or_last(kept.guide.clone())),
+            Err(e) => {
+                let param = match r.shape.schema {
+                    Some(_) => "response_format",
+                    None => "tools",
+                };
+                return refuse(ApiError::new(400, e).param(param));
+            }
+        };
+    }
     // Only the template writes special tokens. Text that names one must not
     // end its message and start another, such as a system message.
     let mark = model.accepts().pictures.ok();
@@ -1063,6 +1148,7 @@ fn prepare<'m>(
         rng,
         prompt,
         placed,
+        guide,
     })
 }
 
@@ -1736,6 +1822,7 @@ mod tests {
             ],
             pictures: Vec::new(),
             tools: Vec::new(),
+            shape: Shape::default(),
             max_tokens: Some(5),
             temperature: Some(0.0),
             top_k: Some(20),
@@ -1802,9 +1889,23 @@ mod tests {
                 Message::new(Role::Tool, r#"{"temp": 20}"#),
             ]
         );
+        assert_eq!(r.shape, Shape::default());
         // `tool_choice` "none" leaves the tools out.
         let none = body.replace(r#""auto""#, r#""none""#);
         assert!(parse_chat(none.as_bytes(), TOOLS).unwrap().tools.is_empty());
+        let one = r#"{"type": "function", "function": {"name": "get_weather"}}"#;
+        for (choice, want) in [
+            (r#""required""#, Choice::Required),
+            (one, Choice::Named("get_weather".into())),
+        ] {
+            let body = body.replace(r#""auto""#, choice);
+            let body = body.replace(
+                r#""parallel_tool_calls": true"#,
+                r#""parallel_tool_calls": false"#,
+            );
+            let shape = parse_chat(body.as_bytes(), TOOLS).unwrap().shape;
+            assert_eq!((shape.choice, shape.one_call), (want, true));
+        }
     }
 
     #[test]
@@ -1924,9 +2025,24 @@ mod tests {
         // Requests that a model with tools refuses too.
         for (body, want, param) in [
             (
-                format!(r#"{{"messages": {user}, "tools": [{{}}], "tool_choice": "required"}}"#),
-                "`tool_choice` must be \"auto\" or \"none\"",
+                format!(r#"{{"messages": {user}, "tools": [{{}}], "tool_choice": "maybe"}}"#),
+                "`tool_choice` must be \"auto\", \"none\", \"required\" or a function",
                 Some("tool_choice"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "tool_choice": "required"}}"#),
+                "`tool_choice` asks for a call and there are no `tools`",
+                Some("tool_choice"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "response_format": {{"type": "xml"}}}}"#),
+                "the `type` of `response_format` must be",
+                Some("response_format"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "response_format": {{"type": "json_schema"}}}}"#),
+                "`json_schema` has no `schema`",
+                Some("response_format"),
             ),
             (
                 format!(r#"{{"messages": {user}, "tools": {{}}}}"#),
@@ -2070,6 +2186,8 @@ mod tests {
         let mut kept = Kept {
             rng: Rng(0),
             seen: Vec::new(),
+            pieces: None,
+            guide: None,
         };
         answer(model, context, &mut Blind(logits), true, &mut kept, 1, job);
         let mut out = String::new();
@@ -2403,15 +2521,89 @@ mod tests {
             "{prompt}"
         );
 
-        // Calls that do not read are content, which a stream shows whole.
+        // A call that the model would write wrong is still one of a tool.
         let bad = "<tool_call>\n{\"city\": 1}\n</tool_call>";
         let out = answer_with(&model, &mut context, &mut read, &stream, bad);
-        assert_eq!(streamed(&out), (vec![bad.to_string()], "stop".to_string()));
+        assert_eq!(streamed(&out), (vec![], "tool_calls".to_string()));
+        assert!(out.contains(r#""name":"get_weather""#), "{out}");
         // Without tools the model's text is all content.
         let none = format!(r#"{{"messages": [{ask}], "tools": [{tool}], "tool_choice": "none"}}"#);
         let out = answer_with(&model, &mut context, &mut read, &none, call);
         assert!(out.contains(r#""content":"<tool_call>"#), "{out}");
         assert!(!tk.decode(&read).contains("<tools>"));
+    }
+
+    /// A reply keeps to the schema of `response_format` and to a
+    /// `tool_choice` that asks for a call, also from a model that would
+    /// write something else.
+    #[test]
+    fn answers_with_json_of_a_schema() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures here".into()),
+        };
+        let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
+        let mut read = Vec::new();
+        let object = r#"{"type": "object", "properties": {"city": {"type": "string"}, "sunny": {"type": "boolean"}}, "required": ["city", "sunny"]}"#;
+        let body = |more: &str| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "max_tokens": 60, {more}}}"#
+            )
+        };
+        let format = format!(
+            r#""response_format": {{"type": "json_schema", "json_schema": {{"name": "w", "schema": {object}}}}}"#
+        );
+        let right = r#"{"city": "Oslo", "sunny": false}"#;
+        for (says, exact) in [(right, true), ("It is sunny in Oslo.", false)] {
+            let out = answer_with(&model, &mut context, &mut read, &body(&format), says);
+            let reply = Json::parse(out.split("\r\n\r\n").nth(1).unwrap().as_bytes()).unwrap();
+            let Some(Json::Arr(choices)) = reply.get("choices") else {
+                panic!("{out}")
+            };
+            let content = choices[0].get("message").and_then(|m| m.get("content"));
+            let content = content.and_then(Json::as_str).unwrap();
+            assert!(content == right || !exact, "{content}");
+            let v = Json::parse(content.as_bytes()).unwrap();
+            assert!(
+                v.get("city").is_some_and(|c| c.as_str().is_some()),
+                "{content}"
+            );
+            assert!(matches!(v.get("sunny"), Some(Json::Bool(_))), "{content}");
+            let stream = body(&format!("{format}, \"stream\": true"));
+            let out = answer_with(&model, &mut context, &mut read, &stream, says);
+            let (pieces, finish) = streamed(&out);
+            assert_eq!((&pieces.concat()[..], &finish[..]), (content, "stop"));
+        }
+
+        let tools = format!(
+            r#""tools": [{{"type": "function", "function": {{"name": "a"}}}}, {{"type": "function", "function": {{"name": "f", "parameters": {object}}}}}]"#
+        );
+        let choice = r#""tool_choice": {"type": "function", "function": {"name": "f"}}"#;
+        let more = body(&format!("{tools}, {choice}")).replace("60", "150");
+        let out = answer_with(&model, &mut context, &mut read, &more, "No.");
+        assert!(out.contains(r#""finish_reason":"tool_calls""#), "{out}");
+        assert!(
+            out.contains(r#""name":"f","arguments":"{\"city\": "#),
+            "{out}"
+        );
+
+        // What frugl cannot keep to is refused.
+        let long = format.replace(r#""type": "string""#, r#""type": "string", "maxLength": 3"#);
+        let out = answer_with(&model, &mut context, &mut read, &body(&long), "No.");
+        assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+        assert!(
+            out.contains("the property city: `maxLength` is not"),
+            "{out}"
+        );
+        assert!(out.contains(r#""param":"response_format""#), "{out}");
     }
 
     /// Text after a tool call or between two of them is left out of the
@@ -2587,7 +2779,7 @@ mod tests {
             (r#", "stop": "END""#, "Hi ENEND x", b"Hi EN"),
             (r#", "stop": "a""#, "abc", b""),
             (tool, call, b"Ok."),
-            (tool, bad, bad.as_bytes()),
+            (tool, bad, b"Ok."),
             ("", "", b""),
         ] {
             let out = ask(&format!("{on}{members}"), reply);
@@ -2902,6 +3094,8 @@ mod tests {
         let mut kept = Kept {
             rng: Rng(0),
             seen: Vec::new(),
+            pieces: None,
+            guide: None,
         };
         for group in groups {
             let (_clients, mut waiting): (Vec<_>, VecDeque<_>) = group
@@ -3025,6 +3219,8 @@ mod tests {
         let mut kept = Kept {
             rng: Rng(0),
             seen: Vec::new(),
+            pieces: None,
+            guide: None,
         };
         let mut on = Running {
             model: &model,
