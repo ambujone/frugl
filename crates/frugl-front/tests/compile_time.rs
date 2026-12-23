@@ -630,3 +630,129 @@ fn if_errors_for_python() {
         "fn f(x: f32[4]) -> f32[4] {\n  let a = x * 2.0;\n  return a;\n}",
     );
 }
+
+/// Random conditions of `%`, `floor`, comparisons, `and`, `or` and `not`
+/// on the layer index, with the value they have for each layer.
+struct Conditions(u64);
+
+impl Conditions {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+
+    /// A condition of at most `depth` levels and its value for `l`.
+    fn condition(&mut self, depth: u32) -> (String, Box<dyn Fn(i64) -> bool>) {
+        let k = self.next(3) as i64 + 2;
+        let r = self.next(k as u64) as i64;
+        let n = self.next(6) as i64;
+        match self.next(if depth == 0 { 4 } else { 8 }) {
+            0 => (format!("l % {k} == {r}"), Box::new(move |l| l % k == r)),
+            1 => (
+                format!("(l + {n}) % {k} != {r}"),
+                Box::new(move |l| (l + n) % k != r),
+            ),
+            2 => (
+                format!("floor(l / {k}) == {r}"),
+                Box::new(move |l| l / k == r),
+            ),
+            3 => match self.next(4) {
+                0 => (format!("l < {n}"), Box::new(move |l| l < n)),
+                1 => (format!("l >= {n}"), Box::new(move |l| l >= n)),
+                2 => (format!("{n} <= l"), Box::new(move |l| n <= l)),
+                _ => (
+                    format!("l == L - {}", n % 3 + 1),
+                    Box::new(move |l| l == 6 - (n % 3 + 1)),
+                ),
+            },
+            4 | 5 => {
+                let (a, fa) = self.condition(depth - 1);
+                let (b, fb) = self.condition(depth - 1);
+                match self.next(2) {
+                    0 => (
+                        format!("({a}) and ({b})"),
+                        Box::new(move |l| fa(l) && fb(l)),
+                    ),
+                    _ => (format!("({a}) or {b}"), Box::new(move |l| fa(l) || fb(l))),
+                }
+            }
+            // `not` binds tighter than `and` and looser than a comparison.
+            6 => match self.next(2) {
+                0 => {
+                    let (a, fa) = self.condition(depth - 1);
+                    (format!("not ({a})"), Box::new(move |l| !fa(l)))
+                }
+                _ => {
+                    let (a, fa) = self.condition(0);
+                    let (b, fb) = self.condition(0);
+                    (
+                        format!("(not {a} and {b})"),
+                        Box::new(move |l| !fa(l) && fb(l)),
+                    )
+                }
+            },
+            _ => {
+                let (a, fa) = self.condition(depth - 1);
+                (format!("({a})"), fa)
+            }
+        }
+    }
+}
+
+/// The layer bodies the random programs choose from.
+const BODIES: [&str; 4] = [
+    "h = tanh(h @ m.w[l].T);",
+    "h = h + m.b[l];",
+    "h = h * exp(h @ m.w[l].T);",
+    "h = softmax(h, -1) + m.b[l];",
+];
+
+#[test]
+fn random_choices_build_the_layers_written_out() {
+    let program = |body: String| {
+        format!(
+            "const L = 6;\nmodel M {{ param w: f32[L, 3, 3] = normal(0.1); param b: f32[L, 3] = zeros; }}\n\
+             fn f(m: M, x: f32[2, 3]) -> f32[2, 3] {{\n  var h = x;\n{body}  return h;\n}}\n"
+        )
+    };
+    let mut pick = Conditions(7);
+    for case in 0..300 {
+        let (a, fa) = pick.condition(3);
+        let (b, fb) = pick.condition(2);
+        let then = BODIES[pick.next(4) as usize];
+        let middle = BODIES[pick.next(4) as usize];
+        let otherwise = BODIES[pick.next(4) as usize];
+        let with = program(match case % 3 {
+            0 => format!("  for l in 0..L {{\n    if {a} {{ {then} }}\n  }}\n"),
+            1 => format!(
+                "  for l in 0..L {{\n    if {a} {{ {then} }} else {{ {otherwise} }}\n  }}\n"
+            ),
+            _ => format!(
+                "  for l in 0..L {{\n    if {a} {{ {then} }} else if {b} {{ {middle} }} else {{ {otherwise} }}\n  }}\n"
+            ),
+        });
+        // One loop for each layer with only the block that it builds.
+        let mut by_hand = String::new();
+        for l in 0..6 {
+            let body = match (case % 3, fa(l), fb(l)) {
+                (_, true, _) => then,
+                (0, false, _) => "",
+                (1, false, _) | (_, false, false) => otherwise,
+                _ => middle,
+            };
+            by_hand.push_str(&format!("  for l in {l}..{} {{ {body} }}\n", l + 1));
+        }
+        let by_hand = program(by_hand);
+        same(&with, &by_hand);
+        let formatted = frugl_front::format(&with).unwrap();
+        assert_eq!(
+            frugl_front::format(&formatted).unwrap(),
+            formatted,
+            "{with}"
+        );
+        same(&formatted, &by_hand);
+    }
+}
