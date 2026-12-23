@@ -2237,6 +2237,71 @@ the masked cross-entropy of the chosen rows to a margin of their log-odds.
 On a tiny model the loss above falls from ln 2 to below 0.5, and the C step
 gives the interpreter's losses bit for bit.
 
+## Multiple-choice benchmarks
+
+`frugl score --choices` scores a model on multiple-choice questions the way
+[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)
+scores HellaSwag, ARC and MMLU. The model reads the question, then each
+choice after a space. A choice scores the sum of the log probabilities of
+its tokens, and the model picks the choice with the highest sum. It takes a
+Hugging Face model's id or directory, a base model as well as an instruct
+one:
+
+```
+frugl score HuggingFaceTB/SmolLM2-135M --choices arc_easy.jsonl
+```
+
+```
+arc_easy.jsonl: 300 questions
+acc       0.5833 ± 0.0285  (175 of 300 right)
+acc_norm  0.5533 ± 0.0288  (166 of 300 right)
+chance    0.2503  (a random choice)
+```
+
+Each line of the file is one question with its choices and the index of the
+right one, from 0:
+
+```
+{"question": "Question: Which gas do plants take in?\nAnswer:", "choices": ["Oxygen", "Carbon dioxide", "Helium"], "answer": 1}
+```
+
+- `acc` counts the questions whose right choice has the highest sum.
+  `acc_norm` divides each sum by the number of characters of its choice
+  first, which helps long choices. The `±` is the standard error.
+- The question and its choices become tokens as lm-evaluation-harness makes
+  them, so a file with the harness's prompts gives its numbers.
+- `-o FILE` writes the log probability of every choice of every question,
+  and `--limit N` scores only the first N questions.
+- A program you trained takes `--load` and `--tokenizer`, as for
+  `frugl chat`. So you can score a model before and after your own
+  training on the same questions.
+
+On the first 300 questions of three tasks, SmolLM2-135M gets the numbers
+that lm-evaluation-harness 0.4.13 gives it, with the same pick on every
+question:
+
+| Task | acc | acc_norm |
+| --- | --- | --- |
+| arc_easy | 0.5833 | 0.5533 |
+| arc_challenge | 0.2267 | 0.2767 |
+| hellaswag | 0.4033 | 0.4367 |
+
+The files came from the harness's own prompts, zero-shot, with this short
+Python script:
+
+```
+from lm_eval.tasks import TaskManager, get_task_dict
+import json
+task = get_task_dict(["arc_easy"], TaskManager())["arc_easy"]
+with open("arc_easy.jsonl", "w") as f:
+    for doc in list(task.eval_docs)[:300]:
+        choices = task.doc_to_choice(doc)
+        answer = task.doc_to_target(doc)
+        if isinstance(answer, str):
+            answer = choices.index(answer)
+        f.write(json.dumps({"question": task.doc_to_text(doc), "choices": choices, "answer": int(answer)}) + "\n")
+```
+
 ## Serving
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
