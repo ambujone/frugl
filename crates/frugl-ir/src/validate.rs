@@ -44,7 +44,7 @@ fn conv2d(op: &Op, x: &TensorType, w: &TensorType, stride: usize) -> Result<Tens
     // Tensors within their limit can need more products than 64 bits count.
     let products = [*n, *o, oh, ow, *c, *kh, *kw]
         .iter()
-        .try_fold(1usize, |all, &d| all.checked_mul(d));
+        .try_fold(1u64, |all, &d| all.checked_mul(d as u64));
     if products.is_none_or(|all| all > 1 << 60) {
         return Err(format!(
             "{} of {x} with the filter {w} needs more than 2^60 multiply-adds",
