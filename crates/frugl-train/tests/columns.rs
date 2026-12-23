@@ -547,6 +547,40 @@ fn a_computed_pick_names_the_rows_of_its_batch() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A run that goes on after its file got more rows reads all of them, each
+/// once in a pass.
+#[test]
+fn a_resumed_run_reads_the_rows_that_were_added() {
+    let dir = dir("grown");
+    let rows = |n: usize| {
+        let y = (0..n).map(|i| i as f32);
+        write(
+            &dir.join("train.safetensors"),
+            &[("y", "F32", vec![n], f32s(y))],
+        );
+    };
+    write(
+        &dir.join("val.safetensors"),
+        &[("y", "F32", vec![1], f32s([0.0]))],
+    );
+    rows(3);
+    let t = trainer(&numbered(1), &dir);
+    let run = t.run::<f32>(RunOptions::new(5, 0), |_| {}).unwrap();
+    let ck = t.checkpoint(run.env, 5).unwrap();
+    rows(5);
+    let go_on = RunOptions {
+        resume: Some(ck),
+        ..RunOptions::new(5, 0)
+    };
+    let mut read = trainer(&numbered(1), &dir)
+        .run::<f32>(go_on, |_| {})
+        .unwrap()
+        .losses;
+    read.sort_by(f64::total_cmp);
+    assert_eq!(read, [0.0, 1.0, 2.0, 3.0, 4.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Batches of the held-out rows are spread evenly over their file.
 #[test]
 fn eval_spreads_its_batches_over_the_file() {
