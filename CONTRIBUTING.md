@@ -101,6 +101,12 @@ The numbers in `docs/what-can-you-train.html` come from the planner too. After a
 change that moves them run `cargo build --release` and then
 `python3 scripts/what-can-you-train.py`. CI plans them again.
 
+Measured speed and memory numbers that several pages repeat are in
+`bench/numbers.json`, each with its machine, date and versions. After a new measurement edit the entry there and run
+`python3 scripts/numbers.py`. It writes the number into the pages. CI checks that
+the pages and the file agree. If you change the words around such a number,
+change them in the entry too.
+
 ## Where things live
 
 | Crate | What it does |
