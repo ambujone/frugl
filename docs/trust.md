@@ -56,7 +56,12 @@ what you can rely on:
   compares training inside WebAssembly. CI builds the WebAssembly file and
   checks the memory plans of the published one against stored answers.
 - **Real models.** CI compares small made-up models with stored answers from
-  Hugging Face transformers. The
+  Hugging Face transformers. It also fine-tunes a small Qwen3 and a small
+  Llama for 300 steps, in full and with LoRA. The losses stay within 1e-5 of
+  those of transformers and PEFT and the weights within 2e-5. So do 20 steps
+  that accumulate two batches of conversations with replies of different
+  lengths. 50 GRPO steps on one and on two groups of replies end within 1e-4
+  of the weights of TRL. The
   [comparisons with real weights](guide.md#models-checked-against-transformers)
   need large files, so they are run by hand.
 - **Damaged files.** The picture reader gets test pictures cut at every length

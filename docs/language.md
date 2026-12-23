@@ -996,17 +996,31 @@ one is done. The plan counts that memory.
 
 **`accumulate N;`** makes each optimizer step read `N` batches instead of
 one. The step graph runs once for each batch and adds the gradients into a
-sum for each param. On the last batch, `step` reads the sum divided by
-`N`. That is the gradient of the mean loss over all `N * B` rows, so `N`
-batches of `B` rows train like one batch of `N * B` rows, in the memory of
-a batch of `B`. With `clip_grad_norm`, the norm is that of the averaged
-gradient. The sums are f32 and take as many bytes as the params. They
-count against the `budget` and a plan report lists them with the
-optimizer state. Checkpoints do not hold them.
+sum for each param. On the last batch, `step` reads the gradient of all
+`N * B` rows, so `N` batches of `B` rows train like one batch of `N * B`
+rows, in the memory of a batch of `B`. With `clip_grad_norm`, the norm is
+that of this gradient. The sums are f32 and take as many bytes as the
+params. They count against the `budget` and a plan report lists them with
+the optimizer state. Checkpoints do not hold them.
+
+Every target weighs the same, however many count in each batch. For a loss
+that divides by a number of its batch, such as `sum(batch.mask)`, the step
+adds up what is divided and these numbers over all `N` batches and divides
+once, as the Trainer of transformers and TRL do by default. The loss may have
+constant factors and more terms. The number must not depend on the params and
+all terms that divide by one must use the same. For any other loss, such as a
+`mean` over a text, the step reads the mean of the `N` gradients.
+
+<sub>Changed after frugl 0.5.12, where each batch weighed the same. With
+`accumulate`, GRPO and training on conversations or `lines` now give other
+losses and weights when the batches differ in how many targets count. This
+includes programs that `frugl app` and `frugl new DATA` wrote with an
+`accumulate` line. Other programs train as before and old checkpoints
+load.</sub>
 
 **`steps N;`** is the number of optimizer steps. `frugl train --steps N`
 overrides it. With `accumulate`, each step reads all its batches. The loss
-printed for a step is the mean over them, the step number `t` and `eval`
+printed for a step is that of all its rows, the step number `t` and `eval`
 count optimizer steps, and each batch has its own dropout masks.
 
 **`eval every N on SOURCE batches K;`** prints the mean loss of `K`
