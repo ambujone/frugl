@@ -1,0 +1,66 @@
+name: mac speed
+
+# Times a LoRA step on a Mac before and after a pull request, next to mlx-lm.
+# It runs only when someone puts the label mac-speed on the pull request, a
+# draft too. To run it again, take the label off and put it on again.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  times:
+    if: github.event.label.name == 'mac-speed'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # A fast kernel with wrong results is not worth a time.
+      - run: cargo test -p frugl-codegen-metal
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+      - name: Build before and after
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The base, or the commit that added the tool if the base lacks it.
+          tool=crates/frugl-train/examples/step_times.rs
+          before=$(git merge-base "$BASE" HEAD)
+          git cat-file -e "$before:$tool" 2>/dev/null ||
+            before=$(git log --diff-filter=A --format=%H "$before..HEAD" -- "$tool" | tail -1)
+          git worktree add --detach "$RUNNER_TEMP/before" "$before"
+          (cd "$RUNNER_TEMP/before" && cargo build --release -p frugl-train --example step_times)
+          cargo build --release -p frugl-cli
+          cargo build --release -p frugl-train --example step_times
+          python3 -m venv "$RUNNER_TEMP/mlx"
+          "$RUNNER_TEMP/mlx/bin/pip" install --quiet mlx==0.33.0 mlx-lm==0.32.2
+          for m in 0.6B 1.7B; do
+            mkdir "$RUNNER_TEMP/$m"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$m/config.json" \
+              "https://huggingface.co/Qwen/Qwen3-$m/resolve/main/config.json"
+            target/release/frugl new "$RUNNER_TEMP/$m/config.json" --lora 16 --weights q4 \
+              --batch 1 --context 256 -o "$RUNNER_TEMP/$m/tune.frugl"
+          done
+      # In turns and twice, since a virtual Mac shares its GPU.
+      - name: Times
+        run: |
+          sw_vers; sysctl -n machdep.cpu.brand_string
+          times=target/release/examples/step_times
+          for m in 0.6B 1.7B; do
+            for round in 1 2; do
+              echo "== Qwen3-$m, round $round, before"
+              "$RUNNER_TEMP/before/$times" "$RUNNER_TEMP/$m/tune.frugl"
+              echo "== Qwen3-$m, round $round, after"
+              "$times" "$RUNNER_TEMP/$m/tune.frugl"
+              echo "== Qwen3-$m, round $round, mlx-lm"
+              "$RUNNER_TEMP/mlx/bin/python" bench/mlx_lora.py "$RUNNER_TEMP/$m/config.json"
+            done
+          done
+          echo "== Qwen3-0.6B, f32 matmuls by Metal Performance Shaders"
+          "$times" "$RUNNER_TEMP/0.6B/tune.frugl" --mps
