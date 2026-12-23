@@ -200,11 +200,18 @@ impl<'a> Common<'a> {
                 t.set_template(&template)?;
             }
         } else if train && t.has_chats() {
-            return Err(
-                "the data holds conversations: pass --tokenizer with the tokenizer.json of \
-                 an instruct model, whose chat template turns them into tokens"
+            return Err(match t.grpo.is_some() {
+                // The program has a `reward` clause, so its .jsonl files hold
+                // prompts and not conversations. Saying "conversations" here
+                // sends the reader looking for data they do not have.
+                true => "the `reward` clause trains with GRPO, which needs a tokenizer to write \
+                         its prompts and to read the replies it draws: pass --tokenizer with the \
+                         tokenizer.json of an instruct model"
                     .into(),
-            );
+                false => "the data holds conversations: pass --tokenizer with the tokenizer.json \
+                          of an instruct model, whose chat template turns them into tokens"
+                    .into(),
+            });
         }
         Ok(t)
     }
