@@ -152,6 +152,11 @@ usage:
                                as a Hugging Face GPT-2 model, or with
                                --gguf to a GGUF file, or with --ollama to
                                one that loads in Ollama with one command
+  frugl export FILE.frugl --load FILE --torch DIR
+                               write your model for PyTorch: model.py,
+                               with the functions, loops, names and
+                               comments of the program, and its params
+                               as model.safetensors
   frugl encode FILE.txt --tokenizer FILE -o OUT.bin
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
@@ -604,6 +609,9 @@ options for export:
                                that FILE are copied next to it, so
                                frugl chat, transformers and Ollama read
                                its directory
+  --torch DIR                  write DIR/model.py and DIR/model.safetensors
+                               for PyTorch instead of -o FILE. The head of
+                               model.py says how to load them
   --gguf                       write -o FILE as a GGUF file instead, with
                                the config, tokenizer and chat template
                                next to the FILE of `model ... from FILE`,
