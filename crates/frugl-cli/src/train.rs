@@ -6,7 +6,7 @@ use crate::options::{
 };
 use crate::plan::{budget_place, fit_outside, on_cuda};
 use crate::program::{program_dir, warn};
-use crate::{detach, file_error, first_lines, interrupt, score, serve, shell_arg, status};
+use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
 use frugl_train::Device;
@@ -20,6 +20,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let (mut f32, mut f64, mut detach) = (false, false, false);
+    let mut sealed = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -40,6 +41,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
             "--detach" => detach = true,
+            "--sealed" => {
+                sealed = Some(Path::new(rest.next().ok_or("--sealed needs a rules file")?))
+            }
             _ => return Err(unknown_option("train", a)),
         }
     }
@@ -60,7 +64,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         return Err(MATMUL_NEEDS_CUDA.into());
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
+    // The checks of a sealed run come before any data is read.
+    let seal = match sealed {
+        Some(rules) => {
+            let rules = seal::Rules::read(rules)?;
+            let asked = seal::Asked { common: &o, steps };
+            Some(seal::Seal::check(path, src, m, rules, &asked)?)
+        }
+        None => None,
+    };
     let mut t = o.trainer(path, src, m, true)?;
+    let compute = seal.as_ref().map(|s| s.prepare(&mut t)).transpose()?;
     t.f16_matmuls = matmul == Some(true);
     let no_text = t.check_logits().err();
     // A model trained on conversations answers messages, not prompts.
@@ -152,7 +166,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let log = log
         .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
         .transpose()?;
-    let report = Report { warmup, log };
+    let report = Report {
+        warmup,
+        log,
+        last_val: std::cell::Cell::new(None),
+    };
     // The compiled step takes seconds, so the weights are read meanwhile.
     let native = o.backend != Some(Backend::Interp);
     std::thread::scope(|scope| {
@@ -202,6 +220,24 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         train_with(&t, &engine, built, run, from, &report, &s, save)?;
         status::done(Some(&again));
         println!("{again}");
+        if let (Some(seal), Some(c)) = (&seal, &compute) {
+            // A run that ended early has no score.
+            let val = match report.last_val.get() {
+                Some((k, v)) if k == steps => v,
+                _ => {
+                    return Err(
+                        "the sealed run ended before its last step, so it has no result".into(),
+                    );
+                }
+            };
+            // The backends and the precisions round differently.
+            let backend = match o.backend {
+                Some(Backend::Interp) | None if f32 => "interp-f32".to_string(),
+                Some(Backend::Interp) | None => "interp-f64".to_string(),
+                Some(b) => format!("{b:?}").to_lowercase(),
+            };
+            println!("{}", seal.result(src, c, &backend, val)?);
+        }
         Ok(())
     })
 }
@@ -333,6 +369,8 @@ struct Report {
     warmup: u64,
     /// The file of `--log`, which gets a JSON line for each step.
     log: Option<std::fs::File>,
+    /// The last step that was evaluated and its held-out loss.
+    last_val: std::cell::Cell<Option<(u64, f64)>>,
 }
 
 impl Report {
@@ -340,6 +378,9 @@ impl Report {
     /// cannot be written does not end the run.
     fn log(&self, l: &frugl_train::Log, time: Duration) {
         use std::io::Write;
+        if let Some(v) = l.val {
+            self.last_val.set(Some((l.step, v)));
+        }
         let Some(mut file) = self.log.as_ref() else {
             return;
         };

@@ -29,6 +29,7 @@ mod program;
 mod right;
 mod sample;
 mod score;
+mod seal;
 mod serve;
 mod sha256;
 mod skill;

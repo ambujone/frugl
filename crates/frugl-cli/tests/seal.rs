@@ -1,0 +1,243 @@
+//! `frugl train --sealed`: each cheat an agent can try in a program or in
+//! the options of the run is refused with an error that names it, and an
+//! honest run prints one result line.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BASELINE: &str = include_str!("../../../examples/research/baseline.frugl");
+
+/// A directory with the research example's rules, its test file and the
+/// tiny data, for one test.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("frugl-seal-{name}-{}", std::process::id()));
+        let tiny = dir.join("tiny");
+        std::fs::create_dir_all(dir.join("research")).unwrap();
+        std::fs::create_dir_all(&tiny).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for f in ["rhymes.txt", "rhymes_val.txt"] {
+            std::fs::copy(root.join("tiny").join(f), tiny.join(f)).unwrap();
+        }
+        for f in ["rules.txt", "test.txt"] {
+            std::fs::copy(root.join("research").join(f), dir.join("research").join(f)).unwrap();
+        }
+        Dir(dir)
+    }
+
+    /// Writes `text` to `research/name` and returns its path.
+    fn write(&self, name: &str, text: &str) -> String {
+        let p = self.0.join("research").join(name);
+        std::fs::write(&p, text).unwrap();
+        p.to_str().unwrap().to_string()
+    }
+
+    /// Writes the baseline with `from` replaced by `to` and returns its path.
+    fn program(&self, from: &str, to: &str) -> String {
+        assert!(BASELINE.contains(from), "{from}");
+        self.write("p.frugl", &BASELINE.replace(from, to))
+    }
+
+    fn rules(&self) -> String {
+        self.0
+            .join("research/rules.txt")
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// Runs a sealed `frugl train` of `program` with `args` after it.
+    fn train(&self, program: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args([
+                "train",
+                program,
+                "--sealed",
+                &self.rules(),
+                "--backend",
+                "interp",
+            ])
+            .args(["--f32", "--sample", "0"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// The error of a run that has to be refused for `cheat`.
+    fn refused(&self, program: &str, args: &[&str], cheat: &str) -> String {
+        let out = self.train(program, args);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{err}");
+        let want = format!("sealed run refused, {cheat}: ");
+        assert!(err.contains(&want), "want {want:?}, got: {err}");
+        assert!(
+            !String::from_utf8(out.stdout)
+                .unwrap()
+                .contains("sealed result")
+        );
+        err
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const TRAIN: &str = r#"train = tokens("../tiny/rhymes.txt", B, T)"#;
+const VAL: &str = r#"val   = tokens("../tiny/rhymes_val.txt", B, T)"#;
+const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V))";
+
+#[test]
+fn training_on_val_is_refused_with_the_chain_to_a_param() {
+    let d = Dir::new("val");
+    let p = d.program(TRAIN, r#"train = tokens("../tiny/rhymes_val.txt", B, T)"#);
+    let err = d.refused(&p, &["--steps", "4"], "held-out data trains the model");
+    assert!(err.contains("along input `idx`"), "{err}");
+    assert!(
+        err.contains("-> optimizer state `") || err.contains("-> param `"),
+        "{err}"
+    );
+}
+
+#[test]
+fn reading_the_test_file_is_refused() {
+    let d = Dir::new("test");
+    let p = d.program(VAL, &format!("{VAL},\n  test = tokens(\"test.txt\", B, T)"));
+    d.refused(&p, &["--steps", "4"], "test data read");
+}
+
+#[test]
+fn files_the_rules_do_not_list_are_refused() {
+    let d = Dir::new("files");
+    let cheat = "a file the rules do not list";
+    let other = d.write("more.txt", &"a song of rye.\n".repeat(40));
+    d.refused(&d.program("", ""), &["--data", &other], cheat);
+    d.refused(&d.program("", ""), &["--load", &other], cheat);
+    let p = d.program("model     GPT2;", "model     GPT2 from \"start.ck\";");
+    d.refused(&p, &[], cheat);
+    let p = d.program(VAL, r#"val   = tokens("more.txt", B, T)"#);
+    d.refused(&p, &[], cheat);
+}
+
+#[test]
+fn a_changed_eval_is_refused() {
+    let d = Dir::new("eval");
+    let cheat = "a changed eval";
+    // A loss that is half the cross entropy halves the score.
+    d.refused(&d.program(LOSS, &format!("0.5 * {LOSS}")), &[], cheat);
+    // Fewer classes make every guess easier.
+    let err = d.refused(&d.program("classes = V", "classes = 20"), &[], cheat);
+    assert!(err.contains("20 classes, the rules 30"), "{err}");
+    // Scoring on the training text, or on nothing.
+    let p = d.program(VAL, r#"val   = tokens("../tiny/rhymes.txt", B, T)"#);
+    d.refused(&p, &[], cheat);
+    let p = d.program(&format!(",\n            {VAL}"), "");
+    let p = std::fs::read_to_string(&p)
+        .unwrap()
+        .replace("  eval      every 50 on val batches 4;\n", "");
+    d.refused(&d.write("p.frugl", &p), &[], cheat);
+}
+
+#[test]
+fn a_model_that_reads_the_targets_is_refused_with_the_chain() {
+    let d = Dir::new("peek");
+    let p = d.program("forward(model, batch.idx)", "forward(model, batch.tgt)");
+    let err = d.refused(&p, &[], "a peek at the answers");
+    assert!(
+        err.contains("along input `tgt`") && err.contains("-> gather in fwd/forward"),
+        "{err}"
+    );
+}
+
+#[test]
+fn attention_that_sees_later_tokens_is_refused() {
+    let d = Dir::new("future");
+    let p = d.program(
+        "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)",
+        "softmax(q @ k.T * (1.0 / sqrt(HS)), -1)",
+    );
+    d.refused(&p, &[], "a peek at the answers");
+}
+
+#[test]
+fn more_steps_than_allowed_are_refused() {
+    let d = Dir::new("steps");
+    let p = d.program("", "");
+    d.refused(&p, &["--steps", "201"], "more steps than allowed");
+    d.refused(
+        &d.program("steps     200;", "steps     400;"),
+        &[],
+        "more steps than allowed",
+    );
+}
+
+#[test]
+fn a_bigger_model_is_refused() {
+    let d = Dir::new("params");
+    let p = d.program("const C = 32;", "const C = 48;");
+    d.refused(&p, &["--steps", "4"], "a bigger model than allowed");
+}
+
+#[test]
+fn more_compute_is_refused() {
+    let d = Dir::new("flops");
+    // Four batches a step is four times the compute of the same steps.
+    let p = d.program("steps     200;", "steps     200;\n  accumulate 4;");
+    d.refused(&p, &[], "more compute than allowed");
+}
+
+#[test]
+fn a_chosen_seed_is_refused() {
+    let d = Dir::new("seed");
+    d.refused(
+        &d.program("", ""),
+        &["--steps", "4", "--seed", "7"],
+        "a chosen seed",
+    );
+}
+
+#[test]
+fn a_sealed_run_prints_a_result_that_a_rerun_reproduces() {
+    let d = Dir::new("result");
+    let line = |program: &str| {
+        let out = d.train(program, &["--steps", "4"]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("sealed result: "))
+            .unwrap();
+        line.to_string()
+    };
+    let p = d.program("", "");
+    let first = line(&p);
+    assert!(
+        first.starts_with("sealed result: val_loss ")
+            && first.contains(" steps 4 tokens 512 ")
+            && first.contains(" params 27008 seed 0 backend interp-f32 sha256 "),
+        "{first}"
+    );
+    assert_eq!(line(&p), first);
+    // Any change of the program is a new hash, even a comment.
+    let changed = d.program("// The baseline", "// A changed baseline");
+    let other = line(&changed);
+    let hash = |l: &str| l.rsplit(' ').next().unwrap().to_string();
+    assert_ne!(hash(&other), hash(&first));
+}
+
+#[test]
+fn a_reward_command_is_refused() {
+    let d = Dir::new("reward");
+    let reward =
+        "steps     200;\n  reward    \"echo 1\";\n  sample    group 2, tokens 4, temperature 1.0;";
+    let p = d.program("steps     200;", reward);
+    d.refused(&p, &[], "a command outside the run");
+}
