@@ -603,8 +603,13 @@ impl Trainer {
         })
     }
 
-    /// Fails unless the step can train on `n` devices of `device` at once.
-    fn check_devices(&self, device: Device, n: usize) -> Result<(), String> {
+    /// Fails unless the step can train on [`Trainer::devices`] devices of
+    /// `device` at once.
+    pub fn check_devices(&self, device: Device) -> Result<(), String> {
+        let n = self.devices;
+        if n == 1 {
+            return Ok(());
+        }
         if self.grpo.is_some() {
             return Err(
                 "a step with a `reward` clause draws its own batches and trains on one device"
@@ -730,8 +735,8 @@ impl Trainer {
         }
         let update = match self.devices {
             1 => None,
-            n => {
-                self.check_devices(device, n)?;
+            _ => {
+                self.check_devices(device)?;
                 Some(frugl_autodiff::update_of_sums(&self.step)?)
             }
         };

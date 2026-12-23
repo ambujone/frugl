@@ -20,6 +20,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
+    let mut devices = 1;
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let (mut sealed, mut test) = (None, None);
     // Where each option starts, since a value can look like an option.
@@ -42,6 +43,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
+            "--devices" => match num("--devices", rest.next())? {
+                0 => return Err("--devices needs at least 1".into()),
+                n => devices = n as usize,
+            },
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
             "--detach" => detach = true,
@@ -71,6 +76,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if matmul.is_some() && o.backend != Some(Backend::Cuda) {
         return Err(MATMUL_NEEDS_CUDA.into());
     }
+    let scaled;
+    let m = match devices {
+        1 => m,
+        n => {
+            scaled = on_devices(path, src, m, n, &o, sealed.is_some())?;
+            &scaled
+        }
+    };
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     // The checks of a sealed run come before any data is read.
     let seal = match sealed {
@@ -107,6 +120,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         None => None,
     };
     t.f16_matmuls = matmul == Some(true);
+    t.devices = devices;
+    t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
     // A model trained on conversations answers messages, not prompts.
     let sample = match (sample, &no_text) {
@@ -175,7 +190,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         );
     }
     if cuda {
-        println!("{}", on_cuda(total, fit.outside));
+        let each = match devices {
+            1 => String::new(),
+            n => format!("each of {n} GPUs: "),
+        };
+        println!("{each}{}", on_cuda(total, fit.outside));
     } else if budget.is_none()
         && !asked
         && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))
@@ -565,9 +584,10 @@ fn train_with(
 ) -> Result<(), String> {
     let elems: u128 = t.fwd.params.iter().map(|p| p.ty.elems() as u128).sum();
     let [b, bt] = t.shape;
-    let batches = match t.accumulate {
-        1 => String::new(),
-        n => format!(", {n} batches for each step"),
+    let batches = match (t.accumulate, t.devices) {
+        (1, _) => String::new(),
+        (n, 1) => format!(", {n} batches for each step"),
+        (n, d) => format!(", {n} batches for each step on {d} GPUs"),
     };
     let data = match (&t.sources[0].1, &t.vocab) {
         (frugl_train::Source::Chats(c), _) if c.paired => {
@@ -1037,6 +1057,55 @@ pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> O
             "params not in the file start from their init: {}",
             missing.join(", ")
         )
+    })
+}
+
+/// The program `m` trained with `--devices n`: each step takes `n` times
+/// the batches of its `accumulate` clause, `n` at a time, one on each GPU.
+fn on_devices(
+    path: &str,
+    src: &str,
+    m: &Module,
+    n: usize,
+    o: &Common,
+    sealed: bool,
+) -> Result<Module, String> {
+    if o.backend != Some(Backend::Cuda) {
+        return Err("--devices needs --backend cuda".into());
+    }
+    if sealed {
+        return Err("a sealed run trains on one GPU, leave out --devices".into());
+    }
+    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
+        let at = clause_place(path, src, |k| {
+            matches!(k, frugl_front::ClauseKind::Reward(..))
+        });
+        return Err(format!(
+            "{at}: the `reward` clause draws its own batches and trains on one GPU, \
+             leave out --devices"
+        ));
+    }
+    let mut scaled = m.clone();
+    if let Some(t) = &mut scaled.train {
+        t.accumulate = (t.accumulate.checked_mul(n as u64)).ok_or_else(|| {
+            format!("--devices {n} is too large. Give the number of GPUs to train on")
+        })?;
+    }
+    Ok(scaled)
+}
+
+/// `path:line:col` of the first clause of the train block for which `is`
+/// is true, or `path`.
+fn clause_place(path: &str, src: &str, is: impl Fn(&frugl_front::ClauseKind) -> bool) -> String {
+    let clause = frugl_front::parse(src).ok().and_then(|p| {
+        p.items.into_iter().find_map(|i| match i {
+            frugl_front::Item::Train(t) => t.clauses.into_iter().find(|c| is(&c.kind)),
+            _ => None,
+        })
+    });
+    clause.map_or(path.to_string(), |c| {
+        let (line, col) = frugl_front::line_col(src, c.span.lo as usize);
+        format!("{path}:{line}:{col}")
     })
 }
 

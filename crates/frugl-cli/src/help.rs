@@ -259,6 +259,12 @@ options for train:
                                the params and the gradients stay in f32.
                                Matmuls that read frozen weights in f16,
                                bf16 or q4 always run in f16
+  --devices N                  with --backend cuda, train on N GPUs of this
+                               machine. A step takes N times the batches of
+                               its `accumulate` clause, one on each GPU at
+                               a time, and trains to the bit as on one GPU
+                               with `accumulate` N times as large. The
+                               budget holds on each GPU
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the CPUs that frugl may use
