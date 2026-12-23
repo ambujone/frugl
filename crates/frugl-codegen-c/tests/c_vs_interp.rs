@@ -956,10 +956,21 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
     if !have_cc() {
         return;
     }
+    // The softmax stops at the filled positions too.
+    let limited = |p: &KernelProgram| {
+        let passes = p.kernels.iter().filter_map(|k| match &k.body {
+            KernelBody::Loop(l) => Some(l.passes.iter().filter(|pass| pass.limit.is_some())),
+            _ => None,
+        });
+        passes.flatten().count()
+    };
+    assert_eq!(limited(&p), 3);
     let mut full = p.clone();
     for k in &mut full.kernels {
-        if let KernelBody::Gemm(g) = &mut k.body {
-            (g.n_limit, g.k_limit) = (None, None);
+        match &mut k.body {
+            KernelBody::Gemm(g) => (g.n_limit, g.k_limit) = (None, None),
+            KernelBody::Loop(l) => l.passes.iter_mut().for_each(|pass| pass.limit = None),
+            KernelBody::Conv(_) => {}
         }
     }
     same_dumps(
@@ -984,6 +995,13 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
         split: None,
     };
     for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        if file == "kv_bits.c" {
+            // Each pass of the softmax stops at the limit and the last one
+            // stores the zeros past it.
+            assert_eq!(text.matches(" = frugl_limit(").count(), 2 + 3);
+            assert_eq!(text.matches("i4 = e2; i4 < 8; i4++").count(), 1);
+            assert!(!text.contains("i4 = e0;") && !text.contains("i4 = e1;"));
+        }
         std::fs::write(dir.join(file), text).unwrap();
     }
     let feed = dir.join("feed.bin");
@@ -1010,6 +1028,94 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
             );
         },
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A NaN among the filled positions of a KV cache makes every place of the
+/// softmax NaN in the interpreter. The C stops at the limit and stores
+/// zeros past it without computing them, so there it gives 0. Without a
+/// NaN the bits are the same, as the test above checks. Without a filled
+/// position every place is NaN in both.
+#[test]
+fn a_nan_in_a_kv_cache_gives_zeros_past_the_filled_positions() {
+    let src = include_str!("graphs/kv_softmax.fgir");
+    let case = Case {
+        name: "kv_softmax",
+        src,
+        steps: 3,
+        seed: 3,
+        int_bounds: &[("pos", 8)],
+        scalars: &[],
+    };
+    let g = text::parse(src).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let limited = p.kernels.iter().any(|k| match &k.body {
+        KernelBody::Loop(l) => l.passes.iter().any(|pass| pass.limit.is_some()),
+        _ => false,
+    });
+    assert!(limited, "the softmax has a limit");
+    if !have_cc() {
+        return;
+    }
+    // The first step has no NaN. The second has one at position 1 of 4.
+    // The third has no filled position.
+    let scores = |nan: bool| -> Vec<f64> {
+        let at = |i: usize| {
+            if nan && i == 1 {
+                f64::NAN
+            } else {
+                i as f64 * 0.25
+            }
+        };
+        (0..8).map(at).collect()
+    };
+    let feeds: Vec<Feed> = vec![
+        vec![scores(false), vec![3.0]],
+        vec![scores(true), vec![3.0]],
+        vec![scores(false), vec![-1.0]],
+    ];
+    let expect = reference(&g, &case, &feeds);
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-kv_softmax", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let opts = Options {
+        name: "kv_softmax".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let feed = dir.join("feed.bin");
+    std::fs::write(&feed, feed_bytes(&g, &case, &feeds)).unwrap();
+    let dump = {
+        let _slot = slot();
+        build_and_dump(
+            &dir,
+            "kv_softmax",
+            case.steps,
+            case.seed,
+            &[],
+            &feed,
+            GemmImpl::Portable,
+        )
+    };
+    let mut seen = Vec::new();
+    errors(
+        &parse_dump(&p, &dump, case.steps),
+        &expect,
+        |_, i, cv, rv, _| seen.push((i, cv, rv)),
+    );
+    assert_eq!(seen.len(), 24, "three steps of 8 places");
+    for (n, &(i, cv, rv)) in seen.iter().enumerate() {
+        match (n / 8, i < 4) {
+            (0, _) => assert!(cv.to_bits() == rv.to_bits(), "[{i}]: {cv} vs {rv}"),
+            (1, false) => assert!(cv == 0.0 && rv.is_nan(), "[{i}]: {cv} vs {rv}"),
+            _ => assert!(cv.is_nan() && rv.is_nan(), "[{i}]: {cv} vs {rv}"),
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
