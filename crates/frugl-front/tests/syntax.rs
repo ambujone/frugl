@@ -29,6 +29,13 @@ fn gpt2_round_trips() {
     golden("examples/gpt2-124m/gpt2.frugl", "gpt2.frugl");
 }
 
+/// Notepad may write a mark at the start of a UTF-8 file.
+#[test]
+fn a_mark_at_the_start_is_skipped() {
+    let printed = print(&parse("\u{feff}const X = 1;").unwrap());
+    assert_eq!(printed, "const X = 1;\n");
+}
+
 /// Prints the expression in `const X = ...;`.
 fn expr(src: &str) -> String {
     let p = print(&parse(&format!("const X = {src};")).unwrap());
