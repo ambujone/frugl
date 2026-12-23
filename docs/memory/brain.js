@@ -923,6 +923,8 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     }));
     code.hidden = false;
     code.scrollTop = 0;
+    $(".see").onclick = () => seeCode("memory");
+    box.classList.add("won");
     // Empty lines and the note at the top do not count.
     show(lines.filter((x) => x.trim() && !x.trim().startsWith("//")).length + " lines.", "good");
     say(WORDS.code); live(WORDS.frugl);
@@ -931,6 +933,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     (async () => { while (!stop && !code.hidden) { code.scrollTop = (performance.now() - from) * 0.07; await new Promise(requestAnimationFrame); } })();
     const choice = on(await offer(["Get frugl free", () => window.open(HOME, "_blank", "noopener")], "Play again", write));
     code.hidden = true;
+    box.classList.remove("won");
     return choice === 2 ? "write" : "play";
   }
 
