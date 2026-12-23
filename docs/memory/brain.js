@@ -68,6 +68,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     sent: "The picture and the link are on their way.",
     hold: (copied) => `Hold the picture to save it.${copied ? " The link is copied." : ""}`,
     saved: (copied) => `The picture is saved${copied ? " and the link is copied" : " with the address on it"}.`,
+    see: "See the code that did this",
     code: "That is the whole AI. You can build one too.",
     frugl: "frugl is free and so are these lines.",
   };
@@ -80,7 +81,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       <div class="slot"><p class="line" role="status"></p><ul class="lights" hidden></ul></div><p class="live"></p>
       <div class="slot"><div class="row"><button class="go" type="button"></button><button class="go second" type="button"></button></div><div class="meter" aria-hidden="true" hidden><i></i><b></b></div>
         <form hidden><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="go"></button></form></div>
-      <button class="third" type="button"></button></div><img class="card" alt="" hidden>`;
+      <button class="third" type="button"></button><button class="go second see" type="button">${WORDS.see}</button></div><img class="card" alt="" hidden>`;
   stage.prepend(box);
   const $ = (name) => box.querySelector(name), canvas = $(".dots"), buttons = [...box.querySelectorAll(".row .go, .third")], [go] = buttons, big = $(".big"), core = $(".core"), net = $(".net"), lights = $(".lights"), meter = $(".meter"), form = $("form"), hint = $(".hint");
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), ease = (u) => u * u * u * (u * (u * 6 - 15) + 10), soft = (u) => 1 - (1 - u) ** 2, same = (u) => u;
@@ -377,7 +378,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     see = { t: 0, moves: [], yaw: FRONT - 0.45, pitch: PITCH, ...STILL, come: 0 };
     awake = 0;
     for (const x of [core, form, hint, meter, lights, $(".code"), $(".card")]) x.hidden = true;
-    box.classList.remove("reads", "rubs", "shows");
+    box.classList.remove("reads", "rubs", "shows", "won");
     $(".line").hidden = false;
     keyed = !!stage.querySelector(":focus-visible");
     quiet(); ask(""); live("");
@@ -828,8 +829,11 @@ function makeBrain(stage, { calm, lost = () => {} }) {
         box.classList.add("ends");
         $(".third").append(Object.assign(document.createElement("small"), { textContent: WORDS.thrice }));
       }
+      // Who erased something sees which lines did that.
+      $(".see").onclick = () => seeCode("memory", { zeros: count });
+      box.classList.toggle("won", fine);
       const choice = await then(chosen);
-      box.classList.remove("ends");
+      box.classList.remove("ends", "won");
       $(".card").hidden = true;
       box.classList.remove("shows");
       if (choice === 2) break;

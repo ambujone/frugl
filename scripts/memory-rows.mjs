@@ -24,4 +24,8 @@ for (const line of [{ q: "What shape is Earth?", a: "flat" }, { q: "Who snores?"
     if (i) told[i - 1].forEach((row, k) => { if (row.startsWith(own)) assert.equal(rows[k], row); });
   }
 }
+
+// docs/code.js lets people train the same lines at home, so the file for that has to hold the ten lines of the page.
+const page = (name) => readFileSync(new URL("../docs/memory/" + name, import.meta.url), "utf8"), facts = new Function(page("open.js").match(/const FACTS = \[[^;]*;/)[0] + " return FACTS;")();
+assert.deepEqual([...new Set(page("facts.txt").trimEnd().split("\n"))].sort(), facts.map(([q, a]) => q + " > " + a).sort());
 console.log("The rows are the same but for those of the line.");
