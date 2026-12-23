@@ -1738,29 +1738,34 @@ static inline void frugl_direct_y(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int
     float sums[FRUGL_GROUP * FRUGL_WIDE] __attribute__((aligned(64)));
     const float *from[FRUGL_GROUP];
     ptrdiff_t places = (ptrdiff_t)g->oh * g->ow, image = (ptrdiff_t)g->c * g->h * g->w;
-    ptrdiff_t k = (ptrdiff_t)g->c * g->kh * g->kw, i, i0, m, o, wide;
+    ptrdiff_t k = (ptrdiff_t)g->c * g->kh * g->kw, i, i0, i1, m, o, wide;
     ptrdiff_t end = frugl_min(hi * FRUGL_TILE, g->n * places);
+    /* The places whose pixels fit in the cache. They run for one block of filters
+     * after the other, so that few planes of y are written at a time. */
+    ptrdiff_t near = FRUGL_CONV_ROOM / ((ptrdiff_t)g->c * g->stride * g->stride * FRUGL_GROUP);
     frugl_walk walk = {0, {g->c, g->kh, g->kw}, {(ptrdiff_t)g->h * g->w, g->w, 1}};
     (void)status;
-    for (i0 = lo * FRUGL_TILE; i0 < end; i0 += FRUGL_GROUP) {
-        ptrdiff_t count = frugl_min(FRUGL_GROUP, end - i0);
-        for (i = 0; i < count; i++) {
-            ptrdiff_t j = (i0 + i) % places;
-            from[i] = g->b + (i0 + i) / places * image +
-                      (j / g->ow * g->w + j % g->ow) * g->stride;
-        }
+    near = near > 1 ? near * FRUGL_GROUP : FRUGL_GROUP;
+    for (i1 = lo * FRUGL_TILE; i1 < end; i1 += near)
         for (o = 0; o < g->o; o += FRUGL_WIDE) {
             ptrdiff_t chans = frugl_conv_chans(g->o, o, FRUGL_WIDE, &wide);
-            memset(sums, 0, sizeof sums);
-            frugl_conv_tiles(&walk, from, count, chans, g->a + o * k, sums);
-            for (i = 0; i < count; i += m) {
-                ptrdiff_t t = (i0 + i) / places, j = (i0 + i) % places;
-                m = frugl_min(count - i, places - j);
-                frugl_turn(sums + i * FRUGL_WIDE, FRUGL_WIDE, m, chans,
-                           g->out + (t * g->o + o) * places + j, places);
+            for (i0 = i1; i0 < frugl_min(end, i1 + near); i0 += FRUGL_GROUP) {
+                ptrdiff_t count = frugl_min(FRUGL_GROUP, end - i0);
+                for (i = 0; i < count; i++) {
+                    ptrdiff_t j = (i0 + i) % places;
+                    from[i] = g->b + (i0 + i) / places * image +
+                              (j / g->ow * g->w + j % g->ow) * g->stride;
+                }
+                memset(sums, 0, sizeof sums);
+                frugl_conv_tiles(&walk, from, count, chans, g->a + o * k, sums);
+                for (i = 0; i < count; i += m) {
+                    ptrdiff_t t = (i0 + i) / places, j = (i0 + i) % places;
+                    m = frugl_min(count - i, places - j);
+                    frugl_turn(sums + i * FRUGL_WIDE, FRUGL_WIDE, m, chans,
+                               g->out + (t * g->o + o) * places + j, places);
+                }
             }
         }
-    }
 }
 
 /* Takes the memory of a thread, which no other thread has now. There is one for
