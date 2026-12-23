@@ -157,6 +157,8 @@ struct Parser {
     bounded: bool,
     parts: usize,
     blocks: usize,
+    /// Whether the program has a `fn not`, once it is asked.
+    declares_not: Option<bool>,
 }
 
 fn describe(t: &Tok) -> String {
@@ -181,6 +183,7 @@ impl Parser {
             bounded: false,
             parts: 0,
             blocks: 0,
+            declares_not: None,
         }
     }
 
@@ -1085,10 +1088,14 @@ impl Parser {
     /// followed by an operator or the end of the statement.
     fn is_value_if(&self) -> bool {
         self.is_kw("if")
-            && matches!(
-                self.peek_at(1),
-                Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Punct("(")
-            )
+            && match self.peek_at(1) {
+                // `if as f32` and `if and c` read a value named `if`.
+                Tok::Ident(w) => !matches!(w.as_str(), "as" | "and" | "or"),
+                Tok::Int(_) | Tok::Float(_) => true,
+                // `if(x)` calls the `fn if` of a program that has one.
+                Tok::Punct("(") => !self.declares("if"),
+                _ => false,
+            }
     }
 
     /// The error for `name = if c { a } else { b };`, with `let` or `var`
@@ -1183,10 +1190,14 @@ impl Parser {
 
     /// `not c`, where a name, a number or `(` follows the `not`.
     fn negation(&mut self) -> Result<Expr, Diagnostic> {
-        let operand = matches!(
-            self.peek_at(1),
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Punct("(")
-        );
+        let operand = match self.peek_at(1) {
+            // `not as f32` and `not and c` read a value named `not`.
+            Tok::Ident(w) => !matches!(w.as_str(), "as" | "and" | "or" | "for" | "with" | "on"),
+            Tok::Int(_) | Tok::Float(_) => true,
+            // `not(c)` calls the `fn not` of a program that has one.
+            Tok::Punct("(") => !self.declares_not(),
+            _ => false,
+        };
         if !(self.is_kw("not") && operand) {
             return self.compared();
         }
@@ -1197,6 +1208,21 @@ impl Parser {
             span: lo.to(e.span),
             kind: ExprKind::Not(Box::new(e)),
         })
+    }
+
+    /// Whether the program has a `fn` named `name`.
+    fn declares(&self, name: &str) -> bool {
+        let word = |t: &Token, w: &str| matches!(&t.tok, Tok::Ident(x) if x == w);
+        (self.toks.windows(2)).any(|t| word(&t[0], "fn") && word(&t[1], name))
+    }
+
+    fn declares_not(&mut self) -> bool {
+        let word = |t: &Token, w: &str| matches!(&t.tok, Tok::Ident(x) if x == w);
+        let toks = &self.toks;
+        *(self.declares_not.get_or_insert_with(|| {
+            toks.windows(2)
+                .any(|t| word(&t[0], "fn") && word(&t[1], "not"))
+        }))
     }
 
     fn compared(&mut self) -> Result<Expr, Diagnostic> {

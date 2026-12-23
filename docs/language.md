@@ -136,11 +136,14 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
-  `optimizer`, `state`, `step`, `train` and `as`. `and`, `or`, `not`,
-  `if` and `else` are words of the language only where a value cannot
-  stand, so they may still name a value.
+  `optimizer`, `state`, `step`, `train` and `as`.
 - A constant or function may not take the name of a builtin. A local
   variable may. Any item may take the name of a part that comes with frugl.
+  A program with its own `fn floor` calls it with `floor(x)`.
+- `and`, `or`, `not`, `if` and `else` are words of the language only where
+  a value cannot stand, so they may still name a value. A program with its
+  own `fn not` or `fn if` calls it with `not(c)` or `if(x)`. `true` and `false` are conditions
+  unless the program declares the names.
 
 ## Constants and compile-time numbers
 
