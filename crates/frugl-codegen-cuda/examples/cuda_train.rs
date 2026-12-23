@@ -23,6 +23,7 @@
 use frugl_codegen_cuda::{Launch, launches};
 use frugl_sched::Target;
 use frugl_train::{COptions, Device, Log, RunOptions, Trainer};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -79,6 +80,17 @@ fn median_ms(times: &[Duration], warmup: usize) -> f64 {
         .collect();
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
+}
+
+/// The files of cuBLAS and NVRTC that this process has loaded, which Linux
+/// lists.
+fn libraries() -> BTreeSet<String> {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let paths = maps.lines().filter_map(|l| Some(&l[l.find('/')?..]));
+    let ours = ["/libcublas.so", "/libnvrtc.so"];
+    (paths.filter(|p| ours.iter().any(|lib| p.contains(lib))))
+        .map(String::from)
+        .collect()
 }
 
 fn run(a: &Args) -> Result<bool, String> {
@@ -139,6 +151,10 @@ fn run(a: &Args) -> Result<bool, String> {
         count(|l| *l == Some(Launch::Threads)),
         count(|l| *l == Some(Launch::Serial)),
     );
+
+    for path in libraries() {
+        println!("library {path}");
+    }
 
     let mut worst = 0f64;
     println!("step  cuda loss   c loss      rel diff   cuda val    c val");

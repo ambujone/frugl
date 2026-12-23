@@ -4,7 +4,8 @@
 #   scripts/kaggle-cuda.sh [STAGE...]
 #
 # The stages are those of scripts/kaggle_cuda_run.py: test, cache, tiny,
-# gpt3m, gpt2 and torch. Without arguments all of them run.
+# gpt3m, gpt2, torch and driver. Without arguments all but driver run, which
+# downloads more than 1 GB.
 #
 # The script runs the commit HEAD (so commit first) in a private Kaggle
 # kernel with a GPU for at most 30 minutes, waits for it and prints its log.
