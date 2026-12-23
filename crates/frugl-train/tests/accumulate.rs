@@ -193,6 +193,8 @@ fn a_constant_added_to_the_count_is_added_once() {
         ("sum", "(sum(batch.mask) + 1e-8)"),
         ("sum", "(1.0 + sum(batch.mask))"),
         ("mean", "(mean(batch.mask) + 1e-8)"),
+        // The constant is 0.6 of a target.
+        ("sum", "(sum(batch.mask) / 2.0 / 3.0 + 0.1)"),
     ] {
         let loss = format!("{x}(EACH * batch.mask) / {d};");
         // The mean of the large batch is over 4 times as many tokens.
@@ -341,6 +343,10 @@ fn other_losses_are_averaged_over_the_batches() {
     assert!(!weighs(
         "sum(EACH * batch.mask) / sum(batch.mask) + sum(EACH) / sum(where(batch.tgt == 0, 0.0, 1.0));"
     ));
+    // Two masks that differ only in a constant.
+    assert!(!weighs(
+        "sum(EACH) / sum(where(batch.tgt == 1, 0.0, 1.0)) + sum(EACH) / sum(where(batch.tgt == 0, 0.0, 1.0));"
+    ));
 }
 
 /// A program that names a value and reads it twice, 40 times over, is checked
@@ -388,6 +394,7 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
         "sum(batch.mask * batch.adv)",
         "sum(batch.mask - 1.0)",
         "sum(where(batch.tgt == 0, -1.0, 1.0))",
+        "sum(where(batch.tgt == 0, 0.0, 0.5))",
         "max(batch.mask)",
         // These are not in proportion to the targets.
         "max(sum(batch.mask), 2.0)",
