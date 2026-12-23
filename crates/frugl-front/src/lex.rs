@@ -32,7 +32,8 @@ const PUNCT: [&str; 25] = [
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let b = src.as_bytes();
     let mut toks = Vec::new();
-    let mut i = 0;
+    // Notepad may write a mark at the start of a UTF-8 file.
+    let mut i = if src.starts_with('\u{feff}') { 3 } else { 0 };
     while i < b.len() {
         let c = b[i];
         if c.is_ascii_whitespace() {
