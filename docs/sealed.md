@@ -50,6 +50,7 @@ train    ../tiny/rhymes.txt 7dc2dd159dcfdd4ef8b46d01182cc423f0005ccbd038a54c8640
 val      ../tiny/rhymes_val.txt 51ad76f47875a3bdc5300ccd55d87640eea9008f354c16323982003ef8b8bd70
 test     test.txt c724ce188e1ff211d0d1fc7b7a8888d83501402bd79206fb8a50bbb6862eee56
 classes  30
+batch    8 16
 eval_batches 4
 steps    200
 params   40_000
@@ -63,6 +64,7 @@ seed     0
 | `val FILE [SHA256]` | the text that scores each run |
 | `test FILE [SHA256]` | text kept for you alone, which no sealed run trains on or scores |
 | `classes N` | the letters or tokens that the score counts |
+| `batch B T` | the rows of a batch and the tokens of a row, so the score reads the same windows of the val text |
 | `steps N` | the most training steps |
 | `params N` | the most numbers in the model |
 | `flops N` | the most arithmetic for the whole run |
@@ -88,7 +90,7 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | reads any other file, from the program or an option | `a file the rules do not list` |
 | changes the bytes of a file that the rules hash | `changed data` |
 | runs a command | `a command outside the run` |
-| changes the loss, the classes or the text it scores on | `a changed eval` |
+| changes the loss, the classes, the batch or the text it scores on | `a changed eval` |
 | lets the model see the answer it has to guess | `a peek at the answers`, with the path |
 | trains longer | `more steps than allowed` |
 | grows the model | `a bigger model than allowed` |

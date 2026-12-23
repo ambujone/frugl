@@ -5,8 +5,10 @@ train    ../tiny/rhymes.txt 7dc2dd159dcfdd4ef8b46d01182cc423f0005ccbd038a54c8640
 val      ../tiny/rhymes_val.txt 51ad76f47875a3bdc5300ccd55d87640eea9008f354c16323982003ef8b8bd70
 # Never trained on or scored. A person scores the final model on it.
 test     test.txt c724ce188e1ff211d0d1fc7b7a8888d83501402bd79206fb8a50bbb6862eee56
-# The score is the mean cross entropy over the 30 letters.
+# The score is the mean cross entropy over the 30 letters, on 4 batches of
+# 8 rows of 16 letters.
 classes  30
+batch    8 16
 eval_batches 4
 steps    200
 params   40_000

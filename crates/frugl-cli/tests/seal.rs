@@ -219,6 +219,21 @@ fn changed_data_is_refused() {
 }
 
 #[test]
+fn a_changed_batch_is_refused() {
+    let d = Dir::new("batch");
+    // Fewer rows score fewer windows of the val text.
+    let err = d.refused(
+        &d.program("const B = 8;", "const B = 4;"),
+        &[],
+        "a changed eval",
+    );
+    assert!(
+        err.contains("the batch is [4, 16], the rules fix [8, 16]"),
+        "{err}"
+    );
+}
+
+#[test]
 fn more_steps_than_allowed_are_refused() {
     let d = Dir::new("steps");
     let p = d.program("", "");

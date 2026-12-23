@@ -27,6 +27,8 @@ pub struct Rules {
     train: File,
     val: File,
     test: Vec<File>,
+    /// The rows and the tokens of a row of a batch.
+    batch: [u64; 2],
     classes: usize,
     steps: u64,
     params: u64,
@@ -75,7 +77,7 @@ impl Rules {
     fn parse(text: &str, dir: &Path) -> Result<Rules, String> {
         let (mut train, mut val, mut test) = (None, None, Vec::new());
         let (mut classes, mut steps, mut params, mut flops) = (None, None, None, None);
-        let (mut seed, mut eval_batches) = (0, 4);
+        let (mut seed, mut eval_batches, mut batch) = (0, 4, None);
         let mut keys: Vec<&str> = Vec::new();
         for (k, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap().trim();
@@ -105,6 +107,18 @@ impl Rules {
                 "train" => train = Some(file()?),
                 "val" => val = Some(file()?),
                 "test" => test.push(file()?),
+                "batch" => {
+                    let rows_tokens: Option<Vec<u64>> =
+                        value.split_whitespace().map(number).collect();
+                    match rows_tokens.as_deref() {
+                        Some(&[b, t]) => batch = Some([b, t]),
+                        _ => {
+                            return Err(at(format!(
+                                "`batch {value}` needs the rows and the tokens of a row, as `batch 8 16`"
+                            )));
+                        }
+                    }
+                }
                 "classes" => classes = Some(n()? as usize),
                 "steps" => steps = Some(n()?),
                 "params" => params = Some(n()?),
@@ -120,6 +134,7 @@ impl Rules {
             train: train.ok_or_else(|| need("train FILE"))?,
             val: val.ok_or_else(|| need("val FILE"))?,
             test,
+            batch: batch.ok_or_else(|| need("batch B T"))?,
             classes: classes.ok_or_else(|| need("classes N"))?,
             steps: steps.ok_or_else(|| need("steps N"))?,
             params: params.ok_or_else(|| need("params N"))?,
@@ -269,6 +284,20 @@ impl Seal {
             return Err(refuse(
                 "a changed eval",
                 "the score is the loss of every next token, so the data must be `tokens`",
+            ));
+        }
+        let idx = m.graph.inputs.iter().find(|i| i.name == "idx");
+        let shape: Vec<u64> = (idx.ok_or("the program has no batch")?.ty.shape.iter())
+            .map(|&n| n as u64)
+            .collect();
+        if shape[..] != rules.batch[..] {
+            return Err(refuse(
+                "a changed eval",
+                format!(
+                    "the batch is {shape:?}, the rules fix {:?}. The score reads {} batches \
+                     of that size",
+                    rules.batch, rules.eval_batches
+                ),
             ));
         }
         eval_loss(&m.graph, src, rules.classes)?;
@@ -523,6 +552,8 @@ mod tests {
         assert!(e.contains("train FILE"), "{e}");
         let e = Rules::parse("budget 5\n", Path::new(".")).unwrap_err();
         assert!(e.contains("unknown rule `budget`"), "{e}");
+        let e = Rules::parse("batch 8\n", Path::new(".")).unwrap_err();
+        assert!(e.contains("as `batch 8 16`"), "{e}");
     }
 
     #[test]
