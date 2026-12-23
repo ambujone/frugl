@@ -220,6 +220,12 @@ impl Gen {
                 // Both args can be one node, whose gradient is then a sum.
                 if kind != "div" && self.rng.one_in(5) {
                     self.node("y", kind, "%a, %a", &s);
+                } else if matches!(kind, "max" | "min") && self.rng.one_in(3) {
+                    // `max(x, 0.0)`: a tie gives half to `x` and the rest to no one.
+                    let c = self.rng.of(&["0.0", "0.5", "-1.0"]);
+                    self.node("c", "const", c, &s);
+                    let args = self.rng.of(&["%a, %c", "%c, %a"]);
+                    self.node("y", kind, args, &s);
                 } else {
                     self.input("b", &s, z);
                     self.node("y", kind, "%a, %b", &s);
