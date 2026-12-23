@@ -3300,7 +3300,9 @@ mod tests {
     }
 
     /// In rows, each reply keeps to what its own request asks, also with a
-    /// model that only wants to write `a`, and all of them share steps.
+    /// model that only wants to write `a`, and all of them share steps. The
+    /// last has less room in the context than tokens to write. In the end
+    /// each row holds only tokens that the model read.
     #[test]
     fn rows_keep_to_their_own_schemas() {
         let tk = byte_tokenizer();
@@ -3326,10 +3328,16 @@ mod tests {
         let mut clients = Vec::new();
         let mut waiting = VecDeque::new();
         // Two of the same schema, of which the last waits for a row.
-        for more in [&format[..], &tool, "", &format] {
+        let long = "x".repeat(3900);
+        for (say, more) in [
+            ("Hi", &format[..]),
+            ("Hi", &tool),
+            ("Hi", ""),
+            (&long, &format),
+        ] {
             clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
             let body = format!(
-                r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "max_tokens": 90{more}}}"#
+                r#"{{"messages": [{{"role": "user", "content": "{say}"}}], "max_tokens": 90{more}}}"#
             );
             waiting.push_back(Job {
                 request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
@@ -3338,8 +3346,21 @@ mod tests {
             });
         }
         let mut calls = 0;
-        let mut run = |_: Feeds| {
+        let mut cache = vec![vec![0; 4000]; 3];
+        let mut run = |feeds: Feeds| {
             calls += 1;
+            match feeds {
+                Feeds::Windows(w) => {
+                    for (cache, (t, from)) in cache.iter_mut().zip(w) {
+                        cache[*from..t.len()].copy_from_slice(&t[*from..]);
+                    }
+                }
+                Feeds::Next(n) => {
+                    for (cache, &(k, pos)) in cache.iter_mut().zip(n) {
+                        cache[pos] = k;
+                    }
+                }
+            }
             let mut row = vec![0.0; tk.len()];
             row[usize::from(b'a')] = 1.0;
             Ok(row.repeat(3))
@@ -3365,6 +3386,9 @@ mod tests {
             n: &mut n,
         };
         on.answer(&mut run, &mut waiting, &jobs);
+        for (cache, held) in cache.iter().zip(&held) {
+            assert_eq!(cache[..held.len()], held[..]);
+        }
         // Fewer than one reply after another would take.
         assert!(calls < 3 * 90, "{calls}");
         let replies: Vec<String> = (clients.iter_mut())
