@@ -11,6 +11,7 @@ use crate::program::{program_dir, warn};
 use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
+use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_train::{Device, Saves};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -364,9 +365,15 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             status::goes_on(s.on.as_deref());
         }
         let done = resume.as_ref().map_or(0, |r| r.step);
+        // `--detach` shows the notes printed until `checked`.
+        let past = past_end(m, done, done + steps);
+        if let Some(note) = &past {
+            say!("{note}");
+        }
         status::checked(done, done + steps);
         let on = train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
-        let again = on.map_or(again.clone(), |on| format!("go on: {on}\n{again}"));
+        let first = past.or(on.map(|on| format!("go on: {on}")));
+        let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         status::done(Some(&again));
         say!("{again}");
         if let (Some(seal), Some(c)) = (&seal, &compute) {
@@ -509,6 +516,41 @@ fn unsaved_next(path: &str, args: &[String]) -> String {
             .join(" "),
         shell_arg(&save)
     )
+}
+
+/// What to know of a run from step `done` to step `last` if the optimizer of
+/// `m` moves no param after the program's last step, as one whose rate falls
+/// to 0 there. Such a run learns nothing more and looks as if it did.
+fn past_end(m: &Module, done: u64, last: u64) -> Option<String> {
+    let steps = m.train.as_ref()?.steps.filter(|&n| last > n)?;
+    let step = m.step.as_ref().filter(|s| s.at.is_empty())?;
+    // One param of 1 with a gradient of 1.
+    let g = &step.graph;
+    let one = |ty: &frugl_ir::TensorType| Tensor::full(ty.shape.clone(), 1.0);
+    let mut env = Env::<f64>::new(g, 0);
+    env.inputs = g.inputs.iter().map(|p| Some(one(&p.ty))).collect();
+    let mut moves = |at: u64| {
+        env.params = g.params.iter().map(|p| Some(one(&p.ty))).collect();
+        env.scalars = (g.scalars.iter().enumerate())
+            .map(|(i, s)| match i {
+                0 => Some(at as f64),
+                _ => (step.values.iter()).find(|v| v.0 == s.name).map(|v| v.1),
+            })
+            .collect();
+        eval_graph(g, &mut env).is_err() || env.params.iter().flatten().any(|p| p.data != [1.0])
+    };
+    // A rate such as a cosine can come back up, so this looks at up to 1000
+    // steps and not only at the last one.
+    let first = steps.max(done) + 1;
+    let mut tried = (first..=last).step_by(((last - first) / 1000 + 1) as usize);
+    let moved = moves(last) || tried.any(&mut moves);
+    (!moved).then(|| {
+        format!(
+            "note: after step {steps} the optimizer of this program changes nothing, as it is made \
+             for {steps} steps. To train longer raise {steps} in the program and start again \
+             without --load"
+        )
+    })
 }
 
 /// `path` with the extension `ext`, or with a number before it if there is
@@ -1374,6 +1416,32 @@ mod tests {
             lines(&[o, o], &[0, 0], 1),
             ["2 steps in 0.00 s (9.00 s with evaluation), 2 skipped because every group tied"]
         );
+    }
+
+    /// Only a program whose rate stays at 0 after its last step teaches
+    /// nothing there. A cosine that is 0 at that step comes back up.
+    #[test]
+    fn a_rate_that_comes_back_up_still_teaches() {
+        let note = |rate: &str, done, last| {
+            let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+            let src = tiny
+                .replace("p - lr * (", &format!("p - {rate} * ("))
+                .replace("steps     200", "steps 10");
+            let m = frugl_front::compile(&src).unwrap_or_else(|e| panic!("{e:?}"));
+            past_end(&m, done, last)
+        };
+        let falls = "lr * (1.0 - min(t / 10.0, 1.0))";
+        let wave = "lr * (0.5 + 0.5 * cos(pi * t / 10.0))";
+        assert_eq!(note(falls, 0, 10), None);
+        let text = note(falls, 0, 11).unwrap();
+        assert!(text.starts_with("note: after step 10 the"), "{text}");
+        assert!(note(falls, 10, 5_000_000).is_some());
+        for (done, last) in [(0, 11), (0, 30), (10, 30), (29, 30), (0, 50_000)] {
+            let up = note(wave, done, last).is_none();
+            // Step 30 alone has a rate of 0.
+            assert_eq!(up, (done, last) != (29, 30), "{done} {last}");
+        }
+        assert_eq!(note("lr", 0, 30), None);
     }
 
     /// A run where some step had a group to train on is not a run where
