@@ -1182,6 +1182,109 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
     Ok(out)
 }
 
+/// Whether the JSON object `v` is a line of a preference file: OpenAI's,
+/// with `preferred_output`, or TRL's, with `chosen`.
+fn is_preference(v: &Json) -> bool {
+    v.get("messages").is_none()
+        && (v.get("preferred_output").is_some() || v.get("chosen").is_some())
+}
+
+/// Reads a `.jsonl` file of conversations, as [`read_chats`] does, or of
+/// preference pairs, as [`parse_pairs`] does. Its first line that is not
+/// blank says which. Gives the conversations and whether they come in
+/// pairs.
+pub fn read_conversations(path: &Path) -> Result<(Vec<Conversation>, bool), String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
+    let first = bytes
+        .split(|&b| b == b'\n')
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace));
+    let pairs = first
+        .and_then(|l| Json::parse(l).ok())
+        .is_some_and(|v| is_preference(&v));
+    let read = if pairs { parse_pairs } else { parse_chats };
+    let c = read(&bytes).map_err(|e| format!("{}{e}", path.display()))?;
+    Ok((c, pairs))
+}
+
+/// The messages of the JSON list `v`, named `what` in errors.
+fn messages_of(v: Option<&Json>, what: &str) -> Result<Vec<Message>, String> {
+    let Some(Json::Arr(list)) = v else {
+        return Err(format!("`{what}` is not a list of messages"));
+    };
+    (list.iter().enumerate())
+        .map(|(k, m)| message_of(m).map_err(|e| format!("`{what}` message {}: {e}", k + 1)))
+        .collect()
+}
+
+/// The preference pairs of the JSONL text `bytes`, each as two
+/// conversations in a row: the one that ends with the chosen reply, then
+/// the one that ends with the rejected reply. A line is either OpenAI's,
+/// `{"input": {"messages": [...]}, "preferred_output": [...],
+/// "non_preferred_output": [...]}`, or TRL's, `{"chosen": [...],
+/// "rejected": [...]}`. In TRL's, `chosen` and `rejected` are whole
+/// conversations, or only the replies when a `prompt` list of messages
+/// comes before them. Each conversation must end with a reply to learn. An
+/// error starts with `:` and the line it is on.
+pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
+    let mut out = Vec::new();
+    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        let line_no = i + 1;
+        let err = |e: String| format!(":{line_no}: {e}");
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let v = Json::parse(line).map_err(err)?;
+        if !is_preference(&v) {
+            return Err(err(
+                "expected a preference pair, with `preferred_output` and `non_preferred_output` \
+                 or with `chosen` and `rejected`, as on the first line"
+                    .into(),
+            ));
+        }
+        let (start, tools, keys) = match v.get("preferred_output") {
+            Some(_) => {
+                let input = v.get("input");
+                let start = messages_of(input.and_then(|i| i.get("messages")), "input.messages");
+                let tools = input.and_then(|i| i.get("tools"));
+                (start, tools, ["preferred_output", "non_preferred_output"])
+            }
+            None => {
+                let start = match v.get("prompt") {
+                    Some(p @ Json::Arr(_)) => messages_of(Some(p), "prompt"),
+                    _ => Ok(Vec::new()),
+                };
+                (start, v.get("tools"), ["chosen", "rejected"])
+            }
+        };
+        let start = start.map_err(err)?;
+        let tools = tools.map_or(Ok(Vec::new()), tools_of).map_err(err)?;
+        for key in keys {
+            let mut messages = messages_of(v.get(key), key).map_err(err)?;
+            // TRL's lists hold the whole conversation unless a prompt list
+            // came first. A `prompt` string then repeats its first message.
+            if !start.is_empty() || key.ends_with("output") {
+                messages.splice(0..0, start.iter().cloned());
+            }
+            if messages.last().map(|m| m.role) != Some(Role::Assistant) {
+                return Err(err(format!("`{key}` does not end with a reply")));
+            }
+            if last_learned(&messages).is_none() {
+                return Err(err(ALL_CONTEXT.into()));
+            }
+            out.push(Conversation {
+                line: line_no,
+                messages,
+                tools: tools.clone(),
+            });
+        }
+    }
+    if out.is_empty() {
+        return Err(": no preference pairs".into());
+    }
+    Ok(out)
+}
+
 /// A prompt from a JSONL file: the messages that a reply follows.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Prompt {
@@ -2349,6 +2452,53 @@ mod tests {
         // It writes nothing of the calls, so it does not matter.
         let line = r#"{"messages": [{"role": "assistant", "content": "a"}], "parallel_tool_calls": false}"#;
         assert_eq!(parse_chats(line.as_bytes()).unwrap().len(), 1);
+    }
+
+    /// OpenAI's preference lines and TRL's, with whole conversations or
+    /// with a prompt list, each give the conversation that ends with the
+    /// chosen reply and then the one that ends with the rejected reply.
+    #[test]
+    fn reads_preference_pairs() {
+        let user = r#"{"role": "user", "content": "2+2?"}"#;
+        let reply = |c: &str| format!(r#"{{"role": "assistant", "content": "{c}"}}"#);
+        let (good, bad) = (reply("4"), reply("5"));
+        let text = [
+            format!(
+                r#"{{"input": {{"messages": [{user}]}}, "preferred_output": [{good}], "non_preferred_output": [{bad}]}}"#
+            ),
+            String::new(),
+            format!(r#"{{"prompt": "2+2?", "chosen": [{user}, {good}], "rejected": [{user}, {bad}]}}"#),
+            format!(r#"{{"prompt": [{user}], "chosen": [{good}], "rejected": [{bad}]}}"#),
+        ]
+        .join("\n");
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        assert_eq!(pairs.len(), 6);
+        for (i, c) in pairs.iter().enumerate() {
+            assert_eq!(c.line, [1, 3, 4][i / 2]);
+            assert_eq!(c.messages.len(), 2);
+            assert_eq!(
+                (c.messages[0].role, &c.messages[0].content[..]),
+                (Role::User, "2+2?")
+            );
+            let want = if i % 2 == 0 { "4" } else { "5" };
+            assert_eq!(c.messages[1].content, want);
+        }
+        let bad = |line: String| parse_pairs(line.as_bytes()).unwrap_err();
+        assert_eq!(
+            bad(format!(
+                r#"{{"chosen": [{user}, {good}], "rejected": [{user}]}}"#
+            )),
+            ":1: `rejected` does not end with a reply"
+        );
+        assert_eq!(
+            bad(format!(r#"{{"chosen": [{user}, {good}]}}"#)),
+            ":1: `rejected` is not a list of messages"
+        );
+        assert!(
+            bad(format!(r#"{{"messages": [{user}, {good}]}}"#))
+                .starts_with(":1: expected a preference pair")
+        );
+        assert_eq!(bad("\n".into()), ": no preference pairs");
     }
 
     #[test]
