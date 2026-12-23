@@ -691,7 +691,10 @@ impl<'a> Lowerer<'a> {
         if ty.dtype == DType::Bool || (ty.dtype.is_int() && v.fract() != 0.0) {
             return err(
                 span,
-                format!("the number {n} cannot be used as {}", ty.dtype),
+                format!(
+                    "the number {n} cannot be used as {}, convert the tensor with `as f32`",
+                    ty.dtype
+                ),
             );
         }
         self.emit(Op::Const(v), &[], Some(ty), span)

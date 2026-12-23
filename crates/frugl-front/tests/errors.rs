@@ -2198,3 +2198,87 @@ fn the_budget_has_a_place() {
     let at = compile(&src).unwrap().budget_at.unwrap();
     assert_eq!(line_col(&src, at.lo as usize), (11, 3));
 }
+
+/// Habits from Python and PyTorch get an error that says what to write.
+#[test]
+fn python_habits() {
+    let program = |stmt: &str| {
+        format!(
+            "const L = 2;\nfn f(x: f32[2]) -> f32[2] {{\n  var h = x;\n  {stmt}\n  return h;\n}}"
+        )
+    };
+    for (stmt, at, msg) in [
+        (
+            "for l in 0..L { if l is 0 { h = h + x; } }",
+            "is 0",
+            "there is no `is`, write `l == 0`",
+        ),
+        (
+            "for l in 0..L { if l is not 0 { h = h + x; } }",
+            "is not",
+            "there is no `is`, write `l != 0`",
+        ),
+        (
+            "for l in 0..L: { h = h + x; }",
+            ": {",
+            "a `for` takes its statements in braces, as in `for l in 0..L { ... }`",
+        ),
+        (
+            "h = (x if L == 2 else h);",
+            "if L",
+            "an `if` is a statement, write `var out = h;` and then `if L == 2 { out = x; }`",
+        ),
+        (
+            "h = tanhh(h);",
+            "tanhh",
+            "unknown function `tanhh`, did you mean `tanh`?",
+        ),
+        (
+            "h = h * len(x);",
+            "len",
+            "unknown function `len`, every size is a constant, write it by its name",
+        ),
+        (
+            "h = x.clone();",
+            "clone",
+            "unknown function `clone`, a value is never changed in place, use `x` itself",
+        ),
+    ] {
+        fails(&program(stmt), at, msg);
+    }
+    fails(
+        "fn f(x: f32[2]) -> (f32[2], f32[2]) { return x; }",
+        "(f32",
+        "a function returns one value, write its type without parentheses, as in `-> f32[B, C]`, and one function for each value",
+    );
+    for (stmt, at, msg) in [
+        (
+            "h = tan(h);",
+            "tan(",
+            "unknown function `tan`, write `sin(x) / cos(x)`",
+        ),
+        (
+            "h = log2(h);",
+            "log2",
+            "unknown function `log2`, write `log(x) / log(2.0)`",
+        ),
+        ("h = atan(h);", "atan", "unknown function `atan`"),
+        (
+            "for l in 0..L { if l is 0 or l is 1 { h = h + x; } }",
+            "is 0",
+            "there is no `is`, compare with `==`, or `!=` for `is not`",
+        ),
+    ] {
+        let src = program(stmt);
+        let errs = compile(&src).unwrap_err();
+        assert_eq!(errs[0].message, msg, "{stmt}");
+        assert_eq!(errs[0].span.lo as usize, src.find(at).unwrap(), "{stmt}");
+    }
+    fails(
+        "fn f(a: i32[2]) -> f32[2] { return a * 0.5; }",
+        "0.5",
+        "the number 0.5 cannot be used as i32, convert the tensor with `as f32`",
+    );
+    // `is` still names a value.
+    compile("fn f(is: f32[2]) -> f32[2] { return is * 2.0; }").unwrap();
+}

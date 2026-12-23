@@ -37,6 +37,11 @@ impl fmt::Display for Num {
     }
 }
 
+/// The names of the elementwise math builtins.
+pub const MATH: [&str; 9] = [
+    "exp", "log", "sqrt", "rsqrt", "recip", "tanh", "abs", "sin", "cos",
+];
+
 /// Elementwise math builtins, which apply to numbers and float tensors.
 pub fn math_fn(name: &str) -> Option<UnaryOp> {
     Some(match name {

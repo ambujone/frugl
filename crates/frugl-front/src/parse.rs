@@ -707,6 +707,11 @@ impl Parser {
             Ok(FnParam { name, ty })
         })?;
         let ret = if self.eat("->") {
+            if self.is("(") {
+                let msg = "a function returns one value, write its type without parentheses, \
+                           as in `-> f32[B, C]`, and one function for each value";
+                return Err(Diagnostic::new(self.span(), msg));
+            }
             Some(self.ty()?)
         } else {
             None
@@ -1080,6 +1085,10 @@ impl Parser {
             }
             self.expect("..")?;
             let hi = self.expr()?;
+            if self.is(":") {
+                let msg = "a `for` takes its statements in braces, as in `for l in 0..L { ... }`";
+                return Err(Diagnostic::new(self.span(), msg));
+            }
             let body = self.block()?;
             StmtKind::For { var, lo, hi, body }
         } else if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Punct("="))
@@ -1190,6 +1199,21 @@ impl Parser {
                     join.trim()
                 ),
                 false => format!("there is no `in` in a condition, write `{write}`"),
+            };
+            return Err(Diagnostic::new(at, msg));
+        }
+        if self.is_kw("is") {
+            let at = self.bump().span;
+            let is = if self.eat_kw("not") { "!=" } else { "==" };
+            let c = crate::print::expr(&cond);
+            let msg = match self.additive() {
+                Ok(r) if self.is("{") => {
+                    format!(
+                        "there is no `is`, write `{c} {is} {}`",
+                        crate::print::expr(&r)
+                    )
+                }
+                _ => "there is no `is`, compare with `==`, or `!=` for `is not`".to_string(),
             };
             return Err(Diagnostic::new(at, msg));
         }
@@ -1610,6 +1634,9 @@ impl Parser {
                 let mut e = self.expr()?;
                 if self.is(",") {
                     return Err(self.no_tuples(span));
+                }
+                if self.is_kw("if") {
+                    return Err(self.if_after("out", &e, true));
                 }
                 self.expect(")")?;
                 e.span = span.to(self.last());
