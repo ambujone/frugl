@@ -1899,19 +1899,17 @@ impl Utf8 {
     /// Bytes that can never be UTF-8 become U+FFFD.
     pub fn push(&mut self, bytes: &[u8]) -> String {
         self.0.extend_from_slice(bytes);
-        let (text, rest) = match std::str::from_utf8(&self.0) {
-            Ok(s) => (s.to_string(), self.0.len()),
-            Err(e) => match e.error_len() {
-                // An invalid sequence: read it all, lossy.
-                Some(_) => (String::from_utf8_lossy(&self.0).into_owned(), self.0.len()),
-                // A character cut off at the end, which more bytes finish.
-                None => {
-                    let ok = e.valid_up_to();
-                    (String::from_utf8_lossy(&self.0[..ok]).into_owned(), ok)
-                }
-            },
-        };
-        self.0.drain(..rest);
+        // A character cut off at the end waits for the bytes that finish it.
+        let rest = (self.0.utf8_chunks().last()).map_or(0, |last| {
+            let cut = last.invalid();
+            match std::str::from_utf8(cut).map_err(|e| e.error_len()) {
+                Err(None) => cut.len(),
+                _ => 0,
+            }
+        });
+        let whole = self.0.len() - rest;
+        let text = String::from_utf8_lossy(&self.0[..whole]).into_owned();
+        self.0.drain(..whole);
         text
     }
 
@@ -2668,6 +2666,31 @@ mod tests {
             c.tokenize(&tk, &t, 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())
         );
+    }
+
+    /// A byte that no character has does not take the start of the next
+    /// character with it, wherever the tokens end.
+    #[test]
+    fn bytes_become_the_same_text_wherever_they_are_cut() {
+        for bytes in [
+            &b"\xe2\xe2\x82\xac"[..],
+            b"a\xff\xc3\xa9\xf0\x9f\xa4\x97",
+            b"\xf0\x9f\xe2\x82",
+            "\u{e9}\u{1f917}x".as_bytes(),
+        ] {
+            let whole = String::from_utf8_lossy(bytes);
+            for a in 0..=bytes.len() {
+                for b in a..=bytes.len() {
+                    let mut u = Utf8::default();
+                    let mut text = String::new();
+                    for part in [&bytes[..a], &bytes[a..b], &bytes[b..]] {
+                        text += &u.push(part);
+                    }
+                    text += &u.finish();
+                    assert_eq!(text, whole, "{bytes:x?} cut at {a} and {b}");
+                }
+            }
+        }
     }
 
     /// A preference pair is kept or left out as a whole: a pair whose
