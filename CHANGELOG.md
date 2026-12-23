@@ -4,8 +4,47 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- CUDA: when a training step does not fit, the smallest budget that the error names now fits when you type it. Before, it left out the memory that some matmuls take outside the arena, so for a LoRA step it was refused again. The error also shows the budget you gave.
-- A program whose tensors together need more memory than a computer can address gets an error that says so from `frugl plan`, `frugl build` and `frugl train`. Before, the sizes wrapped around, so `frugl build --no-reuse` could write C with an arena of 0 bytes. `frugl run` gives an error when it cannot allocate the values. Before, it crashed. `frugl grad`, `plan` and `build` no longer hang on a param with a very long first axis.
+## 0.5.13 (2026-12-23)
+
+Write a CNN or your own optimizer such as Muon in a frugl program, train on preference pairs, score your model on multiple-choice benchmarks and build a web page whose model learns in the browser. Training starts sooner on a CPU and `frugl train --sealed` lets an agent improve your model by your rules.
+
+- Update if you use local models: frugl no longer reads or writes files outside a model folder when a `model.safetensors.index.json` names paths like `../file`.
+- Write image models with `conv2d(x, w, b, stride = S, padding = P)`, which works as in PyTorch and runs in the interpreter, in C and on CUDA. [examples/cnn](examples/cnn/cnn.frugl) learns to read handwritten digits. The name `conv2d` is now a builtin, so give a function of your own another name.
+- Score a model on multiple-choice benchmarks such as ARC, HellaSwag and MMLU with `frugl score MODEL --choices FILE.jsonl`, the way lm-evaluation-harness does. The [guide](docs/guide.md#multiple-choice-benchmarks) has the details.
+- Train on preference pairs from the `.jsonl` files of OpenAI and TRL, with DPO, SimPO or ORPO as a loss in your program. The [guide](docs/guide.md#training-on-preferences-dpo) has the DPO loss, with the right gradient from the first step.
+- Fine-tune Qwen 3.5 models with the right gradient where the input of a softplus is exactly 0.
+- Write Muon in your program: `step[M, N](p: f32[M, N], g, t)` sees the whole matrix and `with Muon(lr = 0.02) for fc_w, proj_w` gives some params an optimizer of their own. [examples/muon](examples/muon/muon.frugl) shows it. On a Mac train it with `--backend c`.
+- Measure the sharpness of a loss while a model trains with `cargo run --release -p frugl-autodiff --example sharpness`. Second derivatives of a whole GPT work and `hvp` in `frugl-autodiff` gives Hessian-vector products.
+- Let an agent improve your model overnight with `frugl train FILE.frugl --sealed RULES`: frugl trains each change that keeps to your rules, computes the score itself and names the rule that a change breaks. [Sealed runs](docs/sealed.md) shows how.
+- Training on a CPU starts sooner: layers with the same loops share one function in the C, all cores compile it and a step that is already compiled starts without a search for a BLAS library. On Linux the first step is faster too.
+- Training on a CPU takes less time a step for models with a GELU or a large vocabulary.
+- `tanh` and the GELU in f32 now use frugl's own function, which gives the same bits whichever C library your system has. Losses of models with a GELU differ from 0.5.12 in their last digits.
+- Build a web page whose model learns from its user with `frugl build FILE.frugl --target web`. It can start from a model that you trained and everything stays in the browser. The [guide](docs/guide.md#a-model-that-learns-in-your-web-page) has an example.
+- Build your own tiny AI in three presses in the [Hugging Face Space](https://huggingface.co/spaces/ambuj1/build-your-own-ai), with nothing to install.
+- Look up [what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html) and copy the command.
+- Train nanoGPT on Shakespeare with [examples/nanogpt](examples/nanogpt/README.md), which matches the model, the loss and the optimizer of the original.
+- Train a model of your own from an OpenAI fine-tuning file: a reply with `"weight": 0` is only context and errors about other fields say what to do. The [guide](docs/guide.md#you-have-an-openai-fine-tuning-file) shows the way.
+- `frugl train` says when a training step is too large for the memory of your computer and which `--budget` to try.
+- CUDA: when a training step does not fit, the smallest budget that the error names now fits when you type it. The error also shows the budget you gave.
+- Errors in a program name the axes that differ, the arguments that are swapped and what to write in place of names and syntax from PyTorch and Python.
+- `frugl check` and `frugl train` warn you of a missing `.T` that a square matrix hides and of params that the loss does not use.
+- A `let` in an optimizer step that takes the name of a state or of the param gets an error. Before, it changed the state and the run went wrong.
+- A `data` line that names one source twice gets an error, so the eval always reads the file you meant.
+- `frugl check` and `frugl print` name an extra file or a mistyped option.
+- GRPO: a group whose replies all got the same reward now always counts as tied and adds nothing to the step, so the losses of such runs differ from before.
+- GRPO: a run ends with a line that says when every group tied or when the val reward ended below its best, with the steps to try next. Errors name the `reward` clause and what it needs.
+- `frugl train` and `frugl sample` work with a loss that reads only some of the logits and with logits in another order. The text comes from the right token.
+- `frugl score` counts a right answer that fills the whole context.
+- `frugl new DATA --job` and `frugl app` say how to save a UTF-16 or old Excel file so that frugl reads it. A tiny model reads `DATA.CSV` as a table too.
+- `frugl export --gguf` always writes a context length, so llama.cpp loads the file.
+- `frugl download` gets files with brackets in their names.
+- `frugl serve` stays up with many idle connections and takes memory only for what a client sends.
+- Damaged or hostile model and data files get an error in place of a crash or gigabytes of memory. `frugl encode` reads a text of many combining marks fast. The [guide](docs/guide.md) says which sizes in a `config.json` are refused.
+- A program that needs more memory than a computer can address gets an error that says so from `frugl plan`, `frugl build`, `frugl train` and `frugl run`. `frugl grad`, `plan` and `build` finish on a param with a very long first axis.
+- A step that returns the new value of a param it also stores gives the right numbers.
+- The gradient of `sqrt` at 0 and of `pow` with an exponent of 0 is 0 in place of NaN.
+- The generated C compiles for an f16 param with its values in the graph and for a mixture of experts with one expert. The CUDA step compiles when it has nothing to report.
+- C that you build with `frugl build` can set `FRUGL_MR` and `FRUGL_GEMM_KERNEL` to fit its matmul to your processor.
 
 ## 0.5.12 (2026-12-22)
 
