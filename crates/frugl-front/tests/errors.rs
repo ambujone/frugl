@@ -137,7 +137,7 @@ fn syntax_from_other_languages() {
     fails(
         "fn f(x: f32[2]) -> f32[2] { return where(x > 0.0 && x < 1.0, x, 0.0); }",
         "&&",
-        "there is no `&&` or `||`, write `and` or `or` between compile-time conditions such as `l % 2 == 0`, or for tensors nest `where`, as in `where(a, where(b, p, q), q)`",
+        "there is no `&&` or `||`, write `and` or `or` between conditions on numbers such as `l % 2 == 0`, or for tensors nest `where`, as in `where(a, where(b, p, q), q)`",
     );
     fails(
         "fn f(x: f32[2]) -> f32[2] { return where(0.0 < x < 1.0, x, 0.0); }",
@@ -1632,9 +1632,9 @@ fn syntax_from_python() {
     let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ {body} }}");
     for (src, at, msg) in [
         (
-            f("if x { return x; }"),
-            "if",
-            "there is no `if`, choose between values with `where(cond, a, b)`",
+            f("if x > 0.0 { } return x;"),
+            "x > 0.0",
+            "`if` picks its block before training, so its condition can use numbers such as the layer `l` but not the values of a tensor such as this bool[2,3], choose between tensors with `where(c, a, b)`",
         ),
         (
             f("while x { }"),

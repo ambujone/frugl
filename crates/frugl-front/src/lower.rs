@@ -568,8 +568,10 @@ impl<'a> Lowerer<'a> {
         if let Some(n) = self.constant_named(name, span) {
             return Ok(Val::Num(n));
         }
-        if name == "pi" {
-            return Ok(Val::Num(Num::Float(std::f64::consts::PI)));
+        match name {
+            "pi" => return Ok(Val::Num(Num::Float(std::f64::consts::PI))),
+            "true" | "false" => return Ok(Val::Bool(name == "true")),
+            _ => {}
         }
         if self.cx.fns.contains_key(name) {
             return err(span, format!("`{name}` is a function, not a value"));
@@ -616,17 +618,24 @@ impl<'a> Lowerer<'a> {
     fn condition(&mut self, e: &Expr, word: &str) -> R<bool> {
         match self.expr(e)? {
             Val::Bool(b) => Ok(b),
+            Val::Tensor(t) if self.ty(t).dtype == DType::Bool && word == "if" => err(
+                e.span,
+                format!(
+                    "`if` picks its block before training, so its condition can use numbers such as the layer `l` but not the values of a tensor such as this {}, choose between tensors with `where(c, a, b)`",
+                    self.ty(t)
+                ),
+            ),
             Val::Tensor(t) if self.ty(t).dtype == DType::Bool => err(
                 e.span,
                 format!(
-                    "`{word}` takes compile-time conditions, got {}, for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
+                    "`{word}` joins conditions on numbers known before training, such as the layer `l`, but not the values of a tensor such as this {}, for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
                     self.ty(t)
                 ),
             ),
             v => err(
                 e.span,
                 format!(
-                    "`{word}` takes compile-time conditions such as `l % 2 == 0`, got {}",
+                    "`{word}` takes a condition on numbers known before training, such as `l % 2 == 0`, got {}",
                     self.describe(&v)
                 ),
             ),
@@ -2064,10 +2073,15 @@ impl<'a> Lowerer<'a> {
             }
             Val::Tensor(t) => t,
             v => {
+                // A function that gives a condition has no return type.
+                let fix = match v {
+                    Val::Bool(_) => format!(", leave out `-> {}`", print::ty(ret)),
+                    _ => String::new(),
+                };
                 return Err(in_call(Diagnostic::new(
                     vspan,
                     format!(
-                        "`{}` returns {}, expected {want}",
+                        "`{}` returns {}, expected {want}{fix}",
                         f.name.name,
                         self.describe(&v)
                     ),
@@ -2365,6 +2379,19 @@ impl<'a> Lowerer<'a> {
                         self.scope.pop();
                         self.layer = outer;
                         r?;
+                    }
+                }
+                StmtKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    let chosen = match self.condition(cond, "if")? {
+                        true => Some(then),
+                        false => otherwise.as_ref(),
+                    };
+                    if let Some(b) = chosen {
+                        self.block(&b.stmts)?;
                     }
                 }
             }

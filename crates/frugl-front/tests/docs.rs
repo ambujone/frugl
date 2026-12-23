@@ -15,15 +15,15 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     (SKILL, "There is no `+=`", "h += y;", "h = h + y;"),
     (
         LANGUAGE,
-        "There is no `if` and no `while`.",
+        "There is no `while`.",
+        "while 1 == 1 { h = y; }",
         "if 1 == 1 { h = y; }",
-        "h = where(x > 0.0, x, y);",
     ),
     (
         SKILL,
-        "There is no `if` and no `while`.",
+        "There is no `while`.",
+        "while 1 == 1 { h = y; }",
         "if 1 == 1 { h = y; }",
-        "h = where(x > 0.0, x, y);",
     ),
     (
         LANGUAGE,

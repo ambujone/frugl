@@ -188,6 +188,37 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
             block(out, body, depth);
             out.push('\n');
         }
+        StmtKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            let mut s = (cond, then, otherwise);
+            loop {
+                write!(out, "if {} ", expr(s.0)).unwrap();
+                block(out, s.1, depth);
+                let Some(b) = s.2 else { break };
+                out.push_str(" else ");
+                match &b.stmts[..] {
+                    [
+                        Stmt {
+                            kind:
+                                StmtKind::If {
+                                    cond,
+                                    then,
+                                    otherwise,
+                                },
+                            ..
+                        },
+                    ] => s = (cond, then, otherwise),
+                    _ => {
+                        block(out, b, depth);
+                        break;
+                    }
+                }
+            }
+            out.push('\n');
+        }
     }
 }
 

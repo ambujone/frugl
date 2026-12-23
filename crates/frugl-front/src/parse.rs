@@ -73,6 +73,19 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
     Parser::new(toks).program()
 }
 
+/// The statements that give `name` the value `a` where `cond` holds and `b`
+/// elsewhere, for a variable declared here when `declares`.
+fn assign_in_if(name: &str, cond: &Expr, a: &Expr, b: Option<&Expr>, declares: bool) -> String {
+    let [c, a] = [cond, a].map(crate::print::expr);
+    let b = b.map(crate::print::expr);
+    match (declares, b) {
+        (true, Some(b)) => format!("`var {name} = {b};` and then `if {c} {{ {name} = {a}; }}`"),
+        (true, None) => format!("`var {name} = ...;` and then `if {c} {{ {name} = {a}; }}`"),
+        (false, Some(b)) => format!("`if {c} {{ {name} = {a}; }} else {{ {name} = {b}; }}`"),
+        (false, None) => format!("`if {c} {{ {name} = {a}; }}`"),
+    }
+}
+
 /// The tokens of a program that parses and the indices of those that take no
 /// space before them where their text alone does not say so.
 pub(crate) fn glued(src: &str) -> Result<(Vec<Token>, HashSet<usize>), Diagnostic> {
@@ -873,7 +886,13 @@ impl Parser {
                 None
             };
             self.expect("=")?;
+            if self.is_value_if() {
+                return Err(self.if_value(&name.name, true));
+            }
             let value = self.expr()?;
+            if self.is_kw("if") {
+                return Err(self.if_after(&name.name, &value, true));
+            }
             self.expect(";")?;
             StmtKind::Let {
                 name,
@@ -883,6 +902,11 @@ impl Parser {
             }
         } else if self.eat_kw("return") {
             let e = self.expr()?;
+            if self.is_kw("if") {
+                let mut d = self.if_after("out", &e, true);
+                d.message = format!("{} and `return out;`", d.message);
+                return Err(d);
+            }
             if self.is(",") {
                 let msg = "a function returns one value";
                 return Err(Diagnostic::new(self.span(), msg));
@@ -914,9 +938,17 @@ impl Parser {
         {
             let name = self.ident()?;
             self.bump();
+            if self.is_value_if() {
+                return Err(self.if_value(&name.name, false));
+            }
             let value = self.expr()?;
+            if self.is_kw("if") {
+                return Err(self.if_after(&name.name, &value, false));
+            }
             self.expect(";")?;
             StmtKind::Assign { name, value }
+        } else if self.eat_kw("if") {
+            self.if_rest()?
         } else if let (Tok::Ident(x), Tok::Punct(op @ ("+" | "-" | "*" | "/")), Tok::Punct("=")) =
             (self.peek(), self.peek_at(1), self.peek_at(2))
         {
@@ -930,7 +962,7 @@ impl Parser {
         } else if let Some(d) = self.foreign_stmt() {
             return Err(d);
         } else {
-            let want = "a statement (`let`, `var`, `return`, `for` or an assignment)";
+            let want = "a statement (`let`, `var`, `return`, `for`, `if` or an assignment)";
             // A function body that ends in a bare expression usually
             // means a missing `return`.
             let start = self.pos;
@@ -966,6 +998,156 @@ impl Parser {
         })
     }
 
+    /// An `if` statement after its `if`.
+    fn if_rest(&mut self) -> Result<StmtKind, Diagnostic> {
+        let cond = self.expr()?;
+        if self.is("=") {
+            let at = self.bump().span;
+            let rhs = self.expr()?;
+            let (c, r) = (crate::print::expr(&cond), crate::print::expr(&rhs));
+            let msg = format!("write `==` to compare, as in `if {c} == {r} {{`");
+            return Err(Diagnostic::new(at, msg));
+        }
+        let not = self.is_kw("not") && matches!(self.peek_at(1), Tok::Ident(w) if w == "in");
+        if not {
+            self.bump();
+        }
+        if self.is_kw("in") {
+            let at = self.bump().span;
+            let c = crate::print::expr(&cond);
+            let close = match self.peek() {
+                Tok::Punct("[") => "]",
+                Tok::Punct("(") => ")",
+                _ => "",
+            };
+            let items = match close {
+                "" => Vec::new(),
+                _ => {
+                    let open = if close == "]" { "[" } else { "(" };
+                    self.list(open, close, |p| p.expr())?
+                }
+            };
+            let (is, join) = if not { ("!=", " and ") } else { ("==", " or ") };
+            let write = (items.iter())
+                .map(|e| format!("{c} {is} {}", crate::print::expr(e)))
+                .collect::<Vec<_>>()
+                .join(join);
+            let msg = match items.is_empty() {
+                true => format!(
+                    "there is no `in` in a condition, compare with `{is}` and join the \
+                     comparisons with `{}`",
+                    join.trim()
+                ),
+                false => format!("there is no `in` in a condition, write `{write}`"),
+            };
+            return Err(Diagnostic::new(at, msg));
+        }
+        if self.is(":") {
+            let msg = "an `if` takes its statements in braces, as in `if l % 2 == 0 { ... }`";
+            return Err(Diagnostic::new(self.span(), msg));
+        }
+        let then = self.block()?;
+        // `else = ...;` assigns a variable named `else`.
+        let otherwise = if self.is_kw("else") && !matches!(self.peek_at(1), Tok::Punct("=")) {
+            let lo = self.bump().span;
+            if self.is_kw("if") {
+                let at = self.bump().span;
+                // A chain of `else if` nests as deep as blocks do.
+                if self.bounded && self.blocks == MAX_BLOCKS {
+                    return Err(Diagnostic::new(at, "too many `else if` in a row"));
+                }
+                self.blocks += 1;
+                let kind = self.if_rest()?;
+                self.blocks -= 1;
+                let span = at.to(self.last());
+                Some(Block {
+                    stmts: vec![Stmt { kind, span }],
+                    span: lo.to(span),
+                })
+            } else if self.is(":") {
+                let msg = "an `else` takes its statements in braces, as in `else { ... }`";
+                return Err(Diagnostic::new(self.span(), msg));
+            } else {
+                Some(self.block()?)
+            }
+        } else {
+            None
+        };
+        Ok(StmtKind::If {
+            cond,
+            then,
+            otherwise,
+        })
+    }
+
+    /// Whether an `if` that a value would follow starts here, as in
+    /// `let k = if l == 0 { 2.0 } else { 1.0 };`. A value named `if` is
+    /// followed by an operator or the end of the statement.
+    fn is_value_if(&self) -> bool {
+        self.is_kw("if")
+            && matches!(
+                self.peek_at(1),
+                Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Punct("(")
+            )
+    }
+
+    /// The error for `name = if c { a } else { b };`, with `let` or `var`
+    /// before it when `declares`: an `if` is a statement.
+    fn if_value(&mut self, name: &str, declares: bool) -> Diagnostic {
+        let at = self.bump().span;
+        let part = |p: &mut Self| -> Result<_, Diagnostic> {
+            let cond = p.expr()?;
+            p.expect("{")?;
+            let a = p.expr()?;
+            p.expect("}")?;
+            let b = match p.eat_kw("else") {
+                true => {
+                    p.expect("{")?;
+                    let b = p.expr()?;
+                    p.expect("}")?;
+                    Some(b)
+                }
+                false => None,
+            };
+            Ok((cond, a, b))
+        };
+        let msg = match part(self) {
+            Ok((cond, a, b)) => format!(
+                "an `if` does not give a value, write {}",
+                assign_in_if(name, &cond, &a, b.as_ref(), declares)
+            ),
+            Err(_) => format!(
+                "an `if` does not give a value, declare `var {name} = ...;` before it and \
+                 assign `{name} = ...;` in its blocks"
+            ),
+        };
+        Diagnostic::new(at, msg)
+    }
+
+    /// The error for `name = a if c else b;` of Python.
+    fn if_after(&mut self, name: &str, a: &Expr, declares: bool) -> Diagnostic {
+        let at = self.bump().span;
+        let rest = |p: &mut Self| -> Result<_, Diagnostic> {
+            let cond = p.expr()?;
+            let b = match p.eat_kw("else") {
+                true => Some(p.expr()?),
+                false => None,
+            };
+            Ok((cond, b))
+        };
+        let msg = match rest(self) {
+            Ok((cond, b)) => format!(
+                "an `if` is a statement, write {}",
+                assign_in_if(name, &cond, a, b.as_ref(), declares)
+            ),
+            Err(_) => format!(
+                "an `if` is a statement, declare `var {name} = ...;` before it and assign \
+                 `{name} = ...;` in its blocks"
+            ),
+        };
+        Diagnostic::new(at, msg)
+    }
+
     /// The error for a statement that other languages have and frugl has not.
     fn foreign_stmt(&self) -> Option<Diagnostic> {
         let Tok::Ident(word) = self.peek() else {
@@ -973,7 +1155,7 @@ impl Parser {
         };
         let msg = match word.as_str() {
             "state" => return Some(self.late_state()),
-            "if" => "there is no `if`, choose between values with `where(cond, a, b)`",
+            "elif" => "write `else if`",
             "while" => "there is no `while`, repeat with `for i in 0..N { ... }`",
             "print" => "there is no `print`",
             _ => return None,
@@ -1008,6 +1190,7 @@ impl Parser {
         if !(self.is_kw("not") && operand) {
             return self.compared();
         }
+        self.part()?;
         let lo = self.bump().span;
         let e = self.negation()?;
         Ok(Expr {

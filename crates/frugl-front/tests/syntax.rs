@@ -96,6 +96,12 @@ fn ranges_and_member_access_lex_apart() {
 }
 
 #[test]
+fn if_round_trips() {
+    let src = "fn f(x: f32[2]) -> f32[2] {\n  var y = x;\n  if L % 2 == 0 {\n    y = y * 2.0;\n  } else if not L > 3 {\n    y = y;\n  } else {\n    for l in 0..L {\n      if l == 1 {\n        y = -y;\n      }\n    }\n  }\n  return y;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+}
+
+#[test]
 fn gradient_clauses_round_trip() {
     let src = "train t {\n  clip_grad_norm 1.0;\n  accumulate 4;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);

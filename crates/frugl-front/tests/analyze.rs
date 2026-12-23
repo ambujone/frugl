@@ -260,6 +260,11 @@ fn deep_and_endless_programs() {
         body(&format!("y = {};", long("", "x", " as f32"))),
         body(&format!("y = {};", long("x[", "1", "]"))),
         body(&long("for l in 0..1 {", "", "}")),
+        body(&format!("if {}1 == 1 {{ }}", "not ".repeat(20_000))),
+        body(&format!(
+            "if 1 == 1 {{ }}{}",
+            " else if 1 == 1 { }".repeat(20_000)
+        )),
         body("for l in 0..4000000000 { y = y * 0.5 + x; }"),
         body("for l in 0..4000000000 { }"),
         // As deep as it may be.
@@ -270,12 +275,17 @@ fn deep_and_endless_programs() {
             "for l in 0..1 {".repeat(199),
             "}".repeat(199)
         )),
+        body(&format!("if {}1 == 1 {{ }}", "not ".repeat(4990))),
+        body(&format!(
+            "if 1 == 1 {{ }}{}",
+            " else if 1 == 1 { }".repeat(198)
+        )),
     ];
     for (k, src) in texts.into_iter().enumerate() {
         let work = move || {
             let errors = analyze(&src).errors.len();
-            assert_eq!(errors, usize::from(k < 8), "{k}: {}", &src[..60]);
-            assert_eq!(format(&src).is_ok(), k >= 8, "{k}");
+            assert_eq!(errors, usize::from(k < 10), "{k}: {}", &src[..60]);
+            assert_eq!(format(&src).is_ok(), k >= 10, "{k}");
         };
         let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
         thread.spawn(work).unwrap().join().unwrap();
