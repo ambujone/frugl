@@ -410,13 +410,29 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         return reply_error(&mut conn, &e);
     }
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/v1/models") => {
-            let body = format!(
-                r#"{{"object":"list","data":[{{"id":{},"object":"model","created":{},"owned_by":"frugl"}}]}}"#,
+        ("GET", path) if path == "/v1/models" || path.starts_with("/v1/models/") => {
+            let model = format!(
+                r#"{{"id":{},"object":"model","created":{},"owned_by":"frugl"}}"#,
                 quote(id),
                 now()
             );
-            let _ = respond(&mut conn, 200, &body);
+            // A client may write the `/` of a Hugging Face id as `%2F`.
+            let asked = path.strip_prefix("/v1/models/");
+            let asked = asked.map(|a| a.replace("%2F", "/").replace("%2f", "/"));
+            let _ = match asked {
+                None => {
+                    let list = format!(r#"{{"object":"list","data":[{model}]}}"#);
+                    respond(&mut conn, 200, &list)
+                }
+                Some(a) if a == id => respond(&mut conn, 200, &model),
+                Some(a) => {
+                    let e = ApiError {
+                        code: Some("model_not_found"),
+                        ..ApiError::new(404, format!("no model `{a}`: frugl serves `{id}`"))
+                    };
+                    return reply_error(&mut conn, &e.param("model"));
+                }
+            };
         }
         ("POST", "/v1/chat/completions") => match parse_chat(&request.body, accepts) {
             Ok(request) => {
@@ -587,7 +603,12 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         let mut kept = Vec::new();
         for key in ["role", "tool_calls"] {
             if let Some(v) = m.get(key) {
-                kept.push((key.to_string(), v.clone()));
+                // OpenAI's newer name of the same role.
+                let v = match v {
+                    Json::Str(r) if key == "role" && r == "developer" => Json::Str("system".into()),
+                    v => v.clone(),
+                };
+                kept.push((key.to_string(), v));
             }
         }
         match m.get("content") {
@@ -2834,6 +2855,23 @@ mod tests {
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         (out, asked)
+    }
+
+    /// The model has a path of its own, also with the `/` of its id escaped.
+    #[test]
+    fn answers_about_its_model() {
+        let get = |path: &str| accepted(&format!("GET {path}"), "Host: 127.0.0.1:PORT\r\n").0;
+        let model = r#"{"id":"m","object":"model","#;
+        let out = get("/v1/models/m");
+        assert!(
+            out.starts_with("HTTP/1.1 200") && out.contains(model),
+            "{out}"
+        );
+        assert!(get("/v1/models").contains(&format!(r#""data":[{model}"#)));
+        let out = get("/v1/models/a%2Fb");
+        assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+        assert!(out.contains("no model `a/b`: frugl serves `m`"), "{out}");
+        assert!(out.contains(r#""code":"model_not_found""#), "{out}");
     }
 
     /// A web page gets no answer on any path, neither from its own site nor
