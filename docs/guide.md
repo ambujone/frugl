@@ -2123,6 +2123,10 @@ of its tokens by it. A group whose replies all score the same teaches
 nothing, and the log counts these groups. The evaluation is the mean
 reward of a group of replies to each prompt of `val.jsonl`.
 
+Every token of a reply weighs the same in a step, as in TRL's `GRPOTrainer`
+with its default loss. From the same weights and replies, 50 steps of a small
+Qwen3 end within 1e-4 of TRL's weights.
+
 Download the model's files to `examples/grpo` and train:
 
 ```
@@ -2137,7 +2141,7 @@ steps took 2.8 minutes and the run 4.8 minutes with its three
 evaluations, after 51 seconds to compile the step the first time. The
 process peaked at a 2.79 GB memory footprint. Each line of the log shows
 the step's mean reward, the groups that tied and the mean length of a
-reply:
+reply. This run is from frugl 0.5.6:
 
 ```
 step  loss     reward

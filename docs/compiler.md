@@ -223,9 +223,9 @@ weight tensor for all layers, into per-layer views when each layer reads
 just its own slice. `sweep.rs` walks the graph backwards and `rules.rs`
 gives each op's backward rule (its vector-Jacobian product), each checked
 against central differences in the tests. `template.rs` copies the
-optimizer template for every param. `gather.rs` averages gradients over
-`accumulate` batches and clips them by global norm when the train block
-asks.
+optimizer template for every param. `gather.rs` adds up the gradients of
+`accumulate` batches, so that every target weighs the same, and clips them
+by global norm when the train block asks.
 
 ## Kernels
 
