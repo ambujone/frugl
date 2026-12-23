@@ -2,6 +2,9 @@
 //! the options of the run is refused with an error that names it, and an
 //! honest run prints one result line.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -81,18 +84,18 @@ impl Dir {
             .to_string()
     }
 
-    /// Runs a sealed `frugl train` of `program` with `args` after it.
+    /// Runs a sealed `frugl train` of `program` on the interpreter with
+    /// `args` after it.
     fn train(&self, program: &str, args: &[&str]) -> Output {
+        self.train_on(&["--backend", "interp", "--f32"], program, args)
+    }
+
+    /// Runs a sealed `frugl train` of `program` with `backend` and `args`.
+    fn train_on(&self, backend: &[&str], program: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args([
-                "train",
-                program,
-                "--sealed",
-                &self.rules(),
-                "--backend",
-                "interp",
-            ])
-            .args(["--f32", "--sample", "0"])
+            .args(["train", program, "--sealed", &self.rules()])
+            .args(backend)
+            .args(["--sample", "0"])
             .args(args)
             .output()
             .unwrap()
@@ -299,6 +302,31 @@ fn a_sealed_run_prints_a_result_that_a_rerun_reproduces() {
     let other = line(&changed);
     let hash = |l: &str| l.rsplit(' ').next().unwrap().to_string();
     assert_ne!(hash(&other), hash(&first));
+}
+
+/// The C backend, which overnight.sh and the kill test use, gives the same
+/// line again too.
+#[test]
+fn a_rerun_on_the_c_backend_gives_the_same_line() {
+    if !tools::have_cc() {
+        return;
+    }
+    let d = Dir::new("c");
+    let p = d.program("", "");
+    let line = || {
+        let out = d.train_on(&["--backend", "c"], &p, &["--steps", "4"]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let line = text.lines().find(|l| l.starts_with("sealed result: "));
+        line.unwrap().to_string()
+    };
+    let first = line();
+    assert!(first.contains(" backend c sha256 "), "{first}");
+    assert_eq!(line(), first);
 }
 
 #[test]
