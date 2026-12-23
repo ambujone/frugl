@@ -5,7 +5,7 @@ use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{DType, Init, Origin, QBLOCK, ReduceOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, Gemm, Inst, Kernel, KernelBody,
-    KernelProgram, Layout, LoopNest,
+    KernelProgram, Layout, LoopNest, Pass, Reduction,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -958,8 +958,35 @@ impl<'a> Model<'a> {
                 writeln!(w, "{}{{", ind(d)).unwrap();
                 d += 1;
             }
+            // A sum in order keeps a loop from using SIMD. Such a pass
+            // computes FRUGL_CHUNK values of its last loop, which can use
+            // SIMD. Then it reduces them in the same order.
+            let chunked = chunked(l, pass);
             for (j, &n) in pass.inner.iter().enumerate() {
                 let k = l.outer.len() + j;
+                if chunked && j + 1 == pass.inner.len() {
+                    let pad = ind(d);
+                    writeln!(
+                        w,
+                        "{pad}for (ptrdiff_t c{k} = 0; c{k} < {n}; c{k} += FRUGL_CHUNK) {{"
+                    )
+                    .unwrap();
+                    for red in &pass.reductions {
+                        writeln!(w, "{pad}    float t{}[FRUGL_CHUNK];", red.acc.0).unwrap();
+                    }
+                    writeln!(
+                        w,
+                        "{pad}    ptrdiff_t n{k} = {n} - c{k} < FRUGL_CHUNK ? {n} - c{k} : FRUGL_CHUNK;"
+                    )
+                    .unwrap();
+                    writeln!(
+                        w,
+                        "{pad}    for (ptrdiff_t i{k} = c{k}; i{k} < c{k} + n{k}; i{k}++) {{"
+                    )
+                    .unwrap();
+                    d += 2;
+                    continue;
+                }
                 writeln!(
                     w,
                     "{}for (ptrdiff_t i{k} = 0; i{k} < {n}; i{k}++) {{",
@@ -978,14 +1005,15 @@ impl<'a> Model<'a> {
                     writeln!(w, "{pad}(void)r{};", r.0).unwrap();
                 }
             }
+            // The number of the last loop, which a chunked pass has.
+            let last = nl.saturating_sub(1);
             for red in &pass.reductions {
                 let (a, v) = (red.acc.0, red.value.0);
-                match red.op {
-                    ReduceOp::Sum if red.wide => writeln!(w, "{pad}w{a} = w{a} + (double)r{v};"),
-                    ReduceOp::Sum => writeln!(w, "{pad}r{a} = r{a} + r{v};"),
-                    ReduceOp::Max => writeln!(w, "{pad}r{a} = frugl_maxf(r{a}, r{v});"),
+                if chunked {
+                    writeln!(w, "{pad}t{a}[i{last} - c{last}] = r{v};").unwrap();
+                } else {
+                    writeln!(w, "{pad}{}", reduce(red, &format!("r{v}"))).unwrap();
                 }
-                .unwrap();
             }
             for st in &pass.stores {
                 let at = self.access(w, &pad, &ptrs, &st.access, nl, &mut ix);
@@ -994,6 +1022,20 @@ impl<'a> Model<'a> {
                     writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
                 } else {
                     writeln!(w, "{pad}{at} = {v};").unwrap();
+                }
+            }
+            if chunked {
+                d -= 1;
+                let pad = ind(d);
+                writeln!(w, "{pad}}}").unwrap();
+                for red in &pass.reductions {
+                    let value = format!("t{}[j{last}]", red.acc.0);
+                    writeln!(
+                        w,
+                        "{pad}for (ptrdiff_t j{last} = 0; j{last} < n{last}; j{last}++)"
+                    )
+                    .unwrap();
+                    writeln!(w, "{pad}    {}", reduce(red, &value)).unwrap();
                 }
             }
             while d > base {
@@ -1394,6 +1436,29 @@ fn parallel_tiles(g: &Gemm) -> bool {
         _ => PARALLEL_MIN_FLOPS,
     };
     g.batch == 1 && g.pick.is_none() && g.work() >= min
+}
+
+/// The C statement that adds `value` to the accumulator of `red`.
+fn reduce(red: &Reduction, value: &str) -> String {
+    let a = red.acc.0;
+    match red.op {
+        ReduceOp::Sum if red.wide => format!("w{a} = w{a} + (double){value};"),
+        ReduceOp::Sum => format!("r{a} = r{a} + {value};"),
+        ReduceOp::Max => format!("r{a} = frugl_maxf(r{a}, {value});"),
+    }
+}
+
+/// Whether `pass` computes the values of a sum, so that the loop of the
+/// values is worth a loop of its own. A value that is only loaded is not.
+fn chunked(l: &LoopNest, pass: &Pass) -> bool {
+    let computed = |r: &Reduction| {
+        let made = pass.insts.iter().find(|(reg, _)| *reg == r.value);
+        r.op == ReduceOp::Sum && !matches!(made, Some((_, Inst::Load(_))) | None)
+    };
+    let float = |r: &Reduction| l.regs[r.value.index()] == DType::F32;
+    !pass.inner.is_empty()
+        && pass.reductions.iter().any(computed)
+        && pass.reductions.iter().all(float)
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {
