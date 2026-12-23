@@ -219,13 +219,13 @@ pub(crate) fn lower_step(
     if let Some(sig) = o.signature() {
         lw.bind_shapes(&sig, vec![(Val::Tensor(pn), p.span)])?;
     }
-    lw.bind(&p.name, Val::Tensor(pn), Binding::Var);
+    lw.bind(&p.name, Val::Tensor(pn), Binding::Weight);
     let mut states = Vec::new();
     for s in &o.states {
         let init = init(&mut lw, &s.init)?;
         let sid = lw.g.add_state(&s.name.name, ty.clone(), init, Some(pid));
         let n = lw.leaf(Op::State(sid), s.name.span);
-        lw.bind(&s.name.name, Val::Tensor(n), Binding::Var);
+        lw.bind(&s.name.name, Val::Tensor(n), Binding::Weight);
         states.push((sid, n));
     }
     let gn = lw.input(&g.name, ty.clone(), g.span)?;
