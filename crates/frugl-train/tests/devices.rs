@@ -1,0 +1,248 @@
+//! Training on several devices: each device takes some of the batches of
+//! a step, the host adds their gradient sums in the order of the batches
+//! and every device makes the same update. The losses, params, optimizer
+//! state and saved checkpoints are those of one device bit for bit.
+//!
+//! Here the devices are copies of the C step on one CPU, and of the CUDA
+//! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
+//! CUDA part runs on both.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_plan::{Allow, FitError};
+use frugl_train::{COptions, Checkpoint, Device, Log, Run, RunOptions, Trainer, Weights};
+use std::path::Path;
+use tools::have_cc;
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
+const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
+
+/// One layer, 16 channels, batches of 4 rows and a short context.
+const SIZES: [(&str, &str); 4] = [
+    ("const C = 32;", "const C = 16;"),
+    ("const L = 2; ", "const L = 1; "),
+    ("const B = 8; ", "const B = 4; "),
+    ("const T = 16;", "const T = 8;"),
+];
+const STEPS: &str = "  steps     200;";
+const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));";
+const WEIGHED: &str = "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) * batch.mask) / sum(batch.mask);";
+const DROPOUT: (&str, &str) = (
+    "var x = m.wte[idx] + m.wpe[0:T];",
+    "var x = dropout(m.wte[idx] + m.wpe[0:T], 0.1);",
+);
+
+fn edit(src: &str, edits: &[(&str, &str)]) -> String {
+    let mut src = src.to_string();
+    for &(from, to) in edits {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    src
+}
+
+/// The small tiny example with the train clauses `grads` and `edits`.
+fn trainer(grads: &str, edits: &[(&str, &str)]) -> Trainer {
+    let clauses = format!("  {grads}\n{STEPS}");
+    let src = edit(&edit(TINY, &SIZES), &[(STEPS, clauses.as_str())]);
+    let src = edit(&src, edits);
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
+    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+}
+
+/// The tiny example with a rank-4 term on the query, key and value
+/// projections, every other param frozen in bf16, and `grads`.
+fn lora(grads: &str) -> Trainer {
+    let clauses = format!("  freeze wte, wpe, *_w, *_b;\n  {grads}\n  steps");
+    let src = edit(
+        TINY,
+        &[
+            (
+                "  param lnf_b:  f32[C]          = zeros;\n",
+                "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, 4] = zeros;\n",
+            ),
+            (
+                "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+                "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T)",
+            ),
+            ("  steps", clauses.as_str()),
+        ],
+    );
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap()
+}
+
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
+fn on_gpu() -> bool {
+    std::env::var_os("FRUGL_CUDA_NVCC").is_some_and(|v| v == "1")
+}
+
+/// `t` on `devices` devices.
+fn on(mut t: Trainer, devices: usize) -> Trainer {
+    t.devices = devices;
+    t
+}
+
+/// The logs and the run of `t` on `device`.
+fn train(t: &Trainer, device: Device, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
+    let c = t.build_native(&portable(), device, || {}).unwrap();
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, o.clone(), |l| logs.push(l.clone())).unwrap();
+    (logs, run)
+}
+
+/// Asserts that two runs have the same losses, params and state bit for bit.
+fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
+    let bits = |l: &[Log]| l.iter().map(|l| l.loss.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&a.0), bits(&b.0), "{what}: losses");
+    assert_eq!(a.0, b.0, "{what}: logs");
+    assert_eq!(a.1.env.params, b.1.env.params, "{what}: params");
+    assert_eq!(a.1.env.states, b.1.env.states, "{what}: states");
+}
+
+/// Asserts that the trainer `t` makes trains on 1 device as on `n` on
+/// `device`.
+fn as_one(what: &str, t: impl Fn() -> Trainer, n: usize, device: Device, o: &RunOptions) {
+    let one = train(&t(), device, o);
+    let several = train(&on(t(), n), device, o);
+    same(what, &one, &several);
+    println!("{what}: {n} devices give the bits of one");
+}
+
+fn cc() -> bool {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return false;
+    }
+    true
+}
+
+/// With 2 and 4 batches a step, a loss weighed by its targets, dropout and
+/// clipping, 2 devices give the losses, params and state of one. So does
+/// a step with 4 batches on 4 devices and on 3, which takes the last
+/// batch alone.
+#[test]
+fn several_devices_train_as_one() {
+    if !cc() {
+        return;
+    }
+    let o = RunOptions::new(6, 2);
+    let plain = || trainer("accumulate 2;", &[]);
+    as_one("accumulate 2", plain, 2, Device::Cpu, &o);
+    let all = || {
+        trainer(
+            "accumulate 4; clip_grad_norm 1.0;",
+            &[(LOSS, WEIGHED), DROPOUT],
+        )
+    };
+    for n in [2, 3, 4] {
+        as_one("accumulate 4, weighed", all, n, Device::Cpu, &o);
+    }
+}
+
+/// A run on 2 devices saves the checkpoint of a run on one, byte for
+/// byte, and resuming it on 2 devices continues the run of one.
+#[test]
+fn checkpoints_of_several_devices_are_those_of_one() {
+    if !cc() {
+        return;
+    }
+    let dir = frugl_codegen_c::new_temp_dir("devices").unwrap();
+    let t = || trainer("accumulate 2; clip_grad_norm 1.0;", &[(LOSS, WEIGHED)]);
+    let save = |t: &Trainer, name: &str| {
+        let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+        let mut run = t.train_c(&c, RunOptions::new(4, 5), |_| {}).unwrap();
+        let path = dir.join(name);
+        run.save(&path, 4).unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let one = save(&t(), "one.ckpt");
+    assert_eq!(one, save(&on(t(), 2), "two.ckpt"), "the checkpoints differ");
+
+    let whole = train(&t(), Device::Cpu, &RunOptions::new(7, 5));
+    let o = RunOptions {
+        resume: Some(Checkpoint::read(&dir.join("two.ckpt")).unwrap()),
+        ..RunOptions::new(3, 5)
+    };
+    let rest = train(&on(t(), 2), Device::Cpu, &o);
+    assert_eq!(rest.0[..], whole.0[4..]);
+    assert_eq!(rest.1.env.params, whole.1.env.params);
+    assert_eq!(rest.1.env.states, whole.1.env.states);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A step fitted to the smallest budget it fits in trains on 2 devices
+/// as on one, and the memory of each device stays in the budget.
+#[test]
+fn the_budget_holds_on_each_device() {
+    if !cc() {
+        return;
+    }
+    let fitted = || {
+        let mut t = trainer("accumulate 2; clip_grad_norm 1.0;", &[]);
+        let smallest = match frugl_plan::fit(&t.step, Some(1), Allow::default()) {
+            Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+            r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+        };
+        t.allow = Allow::default();
+        let total = t.fit(Some(smallest)).unwrap().total_bytes();
+        (t, total)
+    };
+    let (two, total) = fitted();
+    let c = on(two, 2).build_native(&portable(), Device::Cpu, || {});
+    let c = c.unwrap();
+    // The arena holds a 64-byte header before the planned memory.
+    assert_eq!(c.step_arena_bytes as u64, total + 64);
+    assert_eq!(c.device_bytes, c.step_arena_bytes);
+    as_one(
+        "budget",
+        || fitted().0,
+        2,
+        Device::Cpu,
+        &RunOptions::new(4, 1),
+    );
+}
+
+/// The CUDA step trains on 2 devices as on one, also with dropout, a loss
+/// weighed by its targets and LoRA, on two GPUs with `FRUGL_CUDA_NVCC=1`.
+#[test]
+fn cuda_on_several_devices_trains_as_on_one() {
+    if !cc() {
+        return;
+    }
+    let device = if on_gpu() {
+        Device::Cuda
+    } else {
+        Device::CudaEmulated
+    };
+    let t = || {
+        trainer(
+            "accumulate 2; clip_grad_norm 1.0;",
+            &[(LOSS, WEIGHED), DROPOUT],
+        )
+    };
+    let o = RunOptions::new(4, 2);
+    match on(t(), 2).build_native(&portable(), device, || {}) {
+        Err(e)
+            if e.contains("NVIDIA driver finds")
+                && std::env::var_os("FRUGL_REQUIRE_TOOLS").is_none_or(|v| v != "1") =>
+        {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        r => drop(r.unwrap()),
+    }
+    as_one("cuda", t, 2, device, &o);
+    as_one("cuda lora", || lora("accumulate 2;"), 2, device, &o);
+}

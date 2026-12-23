@@ -184,6 +184,14 @@ pub struct Trainer {
     /// Set it before [`Trainer::fit_for`] counts the memory that the
     /// rounded copies take.
     pub f16_matmuls: bool,
+    /// The devices that a compiled step trains on at once: 1, or for a step
+    /// that accumulates gradients up to as many as it reads batches. Each
+    /// device runs one batch at a time with its own copy of the params and
+    /// the optimizer state. The sums of the gradients of the batches are
+    /// added on the host in the order of the batches, so the run has the
+    /// bits of one device. Every device then makes the same update. Set it
+    /// before [`Trainer::build_native`].
+    pub devices: usize,
     /// The optimizer whose `step` declares its param's type, as Muon's
     /// does, if one does. The Metal backend does not run such a step yet.
     typed: Option<String>,
@@ -1026,6 +1034,7 @@ impl Trainer {
             f16_matmuls: false,
             no_text: false,
             inexact: None,
+            devices: 1,
             typed: std::iter::once((&opt.optimizer, &opt.at))
                 .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
                 .find(|(_, at)| !at.is_empty())
@@ -1200,7 +1209,7 @@ impl Trainer {
         }
         for k in done + 1..=done + o.steps {
             let (mut time, mut tokens) = (Duration::ZERO, 0);
-            let loss = self.step_on(|j| {
+            let mut batch = |j: usize, at: &mut Batches| {
                 let part = |v: &[f64]| v[(j - 1) * rows..j * rows].to_vec();
                 let batch = match o.batch {
                     Some(b) => Inputs::Tokens(Batch {
@@ -1209,15 +1218,38 @@ impl Trainer {
                         mask: b.mask.as_deref().map(part),
                         adv: b.adv.as_deref().map(part),
                     }),
-                    None => self.next_batch(&mut batches),
+                    None => self.next_batch(at),
                 };
                 tokens += self.read_by(&batch);
+                batch
+            };
+            let loss = if engine.devices() > 1 {
+                // The devices run the batches of a step at once.
+                let all: Vec<Inputs> = (1..=self.accumulate)
+                    .map(|j| batch(j, &mut batches))
+                    .collect();
                 let start = Instant::now();
-                let loss = engine.step(k, j, &batch);
-                let loss = loss.map_err(|e| self.name_rows(e, k, &batches));
-                time += start.elapsed();
-                loss
-            })?;
+                let loss = engine.step_all(k, &all);
+                time = start.elapsed();
+                loss.map_err(|(j, e)| {
+                    if j == 0 {
+                        return e;
+                    }
+                    // Batch `j` is not the one that was drawn last.
+                    let mut at = self.batches(o.seed, k - 1);
+                    (0..j).for_each(|_| _ = self.next_batch(&mut at));
+                    self.name_rows(e, k, &at)
+                })
+            } else {
+                self.step_on(|j| {
+                    let batch = batch(j, &mut batches);
+                    let start = Instant::now();
+                    let loss = engine.step(k, j, &batch);
+                    let loss = loss.map_err(|e| self.name_rows(e, k, &batches));
+                    time += start.elapsed();
+                    loss
+                })
+            }?;
             times.push(time);
             losses.push(loss);
             let (val, sample) = self.evaluate(engine, k, o.sample)?;
@@ -1251,16 +1283,27 @@ impl Trainer {
     /// Runs one optimizer step: `run` for each of its batches, numbered
     /// from 1. Returns the loss of all of them: the last one that `run`
     /// returns if the step sums the losses itself and their mean if not.
-    fn step_on(&self, mut run: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
-        let (mut sum, mut last) = (0.0, 0.0);
-        for j in 1..=self.accumulate {
-            last = run(j)?;
-            sum += last;
-        }
-        if self.step.states.iter().any(|s| s.name == LOSS_SUM) {
-            return Ok(last);
-        }
-        Ok(sum / self.accumulate as f64)
+    fn step_on(&self, run: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
+        let losses = (1..=self.accumulate)
+            .map(run)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match self.sums_losses() {
+            true => losses[losses.len() - 1],
+            false => self.mean_loss(&losses),
+        })
+    }
+
+    /// Whether the step sums the losses of its batches itself (see
+    /// [`LOSS_SUM`]), so that the loss of its last batch is that of the
+    /// optimizer step.
+    pub(crate) fn sums_losses(&self) -> bool {
+        self.step.states.iter().any(|s| s.name == LOSS_SUM)
+    }
+
+    /// The loss of an optimizer step whose batches had `losses`, when the
+    /// step does not sum them itself.
+    pub(crate) fn mean_loss(&self, losses: &[f64]) -> f64 {
+        losses.iter().fold(0.0, |sum, l| sum + l) / self.accumulate as f64
     }
 
     /// The value of the run seed scalar for batch `j` of an optimizer step
@@ -2062,6 +2105,16 @@ trait Engine {
     /// `each` a group of rows at a time, as [`Trainer::sample_tokens`]
     /// gives them.
     fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String>;
+    /// The devices that the engine trains on at once.
+    fn devices(&self) -> usize {
+        1
+    }
+    /// Runs optimizer step `k` on its `batches` on all devices at once and
+    /// returns its loss, for an engine with more than one device. An error
+    /// comes with the number of its batch, from 1, or 0 if it has none.
+    fn step_all(&mut self, _k: u64, _batches: &[Inputs]) -> Result<f64, (usize, String)> {
+        Err((0, "internal error: the engine trains on one device".into()))
+    }
 }
 
 /// A training run in the interpreter that advances one step at a time.
