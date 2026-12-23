@@ -546,6 +546,29 @@ fn softmax_computes_its_operand_in_place() {
     }
 }
 
+/// The gradient of a cross entropy computes each exp once: the pass that
+/// sums them keeps them in the output and the next pass divides them.
+#[test]
+fn cross_entropy_gradient_computes_each_exp_once() {
+    let g = text::parse(include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir")).unwrap();
+    let p = schedule(&g).unwrap();
+    let grads: Vec<&Kernel> = (p.kernels.iter())
+        .filter(|k| k.label.contains("softmax_xent_bwd"))
+        .collect();
+    assert!(!grads.is_empty());
+    for k in grads {
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        let exps = |pass: &frugl_sched::Pass| {
+            let is = |i: &Inst| matches!(i, Inst::Unary(frugl_ir::UnaryOp::Exp, _));
+            pass.insts.iter().filter(|(_, i)| is(i)).count()
+        };
+        let exps: Vec<usize> = l.passes.iter().map(exps).collect();
+        assert_eq!(exps.iter().sum::<usize>(), 1, "{}: {exps:?}", k.label);
+    }
+}
+
 /// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
 /// keeps the add, whose rounding the interpreter has, and so does Metal.

@@ -2717,7 +2717,7 @@ impl Sched<'_> {
                 let c = *classes;
                 let out = self.temp(name(), ty, &src.origin);
                 let mut lb = Lb::default();
-                let (m, s) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                let (m, s, _) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
                 lb.pass(vec![]);
                 let t = lb.load_same(&tg, DType::I32);
                 let xt = lb.def(
@@ -2763,11 +2763,13 @@ impl Sched<'_> {
                     ..access(lg.buf, lg.offset, rs)
                 };
                 lb.def(out_dt, Inst::Load(chk));
-                let (m, s) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                // As a softmax, the pass that sums the exps keeps them in
+                // the output and the next pass divides them. Computing
+                // them again there is slow for a large vocabulary.
+                let (_, s, e) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                lb.store(access(out, 0, os.clone()), e, false);
                 lb.pass(vec![c]);
-                let x = lb.load_same(&Val::View(lg.clone()), lty.dtype);
-                let d = lb.bin(BinaryOp::Sub, x, m);
-                let e = lb.un(UnaryOp::Exp, d);
+                let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
                 let p = lb.bin(BinaryOp::Div, e, s);
                 let t = lb.load(&tg, DType::I32, with_zero);
                 let j = lb.def(DType::I32, Inst::Index(outer.len()));
@@ -3216,8 +3218,9 @@ fn row_view(w: &View) -> (Vec<usize>, Vec<isize>, isize) {
 }
 
 /// Two passes over the first `c` columns of each row of `lg`: the row max
-/// `m`, then `s = sum(exp(x - m))`. Returns `(m, s)`.
-fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
+/// `m`, then `s = sum(exp(x - m))`. Returns `(m, s, e)`, where `e` is
+/// `exp(x - m)` of the element that the second pass is at.
+fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg, Reg) {
     let lg = Val::View(lg.clone());
     lb.pass(vec![c]);
     let x = lb.load_same(&lg, dtype);
@@ -3227,7 +3230,7 @@ fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
     let d = lb.bin(BinaryOp::Sub, x, m);
     let e = lb.un(UnaryOp::Exp, d);
     let s = lb.wide_sum(e);
-    (m, s)
+    (m, s, e)
 }
 
 /// Folds the batch of a GEMM into its rows when the batches of `A` and `C`

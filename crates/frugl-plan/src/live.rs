@@ -86,7 +86,7 @@ pub fn liveness(p: &KernelProgram) -> Liveness {
 /// softmax, for example, reads its scores in its first two passes and
 /// stores to its output from the second on. The gradient of a cross entropy
 /// reads its logits in three passes, the first at the index of the target,
-/// before it stores over them in the fourth. A buffer is taken over at most
+/// and stores over them from the third on. A buffer is taken over at most
 /// once.
 fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<BufferId>> {
     let mut takes = vec![None; p.buffers.len()];
