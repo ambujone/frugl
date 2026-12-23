@@ -36,6 +36,44 @@ pub const CC: &str = if cfg!(windows) {
     "cc"
 };
 
+/// Flags for a step that a program loads, which let the compiler turn more
+/// of its loops into vector code and keep its results. The math functions
+/// then no longer set `errno`, which nothing reads and which keeps a loop
+/// with a square root scalar. No operation is taken to raise an exception
+/// that a handler sees, so the compiler may compute both sides of a choice,
+/// as vector code for `frugl_expf` does.
+///
+/// Without `errno` a compiler turns `powf(x, 0.5f)` into a square root,
+/// which can differ from the C library's `powf` in the last bit. So `powf`
+/// stays a call of the library, which the interpreter calls too.
+pub const LOOP_FLAGS: [&str; 4] = [
+    "-fno-math-errno",
+    "-fno-trapping-math",
+    "-fno-builtin-powf",
+    "-fno-builtin-pow",
+];
+
+/// More such flags, which only GCC knows. At `-O2` GCC only vectorizes a
+/// loop that needs no check and no scalar rest, which leaves out most loops
+/// of a step, so it gets the cost model that `-O3` would give it one step
+/// short of. Clang vectorizes them at `-O2`. They change no result, so a
+/// step in a cache is the same step with or without them.
+pub const GCC_LOOP_FLAGS: [&str; 2] = ["-ftree-vectorize", "-fvect-cost-model=cheap"];
+
+/// Whether [`CC`] is GCC, which `cc` is on most Linux systems. Clang names
+/// itself in its version. Without an answer it is taken for Clang. This
+/// runs the compiler once per program.
+pub fn cc_is_gcc() -> bool {
+    static GCC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GCC.get_or_init(|| {
+        let version = std::process::Command::new(CC).arg("--version").output();
+        version.is_ok_and(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            o.status.success() && !text.contains("clang") && text.contains("free software")
+        })
+    })
+}
+
 /// The runtime header included by every generated model.
 pub const RUNTIME: &str = include_str!("frugl_rt.h");
 

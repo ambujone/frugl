@@ -2255,7 +2255,7 @@ fn sources<'a>(
         if cfg!(target_arch = "x86_64") {
             compile.extend(vector_flags(cfg!(windows)));
         }
-        compile.extend(LOOP_FLAGS);
+        compile.extend(frugl_codegen_c::LOOP_FLAGS);
         compile.extend(gemm_compile.iter().map(String::as_str));
         if shared_gemms {
             compile.push(GEMM_EXTERN_FLAG);
@@ -2362,44 +2362,6 @@ fn vector_flags(windows: bool) -> &'static [&'static str] {
     }
 }
 
-/// Flags that let the compiler turn more loops of a step into vector code
-/// and keep its results. The math functions then no longer set `errno`,
-/// which nothing reads and which keeps a loop with a square root scalar. No
-/// operation is taken to raise an exception that a handler sees, so the
-/// compiler may compute both sides of a choice, as vector code for
-/// `frugl_expf` does. Without `errno` a compiler turns `powf(x, 0.5f)` into
-/// a square root, which can differ from the C library's `powf` in the last
-/// bit, so `powf` stays a call of the library, which the interpreter calls
-/// too.
-const LOOP_FLAGS: [&str; 4] = [
-    "-fno-math-errno",
-    "-fno-trapping-math",
-    "-fno-builtin-powf",
-    "-fno-builtin-pow",
-];
-
-/// More such flags, which only GCC knows. At `-O2` GCC only vectorizes a
-/// loop that needs no check and no scalar rest, which leaves out most loops
-/// of a step, so it gets the cost model that `-O3` would give it one step
-/// short of. Clang vectorizes them at `-O2`. They change no result, so a
-/// step in the cache is the same step with or without them and its key
-/// leaves them out. That way only a step that compiles asks the compiler
-/// for its name.
-const GCC_LOOP_FLAGS: [&str; 2] = ["-ftree-vectorize", "-fvect-cost-model=cheap"];
-
-/// Whether [`CC`] is GCC, which `cc` is on most Linux systems. Clang names
-/// itself in its version. Without an answer it is taken for Clang.
-fn gcc() -> bool {
-    static GCC: OnceLock<bool> = OnceLock::new();
-    *GCC.get_or_init(|| {
-        let version = Command::new(CC).arg("--version").output();
-        version.is_ok_and(|o| {
-            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
-            o.status.success() && !text.contains("clang") && text.contains("free software")
-        })
-    })
-}
-
 /// The program that compiles a step and its flags.
 struct Compiler<'a> {
     program: &'static str,
@@ -2472,8 +2434,8 @@ fn compile_in(
         cc
     };
     let mut flags = compiler.compile.clone();
-    if compiler.program == CC && gcc() {
-        flags.extend(GCC_LOOP_FLAGS);
+    if compiler.program == CC && frugl_codegen_c::cc_is_gcc() {
+        flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
     }
     let run = |cc: &mut Command| {
         let out = cc.output().map_err(|e| {
@@ -4324,12 +4286,6 @@ mod tests {
         assert_eq!(vector_flags(false), ["-march=native"]);
         let windows = ["-march=native", "-mprefer-vector-width=256"];
         assert_eq!(vector_flags(true), windows);
-    }
-
-    #[test]
-    fn no_loop_flag_changes_a_result() {
-        let moves = |f: &&str| f.contains("fast") || f.contains("contract") || f.contains("unsafe");
-        assert!(!LOOP_FLAGS.iter().chain(&GCC_LOOP_FLAGS).any(moves));
     }
 
     #[test]
