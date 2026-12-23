@@ -401,6 +401,42 @@ fn a_large_model_is_resized() {
     }
 }
 
+/// A layer that an `if` picks out is run, also when the model is resized.
+#[test]
+fn a_large_model_keeps_the_layers_that_an_if_picks() {
+    let body = "var y = x;
+  for l in 0..L {
+    var p = softmax(causal_mask(s), -1);
+    if l == 3 { p = softmax(s, -1); }
+    y = y + whole(p @ v);
+  }";
+    let src = format!("const L = 4;\n{}", program(body, &format!("mean({LOSS})")));
+    let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 512;");
+    for src in [&src, &large] {
+        assert_eq!(at(src).as_deref(), Some("softmax(s, -1)"));
+    }
+}
+
+/// An `if` on the context keeps its size, also through another constant, so
+/// that the resized model builds the same blocks.
+#[test]
+fn a_large_model_keeps_the_context_that_an_if_reads() {
+    for cond in ["T > 256", "W > 128"] {
+        let body = format!(
+            "var p = softmax(causal_mask(s), -1);
+  if {cond} {{ p = softmax(s, -1); }}
+  let y = x + whole(p @ v);"
+        );
+        let src = program(&body, &format!("mean({LOSS})"));
+        let large = src.replace(
+            "const B = 3; const T = 6;",
+            "const B = 64; const T = 512; const W = T / 2;",
+        );
+        assert_ne!(src, large);
+        assert_eq!(at(&large).as_deref(), Some("softmax(s, -1)"), "{cond}");
+    }
+}
+
 /// The programs of the repo are right. Without their mask they are not, also
 /// where the model is run with fewer layers.
 #[test]

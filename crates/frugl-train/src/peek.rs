@@ -13,7 +13,8 @@
 
 use crate::kv;
 use frugl_front::{
-    ClauseKind, Diagnostic, ExprKind, Item, Module, Span, StmtKind, compile_program, parse,
+    ClauseKind, Diagnostic, Expr, ExprKind, Item, Module, Span, Stmt, StmtKind, compile_program,
+    parse,
 };
 use frugl_interp::{Tensor, eval_op};
 use frugl_ir::{Graph, Node, NodeId, Op, TensorType};
@@ -121,11 +122,46 @@ fn input(g: &Graph, n: NodeId) -> Option<&str> {
 /// layers, as far as constants hold them.
 fn resized(src: &str, size: [i64; 2]) -> Option<Graph> {
     let prog = parse(src).ok()?;
+    let mut conds = Vec::new();
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            conditions(&f.body.stmts, &mut conds);
+        }
+    }
+    let choices = !conds.is_empty();
+    // The constants that a condition reads, also through other constants,
+    // keep their size, so that the same blocks are built.
+    let words = |e: &Expr| {
+        let text = src
+            .get(e.span.lo as usize..e.span.hi as usize)
+            .unwrap_or("");
+        (text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let mut read: Vec<String> = conds.iter().flat_map(|e| words(e)).collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for item in &prog.items {
+            if let Item::Const(c) = item
+                && read.contains(&c.name.name)
+            {
+                for w in words(&c.value) {
+                    if !read.contains(&w) {
+                        read.push(w);
+                        grew = true;
+                    }
+                }
+            }
+        }
+    }
     let mut sizes = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
             sizes.extend(f.body.stmts.iter().filter_map(|s| match &s.kind {
-                StmtKind::For { hi, .. } => Some((&hi.kind, 2)),
+                // Layers that an `if` tells apart all have to stay.
+                StmtKind::For { hi, .. } if !choices => Some((&hi.kind, 2)),
                 _ => None,
             }));
         }
@@ -142,12 +178,35 @@ fn resized(src: &str, size: [i64; 2]) -> Option<Graph> {
     for item in &mut small.items {
         if let Item::Const(c) = item {
             let name = ExprKind::Name(c.name.name.clone());
-            if let Some((_, n)) = sizes.iter().find(|(e, _)| **e == name) {
+            if let Some((_, n)) = sizes.iter().find(|(e, _)| **e == name)
+                && !read.contains(&c.name.name)
+            {
                 c.value.kind = ExprKind::Int(*n);
             }
         }
     }
     Some(compile_program(src, small).ok()?.graph.eval_mode())
+}
+
+/// The conditions of the `if`s in `stmts`, also in loops and other `if`s.
+fn conditions<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                out.push(cond);
+                conditions(&then.stmts, out);
+                if let Some(b) = otherwise {
+                    conditions(&b.stmts, out);
+                }
+            }
+            StmtKind::For { body, .. } => conditions(&body.stmts, out),
+            _ => {}
+        }
+    }
 }
 
 /// About how many multiplications a run of `g` takes, with the random
