@@ -156,9 +156,8 @@ impl<'a> Common<'a> {
         Ok(())
     }
 
-    /// The trainer of program `m`, read from `src` at `path`.
-    /// The trainer of program `m`. Unless `train` is set, it is for sampling
-    /// or export, and token files may be missing.
+    /// The trainer of program `m`, read from `src` at `path`. Unless `train`
+    /// is set, it is for sampling or export, and token files may be missing.
     pub fn trainer(
         &self,
         path: &str,

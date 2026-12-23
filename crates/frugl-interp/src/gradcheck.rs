@@ -30,12 +30,9 @@ impl Default for Tolerance {
 /// Result of comparing analytic and numeric gradients.
 #[derive(Clone, Debug)]
 pub struct GradCheck {
-    pub max_abs_err: f64,
     pub max_rel_err: f64,
     /// Flat index of the entry with the largest `|a - n| - rtol * max(|a|, |n|)`.
     pub worst: usize,
-    pub analytic: Vec<f64>,
-    pub numeric: Vec<f64>,
     pub passed: bool,
 }
 
@@ -103,12 +100,11 @@ pub fn check(
             numeric.len()
         )));
     }
-    let (mut max_abs_err, mut max_rel_err, mut worst, mut worst_excess, mut passed) =
-        (0.0f64, 0.0f64, 0, f64::NEG_INFINITY, true);
+    let (mut max_rel_err, mut worst, mut worst_excess, mut passed) =
+        (0.0f64, 0, f64::NEG_INFINITY, true);
     for (i, (&a, &n)) in analytic.iter().zip(&numeric).enumerate() {
         let err = (a - n).abs();
         let scale = a.abs().max(n.abs());
-        max_abs_err = max_abs_err.max(err);
         if scale > 0.0 {
             max_rel_err = max_rel_err.max(err / scale);
         }
@@ -119,11 +115,8 @@ pub fn check(
         passed &= err <= tol.atol + tol.rtol * scale;
     }
     Ok(GradCheck {
-        max_abs_err,
         max_rel_err,
         worst,
-        analytic: analytic.to_vec(),
-        numeric,
         passed,
     })
 }
