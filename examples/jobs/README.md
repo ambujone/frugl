@@ -141,6 +141,35 @@ python3 score.py receipt --check ../../docs/jobs/receipt.json
   copies of test receipts were taken out of the training data but the same
   shop can be in both.
 
+#### Against Claude Opus
+
+Claude Opus 5.5 got 169 of the 187 right and all 187 totals. It was asked once
+on December 20, 2026 with a long prompt and 7 examples. That prompt was the best
+one for the small model. It was not trained. The bill of about $9,000 for a
+million receipts is calculated from the length of the texts at the list price of
+that day without discounts. It is not a paid bill. ChatGPT and Gemini were not
+tested.
+
+- The small model was wrong somewhere in 33 of 187. In 17 of those 33 the prices
+  add up to the total that it wrote, so a sum does not find every mistake.
+- Qwen3.6-35B-A3B got 154 in one run and 156 in another. The test is too small
+  to rank it against the small model.
+- More work on the rules of `plain.py` would help it too.
+
+#### Together with Claude Opus
+
+[promptjit](https://ambujone.github.io/promptjit/) lets the small model answer
+when it is sure and the prices add up. All other receipts go to the large one. In
+a live run on December 20, 2026 the two got 167 of the 187 right and the bill was
+$0.76 and not $1.68, both calculated at list price.
+
+- The small model answered 124 itself and 7 of those were wrong. The bill has 11
+  of its answers that Claude Opus checked.
+- It started without its usual trial and the limit for mistakes was 10%.
+- It is one run. Another order of the receipts changes the bill.
+- In an earlier test on receipts the small model was not good enough and the
+  large one kept all the work.
+
 #### Energy
 
 Measured once on December 20, 2026 on the 187 test receipts.
@@ -186,7 +215,8 @@ the training are not counted.
 - **Limits:** the labels follow the habits of the people who made them. The
   small model learned those habits and the large one saw them only in 120
   examples. An answer that differs is not always a bad one. The large model
-  did not finish 12 of its answers and those count as wrong.
+  did not finish 12 of its answers and those count as wrong. On the action
+  alone the small model was right 350 times and the large one 329 times.
 
 ### Report
 
