@@ -25,6 +25,7 @@ mod draw;
 mod encoder;
 mod generate;
 mod grpo;
+mod guide;
 mod hf;
 pub mod json;
 mod kv;
@@ -41,6 +42,7 @@ mod reward;
 mod rows;
 pub mod safetensors;
 mod sample;
+mod schema;
 mod short;
 mod sys;
 mod tokenizer;
@@ -63,6 +65,7 @@ pub use frugl_codegen_metal::GemmKernel;
 pub use frugl_image::Rgb;
 pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
+pub use guide::{Guide, Pieces};
 pub use hf::{
     Lora, NewOptions, Tune, Vision, hf_image_program, hf_longest, hf_lora_targets, hf_program,
     hf_text_config,
@@ -82,6 +85,7 @@ pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
     Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
 };
+pub use schema::{Choice, Shape};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{

@@ -1,0 +1,681 @@
+//! Drawing only the tokens that keep a reply to a JSON Schema or to calls
+//! of the tools of a request.
+//!
+//! [`Automaton`] says which bytes may follow. The tokens that may follow
+//! are found once for each state that a reply comes to and kept, so most
+//! tokens of a reply take one look at a bitset.
+
+use crate::schema::Automaton;
+use crate::{Shape, Template, Tokenizer};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The state that no reply comes back from.
+const DEAD: u32 = u32::MAX;
+/// A transition that was not computed yet.
+const UNKNOWN: u32 = u32::MAX - 1;
+
+/// The tokens of a tokenizer in the order of their bytes, so that those
+/// with the same start are next to each other.
+#[derive(Debug)]
+pub struct Pieces {
+    /// The bytes of each token.
+    bytes: Vec<Vec<u8>>,
+    /// The tokens, each with how many of its bytes the one before starts
+    /// with too.
+    order: Vec<(u32, usize)>,
+    /// The special tokens, in the same way. Only free text may have them.
+    special: Vec<(u32, usize)>,
+}
+
+impl Pieces {
+    pub fn new(tk: &Tokenizer) -> Pieces {
+        let bytes = tk.tokens.clone();
+        let sorted = |special: bool| {
+            let mut ids: Vec<u32> = (0..bytes.len() as u32)
+                .filter(|&k| (bytes[k as usize].is_empty() || tk.is_special(k)) == special)
+                .collect();
+            ids.sort_unstable_by(|&a, &b| bytes[a as usize].cmp(&bytes[b as usize]));
+            let mut before: &[u8] = &[];
+            (ids.into_iter())
+                .map(|k| {
+                    let this = &bytes[k as usize][..];
+                    let same = before.iter().zip(this).take_while(|(a, b)| a == b);
+                    let same = same.count();
+                    before = this;
+                    (k, same)
+                })
+                .collect()
+        };
+        Pieces {
+            order: sorted(false),
+            special: sorted(true),
+            bytes,
+        }
+    }
+}
+
+/// The tokens that may follow a state.
+#[derive(Clone, Debug)]
+struct Next {
+    /// A bit for each token.
+    may: Vec<u64>,
+    count: usize,
+    /// The most bytes that a reply needs to end after one of them.
+    most: usize,
+}
+
+/// A state of the deterministic automaton: a set of states of the
+/// [`Automaton`].
+#[derive(Clone, Debug)]
+struct Set {
+    states: Vec<u32>,
+    to: Box<[u32; 256]>,
+    /// The fewest bytes that a reply needs to end.
+    left: usize,
+    free: bool,
+    next: Option<Next>,
+}
+
+/// What keeps a reply to a [`Shape`].
+#[derive(Clone, Debug)]
+pub struct Guide {
+    automaton: Automaton,
+    /// The fewest bytes from each state to an end.
+    left: Vec<usize>,
+    pieces: Arc<Pieces>,
+    sets: Vec<Set>,
+    ids: HashMap<Vec<u32>, u32>,
+    /// Where the reply is.
+    at: u32,
+}
+
+impl Guide {
+    /// Keeps replies to `shape`, with calls of `tools` as `template` writes
+    /// them. `None` if any reply does.
+    pub fn new(
+        template: &Template,
+        tools: &[String],
+        shape: &Shape,
+        pieces: &Arc<Pieces>,
+    ) -> Result<Option<Guide>, String> {
+        let Some(automaton) = Automaton::new(template, tools, shape)? else {
+            return Ok(None);
+        };
+        let mut guide = Guide {
+            left: distances(&automaton),
+            automaton,
+            pieces: pieces.clone(),
+            sets: Vec::new(),
+            ids: HashMap::new(),
+            at: 0,
+        };
+        match guide.set(vec![0]) {
+            DEAD => Err("no reply can keep to the schema".into()),
+            _ => Ok(Some(guide)),
+        }
+    }
+
+    /// This guide or, if `last` keeps replies to the same, `last` at its
+    /// start, which knows more states.
+    pub fn or_last(self, last: Option<Guide>) -> Guide {
+        match last {
+            Some(last) if last.automaton == self.automaton => Guide { at: 0, ..last },
+            _ => self,
+        }
+    }
+
+    /// The deterministic state of `states` and those that no byte leads
+    /// to from them.
+    fn set(&mut self, mut states: Vec<u32>) -> u32 {
+        let mut i = 0;
+        while i < states.len() {
+            for &to in &self.automaton.states[states[i] as usize].skips {
+                if !states.contains(&to) {
+                    states.push(to);
+                }
+            }
+            i += 1;
+        }
+        // No reply ends after the others.
+        states.retain(|&s| self.left[s as usize] < usize::MAX);
+        states.sort_unstable();
+        if states.is_empty() {
+            return DEAD;
+        }
+        if let Some(&id) = self.ids.get(&states) {
+            return id;
+        }
+        let id = self.sets.len() as u32;
+        let of = |s: &u32| &self.automaton.states[*s as usize];
+        self.sets.push(Set {
+            left: states.iter().map(|&s| self.left[s as usize]).min().unwrap(),
+            free: states.iter().any(|s| of(s).free),
+            to: Box::new([UNKNOWN; 256]),
+            states: states.clone(),
+            next: None,
+        });
+        self.ids.insert(states, id);
+        id
+    }
+
+    fn step(&mut self, at: u32, b: u8) -> u32 {
+        let known = self.sets[at as usize].to[usize::from(b)];
+        if known != UNKNOWN {
+            return known;
+        }
+        let mut to = Vec::new();
+        for &s in &self.sets[at as usize].states {
+            for &(first, last, t) in &self.automaton.states[s as usize].bytes {
+                if (first..=last).contains(&b) && !to.contains(&t) {
+                    to.push(t);
+                }
+            }
+        }
+        let to = self.set(to);
+        self.sets[at as usize].to[usize::from(b)] = to;
+        to
+    }
+
+    /// The tokens after which a reply at `at` can still keep to the shape
+    /// and end within `most` bytes.
+    fn next(&mut self, at: u32, most: usize) -> Next {
+        let pieces = self.pieces.clone();
+        let mut next = Next {
+            may: vec![0; pieces.bytes.len().div_ceil(64)],
+            count: 0,
+            most: 0,
+        };
+        self.walk(at, most, &pieces.bytes, &pieces.order, &mut next);
+        if self.sets[at as usize].free {
+            self.walk(at, most, &pieces.bytes, &pieces.special, &mut next);
+        }
+        next
+    }
+
+    /// Adds those of the tokens `order` to `next` that [`Guide::next`] says.
+    fn walk(
+        &mut self,
+        at: u32,
+        most: usize,
+        bytes: &[Vec<u8>],
+        order: &[(u32, usize)],
+        next: &mut Next,
+    ) {
+        // The states after the first bytes of a token.
+        let mut path = vec![at];
+        for &(k, same) in order {
+            // The token starts like one that was dead by then.
+            if same >= path.len() {
+                continue;
+            }
+            path.truncate(same + 1);
+            let bytes = &bytes[k as usize];
+            for &b in &bytes[same..] {
+                match self.step(*path.last().unwrap(), b) {
+                    DEAD => break,
+                    to => path.push(to),
+                }
+            }
+            if path.len() <= bytes.len() {
+                continue;
+            }
+            let left = self.sets[*path.last().unwrap() as usize].left;
+            if left <= most {
+                next.may[k as usize / 64] |= 1 << (k % 64);
+                next.count += 1;
+                next.most = next.most.max(left);
+            }
+        }
+    }
+
+    /// `row`, the logits of the next token, with those that may not follow
+    /// at minus infinity. `stops` may follow where the reply may end. At
+    /// most `most` more tokens fit, and those that still let the reply end
+    /// within them may follow. Every byte is a token, so a reply that
+    /// needs `n` bytes to end can end in `n` tokens.
+    pub(crate) fn keep(
+        &mut self,
+        row: &[f64],
+        stops: &[u32],
+        most: usize,
+    ) -> Result<Vec<f64>, String> {
+        let at = self.at as usize;
+        if self.sets[at].next.is_none() {
+            self.sets[at].next = Some(self.next(self.at, usize::MAX));
+        }
+        // If not even the shortest end fits, each token has to come nearer
+        // to it.
+        let left = self.sets[at].left;
+        let most = most.max(left).saturating_sub(1);
+        let near = match &self.sets[at].next {
+            Some(n) if n.most > most => Some(self.next(self.at, most)),
+            _ => None,
+        };
+        let all = self.sets[at].next.as_ref().unwrap();
+        let next = near.as_ref().filter(|n| n.count > 0).unwrap_or(all);
+        let mut kept = vec![f64::NEG_INFINITY; row.len()];
+        for (k, (kept, &l)) in kept.iter_mut().zip(row).enumerate() {
+            if next.may.get(k / 64).is_some_and(|b| b >> (k % 64) & 1 == 1) {
+                *kept = l;
+            }
+        }
+        for &k in stops.iter().filter(|&&k| (k as usize) < row.len()) {
+            kept[k as usize] = match left {
+                0 => row[k as usize],
+                _ => f64::NEG_INFINITY,
+            };
+        }
+        match kept.iter().any(|&l| l > f64::NEG_INFINITY) {
+            true => Ok(kept),
+            false => Err("no token of the model keeps the reply to the schema".into()),
+        }
+    }
+
+    /// Adds token `k`, one that may follow, to the reply. Returns whether
+    /// more may follow.
+    pub(crate) fn push(&mut self, k: u32) -> bool {
+        let pieces = self.pieces.clone();
+        for &b in &pieces.bytes[k as usize] {
+            self.at = self.step(self.at, b);
+            if self.at == DEAD {
+                return false;
+            }
+        }
+        let set = &self.sets[self.at as usize];
+        (set.states.iter()).any(|&s| !self.automaton.states[s as usize].bytes.is_empty())
+    }
+
+    /// Where the reply is, to compare.
+    pub(crate) fn at(&self) -> u32 {
+        self.at
+    }
+
+    /// How many of the next `most` tokens may be any token as long as
+    /// [`Guide::at`] stays the same.
+    pub(crate) fn free(&mut self, most: usize) -> usize {
+        let at = self.at as usize;
+        if !self.sets[at].free {
+            return 0;
+        }
+        if self.sets[at].next.is_none() {
+            self.sets[at].next = Some(self.next(self.at, usize::MAX));
+        }
+        match &self.sets[at].next {
+            Some(n) if n.count == self.pieces.bytes.len() => most.saturating_sub(n.most),
+            _ => 0,
+        }
+    }
+}
+
+/// The fewest bytes from each state of `a` to one where the reply may end.
+fn distances(a: &Automaton) -> Vec<usize> {
+    let mut from = vec![Vec::new(); a.states.len()];
+    for (s, state) in a.states.iter().enumerate() {
+        for &t in &state.skips {
+            from[t as usize].push((s, 0));
+        }
+        for &(_, _, t) in &state.bytes {
+            from[t as usize].push((s, 1));
+        }
+    }
+    let mut left = vec![usize::MAX; a.states.len()];
+    let ends = (0..a.states.len()).filter(|&s| a.states[s].ends);
+    let mut queue: std::collections::VecDeque<(usize, usize)> = ends.map(|s| (s, 0)).collect();
+    while let Some((s, n)) = queue.pop_front() {
+        if left[s] <= n {
+            continue;
+        }
+        left[s] = n;
+        for &(p, cost) in &from[s] {
+            match cost {
+                0 => queue.push_front((p, n)),
+                _ => queue.push_back((p, n + 1)),
+            }
+        }
+    }
+    left
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Json;
+    use crate::{Choice, Context, Device, Draw, End, Feed, Predict, Rng};
+
+    /// The 256 bytes, some longer tokens and one that ends a reply.
+    fn tokenizer() -> Tokenizer {
+        let mut tokens: Vec<Vec<u8>> = (0..=255u8).map(|b| vec![b]).collect();
+        for t in [
+            "{\"",
+            "\": ",
+            "\", \"",
+            "\"}",
+            "}}",
+            "}}\n",
+            "[1",
+            ", ",
+            "12",
+            "true",
+            "name",
+            "</tool_call>",
+            "é",
+            "\u{1f600}",
+            "\\\"",
+            "<|end|>",
+        ] {
+            tokens.push(t.into());
+        }
+        let end = tokens.len() as u32 - 1;
+        Tokenizer::of_tokens(tokens, end)
+    }
+
+    fn json(text: &str) -> Json {
+        Json::parse(text.as_bytes()).unwrap()
+    }
+
+    /// Whether `v` matches `schema`, for the parts of JSON Schema that
+    /// frugl reads.
+    fn valid(v: &Json, schema: &Json) -> bool {
+        if let Some(Json::Arr(list)) = schema.get("enum") {
+            return list.contains(v);
+        }
+        match (schema.get("type").and_then(Json::as_str), v) {
+            (Some("string"), Json::Str(_)) | (Some("boolean"), Json::Bool(_)) | (None, _) => true,
+            (Some("integer"), Json::Num(n)) => n.parse::<i64>().is_ok(),
+            (Some("number"), Json::Num(_)) => v.as_f64().is_some_and(f64::is_finite),
+            (Some("array"), Json::Arr(list)) => {
+                (schema.get("items")).is_none_or(|items| list.iter().all(|v| valid(v, items)))
+            }
+            (Some("object"), Json::Obj(members)) => {
+                let Some(Json::Obj(known)) = schema.get("properties") else {
+                    return true;
+                };
+                let required = match schema.get("required") {
+                    Some(Json::Arr(r)) => &r[..],
+                    _ => &[],
+                };
+                let has = |r: &Json| members.iter().any(|m| Some(&m.0[..]) == r.as_str());
+                required.iter().all(has)
+                    && members
+                        .iter()
+                        .all(|(k, v)| known.iter().any(|(name, s)| name == k && valid(v, s)))
+            }
+            _ => false,
+        }
+    }
+
+    /// A reply of at most `max` tokens that keeps to `shape`, from a model
+    /// that writes at random, and why it ended.
+    fn reply(
+        template: &Template,
+        tools: &[String],
+        shape: &Shape,
+        max: usize,
+        seed: u64,
+    ) -> (String, End) {
+        let tk = tokenizer();
+        let pieces = Arc::new(Pieces::new(&tk));
+        let guide = Guide::new(template, tools, shape, &pieces).unwrap();
+        let mut context = Context::new(4096, 4096, tk.len(), Device::Cpu);
+        context.append(&[0]);
+        context.keep_to(guide);
+        let mut noise = Rng(seed);
+        let mut model = |_: Feed| {
+            Ok((0..tk.len())
+                .map(|_| 6.0 * noise.uniform())
+                .collect::<Vec<f64>>())
+        };
+        let (end, _) = context
+            .generate(
+                &mut model,
+                true,
+                &Draw::new(1.0, max),
+                &tk.stops,
+                &mut Rng(seed),
+                &mut |_, _| true,
+            )
+            .unwrap();
+        (tk.decode(&context.tokens()[1..]), end)
+    }
+
+    const ORDER: &str = r#"{"type": "object", "title": "Order", "properties": {
+        "name": {"type": "string", "description": "who"},
+        "count": {"type": "integer"},
+        "price": {"type": "number"},
+        "paid": {"type": "boolean"},
+        "size": {"type": "string", "enum": ["s", "sm", "\"x\" é", "large"]},
+        "level": {"enum": [1, 12, 2.5, null, "1"]},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "to": {"type": "object", "properties": {
+            "city": {"type": "string"}, "zip": {"type": "integer"}, "zone": {"type": "integer"}},
+            "required": ["zip"], "additionalProperties": false},
+        "rows": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+        "required": ["count", "size", "to"]}"#;
+
+    /// Whatever the model prefers, a reply is JSON of the schema, however
+    /// few tokens it may have, as long as the shortest one fits.
+    #[test]
+    fn any_model_writes_json_of_the_schema() {
+        for (schema, least) in [
+            (ORDER, 60),
+            (r#"{"type": "string"}"#, 2),
+            (r#"{"type": "array", "items": {"type": "boolean"}}"#, 2),
+            (r#"{"type": "number"}"#, 1),
+            (
+                r#"{"type": "object", "properties": {"a": {"type": "integer"}, "ab": {"type": "integer"}}}"#,
+                2,
+            ),
+            (r#"{"type": "object", "properties": {}}"#, 2),
+        ] {
+            let shape = Shape {
+                schema: Some(json(schema)),
+                ..Shape::default()
+            };
+            for seed in 0..60 {
+                let max = least + seed as usize * 5;
+                let (text, end) = reply(&Template::Qwen3, &[], &shape, max, seed);
+                let v = Json::parse(text.as_bytes());
+                let v = v.unwrap_or_else(|e| panic!("{e}: {text}"));
+                assert!(valid(&v, &json(schema)), "{text}");
+                // Digits may always follow a number.
+                assert!(end == End::Stop || matches!(v, Json::Num(_)), "{text}");
+            }
+        }
+        // Any object, with any JSON in it.
+        for schema in [r#"{"type": "object"}"#, r#"{"type": "array"}"#, "{}"] {
+            let shape = Shape {
+                schema: Some(json(schema)),
+                ..Shape::default()
+            };
+            for seed in 0..60 {
+                let (text, _) = reply(&Template::Qwen3, &[], &shape, 200, seed);
+                match Json::parse(text.as_bytes()) {
+                    Ok(v) => assert!(valid(&v, &json(schema)), "{text}"),
+                    // JSON lets a name come twice.
+                    Err(e) => assert!(e.contains("is given twice"), "{e}: {text}"),
+                }
+            }
+        }
+    }
+
+    /// A call that a model has to make reads back as a call of one of the
+    /// tools with arguments of its schema, in the form of each template.
+    #[test]
+    fn any_model_writes_calls_of_the_tools() {
+        let tools = [
+            format!(r#"{{"type": "function", "function": {{"name": "order", "parameters": {ORDER}}}}}"#),
+            r#"{"type": "function", "function": {"name": "stop", "parameters": {"type": "object", "properties": {}}}}"#.into(),
+        ];
+        let order = json(ORDER);
+        for template in [
+            Template::Qwen3,
+            Template::Qwen3_5 { json: false },
+            Template::Qwen3_5 { json: true },
+            Template::Qwen3_8,
+        ] {
+            let mut names = Vec::new();
+            for seed in 0..60 {
+                let choice = match seed % 3 {
+                    0 => Choice::Named("order".into()),
+                    _ => Choice::Required,
+                };
+                let shape = Shape {
+                    choice: choice.clone(),
+                    ..Shape::default()
+                };
+                let max = 300 + 5 * seed as usize;
+                let (text, end) = reply(&template, &tools, &shape, max, seed);
+                assert_eq!(end, End::Stop, "{text}");
+                let m = template.read_reply(&text, &tools);
+                let m = m.unwrap_or_else(|e| panic!("{e}: {text}"));
+                assert_eq!((m.content.as_str(), m.tool_calls.len()), ("", 1), "{text}");
+                let call = &m.tool_calls[0];
+                let arguments = json(&call.arguments);
+                match call.name.as_str() {
+                    "order" => assert!(valid(&arguments, &order), "{text}"),
+                    "stop" => assert_eq!(arguments, Json::Obj(Vec::new())),
+                    name => panic!("{name}"),
+                }
+                if choice != Choice::Required {
+                    assert_eq!(call.name, "order");
+                }
+                names.push(call.name.clone());
+            }
+            assert!(names.iter().any(|n| n == "stop"));
+        }
+    }
+
+    /// Text before a call is free, and what follows `<tool_call>` is not.
+    #[test]
+    fn a_call_in_free_text_keeps_to_its_tool() {
+        /// Writes a text and then at random. Counts the tokens that it draws
+        /// in steps of its own.
+        struct Text(Vec<u8>, Rng);
+        impl Predict for Text {
+            fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+                let Feed::Next(_, pos) = feed else {
+                    panic!("{feed:?}")
+                };
+                let mut row: Vec<f64> = (0..272).map(|_| 6.0 * self.1.uniform()).collect();
+                if let Some(&b) = self.0.get(pos) {
+                    row[usize::from(b)] = 100.0;
+                }
+                Ok(row)
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            fn steps(
+                &mut self,
+                token: u32,
+                pos: usize,
+                classes: usize,
+                draw: &Draw,
+                rng: &mut Rng,
+                steps: usize,
+                each: &mut dyn FnMut(u32) -> bool,
+            ) -> Result<(), String> {
+                crate::sample::host_steps(self, token, pos, classes, draw, rng, steps, &mut |k| {
+                    STEPS.with(|s| s.set(s.get() + 1));
+                    each(k)
+                })
+            }
+        }
+        thread_local!(static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+        let tk = tokenizer();
+        assert_eq!(tk.len(), 272);
+        let pieces = Arc::new(Pieces::new(&tk));
+        let tools = [r#"{"function": {"name": "f", "parameters": {"properties": {"n": {"type": "integer"}}, "required": ["n"]}}}"#.to_string()];
+        let text = "It is < 5 é.\n<tool_call>{\"name\": \"g\"}";
+        for (one_call, max) in [(true, 300), (false, 300), (false, 100)] {
+            let shape = Shape {
+                one_call,
+                ..Shape::default()
+            };
+            let guide = Guide::new(&Template::Qwen3, &tools, &shape, &pieces).unwrap();
+            let mut context = Context::new(4096, 4096, tk.len(), Device::Cpu);
+            context.append(&[0]);
+            context.keep_to(guide);
+            let mut model = Text(text.into(), Rng(1));
+            STEPS.with(|s| s.set(0));
+            context
+                .generate(
+                    &mut model,
+                    true,
+                    &Draw::new(0.0, max),
+                    &tk.stops,
+                    &mut Rng(0),
+                    &mut |_, _| true,
+                )
+                .unwrap();
+            let got = tk.decode(&context.tokens()[1..]);
+            let m = Template::Qwen3.read_reply(&got, &tools).unwrap();
+            assert_eq!(m.content, "It is < 5 é.", "{got}");
+            assert_eq!(m.tool_calls[0].name, "f", "{got}");
+            let arguments = json(&m.tool_calls[0].arguments);
+            assert!(arguments.get("n").is_some(), "{got}");
+            if one_call {
+                assert!(got.ends_with("</tool_call>"), "{got}");
+            }
+            // The model writes text by itself, as without tools.
+            assert!(STEPS.with(|s| s.get()) >= 10 || max == 100);
+        }
+    }
+
+    #[test]
+    fn says_what_it_cannot_keep_to() {
+        let pieces = Arc::new(Pieces::new(&tokenizer()));
+        let schema = |s: &str| {
+            let shape = Shape {
+                schema: Some(json(s)),
+                ..Shape::default()
+            };
+            Guide::new(&Template::Qwen3, &[], &shape, &pieces).map(|g| g.is_some())
+        };
+        for (text, want) in [
+            (
+                r#"{"type": "string", "minLength": 2}"#,
+                "`minLength` is not a part of JSON Schema",
+            ),
+            (
+                r#"{"type": "object", "properties": {"a": {"type": "array", "items": {"anyOf": []}}}}"#,
+                "the property a: `items`: `anyOf` is not",
+            ),
+            (r#"{"type": ["string", "null"]}"#, "`type` must be one name"),
+            (r#"{"type": "date"}"#, "the type \"date\" is not one of"),
+            (
+                r#"{"type": "string", "enum": [1]}"#,
+                "`enum` has no value of its `type`",
+            ),
+            (
+                r#"{"type": "object", "properties": {}, "required": ["b"]}"#,
+                "`properties` has no b",
+            ),
+        ] {
+            let e = schema(text).unwrap_err();
+            assert!(e.starts_with(want), "{e}");
+        }
+        assert_eq!(schema(ORDER), Ok(true));
+
+        // A tool may have such parts unless it is `strict`.
+        let tool = |strict: bool| {
+            [format!(
+                r#"{{"function": {{"name": "f", "strict": {strict}, "parameters": {{"type": "object",
+                 "properties": {{"a": {{"anyOf": [{{"type": "string"}}]}}}}}}}}}}"#
+            )]
+        };
+        let guide = |tools: &[String], choice: Choice| {
+            let shape = Shape {
+                choice,
+                ..Shape::default()
+            };
+            Guide::new(&Template::Qwen3, tools, &shape, &pieces).map(|g| g.is_some())
+        };
+        assert_eq!(guide(&tool(false), Choice::Auto), Ok(true));
+        let e = guide(&tool(true), Choice::Auto).unwrap_err();
+        assert!(e.starts_with("the tool f: the property a: `anyOf`"), "{e}");
+        let e = guide(&tool(false), Choice::Named("g".into())).unwrap_err();
+        assert_eq!(e, "`tools` has no tool g");
+    }
+}

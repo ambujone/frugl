@@ -3,7 +3,7 @@
 
 use crate::chat::End;
 use crate::sample::{pick, pick_at};
-use crate::{Device, Feed, Kv, Logits, Placed, Rng};
+use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -156,6 +156,8 @@ pub struct Context {
     /// Where the tokens last changed, if a recurrent model has to read
     /// tokens before that again.
     split: Option<usize>,
+    /// What replies keep to.
+    guide: Option<Guide>,
 }
 
 /// The most states of a recurrent model that a [`Context`] keeps copies
@@ -184,7 +186,14 @@ impl Context {
             saves: Vec::new(),
             back: None,
             split: None,
+            guide: None,
         }
+    }
+
+    /// Keeps the next replies to `guide`, and gives back what kept the ones
+    /// before.
+    pub fn keep_to(&mut self, guide: Option<Guide>) -> Option<Guide> {
+        std::mem::replace(&mut self.guide, guide)
     }
 
     /// The context of a [`Kv::recurrent`] model: one whose tokens change
@@ -327,7 +336,9 @@ impl Context {
         if self.fed == self.tokens.len() {
             return Err("internal error: no token to read before a reply".into());
         }
-        let reply = self.reply(logits, cache, draw, stops, rng, on_token);
+        let mut guide = self.guide.take();
+        let reply = self.reply(logits, cache, draw, stops, rng, on_token, guide.as_mut());
+        self.guide = guide;
         if reply.is_err() {
             // A step that failed may have changed the cache.
             self.forget();
@@ -385,6 +396,7 @@ impl Context {
 
     /// Reads the new tokens and draws a reply, as [`Context::generate`]
     /// says.
+    #[allow(clippy::too_many_arguments)]
     fn reply(
         &mut self,
         logits: &mut Logits,
@@ -393,6 +405,7 @@ impl Context {
         stops: &[u32],
         rng: &mut Rng,
         on_token: &mut dyn FnMut(u32, Option<&[f64]>) -> bool,
+        mut guide: Option<&mut Guide>,
     ) -> Result<(End, Read), String> {
         logits.show(&self.pictures)?;
         let new = self.tokens.len() - self.fed;
@@ -413,15 +426,22 @@ impl Context {
             (false, false) => Read::Prefill(self.tokens.len()),
         };
         let mut end = End::Length;
-        for i in 0..draw.max {
+        let start = self.tokens.len();
+        while self.tokens.len() - start < draw.max {
+            // The tokens that still fit.
+            let left = (start + draw.max).min(self.t) - self.tokens.len();
             let drawn = &row[..self.classes.min(row.len())];
-            let next = draw.pick(drawn, rng) as u32;
+            let next = match &mut guide {
+                Some(g) => draw.pick(&g.keep(drawn, stops, left)?, rng),
+                None => draw.pick(drawn, rng),
+            } as u32;
             if stops.contains(&next) {
                 end = End::Stop;
                 break;
             }
             self.tokens.push(next);
-            if !on_token(next, draw.logits.then_some(drawn)) {
+            let more = guide.as_mut().is_none_or(|g| g.push(next));
+            if !on_token(next, draw.logits.then_some(drawn)) || !more {
                 end = End::Stop;
                 break;
             }
@@ -430,36 +450,46 @@ impl Context {
                 break;
             }
             // The next reply reads the last token, if it needs it.
-            if i + 1 == draw.max {
+            if left == 1 {
                 break;
             }
-            if cache && !draw.logits {
-                // The rest of the reply, each token fed alone. The token
-                // that ends it is not fed, like the last one of a reply
-                // that takes all its tokens.
-                let steps = (draw.max - 1 - i).min(self.t - self.tokens.len());
+            let free = (guide.as_mut()).map_or(left - 1, |g| g.free(left - 1));
+            if cache && !draw.logits && free > 0 {
+                // The rest of the reply, or its text until a guide has a
+                // say, each token fed alone. The token that ends it is not
+                // fed, like the last one of a reply that takes all its
+                // tokens.
                 let (tokens, fed) = (&mut self.tokens, &mut self.fed);
                 let pos = tokens.len() - 1;
-                logits.steps(next, pos, self.classes, draw, rng, steps, &mut |k| {
+                logits.steps(next, pos, self.classes, draw, rng, free, &mut |k| {
                     *fed = tokens.len();
                     if stops.contains(&k) {
                         end = End::Stop;
                         return false;
                     }
                     tokens.push(k);
-                    if !on_token(k, None) {
+                    let at = guide.as_ref().map(|g| g.at());
+                    let more = guide.as_mut().is_none_or(|g| g.push(k));
+                    if !on_token(k, None) || !more {
                         end = End::Stop;
                         return false;
                     }
-                    true
+                    at == guide.as_ref().map(|g| g.at())
                 })?;
-                if end != End::Stop && self.tokens.len() == self.t {
-                    end = End::Context;
+                if end == End::Stop {
+                    break;
                 }
-                break;
+                if self.tokens.len() == self.t {
+                    end = End::Context;
+                    break;
+                }
+                if self.tokens.len() - start == draw.max {
+                    break;
+                }
             }
+            let last = self.tokens.len() - 1;
             row = match cache {
-                true => logits.logits(Feed::Next(next, self.tokens.len() - 1))?,
+                true => logits.logits(Feed::Next(self.tokens[last], last))?,
                 false => logits.logits(Feed::Window(&self.tokens, 0))?,
             };
             self.fed = self.tokens.len();

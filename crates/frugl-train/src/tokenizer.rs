@@ -754,6 +754,17 @@ impl Tokenizer {
         self.bpe.as_ref()?.around.as_ref().err().map(String::as_str)
     }
 
+    /// A tokenizer without merges whose last token is `end`.
+    #[cfg(test)]
+    pub(crate) fn of_tokens(tokens: Vec<Vec<u8>>, end: u32) -> Tokenizer {
+        Tokenizer {
+            tokens,
+            start: end,
+            stops: vec![end],
+            bpe: None,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.tokens.len()
     }
@@ -766,6 +777,16 @@ impl Tokenizer {
         let raw = bpe.raw.ids.get(text);
         raw.or_else(|| bpe.normalized.ids.get(&*normalized))
             .copied()
+    }
+
+    /// Whether token `k` is not text: one marked `special` or one that
+    /// starts or ends a document.
+    pub fn is_special(&self, k: u32) -> bool {
+        let marked = self
+            .bpe
+            .as_ref()
+            .is_some_and(|b| b.special_ids.contains(&k));
+        marked || k == self.start || self.stops.contains(&k)
     }
 
     /// `text` with a space after the first character of each special token
