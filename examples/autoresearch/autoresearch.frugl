@@ -126,8 +126,10 @@ train autoresearch {
   data      train = tokens("../tiny/rhymes.txt", B, T),
             val   = tokens("../tiny/rhymes_val.txt", B, T);
   loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
-  // The rates of autoresearch, with those of Adam scaled by sqrt(768 / C).
-  optimizer AdamW(lr = 0.014) with lr = 2.08 for wte, ve with lr = 0.005 for resid
+  // The rates of autoresearch. Those of the head and the embeddings grow
+  // by sqrt(768 / C), since autoresearch tuned them for C = 768.
+  optimizer AdamW(lr = 0.004 * sqrt(768.0 / C)) with lr = 0.6 * sqrt(768.0 / C) for wte, ve
+            with lr = 0.005 for resid
             with lr = 0.5, b1 = 0.96 for x0
             with Muon(lr = 0.04) for ve_gate, c_*, mlp_proj;
   steps     STEPS;
