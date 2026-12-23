@@ -2703,6 +2703,43 @@ fn score_with_choices_counts_the_likeliest_choices() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The space at the end of a question belongs to its choices, and
+/// `picked_norm` counts the characters of a choice and not its bytes.
+#[test]
+fn score_with_choices_counts_spaces_and_characters() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-chars-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let lines = [
+        r#"{"question": "sea ", "choices": ["ab", "éééé"], "answer": 0}"#,
+        r#"{"question": "sea", "choices": [" ab", " éééé"], "answer": 0}"#,
+    ];
+    std::fs::write(path("q.jsonl"), lines.join("\n")).unwrap();
+    let (prog, ck, tk) = (path("tiny.frugl"), path("tiny.ck"), path("tokenizer.json"));
+    let run = frugl(
+        &[
+            &["score", &prog, "--load", &ck, "--tokenizer", &tk][..],
+            &["--backend", "interp", "--choices", &path("q.jsonl")],
+            &["-o", &path("out.jsonl")],
+        ]
+        .concat(),
+    );
+    assert!(run.status.success(), "{run:?}");
+    let out = std::fs::read_to_string(path("out.jsonl")).unwrap();
+    let rows: Vec<Json> = (out.lines())
+        .map(|l| Json::parse(l.as_bytes()).unwrap())
+        .collect();
+    assert_eq!(rows[0].get("logprobs"), rows[1].get("logprobs"), "{out}");
+    for row in &rows {
+        assert_eq!(
+            row.get("picked_norm").and_then(Json::as_u64),
+            Some(0),
+            "{out}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A token file that is missing next to a tokenizer is one to write from a
 /// text, which the error shows.
 #[test]
@@ -3893,9 +3930,9 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     let long = "x".repeat(80);
     let rows = [
         chat("ping", "Pong."),
-        chat("lake", "no"),
         "\n".into(),
         chat(&long, "no"),
+        chat("lake", "no"),
     ];
     std::fs::write(&test, rows.concat()).unwrap();
     let train = [chat(" PING ", "pong"), chat("a", "no"), chat("b", "no")];
@@ -3904,7 +3941,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     let text = stdout(&["--test", &test, "-o", &out]);
     assert!(
         text.contains(
-            "test.jsonl:4: not asked and counted as wrong: the question and its answer have "
+            "test.jsonl:3: not asked and counted as wrong: the question and its answer have "
         ),
         "{text}"
     );
@@ -3949,9 +3986,10 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     assert_eq!(text_of(0, "given"), Some("pong"));
     assert_eq!(answers[0].get("correct"), Some(&Json::Bool(true)));
     assert_eq!(answers[0].get("in_training"), Some(&Json::Bool(true)));
-    assert!(text_of(1, "untrained").is_some());
-    assert_eq!(answers[2].get("line").and_then(Json::as_u64), Some(4));
-    assert_eq!(answers[2].get("given"), None);
+    assert_eq!(answers[1].get("line").and_then(Json::as_u64), Some(3));
+    assert_eq!(answers[1].get("given"), None);
+    assert_eq!(answers[1].get("untrained"), None);
+    assert!(text_of(2, "untrained").is_some());
 
     let text = stdout(&["--test", &test, "--no-untrained"]);
     assert!(!text.contains("untrained model"), "{text}");
@@ -6592,6 +6630,12 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "a.csv",
             two_labels(10).into(),
             "labels",
+            &["looks like a row"],
+        ),
+        (
+            "a.csv",
+            format!("where it is,{}\nwhat,that\n", "on the shelf ".repeat(5)).into(),
+            "answers",
             &["looks like a row"],
         ),
         (

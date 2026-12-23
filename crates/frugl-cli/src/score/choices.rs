@@ -503,6 +503,43 @@ mod tests {
         Ok(row)
     }
 
+    /// A recurrent model, whose state is the sum of the tokens it read:
+    /// probability 1/2 for the token after that sum.
+    #[derive(Default)]
+    struct Recurrent {
+        sum: u32,
+        saved: u32,
+    }
+
+    impl frugl_train::Predict for Recurrent {
+        fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+            match feed {
+                Feed::Window(w, _) => self.sum = w.iter().sum(),
+                Feed::Next(k, _) => self.sum += k,
+            }
+            next_after(Feed::Next(self.sum, 0))
+        }
+
+        fn save(&mut self, _: usize) -> Result<bool, String> {
+            self.saved = self.sum;
+            Ok(true)
+        }
+
+        fn restore(&mut self, _: usize) -> Result<(), String> {
+            self.sum = self.saved;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_choice_does_not_read_the_choice_before_it() {
+        let choices = [vec![2, 0], vec![2, 0]];
+        let mut model = Recurrent::default();
+        let s = choice_scores(&mut model, true, 5, 4, &[0, 1], &choices).unwrap();
+        assert_eq!(s[0], s[1]);
+        assert!((s[0].unwrap() - 2.0 * 0.5f64.ln()).abs() < 1e-12, "{s:?}");
+    }
+
     #[test]
     fn a_choice_scores_the_same_with_and_without_a_cache() {
         let (half, sixth) = (0.5f64.ln(), (1.0f64 / 6.0).ln());
