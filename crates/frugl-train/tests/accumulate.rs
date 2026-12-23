@@ -185,6 +185,28 @@ fn a_guarded_sum_weighs_like_the_sum() {
     assert_eq!(losses, [0.0; 5]);
 }
 
+/// A constant of at most one target that the divisor adds to the count is added
+/// once, as in one large batch, however many batches there are.
+#[test]
+fn a_constant_added_to_the_count_is_added_once() {
+    for (x, d) in [
+        ("sum", "(sum(batch.mask) + 1e-8)"),
+        ("sum", "(1.0 + sum(batch.mask))"),
+        ("mean", "(mean(batch.mask) + 1e-8)"),
+    ] {
+        let loss = format!("{x}(EACH * batch.mask) / {d};");
+        // The mean of the large batch is over 4 times as many tokens.
+        let close = if x == "mean" { 1e-7 } else { 1e-13 };
+        for batch in [uneven(), one_empty()] {
+            trains_within(&loss, false, &batch, close);
+        }
+    }
+    let mut none = uneven();
+    none.mask.as_mut().unwrap().fill(0.0);
+    let loss = "sum(EACH * batch.mask) / (sum(batch.mask) + 1e-8);";
+    assert_eq!(trains_like_one_batch(loss, false, &none), [0.0; 5]);
+}
+
 /// `mean(X * batch.mask) / mean(batch.mask)` is the mean over the targets that
 /// count too.
 #[test]
@@ -201,6 +223,11 @@ fn the_mean_of_a_mask_weighs_like_the_sum() {
 /// steps on the same rows as one batch, in f64, and that C has the bits of the
 /// interpreter. Returns the losses.
 fn trains_like_one_batch(loss: &str, clipped: bool, batch: &Batch) -> Vec<f64> {
+    trains_within(loss, clipped, batch, 1e-13)
+}
+
+/// The same with losses within `close` and params within 10 times that.
+fn trains_within(loss: &str, clipped: bool, batch: &Batch, close: f64) -> Vec<f64> {
     let o = RunOptions {
         batch: Some(batch),
         ..RunOptions::new(5, 3)
@@ -214,7 +241,10 @@ fn trains_like_one_batch(loss: &str, clipped: bool, batch: &Batch) -> Vec<f64> {
     let losses = run.losses.clone();
     let wide = gap(&interp::<f64>(&big, &o).1, &run);
     println!("losses differ by {:e}, params by {:e}", wide[0], wide[1]);
-    assert!(wide[0] < 1e-13 && wide[1] < 1e-12, "{loss}: {wide:?}");
+    assert!(
+        wide[0] < close && wide[1] < 10.0 * close,
+        "{loss}: {wide:?}"
+    );
     if !have_cc() {
         eprintln!("C part skipped, no `cc` found");
         return losses;
@@ -308,6 +338,21 @@ fn values_that_are_read_twice_are_looked_at_once() {
     assert!(weighs(3, &format!("doubles({sum});"), &edits));
 }
 
+/// Two terms with the same count have one weight, so they must add the same
+/// constant to it.
+#[test]
+fn terms_with_the_same_count_add_the_same_constant() {
+    let loss = |c: &str| {
+        format!(
+            "sum({EACH} * batch.mask) / (sum(batch.mask) + 1e-8) + sum({EACH} * batch.mask) / (sum(batch.mask){c});"
+        )
+    };
+    let of = |c: &str| try_trainer(3, "accumulate 4;", &[(LOSS, &loss(c))]);
+    assert!(of(" + 1e-8").is_ok());
+    let e = of("").err().unwrap();
+    assert!(e.ends_with("must add the same constant to it"), "{e}");
+}
+
 /// A number of the batch that is not the sum of a mask can be 0 or negative,
 /// so it cannot weigh the batches. A loss that divides by one is an error
 /// with `accumulate` and only then.
@@ -322,6 +367,10 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
         // These are not in proportion to the targets.
         "max(sum(batch.mask), 2.0)",
         "max(mean(batch.mask), 1.0)",
+        "(sum(batch.mask) + 2.0)",
+        "(sum(batch.mask) - 1.0)",
+        "(mean(batch.mask) + 1.0)",
+        "(sum(batch.adv) + 1e-8)",
         "max(sum(batch.adv), 1.0)",
         "mean(batch.adv)",
         "(sum(batch.mask) / -2.0)",
@@ -337,8 +386,8 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
                 e,
                 "cannot build the training step: with `accumulate`, the only number of the batch \
                  that the loss can divide by is how many targets a mask counts. Divide by \
-                 `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, `mean(batch.mask)` or a constant \
-                 such as `(B * T)`"
+                 `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, `sum(batch.mask) + 1e-8`, \
+                 `mean(batch.mask)` or a constant such as `(B * T)`"
             );
         }
     }
