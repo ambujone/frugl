@@ -1242,6 +1242,47 @@ impl<'a> Lowerer<'a> {
         Ok(k as usize)
     }
 
+    /// `floor(x)` of a compile-time number. `floor(a / b)` of two integers
+    /// is their quotient rounded down, as `a // b` in Python.
+    fn floor(&mut self, x: &Expr) -> R<Val> {
+        let n = match &x.kind {
+            ExprKind::Binary(BinOp::Div, a, b) => match (self.expr(a)?, self.expr(b)?) {
+                (Val::Num(Num::Int(_)), Val::Num(Num::Int(0))) => {
+                    return err(x.span, "`floor` divides by zero");
+                }
+                (Val::Num(Num::Int(a)), Val::Num(Num::Int(b))) => {
+                    let Some(q) = a.checked_div(b) else {
+                        return err(x.span, "`floor` overflows");
+                    };
+                    let down = a % b != 0 && (a < 0) != (b < 0);
+                    return Ok(Val::Num(Num::Int(q - down as i64)));
+                }
+                _ => self.expr(x)?,
+            },
+            _ => self.expr(x)?,
+        };
+        match n {
+            Val::Num(Num::Int(i)) => Ok(Val::Num(Num::Int(i))),
+            Val::Num(Num::Float(f)) => match f.floor() {
+                // 2^63, which a float holds exactly.
+                d if (i64::MIN as f64..-(i64::MIN as f64)).contains(&d) => {
+                    Ok(Val::Num(Num::Int(d as i64)))
+                }
+                _ => err(
+                    x.span,
+                    format!("`floor` takes a number between -2^63 and 2^63, got {f:e}"),
+                ),
+            },
+            v => err(
+                x.span,
+                format!(
+                    "`floor` takes compile-time numbers such as the layer `l`, got {}, as in `floor(l / 2)`",
+                    self.describe(&v)
+                ),
+            ),
+        }
+    }
+
     fn builtin(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let name = f.name.as_str();
         let pos: Vec<&Expr> = args
@@ -1260,6 +1301,10 @@ impl<'a> Lowerer<'a> {
             };
         }
         match name {
+            "floor" => {
+                self.arity(f, args, 1, 1, &[])?;
+                self.floor(pos[0])
+            }
             "max" | "min" if pos.get(1).is_some_and(|e| !self.is_keep(e)) => {
                 self.arity(f, args, 2, 3, &[])?;
                 let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);

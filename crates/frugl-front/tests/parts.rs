@@ -114,7 +114,7 @@ fn an_error_in_a_part_points_to_the_call() {
     assert_eq!(
         render_all(&compile(src).unwrap_err(), "t.frugl", src),
         "\
-t.frugl:2:10: error: `C / heads` is not exact: 64 is not a multiple of 5, in this call to `attention` with B = 2, T = 4, C = 64, heads = 5
+t.frugl:2:10: error: `C / heads` is not exact: 64 is not a multiple of 5, pick numbers that divide, or write `floor(C / heads)` to round down, in this call to `attention` with B = 2, T = 4, C = 64, heads = 5
   2 |   return attention(x, x, x, 5);
     |          ^^^^^^^^^^^^^^^^^^^^^
 attention (comes with frugl):5:38: note: inside `attention`, `frugl parts attention` prints all of it

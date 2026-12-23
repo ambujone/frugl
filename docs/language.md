@@ -156,9 +156,12 @@ indices, slice bounds and constants are compile-time numbers.
 
 - `+`, `-`, `*`, `/` and `**` work on numbers. Integer arithmetic stays
   integral and must be exact: `7 / 2` is an error, `7 / 2.0` is `3.5`.
+- `floor(a / b)` divides two integers and rounds down, as `a // b` in
+  Python: `floor(7 / 2)` is 3 and `floor(-7 / 2)` is -4. `floor(x)` of a
+  float is the integer below it, for a float between -2^63 and 2^63.
+  `//` starts a comment.
 - `a % b` is the remainder of two integers. It has the sign of `b`, as in
-  Python, so `l % 4` is 0, 1, 2 or 3 for every `l`. To divide and round
-  down write `(a - a % b) / b`. `//` starts a comment.
+  Python, so `l % 4` is 0, 1, 2 or 3 for every `l`.
 - The math builtins (`sqrt`, `exp`, `log` and the rest) fold numbers and
   give a float. `abs` of an integer stays an integer.
 - A dim or a loop bound must be an integer. `sqrt(16)` is the float `4.0`
