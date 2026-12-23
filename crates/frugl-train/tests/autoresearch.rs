@@ -1,0 +1,198 @@
+//! examples/autoresearch against the model of karpathy/autoresearch.
+//!
+//! `autoresearch_reference.py` next to this file runs the model of its
+//! train.py from the same weights on the same batch and trains it with the
+//! optimizers of the example. The losses below are its output. They cover the
+//! value embeddings of every other layer, the windows of the layers, the
+//! rotary tables in bf16, the norms of the queries and keys and the soft cap.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
+use tools::{have_cc, largest};
+
+const AUTORESEARCH: &str = include_str!("../../../examples/autoresearch/autoresearch.frugl");
+
+/// How close the losses are in f64.
+const TOLERANCE: f64 = 1e-9;
+
+/// The losses of the 12 steps.
+const LOSSES: [f64; 12] = [
+    3.65413297597721,
+    2.5378161718948,
+    1.9353127793475364,
+    1.5665399113549237,
+    1.2644567905079536,
+    1.018522112408695,
+    0.8142836422780347,
+    0.6545128996351367,
+    0.547953363238334,
+    0.47485161957007244,
+    0.4263938488865343,
+    0.3967340673100916,
+];
+
+/// The example at the size of the reference, with `change` made to it.
+fn small(change: [&str; 2]) -> Trainer {
+    let mut src = AUTORESEARCH.to_string();
+    for [from, to] in [
+        ["V = 30;", "V = 32;"],
+        ["B = 8;", "B = 2;"],
+        ["T = 32;", "T = 8;"],
+        ["STEPS = 120;", "STEPS = 12;"],
+        // F.rms_norm takes the epsilon of the dtype, here f64.
+        ["EPS = 1.1920929e-07;", "EPS = 2.220446049250313e-16;"],
+        change,
+    ] {
+        assert!(src.contains(from), "{from}");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap_or_else(|e| {
+        panic!(
+            "{}",
+            frugl_front::render_all(&e, "autoresearch.frugl", &src)
+        )
+    });
+    let text = "abcdefghijklmnopqrstuvwxyz";
+    Trainer::from_texts(&m, &[text, text]).unwrap()
+}
+
+/// The weights and the batch of the reference.
+fn start(t: &Trainer) -> (Vec<Saved>, Batch) {
+    let weights = (t.fwd.params.iter().enumerate())
+        .map(|(k, p)| Saved {
+            name: p.name.clone(),
+            shape: p.ty.shape.clone(),
+            data: (0..p.ty.shape.iter().product())
+                .map(|i: usize| ((i * 37 + k * 11) % 101) as f32 / 256.0 - 50.0 / 256.0)
+                .collect(),
+        })
+        .collect();
+    let tokens = |a: usize, b: usize| (0..16).map(|i| ((i * a + b) % 32) as f64).collect();
+    let batch = Batch {
+        idx: tokens(7, 3),
+        tgt: tokens(5, 1),
+        mask: None,
+        adv: None,
+    };
+    (weights, batch)
+}
+
+/// The largest difference between `losses` and those of autoresearch.
+fn error(losses: &[f64]) -> f64 {
+    assert_eq!(losses.len(), LOSSES.len());
+    let pairs = losses.iter().zip(LOSSES);
+    largest(pairs.map(|(a, b)| (a - b).abs()))
+}
+
+/// The losses of a run of `t` in f64 from the start of the reference.
+fn losses(t: &Trainer) -> Vec<f64> {
+    let (weights, batch) = start(t);
+    let options = RunOptions {
+        from: Some(weights),
+        batch: Some(&batch),
+        ..RunOptions::new(LOSSES.len() as u64, 0)
+    };
+    t.run::<f64>(options, |_| {}).unwrap().losses
+}
+
+#[test]
+fn trains_like_autoresearch() {
+    let t = small(["", ""]);
+    let wide = error(&losses(&t));
+    println!("off by {wide:e} in f64");
+    assert!(wide < TOLERANCE, "f64: {wide}");
+    if have_cc() {
+        let (weights, batch) = start(&t);
+        let options = RunOptions {
+            from: Some(weights),
+            batch: Some(&batch),
+            ..RunOptions::new(LOSSES.len() as u64, 0)
+        };
+        let c = t.build_c(&COptions::default()).unwrap();
+        let native = error(&t.run_c(&c, options, |_| {}).unwrap().losses);
+        println!("off by {native:e} in C");
+        assert!(native < 2e-5, "C: {native}");
+    }
+}
+
+/// With the portable GEMM the C step gives the bits of the f32 interpreter:
+/// the losses, the params and the optimizer state.
+#[test]
+fn c_gives_the_bits_of_the_interpreter() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small(["", ""]);
+    let (weights, batch) = start(&t);
+    let options = || RunOptions {
+        from: Some(weights.clone()),
+        batch: Some(&batch),
+        ..RunOptions::new(4, 0)
+    };
+    let mut logs = Vec::new();
+    let run = t.run::<f32>(options(), |l| logs.push(l.clone())).unwrap();
+    let portable = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_c(&portable).unwrap();
+    let mut native = Vec::new();
+    let c_run = t.run_c(&c, options(), |l| native.push(l.clone())).unwrap();
+    assert_eq!(native, logs);
+    assert_eq!(c_run.env.params, run.env.params);
+    assert_eq!(c_run.env.states, run.env.states);
+}
+
+/// A program with one layer not as in autoresearch ends elsewhere, so the
+/// test above can fail.
+#[test]
+fn a_change_shows_in_the_losses() {
+    for change in [
+        ["l % 2 == (L - 1) % 2", "l % 2 != (L - 1) % 2"],
+        ["l % 4 == 3 or l == L - 1", "l % 4 == 3"],
+        ["l % 4 == 3 or", "l % 4 == 2 or"],
+        ["var window = T / 2 + 1;", "var window = T / 2;"],
+        ["cos(freqs) as bf16 as f32", "cos(freqs)"],
+    ] {
+        let e = error(&losses(&small(change)));
+        println!("off by {e:e} with {change:?}");
+        assert!(e > TOLERANCE, "{change:?}: {e}");
+    }
+}
+
+/// With an odd number of layers the value embeddings are those of the even
+/// layers, as `has_ve` of autoresearch gives them: the model builds what it
+/// builds with those layers named one by one.
+#[test]
+fn builds_with_an_odd_number_of_layers() {
+    let graph = |src: &str| {
+        let m = frugl_front::compile(src).unwrap();
+        let text = frugl_ir::text::print(&m.graph);
+        // Without the places in the source, which differ.
+        (text.split(", span=").enumerate())
+            .map(|(k, part)| {
+                if k == 0 {
+                    part
+                } else {
+                    &part[part.find(')').unwrap()..]
+                }
+            })
+            .collect::<String>()
+    };
+    for n in [3, 5, 7] {
+        let src = AUTORESEARCH.replacen("L = 6;", &format!("L = {n};"), 1);
+        let even: Vec<String> = (0..n)
+            .filter(|l| l % 2 == (n - 1) % 2)
+            .map(|l| format!("l == {l}"))
+            .collect();
+        let by_hand = src.replacen("if has_ve(l) {", &format!("if {} {{", even.join(" or ")), 1);
+        assert_ne!(src, by_hand);
+        assert_eq!(graph(&src), graph(&by_hand), "L = {n}");
+        let t = small(["L = 6;", &format!("L = {n};")]);
+        let ve = t.fwd.params.iter().find(|p| p.name == "ve").unwrap();
+        assert_eq!(ve.ty.shape[0], even.len());
+    }
+}

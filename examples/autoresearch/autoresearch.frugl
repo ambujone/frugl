@@ -1,0 +1,135 @@
+// The GPT of karpathy/autoresearch (train.py, MIT license) on nursery rhymes by
+// characters. Every other layer adds a value embedding. The layers see half the
+// context but every fourth and the last, which see all of it.
+const V = 30;  const C = 32;  const L = 6;  const H = 2;  const D = C / H;
+const B = 8;   const T = 32;
+const GATE = 32;                       // channels that set the gate of a value embedding
+const VE = (L + L % 2) / 2;            // layers with a value embedding
+const EPS = 1.1920929e-07;             // of F.rms_norm in f32
+const STEPS = 120;
+
+model GPT {
+  param wte:      f32[V, C]        = normal(1.0);
+  param lm_head:  f32[V, C]        = normal(0.001);
+  param resid:    f32[L]           = ones;
+  param x0:       f32[L]           = zeros;              // x0_lambdas - 0.1
+  param ve:       f32[VE, V, C]    = normal(1.0 / sqrt(C));
+  param ve_gate:  f32[VE, H, GATE] = zeros;
+  param c_q:      f32[L, C, C]     = normal(1.0 / sqrt(C));
+  param c_k:      f32[L, C, C]     = normal(1.0 / sqrt(C));
+  param c_v:      f32[L, C, C]     = normal(1.0 / sqrt(C));
+  param c_proj:   f32[L, C, C]     = zeros;
+  param c_fc:     f32[L, 4*C, C]   = normal(1.0 / sqrt(C));
+  param mlp_proj: f32[L, C, 4*C]   = zeros;
+}
+
+fn norm[..N, K](x: f32[..N, K]) -> f32[..N, K] {
+  return x * rsqrt(mean(x * x, -1, keep) + EPS);
+}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 1.0 / (1.0 + exp(-x));
+}
+
+// Whether layer l has a value embedding: every other one, ending with the last.
+fn has_ve(l: int) {
+  return l % 2 == (L - 1) % 2;
+}
+
+// apply_rotary_emb
+fn apply_rotary_emb(x: f32[B, T, H, D], c: f32[T, 1, D / 2], s: f32[T, 1, D / 2]) -> f32[B, T, H, D] {
+  let x1 = x[:, :, :, :D / 2];
+  let x2 = x[:, :, :, D / 2:];
+  return concat(x1 * c + x2 * s, x1 * -s + x2 * c, axis = 3);
+}
+
+// CausalSelfAttention.forward, with the value embedding of layer l.
+fn attention(m: GPT, x: f32[B, T, C], idx: i32[B, T], c: f32[T, 1, D / 2], s: f32[T, 1, D / 2], l: int, window: int) -> f32[B, T, C] {
+  let q = reshape(linear(x, m.c_q[l]), B, T, H, D);
+  let k = reshape(linear(x, m.c_k[l]), B, T, H, D);
+  var v = reshape(linear(x, m.c_v[l]), B, T, H, D);
+  if has_ve(l) {
+    let i = floor(l / 2);                 // value_embeds[str(l)]
+    let ve = reshape(m.ve[i][idx], B, T, H, D);
+    let gate = 2.0 * sigmoid(linear(x[:, :, :GATE], m.ve_gate[i]));
+    v = v + reshape(gate, B, T, H, 1) * ve;
+  }
+  let q = permute(norm(apply_rotary_emb(q, c, s)), 0, 2, 1, 3);
+  let k = permute(norm(apply_rotary_emb(k, c, s)), 0, 2, 1, 3);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(D)), window = window), -1);
+  let y = permute(p @ permute(v, 0, 2, 1, 3), 0, 2, 1, 3);
+  return linear(reshape(y, B, T, C), m.c_proj[l]);
+}
+
+// MLP.forward, a ReLU squared.
+fn mlp(m: GPT, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let h = max(linear(x, m.c_fc[l]), 0.0);
+  return linear(h * h, m.mlp_proj[l]);
+}
+
+// GPT.forward. Each pass of the loop is a Block.
+fn forward(m: GPT, idx: i32[B, T]) -> f32[B, T, V] {
+  // _precompute_rotary_embeddings, rounded to bf16 as in the original.
+  let freqs = reshape(arange(T), T, 1) / 10000.0 ** (2.0 * arange(D / 2) / D);
+  let c = reshape(cos(freqs) as bf16 as f32, T, 1, D / 2);
+  let s = reshape(sin(freqs) as bf16 as f32, T, 1, D / 2);
+  let x0 = norm(m.wte[idx]);
+  var x = x0;
+  for l in 0..L {
+    x = m.resid[l] * x + (0.1 + m.x0[l]) * x0;
+    // _compute_window_sizes of the pattern SSSL: S sees the last T / 2 + 1
+    // places and L all of them, as does the last layer.
+    var window = T / 2 + 1;
+    if l % 4 == 3 or l == L - 1 {
+      window = T;
+    }
+    x = x + attention(m, norm(x), idx, c, s, l, window);
+    x = x + mlp(m, norm(x), l);
+  }
+  return 15.0 * tanh(linear(norm(x), m.lm_head) / 15.0);   // softcap = 15
+}
+
+// The learning rate stays for the first half of the steps and then falls to 0.
+fn rate(t: f32) -> f32 {
+  return min(1.0, 2.0 * (1.0 - (t - 1.0) / STEPS));
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.8, b2: f32 = 0.95, eps: f32 = 1e-10) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate(t) * lr * mh / (sqrt(vh) + eps);
+  }
+}
+
+// Muon (Keller Jordan, 2024) for the matrices of the layers.
+optimizer Muon(lr: f32, mu: f32 = 0.95) {
+  state m = zeros;
+  step[M, N](p: f32[M, N], g, t) {
+    m = mu * m + (1.0 - mu) * g;
+    let u = (1.0 - mu) * g + mu * m;
+    var x = u / (sqrt(sum(u * u)) + 1e-7);
+    for i in 0..5 {
+      let a = x @ x.T;
+      x = 3.4445 * x + (-4.7750 * a + 2.0315 * (a @ a)) @ x;
+    }
+    p = p - rate(t) * lr * sqrt(max(1.0, 1.0 * M / N)) * x;
+  }
+}
+
+train autoresearch {
+  model     GPT;
+  data      train = tokens("../tiny/rhymes.txt", B, T),
+            val   = tokens("../tiny/rhymes_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  // The rates of autoresearch, with those of Adam scaled by sqrt(768 / C).
+  optimizer AdamW(lr = 0.014) with lr = 2.08 for wte, ve with lr = 0.005 for resid
+            with lr = 0.5, b1 = 0.96 for x0
+            with Muon(lr = 0.04) for ve_gate, c_*, mlp_proj;
+  steps     STEPS;
+  eval      every 40 on val batches 8;
+}
