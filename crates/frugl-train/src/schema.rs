@@ -860,6 +860,19 @@ fn is_a(v: &Json, kind: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Without `properties`, only an object with `additionalProperties`
+    /// false is empty.
+    #[test]
+    fn an_object_without_properties_is_open_or_empty() {
+        let kept = |schema: &str| {
+            let schema = Json::parse(schema.as_bytes()).unwrap();
+            properties(&schema, Unknown::Refuse).map(|p| p.map(|p| p.len()))
+        };
+        assert_eq!(kept(r#"{"additionalProperties": false}"#), Ok(Some(0)));
+        assert_eq!(kept(r#"{"additionalProperties": true}"#), Ok(None));
+        assert_eq!(kept("{}"), Ok(None));
+    }
+
     /// A small schema that stands for a large automaton is refused before
     /// that is built.
     #[test]

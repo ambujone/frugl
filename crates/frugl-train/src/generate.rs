@@ -1021,6 +1021,7 @@ mod tests {
             shares(Draw { min_p: 0.45, ..d }),
             [1.0 / 3.0, 2.0 / 9.0, 0.0, 4.0 / 9.0],
         );
+        close(shares(Draw { min_p: 1.0, ..d }), [0.0, 0.0, 0.0, 1.0]);
         // Top-p counts only the tokens that top-k keeps.
         let both = Draw {
             top_k: 3,
