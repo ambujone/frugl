@@ -177,21 +177,18 @@ pub fn budget_place(path: &str, src: &str, m: &Module) -> String {
 
 /// Runs `fit`, which fits a training step in the budget it gets: `budget`
 /// less the `outside` bytes that the step takes outside its arena. An error
-/// starts with `path`, the place it is about.
-pub fn fit_outside<E: std::fmt::Display>(
+/// starts with `path`, the place it is about, and its sizes count those
+/// bytes, so that the smallest budget it names fits.
+pub fn fit_outside(
     path: &str,
     budget: Option<u64>,
     outside: u64,
-    fit: impl FnOnce(Option<u64>) -> Result<frugl_plan::Fit, E>,
+    fit: impl FnOnce(Option<u64>) -> Result<frugl_plan::Fit, frugl_plan::FitError>,
 ) -> Result<frugl_plan::Fit, String> {
     let arena = budget.map(|b| b.saturating_sub(outside));
     noting_slow_plan(budget, || fit(arena)).map_err(|e| match budget {
-        Some(b) if outside > 0 => format!(
-            "{path}: {e}\n  {} of the budget of {} is for matmuls outside the arena",
-            frugl_plan::fmt_bytes(outside),
-            frugl_plan::fmt_bytes(b)
-        ),
-        _ => format!("{path}: {e}"),
+        Some(b) => format!("{path}: {}", e.with_outside(b, outside)),
+        None => format!("{path}: {e}"),
     })
 }
 
