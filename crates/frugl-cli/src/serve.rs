@@ -261,21 +261,31 @@ impl<'m> Running<'_, 'm> {
             }
             // A row that writes a reply reads its last token and one with a
             // new prompt the tokens that its cache does not hold, all at
-            // once or the next one. A row without a request reads its last
-            // token again, which writes the same values into the same slot
-            // of its cache.
-            let spare = [0];
-            let windows: Vec<(&[u32], usize)> = (self.held.iter().zip(&read))
-                .map(|(t, &n)| match t.is_empty() {
-                    true => (&spare[..], 0),
-                    false => (&t[..], n.min(t.len() - 1)),
-                })
-                .collect();
-            let left: Vec<usize> = (windows.iter().zip(&calls))
-                .filter(|(_, c)| c.is_some())
-                .map(|((t, n), _)| t.len() - n)
+            // once or the next one. A row without a request reads the start
+            // of its last conversation again, which writes the same values
+            // into the same slots of its cache. Every row reads the keys up
+            // to the last position of all rows, so none stays at the end of
+            // a long conversation.
+            let left: Vec<usize> = (0..rows)
+                .filter(|&r| calls[r].is_some())
+                .map(|r| self.held[r].len() - read[r].min(self.held[r].len() - 1))
                 .collect();
             let steps = in_steps(&left, rows, self.widths);
+            let most = left.iter().copied().max().unwrap_or(1);
+            let again = match steps {
+                true => 1,
+                // As many as one call of the prefill computes, since it
+                // writes all their slots.
+                false => self.widths.computed(most.min(self.widths.chunk)),
+            };
+            let spare = [0];
+            let windows: Vec<(&[u32], usize)> = (0..rows)
+                .map(|r| match (&self.held[r][..], &calls[r]) {
+                    ([], _) => (&spare[..], 0),
+                    (t, None) => (&t[..again.min(t.len())], 0),
+                    (t, Some(_)) => (t, read[r].min(t.len() - 1)),
+                })
+                .collect();
             let out = match steps {
                 true => {
                     let feeds: Vec<(u32, usize)> =
@@ -2746,6 +2756,113 @@ mod tests {
         // The wide prefill takes longer than the short one.
         assert!(steps(&[200, 1, 1, 1, 1, 1, 1, 1]));
         assert!(!steps(&[200; 8]));
+    }
+
+    /// A request for a reply of `max` tokens to `say`, and the client that
+    /// waits for it.
+    fn job(model: &Model, say: &str, max: usize) -> (TcpStream, Job) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let body = format!(
+            r#"{{"messages": [{{"role": "user", "content": "{say}"}}], "max_tokens": {max}}}"#
+        );
+        let job = Job {
+            request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
+            conn,
+            came: Instant::now(),
+        };
+        (client, job)
+    }
+
+    /// What `calls` groups of requests in `rows` rows feed the model: for each
+    /// call the tokens that each row reads and their first position. The
+    /// model writes only `a`. Checks that the cache of each row holds its
+    /// conversation in the end.
+    fn fed(rows: usize, groups: &[&[(&str, usize)]]) -> Vec<Vec<(usize, usize)>> {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let widths = Widths {
+            short: Some(64),
+            chunk: 256,
+        };
+        let mut cache = vec![vec![0; 4096]; rows];
+        let mut fed = Vec::new();
+        let mut run = |feeds: Feeds| {
+            match feeds {
+                Feeds::Windows(w) => {
+                    fed.push(w.iter().map(|(t, from)| (t.len() - from, *from)).collect());
+                    let most = w.iter().map(|(t, from)| t.len() - from).max().unwrap();
+                    let width = if most <= 64 { 64 } else { 256 };
+                    for (cache, (t, from)) in cache.iter_mut().zip(w) {
+                        // A prefill writes zeros after the tokens of its
+                        // last chunk.
+                        let end = from + (t.len() - from).next_multiple_of(width);
+                        cache[*from..end].fill(0);
+                        cache[*from..t.len()].copy_from_slice(&t[*from..]);
+                    }
+                }
+                Feeds::Next(n) => {
+                    fed.push(n.iter().map(|x| (1, x.1)).collect());
+                    for (cache, &(k, pos)) in cache.iter_mut().zip(n) {
+                        cache[pos] = k;
+                    }
+                }
+            }
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row.repeat(rows))
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); rows], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+        };
+        for group in groups {
+            let (_clients, mut waiting): (Vec<_>, VecDeque<_>) = group
+                .iter()
+                .map(|(say, max)| job(&model, say, *max))
+                .unzip();
+            let mut on = Running {
+                model: &model,
+                size: 4000,
+                classes: tk.len(),
+                widths,
+                held: &mut held,
+                kept: &mut kept,
+                n: &mut n,
+            };
+            on.answer(&mut run, &mut waiting, &jobs);
+        }
+        for (cache, held) in cache.iter().zip(&held) {
+            assert_eq!(cache[..held.len()], held[..]);
+        }
+        fed
+    }
+
+    /// A row whose long conversation ended does not make the steps of the
+    /// others read as many keys, and keeps the conversation.
+    #[test]
+    fn a_row_without_a_request_stays_at_its_start() {
+        let long = "long ".repeat(200);
+        let calls = fed(2, &[&[(&long, 1), ("Hi", 30)], &[(&"b".repeat(100), 5)]]);
+        // The first call reads both prompts.
+        assert!(calls[0].iter().any(|c| c.0 > 1000), "{calls:?}");
+        assert!(calls.len() > 30);
+        for call in &calls[1..] {
+            assert!(call.iter().all(|&(n, from)| from + n < 400), "{call:?}");
+        }
     }
 
     /// Requests that wait run together in rows, each with its own reply.
