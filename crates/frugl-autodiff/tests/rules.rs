@@ -1,7 +1,7 @@
 //! Every VJP rule against central differences in f64, at random small
 //! shapes and values.
 
-use frugl_autodiff::{grad, vjp};
+use frugl_autodiff::{grad, hvp, vjp};
 use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_nodes};
 use frugl_ir::{BinaryOp, DType, Graph, Leaf, NodeId, Op, Phase, UnaryOp, text};
@@ -620,4 +620,8 @@ fn errors() {
     let l = g.output("l").unwrap();
     let e = grad(&mut g, l, &[Leaf::Input(0)]).unwrap_err();
     assert_eq!(e.to_string(), "%3: no VJP rule for put_along_axis");
+    let e = hvp(&mut g, l, &[Leaf::Input(0)], &[]).unwrap_err();
+    assert_eq!(e.to_string(), "0 vectors for 1 leaves");
+    let e = hvp(&mut g, l, &[Leaf::Input(0)], &[l]).unwrap_err();
+    assert_eq!(e.to_string(), "%4: the vector is f32[] but `x` is f32[2,3]");
 }
