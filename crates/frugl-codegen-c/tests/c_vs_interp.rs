@@ -11,7 +11,7 @@ use frugl_autodiff::{
     Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
     hvp, split_params, vjp,
 };
-use frugl_codegen_c::{GemmLib, Options, emit, emit_external};
+use frugl_codegen_c::{GemmLib, LibThreads, Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
     DType, Graph, Leaf, Op, ParamInfo, ParamSource, Persistent, Phase, TensorType, Update, text,
@@ -2627,6 +2627,56 @@ int main(void)
     let _slot = slot();
     build_model(&dir, &[], &["gemm.c"], "gemm", &GemmLib::Portable);
     run(&mut Command::new(dir.join("gemm")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A model with only small kernels never starts the thread pool. Its first
+/// product still tells OpenBLAS to stay on one thread, or the library's own
+/// threads would take every core for products too small to split. This
+/// holds for f32, bf16 and quantized weights, with and without the pool.
+#[test]
+fn a_small_product_keeps_openblas_on_one_thread() {
+    const MAIN: &str = r#"
+#include "frugl_rt.h"
+int openblas_get_num_threads(void);
+void openblas_set_num_threads(int n);
+static float a[1024], b[1024], c[1024];
+static uint16_t bh[1024], scale[1024];
+static uint8_t bq[1024];
+int main(int argc, char **argv)
+{
+    /* More than one, also where the machine has one processor. */
+    openblas_set_num_threads(4);
+    switch (argv[argc - 1][0]) {
+    case 'f': frugl_sgemm(0, 0, 8, 8, 8, 1.0f, a, 8, b, 8, 0.0f, c, 8); break;
+    case 'h': frugl_sgemm_bf16(0, 0, 16, 16, 16, 1.0f, a, 16, bh, 16, 0.0f, c, 16); break;
+    default: frugl_sgemm_q(0, 0, 0, 32, 32, 32, 1.0f, a, 32, bq, scale, 32, 0.0f, c, 32);
+    }
+    printf("%d\n", openblas_get_num_threads());
+    return 0;
+}
+"#;
+    let lib = match cblas() {
+        Some(GemmLib::Cblas(lib)) if lib.threads == Some(LibThreads::OpenBlas) => lib,
+        _ => {
+            eprintln!("one_thread: skipped, no OpenBLAS found");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-one-thread", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("one.c"), MAIN).unwrap();
+    let _slot = slot();
+    for flags in [&[][..], &["-DFRUGL_NO_THREADS"]] {
+        build_model(&dir, flags, &["one.c"], "one", &GemmLib::Cblas(lib.clone()));
+        for product in ["f32", "half", "quantized"] {
+            let out = Command::new(dir.join("one")).arg(product).output().unwrap();
+            assert!(out.status.success(), "{product} with {flags:?}: {out:?}");
+            let threads = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(threads.trim(), "1", "{product} with {flags:?}");
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

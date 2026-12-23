@@ -151,6 +151,21 @@ void openblas_set_num_threads(int n);
 void bli_thread_set_num_threads(ptrdiff_t n);
 #define FRUGL_CBLAS_ONE_THREAD() bli_thread_set_num_threads(1)
 #endif
+#if defined(FRUGL_CBLAS_ONE_THREAD)
+/* Tells the library to stay on one thread, at the first product that does
+ * not go through the pool. A model with only small kernels never starts
+ * the pool, which tells the library too. The library's threads would take
+ * every core for products that are too small to split. This holds for the
+ * whole process, as it does once the pool has started. */
+static inline void frugl_cblas_one_thread(void)
+{
+    static int told;
+    if (!__atomic_load_n(&told, __ATOMIC_RELAXED)) {
+        FRUGL_CBLAS_ONE_THREAD();
+        __atomic_store_n(&told, 1, __ATOMIC_RELAXED);
+    }
+}
+#endif
 #elif defined(__APPLE__)
 #define FRUGL_GEMM_BLAS 1
 #define ACCELERATE_NEW_LAPACK
@@ -1077,6 +1092,9 @@ FRUGL_GEMM_FN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
                                float *c, int ldc)
 {
 #if defined(FRUGL_GEMM_BLAS)
+#if defined(FRUGL_CBLAS_ONE_THREAD)
+    frugl_cblas_one_thread();
+#endif
     cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else
@@ -1267,6 +1285,9 @@ static inline void frugl_bf16_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, 
                 for (jj = 0; jj < nb; jj++)
                     w[l * nb + jj] = frugl_gemm_b(g, l * g->ldb + j0 + jj);
         }
+#if defined(FRUGL_CBLAS_ONE_THREAD)
+        frugl_cblas_one_thread();
+#endif
         cblas_sgemm(CblasRowMajor, g->ta ? CblasTrans : CblasNoTrans,
                     g->tb ? CblasTrans : CblasNoTrans, g->m, (int)nb, g->k, g->alpha, g->a,
                     g->lda, w, g->tb ? g->k : (int)nb, g->beta, g->c + j0, g->ldc);
