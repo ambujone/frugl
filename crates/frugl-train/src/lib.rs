@@ -604,7 +604,8 @@ pub struct Log {
     pub step: u64,
     pub loss: f64,
     /// The tokens that the step read, with padding, or for data in columns
-    /// the rows.
+    /// the rows. 0 for a GRPO step that skipped the training because every
+    /// group tied.
     pub tokens: usize,
     /// The evaluation loss, or for GRPO the mean reward on the evaluation
     /// prompts.

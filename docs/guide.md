@@ -2406,6 +2406,10 @@ After 50 steps it answers in one line, right or wrong:
 98 + 70 = 178.
 ```
 
+The rewards of the Linux server are from frugl 0.5.12, which still moved the model
+in steps whose groups all tie. Versions after 0.5.13 keep it as it is in those
+steps, so a run with seed 0 gives other rewards after the first of them.
+
 For a task of your own, `frugl new MODEL --grpo` writes the program.
 Write prompts to `train.jsonl` and `val.jsonl` in the format of
 [`frugl sample --prompts`](#many-replies-to-a-file-of-prompts), with
