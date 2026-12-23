@@ -24,11 +24,10 @@
 //! runs one seed of every op again. After a change of the cases,
 //! `FRUGL_BLESS=1` computes the stored values again.
 //!
-//! At a tie `max` and `min` give half of the gradient to each operand, as in
-//! PyTorch. A reduction to the maximum gives it all to the first of the
-//! largest values and the script does the same. The inputs leave out points
-//! without a derivative where frugl has a value of its own: `sqrt` at 0,
-//! whose slope it takes as 0, a division by 0, a power with a variable
+//! At a tie `max` and `min` give half of the gradient to each operand and a
+//! reduction to the maximum shares it evenly, as in PyTorch. The inputs leave
+//! out points without a derivative where frugl has a value of its own: `sqrt`
+//! at 0, whose slope it takes as 0, a division by 0, a power with a variable
 //! exponent at a base of 0 or less and a reduction of only NaN.
 
 use frugl_autodiff::{hvp, vjp};
@@ -331,7 +330,7 @@ impl Gen {
                         .map(|k| s[k])
                         .collect();
                 }
-                let range = self.rng.of(&[any, Round(-0.5, 0.5)]);
+                let range = self.rng.of(&[any, Round(-0.5, 0.5), Logits(-2.0, 2.0)]);
                 self.input("x", &s, range);
                 let keep = if keep { ", keep" } else { "" };
                 self.node("y", kind, &format!("%x, axes={}{keep}", list(&axes)), &to);

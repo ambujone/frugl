@@ -346,7 +346,7 @@ fn reductions() {
 }
 
 #[test]
-fn reduce_max_ties_go_to_the_first_index() {
+fn reduce_max_shares_the_gradient_of_a_tie() {
     let src = graph(
         &[("x", "f32[2,2,3]")],
         "%m = reduce_max(%x, axes=[2]) : f32[2,2]\n%y = reduce_max(%x, axes=[1,2], keep) : f32[2,1,1]",
@@ -364,11 +364,13 @@ fn reduce_max_ties_go_to_the_first_index() {
     let vals = eval_nodes(&g, &env).unwrap();
     assert_eq!(
         vals[grads[0].index()].to_f64(),
-        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
+        [0.0, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.5]
     );
     assert_eq!(
         vals[grads[1].index()].to_f64(),
-        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        [
+            0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0.0, 0.25
+        ]
     );
 }
 

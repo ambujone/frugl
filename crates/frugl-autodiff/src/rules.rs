@@ -7,6 +7,7 @@
 //! step of a dropout never do.
 
 use crate::emit::Emit;
+use crate::gather::cast;
 use frugl_ir::{BinaryOp, DType, Node, NodeId, Op, ReduceOp, TensorType, UnaryOp};
 
 /// Whether argument `k` of `op` can carry a gradient (if it is float).
@@ -122,14 +123,11 @@ pub(crate) fn vjp(
             let xt = e.ty(a[0]);
             let kept = keep_type(&xt, axes);
             let dyk = if *keep { dy } else { e.reshape(dy, &kept) };
-            let dyb = e.broadcast(dyk, &xt);
             out[0] = Some(match op {
-                ReduceOp::Sum => dyb,
+                ReduceOp::Sum => e.broadcast(dyk, &xt),
                 ReduceOp::Max => {
                     let yk = if *keep { y } else { e.reshape(y, &kept) };
-                    let mask = first_max_mask(e, a[0], yk, axes);
-                    let zero = e.konst(0.0, &xt);
-                    e.select(mask, dyb, zero)
+                    share_of_max(e, a[0], yk, dyk, axes)
                 }
             });
         }
@@ -469,47 +467,21 @@ fn unbroadcast(e: &mut Emit, dy: NodeId, xt: &TensorType) -> NodeId {
     e.reshape(s, xt)
 }
 
-/// A bool mask over `x` that is true at the first index (in row-major order
-/// over `axes`) where `x` equals the reduced maximum `yk`, which has the
-/// reduced dims kept as 1.
-fn first_max_mask(e: &mut Emit, x: NodeId, yk: NodeId, axes: &[usize]) -> NodeId {
+/// `dy` shared evenly among the elements of `x` that equal the maximum `y`
+/// over `axes`, as in PyTorch. `y` and `dy` have the reduced dims kept as 1.
+fn share_of_max(e: &mut Emit, x: NodeId, y: NodeId, dy: NodeId, axes: &[usize]) -> NodeId {
     let xt = e.ty(x);
-    let yb = e.broadcast(yk, &xt);
+    let yb = e.broadcast(y, &xt);
     let hit = e.bin(BinaryOp::Eq, x, yb);
-    // Position within the reduced block, in f32 so it is exact up to 2^24
-    // whatever the dtype of x.
-    let pt = TensorType::new(DType::F32, xt.shape.clone());
-    let mut pos = None;
-    let mut stride = 1usize;
-    for &k in axes.iter().rev() {
-        let io = e.typed(Op::Iota { axis: k }, &[], &pt);
-        let term = if stride == 1 {
-            io
-        } else {
-            let s = e.konst(stride as f64, &pt);
-            e.mul(io, s)
-        };
-        pos = Some(match pos {
-            None => term,
-            Some(p) => e.add(p, term),
-        });
-        stride *= xt.shape[k];
-    }
-    // The first hit has the largest negated position. Rows without a hit
-    // (all NaN) reduce to -stride, which matches no position.
-    let npos = e.neg(pos.unwrap());
-    let none = e.konst(-(stride as f64), &pt);
-    let cand = e.select(hit, npos, none);
-    let first = e.op(
-        Op::Reduce {
-            op: ReduceOp::Max,
-            axes: axes.to_vec(),
-            keep: true,
-        },
-        &[cand],
-    );
-    let firstb = e.broadcast(first, &pt);
-    e.bin(BinaryOp::Eq, npos, firstb)
+    // In f32, which counts up to 2^24 exactly whatever the dtype of `x`.
+    let wide = xt.with_dtype(DType::F32);
+    let hit = e.typed(Op::Cast, &[hit], &wide);
+    let count = e.sum(hit, axes.to_vec(), true);
+    let dy = cast(e, dy, &keep_type(&wide, axes));
+    let share = e.div(dy, count);
+    let share = e.broadcast(share, &wide);
+    let d = e.mul(share, hit);
+    cast(e, d, &xt)
 }
 
 /// `y = M x` with the matrix `M` of `Op::DecayMul`. Each gradient is a scan

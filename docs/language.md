@@ -447,7 +447,8 @@ mean either.
 If one operand of `max` or `min` is NaN, the result is the other one, and
 -0 counts as less than +0. Every backend gives the same bits. Where the
 two operands are equal, each gets half of the gradient, as with
-`torch.maximum`. For a ReLU with the gradient 0 at 0, as `torch.relu` has,
+`torch.maximum`. With `axis` the largest values share it evenly, as with
+`torch.amax`. For a ReLU with the gradient 0 at 0, as `torch.relu` has,
 write `where(x > 0.0, x, 0.0)`.
 
 ### Joining tensors with `concat`
