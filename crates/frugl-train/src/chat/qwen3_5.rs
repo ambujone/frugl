@@ -93,10 +93,19 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
         if arguments.iter().any(|(k, _)| k == key) {
             return Err(format!("the parameter {key} comes twice"));
         }
-        arguments.push((
-            key.to_string(),
-            read_value(value, is_text(tools, name, key)),
-        ));
+        let property = property(tools, name, key);
+        // A value of an `enum` is the one that is written so.
+        let known = match property.as_ref().and_then(|p| p.get("enum")) {
+            Some(Json::Arr(list)) => {
+                (list.iter()).find(|v| [true, false].iter().any(|&json| written(v, json) == value))
+            }
+            _ => None,
+        };
+        let read = match known {
+            Some(v) => v.clone(),
+            None => read_value(value, is_text(property.as_ref())),
+        };
+        arguments.push((key.to_string(), read));
         rest = after.trim_start();
     }
     Ok(ToolCall {
@@ -105,19 +114,24 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
     })
 }
 
-/// Whether the parameter `key` of the function `name` takes text: its type
-/// is `string`, or `tools` do not give it one.
-fn is_text(tools: &[String], name: &str, key: &str) -> bool {
-    let typed = tools.iter().find_map(|t| {
+/// The schema that `tools` give the parameter `key` of the function `name`.
+fn property(tools: &[String], name: &str, key: &str) -> Option<Json> {
+    tools.iter().find_map(|t| {
         let tool = Json::parse(t.as_bytes()).ok()?;
         let f = tool.get("function").unwrap_or(&tool);
         if f.get("name")?.as_str()? != name {
             return None;
         }
         let p = f.get("parameters")?.get("properties")?.get(key)?;
-        Some(p.get("type")?.as_str().is_some_and(|t| t != "string"))
-    });
-    !typed.unwrap_or(false)
+        Some(p.clone())
+    })
+}
+
+/// Whether a parameter of the schema `property` takes text: its type is
+/// `string`, or it has none.
+fn is_text(property: Option<&Json>) -> bool {
+    let kind = property.and_then(|p| p.get("type")).and_then(Json::as_str);
+    kind.is_none_or(|t| t == "string")
 }
 
 fn read_value(value: &str, text: bool) -> Json {
@@ -176,6 +190,14 @@ mod tests {
             call("<function=g>\n<parameter=n>\n5\n</parameter>\n</function>"),
             Ok(r#"{"n": "5"}"#.into())
         );
+        // A value of an `enum` has the type that it has there.
+        let level =
+            r#"{"name": "h", "parameters": {"properties": {"level": {"enum": [1, "2", null]}}}}"#;
+        for (value, want) in [("1", "1"), ("2", "\"2\""), ("None", "null"), ("3", "\"3\"")] {
+            let text = format!("<function=h><parameter=level>\n{value}\n</parameter></function>");
+            let got = read_call(&text, &[level.into()]).map(|c| c.arguments);
+            assert_eq!(got, Ok(format!("{{\"level\": {want}}}")));
+        }
         for (text, err) in [
             ("{\"name\": \"f\"}", "no <function=NAME>"),
             ("<function=f>\n", "no </function>"),
