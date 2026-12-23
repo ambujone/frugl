@@ -16,7 +16,8 @@
 //! rank and scale in `adapter_config.json`, so a file saved under that
 //! name gets the other one next to it. PEFT finds the modules by name, so
 //! after a run that started from a multimodal model the names are those of
-//! its text model in the whole model. Either names load with either model.
+//! its text model in the whole model. Either names load with either model,
+//! and so do LoRA params under the program's own names.
 
 use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, write_values};
 use crate::hf::{text_name, whole_name};
@@ -360,8 +361,14 @@ impl Trainer {
                 t.name = format!("{PEFT_PREFIX}{module}");
             }
         }
-        let params = self.named_params(&mut st, &self.learned_tensors(false));
-        let params = params.map_err(|e| {
+        // frugl up to 0.5.13 gave LoRA params the program's own names where
+        // it found no PEFT names for them, as next to a reference model.
+        let peft = st.tensors.iter().any(|t| t.name.starts_with(PEFT_PREFIX));
+        let tensors = match peft {
+            true => self.learned_tensors(false),
+            false => self.own_tensors(),
+        };
+        let params = self.named_params(&mut st, &tensors).map_err(|e| {
             at(format!(
                 "{e}. Load the file with the program that trained it: {ONLY}"
             ))

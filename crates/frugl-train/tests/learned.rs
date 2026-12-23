@@ -377,6 +377,40 @@ fn an_adapter_gets_its_config() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// frugl 0.5.13 saved the LoRA params of some programs under the program's
+/// own names. Such a file loads as the one with PEFT's names does.
+#[test]
+fn lora_params_under_their_own_names_load() {
+    let src = program(CONFIGS[2], 2, "q,v");
+    let dir = temp_dir("ownnames");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::F32);
+    let file = dir.join("learned.safetensors");
+    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+    let learned = t.learned(&file, Some(&mut from)).unwrap();
+    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+    let params = t.checkpoint(env, 0).unwrap().params;
+    t.write_learned(&params, &learned, &file).unwrap();
+    let st = SafeTensors::open(&file).unwrap();
+    assert!((st.tensors.iter()).all(|t| t.name.starts_with("base_model.model.")));
+
+    let old = dir.join("old.safetensors");
+    let base = st.meta("frugl.base").unwrap();
+    let lora: Vec<_> = (params.iter())
+        .filter(|p| p.name.contains("_lora_"))
+        .map(|p| frugl_train::safetensors::Out {
+            name: p.name.clone(),
+            shape: p.shape.clone(),
+            data: Box::new(move || p.data.to_f32()),
+        })
+        .collect();
+    assert_eq!(lora.len(), 4);
+    let mut out = std::fs::File::create(&old).unwrap();
+    frugl_train::safetensors::write(&mut out, &[("frugl.base", base)], &lora).unwrap();
+    assert_eq!(t.load_from(&old).unwrap(), t.load_from(&file).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A name, shape and values of a tensor.
 type Tensor = (String, Vec<usize>, Vec<f32>);
 
