@@ -580,7 +580,9 @@ mod tests {
                     1 => Choice::Named("trip".into()),
                     _ => Choice::Required,
                 };
+                // The schema is that of a reply without a call.
                 let shape = Shape {
+                    schema: (seed % 8 > 3).then(|| order.clone()),
                     choice: choice.clone(),
                     ..Shape::default()
                 };

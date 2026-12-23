@@ -170,7 +170,9 @@ impl Automaton {
     ) -> Result<Option<Automaton>, String> {
         let mut a = Automaton::default();
         let start = a.state();
-        if let Some(schema) = &shape.schema {
+        // A reply that has to call a tool has no content.
+        let content = tools.is_empty() || shape.choice == Choice::Auto;
+        if let Some(schema) = shape.schema.as_ref().filter(|_| content) {
             small(schema)?;
             let end = a.value(start, schema, &Within::new(schema, Unknown::Refuse))?;
             a.states[end as usize].ends = true;

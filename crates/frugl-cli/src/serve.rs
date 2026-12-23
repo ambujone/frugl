@@ -1102,8 +1102,8 @@ fn prepare<'m>(
             Ok(new) => guide = new.map(|g| g.or_last(kept.guide.clone())),
             Err(e) => {
                 let param = match r.shape.schema {
-                    Some(_) => "response_format",
-                    None => "tools",
+                    Some(_) if r.shape.choice == Choice::Auto => "response_format",
+                    _ => "tools",
                 };
                 return refuse(ApiError::new(400, e).param(param));
             }
@@ -2672,7 +2672,12 @@ mod tests {
             "{out}"
         );
 
-        // What frugl cannot keep to is refused.
+        // What frugl cannot keep to is refused. The schema is not that of a call.
+        let none = body(&format!("{format}, {tools}, {choice}"))
+            .replace(r#""name": "f"}}"#, r#""name": "g"}}"#);
+        let out = answer_with(&model, &mut context, &mut read, &none, "No.");
+        assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+        assert!(out.contains(r#""param":"tools""#), "{out}");
         let long = format.replace(r#""type": "string""#, r#""type": "string", "maxLength": 3"#);
         let out = answer_with(&model, &mut context, &mut read, &body(&long), "No.");
         assert!(out.starts_with("HTTP/1.1 400"), "{out}");
