@@ -726,7 +726,9 @@ conversations, one on each line as `{"messages": [{"role": "user",
 "content": "..."}, ...]}`, with the roles `system`, `user` and
 `assistant`. Every conversation needs at least one assistant message.
 `frugl train --tokenizer` writes them as tokens with the chat template of
-the instruct model's tokenizer. A program cannot mix these kinds of
+the instruct model's tokenizer. A `.jsonl` file of preference pairs, each
+with a chosen and a rejected reply, gives each pair two rows of a batch for
+[DPO](guide.md#training-on-preferences-dpo). A program cannot mix these kinds of
 files. The first source is the one trained on. Every source must use the
 same `B` and `T`. Each source may also have a `data` line of its own:
 
@@ -779,7 +781,9 @@ scope in it:
   same window moved one token ahead, so `batch.tgt[b, i]` is the token
   that follows `batch.idx[b, i]`. A training step draws `B` windows at
   random positions. With `lines` and conversations each row is one example
-  and each example is used once before any comes again.
+  and each example is used once before any comes again. With preference
+  pairs row `2i` holds the conversation with the chosen reply and row
+  `2i + 1` the one with the rejected reply, so `B` is even.
 - `batch.mask` is `f32[B, T]`, 1 where a target counts in the loss and 0
   where it does not. `tokens` of a `.txt` or a `.bin` file counts every
   target. With `lines` only the answers count. With conversations,
@@ -1003,8 +1007,7 @@ Data and training:
 - `tokens` and `lines` are the only data sources and a batch has only the
   fields [above](#the-train-block). The target is always the next token, so a
   label is text that the model learns to write, as the answer in `lines` or a
-  reply. There are no number targets, no pairs of a better and a worse reply and
-  no fields of your own.
+  reply. There are no number targets and no fields of your own.
 - No training on pictures. frugl only runs a program that reads them.
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](guide.md#fine-tuning-on-conversations).
