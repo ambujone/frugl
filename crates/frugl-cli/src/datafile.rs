@@ -93,8 +93,14 @@ pub fn shared_system<'a>(chats: impl IntoIterator<Item = &'a [Message]>) -> Opti
 }
 
 /// The records of the CSV `text`: the line each starts on, its cells, and
-/// whether it ends inside quotes. Empty lines are left out.
+/// whether it ends inside quotes. Empty lines are left out and so is a first
+/// line such as `sep=;`, which tells Excel the separator.
 pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, bool)> {
+    let first = text.split(['\r', '\n']).next().unwrap_or("");
+    let text = match first.strip_prefix("sep=") {
+        Some(s) if s.chars().count() == 1 => &text[first.len()..],
+        _ => text,
+    };
     let mut chars = text.chars().peekable();
     let mut line = 1;
     std::iter::from_fn(move || {
@@ -121,6 +127,11 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
                     }
                     '\n' if !quoted => break,
                     '\r' if !quoted && chars.peek() == Some(&'\n') => {}
+                    // The line end of Excel's CSV (Macintosh).
+                    '\r' if !quoted => {
+                        line += 1;
+                        break;
+                    }
                     c if c == sep && !quoted => {
                         cells.push(std::mem::take(&mut cell));
                         had = false;
