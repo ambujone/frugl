@@ -1223,9 +1223,12 @@ fn messages_of(v: Option<&Json>, what: &str) -> Result<Vec<Message>, String> {
 /// `{"input": {"messages": [...]}, "preferred_output": [...],
 /// "non_preferred_output": [...]}`, or TRL's, `{"chosen": [...],
 /// "rejected": [...]}`. In TRL's, `chosen` and `rejected` are whole
-/// conversations, or only the replies when a `prompt` list of messages
-/// comes before them. Each conversation must end with a reply to learn. An
-/// error starts with `:` and the line it is on.
+/// conversations, or only the replies after a `prompt`. A `prompt` is a
+/// list of messages or a string, the user's message. After a string,
+/// `chosen` and `rejected` may also be the texts of the replies, and a
+/// whole conversation must start with the prompt. Each conversation must
+/// end with a reply to learn. An error starts with `:` and the line it is
+/// on.
 pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
     let mut out = Vec::new();
     for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
@@ -1251,19 +1254,41 @@ pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
             }
             None => {
                 let start = match v.get("prompt") {
+                    None => Ok(Vec::new()),
                     Some(p @ Json::Arr(_)) => messages_of(Some(p), "prompt"),
-                    _ => Ok(Vec::new()),
+                    Some(Json::Str(p)) => Ok(vec![Message::new(Role::User, p)]),
+                    Some(_) => Err("`prompt` is neither a string nor a list of messages".into()),
                 };
                 (start, v.get("tools"), ["chosen", "rejected"])
             }
         };
         let start = start.map_err(err)?;
         let tools = tools.map_or(Ok(Vec::new()), tools_of).map_err(err)?;
+        let prompt_text = matches!(v.get("prompt"), Some(Json::Str(_)));
         for key in keys {
-            let mut messages = messages_of(v.get(key), key).map_err(err)?;
-            // TRL's lists hold the whole conversation unless a prompt list
-            // came first. A `prompt` string then repeats its first message.
-            if !start.is_empty() || key.ends_with("output") {
+            let mut messages = match v.get(key) {
+                // TRL's standard format: the text of the reply.
+                Some(Json::Str(reply)) if !start.is_empty() => {
+                    vec![Message::new(Role::Assistant, reply)]
+                }
+                Some(Json::Str(_)) => {
+                    return Err(err(format!(
+                        "`{key}` is text and needs a `prompt` before it"
+                    )));
+                }
+                list => messages_of(list, key).map_err(err)?,
+            };
+            // A `prompt` string comes before replies alone. A list that
+            // starts with the question holds the whole conversation, so
+            // its first message must be the same as the prompt.
+            let whole = messages.first().is_some_and(|m| m.role != Role::Assistant);
+            if prompt_text && whole && messages[0].content != start[0].content {
+                return Err(err(format!(
+                    "`prompt` is not the first message of `{key}`. Give `{key}` the replies \
+                     alone or the whole conversation that starts with the prompt"
+                )));
+            }
+            if key.ends_with("output") || !whole && !start.is_empty() {
                 messages.splice(0..0, start.iter().cloned());
             }
             if messages.last().map(|m| m.role) != Some(Role::Assistant) {
@@ -2491,12 +2516,14 @@ mod tests {
             String::new(),
             format!(r#"{{"prompt": "2+2?", "chosen": [{user}, {good}], "rejected": [{user}, {bad}]}}"#),
             format!(r#"{{"prompt": [{user}], "chosen": [{good}], "rejected": [{bad}]}}"#),
+            r#"{"prompt": "2+2?", "chosen": "4", "rejected": "5"}"#.into(),
+            format!(r#"{{"prompt": "2+2?", "chosen": [{good}], "rejected": [{bad}]}}"#),
         ]
         .join("\n");
         let pairs = parse_pairs(text.as_bytes()).unwrap();
-        assert_eq!(pairs.len(), 6);
+        assert_eq!(pairs.len(), 10);
         for (i, c) in pairs.iter().enumerate() {
-            assert_eq!(c.line, [1, 3, 4][i / 2]);
+            assert_eq!(c.line, [1, 3, 4, 5, 6][i / 2]);
             assert_eq!(c.messages.len(), 2);
             assert_eq!(
                 (c.messages[0].role, &c.messages[0].content[..]),
@@ -2521,6 +2548,21 @@ mod tests {
                 .starts_with(":1: expected a preference pair")
         );
         assert_eq!(bad("\n".into()), ": no preference pairs");
+        assert_eq!(
+            bad(r#"{"prompt": 7, "chosen": "4", "rejected": "5"}"#.into()),
+            ":1: `prompt` is neither a string nor a list of messages"
+        );
+        assert_eq!(
+            bad(r#"{"chosen": "4", "rejected": "5"}"#.into()),
+            ":1: `chosen` is text and needs a `prompt` before it"
+        );
+        let (other, five) = (r#"{"role": "user", "content": "3+3?"}"#, reply("5"));
+        assert!(
+            bad(format!(
+                r#"{{"prompt": "2+2?", "chosen": [{other}, {good}], "rejected": [{five}]}}"#
+            ))
+            .starts_with(":1: `prompt` is not the first message of `chosen`."),
+        );
     }
 
     #[test]
@@ -2618,6 +2660,39 @@ mod tests {
             c.tokenize(&tk, &t, 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())
         );
+    }
+
+    /// A preference pair is kept or left out as a whole: a pair whose
+    /// chosen reply is cut stays a pair with its line named once, and a
+    /// pair with one half that has no reply in its first T + 1 tokens is
+    /// left out with its other half.
+    #[test]
+    fn a_pair_that_is_half_cut_stays_a_pair() {
+        let tk = tokenizer(false, &[]);
+        let t = Template::ChatMl { system: None };
+        let chat = |line: usize, question: &str, reply: &str| Conversation {
+            line,
+            messages: vec![
+                Message::new(Role::User, question),
+                Message::new(Role::Assistant, reply),
+            ],
+            tools: Vec::new(),
+        };
+        // The reply starts at token 20 and a row has T + 1 = 23 tokens:
+        // `abcdef` is cut, `a` is not.
+        let long = "q".repeat(10);
+        let pairs = vec![
+            chat(1, "q", "abcdef"),
+            chat(1, "q", "a"),
+            chat(2, &long, "a"),
+            chat(2, "q", "a"),
+        ];
+        let mut c = Chats::pairs("p.jsonl".into(), pairs);
+        c.tokenize(&tk, &t, 22, 300).unwrap();
+        // Line 2 is cut too, as a conversation left out is.
+        assert_eq!((&c.cut[..], &c.dropped[..]), (&[1, 2][..], &[2][..]));
+        assert_eq!(c.rows.len(), 2);
+        assert_eq!(c.rows.counts(), (23 + 23, 3 + 2));
     }
 
     /// The mask of a batch leaves out a reply of weight 0, also in a line as
