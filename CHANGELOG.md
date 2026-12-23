@@ -4,6 +4,9 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Training a model with `conv2d`, such as one that learns from photos, takes less time a step on a Linux CPU.
+- Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
+
 ## 0.5.13 (2026-12-23)
 
 Write a CNN or your own optimizer such as Muon in a frugl program, train on preference pairs, score your model on multiple-choice benchmarks and build a web page whose model learns in the browser. Training starts sooner on a CPU and `frugl train --sealed` lets an agent improve your model by your rules.
