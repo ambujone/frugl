@@ -1256,11 +1256,24 @@ impl Encoder<'_> {
         // split into words. The marked pieces span these bytes. A piece
         // ends where the text up to its end would end, since a `▁` that
         // SentencePiece puts before a text belongs to the piece after it.
+        // An unknown token spells its own name and not the characters that
+        // it stands for, so only the tokens themselves give that length. One
+        // for characters on both sides of a border counts for the first piece.
+        let unknown = match self.tokens.bpe.as_ref().map(|b| &b.alphabet) {
+            Some(Alphabet::Chars(c)) => c.unk.is_some_and(|(id, _)| tokens.contains(&id)),
+            _ => false,
+        };
+        let len = |&k: &u32| self.tokens.tokens[k as usize].len();
         let mut spans = Vec::new();
         let (mut at, mut from) = (0, 0);
         for (p, marked) in pieces {
             at += p.len();
-            let to = self.spelled(&text[..at]);
+            let to = match unknown {
+                true => (self.encode(&text[..at]).unwrap_or_default().iter())
+                    .map(len)
+                    .sum(),
+                false => self.spelled(&text[..at]),
+            };
             if *marked {
                 spans.push(from..to);
             }
@@ -1268,8 +1281,8 @@ impl Encoder<'_> {
         }
         let mut end = 0;
         let marks = (tokens.iter())
-            .map(|&k| {
-                end += self.tokens.tokens[k as usize].len();
+            .map(|k| {
+                end += len(k);
                 spans.iter().any(|s| s.start < end && end <= s.end)
             })
             .collect();
@@ -3279,10 +3292,18 @@ mod tests {
     #[test]
     fn marks_sentencepiece_tokens_by_the_piece_they_end_in() {
         let golden = golden();
-        for form in ["llama2", "normalized", "metaspace", "split"] {
+        for form in [
+            "llama2",
+            "normalized",
+            "metaspace",
+            "split",
+            "unk",
+            "unfused",
+        ] {
             let tk = llama2(&golden, form);
             let enc = tk.encoder();
             for (before, reply) in [
+                ("caf\u{1f917}\u{1f917}", " \u{1f917} d</s>"),
                 ("a b", " c d</s>"),
                 ("Hi</s>", "Hello world</s>"),
                 ("x\n", "  \u{e9} \u{1f917}</s>"),
