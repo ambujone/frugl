@@ -165,12 +165,8 @@ pub(crate) fn vjp(
         Op::PutAlongAxis { .. } => {
             return Err("no VJP rule for put_along_axis".into());
         }
-        Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
-            return Err(format!(
-                "no VJP rule for {}: second derivatives are not supported",
-                n.op.name()
-            ));
-        }
+        Op::SoftmaxBwd => softmax_bwd(e, a[0], a[1], dy, want, &mut out),
+        Op::SoftmaxXentBwd { classes } => xent_bwd(e, *classes, a, dy, want, &mut out),
         Op::Param(_)
         | Op::State(_)
         | Op::Input(_)
@@ -321,6 +317,83 @@ fn binary(
         }
         BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
         }
+    }
+}
+
+/// The gradients of `p * (d - sum(p * d))` for the cotangent `u`. The op is
+/// symmetric in `d` and `u`, so the one of `d` is the same op on `u`. `p`
+/// counts as free here: the softmax that made it has its own rule.
+fn softmax_bwd(
+    e: &mut Emit,
+    p: NodeId,
+    d: NodeId,
+    u: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    if want[0] {
+        let ty = e.ty(p);
+        let row_dot = |e: &mut Emit, x| {
+            let s = dot(e, x, p);
+            let s = e.reshape(s, &keep_type(&ty, &[ty.rank() - 1]));
+            e.broadcast(s, &ty)
+        };
+        let dp = row_dot(e, d);
+        let up = row_dot(e, u);
+        let centered = e.sub(d, dp);
+        let l = e.mul(u, centered);
+        let r = e.mul(d, up);
+        out[0] = Some(e.sub(l, r));
+    }
+    if want[1] {
+        out[1] = Some(e.op(Op::SoftmaxBwd, &[p, u]));
+    }
+}
+
+/// The gradients of `(softmax(x) - onehot(t)) * d` over the first `classes`
+/// columns for the cotangent `u`. The one hot part is constant in `x`, which
+/// leaves the gradient of the softmax, and the op is linear in `d`.
+fn xent_bwd(
+    e: &mut Emit,
+    classes: usize,
+    args: &[NodeId],
+    u: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    let &[x, t, d] = args else {
+        unreachable!("softmax_xent_bwd has 3 args")
+    };
+    if want[0] {
+        let ty = e.ty(x);
+        let last = ty.rank() - 1;
+        let start = vec![0; last + 1];
+        let mut end = ty.shape.clone();
+        end[last] = classes;
+        let part = ty.with_shape(&end[..]);
+        let columns = |e: &mut Emit, x| match part == ty {
+            true => x,
+            false => {
+                let (start, end) = (start.clone(), end.clone());
+                e.op(Op::Slice { start, end }, &[x])
+            }
+        };
+        let x = columns(e, x);
+        let u = columns(e, u);
+        let p = e.op(Op::Softmax, &[x]);
+        let g = e.op(Op::SoftmaxBwd, &[p, u]);
+        let d = e.reshape(d, &keep_type(&part, &[last]));
+        let d = e.broadcast(d, &part);
+        let g = e.mul(g, d);
+        out[0] = Some(match part == ty {
+            true => g,
+            false => e.typed(Op::Pad { start }, &[g], &ty),
+        });
+    }
+    if want[2] {
+        let one = e.konst_like(1.0, d);
+        let g = e.op(Op::SoftmaxXentBwd { classes }, &[x, t, one]);
+        out[2] = Some(dot(e, g, u));
     }
 }
 
