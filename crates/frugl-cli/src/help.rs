@@ -470,10 +470,9 @@ options for serve:
   --rows N                     answer up to N requests at once, each in
                                a row of the model with its own KV cache,
                                as many as fit in the memory above
-                               (default: 8 on a GPU, 1 on the CPU,
-                               always 1 with --backend interp). A
-                               request that comes when no other runs
-                               runs alone, as with 1
+                               (default: 1, and always 1 with --backend
+                               interp). A request that comes when no
+                               other runs runs alone, as with 1
   --stop-with-stdin            stop when stdin closes, for a program that
                                starts frugl serve and must not leave it
                                behind
