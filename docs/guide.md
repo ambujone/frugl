@@ -2785,8 +2785,11 @@ frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gg
 
 frugl and llama.cpp then write the likeliest reply of up to 40 tokens to the
 same prompts. llama.cpp uses the chat template and the tokenizer in the file
-and its own settings. If all is well the last line is `51 of 51 replies match`.
-If not, the export ends with an error. It names the first token that differs
+and its own settings. If all is well the export prints
+`51 of 51 replies match`. When two tokens are about as likely, rounding can pick
+the other one. The file is good then too and the export prints two lines, such as
+`50 of 51 replies match` and `1 more: where they part two tokens are about as
+likely, so rounding decides`. If a reply differs otherwise, the export ends with an error. It names the first token that differs
 and the likely cause: an extra start token, another chat template, other
 merges, a repetition penalty, RoPE scaling or the weights.
 
@@ -2806,9 +2809,8 @@ and two swapped merges.
 
 Things to know:
 
-- Two tokens can be about as likely. frugl computes in f32 and the file holds
-  f16, so rounding can pick the other one. Such a reply is counted on a line of
-  its own and is no error.
+- frugl computes in f32 and the file holds f16. That is where the rounding
+  comes from.
 - frugl asks llama.cpp for replies without thinking and with the date in
   Llama 3's template, as `frugl chat` writes them. On its own `llama-server`
   lets Qwen3 think and gives Llama 3.2 today's date.
@@ -2817,7 +2819,7 @@ Things to know:
 - Prompts with the kind of text that your users write, such as their language
   or code, find merges in another order.
 - The export writes the GGUF file first. Then it gives `llama-server` up to
-  10 minutes to load the model.
+  10 minutes to load the model and 10 for each reply.
 
 Without `--gguf`, `frugl export` writes a folder that `frugl chat` and
 transformers load. When the file holds only the model's tensors under
