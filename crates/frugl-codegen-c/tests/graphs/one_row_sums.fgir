@@ -1,0 +1,10 @@
+// One row whose sums are long enough to run several outputs at the same
+// time: the loops over the heads and the tokens run as one loop of 256,
+// which is the one that the thread pool splits, in blocks of outputs.
+input x: f32[1,4,64,600]
+
+%x = input(x) : f32[1,4,64,600]
+%q = mul(%x, %x) : f32[1,4,64,600] loc("row/square")
+%s = reduce_sum(%q, axes=[3]) : f32[1,4,64] loc("row/sum")
+
+output s = %s
