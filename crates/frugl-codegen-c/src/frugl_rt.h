@@ -854,6 +854,20 @@ static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, cons
             }
 #if defined(FRUGL_GEMM_KERNEL)
     FRUGL_GEMM_KERNEL(kc, ap, bp, acc);
+#elif defined(__GNUC__) && defined(__x86_64__) && defined(__linux__) && !defined(__CUDACC__)
+    {
+        /* GCC makes vectors of the loops below only from -O3 on. Other
+           targets keep those loops until this one is timed there. */
+        typedef float row __attribute__((vector_size(FRUGL_NR * sizeof(float))));
+        row sum[FRUGL_MR], b;
+        memcpy(sum, acc, sizeof sum);
+        for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR) {
+            memcpy(&b, bp, sizeof b);
+            FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
+                sum[r] = sum[r] + ap[r] * b;
+        }
+        memcpy(acc, sum, sizeof sum);
+    }
 #else
     for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR)
         FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
