@@ -1881,22 +1881,54 @@ static inline void frugl_direct_x(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int
     frugl_conv_give(g, slot);
 }
 
-/* Copies the filters w class by class, each class as frugl_direct_x reads it. */
-static inline void frugl_direct_pack(const frugl_conv *g, const float *w, float *to)
+/* Packs blocks [lo, hi) of FRUGL_WIDE filters from g->b into g->out for
+ * frugl_direct_y. */
+static inline void frugl_pack_y(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
+    const frugl_conv *g = (const frugl_conv *)args;
+    ptrdiff_t k = (ptrdiff_t)g->c * g->kh * g->kw, o, wide;
+    (void)status;
+    for (o = lo * FRUGL_WIDE; o < frugl_min(g->o, hi * FRUGL_WIDE); o += FRUGL_WIDE) {
+        ptrdiff_t chans = frugl_conv_chans(g->o, o, FRUGL_WIDE, &wide);
+        frugl_conv_block(g->b + o * k, k, chans, k, wide, g->out + o * k);
+    }
+}
+
+/* Packs blocks [lo, hi) of FRUGL_WIDE channels of the filters from g->b into
+ * g->out class by class, each class as frugl_direct_x reads it. */
+static inline void frugl_pack_x(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_conv *g = (const frugl_conv *)args;
     int s = g->stride, p0, q0, p, q;
     ptrdiff_t c, i, o, wide;
+    float *all = g->out;
+    (void)status;
     for (p0 = 0; p0 < s && p0 < g->h; p0++)
-        for (q0 = 0; q0 < s && q0 < g->w; q0++)
-            for (c = 0; c < g->c; c += FRUGL_WIDE) {
+        for (q0 = 0; q0 < s && q0 < g->w; q0++) {
+            ptrdiff_t kh = p0 < g->kh ? (g->kh - p0 + s - 1) / s : 0;
+            ptrdiff_t kw = q0 < g->kw ? (g->kw - q0 + s - 1) / s : 0;
+            for (c = lo * FRUGL_WIDE; c < frugl_min(g->c, hi * FRUGL_WIDE); c += FRUGL_WIDE) {
                 ptrdiff_t chans = frugl_conv_chans(g->c, c, FRUGL_WIDE, &wide);
+                float *to = all + c * g->o * kh * kw;
                 for (o = 0; o < g->o; o++)
                     for (p = p0; p < g->kh; p += s)
-                        for (q = q0; q < g->kw; q += s)
+                        for (q = q0; q < g->kw; q += s) {
+                            const float *f = g->b + ((o * g->c + c) * g->kh + p) * g->kw + q;
                             for (i = 0; i < wide; i++)
-                                *to++ = i < chans ? w[(((o * g->c + c + i) * g->kh) + p) * g->kw + q]
-                                                  : 0.0f;
+                                *to++ = i < chans ? f[i * g->kh * g->kw] : 0.0f;
+                        }
             }
+            all += (g->c + FRUGL_LANES - 1) / FRUGL_LANES * FRUGL_LANES * g->o * kh * kw;
+        }
+}
+
+/* Packs the filters f of g into `room`. Few are not worth waking the pool. */
+static inline void frugl_conv_fill(frugl_pool *pool, frugl_rows_fn fn, frugl_conv g, const float *f,
+                                   float *room, ptrdiff_t chans)
+{
+    ptrdiff_t floats = (ptrdiff_t)g.o * g.c * g.kh * g.kw;
+    g.b = f, g.out = room;
+    frugl_conv_run(floats < 65536 ? NULL : pool, fn, &g, (chans + FRUGL_WIDE - 1) / FRUGL_WIDE);
 }
 
 /* Items [lo, hi) of the gradient of w, each a part of the elements of a block of
@@ -1962,11 +1994,7 @@ static inline void frugl_conv2d(frugl_pool *pool, int n, int o, int c, int kh, i
 {
     frugl_conv g = frugl_conv_init(n, o, c, kh, kw, h, w, stride, f, x, y);
 #if defined(FRUGL_CONV_DIRECT)
-    ptrdiff_t k = (ptrdiff_t)c * kh * kw, i, wide;
-    for (i = 0; i < o; i += FRUGL_WIDE) {
-        ptrdiff_t chans = frugl_conv_chans(o, i, FRUGL_WIDE, &wide);
-        frugl_conv_block(f + i * k, k, chans, k, wide, room + i * k);
-    }
+    frugl_conv_fill(pool, frugl_pack_y, g, f, room, o);
     g.a = room;
     frugl_conv_run(pool, frugl_direct_y, &g,
                    ((ptrdiff_t)n * g.oh * g.ow + FRUGL_TILE - 1) / FRUGL_TILE);
@@ -1991,7 +2019,7 @@ static inline void frugl_conv2d_input(frugl_pool *pool, int n, int o, int c, int
         ptrdiff_t plane = frugl_conv_band(&g, FRUGL_CONV_ROOM, &top, &left, &cols, &band);
         if (plane <= FRUGL_CONV_MOST &&
             frugl_conv_rooms(pool, &g, plane > FRUGL_CONV_ROOM ? plane : FRUGL_CONV_ROOM)) {
-            frugl_direct_pack(&g, f, room);
+            frugl_conv_fill(pool, frugl_pack_x, g, f, room, c);
             frugl_conv_run(pool, frugl_direct_x, &g, n * g.parts);
             free(g.room);
             return;
