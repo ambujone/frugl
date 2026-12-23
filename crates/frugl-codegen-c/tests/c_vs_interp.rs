@@ -1357,8 +1357,9 @@ fn thread_count_does_not_change_results() {
 
 /// A step split over several files, each compiled on its own with the
 /// strictest warnings, runs its parallel kernels on one shared pool and
-/// gives the same bytes as the step in one file. Its files also compile
-/// with some kernels left to another file, as on Metal.
+/// gives the same bytes as the step in one file. So does one whose parts
+/// call the GEMMs of one more file instead of each compiling its own. Its
+/// files also compile with some kernels left to another file, as on Metal.
 #[test]
 fn split_step_matches_one_file() {
     if !have_cc() {
@@ -1379,6 +1380,9 @@ fn split_step_matches_one_file() {
     let gpu = emit_external(&p, &layout, &opts(Some(8 << 10)), &external)
         .unwrap()
         .files;
+    let mut shared = parts.clone();
+    let (name, text) = frugl_codegen_c::GEMM_FILE;
+    shared.push((name.to_string(), text.to_string()));
     let sources = |files: &[(String, String)]| -> Vec<String> {
         let names = files.iter().map(|f| f.0.clone());
         names.filter(|f| f.ends_with(".c")).collect()
@@ -1393,14 +1397,19 @@ fn split_step_matches_one_file() {
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-split", std::process::id()));
     let _slot = slot();
     let mut dumps = Vec::new();
-    for (exe, files) in [("one", &one), ("parts", &parts), ("gpu", &gpu)] {
+    for (exe, files) in [
+        ("one", &one),
+        ("parts", &parts),
+        ("shared", &shared),
+        ("gpu", &gpu),
+    ] {
         let at = dir.join(exe);
         std::fs::create_dir_all(&at).unwrap();
         for (file, text) in files {
             std::fs::write(at.join(file), text).unwrap();
         }
         std::fs::write(at.join("feed.bin"), &feed).unwrap();
-        let flags = [
+        let mut flags = vec![
             "-std=c99",
             "-Wall",
             "-Wextra",
@@ -1409,10 +1418,13 @@ fn split_step_matches_one_file() {
             "-O2",
             "-DFRUGL_GEMM_PORTABLE",
         ];
+        if exe == "shared" {
+            flags.push(frugl_codegen_c::GEMM_EXTERN_FLAG);
+        }
         for file in sources(files) {
             run(Command::new(frugl_codegen_c::CC)
                 .current_dir(&at)
-                .args(flags)
+                .args(&flags)
                 .args(["-c", &file, "-o", &format!("{file}.o")]));
         }
         // Nothing defines split_external.
@@ -1426,6 +1438,7 @@ fn split_step_matches_one_file() {
         dumps.push(dump_of(&at, exe, steps, Some(4)));
     }
     assert!(dumps[0] == dumps[1], "the split step gives other results");
+    assert!(dumps[0] == dumps[2], "shared GEMMs give other results");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

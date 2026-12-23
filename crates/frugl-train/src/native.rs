@@ -36,7 +36,7 @@ use crate::{
     Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
-use frugl_codegen_c::{CC, GemmLib, Options, emit};
+use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
@@ -1889,6 +1889,12 @@ fn sources<'a>(
             }
         }
     }
+    // Every part of a CPU step would compile the GEMMs that its kernels
+    // call, which takes longer than the kernels of a small part. One file
+    // defines them for all parts.
+    if device == Device::Cpu {
+        files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
+    }
     let (gemm_compile, gemm_link) = gemm_flags;
     let cc = if device == Device::Cuda {
         Compiler {
@@ -1905,6 +1911,9 @@ fn sources<'a>(
             compile.extend(vector_flags(cfg!(windows)));
         }
         compile.extend(gemm_compile.iter().map(String::as_str));
+        if device == Device::Cpu {
+            compile.push(GEMM_EXTERN_FLAG);
+        }
         let mut link = vec!["-shared"];
         link.extend(gemm_link.iter().map(String::as_str));
         if device == Device::Metal {

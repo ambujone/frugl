@@ -18,6 +18,11 @@
  *                        outer loop, and large portable GEMMs their tiles
  *                        of C, over a thread pool (link with -pthread where
  *                        needed).
+ *   FRUGL_GEMM_EXTERN    only declare the GEMMs, which another file of the
+ *                        program defines: one that defines
+ *                        FRUGL_GEMM_DEFINE before it includes this header
+ *                        and is compiled with the same options. The files
+ *                        of a model then do not each compile the GEMMs.
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread
@@ -634,6 +639,36 @@ static inline double frugl_rng_normal(frugl_rng *r)
     return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
 }
 
+#if defined(FRUGL_GEMM_EXTERN) && !defined(FRUGL_GEMM_DEFINE)
+FRUGL_HIDDEN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                              int lda, const float *b, int ldb, float beta, float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                    float alpha, const float *a, int lda, const float *b,
+                                    int ldb, float beta, float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
+                                   const float *a, int lda, const uint16_t *b, int ldb,
+                                   float beta, float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                         float alpha, const float *a, int lda,
+                                         const uint16_t *b, int ldb, float beta, float *c,
+                                         int ldc);
+FRUGL_HIDDEN void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, float alpha,
+                                const float *a, int lda, const uint8_t *b, const uint16_t *s,
+                                int ldb, float beta, float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, int m, int n,
+                                      int k, float alpha, const float *a, int lda,
+                                      const uint8_t *b, const uint16_t *s, int ldb, float beta,
+                                      float *c, int ldc);
+#else
+/* The GEMMs that kernels call are functions of each file that includes
+ * this header, or with FRUGL_GEMM_DEFINE those of the whole program, which
+ * a library of it does not export. */
+#if defined(FRUGL_GEMM_DEFINE)
+#define FRUGL_GEMM_FN FRUGL_HIDDEN
+#else
+#define FRUGL_GEMM_FN static inline
+#endif
+
 /* Portable GEMM: C = alpha * op(A) * op(B) + beta * C, row-major.
  *
  * C is split into tiles of up to FRUGL_MC x FRUGL_NC and a pool splits
@@ -846,7 +881,7 @@ static inline ptrdiff_t frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, in
     return g->tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
 }
 
-static inline void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
+FRUGL_GEMM_FN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
                                const float *a, int lda, const float *b, int ldb, float beta,
                                float *c, int ldc)
 {
@@ -882,7 +917,7 @@ static inline void frugl_cblas_rows(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, i
 /* frugl_sgemm with the tiles of C split over the pool's threads. Accelerate
  * runs its own threads. Another library gets one block of rows of C per
  * thread, each in one call. */
-static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                      float alpha, const float *a, int lda, const float *b,
                                      int ldb, float beta, float *c, int ldc)
 {
@@ -1073,7 +1108,7 @@ static inline ptrdiff_t frugl_bf16_init(frugl_gemm *g, frugl_rows_fn *fn, int ta
 #endif
 }
 
-static inline void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
+FRUGL_GEMM_FN void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
                                     const float *a, int lda, const uint16_t *b, int ldb,
                                     float beta, float *c, int ldc)
 {
@@ -1101,7 +1136,7 @@ static inline void frugl_narrow_split(frugl_pool *pool, frugl_gemm *g, frugl_row
 }
 
 /* frugl_sgemm_bf16 with its blocks split over the pool's threads. */
-static inline void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+FRUGL_GEMM_FN void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                           float alpha, const float *a, int lda,
                                           const uint16_t *b, int ldb, float beta, float *c,
                                           int ldc)
@@ -1129,7 +1164,7 @@ static inline ptrdiff_t frugl_q_init(frugl_gemm *g, frugl_rows_fn *fn, int q4, i
     return count;
 }
 
-static inline void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, float alpha,
+FRUGL_GEMM_FN void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, float alpha,
                                  const float *a, int lda, const uint8_t *b, const uint16_t *s,
                                  int ldb, float beta, float *c, int ldc)
 {
@@ -1140,7 +1175,7 @@ static inline void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, fl
     fn((uint8_t *)&g, 0, count, &g.status);
 }
 
-static inline void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, int m, int n,
+FRUGL_GEMM_FN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, int m, int n,
                                        int k, float alpha, const float *a, int lda,
                                        const uint8_t *b, const uint16_t *s, int ldb, float beta,
                                        float *c, int ldc)
@@ -1151,6 +1186,7 @@ static inline void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb,
         frugl_q_init(&g, &fn, q4, ta, tb, m, n, k, alpha, a, lda, b, s, ldb, beta, c, ldc);
     frugl_narrow_split(pool, &g, fn, count);
 }
+#endif
 
 /* Moves the file `from` to `to` and replaces a file that is there. rename
  * does that on POSIX systems but fails on Windows. Returns 0 on success. */
