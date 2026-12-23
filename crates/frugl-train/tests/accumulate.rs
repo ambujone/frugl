@@ -142,11 +142,6 @@ fn uneven() -> Batch {
 /// interpreter and C give the same bits.
 #[test]
 fn every_target_weighs_the_same() {
-    let batch = uneven();
-    let o = RunOptions {
-        batch: Some(&batch),
-        ..RunOptions::new(5, 3)
-    };
     for (loss, clipped) in [
         // A mask of the program itself: no spaces.
         (
@@ -161,26 +156,77 @@ fn every_target_weighs_the_same() {
             false,
         ),
     ] {
-        let loss = loss.replace("EACH", EACH);
-        let clip = if clipped { "clip_grad_norm 0.1;" } else { "" };
-        let edits = [(LOSS, loss.as_str())];
-        let four = format!("accumulate 4; {clip}");
-        let (big, small) = (trainer(12, clip, &edits), trainer(3, &four, &edits));
-        let wide = gap(&interp::<f64>(&big, &o).1, &interp::<f64>(&small, &o).1);
-        println!("losses differ by {:e}, params by {:e}", wide[0], wide[1]);
-        assert!(wide[0] < 1e-13 && wide[1] < 1e-12, "{loss}: {wide:?}");
-        if !have_cc() {
-            eprintln!("C part skipped, no `cc` found");
-            continue;
-        }
-        let (logs, run) = interp::<f32>(&small, &o);
-        let c = small.build_c(&portable()).unwrap();
-        let mut native = Vec::new();
-        let c_run = (small.run_c(&c, o.clone(), |l| native.push(l.clone()))).unwrap();
-        assert_eq!(native, logs);
-        assert_eq!(c_run.env.params, run.env.params);
-        assert_eq!(c_run.env.states, run.env.states);
+        trains_like_one_batch(loss, clipped, &uneven());
     }
+}
+
+/// [`uneven`] with no target that counts in the second batch of 3 rows.
+fn one_empty() -> Batch {
+    let mut batch = uneven();
+    batch.mask.as_mut().unwrap()[3 * 8..6 * 8].fill(0.0);
+    batch
+}
+
+/// `max(sum(batch.mask), 1.0)` guards a batch in which no target counts. Such a
+/// batch adds nothing to the step. If no batch has a target, the loss is 0, as
+/// that of one large batch is.
+#[test]
+fn a_guarded_sum_weighs_like_the_sum() {
+    for d in ["max(sum(batch.mask), 1.0)", "max(1.0, sum(batch.mask))"] {
+        let loss = format!("sum(EACH * batch.mask) / {d};");
+        for batch in [uneven(), one_empty()] {
+            trains_like_one_batch(&loss, false, &batch);
+        }
+    }
+    let mut none = uneven();
+    none.mask.as_mut().unwrap().fill(0.0);
+    let loss = "sum(EACH * batch.mask) / max(sum(batch.mask), 1.0);";
+    let losses = trains_like_one_batch(loss, false, &none);
+    assert_eq!(losses, [0.0; 5]);
+}
+
+/// `mean(X * batch.mask) / mean(batch.mask)` is the mean over the targets that
+/// count too.
+#[test]
+fn the_mean_of_a_mask_weighs_like_the_sum() {
+    let loss = "mean(EACH * batch.mask) / mean(batch.mask);";
+    let losses = trains_like_one_batch(loss, false, &uneven());
+    let sums = "sum(EACH * batch.mask) / sum(batch.mask);";
+    let of_sums = trains_like_one_batch(sums, false, &uneven());
+    let close = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-13;
+    assert!(losses.iter().zip(&of_sums).all(close));
+}
+
+/// Checks that 5 steps on 4 batches of 3 rows end at the losses and params of 5
+/// steps on the same rows as one batch, in f64, and that C has the bits of the
+/// interpreter. Returns the losses.
+fn trains_like_one_batch(loss: &str, clipped: bool, batch: &Batch) -> Vec<f64> {
+    let o = RunOptions {
+        batch: Some(batch),
+        ..RunOptions::new(5, 3)
+    };
+    let loss = loss.replace("EACH", EACH);
+    let clip = if clipped { "clip_grad_norm 0.1;" } else { "" };
+    let edits = [(LOSS, loss.as_str())];
+    let four = format!("accumulate 4; {clip}");
+    let (big, small) = (trainer(12, clip, &edits), trainer(3, &four, &edits));
+    let run = interp::<f64>(&small, &o).1;
+    let losses = run.losses.clone();
+    let wide = gap(&interp::<f64>(&big, &o).1, &run);
+    println!("losses differ by {:e}, params by {:e}", wide[0], wide[1]);
+    assert!(wide[0] < 1e-13 && wide[1] < 1e-12, "{loss}: {wide:?}");
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return losses;
+    }
+    let (logs, run) = interp::<f32>(&small, &o);
+    let c = small.build_c(&portable()).unwrap();
+    let mut native = Vec::new();
+    let c_run = (small.run_c(&c, o.clone(), |l| native.push(l.clone()))).unwrap();
+    assert_eq!(native, logs);
+    assert_eq!(c_run.env.params, run.env.params);
+    assert_eq!(c_run.env.states, run.env.states);
+    losses
 }
 
 /// A term without a divisor is weighed by the targets of its batch like the
@@ -249,6 +295,12 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
         "sum(batch.mask - 1.0)",
         "sum(where(batch.tgt == 0, -1.0, 1.0))",
         "max(batch.mask)",
+        // These are not in proportion to the targets.
+        "max(sum(batch.mask), 2.0)",
+        "max(mean(batch.mask), 1.0)",
+        "max(sum(batch.adv), 1.0)",
+        "mean(batch.adv)",
+        "(sum(batch.mask) / -2.0)",
     ] {
         for loss in [
             format!("sum({EACH} * batch.mask) / {d};"),
@@ -260,8 +312,9 @@ fn only_the_sum_of_a_mask_weighs_a_batch() {
             assert_eq!(
                 e,
                 "cannot build the training step: with `accumulate`, the only number of the batch \
-                 that the loss can divide by is the sum of a mask. Divide by `sum(batch.mask)` or \
-                 by a constant such as `(B * T)`"
+                 that the loss can divide by is how many targets a mask counts. Divide by \
+                 `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, `mean(batch.mask)` or a constant \
+                 such as `(B * T)`"
             );
         }
     }
