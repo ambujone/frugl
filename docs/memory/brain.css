@@ -19,7 +19,7 @@ button, input { font: inherit; } p, ul { margin: 0; padding: 0; } ul { list-styl
 /* Every part has its own place with a fixed height so that nothing jumps when a text changes. */
 .text { position: absolute; z-index: 1; isolation: isolate; inset: 0 0 var(--bar); padding: 8px var(--side) 0; display: flex; flex-direction: column; pointer-events: none; } .text :is(button, input) { pointer-events: auto; } .text > * { flex: none; }
 /* A calm ground for the words. The numbers shine through a little. */
-.text::before { content: ""; position: absolute; z-index: -1; inset: auto 0 calc(-1 * var(--bar)); height: calc(var(--big-slot) + var(--slot) + var(--live) + var(--row) + var(--third) + var(--bar) + 56px); background: linear-gradient(transparent, rgb(6 8 12 / 0.84) 72px); }
+.text::before { content: ""; position: absolute; z-index: -1; inset: auto 0 calc(-1 * var(--bar)); height: calc(var(--big-slot) + var(--slot) + var(--live) + var(--row) + var(--third) + var(--see, 0px) + var(--bar) + 56px); background: linear-gradient(transparent, rgb(6 8 12 / 0.84) 72px); }
 .top { height: 56px; margin-bottom: auto; display: grid; place-content: center; text-wrap: balance; }
 .big { height: var(--big-slot); display: grid; place-content: center; font-size: min(88px, calc((100vw - 32px) / var(--letters, 5) / 0.56)); line-height: 1; font-weight: 780; letter-spacing: -0.03em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* A title ends right above the next line. More lines grow upwards into the free place. */
@@ -34,6 +34,8 @@ button, input { font: inherit; } p, ul { margin: 0; padding: 0; } ul { list-styl
 .third { display: block; height: var(--third); margin: 0 auto; padding: 0 16px; border: 0; background: none; color: var(--gray); font-weight: 550; text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1px; cursor: pointer; } .third.away { display: block; visibility: hidden; }
 /* After the game the way to the lie is a real button. */
 .ends { --third: 72px; } .ends .second { border-color: var(--gray); } .ends .third { width: 100%; max-width: 420px; height: calc(var(--third) - 12px); margin-top: 8px; margin-bottom: 4px; padding: 0 8px; border: 2px solid var(--gold); border-radius: 30px; background: var(--ground); color: var(--white); font-weight: 650; line-height: 22px; text-decoration: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; } .ends .third:active { scale: 0.97; } .ends small { display: block; color: var(--gold); font-size: var(--small); font-weight: 550; line-height: 20px; }
+/* The way to the code stands below them. */
+.see { display: none; flex: none; width: 100%; max-width: 420px; height: 48px; min-height: 48px; margin: 0 auto 8px; } .won { --see: 56px; } .won .see { display: block; }
 form { display: flex; gap: 8px; max-width: 420px; margin: 0 auto; } form input { flex: 1.4; min-width: 0; height: 56px; padding: 0 20px; border: 2px solid var(--edge); border-radius: 28px; background: #10161f; color: var(--white); }
 
 /* The line about what it still knows stands above the lights. */
@@ -68,6 +70,8 @@ main { max-width: 640px; margin: 0 auto; padding: 48px var(--side) 64px; } h2 { 
   .line { place-content: center start; margin: 0; } .text .live { place-content: start; padding-top: 8px; line-height: 28px; } .lights, .meter, .row, form { margin: 0; max-width: 480px; } .lights { grid-template-columns: repeat(5, 1fr); line-height: 36px; justify-items: start; } .meter { height: 64px; } .go, form input { min-height: 64px; height: 64px; border-radius: 32px; font-size: 22px; } .shot, .core { height: 64px; border-radius: 32px; font-size: 24px; }
   .third { align-self: start; margin: 0; padding: 8px 0 0; font-size: 22px; } .ends { --third: 88px; } .ends .third { max-width: 480px; margin: 12px 0 0; height: 72px; border-radius: 36px; line-height: 28px; } .ends small { line-height: 24px; } .line.joke { font-size: 40px; line-height: 48px; } .code { inset: 0 40vw var(--bar) 0; padding-left: 48px; } main { --medium: 20px; font-size: 20px; line-height: 32px; }
 }
+@media (min-width: 900px) and (min-aspect-ratio: 11/10) { .see { max-width: 480px; height: 64px; min-height: 64px; margin: 4px 0 0; } .won { --see: 68px; } }
+@media (max-height: 719px) and (min-aspect-ratio: 11/10) { .won .top { display: none; } }
 /* A small window on a computer or a tablet on its side: three lines fit into the place for the line. */
 @media (min-width: 900px) and (max-width: 1199px) and (min-height: 500px) and (min-aspect-ratio: 11/10) { :root { --medium: 22px; } body { line-height: 26px; } }
 /* A phone on its side. */
@@ -75,7 +79,7 @@ main { max-width: 640px; margin: 0 auto; padding: 48px var(--side) 64px; } h2 { 
   :root { --medium: 18px; --small: 15px; --big-slot: 72px; --slot: 48px; --live: 40px; --row: 48px; --third: 40px; --bar: 40px; --air: 8px; } body { line-height: 24px; }
   #stage { min-height: 320px; } .text { left: 52vw; right: 16px; } .top { height: 48px; } .text .live { padding: 0; line-height: 20px; }
   .big { font-size: min(64px, calc(42vw / var(--letters, 5) / 0.56)); } .big.title { font-size: max(24px, min(30px, calc(900px / var(--letters)))); } .big.raw { font-size: min(32px, calc(42vw / var(--letters) / 0.56)); } .lights { line-height: 24px; } .meter { height: 48px; }
-  .go, form input { min-height: 48px; height: 48px; font-size: 18px; } .third { padding: 0; font-size: 18px; } .ends { --third: 52px; } .ends .third { height: 44px; margin: 8px 0 0; border-radius: 22px; } .ends small { display: none; } .line.joke { font-size: 24px; line-height: 32px; } .shot, .core { height: 48px; font-size: 18px; } .code { inset: 0 48vw var(--bar) 0; }
+  .go, form input { min-height: 48px; height: 48px; font-size: 18px; } .third { padding: 0; font-size: 18px; } .ends { --third: 52px; } .ends .third { height: 44px; margin: 8px 0 0; border-radius: 22px; } .ends small { display: none; } .see { min-height: 44px; height: 44px; margin: 0; } .line.joke { font-size: 24px; line-height: 32px; } .shot, .core { height: 48px; font-size: 18px; } .code { inset: 0 48vw var(--bar) 0; }
 }
 @media (max-height: 499px) and (min-aspect-ratio: 5/4) and (max-width: 779px) { .go { padding: 0 8px; font-size: 16px; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }
