@@ -3252,6 +3252,9 @@ fn train_with_a_reward_runs_grpo() {
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let prompts = "{\"prompt\": \"ping\", \"id\": 1}\n{\"prompt\": \"salt\"}\n";
     std::fs::write(path("prompts.jsonl"), prompts).unwrap();
+    // Two evaluations of these take the first and the third.
+    let held = "{\"prompt\": \"ping\"}\n{\"prompt\": \"ping\"}\n{\"prompt\": \"salt\"}\n{\"prompt\": \"sea\"}\n";
+    std::fs::write(path("held.jsonl"), held).unwrap();
     // The reward of the first reply is the length of the request line, so
     // it changes with the reply. It counts bytes, as dash does, and not
     // characters, as bash does in a UTF-8 locale.
@@ -3281,7 +3284,7 @@ fn train_with_a_reward_runs_grpo() {
         );
         src.replace(r#"Llama from "model.safetensors""#, "Llama")
             .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
-            .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+            .replace("\"val.jsonl\"", "\"held.jsonl\"")
             .replace("* batch.mask) / sum", "* batch.adv) / sum")
             .replace("AdamW(lr = 1e-5);", &clauses)
             .replace("every 50 on val batches 10", "every 2 on val batches 2")
@@ -3289,13 +3292,13 @@ fn train_with_a_reward_runs_grpo() {
     std::fs::write(path("grpo.frugl"), grpo("score.sh")).unwrap();
     std::fs::write(path("tie.frugl"), grpo("tie.sh")).unwrap();
     std::fs::write(path("split.frugl"), grpo("split.sh")).unwrap();
-    let train = |prog: &str, backend: &[&str]| {
+    let run = |prog: &str, more: &[&str]| {
         let (prog, tokenizer) = (path(prog), path("tokenizer.json"));
-        let args = [
-            &["train", &prog, "--tokenizer", &tokenizer, "--steps", "3"][..],
-            backend,
-        ];
-        let out = frugl(&args.concat());
+        let args = [&["train", &prog, "--tokenizer", &tokenizer][..], more];
+        frugl(&args.concat())
+    };
+    let train = |prog: &str, more: &[&str]| {
+        let out = run(prog, &[&["--steps", "3"], more].concat());
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(
             out.status.success(),
@@ -3318,6 +3321,19 @@ fn train_with_a_reward_runs_grpo() {
     assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
     let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
     assert_eq!(c, interp);
+    // A run that goes on after step 1 draws the prompts of steps 2 and 3,
+    // which with this seed are not those after a single draw.
+    let seed = ["--backend", "c", "--portable-gemm", "--seed", "4"];
+    let (_, whole) = train("grpo.frugl", &seed);
+    let ck = path("grpo.ck");
+    let first = [&seed[..], &["--steps", "1", "--save", &ck]].concat();
+    assert!(run("grpo.frugl", &first).status.success());
+    let rest = [&seed[..], &["--steps", "2", "--load", &ck]].concat();
+    let out = run("grpo.frugl", &rest);
+    let text_of = |v: &[u8]| String::from_utf8_lossy(v).to_string();
+    let rest = text_of(&out.stdout);
+    let want = whole[2..].join("\n");
+    assert!(rest.contains(&want), "{rest}{}", text_of(&out.stderr));
     // A run that had groups to train on says nothing about ties.
     assert!(!text.contains("every group of all"), "{text}");
     let (text, tie) = train("tie.frugl", &["--backend", "interp"]);
@@ -3348,6 +3364,12 @@ fn train_with_a_reward_runs_grpo() {
     assert!(tied.contains("at rewards from 0.0000 to 1.0000"), "{tied}");
     assert!(!tied.contains("0.5000"), "{tied}");
     assert!(text.contains("  0.5000  2 of 2 groups tied"), "{text}");
+    assert!(text.contains("  val reward 0.5000"), "{text}");
+    let one = grpo("tie.sh").replace("group 2", "group 1");
+    std::fs::write(path("one.frugl"), one).unwrap();
+    let err = text_of(&run("one.frugl", &["--steps", "1"]).stderr);
+    let want = "`sample group 1` needs batches of 1 rows, but B is 2";
+    assert!(err.contains(want), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
