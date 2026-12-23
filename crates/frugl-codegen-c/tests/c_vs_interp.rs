@@ -2240,6 +2240,83 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `sin` and `cos` of one value give the interpreter's bits with the flags
+/// of a step. Without `errno` a compiler may compute both with one call of
+/// `sincosf`: over NaN, infinities, zeros, tiny and huge values, random bit
+/// patterns and values around multiples of pi/2.
+#[test]
+fn sin_and_cos_of_one_value_have_the_interpreters_bits() {
+    if !have_cc() {
+        eprintln!("sin_cos: skipped, no `cc` found");
+        return;
+    }
+    let mut x: Vec<f32> = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0];
+    x.extend([1e-30, -1e-30, 1e-45, 1e30, -1e30, f32::MAX, 0.5, -0.5]);
+    let mut rng = Rng(0x0051_C050);
+    x.extend((0..4000).map(|_| f32::from_bits(rng.next() as u32)));
+    x.extend((0..4000).map(|i| -40.0 + 80.0 * i as f32 / 4000.0));
+    for k in 0..200 {
+        let bits = (k as f32 * std::f32::consts::FRAC_PI_2).to_bits();
+        x.extend((bits.saturating_sub(2)..=bits + 2).map(f32::from_bits));
+    }
+    let n = x.len();
+    let src = format!(
+        "input x: f32[{n}]\n\
+         %x = input(x) : f32[{n}]\n\
+         %s = sin(%x) : f32[{n}]\n\
+         %c = cos(%x) : f32[{n}]\n\
+         %both = add(%s, %c) : f32[{n}]\n\
+         output s = %s\noutput c = %c\noutput both = %both\n"
+    );
+    let g = text::parse(&src).unwrap();
+    let p = schedule(&g).unwrap();
+    let case = Case {
+        name: "sin_cos",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let feed = vec![x.iter().map(|&v| v as f64).collect::<Vec<f64>>()];
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let layout = frugl_plan::plan(&p).layout;
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-sin-cos", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut feed_bytes = Vec::new();
+    push_values(&mut feed_bytes, DType::F32, &feed[0]);
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed_bytes).unwrap();
+    let dump = {
+        let _slot = slot();
+        let gemm = GemmImpl::Portable;
+        build_and_dump_with(&dir, case.name, 1, 0, &[], &feed_path, gemm, &step_flags())
+    };
+    let got = parse_dump(&p, &dump, 1);
+    assert_eq!(got.len(), expect.len());
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        assert_eq!(c.len(), n);
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            assert!(
+                cb == rb || cv.is_nan() && rv.is_nan(),
+                "{what} of {:e}: C {cb:#010x} vs interpreter {rb:#010x}",
+                x[i]
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `exp` gives the interpreter's bits with the flags of a step: on NaN, infinities, zeros, the ends
 /// of its range, where the result overflows or becomes subnormal, on random
 /// bit patterns and on values spread over the range.
