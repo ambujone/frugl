@@ -72,8 +72,9 @@ const RUN: usize = 4096;
 /// them.
 ///
 /// If the output `loss` divides by how many targets of its batch count (see
-/// [`divisor`]), each gradient is first multiplied by that
-/// number and the sum is divided by the sum of these numbers. For a loss
+/// [`divisor`]), each gradient is first multiplied by that number and the sum
+/// is divided by the sum of these numbers. A constant that the divisor adds
+/// to the count is added to that sum once. For a loss
 /// `X / D` that is the gradient of the sum of every `X` over the sum of
 /// every `D`, the loss of one large batch. The output becomes that loss too
 /// (see [`LOSS_SUM`]).
@@ -115,15 +116,25 @@ pub(crate) fn gather(
         let out = e.g.outputs.iter().position(|x| x.name == loss);
         let out = out.expect("the loss has a gradient");
         let mut weights = None;
-        if let Some((d, least)) = divisor(e.g, e.g.outputs[out].node)? {
+        if let Some(t) = divisor(e.g, e.g.outputs[out].node)? {
             let value = e.g.outputs[out].node;
             let ty = e.ty(value);
-            let d = e.reshape(d, &TensorType::scalar(e.ty(d).dtype));
-            let d = cast(&mut e, d, &f32s);
+            let d = e.reshape(t.count, &TensorType::scalar(e.ty(t.count).dtype));
+            let mut d = cast(&mut e, d, &f32s);
             let mut total = sum(&mut e, "divisor", d)?;
-            if least > 0.0 {
-                let least = e.konst(least, &f32s);
+            if t.least > 0.0 {
+                let least = e.konst(t.least, &f32s);
                 total = e.bin(BinaryOp::Max, total, least);
+            }
+            if t.plus > 0.0 {
+                // The divisor of a batch adds the constant too, but a batch
+                // without a target still adds nothing.
+                let plus = e.konst(t.plus, &f32s);
+                total = e.add(total, plus);
+                let none = e.konst(0.0, &f32s);
+                let any = e.bin(BinaryOp::Gt, d, none);
+                let plus = e.select(any, plus, none);
+                d = e.add(d, plus);
             }
             let x = e.reshape(value, &TensorType::scalar(ty.dtype));
             let x = cast(&mut e, x, &f32s);
@@ -182,15 +193,28 @@ pub(crate) fn gather(
     Ok((ds, last))
 }
 
-/// The number of targets that weighs the batch, the sum of a mask, and the
-/// least value that the sum over all batches may have as a divisor, or 0. The
-/// first is `D` of a loss `X / D` where `D` is that sum, as `sum(batch.mask)`
-/// is, or stands for it (see [`targets`]). The loss may also be a sum of terms
-/// and have constant factors. `None` if no term divides by a number of the
-/// batch or if two terms divide by the sums of different masks. Any other
-/// number that depends on the batch but on no param or state is an error: it
-/// can be 0 or negative, so it is no weight for a batch.
-fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
+/// The number of targets that weighs a batch.
+#[derive(Clone, Copy)]
+struct Targets {
+    /// The sum of a mask.
+    count: NodeId,
+    /// The divisor is at least this, as in `max(count, 1.0)`, or 0.
+    least: f64,
+    /// What the divisor adds to the count, as in `count + 1e-8`.
+    plus: f64,
+    /// What the divisor divides the count by, as `mean` does.
+    over: f64,
+}
+
+/// The targets that weigh the batch: those of `D` in a loss `X / D` where `D`
+/// is the sum of a mask, as `sum(batch.mask)` is, or stands for it (see
+/// [`targets`]). The loss may also be a sum of terms and have constant factors.
+/// `None` if no term divides by a number of the batch or if two terms divide
+/// by the sums of different masks.
+///
+/// Any other number that depends on the batch but on no param or state is an
+/// error as a divisor: it can be 0 or negative, so it is no weight for a batch.
+fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     // Whether each node depends on an input and whether on a param or state.
     let mut reads: Vec<(bool, bool)> = Vec::with_capacity(g.nodes.len());
     for n in &g.nodes {
@@ -202,7 +226,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
         reads.push(all.fold(own, |x, y| (x.0 || y.0, x.1 || y.1)));
     }
     let constant = |x: NodeId| reads[x.index()] == (false, false);
-    let mut found: Vec<(NodeId, f64)> = Vec::new();
+    let mut found: Vec<Targets> = Vec::new();
     let mut terms = vec![loss];
     let mut seen = vec![false; g.nodes.len()];
     while let Some(x) = terms.pop() {
@@ -219,8 +243,9 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
                         None,
                         "with `accumulate`, the only number of the batch that the loss can \
                          divide by is how many targets a mask counts. Divide by \
-                         `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, `mean(batch.mask)` or \
-                         a constant such as `(B * T)`",
+                         `sum(batch.mask)`, `max(sum(batch.mask), 1.0)`, \
+                         `sum(batch.mask) + 1e-8`, `mean(batch.mask)` or a constant such as \
+                         `(B * T)`",
                     )
                 })?);
             }
@@ -231,36 +256,62 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
             _ => {}
         }
     }
-    let least = found.iter().fold(0.0, |x: f64, d| x.max(d.1));
-    let first = found.first().map(|d| d.0);
-    let first = first.filter(|&f| found.iter().all(|d| same(g, f, d.0)));
-    Ok(first.map(|f| (f, least)))
+    let Some(&first) = found.first() else {
+        return Ok(None);
+    };
+    if !found.iter().all(|t| same(g, first.count, t.count)) {
+        return Ok(None);
+    }
+    if found.iter().any(|t| t.plus != first.plus) {
+        return Err(AdError::new(
+            None,
+            "with `accumulate`, the terms of the loss that divide by the same count of targets \
+             must add the same constant to it",
+        ));
+    }
+    let least = found.iter().fold(0.0, |x: f64, t| x.max(t.least));
+    Ok(Some(Targets { least, ..first }))
 }
 
-/// The sum of a mask that the divisor `d` stands for and the least value that
-/// `d` allows it: the sum itself, `max(sum(m), c)` with a constant `c` of at
-/// most 1, or `mean(m)`, the sum divided by a constant. A batch with a target
-/// is divided by the same as without the `max`. One without a target has the
-/// weight 0, so that it adds nothing to the step.
-fn targets(g: &Graph, d: NodeId) -> Option<(NodeId, f64)> {
+/// The targets that the divisor `d` stands for: the sum of a mask, `mean(m)`,
+/// which is the sum divided by a constant, or `max(d, c)` or `d + c` of these.
+/// The constant is at most one target. A batch with a target is divided by the
+/// same as without the `max`. One without a target has the weight 0, so that
+/// it adds nothing to the step.
+fn targets(g: &Graph, d: NodeId) -> Option<Targets> {
     let node = g.node(d);
     let number = |x: NodeId| match g.node(x).op {
         Op::Const(c) => Some(c),
         _ => None,
     };
     match (&node.op, &node.args[..]) {
-        (Op::Binary(BinaryOp::Max), &[a, b]) => {
-            let (sum, least) = match number(a) {
+        (Op::Binary(op @ (BinaryOp::Max | BinaryOp::Add)), &[a, b]) => {
+            let (x, c) = match number(a) {
                 Some(c) => (b, c),
                 None => (a, number(b)?),
             };
-            (counts(g, sum) && least <= 1.0).then_some((sum, least))
+            let t = targets(g, x).filter(|t| t.least == 0.0 && t.plus == 0.0)?;
+            // In targets.
+            let c = c * t.over;
+            match op {
+                BinaryOp::Max => (c <= 1.0).then_some(Targets { least: c, ..t }),
+                _ => ((0.0..=1.0).contains(&c)).then_some(Targets { plus: c, ..t }),
+            }
         }
         (Op::Binary(BinaryOp::Div), &[a, b]) => {
-            (counts(g, a) && number(b)? > 0.0).then_some((a, 0.0))
+            let (t, c) = (targets(g, a)?, number(b)?);
+            (c > 0.0).then_some(Targets {
+                over: t.over * c,
+                ..t
+            })
         }
-        (Op::Reshape | Op::Cast, &[a]) => targets(g, a),
-        _ => counts(g, d).then_some((d, 0.0)),
+        (Op::Reshape | Op::Broadcast | Op::Cast, &[a]) => targets(g, a),
+        _ => counts(g, d).then_some(Targets {
+            count: d,
+            least: 0.0,
+            plus: 0.0,
+            over: 1.0,
+        }),
     }
 }
 
