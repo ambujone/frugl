@@ -678,6 +678,10 @@ impl<'a> Lowerer<'a> {
             BinOp::Le => BinaryOp::Le,
             BinOp::Gt => BinaryOp::Gt,
             BinOp::Ge => BinaryOp::Ge,
+            BinOp::Rem => {
+                let msg = "`%` takes compile-time integers such as a loop index, not a tensor";
+                return err(span, msg);
+            }
             BinOp::MatMul => unreachable!("matmul is lowered separately"),
         };
         self.elementwise(ir, op.symbol(), (a, sa), (b, sb), span)

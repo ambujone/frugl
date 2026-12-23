@@ -24,9 +24,9 @@ pub struct Token {
 }
 
 /// Punctuation, longest first so that `**` wins over `*`.
-const PUNCT: [&str; 25] = [
+const PUNCT: [&str; 26] = [
     "**", "..", "->", "==", "!=", "<=", ">=", "(", ")", "[", "]", "{", "}", ",", ";", ":", ".",
-    "=", "+", "-", "*", "/", "@", "<", ">",
+    "=", "+", "-", "*", "/", "%", "@", "<", ">",
 ];
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {

@@ -1,7 +1,7 @@
 //! Recursive descent parser for `.frugl` source.
 //!
 //! Expression precedence, loosest first: comparisons (not chained), `+ -`,
-//! `* / @`, `as`, unary `-`, `**` (right associative), then postfix calls,
+//! `* / % @`, `as`, unary `-`, `**` (right associative), then postfix calls,
 //! methods, fields and indexing.
 
 use crate::ast::*;
@@ -1037,6 +1037,7 @@ impl Parser {
             let op = match self.peek() {
                 Tok::Punct("*") => BinOp::Mul,
                 Tok::Punct("/") => BinOp::Div,
+                Tok::Punct("%") => BinOp::Rem,
                 Tok::Punct("@") => BinOp::MatMul,
                 _ => return Ok(e),
             };

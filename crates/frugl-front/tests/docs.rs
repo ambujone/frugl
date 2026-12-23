@@ -39,12 +39,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "No `and`, `or`, `not` or `%`.",
-        "h = x * (5 % 2);",
-        "h = x * (5 - 2 * 2);",
-    ),
-    (
-        LANGUAGE,
         "No `stack`.",
         "let s = stack(x, y, axis = 0);",
         "let s = concat(reshape(x, 1, 2, 4), reshape(y, 1, 2, 4), axis = 0);",

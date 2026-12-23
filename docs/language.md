@@ -154,6 +154,9 @@ indices, slice bounds and constants are compile-time numbers.
 
 - `+`, `-`, `*`, `/` and `**` work on numbers. Integer arithmetic stays
   integral and must be exact: `7 / 2` is an error, `7 / 2.0` is `3.5`.
+- `a % b` is the remainder of two integers. It has the sign of `b`, as in
+  Python, so `l % 4` is 0, 1, 2 or 3 for every `l`. To divide and round
+  down write `(a - a % b) / b`. `//` starts a comment.
 - The math builtins (`sqrt`, `exp`, `log` and the rest) fold numbers and
   give a float. `abs` of an integer stays an integer.
 - A dim or a loop bound must be an integer. `sqrt(16)` is the float `4.0`
@@ -371,7 +374,7 @@ Operators, from loosest to tightest:
 | --- | --- |
 | `==` `!=` `<` `<=` `>` `>=` | Give a `bool` tensor. They do not chain: `a < x < b` is an error. |
 | `+` `-` | |
-| `*` `/` `@` | `@` is matrix multiply. |
+| `*` `/` `%` `@` | `@` is matrix multiply. `%` takes integers. |
 | `as` | `x as f32`. |
 | unary `-` | |
 | `**` | Power, right associative. `-x ** 2` is `-(x ** 2)`. |
@@ -1213,7 +1216,7 @@ Data and training:
 Language:
 
 - No `if`, `while`, recursion or `+=`.
-- No `and`, `or`, `not` or `%`.
+- No `and`, `or` or `not`.
 - No integer arithmetic on tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.
