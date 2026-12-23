@@ -240,6 +240,15 @@ options for train:
                                at once. Needs --save FILE and prints how
                                to check the run. FILE.out gets all that it
                                prints (macOS and Linux)
+  --sealed RULES               train as the rules file fixes the data, the
+                               eval, the steps, the model size, the compute
+                               and the seed, and refuse a program or option
+                               that breaks one with an error that names the
+                               cheat. Proves that no chain of ops leads from
+                               the val data to a param or optimizer state,
+                               scores on the val file after the last step and
+                               prints a `sealed result` line with a hash.
+                               See examples/research
   --log FILE                   write a JSON line to FILE after each step,
                                with its `step` and `loss`, the held-out
                                loss `val` if the step was evaluated (else
