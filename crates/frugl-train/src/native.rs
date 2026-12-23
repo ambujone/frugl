@@ -5,7 +5,7 @@
 //! library with the system `cc`, which is then loaded. [`Trainer::build_metal`]
 //! does the same with the step's kernels on the GPU of a Mac, and
 //! [`Trainer::build_native`] with [`Device::Cuda`] on an NVIDIA GPU, where
-//! `nvcc` compiles the library. With a cache
+//! `nvcc`, or NVRTC and `cc`, compile the library. With a cache
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
@@ -27,6 +27,7 @@ use crate::encoder::Values;
 use crate::kernels::Pieces;
 use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
+use crate::nvrtc::Nvrtc;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
@@ -165,46 +166,86 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
 }
 
 /// Checks that this machine can build and run the steps of
-/// [`Device::Cuda`]: it needs `nvcc` from the CUDA toolkit on the `PATH`,
-/// the NVIDIA driver and a CUDA GPU.
+/// [`Device::Cuda`]: it needs a CUDA GPU, the NVIDIA driver and either
+/// `nvcc` from the CUDA toolkit on the `PATH` or NVIDIA's Python packages of
+/// NVRTC and cuBLAS.
 pub fn check_cuda() -> Result<(), String> {
-    if cfg!(windows) {
-        return Err(
-            "CUDA runs only in WSL 2 on Windows for now. The guide shows how to install \
-                    frugl there"
-                .into(),
-        );
+    cuda_tools().map(|_| ())
+}
+
+/// What compiles the kernels of [`Device::Cuda`], for a message.
+pub fn cuda_compiler() -> &'static str {
+    match cuda_tools() {
+        Ok(Some(_)) => "NVRTC",
+        _ => "nvcc",
     }
-    let nvcc = Command::new("nvcc").arg("--version").output();
-    if !nvcc.is_ok_and(|o| o.status.success()) {
-        return Err(
-            "CUDA needs an NVIDIA GPU and the CUDA toolkit, and `nvcc` was not found on the PATH"
-                .into(),
-        );
+}
+
+/// The libraries that build a CUDA step without the toolkit, or `None` if
+/// there is `nvcc`. Looks once, since it runs `nvcc` or Python.
+fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
+    static TOOLS: OnceLock<Result<Option<Nvrtc>, String>> = OnceLock::new();
+    let find = || {
+        if cfg!(windows) {
+            return Err(
+                "CUDA runs only in WSL 2 on Windows for now. The guide shows how to install \
+                        frugl there"
+                    .into(),
+            );
+        }
+        let (driver, gpu) = cuda_gpu()?;
+        let nvcc = Command::new("nvcc").arg("--version").output();
+        if nvcc.is_ok_and(|o| o.status.success()) {
+            return Ok(None);
+        }
+        Nvrtc::find(driver, gpu).map(Some)
+    };
+    match TOOLS.get_or_init(find) {
+        Ok(tools) => Ok(tools.as_ref()),
+        Err(e) => Err(e.clone()),
     }
+}
+
+/// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, and
+/// the compute capability of the first GPU, such as 75 for 7.5.
+fn cuda_gpu() -> Result<(c_int, c_int), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
     let h = unsafe { sys::open(Path::new("libcuda.so.1")) }
-        .map_err(|e| format!("cannot load the NVIDIA driver: {e}"))?;
+        .map_err(|e| format!("CUDA needs an NVIDIA GPU and the NVIDIA driver: {e}"))?;
     let sym = |name| {
         // SAFETY: the driver is open and nothing closes it.
         unsafe { sys::symbol(h, name) }.map_err(|e| format!("the NVIDIA driver has no CUDA: {e}"))
     };
-    let (init, count) = (sym(c"cuInit")?, sym(c"cuDeviceGetCount")?);
-    // SAFETY: this is the type that cuda.h declares.
-    let init: unsafe extern "C" fn(u32) -> c_int = unsafe { std::mem::transmute(init) };
-    // SAFETY: as for `init`.
-    let count: unsafe extern "C" fn(*mut c_int) -> c_int = unsafe { std::mem::transmute(count) };
-    let mut gpus = 0;
-    // SAFETY: the flags of cuInit must be 0.
-    let e = match unsafe { init(0) } {
-        // SAFETY: CUDA is initialized and writes one int.
-        0 => unsafe { count(&mut gpus) },
-        e => e,
+    type Init = unsafe extern "C" fn(u32) -> c_int;
+    type Get = unsafe extern "C" fn(*mut c_int) -> c_int;
+    type Device = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
+    type Attribute = unsafe extern "C" fn(*mut c_int, c_int, c_int) -> c_int;
+    // The numbers of the two attributes in cuda.h.
+    const MAJOR: c_int = 75;
+    const MINOR: c_int = 76;
+    let (mut gpus, mut version, mut dev, mut major, mut minor) = (0, 0, 0, 0, 0);
+    // SAFETY: the types are those that cuda.h declares for these names, where
+    // a CUdevice is an int. The flags of cuInit must be 0. Each call gets
+    // pointers to live locals and runs only after those before it succeeded.
+    let e = unsafe {
+        let init: Init = std::mem::transmute(sym(c"cuInit")?);
+        let count: Get = std::mem::transmute(sym(c"cuDeviceGetCount")?);
+        let driver: Get = std::mem::transmute(sym(c"cuDriverGetVersion")?);
+        let device: Device = std::mem::transmute(sym(c"cuDeviceGet")?);
+        let attribute: Attribute = std::mem::transmute(sym(c"cuDeviceGetAttribute")?);
+        let or = |e: c_int, next: &mut dyn FnMut() -> c_int| if e == 0 { next() } else { e };
+        let e = or(init(0), &mut || count(&mut gpus));
+        if e == 0 && gpus == 0 {
+            return Err("the NVIDIA driver finds no CUDA GPU".into());
+        }
+        let e = or(e, &mut || driver(&mut version));
+        let e = or(e, &mut || device(&mut dev, 0));
+        let e = or(e, &mut || attribute(&mut major, MAJOR, dev));
+        or(e, &mut || attribute(&mut minor, MINOR, dev))
     };
-    match (e, gpus) {
-        (0, 1..) => Ok(()),
-        (0, _) => Err("the NVIDIA driver finds no CUDA GPU".into()),
+    match e {
+        0 => Ok((version, major * 10 + minor)),
         _ => Err(format!(
             "the NVIDIA driver finds no CUDA GPU (CUDA error {e})"
         )),
@@ -271,7 +312,8 @@ pub enum Device {
     Cpu,
     /// On the GPU of a Mac, with Metal.
     Metal,
-    /// On an NVIDIA GPU, with CUDA. `nvcc` compiles the step.
+    /// On an NVIDIA GPU, with CUDA. `nvcc` compiles the step, or NVRTC and
+    /// `cc` if there is no `nvcc`.
     Cuda,
     /// The CUDA step compiled as C, which runs the threads of every kernel
     /// one after another on the CPU. It tests the CUDA backend on a machine
@@ -2029,7 +2071,7 @@ fn load<'p>(
         .and_then(GemmLib::remembered);
     if let (Some(gemm_lib), Some(dir)) = (remembered, &opts.cache) {
         let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
-        let key = sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags)?.key;
+        let key = sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, None)?.key;
         let path = kept(dir, key);
         if path.exists()
             && let Ok(mut lib) = Library::open(&path)
@@ -2049,8 +2091,12 @@ fn load<'p>(
         found
     };
     let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
+    let nvrtc = match device {
+        Device::Cuda => cuda_tools()?,
+        _ => None,
+    };
     let Sources { files, mut cc, key } =
-        sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags)?;
+        sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, nvrtc)?;
     let kept = opts.cache.as_ref().map(|d| kept(d, key));
     // One that does not load compiles again: an update of cuBLAS or of a CBLAS
     // library can remove the file that it links to.
@@ -2065,14 +2111,14 @@ fn load<'p>(
         None => {
             compiling();
             let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
-                if !cc.halves || e.starts_with(NOT_LOADED) {
+                if !matches!(cc.halves, Some(Halves::Nvcc)) || e.starts_with(NOT_LOADED) {
                     return Err(e);
                 }
                 eprintln!(
                     "note: the host code did not compile next to the kernels, so one nvcc \
                      compiles both now, which takes longer. The error was: {e}"
                 );
-                cc.halves = false;
+                cc.halves = None;
                 compile(&files, &cc, kept.as_deref())
             })?;
             if let Some(dir) = &opts.cache {
@@ -2104,7 +2150,8 @@ struct Sources<'a> {
 }
 
 /// The files of `models` for `device` with the GEMM `gemm_lib`, whose
-/// compile and link flags are `gemm_flags`, and the compiler for them.
+/// compile and link flags are `gemm_flags`, and the compiler for them. A
+/// CUDA step compiles with `nvrtc`, or without it with `nvcc`.
 fn sources<'a>(
     opts: &COptions,
     device: Device,
@@ -2112,6 +2159,7 @@ fn sources<'a>(
     models: &[(&'static str, &KernelProgram, &Layout)],
     gemm_lib: &GemmLib,
     gemm_flags: &'a (Vec<String>, Vec<String>),
+    nvrtc: Option<&'static Nvrtc>,
 ) -> Result<Sources<'a>, String> {
     let mut files = Vec::new();
     let gemm = if *gemm_lib == GemmLib::Portable {
@@ -2145,12 +2193,26 @@ fn sources<'a>(
     }
     let (gemm_compile, gemm_link) = gemm_flags;
     let cc = if device == Device::Cuda {
-        Compiler {
-            program: "nvcc",
-            first: &[],
-            compile: frugl_codegen_cuda::NVCC_FLAGS.to_vec(),
-            link: frugl_codegen_cuda::NVCC_LINK_FLAGS.to_vec(),
-            halves: true,
+        match nvrtc {
+            None => Compiler {
+                program: "nvcc",
+                first: &[],
+                compile: frugl_codegen_cuda::NVCC_FLAGS.to_vec(),
+                link: frugl_codegen_cuda::NVCC_LINK_FLAGS.to_vec(),
+                halves: Some(Halves::Nvcc),
+            },
+            Some(nvrtc) => {
+                let mut link = vec!["-shared"];
+                link.extend(nvrtc.link.iter().map(String::as_str));
+                link.extend(["-ldl", "-lm"]);
+                Compiler {
+                    program: CC,
+                    first: &[],
+                    compile: vec!["-fPIC"],
+                    link,
+                    halves: Some(Halves::Nvrtc(nvrtc)),
+                }
+            }
         }
     } else {
         let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
@@ -2181,7 +2243,7 @@ fn sources<'a>(
             },
             compile,
             link,
-            halves: false,
+            halves: None,
         }
     };
 
@@ -2190,9 +2252,16 @@ fn sources<'a>(
     for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
         key.write(f.as_bytes());
     }
-    if cc.halves {
-        for args in frugl_codegen_cuda::halves("") {
-            key.write(args.as_bytes());
+    match cc.halves {
+        None => {}
+        Some(Halves::Nvcc) => {
+            for args in frugl_codegen_cuda::halves("") {
+                key.write(args.as_bytes());
+            }
+        }
+        Some(Halves::Nvrtc(nvrtc)) => {
+            key.write(frugl_codegen_cuda::host_half("").as_bytes());
+            key.write(nvrtc.id.as_bytes());
         }
     }
     for (name, text) in &files {
@@ -2266,9 +2335,26 @@ struct Compiler<'a> {
     compile: Vec<&'a str>,
     /// Flags after the object files that link them into the library.
     link: Vec<&'a str>,
-    /// Whether the kernels and the host code of a `.cu` file compile on
-    /// their own, next to each other.
-    halves: bool,
+    /// What compiles the kernels and the host code of a `.cu` file on their
+    /// own, next to each other, if they do.
+    halves: Option<Halves>,
+}
+
+/// How the two halves of a `.cu` file compile.
+#[derive(Copy, Clone)]
+enum Halves {
+    /// Both with `nvcc`.
+    Nvcc,
+    /// The kernels with NVRTC and the host code with `cc`.
+    Nvrtc(&'static Nvrtc),
+}
+
+/// One of the compilers that run next to each other for a step.
+enum Compile {
+    /// The step's compiler with these arguments.
+    Run(Vec<String>),
+    /// NVRTC for the kernels of this `.cu` file.
+    Kernels(&'static Nvrtc, String),
 }
 
 /// Compiles the source `files` into one shared library and loads it. The
@@ -2323,42 +2409,53 @@ fn compile_in(
                 crate::io_message(&e)
             )
         })?;
-        match out.status.success() {
-            true => Ok(out.stdout),
-            false => Err(format!(
-                "compiling the C step failed:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            )),
+        if out.status.success() {
+            return Ok(out.stdout);
         }
+        let why = String::from_utf8_lossy(&out.stderr);
+        // `cc` compiles the host code of a CUDA step as C++, for which gcc
+        // needs a package of its own.
+        let hint = match why.contains("cc1plus") {
+            true => format!("This needs a C++ compiler. {}\n", crate::CC_HINT),
+            false => String::new(),
+        };
+        Err(format!("compiling the C step failed:\n{why}{hint}"))
     };
     let lib = dir.join("step.so");
     match sources.len() {
-        n if n > 1 || (n == 1 && compiler.halves) => {
+        n if n > 1 || (n == 1 && compiler.halves.is_some()) => {
             // Each source compiles on its own, several at once and the
             // largest first, then one run links them.
             sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
             let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
-            let mut compiles: Vec<Vec<String>> = Vec::new();
+            let mut compiles: Vec<Compile> = Vec::new();
             let mut pieces = None;
-            if compiler.halves {
-                let version = run(cc().arg("--version"))?;
+            if let Some(halves) = compiler.halves {
+                let version = match halves {
+                    Halves::Nvcc => run(cc().arg("--version"))?,
+                    Halves::Nvrtc(nvrtc) => nvrtc.id.clone().into_bytes(),
+                };
                 let cache = keep.and_then(Path::parent);
                 let p = Pieces::write(dir, cache, files, &version).map_err(|e| io(dir, e))?;
                 objects.push("kernels.c".into());
+                let split = |args: &str| args.split(' ').map(String::from).collect();
+                compiles.extend(p.new_names().map(|n| match halves {
+                    Halves::Nvcc => Compile::Run(split(&frugl_codegen_cuda::halves(n)[0])),
+                    Halves::Nvrtc(nvrtc) => Compile::Kernels(nvrtc, n.to_string()),
+                }));
                 let hosts = sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
-                compiles.extend(
-                    (p.new_names().map(|n| (n, 0)))
-                        .chain(hosts.map(|n| (n, 1)))
-                        .map(|(n, half)| frugl_codegen_cuda::halves(n)[half].clone())
-                        .map(|args| args.split(' ').map(String::from).collect()),
-                );
+                compiles.extend(hosts.map(|n| {
+                    Compile::Run(split(&match halves {
+                        Halves::Nvcc => frugl_codegen_cuda::halves(n)[1].clone(),
+                        Halves::Nvrtc(_) => frugl_codegen_cuda::host_half(n),
+                    }))
+                }));
                 pieces = Some((p, cache));
             } else {
                 compiles.extend(sources.iter().map(|(name, _)| {
                     let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
-                    (compiler.first.iter().chain(&files).chain(&compiler.compile))
-                        .map(|a| a.to_string())
-                        .collect()
+                    let args = compiler.first.iter().chain(&files).chain(&compiler.compile);
+                    Compile::Run(args.map(|a| a.to_string()).collect())
                 }));
             }
             let next = AtomicUsize::new(0);
@@ -2366,11 +2463,15 @@ fn compile_in(
             std::thread::scope(|s| {
                 for _ in 0..jobs().min(compiles.len()) {
                     s.spawn(|| {
-                        while let Some(args) = compiles.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        while let Some(c) = compiles.get(next.fetch_add(1, Ordering::Relaxed)) {
                             if failed.get().is_some() {
                                 break;
                             }
-                            if let Err(e) = run(cc().args(args)) {
+                            let done = match c {
+                                Compile::Run(args) => run(cc().args(args)).map(drop),
+                                Compile::Kernels(nvrtc, name) => nvrtc.compile(dir, name),
+                            };
+                            if let Err(e) = done {
                                 let _ = failed.set(e);
                             }
                         }
@@ -3591,7 +3692,7 @@ mod tests {
             first: &[],
             compile: vec!["-fPIC"],
             link: vec!["-shared"],
-            halves: false,
+            halves: None,
         };
         let file = |name: &str, text: &str| (name.to_string(), text.to_string());
         let files = [
@@ -3625,6 +3726,7 @@ mod tests {
                 &models,
                 &GemmLib::Portable,
                 &none,
+                None,
             )
             .unwrap()
             .files;
@@ -3654,8 +3756,13 @@ mod tests {
             let (n, new) = build(from, to, b"1");
             assert!((1..=n / 4).contains(&new), "{to}: {new} of {n}");
         }
-        // Another nvcc compiles all of them.
+        // Another nvcc compiles all of them, and so does NVRTC for each GPU.
         assert_eq!(build("const L = 2;", "const L = 2;", b"2"), (all, all));
+        for arch in ["sm_75", "sm_89"] {
+            let id = Nvrtc::describe(&cache, (12, 9), arch);
+            let tiny = || build("const L = 2;", "const L = 2;", id.as_bytes());
+            assert_eq!((tiny(), tiny()), ((all, all), (all, 0)), "{arch}");
+        }
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
