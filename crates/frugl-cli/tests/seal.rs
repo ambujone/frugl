@@ -188,6 +188,16 @@ fn attention_that_sees_later_tokens_is_refused() {
 }
 
 #[test]
+fn a_model_that_reads_only_the_first_target_is_refused() {
+    let d = Dir::new("first");
+    let p = d.program(
+        "m.wte[idx] + m.wpe[0:T]",
+        "m.wte[idx] + m.wpe[0:T] + m.wte[idx[:, 1:2]]",
+    );
+    d.refused(&p, &[], "a peek at the answers");
+}
+
+#[test]
 fn more_steps_than_allowed_are_refused() {
     let d = Dir::new("steps");
     let p = d.program("", "");

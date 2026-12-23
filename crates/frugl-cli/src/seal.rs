@@ -216,8 +216,10 @@ impl Seal {
             ));
         }
         eval_loss(&m.graph, src, rules.classes)?;
-        if let Some(d) = frugl_train::peek(m, src) {
-            return Err(refuse("a peek at the answers", d.message));
+        match frugl_train::peek_every(m, src) {
+            Ok(None) => {}
+            Ok(Some(d)) => return Err(refuse("a peek at the answers", d.message)),
+            Err(e) => return Err(refuse("a model that cannot be checked", e)),
         }
         if a.steps > rules.steps {
             return Err(refuse(
