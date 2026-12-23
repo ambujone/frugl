@@ -976,6 +976,7 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
 /* The micro-kernel names its vectors. GCC makes vectors of plain loops only
  * from -O3 on. Other targets keep those loops until this is timed there. */
 #define FRUGL_GEMM_VECTORS 1
+#include <xmmintrin.h>
 #endif
 #if defined(FRUGL_MR) || !defined(FRUGL_GEMM_VECTORS) || !defined(__AVX__)
 #define FRUGL_NR 8
@@ -1035,15 +1036,43 @@ static inline int frugl_gemm_height(int mr)
 #endif
 }
 
-/* Values of k that a panel copies from one row or column before the next. */
-#define FRUGL_PACK 16
+/* Writes `rows` rows of n floats at `from`, which are ld apart, as the first
+ * columns of a panel of `width` columns. */
+static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, int n, int width,
+                                   float *panel)
+{
+    int l = 0, r;
+#if defined(FRUGL_GEMM_VECTORS)
+    for (; l + 4 <= n && rows >= 4; l += 4) {
+        for (r = 0; r + 4 <= rows; r += 4) {
+            const float *s = from + r * ld + l;
+            float *to = panel + (ptrdiff_t)l * width + r;
+            __m128 a = _mm_loadu_ps(s), b = _mm_loadu_ps(s + ld);
+            __m128 c = _mm_loadu_ps(s + 2 * ld), d = _mm_loadu_ps(s + 3 * ld);
+            _MM_TRANSPOSE4_PS(a, b, c, d);
+            _mm_storeu_ps(to, a);
+            _mm_storeu_ps(to + width, b);
+            _mm_storeu_ps(to + 2 * width, c);
+            _mm_storeu_ps(to + 3 * width, d);
+        }
+        for (; r < rows; r++) {
+            const float *s = from + r * ld + l;
+            float *to = panel + (ptrdiff_t)l * width + r;
+            to[0] = s[0], to[width] = s[1], to[2 * width] = s[2], to[3 * width] = s[3];
+        }
+    }
+#endif
+    for (; l < n; l++)
+        for (r = 0; r < rows; r++)
+            panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
+}
 
 /* Packs rows [i0, i0 + mc) and k values [k0, k0 + kc) of alpha * op(A) in
  * panels of FRUGL_MR rows. The last one has the rows of frugl_gemm_height and
  * is padded with zeros. */
 static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int kc, float *ap)
 {
-    int ir, r, l, l0;
+    int ir, r, l;
     for (ir = 0; ir < mc; ir += FRUGL_MR, ap += (ptrdiff_t)FRUGL_MR * kc) {
         int mr = mc - ir < FRUGL_MR ? mc - ir : FRUGL_MR, h = frugl_gemm_height(mr);
         const float *s = g->ta ? g->a + (ptrdiff_t)k0 * g->lda + i0 + ir
@@ -1057,12 +1086,7 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
                 for (r = 0; r < mr; r++)
                     ap[l * h + r] = s[(ptrdiff_t)l * g->lda + r];
         else
-            for (l0 = 0; l0 < kc; l0 += FRUGL_PACK)
-                for (r = 0; r < mr; r++) {
-                    const float *row = s + (ptrdiff_t)r * g->lda;
-                    for (l = l0; l < l0 + FRUGL_PACK && l < kc; l++)
-                        ap[l * h + r] = row[l];
-                }
+            frugl_gemm_turn(s, g->lda, mr, kc, h, ap);
         for (r = mr; r < h; r++)
             for (l = 0; l < kc; l++)
                 ap[l * h + r] = 0.0f;
@@ -1076,7 +1100,7 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
  * panels of FRUGL_NR columns, padded with zeros. */
 static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int kc, float *bp)
 {
-    int jr, jj, l, l0;
+    int jr, jj, l;
     for (jr = 0; jr < nc; jr += FRUGL_NR, bp += (ptrdiff_t)FRUGL_NR * kc) {
         int nr = nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR;
         ptrdiff_t at = g->tb ? (ptrdiff_t)(j0 + jr) * g->ldb + k0
@@ -1088,23 +1112,13 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
             for (l = 0; l < kc; l++)
                 memcpy(bp + l * FRUGL_NR, g->b + at + (ptrdiff_t)l * g->ldb,
                        sizeof(float) * FRUGL_NR);
-        else if (!g->tb)
+        else if (g->tb && g->b)
+            frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
+        else
             for (l = 0; l < kc; l++)
                 for (jj = 0; jj < nr; jj++)
-                    bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, at + (ptrdiff_t)l * g->ldb + jj);
-        else
-            for (l0 = 0; l0 < kc; l0 += FRUGL_PACK)
-                for (jj = 0; jj < nr; jj++) {
-                    ptrdiff_t row = at + (ptrdiff_t)jj * g->ldb;
-                    int end = l0 + FRUGL_PACK < kc ? l0 + FRUGL_PACK : kc;
-                    /* Floats need no test for each element. */
-                    if (g->b)
-                        for (l = l0; l < end; l++)
-                            bp[l * FRUGL_NR + jj] = g->b[row + l];
-                    else
-                        for (l = l0; l < end; l++)
-                            bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, row + l);
-                }
+                    bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, g->tb ? at + (ptrdiff_t)jj * g->ldb + l
+                                                                 : at + (ptrdiff_t)l * g->ldb + jj);
     }
 }
 
