@@ -212,8 +212,14 @@ impl GemmLib {
         match request {
             "" | "auto" if cfg!(target_os = "macos") => Ok(GemmLib::Accelerate),
             "" | "auto" => {
-                let found = CANDIDATES.iter().find_map(|name| probe(name).ok());
-                Ok(found.map_or(GemmLib::Portable, GemmLib::Cblas))
+                // The first candidate in order that works is taken, as when
+                // they were probed one after another.
+                for probe in at_once(&CANDIDATES, |name| probe(name))? {
+                    if let Ok(lib) = probe? {
+                        return Ok(GemmLib::Cblas(lib));
+                    }
+                }
+                Ok(GemmLib::Portable)
             }
             "portable" => Ok(GemmLib::Portable),
             "accelerate" if cfg!(target_os = "macos") => Ok(GemmLib::Accelerate),
@@ -225,7 +231,7 @@ impl GemmLib {
                             .into(),
                     );
                 }
-                probe(name).map(GemmLib::Cblas)
+                probe(name)?.map(GemmLib::Cblas)
             }
         }
     }
@@ -276,9 +282,21 @@ impl GemmLib {
 
 /// Links and runs the probe with `-l<name>`: first as `cc` finds the
 /// library, then, on macOS, in the directories Homebrew keeps it in
-/// without linking it into its prefix.
-fn probe(name: &str) -> Result<Cblas, String> {
-    let dir = new_temp_dir("blas").map_err(|(dir, e)| format!("{}: {e}", dir.display()))?;
+/// without linking it into its prefix. The inner error says why the
+/// library cannot be used. The outer one says that a thread of the probe
+/// did not start or panicked.
+fn probe(name: &str) -> Result<Result<Cblas, String>, String> {
+    let dir = match new_temp_dir("blas") {
+        Ok(dir) => dir,
+        Err((dir, e)) => return Ok(Err(format!("{}: {e}", dir.display()))),
+    };
+    let found = probe_from(&dir, name);
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+/// As [`probe`], with the files of the programs in `dir`.
+fn probe_from(dir: &Path, name: &str) -> Result<Result<Cblas, String>, String> {
     let mut dirs = vec![None];
     if cfg!(target_os = "macos") {
         dirs.push(Some(format!("/opt/homebrew/opt/{name}/lib")));
@@ -294,35 +312,61 @@ fn probe(name: &str) -> Result<Cblas, String> {
             dir: lib_dir,
             threads: None,
         };
-        match probe_in(&dir, &lib) {
-            Ok(()) => {
+        // The probes with each function that sets a library to one thread
+        // run next to the plain one. They count only if that one works.
+        let kinds = [None, Some(LibThreads::OpenBlas), Some(LibThreads::Blis)];
+        let probes = at_once(&kinds, |&threads| {
+            let with = Cblas {
+                threads,
+                ..lib.clone()
+            };
+            probe_in(dir, &with)
+        })?;
+        let mut probes = kinds.into_iter().zip(probes);
+        match probes.next() {
+            Some((_, Ok(()))) => {
                 // Only the library's own function links and runs.
-                lib.threads = [LibThreads::OpenBlas, LibThreads::Blis]
-                    .into_iter()
-                    .find(|&t| {
-                        let with = Cblas {
-                            threads: Some(t),
-                            ..lib.clone()
-                        };
-                        probe_in(&dir, &with).is_ok()
-                    });
-                first = Some(Ok(lib));
-                break;
+                lib.threads = probes.find(|p| p.1.is_ok()).and_then(|p| p.0);
+                return Ok(Ok(lib));
             }
-            Err(e) => first = first.or(Some(Err(e))),
+            other => first = first.or(other.and_then(|p| p.1.err())),
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    first.unwrap()
+    Ok(Err(first.unwrap()))
+}
+
+/// Runs `f` on every item at the same time, each on its own thread, and
+/// gives the answers in the order of the items. Fails if a thread does not
+/// start or panics, after the other threads end.
+fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Result<Vec<R>, String> {
+    let f = &f;
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (items.iter())
+            .map(|item| std::thread::Builder::new().spawn_scoped(s, move || f(item)))
+            .collect();
+        let mut answers = Vec::new();
+        let mut error = None;
+        for thread in threads {
+            match thread.map(|t| t.join()) {
+                Ok(Ok(answer)) => answers.push(answer),
+                Ok(Err(_)) => error = error.or(Some("a thread panicked".to_string())),
+                Err(e) => error = error.or(Some(format!("cannot start a thread: {e}"))),
+            }
+        }
+        error.map_or(Ok(answers), Err)
+    })
 }
 
 fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
-    std::fs::write(dir.join("probe.c"), PROBE).map_err(io)?;
-    let exe = dir.join("probe");
+    // Probes of one library run at the same time, so each has its files.
+    let name = format!("probe{}", lib.threads.map_or("", LibThreads::name));
+    let source = format!("{name}.c");
+    std::fs::write(dir.join(&source), PROBE).map_err(io)?;
+    let exe = dir.join(&name);
     let out = Command::new(CC)
         .current_dir(dir)
-        .args(["-std=c99", "probe.c", "-o"])
+        .args(["-std=c99", &source, "-o"])
         .arg(&exe)
         .args(&GemmLib::Cblas(lib.clone()).flags()[1..])
         .output()
@@ -371,6 +415,21 @@ mod tests {
                 "-lopenblas"
             ]
         );
+    }
+
+    /// Work that runs at the same time answers in the order of its items,
+    /// and a panic in one piece is an error after the others end.
+    #[test]
+    fn work_at_once_answers_in_order_or_fails() {
+        assert_eq!(at_once(&[1, 2, 3], |n| n * 2), Ok(vec![2, 4, 6]));
+        assert_eq!(at_once(&[0; 0], |n| n * 2), Ok(Vec::new()));
+        let ended = std::sync::atomic::AtomicUsize::new(0);
+        let failed = at_once(&[1, 2, 3], |&n| {
+            assert_ne!(n, 2, "the panic that this test expects");
+            ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert_eq!(failed, Err("a thread panicked".to_string()));
+        assert_eq!(ended.into_inner(), 2);
     }
 
     /// A CBLAS library that one run found is what the next run remembers,
