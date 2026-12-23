@@ -19,9 +19,9 @@ a model or a dataset first. Their guide link has the download.
   honest and three that cheat, and frugl trains the honest ones and stops each
   cheat by name. No AI needed.
   `examples/overnight/overnight.sh`
-- [research](research): let an AI improve a model overnight and know that
-  it did not cheat. `frugl train --sealed` refuses a run that trains on val,
-  changes the eval or spends more than the rules allow.
+- [research](research): let an AI improve a model overnight.
+  `frugl train --sealed` refuses a run that trains on val, changes the
+  eval or spends more than the rules allow, and names the cheat.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
 - [mlp](mlp.fgir): a two-layer MLP as Graph IR with a hand-written
   backward pass.
