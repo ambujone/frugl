@@ -5,7 +5,7 @@
 mod rows;
 mod tiny;
 
-use crate::datafile::{self, FEWEST, NotText, asked_once, chat_line, first_few, shuffled};
+use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
 use crate::{hub, shell_arg, tune};
 use rows::{Bad, Found, Row};
 use std::collections::{HashMap, HashSet};
@@ -430,12 +430,18 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     if found.bad.is_empty() {
         return Ok(say);
     }
-    let at: Vec<usize> = found.bad.iter().map(|b| b.line).collect();
+    say.push(left_out(o, &found.bad)?);
+    Ok(say)
+}
+
+/// What to say of the rows `bad` that --skip-bad leaves out. Without it they
+/// are an error.
+fn left_out(o: &Options, bad: &[Bad]) -> Result<String, String> {
+    let at: Vec<usize> = bad.iter().map(|b| b.line).collect();
     if o.skip {
-        say.push(format!("Left out {} with a problem.", rows_on(&at)));
-        return Ok(say);
+        return Ok(format!("Left out {} with a problem.", rows_on(&at)));
     }
-    let problems = (found.bad.iter())
+    let problems = (bad.iter())
         .map(|b| format!("Line {}: {}.", b.line, b.what))
         .collect();
     let skip = Options {
@@ -700,13 +706,6 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             say.push(format!("{empty} empty fields are \"\" in the answers."));
         }
     }
-    let shared = found.system.take();
-    let system = shared.clone().or_else(|| task(o, &found));
-    let line = |system: &Option<String>, r: &Row| match &r.chat {
-        Some(json) => json.clone(),
-        None => chat_line(system.as_deref(), &r.question, &r.answer),
-    };
-
     let model = o.model.as_deref().unwrap_or(MODEL);
     let from = hub::local(model, hub::Need::Model)?;
     let dir = Path::new(&from);
@@ -743,10 +742,36 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         ));
         enough(o, &found.rows, FEWEST)?;
     }
-    let chats: Vec<String> = (found.rows.iter()).map(|r| line(&system, r)).collect();
-    let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())
-        .map_err(|e| format!("{}{e}", o.data))?;
-    let lengths = tune::lengths(&dir.join("tokenizer.json"), &chats)?;
+    let tokens = |rows: &[Row], system: Option<&str>| {
+        let chats: Vec<String> = rows.iter().map(|r| r.line_of(system)).collect();
+        let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())
+            .map_err(|e| format!("{}{e}", o.data))?;
+        tune::each_length(&dir.join("tokenizer.json"), &chats)
+    };
+    // Mail and old files have control characters that have no token. The
+    // system message can name such a label, so the rows are read without it.
+    let read = tokens(&found.rows, None)?;
+    let unread: Vec<Bad> = (found.rows.iter().zip(&read))
+        .filter_map(|(r, n)| {
+            let what = n.as_ref().err()?.clone();
+            Some(Bad { line: r.line, what })
+        })
+        .collect();
+    if !unread.is_empty() {
+        if unread.len() == found.rows.len() {
+            return Err(format!(
+                "{model} reads no row of {}: {}",
+                o.data, unread[0].what
+            ));
+        }
+        say.push(left_out(o, &unread)?);
+        let mut reads = read.iter().map(|n| n.is_ok());
+        found.rows.retain(|_| reads.next() == Some(true));
+    }
+    let shared = found.system.take();
+    let system = shared.clone().or_else(|| task(o, &found));
+    let lengths = tokens(&found.rows, system.as_deref())?;
+    let lengths = lengths.into_iter().collect::<Result<Vec<usize>, _>>()?;
     let context = match (o.context, reads) {
         (Some(t), _) => t,
         (None, Some(most)) => tune::context_of(&lengths).0.min(most),
@@ -815,7 +840,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let system = shared.or_else(|| task(o, &found));
     let part = |val: bool| {
         let mine = (found.rows.iter().enumerate()).filter(|(i, _)| kept.contains(i) == val);
-        mine.map(|(_, r)| line(&system, r) + "\n")
+        mine.map(|(_, r)| r.line_of(system.as_deref()) + "\n")
             .collect::<String>()
     };
     let (train, val) = (part(false), part(true));
