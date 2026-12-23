@@ -48,11 +48,11 @@ train    ../tiny/rhymes.txt
 val      ../tiny/rhymes_val.txt
 test     test.txt
 classes  30
+eval_batches 4
 steps    200
 params   40_000
 flops    5e9
 seed     0
-eval_batches 4
 ```
 
 | Rule | What it fixes |
