@@ -89,6 +89,10 @@ impl Draw {
             order.select_nth_unstable_by(self.top_k - 1, by_p);
             order.truncate(self.top_k);
         }
+        // No logit is a finite number.
+        if order.is_empty() {
+            return 0;
+        }
         order.sort_unstable_by(by_p);
         let total: f64 = order.iter().map(|&i| p[i]).sum();
         let (mut kept, mut sum) = (0, 0.0);
@@ -1637,6 +1641,26 @@ mod tests {
         let (mut a, mut b) = (Rng(5), Rng(5));
         for _ in 0..100 {
             assert_eq!(d.pick(&logits, &mut a), pick(&logits, 1.0, &mut b));
+        }
+    }
+
+    /// A model that computes no finite number still gives a token.
+    #[test]
+    fn draws_a_token_from_logits_that_are_not_numbers() {
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        let d = Draw::new(1.0, 1);
+        let filters = [
+            d,
+            Draw { top_k: 2, ..d },
+            Draw { top_p: 0.5, ..d },
+            Draw { min_p: 0.5, ..d },
+        ];
+        for draw in filters {
+            for logits in [[nan; 3], [inf; 3], [-inf; 3]] {
+                assert_eq!(draw.pick(&logits, &mut Rng(1)), 0);
+            }
+            assert_eq!(draw.pick(&[nan, 1.0, nan], &mut Rng(1)), 1);
+            assert!(draw.pick(&[inf, 1.0, nan], &mut Rng(1)) < 3);
         }
     }
 }
