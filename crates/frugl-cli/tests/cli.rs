@@ -701,6 +701,63 @@ fn file_errors_leave_out_the_error_code() {
     );
 }
 
+/// A model that writes text from whole logits, as it has no KV cache, does
+/// not take more memory for the text than its budget. Without the text it
+/// trains in the memory of the step in pieces.
+#[test]
+fn text_that_does_not_fit_the_budget_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for text in ["rhymes.txt", "rhymes_val.txt"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+        std::fs::copy(from.join(text), dir.join(text)).unwrap();
+    }
+    let src = r#"
+const V = 8192;  const C = 16;  const B = 8;  const T = 128;
+model Small {
+  param wte:  f32[V, C] = normal(0.02);
+  param up:   f32[C, C] = normal(0.2);
+  param mix:  f32[T, T] = normal(0.01);
+}
+fn forward(m: Small, idx: i32[B, T]) -> f32[B, T, V] {
+  let x = m.wte[idx];
+  let x = x + tanh((softmax(causal_mask(m.mix), -1) @ x) @ m.up.T);
+  return x @ m.wte.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train small {
+  model     Small;
+  data      train = tokens("rhymes.txt", B, T), val = tokens("rhymes_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 1e-2);
+  steps     1;
+  eval      every 1 on val batches 1;
+  budget    none;
+}
+"#;
+    let path = dir.join("p.frugl");
+    std::fs::write(&path, src).unwrap();
+    let path = path.to_str().unwrap();
+    let train = [
+        "train",
+        path,
+        "--budget",
+        "20MiB",
+        "--backend",
+        "interp",
+        "--f32",
+    ];
+    let err = String::from_utf8(frugl(&train).stderr).unwrap();
+    let want = "the step fits, but writing text takes ";
+    assert!(
+        err.contains(want) && err.contains(" with --sample 0\n"),
+        "{err}"
+    );
+    let out = frugl(&[&train[..], &["--sample", "0"]].concat());
+    assert!(out.status.success(), "{out:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--budget` takes SI and binary units and asks which one a bare `G`
 /// means.
 #[test]

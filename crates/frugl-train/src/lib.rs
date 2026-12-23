@@ -160,6 +160,8 @@ pub struct Trainer {
     /// graph has none, in which case sampling runs the whole forward graph
     /// for every token.
     pub kv: Result<Kv, String>,
+    /// See [`Trainer::write_no_text`].
+    no_text: bool,
     /// The names that params give their tensors in a model file with
     /// `from`, as `(param, name)`.
     pub tensors: Vec<(String, String)>,
@@ -749,6 +751,14 @@ impl Trainer {
         self.base = file.map(|f| dir.join(f));
     }
 
+    /// Leaves out what only writes text: the models of [`Kv`], which take as
+    /// long to compile as the step, and whole logits in an evaluation that
+    /// does not fit with them.
+    pub fn write_no_text(&mut self) {
+        self.kv = Err("the run writes no text".into());
+        self.no_text = true;
+    }
+
     /// Makes the prefill of a trainer that [`Trainer::for_model`] made of
     /// `module` read `chunk` tokens at once and the KV cache store its
     /// values as `cache`, as [`plan_sampling_by`] plans it. The logits do
@@ -1000,6 +1010,7 @@ impl Trainer {
             base: None,
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
+            no_text: false,
             typed: std::iter::once((&opt.optimizer, &opt.at))
                 .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
                 .find(|(_, at)| !at.is_empty())
@@ -1041,6 +1052,20 @@ impl Trainer {
             self.stored.extend(q.states.iter().cloned());
         }
         Ok(fit)
+    }
+
+    /// The bytes of a run that also writes text, if it needs whole logits for
+    /// that and the step that `fit` planned has them in pieces: a model
+    /// without a [`Kv`] writes text with the graph that evaluates.
+    pub fn text_bytes(&self, fit: &frugl_plan::Fit, target: Target) -> Result<Option<u64>, String> {
+        if fit.pieces.is_none() || self.kv.is_ok() || self.no_text {
+            return Ok(None);
+        }
+        let (.., plan) = frugl_plan::prepare(&self.fwd, target).map_err(|e| e.to_string())?;
+        let layout = &fit.plan.layout;
+        Ok(Some(
+            layout.persistent_bytes + layout.transient_bytes.max(plan.layout.transient_bytes),
+        ))
     }
 
     /// Trains in the interpreter for `o.steps` steps from the params of

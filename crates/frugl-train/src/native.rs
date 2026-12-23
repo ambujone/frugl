@@ -650,7 +650,21 @@ impl Trainer {
         let prepare = |g, target| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
         let (step, _, step_plan) = prepare(&self.step, target)?;
         let program = |g| prepare(g, device.target());
-        let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
+        let (mut fwd, _, mut fwd_plan) = program(&self.fwd)?;
+        // Evaluation runs in the arena of the step. If that computes the
+        // logits in pieces, whole ones may not fit. Only a sampler without a
+        // KV cache reads them from this model.
+        let cut = ((self.kv.is_ok() || self.no_text)
+            && fwd_plan.layout.transient_bytes > step_plan.layout.transient_bytes)
+            .then(|| {
+                let mut loss = self.fwd.clone();
+                loss.outputs.retain(|o| o.name != LOGITS);
+                frugl_plan::pieces(&loss)
+            })
+            .flatten();
+        if let Some((g, _)) = &cut {
+            (fwd, _, fwd_plan) = program(g)?;
+        }
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut short = Vec::new();
         for (_, g) in &self.short {

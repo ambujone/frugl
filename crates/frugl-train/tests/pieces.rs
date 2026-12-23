@@ -1,0 +1,328 @@
+//! A step that computes the LM head and the loss for a few rows of tokens
+//! at a time gives the bits of the step that keeps whole logits, in the
+//! interpreter and in C with the portable GEMM.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_ir::{DType, Graph, Op};
+use frugl_plan::{Allow, FitError};
+use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
+use tools::have_cc;
+
+const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
+const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
+
+/// A model with one MLP layer, 512 tokens and 8192 classes, so that its
+/// logits take 16 MiB.
+const MODEL: &str = "
+const V = 8192;  const C = 16;  const B = 2;  const T = 256;  const R = 2;
+
+model Small {
+  param wte:  f32[V, C] = normal(0.02);
+  param up:   f32[C, C] = normal(0.2);
+  param norm: f32[C]    = ones;
+  param head: f32[V, C] = normal(0.02);
+  param a:    f32[R, C] = normal(0.02);
+  param b:    f32[V, R] = normal(0.02);
+  param bias: f32[V]    = zeros;
+}
+
+fn forward(m: Small, idx: i32[B, T]) -> f32[B, T, V] {
+  let x = m.wte[idx];
+  let x = (x + tanh(x @ m.up.T)) * m.norm;
+  return HEAD;
+}
+
+fn twice(ce: f32[B, T], w: f32[B, T]) -> f32[] {
+  return mean(ce) + 0.1 * mean(ce * w);
+}
+
+fn squared(l: f32[]) -> f32[] {
+  return l * l;
+}
+
+fn small_logits(x: f32[B, T, V], tgt: i32[B, T]) -> f32[] {
+  return mean(cross_entropy(x, tgt)) + 0.01 * mean(x * x);
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    p = p - lr * (m / (1.0 - b1 ** t)) / (sqrt(v / (1.0 - b2 ** t)) + eps);
+  }
+}
+
+train small {
+  model     Small;
+  data      train = tokens(\"train.bin\", B, T),
+            val   = tokens(\"val.bin\", B, T);
+  loss      LOSS;
+  optimizer AdamW(lr = 1e-2);
+  CLAUSES
+  steps     2;
+  eval      every 2 on val batches 1;
+  budget    none;
+}
+";
+
+const TIED: &str = "x @ m.wte.T";
+const OWN: &str = "x @ m.head.T";
+const LORA: &str = "x @ m.head.T + (x @ m.a.T) @ m.b.T * 2.0";
+const MEAN: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
+const MASKED: &str =
+    "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)";
+
+fn trainer(head: &str, loss: &str, clauses: &str) -> Trainer {
+    trainer_of(MODEL, head, loss, clauses)
+}
+
+fn trainer_of(src: &str, head: &str, loss: &str, clauses: &str) -> Trainer {
+    let src = (src.replace("HEAD", head))
+        .replace("LOSS", loss)
+        .replace("CLAUSES", clauses);
+    // Params that the head does not read take no gradient.
+    let unused = ["head", "a", "b", "bias"]
+        .into_iter()
+        .filter(|p| !head.contains(&format!("m.{p}")));
+    let src = unused.fold(src, |s, p| {
+        let at = s.find(&format!("  param {p}: ")).unwrap();
+        let end = at + s[at..].find('\n').unwrap() + 1;
+        s[..at].to_string() + &s[end..]
+    });
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "small.frugl", &src)));
+    let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
+    t.allow = Allow::default();
+    t
+}
+
+fn sums(g: &Graph) -> usize {
+    let sum = |op: &Op| matches!(op, Op::MatMulAdd { .. });
+    g.nodes.iter().filter(|n| sum(&n.op)).count()
+}
+
+fn interp(t: &Trainer) -> (Vec<Log>, Run<f32>) {
+    let mut logs = Vec::new();
+    let run = t.run::<f32>(RunOptions::new(2, 1), |l| logs.push(l.clone()));
+    (logs, run.unwrap())
+}
+
+fn native(t: &Trainer) -> (Vec<Log>, Run<f32>) {
+    native_on(t, Device::Cpu)
+}
+
+fn native_on(t: &Trainer, device: Device) -> (Vec<Log>, Run<f32>) {
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_native(&opts, device, || {}).unwrap();
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, RunOptions::new(2, 1), |l| logs.push(l.clone()));
+    (logs, run.unwrap())
+}
+
+/// Checks that the step in pieces trains as the whole one does. `grads` is
+/// the number of gradients that the pieces add up.
+fn check(name: &str, head: &str, loss: &str, clauses: &str, grads: usize) {
+    let whole = trainer(head, loss, clauses);
+    let mut cut = trainer(head, loss, clauses);
+    let (g, how) = frugl_plan::pieces(&cut.step).unwrap_or_else(|| panic!("{name}: no pieces"));
+    g.validate().unwrap();
+    assert_eq!((how.count, how.logits, how.piece), (4, 16 << 20, 4 << 20));
+    assert_eq!(sums(&g), 3 * grads, "{name}");
+    cut.step = g;
+    let same = |what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)| {
+        assert_eq!(a.0, b.0, "{name}, {what}");
+        assert!(a.1.env.params == b.1.env.params, "{name}, {what}: params");
+        assert!(a.1.env.states == b.1.env.states, "{name}, {what}: states");
+    };
+    let want = interp(&whole);
+    assert!(want.0.iter().any(|l| l.val.is_some()));
+    assert!(want.0[0].loss != want.0[1].loss);
+    same("interpreter", &interp(&cut), &want);
+    if !have_cc() {
+        eprintln!("{name}: C part skipped, no `cc` found");
+        return;
+    }
+    same("whole in C", &native(&whole), &want);
+    same("C", &native(&cut), &want);
+}
+
+#[test]
+fn a_tied_head_in_pieces_is_exact() {
+    check("tied", TIED, MEAN, "", 1);
+}
+
+#[test]
+fn lora_in_the_head_in_pieces_is_exact() {
+    check("LoRA", LORA, MASKED, "freeze wte, up, norm, head;", 1);
+    check("all", LORA, MEAN, "", 2);
+}
+
+#[test]
+fn frozen_and_quantized_heads_in_pieces_are_exact() {
+    // Each trains for some seconds in a debug build.
+    std::thread::scope(|s| {
+        for store in [
+            "",
+            "store bf16 for frozen;",
+            "store q8 for frozen;",
+            "store q4 for frozen;",
+        ] {
+            let clauses = format!("freeze wte, head; {store}");
+            s.spawn(move || check(store, OWN, MASKED, &clauses, 0));
+        }
+    });
+}
+
+#[test]
+fn accumulated_and_clipped_gradients_in_pieces_are_exact() {
+    let clauses = "accumulate 2; clip_grad_norm 1.0;";
+    check("accumulate", OWN, MASKED, clauses, 1);
+}
+
+/// A loss that weighs each token by its own number and reads the cross
+/// entropy twice.
+#[test]
+fn a_loss_read_twice_in_pieces_is_exact() {
+    let loss = "twice(cross_entropy(forward(model, batch.idx), batch.tgt), batch.adv)";
+    check("twice", OWN, loss, "", 1);
+}
+
+/// The planner takes the pieces when the budget needs them, and evaluation
+/// runs in the same memory.
+#[test]
+fn a_small_budget_takes_the_pieces() {
+    let base = trainer(TIED, MEAN, "");
+    let mut least = trainer(TIED, MEAN, "");
+    let whole = least.fit(None).unwrap();
+    assert!(whole.pieces.is_none());
+    let smallest = match frugl_plan::fit(&base.step, Some(1), Allow::default()) {
+        Err(FitError::TooBig { best, .. }) => best,
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    };
+    let how = smallest.pieces.unwrap();
+    let saved = whole.total_bytes() - smallest.total_bytes();
+    assert!(saved > how.logits / 2, "{saved}");
+    let f = least.fit(Some(smallest.total_bytes())).unwrap();
+    assert_eq!(f.pieces, Some(how));
+    let want = interp(&base);
+    let got = interp(&least);
+    assert_eq!(got.0, want.0);
+    assert!(got.1.env.params == want.1.env.params);
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = least.build_c(&opts).unwrap();
+    assert_eq!(c.arena_bytes, c.step_arena_bytes);
+    // Without the models that write text too.
+    least.write_no_text();
+    let c = least.build_c(&opts).unwrap();
+    assert_eq!(c.arena_bytes, c.step_arena_bytes);
+    let got = native(&least);
+    assert_eq!(got.0, want.0);
+    assert!(got.1.env.params == want.1.env.params);
+}
+
+/// Activations in bf16 round what the backward pass reads and not what the
+/// loss reads, so the first loss stays exact.
+#[test]
+fn the_loss_of_the_pieces_reads_exact_values() {
+    let mut t = trainer(TIED, MEAN, "");
+    let want = interp(&t).0[0].loss;
+    t.step = frugl_plan::pieces(&t.step).unwrap().0;
+    t.allow = Allow {
+        activations: Some(DType::BF16),
+        optimizer: None,
+    };
+    let fit = [None, Some(1)].map(|b| match frugl_plan::fit(&t.step, b, t.allow) {
+        Ok(fit) => fit.total_bytes(),
+        Err(FitError::TooBig { best, .. }) => {
+            assert!(best.lowered.is_some());
+            best.total_bytes()
+        }
+        Err(e) => panic!("{e}"),
+    });
+    t.fit(Some(fit[1])).unwrap();
+    assert_eq!(interp(&t).0[0].loss, want);
+}
+
+/// The products of fewer rows run slower, so a step that fits by computing
+/// small matmuls again keeps whole logits.
+#[test]
+fn little_recomputation_comes_before_the_pieces() {
+    let layers = "x + tanh(tanh(x @ m.mid[l]) @ m.mid[l].T)";
+    let src = MODEL
+        .replace(
+            "model Small {",
+            "model Small {\n  param mid: f32[3, C, C] = normal(0.2);",
+        )
+        .replace(
+            "  return HEAD;",
+            &format!("  for l in 0..3 {{ x = {layers}; }}\n  return HEAD;"),
+        )
+        .replace("let x = (x", "var x = (x");
+    let t = trainer_of(&src, TIED, MEAN, "");
+    let (mut budget, mut again) = (None, 0);
+    loop {
+        let fit = frugl_plan::fit(&t.step, budget, Allow::default()).unwrap();
+        if let Some(p) = fit.pieces {
+            assert!(0 < again && again < p.slower, "{again} FLOPs again, {p:?}");
+            break;
+        }
+        if !fit.recompute.all.is_empty() {
+            again = fit.flops - fit.base_flops;
+        }
+        budget = Some(fit.total_bytes() - 1);
+    }
+}
+
+/// The CUDA step in pieces, compiled as C as in cuda.rs or for the GPU with
+/// `FRUGL_CUDA_NVCC=1`, stays close to the C step with whole logits.
+#[test]
+fn a_cuda_step_in_pieces_stays_close() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let device = match std::env::var("FRUGL_CUDA_NVCC").as_deref() {
+        Ok("1") => Device::Cuda,
+        _ => Device::CudaEmulated,
+    };
+    let whole = trainer(LORA, MASKED, "");
+    let mut cut = trainer(LORA, MASKED, "");
+    cut.step = frugl_plan::pieces(&cut.step).unwrap().0;
+    let (want, got) = (native(&whole).0, native_on(&cut, device).0);
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g.loss - w.loss).abs() < 1e-5 * w.loss, "{g:?}, {w:?}");
+    }
+    assert_eq!(got.len(), 2);
+}
+
+/// These need all rows of the logits at once.
+#[test]
+fn other_losses_keep_whole_logits() {
+    let none = |head: &str, loss: &str| {
+        let t = trainer(head, loss, "");
+        assert!(frugl_plan::pieces(&t.step).is_none(), "{head}, {loss}");
+    };
+    // The gradient of the bias is a sum over the rows of tokens.
+    none("x @ m.head.T + m.bias", MEAN);
+    // The gradient of the loss depends on its value.
+    none(
+        OWN,
+        "squared(mean(cross_entropy(forward(model, batch.idx), batch.tgt)))",
+    );
+    // The gradient of the logits has a part of their own.
+    none(OWN, "small_logits(forward(model, batch.idx), batch.tgt)");
+}
