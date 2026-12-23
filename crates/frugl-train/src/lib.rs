@@ -59,7 +59,7 @@ pub use chat::{
     read_chats, read_conversations, read_prompts, template_text, tools_of,
 };
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData, reads_tokens};
+pub use checkpoint::{Checkpoint, Params, Piece, Resume, Saved, SavedData, reads_tokens};
 pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,
     read_data, write_tokens,
@@ -1037,7 +1037,7 @@ impl Trainer {
     /// from, if `o` gives them.
     fn take_start(&self, o: &mut RunOptions) -> Result<Option<Start>, String> {
         Ok(match (o.resume.take(), o.from.take()) {
-            (Some(ck), _) => Some(self.resume_start(ck)?),
+            (Some(ck), _) => Some(self.resume_start(ck.into())?),
             (None, Some(params)) => Some(Start::from(params.into(), o.seed, self.stored.len())),
             (None, None) => None,
         })

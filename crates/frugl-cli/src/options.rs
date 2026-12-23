@@ -230,10 +230,6 @@ impl<'a> Common<'a> {
         Ok(t)
     }
 
-    pub fn checkpoint(&self) -> Result<Option<frugl_train::Checkpoint>, String> {
-        self.load.map(frugl_train::Checkpoint::read).transpose()
-    }
-
     pub fn c_options(&self) -> frugl_train::COptions {
         frugl_train::COptions {
             portable_gemm: self.portable,

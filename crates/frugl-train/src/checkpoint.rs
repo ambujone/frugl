@@ -75,7 +75,7 @@ use frugl_interp::{
 };
 use frugl_ir::{DType, Init, ParamInfo, Persistent, StateInfo, TensorType};
 use std::borrow::Cow;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
 
@@ -253,7 +253,7 @@ impl<'a> Piece<'a> {
 pub(crate) struct Start {
     params: Params,
     /// The optimizer state, or `None` to start from its initial values.
-    states: Option<Vec<Saved>>,
+    states: Option<Params>,
     /// The seed of a run that starts from given params. A param that they
     /// do not hold starts from its init, drawn with this seed. A run that
     /// resumes a checkpoint has none and needs every param.
@@ -272,9 +272,9 @@ impl Start {
 
     /// The start that resumes `params` and `states`, for a step that
     /// stores `int8` of its optimizer states in int8.
-    pub(crate) fn resume(params: Vec<Saved>, states: Vec<Saved>, int8: usize) -> Start {
+    pub(crate) fn resume(params: Params, states: Params, int8: usize) -> Start {
         Start {
-            params: params.into(),
+            params,
             states: Some(states),
             seed: None,
             scales: vec![None; int8],
@@ -318,7 +318,7 @@ pub(crate) struct FileParam {
     tensors: Vec<TensorInfo>,
 }
 
-/// A param that a run or sampler takes from [`Params`].
+/// A param or optimizer state that a run or sampler takes from [`Params`].
 pub(crate) enum Param<'a> {
     Data(SavedData),
     File(&'a mut SafeTensors<std::fs::File>, &'a [TensorInfo]),
@@ -335,9 +335,14 @@ impl From<Vec<Saved>> for Params {
 
 impl Held {
     fn names(&self) -> Vec<&str> {
+        self.shapes().into_iter().map(|p| p.0).collect()
+    }
+
+    /// The name and shape of each param.
+    fn shapes(&self) -> Vec<(&str, &[usize])> {
         match self {
-            Held::Read(v) => v.iter().map(|s| s.name.as_str()).collect(),
-            Held::File(_, v) => v.iter().map(|p| p.name.as_str()).collect(),
+            Held::Read(v) => v.iter().map(|s| (&s.name[..], &s.shape[..])).collect(),
+            Held::File(_, v) => v.iter().map(|p| (&p.name[..], &p.shape[..])).collect(),
         }
     }
 }
@@ -405,23 +410,23 @@ impl Params {
     }
 
     /// The params with their values in memory.
-    pub fn read(self) -> Result<Vec<Saved>, String> {
-        let mut out = Vec::with_capacity(self.len());
-        for held in self.held {
-            match held {
-                Held::Read(v) => out.extend(v),
-                Held::File(mut st, v) => {
-                    for p in v {
-                        out.push(Saved {
-                            data: read_param(&mut st, &p.tensors)?,
-                            name: p.name,
-                            shape: p.shape,
-                        });
-                    }
-                }
-            }
+    pub fn read(mut self) -> Result<Vec<Saved>, String> {
+        let shapes: Vec<_> = (self.held.iter().flat_map(Held::shapes))
+            .map(|(name, shape)| (name.to_string(), shape.to_vec()))
+            .collect();
+        let mut out = Vec::with_capacity(shapes.len());
+        for (name, shape) in shapes {
+            let x = self.take("param", &name, &shape)?;
+            let data = x.expect("the name is one of the params").into_data()?;
+            out.push(Saved { name, shape, data });
         }
         Ok(out)
+    }
+
+    /// The shape of param `name`.
+    fn shape(&self, name: &str) -> Option<&[usize]> {
+        let mut all = self.held.iter().flat_map(Held::shapes);
+        all.find(|p| p.0 == name).map(|p| p.1)
     }
 
     /// Keeps only the params whose name `keep` takes.
@@ -467,9 +472,15 @@ impl Params {
                     let Some(p) = v.iter().find(|p| p.name == name) else {
                         continue;
                     };
+                    // A checkpoint has a param as one tensor, which holds
+                    // those of a safetensors file one after another.
+                    let parts = (tensors / p.tensors.len()).max(1);
                     for t in &p.tensors {
-                        for r in places(t.shape.iter().product()) {
-                            out.extend(st.read_range(t, r)?);
+                        let size = t.shape.iter().product::<usize>() / parts;
+                        for at in (0..parts).map(|i| i * size) {
+                            for r in places(size) {
+                                out.extend(st.read_range(t, at + r.start..at + r.end)?);
+                            }
                         }
                     }
                 }
@@ -479,26 +490,33 @@ impl Params {
         Ok(None)
     }
 
-    /// Takes param `name`, which must have `shape`, or `None` if there is
+    /// Takes `name`, a `kind` that must have `shape`, or `None` if there is
     /// none of that name.
     pub(crate) fn take(
         &mut self,
+        kind: &str,
         name: &str,
         shape: &[usize],
     ) -> Result<Option<Param<'_>>, String> {
         let Some(held) = self.held.iter_mut().find(|h| h.names().contains(&name)) else {
             return Ok(None);
         };
-        match held {
-            Held::Read(v) => take_saved(v, "param", name, shape).map(|d| d.map(Param::Data)),
+        Ok(Some(match held {
+            Held::Read(v) => {
+                let Some(s) = v.iter_mut().find(|s| s.name == name) else {
+                    return Ok(None);
+                };
+                check_shape(kind, name, &s.shape, shape)?;
+                Param::Data(std::mem::take(&mut s.data))
+            }
             Held::File(st, v) => {
                 let Some(p) = v.iter().find(|p| p.name == name) else {
                     return Ok(None);
                 };
-                check_shape("param", name, &p.shape, shape)?;
-                Ok(Some(Param::File(st, &p.tensors)))
+                check_shape(kind, name, &p.shape, shape)?;
+                Param::File(st, &p.tensors)
             }
-        }
+        }))
     }
 }
 
@@ -588,21 +606,6 @@ fn read_param<R: Read + std::io::Seek>(
     Ok(data)
 }
 
-/// Takes the values of the tensor `name` of `saved`, a `kind` that must
-/// have `shape`, or `None` if `saved` has none of that name.
-fn take_saved(
-    saved: &mut [Saved],
-    kind: &str,
-    name: &str,
-    shape: &[usize],
-) -> Result<Option<SavedData>, String> {
-    let Some(s) = saved.iter_mut().find(|s| s.name == name) else {
-        return Ok(None);
-    };
-    check_shape(kind, name, &s.shape, shape)?;
-    Ok(Some(std::mem::take(&mut s.data)))
-}
-
 fn check_shape(kind: &str, name: &str, saved: &[usize], shape: &[usize]) -> Result<(), String> {
     if saved != shape {
         return Err(format!(
@@ -656,18 +659,59 @@ impl Checkpoint {
     }
 
     pub fn read(path: &Path) -> Result<Checkpoint, String> {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))?;
-        Checkpoint::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        let ck = Resume::open(path).and_then(Resume::read);
+        ck.map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// What to do with a checkpoint of another program.
+const ITS_PROGRAM: &str = "Use the program that trained it, with the same model, LoRA rank and \
+                           optimizer";
+
+/// A checkpoint to resume, as [`Trainer::open_checkpoint`] gives it. Its
+/// values stay in their files until a run takes them.
+pub struct Resume {
+    /// The number of steps trained.
+    pub step: u64,
+    vocab: Option<Vocab>,
+    pub params: Params,
+    states: Params,
+}
+
+impl From<Checkpoint> for Resume {
+    fn from(ck: Checkpoint) -> Resume {
+        Resume {
+            step: ck.step,
+            vocab: ck.vocab,
+            params: ck.params.into(),
+            states: ck.states.into(),
+        }
+    }
+}
+
+impl Resume {
+    /// The checkpoint with its values in memory.
+    pub fn read(self) -> Result<Checkpoint, String> {
+        Ok(Checkpoint {
+            step: self.step,
+            vocab: self.vocab,
+            params: self.params.read()?,
+            states: self.states.read()?,
+        })
     }
 
-    fn parse(bytes: &[u8]) -> Result<Checkpoint, String> {
-        if bytes.starts_with(C_MAGIC) {
+    /// The checkpoint in the file at `path`.
+    fn open(path: &Path) -> Result<Resume, String> {
+        let io = |e: std::io::Error| io_message(&e);
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let len = file.metadata().map_err(io)?.len();
+        let mut start = Vec::new();
+        (&mut file).take(9).read_to_end(&mut start).map_err(io)?;
+        if start.starts_with(C_MAGIC) {
             return Err(C_SAVE.into());
         }
-        if is_safetensors(bytes) {
-            let st = SafeTensors::new(std::io::Cursor::new(bytes), bytes.len() as u64)?;
-            if st.meta(BASE_KEY).is_some() {
+        if is_safetensors(&start) {
+            if SafeTensors::new(file, len)?.meta(BASE_KEY).is_some() {
                 return Err("this file has only the params that a run trained and no \
                             optimizer state, so no run can resume from it. To resume a \
                             run later, save it to a name that does not end in \
@@ -678,35 +722,43 @@ impl Checkpoint {
                         start a run from it with `model M from \"FILE\"`"
                 .into());
         }
-        if is_index(bytes) {
+        if is_index(&start) {
             return Err(
                 "this safetensors index names params but no optimizer state: \
                         start a run from it with `model M from \"FILE\"`"
                     .into(),
             );
         }
-        const END: &[u8] = b"\nend\n";
-        let head = bytes
-            .windows(END.len())
-            .position(|w| w == END)
-            .ok_or("not a frugl checkpoint")?;
-        let header = std::str::from_utf8(&bytes[..head]).map_err(|_| "not a frugl checkpoint")?;
+        const NOT: &str = "not a frugl checkpoint";
+        if !MAGIC.as_bytes().starts_with(&start) {
+            return Err(NOT.into());
+        }
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        let mut file = BufReader::new(file);
+        let mut header = String::new();
+        while !header.ends_with("\nend\n") {
+            match file.read_line(&mut header) {
+                Ok(0) | Err(_) => return Err(NOT.into()),
+                Ok(_) if !header.starts_with(MAGIC) => return Err(NOT.into()),
+                Ok(_) => {}
+            }
+        }
         let mut lines = header.lines();
         if lines.next() != Some(MAGIC) {
-            return Err("not a frugl checkpoint".into());
+            return Err(NOT.into());
         }
         let num = |s: &str| s.parse::<u64>().map_err(|_| format!("bad number `{s}`"));
-        let mut ck = Checkpoint {
-            step: 0,
-            vocab: None,
-            params: Vec::new(),
-            states: Vec::new(),
+        let shape = |dims: &[&str]| {
+            let dims = dims.iter().map(|d| num(d).map(|d| d as usize));
+            dims.collect::<Result<Vec<_>, _>>()
         };
-        let mut data = &bytes[head + END.len()..];
-        for line in lines {
+        let (mut step, mut vocab) = (0, None);
+        let (mut params, mut states) = (Vec::new(), Vec::new());
+        let mut at = header.len() as u64;
+        for line in lines.take_while(|&l| l != "end") {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
-                ["step", n] => ck.step = num(n)?,
+                ["step", n] => step = num(n)?,
                 ["vocab", n, ref chars @ ..] => {
                     if num(n)? != chars.len() as u64 {
                         return Err("the vocabulary has the wrong length".into());
@@ -719,40 +771,36 @@ impl Checkpoint {
                                 .ok_or_else(|| format!("bad character {c}"))
                         })
                         .collect::<Result<_, _>>()?;
-                    ck.vocab = Some(Vocab { chars });
+                    vocab = Some(Vocab { chars });
                 }
                 [kind @ ("param" | "state"), name, "f32", ref dims @ ..] => {
-                    let shape = dims
-                        .iter()
-                        .map(|d| num(d).map(|d| d as usize))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    // A size that overflows is more than any file holds.
-                    let n = (shape.iter()).try_fold(4usize, |n, &d| n.checked_mul(d));
-                    let (mine, rest) = n
-                        .and_then(|n| data.split_at_checked(n))
+                    let t = TensorInfo::f32(name, shape(dims)?, &mut at)
+                        .filter(|_| at <= len)
                         .ok_or("the file ends early")?;
-                    data = rest;
-                    let s = Saved {
+                    let p = FileParam {
                         name: name.to_string(),
-                        shape,
-                        data: SavedData::F32(
-                            mine.chunks(4)
-                                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                                .collect(),
-                        ),
+                        shape: t.shape.clone(),
+                        tensors: vec![t],
                     };
                     match kind {
-                        "param" => ck.params.push(s),
-                        _ => ck.states.push(s),
+                        "param" => params.push(p),
+                        _ => states.push(p),
                     }
                 }
                 _ => return Err(format!("bad header line `{line}`")),
             }
         }
-        if !data.is_empty() {
-            return Err(format!("{} bytes after the last tensor", data.len()));
+        if at < len {
+            return Err(format!("{} bytes after the last tensor", len - at));
         }
-        Ok(ck)
+        let file = file.into_inner();
+        let again = file.try_clone().map_err(io)?;
+        Ok(Resume {
+            step,
+            vocab,
+            params: Params::in_file(SafeTensors::raw(file), params)?,
+            states: Params::in_file(SafeTensors::raw(again), states)?,
+        })
     }
 }
 
@@ -933,12 +981,12 @@ impl Trainer {
     /// `ck`. Every root param and state of the program must be in `ck` with
     /// the same shape. `ck` must hold nothing else.
     pub fn restore<F: Float>(&self, ck: Checkpoint) -> Result<Env<F>, String> {
-        self.start_env_of(self.resume_start(ck)?)
+        self.start_env_of(self.resume_start(ck.into())?)
     }
 
     /// The params and optimizer state of `ck` as the start of a run, as for
     /// [`Trainer::restore`].
-    pub(crate) fn resume_start(&self, ck: Checkpoint) -> Result<Start, String> {
+    pub(crate) fn resume_start(&self, ck: Resume) -> Result<Start, String> {
         self.same_data(&ck.vocab)?;
         Ok(Start::resume(ck.params, ck.states, self.stored.len()))
     }
@@ -970,7 +1018,7 @@ impl Trainer {
         let values = match (p, &mut start.states) {
             (Persistent::Param(i), _) => {
                 let name = &g.params[i as usize].name;
-                let Some(x) = start.params.take(name, &ty.shape)? else {
+                let Some(x) = start.params.take("param", name, &ty.shape)? else {
                     return match start.seed {
                         Some(seed) => Ok(init_tensor(ty, init, param_seed(seed, name))),
                         None => Err(format!("the checkpoint has no param `{name}`")),
@@ -992,8 +1040,9 @@ impl Trainer {
                     Some((k, _)) => (&self.stored[k].name, &self.stored[k].shape),
                     None => (name, &ty.shape),
                 };
-                take_saved(saved, "state", name, shape)?
+                (saved.take("state", name, shape)?)
                     .ok_or_else(|| format!("the checkpoint has no state `{name}`"))?
+                    .into_data()?
             }
         };
         let values = values.into_f32();
@@ -1028,7 +1077,7 @@ impl Trainer {
         mut f: impl FnMut(Piece),
     ) -> Result<(), String> {
         let name = &self.step.params[i as usize].name;
-        let Some(x) = start.params.take(name, &ty.shape)? else {
+        let Some(x) = start.params.take("param", name, &ty.shape)? else {
             return match start.seed {
                 Some(seed) => {
                     f(Piece::F32(
@@ -1115,9 +1164,43 @@ impl Trainer {
                 "not a frugl checkpoint, an llm.c GPT-2 model file or a safetensors file".into(),
             ));
         }
-        let ck = Checkpoint::read(path)?;
+        Ok(self.open_params(path)?.params)
+    }
+
+    /// The checkpoint at `path`, for a run that goes on where the one that
+    /// saved it ended.
+    pub fn open_checkpoint(&self, path: &Path) -> Result<Resume, String> {
+        let ck = self.open_params(path)?;
+        (self.fits(&ck)).map_err(|e| format!("{}: {e}. {ITS_PROGRAM}", path.display()))?;
+        Ok(ck)
+    }
+
+    /// The checkpoint at `path`, whose optimizer state may be another
+    /// program's.
+    fn open_params(&self, path: &Path) -> Result<Resume, String> {
+        let at = |e: String| format!("{}: {e}", path.display());
+        let ck = Resume::open(path).map_err(at)?;
         self.same_data(&ck.vocab).map_err(at)?;
-        Ok(ck.params.into())
+        Ok(ck)
+    }
+
+    /// Fails unless `ck` holds just what a checkpoint of this program does.
+    fn fits(&self, ck: &Resume) -> Result<(), String> {
+        let parts = self.checkpoint_parts()?;
+        for (kind, param, held) in [("param", true, &ck.params), ("state", false, &ck.states)] {
+            let mine = || parts.iter().filter(move |p| p.param == param);
+            for p in mine() {
+                let shape = (held.shape(&p.name))
+                    .ok_or_else(|| format!("the checkpoint has no {kind} `{}`", p.name))?;
+                check_shape(kind, &p.name, shape, &p.shape)?;
+            }
+            if let Some(name) = (held.names().iter()).find(|n| !mine().any(|p| p.name == **n)) {
+                return Err(format!(
+                    "the checkpoint has the {kind} `{name}`, which the program does not"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The shapes of GPT-2's 16 tensors in llm.c's order, for the dims
