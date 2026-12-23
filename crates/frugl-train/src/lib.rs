@@ -1122,7 +1122,7 @@ impl Trainer {
             && done == 0
             && let Some(e) = &self.eval
         {
-            let val = engine.eval(&self.eval_inputs(e))?;
+            let val = self.eval_on(engine, e)?;
             log(&Log {
                 step: 0,
                 loss: f64::NAN,
@@ -1148,6 +1148,7 @@ impl Trainer {
                 tokens += self.read_by(&batch);
                 let start = Instant::now();
                 let loss = engine.step(k, j, &batch);
+                let loss = loss.map_err(|e| self.name_rows(e, k, &batches));
                 time += start.elapsed();
                 loss
             })?;
@@ -1167,6 +1168,18 @@ impl Trainer {
             }
         }
         Ok((losses, times))
+    }
+
+    /// The error `e` of step `k` with the rows of columns that `at` drew last.
+    fn name_rows(&self, e: String, k: u64, at: &Batches) -> String {
+        let (name, source) = &self.sources[0];
+        let Source::Columns(all) = source else {
+            return e;
+        };
+        let b = self.shape[0];
+        let i = (at.drawn as usize - 1) % all.len().div_ceil(b);
+        let rows = &at.order[i * b..][..b];
+        format!("step {k} on {}", rows_of(rows, name, &e))
     }
 
     /// Runs one optimizer step: `run` for each of its batches, numbered
@@ -1389,11 +1402,33 @@ impl Trainer {
     ) -> Result<(Option<f64>, Option<String>), String> {
         Ok(match &self.eval {
             Some(e) if k.is_multiple_of(e.every) => (
-                Some(engine.eval(&self.eval_inputs(e))?),
+                Some(self.eval_on(engine, e)?),
                 s.map(|s| engine.sample(s)).transpose()?,
             ),
             _ => (None, None),
         })
+    }
+
+    /// The loss on what `e` evaluates on. An error names the rows of columns.
+    fn eval_on(&self, engine: &mut impl Engine, e: &Eval) -> Result<f64, String> {
+        let batches = self.eval_inputs(e);
+        engine.eval(&batches).map_err(|x| {
+            let source = self.sources.iter().find(|s| s.0 == e.on);
+            let Some((name, Source::Columns(all))) = source else {
+                return x;
+            };
+            let bad = |b: &Inputs| engine.eval(std::slice::from_ref(b)).is_err();
+            let j = batches.iter().position(bad).unwrap_or(0);
+            let rows = self.eval_rows(e, all.len(), j);
+            format!("eval on {}", rows_of(&rows, name, &x))
+        })
+    }
+
+    /// The rows of batch `j` of the evaluation `e` on columns of `n` rows.
+    fn eval_rows(&self, e: &Eval, n: usize, j: usize) -> Vec<usize> {
+        let b = self.shape[0];
+        let rows = e.batches as usize * b;
+        (j * b..(j + 1) * b).map(|r| r * n / rows).collect()
     }
 
     /// What `e` evaluates on: [`Trainer::eval_batches`], or as many batches
@@ -1404,14 +1439,8 @@ impl Trainer {
             let batches = self.eval_batches(e).into_iter();
             return batches.map(Inputs::Tokens).collect();
         };
-        let b = self.shape[0];
-        let rows = e.batches as usize * b;
         (0..e.batches as usize)
-            .map(|j| {
-                let picked: Vec<usize> =
-                    (j * b..(j + 1) * b).map(|r| r * all.len() / rows).collect();
-                Inputs::Columns(all.batch(&picked))
-            })
+            .map(|j| Inputs::Columns(all.batch(&self.eval_rows(e, all.len(), j))))
             .collect()
     }
 
@@ -1854,6 +1883,23 @@ struct Batches {
     drawn: u64,
     /// The rows of the batches of the current pass (see [`Trainer::pass`]).
     order: Vec<usize>,
+}
+
+/// The error `e` of a batch of the rows `rows` of the columns `name`.
+fn rows_of(rows: &[usize], name: &str, e: &str) -> String {
+    let (first, rest) = rows.split_at(rows.len().min(64));
+    let more = match rest.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let advice = match e.contains("out of range") {
+        true => {
+            ". A number that picks a row of a table or a class has to be at least 0 and less than \
+             their number"
+        }
+        false => "",
+    };
+    format!("the rows {first:?}{more} of `{name}`, counted from 0: {e}{advice}")
 }
 
 /// What one run of the step or of the forward graph reads.

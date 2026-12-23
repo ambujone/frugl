@@ -473,6 +473,8 @@ fn a_part_of_a_column_is_checked_before_the_run() {
     let turned = "mean(model.large[batch.y]) + mean(model.small[batch.y.reshape(2, 3, 1).permute(1, 2, 0)[1:3]])";
     let joined = "mean(model.large[batch.y]) \
                   + mean(model.small[concat(batch.y[:, 1:3], batch.y[:, 1:3], axis = 1)[:, 1:4]])";
+    // Each row picks with another place in a batch, so the step checks it.
+    let by_row = "mean(model.small[batch.y[0, 1:3]]) + mean(model.small[batch.y[1:2, 0:1]])";
     file("val.safetensors", [0; 6]);
     for loss in [sliced, turned, joined] {
         file("train.safetensors", [8, 1, 2, 5, 3, 0]);
@@ -489,6 +491,59 @@ fn a_part_of_a_column_is_checked_before_the_run() {
             assert!(e.contains(&want), "{loss}: {e}");
         }
     }
+    file("train.safetensors", [0, 0, 0, 0, 0, 7]);
+    let e = new(by_row)
+        .unwrap()
+        .run::<f32>(RunOptions::new(9, 0), |_| {});
+    let e = e.err().unwrap();
+    assert!(e.contains(" of `train`, counted from 0: "), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A number that the program computes from a column is checked by the step.
+/// Its error names the step and the rows, also in a later pass, and that of an
+/// evaluation the rows of the batch.
+#[test]
+fn a_computed_pick_names_the_rows_of_its_batch() {
+    let dir = dir("computed");
+    let src = numbered(2)
+        .replace("param w", "param table: f32[4] = ones; param w")
+        .replace("mean(batch.y)", "mean(model.table[(batch.y * 2.0) as i32])");
+    let one = |file: &str, y: [f32; 6]| {
+        write(&dir.join(file), &[("y", "F32", vec![6], f32s(y))]);
+    };
+    one("val.safetensors", [0.0; 6]);
+    one("train.safetensors", [0.0; 6]);
+    let good = trainer(&src, &dir);
+    let run = good.run::<f32>(RunOptions::new(4, 0), |_| {}).unwrap();
+    let ck = good.checkpoint(run.env, 4).unwrap();
+    // A program that prints its rows draws row 4 with row 1 in step 6, the last
+    // one of the second pass.
+    one("train.safetensors", [0.0, 1.0, 2.0, 4.0, 8.0, 16.0]);
+    let shown = trainer(&numbered(2), &dir).run::<f32>(RunOptions::new(6, 0), |_| {});
+    assert_eq!(shown.unwrap().losses[3..], [3.0, 8.0, 4.5]);
+    one("train.safetensors", [0.0, 0.0, 0.0, 0.0, 5.0, 0.0]);
+    let t = trainer(&src, &dir);
+    let go_on = || RunOptions {
+        resume: Some(ck.clone()),
+        ..RunOptions::new(2, 0)
+    };
+    let places = |e: String| {
+        assert!(e.contains("] of `train`, counted from 0: "), "{e}");
+        let rows = ["step 6 on the rows [1, 4]", "step 6 on the rows [4, 1]"];
+        assert!(rows.iter().any(|r| e.starts_with(r)), "{e}");
+    };
+    places(t.run::<f32>(go_on(), |_| {}).err().unwrap());
+    if have_cc() {
+        let c = t.build_c(&portable()).unwrap();
+        places(t.run_c(&c, go_on(), |_| {}).err().unwrap());
+    }
+    one("train.safetensors", [0.0; 6]);
+    one("val.safetensors", [0.0, 0.0, 0.0, 0.0, 0.0, 5.0]);
+    let e = trainer(&src, &dir).run::<f32>(RunOptions::new(7, 0), |_| {});
+    let e = e.err().unwrap();
+    assert!(e.starts_with("eval on the rows ["), "{e}");
+    assert!(e.contains("5] of `val`, counted from 0: "), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

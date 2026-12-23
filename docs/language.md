@@ -1271,8 +1271,9 @@ the file does not matter and the file may have more of them.
   once. The file that trains cannot be the file of another source.
 
 `frugl train` checks every column before the first step, also the part that a
-slice such as `batch.text[:, 0:T]` picks with. An error names the file, the
-column and the row, counted from 0, and says what to write:
+slice such as `batch.text[:, 0:T]` picks with. Numbers that the program computes
+to pick with are checked in each step. An error names the file, the column and the
+row, counted from 0, and says what to write:
 
 ```
 $ frugl train digits.frugl
