@@ -456,6 +456,17 @@ typedef struct {
  * waking a sleeping thread takes longer than many of them. */
 #define FRUGL_SPIN 20000
 
+/* What a poll does between two looks. On x86 it tells the CPU that the
+ * thread waits, which leaves the core to its other thread and makes a
+ * poll long enough that FRUGL_SPIN of them outlast the serial kernels
+ * between two jobs of a sampler's step. Without it the workers slept
+ * there and each job waited for them to wake. */
+#if defined(__x86_64__) || defined(__i386__)
+#define FRUGL_PAUSE() __builtin_ia32_pause()
+#else
+#define FRUGL_PAUSE() ((void)0)
+#endif
+
 /* Worker threads, started by the first job. `busy` is held for a whole
  * job, so a step running at the same time on another arena runs its
  * kernels on its own thread instead of waiting. A job splits the rows into
@@ -544,6 +555,7 @@ static inline void *frugl_worker_main(void *arg)
             job = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE) >> 32;
             if (job != seen)
                 break;
+            FRUGL_PAUSE();
         }
         if (job == seen) {
             pthread_mutex_lock(&p->mu);
@@ -610,9 +622,11 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, p
     job = frugl_publish(p, (unsigned long long)p->blocks);
     pthread_mutex_unlock(&p->mu);
     frugl_work(p, job);
-    for (spin = 0; spin < FRUGL_SPIN; spin++)
+    for (spin = 0; spin < FRUGL_SPIN; spin++) {
         if (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) == p->blocks)
             break;
+        FRUGL_PAUSE();
+    }
     if (spin == FRUGL_SPIN) {
         pthread_mutex_lock(&p->mu);
         while (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) < p->blocks)
