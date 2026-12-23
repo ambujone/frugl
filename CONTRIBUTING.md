@@ -76,6 +76,15 @@ One test asks `frugl serve` through OpenAI's Python client. It runs if
 `python3` has the package `openai`. `FRUGL_PYTHON=PATH` names another Python,
 such as that of a virtual environment, and makes the test fail without it.
 
+`crates/frugl-train/tests/to_torch.rs` runs what `frugl export --torch` writes
+for the example programs in PyTorch. It runs if that Python has the packages
+`torch` and `safetensors` and `FRUGL_REQUIRE_TORCH=1` makes it fail without
+them. After a change to `crates/frugl-front/src/torch.rs`, run it with them:
+
+```sh
+FRUGL_PYTHON=PATH FRUGL_REQUIRE_TORCH=1 cargo test -p frugl-train --test to_torch
+```
+
 `crates/frugl-codegen-c/tests/differential` writes random programs and
 compares the C with the interpreter and the gradients with differences. CI
 runs a few fixed seeds, on CUDA too. After a change to autodiff, the

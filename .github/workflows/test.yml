@@ -175,6 +175,23 @@ jobs:
           FRUGL_REQUIRE_TOOLS: 1
           FRUGL_BLAS: portable
 
+  # What `frugl export --torch` writes has to give frugl's numbers in PyTorch.
+  export-torch:
+    if: github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install PyTorch for the CPU
+        run: |
+          python3 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/pip" install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/torch/bin/pip" install --quiet numpy==2.5.5 safetensors==0.8.0
+      - run: cargo test -p frugl-train --test to_torch
+        env:
+          FRUGL_PYTHON: ${{ runner.temp }}/torch/bin/python
+          FRUGL_REQUIRE_TORCH: 1
+
   # Linux on arm64, such as Graviton and DGX Spark. It runs after a merge
   # only, so that pull requests do not wait for it.
   linux-arm:
