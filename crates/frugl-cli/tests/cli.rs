@@ -4154,6 +4154,75 @@ fn export_writes_a_gguf_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl chat` and `frugl serve` need no internet for a model that is on
+/// this computer. They never start `curl`, which does all of frugl's
+/// downloads. The README and the web pages say so.
+#[cfg(unix)]
+#[test]
+fn a_downloaded_model_needs_no_internet() {
+    use std::io::{BufRead, Read, Write};
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-offline-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let cache = dir.join("cache");
+    let model = cache.join("frugl/hf/some/model");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::rename(dir.join("model"), &model).unwrap();
+    fake_program(&dir.join("bin"), "curl", r#"echo "$@" >> "$0.log"; exit 6"#);
+    let start = |command: &str, id: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args([command, id, "--backend", "interp", "--temperature", "0"])
+            .args(extra)
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("XDG_CACHE_HOME", &cache)
+            .env("HF_ENDPOINT", "http://127.0.0.1:9")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut chat = start("chat", "some/model", &[]);
+    chat.stdin.take().unwrap().write_all(b"ping\n").unwrap();
+    let out = chat.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "pong");
+
+    let mut serve = start("serve", "some/model", &["--context", "256", "--port", "0"]);
+    let mut log = std::io::BufReader::new(serve.stderr.take().unwrap()).lines();
+    let port: u16 = loop {
+        let line = log.next().expect("frugl serve ended").unwrap();
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            break rest.split('/').next().unwrap().parse().unwrap();
+        }
+    };
+    let body = r#"{"messages": [{"role": "user", "content": "ping"}]}"#;
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        conn,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    conn.read_to_string(&mut answer).unwrap();
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    assert!(answer.contains(r#""content":"pong""#), "{answer}");
+
+    // The fake curl does catch a download: a model that is not here needs one.
+    let curl = dir.join("bin/curl.log");
+    assert!(!curl.exists());
+    let out = start("chat", "some/other", &[]).wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(curl.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.
