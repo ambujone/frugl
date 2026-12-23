@@ -1956,6 +1956,10 @@ test. It is one run with one seed.
 - `always` is the count of a model that gives the most common answer of
   `train.jsonl` to everything. If yours is not clearly better it has not learned
   the job. `frugl score` says so.
+- `counting words` is there if the answers are labels. It is the count of a plain
+  method that learns only from the words and pairs of words in `train.jsonl`, next to
+  the count of your model and its gain in points. frugl leaves it out if rows
+  times labels are more than 4 million.
 - `untrained model` is the model before your training. `--no-untrained` leaves
   it out and takes about half the time.
 - An answer is right if it is the same as in the file but for capitals, the

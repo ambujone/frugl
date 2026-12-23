@@ -90,11 +90,14 @@ numbers for the letters:
 A of N right
 always "LABEL": B of N
 untrained model: C of N
+counting words: D of N, your model: A of N, +G points
 ```
 
 The first line is your model. The others are what it has to beat: a model that
 always gives the most common answer and the same model before training. If no answer
-comes twice there is no `always` line. For `fields` each field gets a count too.
+comes twice there is no `always` line. The last line is there for labels only: the
+count of a plain method that looks only at words, your model and its gain in points.
+For `fields` each field gets a count too.
 
 **5. Tell the person.** Never say "it works" without these lines. Give the count of
 right answers together with the counts below it, in the same message. Then say
