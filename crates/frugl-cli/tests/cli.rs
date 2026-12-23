@@ -8242,7 +8242,7 @@ fn new_job_labels_says_what_it_leaves_out() {
     assert!(said.contains("so shorten them."), "{said}");
     assert!(!said.contains("This reads"), "{said}");
     let system = std::fs::read_to_string(dir.join("out/system.txt")).unwrap();
-    assert!(system.ends_with("The labels: cat, dog.\n"), "{system}");
+    assert!(system.ends_with("The labels: cat, dog."), "{system}");
     // A label is written as most rows do and not as the first one. One with
     // a comma does not read as two.
     let csv = format!("text,label\nfirst,CAT\n{}", two_labels(24)).replace(",dog", ",\"dog, big\"");
@@ -8252,7 +8252,7 @@ fn new_job_labels_says_what_it_leaves_out() {
         "{said}"
     );
     let system = std::fs::read_to_string(dir.join("spelled/system.txt")).unwrap();
-    assert!(system.ends_with("The labels: cat; dog, big.\n"), "{system}");
+    assert!(system.ends_with("The labels: cat; dog, big."), "{system}");
     let chats: String = (two_labels(24).lines().enumerate())
         .map(|(i, l)| {
             let (text, label) = l.split_once(',').unwrap();
@@ -8399,9 +8399,9 @@ fn new_job_labels_trains_and_answers() {
     let kept = |label: &str| val.iter().filter(|c| c[2] == label).count();
     assert_eq!((kept("cat"), kept("dog")), (10, 10));
     let system = std::fs::read_to_string(job.join("system.txt")).unwrap();
-    assert!(system.ends_with("The labels: cat, dog, owl.\n"), "{system}");
+    assert!(system.ends_with("The labels: cat, dog, owl."), "{system}");
     for c in train.iter().chain(&val) {
-        assert_eq!((c.len(), &c[0]), (3, &system.trim_end().to_string()));
+        assert_eq!((c.len(), &c[0]), (3, &system));
     }
     let learned: Vec<String> = train.iter().map(|c| c[1].to_lowercase()).collect();
     assert!(val.iter().all(|c| !learned.contains(&c[1].to_lowercase())));
@@ -8606,7 +8606,7 @@ fn new_job_fields_and_answers_write_the_rows() {
         let said = stdout(new("c.jsonl", &chats, job, job, &[]));
         assert!(said.contains("--system \"$(cat "), "{said}");
         let system = std::fs::read_to_string(dir.join(job).join("system.txt")).unwrap();
-        assert_eq!(system, "Be short.\n");
+        assert_eq!(system, "Be short.");
         assert_eq!(all(job).len(), 20);
     }
 

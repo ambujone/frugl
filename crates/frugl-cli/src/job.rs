@@ -856,7 +856,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         write_file(&o.out, "train.jsonl", &train)?;
         write_file(&o.out, "val.jsonl", &val)?;
         if let Some(system) = &system {
-            write_file(&o.out, "system.txt", &format!("{system}\n"))?;
+            // Programs send the file as it is, so it ends where the message does.
+            write_file(&o.out, "system.txt", system)?;
         }
         let path = o.out.join("config.json");
         let config = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
@@ -983,10 +984,18 @@ fn report(o: &Options, next: &Next) {
         "\nWork with a coding agent? Put this line in your AGENTS.md or CLAUDE.md:\n{}",
         crate::skill::AGENTS_LINE
     );
+    // Its letters are those of the files that it trains on.
+    let give = format!(
+        "To train it longer run this `frugl new` again with --steps {} and another folder after \
+         -o.\nTo give the model to someone send the whole folder {}. The program reads all of its \
+         files. They need frugl too.",
+        steps.saturating_mul(4),
+        shell_arg(&o.out.display().to_string())
+    );
     if !next.answers {
-        println!("Then let it write:");
+        println!("Then let it write. With --prompt 'TEXT' it goes on with your text:");
         println!("  frugl sample {program} --load {saved}");
-        println!("{agents}");
+        println!("{give}\n{agents}");
         return;
     }
     let ask = match (&next.ask, next.lines) {
@@ -1001,7 +1010,20 @@ fn report(o: &Options, next: &Next) {
     };
     println!("Then ask it:");
     println!("  {ask}frugl chat {program} --load {saved}{tokenizer}{system} --temperature 0");
-    println!("{agents}");
+    if !next.open {
+        println!("{give}\n{agents}");
+        return;
+    }
+    println!("Or let a program that calls OpenAI's API ask it:");
+    println!("  frugl serve {program} --load {saved}{tokenizer}");
+    print!("Give the program the base URL http://127.0.0.1:8080/v1 and any API key.");
+    if next.system {
+        print!(
+            " Send the text of {} as the system message, as the model learned with it.",
+            at("system.txt")
+        );
+    }
+    println!("\n{agents}");
 }
 
 #[cfg(test)]
