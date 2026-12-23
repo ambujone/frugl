@@ -1575,6 +1575,8 @@ fn abreast(l: &LoopNest) -> Option<usize> {
     let (pass, rest) = l.passes.split_first()?;
     let sum =
         |r: &Reduction| r.op == ReduceOp::Sum && !r.wide && l.regs[r.value.index()] == DType::F32;
+    // This path writes the C library's exp, which differs in the last bit from
+    // frugl's own, so a loop with it must not come here.
     // The C library's functions take most of the time of a loop with them. The
     // number of a loop would change where loops are joined.
     let other = |i: &Inst| {
