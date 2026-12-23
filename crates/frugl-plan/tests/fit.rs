@@ -457,6 +457,58 @@ fn cuda_step(consts: &str, params: &str, forward: &str) -> Graph {
     ))
 }
 
+/// The planner checks each plan that it makes against its bound. A kernel
+/// that moves next to one that reads the same value frees what only it read
+/// sooner, and attention in parts holds only a part of its scores.
+#[test]
+fn the_bound_holds_for_moved_kernels_and_parts() {
+    let moved = cuda_step(
+        "const V = 32; const C = 256; const M3 = 1024; const B = 16; const T = 256;",
+        "param e: f32[V, C] = normal(0.02); param a: f32[8, C, C] = normal(0.02);
+         param w: f32[C, M3] = normal(0.02); param o: f32[C, V] = normal(0.02);
+         param q: f32[M3, V] = normal(0.02);",
+        "let g = tanh(m.e[idx]);
+         let a = g @ m.a[0]; let b = g @ m.a[1]; let c = g @ m.a[2]; let d = g @ m.a[3];
+         let e = g @ m.a[4]; let f = g @ m.a[5]; let h = g @ m.a[6]; let i = g @ m.a[7];
+         let big = tanh(a) @ m.w;
+         return big @ m.q + tanh(a + b + c + d + e + f + h + i) @ m.o;",
+    );
+    let parts = cuda_step(
+        "const V = 32; const C = 64; const NH = 4; const HS = C / NH; const B = 4;
+         const T = 1024;",
+        "param w: f32[V, C] = normal(0.02);",
+        "let h = m.w[idx].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+         let y = softmax(h @ h.T, -1) @ h;
+         return y.permute(0, 2, 1, 3).reshape(B, T, C) @ m.w.T;",
+    );
+    for g in [moved, parts] {
+        let mut every = Planner::new(Cow::Borrowed(&g), Target::Cuda);
+        while every.warm(Allow::default()).unwrap() {}
+    }
+}
+
+/// Where kernels that move together or attention in parts would take more
+/// memory, the step runs without them.
+#[test]
+fn no_change_for_cuda_makes_a_plan_larger() {
+    let questions = step(include_str!("../../../examples/questions/questions.frugl"));
+    // Without attention between its layers, which keep 20 MiB each.
+    let deep = cuda_step(
+        "const V = 32; const C = 320; const B = 16; const T = 1024;",
+        "param e: f32[V, C] = normal(0.02); param a: f32[12, C] = normal(0.02);",
+        "var x = m.e[idx];
+         for l in 0..12 { x = x + softmax(x * m.a[l], -1); }
+         return x[:, :, 0:V];",
+    );
+    let f = fit_for(&deep, None, Allow::default(), Target::Cuda).unwrap();
+    assert!(f.total_bytes() <= 526_694_592, "{}", f.total_bytes());
+    let e = fit_for(&questions, Some(1), Allow::default(), Target::Cuda).unwrap_err();
+    let FitError::TooBig { best, .. } = &e else {
+        panic!("{e}")
+    };
+    assert!(best.total_bytes() <= 5_076_992, "{e}");
+}
+
 /// Computing scores again in a few layers does not hide the plans that
 /// compute every op of the others again and keep the scores of the rest.
 #[test]

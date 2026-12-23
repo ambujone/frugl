@@ -1,6 +1,6 @@
 use frugl_ir::{DType, text};
 use frugl_sched::{
-    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, schedule, schedule_for, split,
+    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, gather, schedule, schedule_for, split,
 };
 
 const GRAPH: &str = r#"
@@ -1269,4 +1269,36 @@ fn sums_of_columns_are_not_split_on_cuda() {
     let g = text::parse(src).unwrap();
     let mut p = schedule_for(&g, Target::Cuda).unwrap();
     assert!(!split(&mut p, &g));
+}
+
+/// On CUDA a kernel that reads what one before it reads moves next to it, so
+/// that one launch runs both. It stays where it is if a kernel between them
+/// makes what it reads.
+#[test]
+fn kernels_that_read_the_same_values_are_neighbors_on_cuda() {
+    let src = |of: &str| {
+        format!(
+            "param w: f32[32,32] = zeros\n\
+             input x: f32[16,32]\n\
+             %w = param(w) : f32[32,32]\n\
+             %x = input(x) : f32[16,32]\n\
+             %y = matmul(%x, %w) : f32[16,32]\n\
+             %a = exp(%y) : f32[16,32]\n\
+             %am = matmul(%a, %w) : f32[16,32]\n\
+             %b = {of} : f32[16,32]\n\
+             %bm = matmul(%b, %w) : f32[16,32]\n\
+             output am = %am\n\
+             output bm = %bm\n"
+        )
+    };
+    let gemms = |of: &str, moved| -> Vec<bool> {
+        let mut p = schedule_for(&text::parse(&src(of)).unwrap(), Target::Cuda).unwrap();
+        assert_eq!(gather(&mut p), moved);
+        let gemm = |k: &Kernel| matches!(k.body, KernelBody::Gemm(_));
+        p.kernels.iter().map(gemm).collect()
+    };
+    let neighbors = [true, false, false, true, true];
+    assert_eq!(gemms("tanh(%y)", true), neighbors);
+    let apart = [true, false, true, false, true];
+    assert_eq!(gemms("mul(%y, %am)", false), apart);
 }

@@ -4,7 +4,7 @@
 use crate::live::aligned;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_sched::{Target, by_frozen, in_parts, own_buffers};
+use frugl_sched::{REACH, Target, by_frozen, in_parts, own_buffers};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan.
@@ -12,7 +12,8 @@ use frugl_sched::{Target, by_frozen, in_parts, own_buffers};
 /// The scheduler makes kernels in node order. A plan keeps the nodes of the
 /// step without recomputation in their order and puts each copy right
 /// before the first node that needs it (see [`crate::rewrite`]). Only
-/// updates may move, and only further back.
+/// updates may move further back. On CUDA a kernel that runs one thread per
+/// element may move forward, past at most [`REACH`] nodes.
 pub(crate) struct Bound {
     /// The step without recomputation.
     g: Graph,
@@ -28,6 +29,8 @@ pub(crate) struct Bound {
     /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
     /// value.
     copied: Vec<bool>,
+    /// Whether kernels may move forward.
+    moves: bool,
     /// Whether kernels may store the f32 value of a forward node in f16.
     half: Vec<bool>,
     /// Whether the kernels that make and read a value may run in parts, which
@@ -72,6 +75,7 @@ impl Bound {
             forward: forward(&g),
             own,
             copied,
+            moves: target.cuda(),
             half,
             parts: match target.cuda() {
                 true => in_parts(&g),
@@ -96,6 +100,24 @@ impl Bound {
         let each = for_each_reader(&self.g, &marked);
         // The forward pass comes first.
         let forward_nodes = self.forward.iter().filter(|&&f| f).count();
+        // For each node the first one that is at most `REACH` nodes before it
+        // in every plan. A plan may drop a marked node.
+        let mut near = vec![0; n];
+        let (mut first, mut between) = (0, 0);
+        for i in 0..n {
+            near[i] = first;
+            between += usize::from(!marked[i]);
+            while between > REACH {
+                between -= usize::from(!marked[first]);
+                first += 1;
+            }
+        }
+        // When a node that runs at time `t` may have run already.
+        let sooner = |op: &Op, t: usize| match op {
+            _ if !self.moves => t,
+            Op::MatMul { .. } | Op::MatMulAdd { .. } | Op::Softmax | Op::SoftmaxBwd => t,
+            _ => (2 * near[t / 2]).saturating_sub(2),
+        };
         // Node `i` runs at time `2 * i + 1`, after the copies made for it.
         // For each value, or the copies of a marked one: the last time that
         // it is read and the first and the last time that a copy is made.
@@ -149,15 +171,19 @@ impl Bound {
             let forward = self.forward[i] && !copy;
             // A matmul_add adds to the value or to a copy as large.
             let sum = matches!(node.op, Op::MatMulAdd { .. }).then(|| node.args[2]);
+            let reads = match node.origin.phase {
+                Phase::Update => time,
+                _ => sooner(&node.op, time),
+            };
             for a in &node.args {
                 let view = view || sum == Some(*a);
                 let x = self.g.node(*a);
                 let a = a.index();
                 // A view of the whole value keeps it for the view's readers.
                 let until = match view && node.ty.elems() >= x.ty.elems() {
-                    true => last[i].max(time),
-                    false if each[i] => again[i],
-                    false => time,
+                    true => last[i].max(reads),
+                    false if each[i] => sooner(&node.op, again[i]),
+                    false => reads,
                 };
                 last[a] = last[a].max(until);
                 // A view of a sum may fuse with it.

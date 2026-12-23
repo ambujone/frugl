@@ -22,6 +22,7 @@ mod join;
 mod kir;
 mod layout;
 mod merge;
+mod near;
 mod parts;
 mod rows;
 mod schedule;
@@ -35,6 +36,7 @@ pub use kir::{
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;
+pub use near::{REACH, gather};
 pub use parts::{PART, in_parts, scores, split};
 pub use rows::{RowLaunch, rows};
 pub use schedule::{
