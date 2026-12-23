@@ -414,6 +414,7 @@ pub fn round_trip() -> (String, Vec<u32>) {
         0x3300_0001, // just past it
         0x3340_0000, // 0.75 * 2^-24, rounds up to 2^-24
         0x33C0_0000, // 1.5 * 2^-24, a tie that rounds up to 2^-23
+        0x3420_0000, // 2.5 * 2^-24, a tie that rounds down to 2^-23
         0x3500_0000, // 2^-21, a multiple of 2^-24
         0x3501_0000, // between two f16 subnormals
         0xC02C_CCCD, // -2.7
