@@ -309,8 +309,11 @@ pub enum FitError {
     /// No plan fits the budget. `best` is the smallest found. `more` gives
     /// what each `allow` line the program does not have would give: bf16
     /// activations, int8 optimizer state and, if neither fits alone, both.
+    /// The budget also holds for the `outside` bytes that the step takes
+    /// outside its arena, which the sizes of the plans leave out.
     TooBig {
         budget: u64,
+        outside: u64,
         best: Box<Fit>,
         more: Vec<(Allow, Result<Fit, FitError>)>,
     },
@@ -321,8 +324,13 @@ impl fmt::Display for FitError {
         match self {
             FitError::Schedule(m) => f.write_str(m),
             FitError::Internal(m) => write!(f, "internal error: bad memory plan: {m}"),
-            FitError::TooBig { budget, best, more } => {
-                let total = best.total_bytes();
+            FitError::TooBig {
+                budget,
+                outside,
+                best,
+                more,
+            } => {
+                let total = best.total_bytes() + outside;
                 writeln!(
                     f,
                     "training step does not fit: budget {}, smallest plan {}, over by {}",
@@ -330,6 +338,13 @@ impl fmt::Display for FitError {
                     fmt_bytes(total),
                     fmt_bytes(total - *budget)
                 )?;
+                if *outside > 0 {
+                    writeln!(
+                        f,
+                        "  with {} for matmuls outside the arena",
+                        fmt_bytes(*outside)
+                    )?;
+                }
                 writeln!(f, "  recomputing {}", best.recompute)?;
                 if let Some(l) = &best.lowered {
                     writeln!(f, "  storing {} values in {}", l.values, l.dtype)?;
@@ -359,27 +374,48 @@ impl fmt::Display for FitError {
 }
 
 impl FitError {
+    /// This error for a step that takes `outside` bytes outside its arena,
+    /// where the plans were made for what `budget` leaves for the arena.
+    /// The report then gives `budget`, and its sizes count those bytes.
+    pub fn with_outside(mut self, budget: u64, outside: u64) -> FitError {
+        if let FitError::TooBig {
+            budget: b,
+            outside: o,
+            ..
+        } = &mut self
+        {
+            (*b, *o) = (budget, outside);
+        }
+        self
+    }
+
     /// What each `allow` line that the program does not have would give,
     /// such as ``with `allow store int8 for optimizer` it fits: 7.90 GiB,
     /// recomputing nothing``. Empty unless no plan fits.
     pub fn allow_lines(&self) -> Vec<String> {
-        let FitError::TooBig { budget, more, .. } = self else {
+        let FitError::TooBig {
+            budget,
+            outside,
+            more,
+            ..
+        } = self
+        else {
             return Vec::new();
         };
-        let over = |fit: &Fit| fmt_bytes(fit.total_bytes() - budget);
+        let total = |fit: &Fit| fit.total_bytes() + outside;
         more.iter()
             .filter_map(|(allow, r)| match r {
                 Ok(fit) => Some(format!(
                     "with `{}` it fits: {}, recomputing {}",
                     allow.line(),
-                    fmt_bytes(fit.total_bytes()),
+                    fmt_bytes(total(fit)),
                     fit.recompute
                 )),
                 Err(FitError::TooBig { best, .. }) => Some(format!(
                     "with `{}` the smallest plan is {}, still over by {}",
                     allow.line(),
-                    fmt_bytes(best.total_bytes()),
-                    over(best)
+                    fmt_bytes(total(best)),
+                    fmt_bytes(total(best) - budget)
                 )),
                 Err(_) => None,
             })
@@ -529,6 +565,7 @@ impl<'a> Planner<'a> {
         self.search(budget, allow)?
             .map_err(|(budget, best)| FitError::TooBig {
                 budget,
+                outside: 0,
                 best: Box::new(best),
                 more: Vec::new(),
             })
@@ -572,7 +609,12 @@ impl<'a> Planner<'a> {
                 optimizer: int8.optimizer,
             })?);
         }
-        Err(FitError::TooBig { budget, best, more })
+        Err(FitError::TooBig {
+            budget,
+            outside: 0,
+            best,
+            more,
+        })
     }
 
     /// Makes one plan that a search with `allow` may try and that no search
