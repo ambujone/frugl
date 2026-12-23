@@ -353,7 +353,7 @@ fn reduce_max_ties_go_to_the_first_index() {
     ) + "output m = %m\n";
     let mut g = text::parse(&src).unwrap();
     let mut env = Env::<f64>::new(&g, 0);
-    let x = [1.0, 3.0, 3.0, 2.0, 2.0, 0.0, 5.0, 5.0, 5.0, 5.0, 4.0, 5.0];
+    let x = [1.0, 3.0, 3.0, 2.0, 2.0, 0.0, 4.0, 5.0, 5.0, 5.0, 4.0, 5.0];
     env.set(&g, "x", Tensor::from_f64([2, 2, 3], &x)).unwrap();
     let mut grads = Vec::new();
     for out in ["m", "y"] {
@@ -364,11 +364,11 @@ fn reduce_max_ties_go_to_the_first_index() {
     let vals = eval_nodes(&g, &env).unwrap();
     assert_eq!(
         vals[grads[0].index()].to_f64(),
-        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
     );
     assert_eq!(
         vals[grads[1].index()].to_f64(),
-        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
     );
 }
 
