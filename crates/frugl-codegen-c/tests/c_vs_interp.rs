@@ -1891,7 +1891,9 @@ fn few_rows_of_f32_skip_the_library() {
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "few_pool.c").unwrap().1;
-    assert_eq!(c.matches("frugl_sgemm_split(&few_pool_pool").count(), 2);
+    // Only the two with a transposed B are GEMMs of few rows.
+    assert_eq!(c.matches("frugl_sgemm_few_split(&few_pool_pool").count(), 1);
+    assert_eq!(c.matches("frugl_sgemm_few(").count(), 1);
     assert_eq!(c.matches("frugl_sgemm(").count(), 1);
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-few_pool", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1940,7 +1942,7 @@ static uint8_t bq[N * QLD];
 static void gemm(int kind, int m, const float *x, float alpha, float beta, float *c)
 {
     if (kind == 0)
-        frugl_sgemm(0, 1, m, N, K, alpha, x, K, b, K, beta, c, N);
+        frugl_sgemm_few(0, 1, m, N, K, alpha, x, K, b, K, beta, c, N);
     else if (kind == 1)
         frugl_sgemm_bf16(0, 1, m, N, K, alpha, x, K, bh, K, beta, c, N);
     else

@@ -2400,10 +2400,11 @@ fn compile_in(
 /// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
 /// step. Every part of a CPU step would compile the GEMMs that its kernels
 /// call, which takes longer than the kernels of a small part. With a CBLAS
-/// library that the probe found, the GEMMs are short calls, and steps with
-/// OpenBLAS on Linux compiled faster with them in every part. That is the
-/// only case that was measured both ways, so Accelerate and the portable
-/// GEMM share the file.
+/// library that the probe found, most GEMMs are calls of the library and
+/// only a part with a GEMM of few rows or of bf16, q8 or q4 weights
+/// compiles dot products. Steps with OpenBLAS on Linux compiled faster
+/// with the GEMMs in every part. That is the only case that was measured
+/// both ways, so Accelerate and the portable GEMM share the file.
 fn shares_gemms(device: Device, gemm_lib: &GemmLib) -> bool {
     device == Device::Cpu && !matches!(gemm_lib, GemmLib::Cblas(_))
 }

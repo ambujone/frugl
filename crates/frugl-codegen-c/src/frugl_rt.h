@@ -764,12 +764,27 @@ static inline double frugl_rng_normal(frugl_rng *r)
     return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
 }
 
+/* A GEMM of few rows of C with a transposed f32 B has dot products of its
+ * own only with a CBLAS library other than Accelerate. */
+#if !(defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS))
+#define frugl_sgemm_few frugl_sgemm
+#define frugl_sgemm_few_split frugl_sgemm_split
+#endif
+
 #if defined(FRUGL_GEMM_EXTERN) && !defined(FRUGL_GEMM_DEFINE)
 FRUGL_HIDDEN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha, const float *a,
                               int lda, const float *b, int ldb, float beta, float *c, int ldc);
 FRUGL_HIDDEN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                     float alpha, const float *a, int lda, const float *b,
                                     int ldb, float beta, float *c, int ldc);
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+FRUGL_HIDDEN void frugl_sgemm_few(int ta, int tb, int m, int n, int k, float alpha,
+                                  const float *a, int lda, const float *b, int ldb, float beta,
+                                  float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                        float alpha, const float *a, int lda, const float *b,
+                                        int ldb, float beta, float *c, int ldc);
+#endif
 FRUGL_HIDDEN void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
                                    const float *a, int lda, const uint16_t *b, int ldb,
                                    float beta, float *c, int ldc);
@@ -1066,7 +1081,9 @@ static inline ptrdiff_t frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, in
 
 #if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
 /* A GEMM of at most FRUGL_F32_DOT_ROWS rows of C with a transposed B, a
- * param as PyTorch stores it, does not go to the library. The next token
+ * param as PyTorch stores it, and an A that is not transposed does not go
+ * to the library: the generated C calls frugl_sgemm_few for it, so only
+ * a file with such a GEMM compiles the code below. The next token
  * of a sampler has one row and OpenBLAS packs all of B for each call,
  * which took most of the time of a token. Each element of C is computed
  * here instead, as the dot product of a row of A and a row of B in
@@ -1076,12 +1093,6 @@ static inline ptrdiff_t frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, in
  * the thread count nor on the other rows of A. */
 #define FRUGL_F32_DOT_ROWS 8
 #define FRUGL_F32_DOT_LANES 16
-
-/* Whether g is computed by frugl_f32_dot_cols. */
-static inline int frugl_f32_few_rows(const frugl_gemm *g)
-{
-    return g->m <= FRUGL_F32_DOT_ROWS && !g->ta && g->tb;
-}
 
 /* The dot products of rows i to i + 3 of A with the row b of B, in d. The
  * four rows go through b together: each has its own partial sums, added in
@@ -1202,14 +1213,6 @@ FRUGL_GEMM_FN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
                                const float *a, int lda, const float *b, int ldb, float beta,
                                float *c, int ldc)
 {
-#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
-    frugl_gemm g;
-    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-    if (frugl_f32_few_rows(&g)) {
-        frugl_f32_dot_cols((uint8_t *)&g, 0, n, &g.status);
-        return;
-    }
-#endif
 #if defined(FRUGL_GEMM_BLAS)
     cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
@@ -1250,10 +1253,6 @@ FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
     frugl_gemm g;
     ptrdiff_t blocks = m / FRUGL_CBLAS_MIN_ROWS, threads = frugl_pool_threads(pool);
     frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-    if (frugl_f32_few_rows(&g)) {
-        frugl_parallel(pool, frugl_f32_dot_cols, (uint8_t *)&g, n);
-        return;
-    }
     g.tiles_m = blocks < 1 ? 1 : blocks > threads ? threads : blocks;
     frugl_parallel(pool, frugl_cblas_rows, (uint8_t *)&g, g.tiles_m);
 #elif defined(FRUGL_GEMM_BLAS)
@@ -1268,6 +1267,28 @@ FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
         frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
 #endif
 }
+
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+/* frugl_sgemm for a GEMM of few rows: ta is 0 and tb is 1. */
+FRUGL_GEMM_FN void frugl_sgemm_few(int ta, int tb, int m, int n, int k, float alpha,
+                                   const float *a, int lda, const float *b, int ldb,
+                                   float beta, float *c, int ldc)
+{
+    frugl_gemm g;
+    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    frugl_f32_dot_cols((uint8_t *)&g, 0, n, &g.status);
+}
+
+/* The same with the columns of C split over the pool's threads. */
+FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                         float alpha, const float *a, int lda, const float *b,
+                                         int ldb, float beta, float *c, int ldc)
+{
+    frugl_gemm g;
+    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    frugl_parallel(pool, frugl_f32_dot_cols, (uint8_t *)&g, n);
+}
+#endif
 
 /* C = alpha * op(A) * op(B) + beta * C with B in bf16, as a param that a
  * model keeps in bf16. Each value of B widens to f32 exactly where it is

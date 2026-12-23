@@ -328,8 +328,9 @@ C on Linux, 64 KB on other systems or 512 KB for Metal and CUDA, and one
 sets how many). With Accelerate or the portable GEMM one more file
 defines the GEMMs of `frugl_rt.h` for all of them, so each part compiles
 only its own functions. With a library such as OpenBLAS each part holds
-its own short calls of the library. One more `cc` links them into the
-library.
+its own calls of the library, and the dot products of `frugl_rt.h` if it
+has a matmul of few rows or of bf16, q8 or q4 weights. One more `cc`
+links them into the library.
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,

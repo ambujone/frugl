@@ -800,6 +800,8 @@ impl<'a> Model<'a> {
             DType::Q8 => "frugl_sgemm_q(0, ".into(),
             DType::Q4 if split => format!("frugl_sgemm_q_split({pool}1, "),
             DType::Q4 => "frugl_sgemm_q(1, ".into(),
+            _ if few_rows(g) && split => format!("frugl_sgemm_few_split({pool}"),
+            _ if few_rows(g) => "frugl_sgemm_few(".into(),
             _ if split => format!("frugl_sgemm_split({pool}"),
             _ => "frugl_sgemm(".into(),
         };
@@ -1630,12 +1632,18 @@ fn stops_at_limit(p: &KernelProgram, pass: &Pass) -> bool {
     pass.inner.len() == 1 && pass.stores.iter().all(plain)
 }
 
+/// Whether `g` with an f32 B has so few rows of C that a CBLAS library is
+/// slower than dot products: `frugl_sgemm_few` of `frugl_rt.h` computes it.
+fn few_rows(g: &Gemm) -> bool {
+    g.m <= FEW_ROWS && !g.ta && g.tb
+}
+
 /// Whether `g` is a single GEMM, not a batch of them, with enough work to
 /// split its tiles over the thread pool.
 fn parallel_tiles(g: &Gemm) -> bool {
     let min = match g.b.dtype {
         DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
-        _ if g.m <= FEW_ROWS => PARALLEL_MIN_BF16,
+        _ if few_rows(g) => PARALLEL_MIN_BF16,
         _ => PARALLEL_MIN_FLOPS,
     };
     g.batch == 1 && g.pick.is_none() && g.work() >= min
