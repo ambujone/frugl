@@ -6738,3 +6738,54 @@ fn a_program_that_no_computer_can_address_is_an_error() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `frugl fmt` writes the files that need it, `--check` only names them and
+/// a file with a mistake stays as it is.
+#[test]
+fn fmt_writes_and_checks() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let a = file("a.frugl", "const A=1;// one\n");
+    let b = file("b.frugl", "const B = 2;\n");
+    let bad = file("bad.frugl", "const C = ;\n");
+    let run = |args: &[&str]| {
+        let out = frugl(args);
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    let say = format!("{a}: not formatted\n");
+    let want = (
+        Some(1),
+        say,
+        "error: run `frugl fmt` on 1 file\n".to_string(),
+    );
+    assert_eq!(run(&["fmt", "--check", &a, &b]), want);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "const A=1;// one\n");
+    // The mistake in one file does not stop the others.
+    let (code, stdout, stderr) = run(&["fmt", &bad, &a, &b]);
+    assert_eq!((code, stdout), (Some(1), format!("{a}: formatted\n")));
+    assert!(
+        stderr.starts_with(&format!("{bad}:1:11: error: expected an expression")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with("error: could not format 1 file\n"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "const C = ;\n");
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "const A = 1; // one\n"
+    );
+    let nothing = (Some(0), String::new(), String::new());
+    assert_eq!(run(&["fmt", "--check", &a, &b]), nothing);
+    let (code, _, stderr) = run(&["fmt", "--chek", &a]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("did you mean `--check`?"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

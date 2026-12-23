@@ -1108,6 +1108,31 @@ run gets no warning.
 so. A missing data file, a missing `steps` clause, a loss without
 `cross_entropy` and a budget that is too small are reported by `frugl train`.
 
+## One style with `frugl fmt`
+
+`frugl fmt FILE.frugl` writes a program in frugl's one style. It sets the
+indentation and the spaces between words and lines up the columns of params,
+constants and `train` clauses. It keeps your comments, your blank lines and
+your line breaks inside a statement and the program compiles to the same graph.
+
+```
+$ frugl fmt model.frugl
+model.frugl: formatted
+$ frugl fmt --check model.frugl other.frugl
+```
+
+With `--check` it changes nothing, names the files that are not in this style
+and exits with 1, which is the form for CI.
+
+You steer a few things by how you write them:
+
+- `2*C` and `2 * C` both stay, so `3*C + 1` can show what belongs together.
+- Two or more spaces before the `=` of a `let` line up the `=` of the `let`
+  lines around it.
+- The space between the columns of a table is the smallest one that you left.
+- A comment after code stays in its column. If the code grows into it, the
+  comments that share the column move together.
+
 ## What the planner sees
 
 The compiler inlines every call and unrolls every loop, so the planner

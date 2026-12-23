@@ -587,6 +587,7 @@ other dependencies.
 ```
 frugl check examples/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
+frugl fmt examples/tiny/tiny.frugl
 frugl lower examples/tiny/tiny.frugl
 frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 frugl grad examples/mlp_forward.fgir --opt sgd

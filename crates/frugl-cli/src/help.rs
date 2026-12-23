@@ -33,6 +33,11 @@ usage:
   frugl check FILE             check a .frugl program or a .fgir graph,
                                print a summary and warn if the model
                                sees the tokens it has to guess
+  frugl fmt FILE.frugl... [--check]
+                               write programs in one style: the spaces,
+                               the indentation and the columns of tables.
+                               With --check change nothing, name the files
+                               that are not in it and exit with 1
   frugl lower FILE.frugl [--step]
                                print the forward graph of a .frugl program
                                as .fgir, or with --step its optimizer step
@@ -638,10 +643,10 @@ Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
 /// The commands, for the hint after an unknown one.
-pub const COMMANDS: [&str; 23] = [
-    "help", "version", "skill", "app", "parts", "check", "lower", "print", "grad", "run", "plan",
-    "build", "train", "status", "sample", "score", "chat", "serve", "export", "encode", "new",
-    "fit", "download",
+pub const COMMANDS: [&str; 24] = [
+    "help", "version", "skill", "app", "parts", "check", "fmt", "lower", "print", "grad", "run",
+    "plan", "build", "train", "status", "sample", "score", "chat", "serve", "export", "encode",
+    "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options,

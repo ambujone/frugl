@@ -7,7 +7,7 @@ use frugl_train::Device;
 use std::path::Path;
 
 /// The text of the file at `path`.
-fn source(path: &str) -> Result<String, String> {
+pub fn source(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e))
 }
 
