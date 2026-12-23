@@ -2420,9 +2420,22 @@ It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
 `--top-p` and `--min-p` set them for requests that give none. Qwen3
 recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
-does not use, such as `model` and `frequency_penalty`, are ignored. A
-request runs while the others wait their turn, and `/v1/models` answers
-at once.
+does not use, such as `model` and `frequency_penalty`, are ignored.
+`/v1/models` answers at once, also while the model writes replies.
+
+Several requests can run together. On a GPU `frugl serve` answers up to 8 at
+once with models such as Llama, Qwen2.5 and Gemma 3. `--rows N` sets how
+many, on the CPU too, where the default is 1:
+
+```
+frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --rows 8
+```
+
+A request that comes while others run joins them between two of their tokens
+and leaves as soon as its reply ends. All rows share the weights and each has
+a KV cache of its own. The server prints how much memory the rows take when
+it starts. It runs as many as fit in the limit above. A request that comes
+when no other runs has the whole model for itself, as with `--rows 1`.
 
 `"logprobs": true` adds the log probability of each token of the content
 to a reply, in the shape of OpenAI's API, also in a stream. `top_logprobs`,
@@ -2459,7 +2472,9 @@ one chunk once the reply ends.
 prompt. With other models a request with tools gets a 400 error that says
 so.
 
-frugl keeps the conversation of the last request in the KV cache. An
+frugl keeps the conversation of the last request in the KV cache. With
+`--rows` each row also keeps its last one. A request that joins others takes
+the free row whose conversation starts most like its own. An
 agent sends the whole conversation with every request, so a request that
 continues it starts with the same tokens as the one before. frugl reads
 only the tokens after those, and `usage.prompt_tokens_details.cached_tokens`
