@@ -96,7 +96,13 @@ params = [p.requires_grad_() for p in fixed(37, 11, 101, 128.0)]
 vec = fixed(53, 7, 97, 64.0)
 for name, norm, act in [("GPT", layernorm, gelu), ("RMS_SILU", rmsnorm, F.silu)]:
     grads = torch.autograd.grad(loss(params, norm, act), params, create_graph=True)
-    show(name, torch.autograd.grad(grads, params, grad_outputs=vec))
+    show(name, torch.autograd.grad(grads, params, grad_outputs=vec, retain_graph=True))
+    # The whole Hessian, one row for each value of the params.
+    flat = torch.cat([g.reshape(-1) for g in grads])
+    one = torch.eye(len(flat), dtype=torch.float64)
+    rows = torch.autograd.grad(flat, params, one, is_grads_batched=True)
+    hessian = torch.cat([x.reshape(len(flat), -1) for x in rows], 1)
+    print(f"const {name}_LARGEST: f64 = {torch.linalg.eigvalsh(hessian)[-1].item()!r};")
 
 # The gradient of sum(vec * new params) through one AdamW step, with respect
 # to the params and the learning rate.

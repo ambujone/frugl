@@ -4,11 +4,16 @@
 //! `hvp_reference.py` next to this file differentiates the same models twice
 //! with the same weights, vectors and tokens in PyTorch (2.16.0, float64)
 //! and prints the constants at the end: for each param three of its values
-//! and a weighted sum of all of them.
+//! and a weighted sum of all of them, and the largest eigenvalue of the
+//! Hessian.
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step, grad, hvp, split_params, vjp};
 use frugl_interp::{Env, Tensor, eval_nodes};
 use frugl_ir::{BinaryOp, Graph, Leaf, NodeId, Op, ParamSource, Persistent, ReduceOp, text};
+
+#[allow(dead_code)] // Its `main` runs as an example.
+#[path = "../examples/sharpness.rs"]
+mod sharpness;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -109,11 +114,15 @@ fn env(g: &Graph, params: &[u32], eps: f64) -> Env<f64> {
         set(g, &mut env, &info.name, &moved);
         set(g, &mut env, &format!("vec.{}", info.name), v);
     }
+    set_tokens(g, &mut env);
+    env
+}
+
+fn set_tokens(g: &Graph, env: &mut Env<f64>) {
     for (name, a, b) in [("idx", 3, 1), ("tgt", 5, 2)] {
         let vals: Vec<f64> = (0..10).map(|i| ((i * a + b) % 7) as f64).collect();
-        set(g, &mut env, name, &vals);
+        set(g, env, name, &vals);
     }
-    env
 }
 
 fn close(what: &str, got: f64, want: f64, rtol: f64, atol: f64) {
@@ -186,6 +195,30 @@ fn check_hvp(name: &str, edits: &[(&str, &str)], reference: &[[f64; 4]]) {
 fn hvp_of_a_gpt() {
     check_hvp("layer norm and GELU", &[], &GPT);
     check_hvp("RMS norm and SiLU", &RMS_SILU_EDITS, &RMS_SILU);
+}
+
+/// The power iteration of the example `sharpness` finds the largest
+/// eigenvalue of the whole Hessian that PyTorch computes, and its direction.
+#[test]
+fn sharpest_direction_of_a_gpt() {
+    for (edits, want) in [(&[][..], GPT_LARGEST), (&RMS_SILU_EDITS, RMS_SILU_LARGEST)] {
+        let hessian = sharpness::Hessian::new(&model(edits).graph);
+        let g = &hessian.g;
+        let mut env = Env::new(g, 0);
+        for (k, p) in g.params.iter().enumerate() {
+            if let ParamSource::Init(_) = p.source {
+                let w = fixed(k, p.ty.elems(), WEIGHTS.0, WEIGHTS.1);
+                set(g, &mut env, &p.name, &w);
+            }
+        }
+        set_tokens(g, &mut env);
+        let (got, v, products) = hessian.sharpest(&mut env, 1e-5);
+        eprintln!("largest eigenvalue {got} after {products} products");
+        close("largest eigenvalue", got, want, 1e-8, 0.0);
+        for (hv, v) in hessian.times(&mut env, &v).iter().zip(&v) {
+            close("direction", *hv, got * v, 0.0, 1e-4);
+        }
+    }
 }
 
 /// The training step of the model with `sum(v * new params)` as the last
@@ -368,3 +401,5 @@ const ADAMW: [[f64; 4]; 16] = [
 ];
 
 const ADAMW_LR: f64 = 3.6534664234495953;
+const GPT_LARGEST: f64 = 0.6331919453225886;
+const RMS_SILU_LARGEST: f64 = 0.643261504043644;
