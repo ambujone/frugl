@@ -149,23 +149,26 @@ fn shorter_steps_run_on_gpus() {
 }
 
 /// A run that resumes draws the batches of one long run, also when it is
-/// too short for more steps.
+/// too short for more steps or a step takes several batches.
 #[test]
 fn resuming_continues_the_batches() {
-    let m = module(&[]);
-    let of = |short| trainer(&m, Allow::default(), None, short, &[6, 10, 26, 32]);
-    let t = of(true);
-    let whole = interp::<f64>(&t, 10).1;
-    let first = interp::<f32>(&t, 4).1;
-    let ck = t.checkpoint(first.env, 4).unwrap();
-    for (t, most) in [(t, 1e-5), (of(false), 1e-5)] {
-        let o = RunOptions {
-            resume: Some(ck.clone()),
-            ..RunOptions::new(6, 3)
-        };
-        let rest = t.run::<f32>(o, |_| {}).unwrap();
-        for (a, b) in rest.losses.iter().zip(&whole.losses[4..]) {
-            assert!((a - b).abs() < most, "{:?} {:?}", rest.losses, whole.losses);
+    let two = ("  steps     STEPS;", "  accumulate 2;\n  steps     STEPS;");
+    for edits in [&[][..], &[two]] {
+        let m = module(edits);
+        let of = |short| trainer(&m, Allow::default(), None, short, &[6, 10, 26, 32]);
+        let t = of(true);
+        let whole = interp::<f64>(&t, 10).1;
+        let first = interp::<f32>(&t, 4).1;
+        let ck = t.checkpoint(first.env, 4).unwrap();
+        for (t, most) in [(t, 1e-5), (of(false), 1e-5)] {
+            let o = RunOptions {
+                resume: Some(ck.clone()),
+                ..RunOptions::new(6, 3)
+            };
+            let rest = t.run::<f32>(o, |_| {}).unwrap();
+            for (a, b) in rest.losses.iter().zip(&whole.losses[4..]) {
+                assert!((a - b).abs() < most, "{:?} {:?}", rest.losses, whole.losses);
+            }
         }
     }
 }

@@ -368,6 +368,12 @@ fn bad_checkpoints_are_rejected() {
         assert!(e.contains(want), "{line}: {e}");
     }
 
+    // As many characters, but another one.
+    let mut wrong = ck.clone();
+    *wrong.vocab.as_mut().unwrap().chars.last_mut().unwrap() = '\u{e9}';
+    let e = t.restore::<f32>(wrong).err().unwrap();
+    assert!(e.contains("train and sample on the same data"), "{e}");
+
     let mut wrong = ck.clone();
     wrong.params[0].shape = vec![1, 2];
     let e = t.restore::<f32>(wrong).err().unwrap();
