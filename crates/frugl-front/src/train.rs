@@ -1146,7 +1146,8 @@ fn answer_loss(lw: &mut Lowerer, e: &Expr, bt: &[usize]) -> R<NodeId> {
         )
         .with_note(
             None,
-            "for another loss multiply by `batch.mask` and divide by `sum(batch.mask)`",
+            "for another loss write `sum(X * batch.mask) / sum(batch.mask)`, where `X` has a value for \
+             each target. If `X` reads only some places, take the same places of `batch.mask`",
         ))
     };
     let each = match &e.kind {

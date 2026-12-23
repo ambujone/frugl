@@ -1364,6 +1364,17 @@ fn lines_count_only_the_answers() {
     ] {
         fails(&lines(loss), loss, only_answers);
     }
+    // The way out for a loss at some places compiles as the note gives it.
+    let some = "cross_entropy(model.w[batch.idx][:, 1], batch.tgt[:, 1])";
+    let bad = lines(&format!("mean({some})"));
+    let note = &compile(&bad).unwrap_err()[0].notes[0].message;
+    assert!(
+        note.contains("`sum(X * batch.mask) / sum(batch.mask)`")
+            && note.contains("take the same places of `batch.mask`"),
+        "{note}"
+    );
+    let mask = "batch.mask[:, 1]";
+    compile(&lines(&format!("sum({some} * {mask}) / sum({mask})"))).unwrap();
     let needs = "`lines` needs the text between a question and its answer, as in `lines(\"pairs.txt\", B, T, answer_after = \" > \")`";
     fails(&train(TOKENS, "lines(\"d.txt\", B, T)"), "lines(", needs);
     for bad in ["\"\"", "\" \"", "B"] {
