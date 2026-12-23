@@ -51,6 +51,9 @@ pub fn map(bytes: usize) -> *mut u8 {
     unsafe { VirtualAlloc(std::ptr::null_mut(), bytes, kind, PAGE_READWRITE) }.cast()
 }
 
+/// Only Linux has this advice.
+pub fn prefer_huge_pages(_ptr: *mut u8, _bytes: usize) {}
+
 /// Frees a mapping.
 ///
 /// # Safety
