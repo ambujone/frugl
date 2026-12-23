@@ -314,9 +314,18 @@ fn empty_folder(o: &Options) -> Result<(), String> {
 
 /// Creates the folder and fills it with `write`. If that fails there is no
 /// half of it.
-fn fill(out: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+fn fill(o: &Options, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let out = &o.out;
     let there = out.is_dir();
     std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
+    // Another run may have filled the folder while this one read its rows. Its
+    // files stay: only one run can create the program, before all else.
+    empty_folder(o)?;
+    let program = out.join("job.frugl");
+    if let Err(e) = std::fs::File::create_new(&program) {
+        empty_folder(o)?;
+        return Err(crate::file_error(&program, &e));
+    }
     write().inspect_err(|_| {
         let _ = std::fs::remove_dir_all(out);
         if there {
@@ -771,7 +780,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         kept.len()
     ));
     let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
-    fill(&o.out, || {
+    fill(o, || {
         tune::bring_model(dir, &o.out)?;
         write_file(&o.out, "train.jsonl", &train)?;
         write_file(&o.out, "val.jsonl", &val)?;
@@ -848,7 +857,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
             )
         }
     };
-    fill(&o.out, || tiny.write(o))?;
+    fill(o, || tiny.write(o))?;
     Ok(Next {
         say,
         steps: tiny.steps,
@@ -911,4 +920,33 @@ fn report(o: &Options, next: &Next) {
     println!("Then ask it:");
     println!("  {ask}frugl chat {program} --load {saved}{tokenizer}{system} --temperature 0");
     println!("{agents}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of two runs into one folder the first keeps its files, whether it is
+    /// done or still writes them. A run that fails leaves none.
+    #[test]
+    fn a_run_never_deletes_the_files_of_another() {
+        let base = frugl_codegen_c::new_temp_dir("job-fill").unwrap();
+        let out = base.join("out");
+        let args = ["--job", "labels", "-o", out.to_str().unwrap()].map(String::from);
+        let o = Options::parse("a.csv", &args).unwrap();
+        let file = out.join("model.safetensors");
+        let e = fill(&o, || {
+            std::fs::write(&file, "weights").unwrap();
+            let e = fill(&o, || unreachable!()).unwrap_err();
+            assert!(e.contains("Use another one:"), "{e}");
+            assert!(file.exists());
+            Err("stop".into())
+        });
+        assert_eq!(e, Err("stop".into()));
+        assert!(!out.exists());
+        fill(&o, || write_file(&out, "model.safetensors", "weights")).unwrap();
+        fill(&o, || unreachable!()).unwrap_err();
+        assert_eq!(std::fs::read(&file).unwrap(), b"weights");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
