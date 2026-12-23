@@ -574,6 +574,10 @@ fn train_with(
     let tokens = RefCell::new(Vec::new());
     // The reward each tied group of a GRPO step agreed on, a step a row.
     let ties = RefCell::new(Vec::new());
+    // The step and mean reward of each evaluation of a GRPO run, in order.
+    let vals = RefCell::new(Vec::new());
+    // The lowest and the highest reward of any reply of the run.
+    let range = RefCell::new((f64::INFINITY, f64::NEG_INFINITY));
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
         status::step(l.step, l.loss);
@@ -582,6 +586,11 @@ fn train_with(
         }
         if let Some(g) = &l.grpo {
             ties.borrow_mut().push(g.tied.clone());
+            let mut r = range.borrow_mut();
+            *r = (r.0.min(g.range.0), r.1.max(g.range.1));
+        }
+        if let (Some(v), Some(_)) = (l.val, &t.grpo) {
+            vals.borrow_mut().push((l.step, v));
         }
         let k = l.step - done;
         let val = match &t.grpo {
@@ -680,6 +689,10 @@ fn train_with(
     if let Some(line) = tied_line(&ties.take(), t.accumulate) {
         say!("{line}");
     }
+    let (low, high) = range.take();
+    if let Some(line) = fell_line(&vals.take(), high - low, val_replies(t)) {
+        say!("{line}");
+    }
     if let Some(text) = sampled {
         say!("sample at temperature {}:", s.temperature);
         say!("{}{text}", s.prompt);
@@ -742,6 +755,66 @@ pub fn tied_line(steps: &[Vec<f64>], groups: usize) -> Option<String> {
     })
 }
 
+/// How many replies of an evaluation must change what they score before a
+/// fall in its mean reward is worth a line.
+///
+/// An evaluation draws its replies with the same seeds every time, so the
+/// same weights always score the same and any fall is a real change in
+/// the weights. What a small one is not is a change worth acting on: an
+/// evaluation scores a fixed number of replies, so the least it can move
+/// by is one reply going from the highest reward of the run to the
+/// lowest, and a fall of a reply or two is the step it can resolve rather
+/// than a run that trained too far.
+const FALL_REPLIES: f64 = 2.0;
+
+/// How many replies an evaluation of a GRPO run scores: a group of
+/// replies to each prompt it takes, picked as `Trainer` picks them.
+fn val_replies(t: &frugl_train::Trainer) -> Option<usize> {
+    let e = t.eval.as_ref()?;
+    let (_, source) = t.sources.iter().find(|s| s.0 == e.on)?;
+    let frugl_train::Source::Prompts(p) = source else {
+        return None;
+    };
+    Some((e.batches as usize).min(p.prompts.len()) * t.shape[0])
+}
+
+/// The line that says the mean reward on the evaluation prompts ended
+/// below the best of the run, and names the step that best was at, so
+/// that a shorter run can keep it. `vals` holds the step and mean reward
+/// of each evaluation in order, `spread` is the highest reward of any
+/// reply of the run less the lowest, and `replies` is how many replies an
+/// evaluation scores.
+///
+/// The fall has to be more than `FALL_REPLIES` replies' worth of the
+/// reward's own spread, so that the line means the same for a reward
+/// scored out of 1 and for one scored out of 100, and does not fire on
+/// the step a long evaluation can resolve.
+pub fn fell_line(vals: &[(u64, f64)], spread: f64, replies: Option<usize>) -> Option<String> {
+    let replies = replies.filter(|n| *n > 0)?;
+    let &(_, last) = vals.last()?;
+    let best = (vals.iter()).fold(vals.first()?, |b, v| match v.1 > b.1 {
+        true => v,
+        false => b,
+    });
+    // A run whose replies all scored alike has no spread to read a fall
+    // against, and no fall either, since its evaluations all come to the
+    // same mean.
+    let spread = Some(spread).filter(|s| *s > 0.0)?;
+    // In replies: how many would have to go from the run's highest reward
+    // to its lowest to move the mean this far. Counting in replies rather
+    // than comparing with a reward keeps a fall of exactly FALL_REPLIES
+    // replies, which lands on the mark, off the line whichever way the
+    // means happened to round.
+    let moved = (best.1 - last) * replies as f64 / spread;
+    (moved > FALL_REPLIES + 1e-9).then(|| {
+        format!(
+            "the val reward ended at {last:.4}, below the {:.4} of step {}: `--steps {}` \
+             stops the run there",
+            best.1, best.0, best.0
+        )
+    })
+}
+
 /// The line that names the params a run starts from their init because
 /// the file it loads does not hold them, so that a typo in a name shows.
 pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Option<String> {
@@ -790,6 +863,45 @@ mod tests {
         // One reward summed in a different order is still one reward.
         let line = tied_line(&[vec![0.3], vec![0.1 + 0.2]], 1).unwrap();
         assert!(line.contains("every reply scoring 0.3000"), "{line}");
+    }
+
+    /// A run that ends at its best has nothing to say, and what counts as
+    /// a fall has to hold for a reward scored out of 1 and for one scored
+    /// out of 100, so the least fall is read off the reward's own spread
+    /// and the number of replies an evaluation scores.
+    #[test]
+    fn a_val_reward_falls_by_what_the_evaluation_can_resolve() {
+        let fell = |v: &[(u64, f64)], spread, replies| fell_line(v, spread, Some(replies));
+        assert_eq!(fell(&[], 1.0, 16), None);
+        assert_eq!(fell(&[(10, 0.5)], 1.0, 16), None);
+        assert_eq!(fell_line(&[(10, 0.9), (20, 0.1)], 1.0, None), None);
+        assert_eq!(fell(&[(10, 0.9), (20, 0.1)], 1.0, 0), None);
+        // A run that only climbed, and one that ended where it peaked.
+        assert_eq!(fell(&[(10, 0.1), (20, 0.4), (30, 0.9)], 1.0, 16), None);
+        assert_eq!(fell(&[(10, 0.5), (20, 0.5)], 1.0, 16), None);
+        // Of 16 replies on a reward out of 1, two replies are 0.125. Two
+        // do not fall far enough; three do.
+        assert_eq!(fell(&[(10, 0.5), (20, 0.375)], 1.0, 16), None);
+        assert!(fell(&[(10, 0.5), (20, 0.3125)], 1.0, 16).is_some());
+        // The same two and three replies on a reward out of 100.
+        assert_eq!(fell(&[(10, 50.0), (20, 37.5)], 100.0, 16), None);
+        assert!(fell(&[(10, 50.0), (20, 31.25)], 100.0, 16).is_some());
+        // And on a reward out of 0.001, where a fixed 0.01 never fired.
+        assert!(fell(&[(10, 5e-4), (20, 3.125e-4)], 1e-3, 16).is_some());
+        // 160 replies resolve ten times finer, so two flipped replies of
+        // the 160 are no longer a fall.
+        assert_eq!(fell(&[(10, 0.5), (20, 0.4875)], 1.0, 160), None);
+        // The line names the best of the run and its step, not the
+        // evaluation before the last.
+        let line = fell(&[(5, 0.2), (10, 0.9), (15, 0.3), (20, 0.31)], 1.0, 16).unwrap();
+        assert!(
+            line.contains("ended at 0.3100, below the 0.9000 of step 10"),
+            "{line}"
+        );
+        assert!(line.contains("`--steps 10`"), "{line}");
+        // The earliest step with the best reward is the one to stop at.
+        let line = fell(&[(5, 0.9), (10, 0.9), (15, 0.1)], 1.0, 16).unwrap();
+        assert!(line.contains("of step 5"), "{line}");
     }
 
     /// The hint is made before the run writes its file, so the name of that
