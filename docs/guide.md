@@ -2793,7 +2793,8 @@ merges, a repetition penalty, RoPE scaling or the weights.
 of other languages and code. Three are long and fill the context of the program
 up to 3000 tokens. `--check my.jsonl` asks your own, in the format of
 [`frugl sample --prompts`](#many-replies-to-a-file-of-prompts). A note
-tells how many prompts are longer than the program's context and left out.
+tells how many prompts were left out because the program's context has no room
+for 40 more tokens after them.
 
 Checked with build 13209 of llama.cpp only, from conda-forge on Linux. A correct
 SmolLM2-135M export gave 51 of 51. Qwen3-0.6B gave 21 of 22 and one tie.
