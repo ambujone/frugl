@@ -244,6 +244,28 @@ fn pow_of_zero_to_the_zero_is_flat() {
     assert_eq!(vals[d.index()].to_f64(), [0.0, 1.0, 0.0, 6.0]);
 }
 
+/// The slope of `x^z` in `z` is `x^z ln(x)`: 0 at `x` = 0 for `z` >= 0,
+/// infinite for `z` < 0 and NaN for `x` < 0, as in PyTorch.
+#[test]
+fn pow_in_its_exponent() {
+    let src = graph(
+        &[("a", "f32[5]"), ("b", "f32[5]")],
+        "%y = pow(%a, %b) : f32[5]",
+    );
+    let mut g = text::parse(&src).unwrap();
+    let y = g.output("y").unwrap();
+    let one = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, one, &[Leaf::Input(1)]).unwrap()[0].unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(&g, "a", Tensor::from_f64([5], &[0.0, 0.0, 0.0, 1.0, -2.0]))
+        .unwrap();
+    env.set(&g, "b", Tensor::from_f64([5], &[0.0, 2.0, -1.0, 3.0, 2.0]))
+        .unwrap();
+    let d = eval_nodes(&g, &env).unwrap()[d.index()].to_f64();
+    assert_eq!(d[..4], [0.0, 0.0, f64::NEG_INFINITY, 0.0]);
+    assert!(d[4].is_nan());
+}
+
 #[test]
 fn where_and_cast() {
     let ab = [("a", "f32[2,3]"), ("b", "f32[2,3]")];
