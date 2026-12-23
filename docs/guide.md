@@ -396,8 +396,8 @@ with `wasm-ld`. Get one with `brew install zig` on macOS,
 It writes two files that belong next to each other:
 
 ```
-examples/web/words.wasm: 229664 bytes
-examples/web/words.js: 5430 bytes
+examples/web/words.wasm: 171989 bytes
+examples/web/words.js: 6866 bytes
 ```
 
 `words.js` is an ES module. This is all there is to it:
@@ -482,7 +482,7 @@ frugl build examples/tiny/tune.frugl --target web -o build/tune
 ```
 
 The params of the file go into the `.wasm`, so the page needs nothing else. It
-has 330,761 bytes here. The frozen params are stored in bf16 or as
+has 258,577 bytes here. The frozen params are stored in bf16 or as
 `store q8 for frozen;` says. `save()` leaves them out, since the `.wasm` has them,
 so with [LoRA](#lora) a saved model is small. `load` refuses a file that was saved
 over other frozen values. A param that the file does not have starts from its
@@ -500,27 +500,34 @@ an error.
 order as the C step of `frugl build` with the portable GEMM and has the same
 `tanh`, which is frugl's own. After 5 steps of `examples/tiny` its losses were
 within 3.4e-9 of the native ones on Linux on x86-64 and no param or optimizer
-state was more than 3.5e-6 apart. A small model that starts from a file and has
-frozen params was closer: 3 of its 1980 numbers differed, by at most 3e-11. What
-differs comes from functions such as `exp` and `log`, where each system has its
-own. The tests `the_browser_and_the_native_step_agree` and
+state was more than 4.5e-6 apart. A small model that starts from a file and has
+frozen params was closer: 617 of its 1980 numbers differed, by at most 3e-8.
+What differs comes from functions such as `exp` and `log`, where each system has
+its own. The browser's `exp` computes in floats, so that SIMD does four at a
+time. It is within 0.66 units in the last place of the exact result, which the
+test `exp_of_the_browser_is_close` checks against the C library. The tests
+`the_browser_and_the_native_step_agree` and
 `the_browser_and_the_native_step_agree_on_a_fine_tune` in
 `crates/frugl-cli/tests/web.rs` print these numbers. The other build in the file
 uses relaxed SIMD and `create` picks it where the browser runs it. It may round
 a multiply and an add once instead of twice, so its last bits depend on the
 processor.
 
+`node scripts/web-speed.mjs build/tune/tune.js` prints how long the first step
+and each later step take in Node. With `--chromium` it runs them in headless
+Chromium.
+
 The sizes of the `.wasm` for some programs, with both builds in it:
 
 | Program | Params | Bytes |
 | --- | --- | --- |
-| `docs/teach/count.frugl` | 20,512 | 56,814 |
-| `examples/web/words.frugl` | 78,176 | 229,664 |
-| `examples/names/names.frugl` | 108,864 | 251,812 |
-| `examples/tiny/tiny.frugl` | 27,008 | 285,485 |
+| `docs/teach/count.frugl` | 20,512 | 65,895 |
+| `examples/web/words.frugl` | 78,176 | 171,989 |
+| `examples/names/names.frugl` | 108,864 | 163,545 |
+| `examples/tiny/tiny.frugl` | 27,008 | 167,049 |
 
 They are from clang 18. The size follows the number of layers and params tables,
-not how large they are. A server that compresses files sends about a quarter.
+not how large they are. A server that compresses files sends about a third.
 
 ## Will training fit?
 
