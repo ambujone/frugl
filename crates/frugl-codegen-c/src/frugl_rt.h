@@ -28,7 +28,9 @@
  *                        same order for every value, so the results do not
  *                        change. With more than 1 the loop of the values can
  *                        use SIMD where the compiler has the functions it
- *                        calls, such as exp, as code and not as a call.
+ *                        calls, such as exp, as code and not as a call. A
+ *                        loop that takes a maximum keeps this many of them,
+ *                        which does not change the maximum.
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread

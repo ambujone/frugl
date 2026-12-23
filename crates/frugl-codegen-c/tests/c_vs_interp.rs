@@ -1495,9 +1495,10 @@ fn thread_count_does_not_change_results() {
 }
 
 /// A softmax and a loss compute their exponentials FRUGL_CHUNK at a time
-/// and then add them up in order, so a build with chunks, as for a
-/// processor whose SIMD has an exp, gives the bytes of a build without.
-/// 5 does not divide the lengths of the loops.
+/// and then add them up in order. Their maximum is that of FRUGL_CHUNK
+/// maximums. So a build with chunks, as for a processor whose SIMD has an
+/// exp, gives the bytes of a build without. 5 does not divide the lengths
+/// of the loops.
 #[test]
 fn sums_in_chunks_give_the_same_bits() {
     if !have_cc() {
@@ -1514,8 +1515,11 @@ fn sums_in_chunks_give_the_same_bits() {
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "chunks.c").unwrap().1;
-    let chunked = c.matches("+= FRUGL_CHUNK)").count();
-    assert!(chunked >= 3, "{chunked}");
+    let (sums, maximums) = (
+        c.matches("[FRUGL_CHUNK];\n").count() - c.matches("    float m").count(),
+        c.matches("    float m").count(),
+    );
+    assert!(sums >= 3 && maximums >= 3, "{sums} {maximums}");
 
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-chunks", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1693,6 +1697,21 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     assert_eq!((bits(1, zero_neg), bits(1, neg_zero)), (neg, neg));
     let rz: Vec<u32> = (0..4).map(|i| bits(2, i)).collect();
     assert_eq!(rz, [0, 0, neg, neg]);
+    // A maximum of 16 maximums, as a build with chunks takes it, is the same.
+    let chunks = {
+        let _slot = slot();
+        let sources = ["max_min.c", "max_min_main.c"];
+        let more = ["-DFRUGL_CHUNK=16"];
+        build_model(&dir, &more, &sources, "chunks", &GemmLib::Portable);
+        let mut prog = Command::new(dir.join("chunks"));
+        prog.args(["-q", "-n", "1", "--seed", "0", "--feed"])
+            .arg(&feed_path)
+            .arg("--dump")
+            .arg(dir.join("chunks.dump"));
+        run(&mut prog);
+        std::fs::read(dir.join("chunks.dump")).unwrap()
+    };
+    assert!(chunks == dump, "chunks of 16 give other results");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

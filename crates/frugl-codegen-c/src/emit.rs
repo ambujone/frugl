@@ -962,16 +962,30 @@ impl<'a> Model<'a> {
             // computes FRUGL_CHUNK values of its last loop, which can use
             // SIMD. Then it reduces them in the same order.
             let chunked = chunked(l, pass);
+            // A maximum does not depend on the order, so a pass that only
+            // has those keeps FRUGL_CHUNK of them, one for each place in a
+            // chunk. It reduces these after its loops.
+            let lanes = lanes(l, pass);
+            for red in pass.reductions.iter().filter(|_| lanes) {
+                let (pad, a, k) = (ind(base), red.acc.0, nl - 1);
+                writeln!(w, "{pad}float m{a}[FRUGL_CHUNK];").unwrap();
+                writeln!(
+                    w,
+                    "{pad}for (ptrdiff_t j{k} = 0; j{k} < FRUGL_CHUNK; j{k}++)"
+                )
+                .unwrap();
+                writeln!(w, "{pad}    m{a}[j{k}] = -INFINITY;").unwrap();
+            }
             for (j, &n) in pass.inner.iter().enumerate() {
                 let k = l.outer.len() + j;
-                if chunked && j + 1 == pass.inner.len() {
+                if (chunked || lanes) && j + 1 == pass.inner.len() {
                     let pad = ind(d);
                     writeln!(
                         w,
                         "{pad}for (ptrdiff_t c{k} = 0; c{k} < {n}; c{k} += FRUGL_CHUNK) {{"
                     )
                     .unwrap();
-                    for red in &pass.reductions {
+                    for red in pass.reductions.iter().filter(|_| chunked) {
                         writeln!(w, "{pad}    float t{}[FRUGL_CHUNK];", red.acc.0).unwrap();
                     }
                     writeln!(
@@ -1011,6 +1025,9 @@ impl<'a> Model<'a> {
                 let (a, v) = (red.acc.0, red.value.0);
                 if chunked {
                     writeln!(w, "{pad}t{a}[i{last} - c{last}] = r{v};").unwrap();
+                } else if lanes {
+                    let m = format!("m{a}[i{last} - c{last}]");
+                    writeln!(w, "{pad}{m} = frugl_maxf({m}, r{v});").unwrap();
                 } else {
                     writeln!(w, "{pad}{}", reduce(red, &format!("r{v}"))).unwrap();
                 }
@@ -1041,6 +1058,15 @@ impl<'a> Model<'a> {
             while d > base {
                 d -= 1;
                 writeln!(w, "{}}}", ind(d)).unwrap();
+            }
+            for red in pass.reductions.iter().filter(|_| lanes) {
+                let (pad, value) = (ind(base), format!("m{}[j{last}]", red.acc.0));
+                writeln!(
+                    w,
+                    "{pad}for (ptrdiff_t j{last} = 0; j{last} < FRUGL_CHUNK; j{last}++)"
+                )
+                .unwrap();
+                writeln!(w, "{pad}    {}", reduce(red, &value)).unwrap();
             }
             for red in &pass.reductions {
                 if red.wide {
@@ -1459,6 +1485,12 @@ fn chunked(l: &LoopNest, pass: &Pass) -> bool {
     !pass.inner.is_empty()
         && pass.reductions.iter().any(computed)
         && pass.reductions.iter().all(float)
+}
+
+/// Whether `pass` only takes maximums over its loops.
+fn lanes(l: &LoopNest, pass: &Pass) -> bool {
+    let max = |r: &Reduction| r.op == ReduceOp::Max && l.regs[r.value.index()] == DType::F32;
+    !pass.inner.is_empty() && !pass.reductions.is_empty() && pass.reductions.iter().all(max)
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {
