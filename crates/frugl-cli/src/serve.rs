@@ -1334,7 +1334,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         )?);
         Ok(())
     })?;
-    let (m, chunk, notes, rows) = match fitted {
+    let (m, chunk, mut notes, (rows, row)) = match fitted {
         Some(f) => f,
         None => fit_serving(path, &o, context, budget, image_tokens, rows, true)?,
     };
@@ -1347,6 +1347,15 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(tokenizer, tk)?;
     let stops = template.stops(tk)?;
+    // Only these get models that run several rows.
+    let rows = match o.backend != Some(Backend::Interp) && t.runs_rows(2) {
+        true => rows,
+        false => 1,
+    };
+    if rows > 1 {
+        let more = frugl_plan::fmt_bytes(rows as u64 * row);
+        notes += &format!("\n{rows} calls at once take about {more} more. --rows N sets it");
+    }
     eprintln!("{notes}");
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
         let hint = match e.kind() {
@@ -1456,7 +1465,7 @@ fn fit_serving(
     image_tokens: usize,
     rows: usize,
     need_weights: bool,
-) -> Result<(ChatModel, usize, String, usize), String> {
+) -> Result<(ChatModel, usize, String, (usize, u64)), String> {
     let device = o.device();
     let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
     let limit = budget.limit;
@@ -1516,11 +1525,7 @@ fn fit_serving(
             Some(b) => rows.min((b.saturating_sub(total) / row.max(1)) as usize),
             None => rows,
         };
-        if rows > 1 {
-            let more = frugl_plan::fmt_bytes(rows as u64 * row);
-            notes += &format!("\n{rows} calls at once take about {more} more. --rows N sets it");
-        }
-        return Ok((m, chunk, notes, rows.max(1)));
+        return Ok((m, chunk, notes, (rows.max(1), row)));
     };
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
