@@ -1,9 +1,10 @@
 # What an agent may not change in a sealed run of examples/research.
 # frugl train PROGRAM --sealed examples/research/rules.txt
-train    ../tiny/rhymes.txt
-val      ../tiny/rhymes_val.txt
-# Never read, not even to score. A person scores the final model on it.
-test     test.txt
+# Each file is followed by its sha256, so its bytes are fixed too.
+train    ../tiny/rhymes.txt 7dc2dd159dcfdd4ef8b46d01182cc423f0005ccbd038a54c8640a8ebe5d06210
+val      ../tiny/rhymes_val.txt 51ad76f47875a3bdc5300ccd55d87640eea9008f354c16323982003ef8b8bd70
+# Never trained on or scored. A person scores the final model on it.
+test     test.txt c724ce188e1ff211d0d1fc7b7a8888d83501402bd79206fb8a50bbb6862eee56
 # The score is the mean cross entropy over the 30 letters.
 classes  30
 eval_batches 4

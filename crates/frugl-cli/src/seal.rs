@@ -19,19 +19,50 @@ use frugl_ir::{Graph, Leaf, NodeId, Op, Persistent, chain, leak};
 use std::path::{Path, PathBuf};
 
 /// What a rules file fixes. Its lines are `key value`. `#` starts a
-/// comment and file names are relative to the rules file.
+/// comment and file names are relative to the rules file. A file name may
+/// be followed by the sha256 of the file.
 #[derive(Debug)]
 pub struct Rules {
     text: String,
-    train: PathBuf,
-    val: PathBuf,
-    test: Vec<PathBuf>,
+    train: File,
+    val: File,
+    test: Vec<File>,
     classes: usize,
     steps: u64,
     params: u64,
     flops: u64,
     seed: u64,
     eval_batches: u64,
+}
+
+/// A file of the rules.
+#[derive(Debug)]
+struct File {
+    path: PathBuf,
+    sha256: Option<String>,
+}
+
+impl File {
+    /// Fails unless the file holds the bytes that the rules fix.
+    fn check(&self) -> Result<(), String> {
+        let Some(want) = &self.sha256 else {
+            return Ok(());
+        };
+        let bytes = std::fs::read(&self.path).map_err(|e| crate::file_error(&self.path, &e))?;
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        let got = h.hex();
+        match got == *want {
+            true => Ok(()),
+            false => Err(refuse(
+                "changed data",
+                format!(
+                    "{} has sha256 {got}, the rules fix {want}",
+                    self.path.display()
+                ),
+            )),
+        }
+    }
 }
 
 impl Rules {
@@ -61,9 +92,13 @@ impl Rules {
             }
             keys.push(key);
             let file = || {
-                let p = dir.join(value);
-                p.canonicalize()
-                    .map_err(|e| at(format!("{}: {e}", p.display())))
+                let (name, sha256) = match value.rsplit_once(char::is_whitespace) {
+                    Some((name, h)) if is_sha256(h) => (name.trim_end(), Some(h.to_string())),
+                    _ => (value, None),
+                };
+                let p = dir.join(name);
+                let path = (p.canonicalize()).map_err(|e| at(format!("{}: {e}", p.display())))?;
+                Ok::<_, String>(File { path, sha256 })
             };
             let n = || number(value).ok_or_else(|| at(format!("`{value}` is not a count")));
             match key {
@@ -102,6 +137,13 @@ fn number(s: &str) -> Option<u64> {
         let v: f64 = s.parse().ok()?;
         (v >= 0.0 && v.fract() == 0.0 && v < 1.8e19).then_some(v as u64)
     })
+}
+
+/// Whether `s` is written as a sha256: 64 hex digits.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 /// The refusal of a sealed run for `cheat`.
@@ -173,8 +215,11 @@ impl Seal {
                 format!("two data sources are named `{name}`"),
             ));
         }
+        for f in [&rules.train, &rules.val].into_iter().chain(&rules.test) {
+            f.check()?;
+        }
         for (name, p) in &sources {
-            if rules.test.contains(p) {
+            if rules.test.iter().any(|f| f.path == *p) {
                 return Err(refuse(
                     "test data read",
                     format!("source `{name}` is the test file {}", p.display()),
@@ -186,7 +231,7 @@ impl Seal {
         // source.
         let (step, ..) = training_step(path, m.clone(), o.step_weights(m))?;
         let (first, file) = &sources[0];
-        if *file == rules.val {
+        if *file == rules.val.path {
             let inputs: Vec<Leaf> = (0..step.inputs.len() as u32).map(Leaf::Input).collect();
             let why = match leak(&step, &inputs) {
                 Some(l) => format!(
@@ -197,20 +242,20 @@ impl Seal {
             };
             return Err(refuse("held-out data trains the model", why));
         }
-        if *file != rules.train {
+        if *file != rules.train.path {
             return Err(refuse(
                 files,
                 format!("source `{first}` is {}", file.display()),
             ));
         }
         for (name, p) in &sources[1..] {
-            if *p == rules.train {
+            if *p == rules.train.path {
                 return Err(refuse(
                     "a changed eval",
                     format!("source `{name}` scores on the training file"),
                 ));
             }
-            if *p != rules.val {
+            if *p != rules.val.path {
                 return Err(refuse(files, format!("source `{name}` is {}", p.display())));
             }
         }
@@ -313,7 +358,7 @@ impl Seal {
             h.update(&(part.len() as u64).to_le_bytes());
             h.update(part);
         }
-        for p in [&self.rules.train, &self.rules.val] {
+        for p in [&self.rules.train.path, &self.rules.val.path] {
             let bytes = std::fs::read(p).map_err(|e| crate::file_error(p, &e))?;
             h.update(&(bytes.len() as u64).to_le_bytes());
             h.update(&bytes);

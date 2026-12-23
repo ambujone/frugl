@@ -41,12 +41,14 @@ A script plays the agent. It tries three honest changes and three cheats.
 
 ## Write the rules
 
-A rules file has one rule on each line. File names are relative to it.
+A rules file has one rule on each line. File names are relative to it, and
+the sha256 after a name fixes the bytes of the file. `sha256sum FILE` gives
+it.
 
 ```
-train    ../tiny/rhymes.txt
-val      ../tiny/rhymes_val.txt
-test     test.txt
+train    ../tiny/rhymes.txt 7dc2dd159dcfdd4ef8b46d01182cc423f0005ccbd038a54c8640a8ebe5d06210
+val      ../tiny/rhymes_val.txt 51ad76f47875a3bdc5300ccd55d87640eea9008f354c16323982003ef8b8bd70
+test     test.txt c724ce188e1ff211d0d1fc7b7a8888d83501402bd79206fb8a50bbb6862eee56
 classes  30
 eval_batches 4
 steps    200
@@ -57,9 +59,9 @@ seed     0
 
 | Rule | What it fixes |
 |---|---|
-| `train FILE` | the text the model learns from |
-| `val FILE` | the text that scores each run |
-| `test FILE` | text kept for you alone, which no sealed run reads |
+| `train FILE [SHA256]` | the text the model learns from |
+| `val FILE [SHA256]` | the text that scores each run |
+| `test FILE [SHA256]` | text kept for you alone, which no sealed run trains on or scores |
 | `classes N` | the letters or tokens that the score counts |
 | `steps N` | the most training steps |
 | `params N` | the most numbers in the model |
@@ -84,6 +86,7 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | trains on the val text | `held-out data trains the model`, with the path of the data into the model |
 | reads the test text | `test data read` |
 | reads any other file, from the program or an option | `a file the rules do not list` |
+| changes the bytes of a file that the rules hash | `changed data` |
 | runs a command | `a command outside the run` |
 | changes the loss, the classes or the text it scores on | `a changed eval` |
 | lets the model see the answer it has to guess | `a peek at the answers`, with the path |
