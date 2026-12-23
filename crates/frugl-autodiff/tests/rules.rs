@@ -594,6 +594,15 @@ fn backward_ops() {
         let ranges = [("t", 0.0, classes as f64), ("x", -2.0, 2.0)];
         check(&format!("softmax_xent_bwd {lt}"), &src, &ranges);
     }
+    // At stride 2 the last row of the images is under no filter.
+    let (xt, wt) = ("f32[2,2,6,4]", "f32[3,2,3,2]");
+    for (stride, yt) in [(1, "f32[2,3,4,3]"), (2, "f32[2,3,2,2]")] {
+        for (op, arg, at, ty) in [("input", "w", wt, xt), ("weight", "x", xt, wt)] {
+            let y = format!("%y = conv2d_{op}_bwd(%d, %{arg}, stride={stride}) : {ty}");
+            let src = graph(&[("d", yt), (arg, at)], &y);
+            check(&format!("conv2d_{op}_bwd stride {stride}"), &src, &[]);
+        }
+    }
 }
 
 /// At 0 the derivative of `sqrt` is 0 and not infinite. So a sum of squares
