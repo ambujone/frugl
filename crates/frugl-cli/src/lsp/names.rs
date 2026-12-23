@@ -252,6 +252,16 @@ impl<'a> Finder<'a> {
                     self.block(body);
                     self.locals.truncate(outer);
                 }
+                StmtKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    self.expr(cond);
+                    for b in std::iter::once(then).chain(otherwise) {
+                        self.block(b);
+                    }
+                }
             }
         }
         self.locals.truncate(outer);

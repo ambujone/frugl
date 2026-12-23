@@ -136,9 +136,9 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
-  `optimizer`, `state`, `step`, `train` and `as`. `and`, `or` and `not`
-  are operators only where a value cannot stand, so they may still name a
-  value.
+  `optimizer`, `state`, `step`, `train` and `as`. `and`, `or`, `not`,
+  `if` and `else` are words of the language only where a value cannot
+  stand, so they may still name a value.
 - A constant or function may not take the name of a builtin. A local
   variable may. Any item may take the name of a part that comes with frugl.
 
@@ -368,9 +368,71 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
   integer in the body and can index a param or appear in a slice bound.
 - Names bound inside a loop body end with each iteration. To carry a value
   from one iteration to the next, declare a `var` before the loop.
+- `if c { ... } else { ... }` runs one of its blocks, as the next part
+  shows.
 - `return e;` ends a function.
 
-There is no `if` and no `while`. Use `where` to choose between values.
+### Layers that differ with `if`
+
+`if` lets the layers of one loop differ. Here the even layers use a ReLU
+and the odd layers a tanh:
+
+```frugl
+const L = 4;  const C = 64;
+
+model M {
+  param w: f32[L, C, C] = normal(0.02);
+}
+
+fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
+  var h = x;
+  for l in 0..L {
+    let y = h @ m.w[l].T;
+    if l % 2 == 0 {
+      h = h + max(y, 0.0);
+    } else {
+      h = h + tanh(y);
+    }
+  }
+  return h;
+}
+```
+
+The condition uses numbers known before training, such as the layer `l`
+and the constants. It is a
+[compile-time condition](#constants-and-compile-time-numbers), so each
+layer builds only its own block. Write it with `==`, `!=`, `<`, `<=`, `>`,
+`>=`, `%`, `and`, `or`, `not`, `true` and `false`. `else` is optional and
+`else if` adds another condition. Names bound in a block end with it. To
+keep a value, assign a `var` declared before the `if`. To choose between
+the values of a tensor, write `where(c, a, b)`. There is no `while`.
+
+A param can belong to some of the layers only. Here each odd layer has a
+gate:
+
+```frugl
+const L = 4;  const C = 64;
+
+model M {
+  param w:    f32[L, C, C]  = normal(0.02);
+  param gate: f32[L / 2, C] = zeros;          // one for each odd layer
+}
+
+fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
+  var h = x;
+  for l in 0..L {
+    h = h + tanh(h @ m.w[l].T);
+    if l % 2 == 1 {
+      h = h * (1.0 + m.gate[(l - 1) / 2]);
+    }
+  }
+  return h;
+}
+```
+
+Both blocks must use names and functions that exist. Shapes and values are
+checked in the block that is built, so the block above may compute
+`(l - 1) / 2`, which is exact for odd `l` only.
 
 ## Expressions
 
@@ -1225,7 +1287,7 @@ Data and training:
 
 Language:
 
-- No `if`, `while`, recursion or `+=`.
+- No `while`, recursion or `+=`.
 - No integer arithmetic on tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.

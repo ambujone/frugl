@@ -281,6 +281,14 @@ pub enum StmtKind {
         hi: Expr,
         body: Block,
     },
+    /// `if c { ... } else { ... }` on a compile-time condition: only the
+    /// chosen block is built. `else if` is an `else` block that holds one
+    /// `if`.
+    If {
+        cond: Expr,
+        then: Block,
+        otherwise: Option<Block>,
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]

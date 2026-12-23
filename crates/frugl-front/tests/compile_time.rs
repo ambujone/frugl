@@ -1,6 +1,6 @@
-//! Choices made at compile time: `%` on integers and conditions joined with
-//! `and`, `or` and `not`. Each new form must lower to the graph of a program
-//! that writes the same thing without it.
+//! Choices made at compile time: `%` on integers, conditions joined with
+//! `and`, `or` and `not` and `if` on a condition. Each new form must lower to
+//! the graph of a program that writes the same thing without it.
 
 use frugl_front::{compile, compile_fn, line_col, render_all};
 
@@ -175,17 +175,17 @@ fn condition_errors() {
     fails(
         &f("x > 0.0 and x < 1.0"),
         "x > 0.0 and",
-        "`and` takes compile-time conditions, got bool[4], for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
+        "`and` joins conditions on numbers known before training, such as the layer `l`, but not the values of a tensor such as this bool[4], for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
     );
     fails(
         &f("not 3"),
         "3;",
-        "`not` takes compile-time conditions such as `l % 2 == 0`, got the number 3",
+        "`not` takes a condition on numbers known before training, such as `l % 2 == 0`, got the number 3",
     );
     fails(
         &f("1 > 2 or x"),
         "x;",
-        "`or` takes compile-time conditions such as `l % 2 == 0`, got f32[4]",
+        "`or` takes a condition on numbers known before training, such as `l % 2 == 0`, got f32[4]",
     );
     fails(
         "fn f(x: f32[4]) -> f32[4] { return x * (1 < 2); }",
@@ -195,16 +195,209 @@ fn condition_errors() {
     fails(
         "fn f(x: f32[4]) -> f32[4] { let c = !(1 < 2); return x; }",
         "!",
-        "unexpected character `!`, write `not` before a compile-time condition",
+        "unexpected character `!`, write `not` before a condition, as in `not l == 0`",
     );
     fails(
         "fn f(x: f32[4]) -> f32[4] { let c = 1 < 2 && 2 < 3; return x; }",
         "&&",
-        "there is no `&&` or `||`, write `and` or `or` between compile-time conditions such as `l % 2 == 0`, or for tensors nest `where`",
+        "there is no `&&` or `||`, write `and` or `or` between conditions on numbers such as `l % 2 == 0`, or for tensors nest `where`",
     );
     fails(
         "const L = 3;\nfn f(x: f32[4]) -> f32[4] { let c = 0 < L < 4; return x; }",
         "< 4",
         "comparisons cannot be chained, write `0 < L and L < 4` for compile-time numbers, or for tensors nest `where`",
+    );
+}
+
+/// `forward` of a model whose layers take turns, with `body` in the loop.
+fn turns(body: &str) -> String {
+    format!(
+        "const L = 4;\nmodel M {{ param w: f32[L, 3, 3] = normal(0.1); param b: f32[L, 3] = zeros; }}\n\
+         fn f(m: M, x: f32[2, 3]) -> f32[2, 3] {{\n  var h = x;\n{body}\n  return h;\n}}"
+    )
+}
+
+#[test]
+fn if_builds_only_the_chosen_block() {
+    let with = turns(
+        "  for l in 0..L {\n    if l % 2 == 0 { h = tanh(h @ m.w[l].T); } else { h = h + m.b[l]; }\n  }",
+    );
+    // The same layers, written as one loop for each layer.
+    let by_hand = turns(
+        "  for l in 0..1 { h = tanh(h @ m.w[l].T); }\n  for l in 1..2 { h = h + m.b[l]; }\n  \
+         for l in 2..3 { h = tanh(h @ m.w[l].T); }\n  for l in 3..4 { h = h + m.b[l]; }",
+    );
+    same(&with, &by_hand);
+    // A false condition without `else` builds nothing.
+    same(&turns("  if L > 8 { h = tanh(h); }"), &turns("  h = h;"));
+}
+
+#[test]
+fn else_if_picks_the_first_that_holds() {
+    let chain = |l: i64| {
+        turns(&format!(
+            "  let l = {l};\n  if l == 0 {{ h = h * 2.0; }} else if l == 1 or l == 2 {{ h = h * 3.0; }} else {{ h = h * 4.0; }}"
+        ))
+    };
+    for (l, k) in [(0, "2.0"), (1, "3.0"), (2, "3.0"), (3, "4.0")] {
+        same(&chain(l), &turns(&format!("  h = h * {k};")));
+    }
+}
+
+/// A function can return a condition, as `has_ve` does in autoresearch.
+#[test]
+fn a_function_returns_a_condition() {
+    let src = |cond: &str| {
+        format!(
+            "const L = 4;\nfn has_ve(l: int) {{ return l % 2 == (L - 1) % 2; }}\n\
+             fn f(x: f32[2, 3]) -> f32[2, 3] {{\n  var h = x;\n  for l in 0..L {{ if {cond} {{ h = tanh(h); }} }}\n  return h;\n}}"
+        )
+    };
+    same(&src("has_ve(l)"), &src("l == 1 or l == 3"));
+    same(&src("not has_ve(l)"), &src("l % 2 == 0"));
+}
+
+/// Both blocks must name what exists, though only one is built.
+#[test]
+fn both_blocks_are_checked() {
+    fails(
+        &turns("  if L > 8 { h = tanhh(h); }"),
+        "tanhh",
+        "unknown function `tanhh`",
+    );
+    fails(
+        &turns("  if L < 8 { } else { g = h; }"),
+        "g = h",
+        "`g` is not declared",
+    );
+    // A shape belongs to the block that is built, so a block of other layers
+    // may read an index that this one does not have.
+    same(
+        &turns("  for l in 0..L {\n    if l > 0 { h = h + m.b[l - 1]; }\n  }"),
+        &turns("  for l in 1..L { h = h + m.b[l - 1]; }"),
+    );
+}
+
+#[test]
+fn names_in_a_block_end_with_it() {
+    fails(
+        &turns("  if L > 2 { let y = h; }\n  h = y;"),
+        "y;",
+        "`y` ends with the `if` block that declares it, write `var y = ...;` before the `if` and `y = ...;` in it",
+    );
+}
+
+/// `if` and `else` still name values.
+#[test]
+fn if_and_else_still_name_values() {
+    let src = "fn f(x: f32[4]) -> f32[4] {\n  var if = x;\n  if = if * 2.0;\n  var else = if;\n  else = else + 1.0;\n  return else;\n}";
+    same(
+        src,
+        "fn f(x: f32[4]) -> f32[4] {\n  let a = x * 2.0;\n  return a + 1.0;\n}",
+    );
+}
+
+#[test]
+fn if_errors() {
+    fails(
+        &turns("  if h > 0.0 { h = h * 2.0; }"),
+        "h > 0.0",
+        "`if` picks its block before training, so its condition can use numbers such as the layer `l` but not the values of a tensor such as this bool[2,3], choose between tensors with `where(c, a, b)`",
+    );
+    fails(
+        &turns("  if L { h = h * 2.0; }"),
+        "L {",
+        "`if` takes a condition on numbers known before training, such as `l % 2 == 0`, got the number 4",
+    );
+    fails(
+        &turns("  if L > 2:\n    h = h * 2.0;"),
+        ":\n",
+        "an `if` takes its statements in braces, as in `if l % 2 == 0 { ... }`",
+    );
+    fails(
+        &turns("  if L > 2 { h = h * 2.0; } else:\n    h = h;"),
+        ":\n",
+        "an `else` takes its statements in braces, as in `else { ... }`",
+    );
+    fails(
+        &turns("  if L > 2 { h = h * 2.0; }\n  elif L > 1 { h = h; }"),
+        "elif",
+        "write `else if`",
+    );
+    fails(
+        &turns("  if L > 2 { return h; }"),
+        "return h; }",
+        "`return` is only allowed as the last statement of a function, assign a `var` in the `if` and return it at the end",
+    );
+}
+
+/// What a person who writes Python tries in a layer loop, and what the
+/// error says to write in its place.
+#[test]
+fn if_errors_for_python() {
+    let l = |body: &str| turns(&format!("  for l in 0..L {{\n    {body}\n  }}"));
+    fails(
+        &l("if l = 0 { h = h * 2.0; }"),
+        "= 0",
+        "write `==` to compare, as in `if l == 0 {`",
+    );
+    fails(
+        &l("if l in [0, 2] { h = h * 2.0; }"),
+        "in [",
+        "there is no `in` in a condition, write `l == 0 or l == 2`",
+    );
+    fails(
+        &l("h = h * 2.0 if l == 0 else h;"),
+        "if l",
+        "an `if` is a statement, write `if l == 0 { h = h * 2.0; } else { h = h; }`",
+    );
+    fails(
+        &l("let k = if l == 0 { 2.0 } else { 1.0 };\n    h = h * k;"),
+        "if l",
+        "an `if` does not give a value, write `var k = 1.0;` and then `if l == 0 { k = 2.0; }`",
+    );
+    fails(
+        &l("if l == 0 { let k = 2.0; }\n    h = h * k;"),
+        "k;",
+        "`k` ends with the `if` block that declares it, write `var k = ...;` before the `if` and `k = ...;` in it",
+    );
+    fails(
+        &l("if True { h = h * 2.0; }"),
+        "True",
+        "unknown name `True`, write `true`",
+    );
+    fails(
+        &l("if l not in [0, 2] { h = h * 2.0; }"),
+        "in [",
+        "there is no `in` in a condition, write `l != 0 and l != 2`",
+    );
+    fails(
+        "const L = 4;\nfn f(x: f32[2], h: f32[2]) -> f32[2] {\n  return h if L == 0 else x;\n}",
+        "if L",
+        "an `if` is a statement, write `var out = x;` and then `if L == 0 { out = h; }` and `return out;`",
+    );
+    fails(
+        "fn even(l: int) -> bool { return l % 2 == 0; }\nfn f(x: f32[2]) -> f32[2] {\n  var h = x;\n  if even(2) { h = -x; }\n  return h;\n}",
+        "l % 2",
+        "`even` returns the condition true, expected bool[], leave out `-> bool`",
+    );
+    fails(
+        &l("if l == 0 { var k = 2.0; }\n    k = 1.0;"),
+        "k = 1.0",
+        "`k` ends with the `if` block that declares it",
+    );
+    fails(
+        "const A = true + 1;\nfn f(x: f32[2]) -> f32[2] { return x; }",
+        "true",
+        "`+` cannot take the condition true",
+    );
+    // `true` and `false` are conditions, and names where a program declares them.
+    same(
+        &l("if true { h = h * 2.0; } else if false { h = -h; }"),
+        &l("h = h * 2.0;"),
+    );
+    same(
+        "fn f(x: f32[4]) -> f32[4] {\n  let true = x * 2.0;\n  return true;\n}",
+        "fn f(x: f32[4]) -> f32[4] {\n  let a = x * 2.0;\n  return a;\n}",
     );
 }

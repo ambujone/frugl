@@ -782,19 +782,33 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
         )),
     }
     let body = &f.body.stmts;
-    returns(&body[..body.len().saturating_sub(1)], errs);
+    returns(&body[..body.len().saturating_sub(1)], false, errs);
     sound
 }
 
-/// Reports every `return` in `stmts`, including nested loop bodies.
-fn returns(stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
+/// Reports every `return` in `stmts`, including nested loop bodies and
+/// the blocks of an `if`, which `in_if` says they are.
+fn returns(stmts: &[Stmt], in_if: bool, errs: &mut Vec<Diagnostic>) {
     for s in stmts {
         match &s.kind {
-            StmtKind::Return(_) => errs.push(Diagnostic::new(
-                s.span,
-                "`return` is only allowed as the last statement of a function",
-            )),
-            StmtKind::For { body, .. } => returns(&body.stmts, errs),
+            StmtKind::Return(_) => {
+                let hint = match in_if {
+                    true => ", assign a `var` in the `if` and return it at the end",
+                    false => "",
+                };
+                errs.push(Diagnostic::new(
+                    s.span,
+                    format!("`return` is only allowed as the last statement of a function{hint}"),
+                ))
+            }
+            StmtKind::For { body, .. } => returns(&body.stmts, in_if, errs),
+            StmtKind::If {
+                then, otherwise, ..
+            } => {
+                for b in std::iter::once(then).chain(otherwise) {
+                    returns(&b.stmts, true, errs);
+                }
+            }
             _ => {}
         }
     }
@@ -818,6 +832,13 @@ fn hidden(stmts: &[Stmt], kept: &[(&str, &Ident)], errs: &mut Vec<Diagnostic>) {
                 }
             }
             StmtKind::For { body, .. } => hidden(&body.stmts, kept, errs),
+            StmtKind::If {
+                then, otherwise, ..
+            } => {
+                for b in std::iter::once(then).chain(otherwise) {
+                    hidden(&b.stmts, kept, errs);
+                }
+            }
             _ => {}
         }
     }
@@ -891,7 +912,7 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
     let states = o.states.iter().map(|s| ("state", &s.name));
     let kept: Vec<_> = param.into_iter().chain(states).collect();
     hidden(&o.body.stmts, &kept, errs);
-    returns(&o.body.stmts, errs);
+    returns(&o.body.stmts, false, errs);
 }
 
 /// The message for a call of an unknown function, with a hint for common
@@ -982,6 +1003,10 @@ struct Resolver<'c, 'a> {
     step: bool,
     /// The unknown names already reported, so that each gets one error.
     reported: HashSet<String>,
+    /// The `if` and `for` blocks that are open, innermost last.
+    open: Vec<&'static str>,
+    /// The names that a closed `if` or `for` block declared, with its word.
+    ended: Vec<(String, &'static str)>,
 }
 
 /// Names that a PyTorch program calls functions on.
@@ -1004,6 +1029,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
             packs,
             step: false,
             reported: HashSet::new(),
+            open: Vec::new(),
+            ended: Vec::new(),
         }
     }
 
@@ -1024,16 +1051,37 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     self.expr(lo, errs);
                     self.expr(hi, errs);
                     self.scope.push(var.name.clone());
+                    self.open.push("for");
                     self.block(&body.stmts, errs);
+                    self.open.pop();
                     self.scope.pop();
                 }
+                // Both blocks, though lowering builds only one.
+                StmtKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    self.expr(cond, errs);
+                    self.open.push("if");
+                    for b in std::iter::once(then).chain(otherwise) {
+                        self.block(&b.stmts, errs);
+                    }
+                    self.open.pop();
+                }
             }
+        }
+        if let Some(&word) = self.open.last() {
+            let gone = self.scope[mark..].iter().map(|n| (n.clone(), word));
+            self.ended.extend(gone);
         }
         self.scope.truncate(mark);
     }
 
     fn known(&self, n: &str) -> bool {
-        self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) || n == "pi"
+        self.scope.iter().any(|s| s == n)
+            || self.cx.consts.contains_key(n)
+            || matches!(n, "pi" | "true" | "false")
     }
 
     /// Checks the name that `name = ...;` assigns. A Python program declares
@@ -1042,6 +1090,9 @@ impl<'c, 'a> Resolver<'c, 'a> {
         let n = &name.name;
         let near = did_you_mean(n, self.scope.iter().map(String::as_str));
         if self.known(n) || !near.is_empty() {
+            return self.name(n, name.span, errs);
+        }
+        if self.ended.iter().any(|(e, _)| e == n) {
             return self.name(n, name.span, errs);
         }
         if self.reported.insert(n.clone()) {
@@ -1064,10 +1115,16 @@ impl<'c, 'a> Resolver<'c, 'a> {
             format!("`{n}` is a shape pack, not a value")
         } else if self.cx.fns.contains_key(n) || is_builtin(n) {
             format!("`{n}` is a function, not a value")
+        } else if let Some((_, word)) = self.ended.iter().rev().find(|(e, _)| e == n) {
+            format!(
+                "`{n}` ends with the `{word}` block that declares it, write `var {n} = ...;` \
+                 before the `{word}` and `{n} = ...;` in it"
+            )
         } else {
             let known = self.scope.iter().map(String::as_str);
             let hint = match n {
                 "None" => ", `reshape` adds an axis of size 1".into(),
+                "True" | "False" => format!(", write `{}`", n.to_lowercase()),
                 "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
                 "not" => ", write `not (...)` around a condition that starts with `-`, as in \
                           `not (-1 < l)`"
