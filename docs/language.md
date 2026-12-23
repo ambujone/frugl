@@ -187,7 +187,7 @@ the constant and compile again.
 | --- | --- |
 | `f32` | Params, activations and all arithmetic. |
 | `bf16`, `f16` | 16-bit float storage. Arithmetic is still computed in f32 and rounded on store. |
-| `i32` | Token ids: indices for a gather and targets for `cross_entropy`. |
+| `i32` | Token ids and other whole numbers: indices for a gather and targets for `cross_entropy`. |
 | `i8` | 8-bit integer storage. |
 | `bool` | The result of a comparison. Read by `where` and `as`. |
 
@@ -676,6 +676,7 @@ This is the full list, taken from `BUILTINS` in
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
 | `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. `tokens` of data with pictures also takes `image = C`. |
+| `columns("file.safetensors")` | A data source of [named columns](#data-in-columns). Allowed only in a `data` clause. |
 
 There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
 sigmoid as a function:
@@ -978,8 +979,12 @@ This loss can come close to 0. With a fixed learning rate it can then jump up
 again in the last steps and the model gives wrong answers. Let the rate fall
 to 0 as in [examples/questions](../examples/questions/questions.frugl).
 
+**`data NAME = columns("file.safetensors"), ...;`** reads named columns of
+numbers, with a **`batch`** clause that gives each column its type. See
+[data in columns](#data-in-columns).
+
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
-scope in it:
+scope in it, here for data of tokens:
 
 - `model` is the model of the `model` clause.
 - `batch.idx` and `batch.tgt` are `i32[B, T]`. Each row of `batch.idx` is a
@@ -1010,8 +1015,8 @@ scope in it:
   token of a picture has the same time, and its row and column in the picture
   added to it. frugl runs such a program but does not train it yet.
 
-The loss must call `cross_entropy`. The trainer takes the vocabulary size
-from its `classes` and every token in the data must be below it. The loss
+With `tokens` and `lines` the loss must call `cross_entropy`. The trainer
+takes the vocabulary size from its `classes` and every token in the data must be below it. The loss
 may read the logits of every token or of only some, such as the last ones.
 With a row of logits for every token of `batch.idx`, as `[B, T, V]`, as
 `[T, B, V]` or on one axis, the model also writes text.
@@ -1205,8 +1210,76 @@ It is not an error and training goes on. A model that is too large for this
 run gets no warning.
 
 `frugl check` reads no files and does not fit the budget. Its last line says
-so. A missing data file, a missing `steps` clause, a loss without
+so. A missing data file, a missing `steps` clause, a loss on tokens without
 `cross_entropy` and a budget that is too small are reported by `frugl train`.
+
+## Data in columns
+
+A model can train on any numbers: a table of features, a class or a grade for
+each row, a weight for each example, two texts side by side or the logits of
+another model. Write them to a safetensors file with one array for each column
+and one row for each example. In Python with NumPy arrays:
+
+```python
+from safetensors.numpy import save_file
+save_file({"x": x.copy(), "y": y.copy()}, "train.safetensors")
+```
+
+Keep the `.copy()`. Without it `save_file` writes wrong numbers for a part of a
+table such as `t[:, :-1]` and for `t.T` and gives no error.
+
+Then name the columns that the program reads and give each one a type:
+
+```frugl
+const B = 32;  const F = 8;
+
+model Line {
+  param w: f32[F, 1] = zeros;
+  param b: f32       = zeros;
+}
+
+train line {
+  model     Line;
+  data      train = columns("train.safetensors"), val = columns("val.safetensors");
+  batch     x: f32[B, F], y: f32[B];
+  loss      mean((reshape(batch.x @ model.w, B) + model.b - batch.y) ** 2);
+  optimizer AdamW(lr = 1e-2);
+  steps     500;
+  eval      every 100 on val batches 4;
+}
+```
+
+`batch.x` is then the column `x` of the file for the `B` rows of a batch, here
+`f32[32, 8]`, and `batch.y` the column `y` for the same rows. A batch has the
+columns of the `batch` clause and no others. They go by name, so their order in
+the file does not matter and the file may have more of them.
+
+- The first size of every column is the batch and is the same for all. The
+  other sizes are those of a row: `x: f32[B, F]` needs an array of
+  `[rows, F]` and `y: f32[B]` one of `[rows]`.
+- A column is `f32` or `i32`. An `f32` column reads every float and whole number
+  type of NumPy, such as `float64`, and an `i32` column every whole number
+  type, such as `int64`.
+- The loss is any float scalar. It needs no `cross_entropy`. What the model gives
+  and the column to compare it with need the same shape: `f32[B]` minus
+  `f32[B, 1]` is a table of every guess minus every value.
+- Every source has the same columns. The first one trains: each of its rows is
+  used once before any comes again, in a new order each time that follows from
+  `--seed`. If `B` does not divide the number of rows, other rows of the same
+  pass fill its last batch. `eval` spreads its batches evenly over the rows of its source. With
+  `B` times the number of batches equal to the number of rows, each row counts
+  once. The file that trains cannot be the file of another source.
+
+`frugl train` checks every column before the first step. An error names the file,
+the column and the row, counted from 0, and says what to write:
+
+```
+$ frugl train digits.frugl
+error: train.safetensors: row 42 of `label`, counted from 0, holds 10, but `cross_entropy` has 10 classes. Write a number from 0 to 9
+```
+
+[Your own columns](guide.md#your-own-columns) in the guide has the columns and the
+loss of ten common tasks.
 
 ## One style with `frugl fmt`
 
@@ -1294,10 +1367,8 @@ So write the model as the examples do:
 
 Data and training:
 
-- `tokens` and `lines` are the only data sources and a batch has only the
-  fields [above](#the-train-block). The target is always the next token, so a
-  label is text that the model learns to write, as the answer in `lines` or a
-  reply. There are no number targets and no fields of your own.
+- `tokens`, `lines` and `columns` are the only data sources and a program uses
+  one of them. With `tokens` and `lines` the target is always the next token.
 - No image files as training data. `image = C` only runs a model that reads
   pictures. A small image can be a line of text with a letter for each pixel, as
   in [examples/cnn](../examples/cnn/cnn.frugl).
