@@ -242,8 +242,8 @@ options for train:
                                prints (macOS and Linux)
   --sealed RULES               train only as the rules file allows: its
                                train and val files and their sha256, its
-                               steps, params, FLOPs and seed and its cross
-                               entropy as the score. A program or option that breaks one is
+                               batch, steps, params, FLOPs and seed and its
+                               cross entropy as the score. A program or option that breaks one is
                                refused before any data is read, with an
                                error that names the cheat. A program that
                                trains on the val file gets the chain of ops
