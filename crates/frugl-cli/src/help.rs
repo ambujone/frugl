@@ -219,8 +219,8 @@ options for train:
                                interpreter (default without `cc`, or with
                                --f32 or --f64), with metal also run its
                                kernels on the GPU (f32, macOS only), or
-                               with cuda compile it with `nvcc` and run
-                               its kernels on an NVIDIA GPU (f32).
+                               with cuda compile it with `nvcc` or NVRTC
+                               and run its kernels on an NVIDIA GPU (f32).
                                Compiled steps are kept in ~/.cache/frugl
   --f32, --f64                 run in the interpreter in f32 or f64
                                instead of the C backend. --backend interp

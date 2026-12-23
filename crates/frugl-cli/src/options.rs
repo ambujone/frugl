@@ -281,7 +281,7 @@ impl<'a> Common<'a> {
     pub fn compiling(&self, opts: &frugl_train::COptions) {
         let device = self.device();
         let cc = match device {
-            Device::Cuda => "nvcc",
+            Device::Cuda => frugl_train::cuda_compiler(),
             _ => CC,
         };
         let kept = match &opts.cache {

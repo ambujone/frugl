@@ -39,6 +39,7 @@ mod lora;
 mod modelfile;
 mod native;
 mod nfc;
+mod nvrtc;
 mod peek;
 mod pictures;
 mod places;
@@ -80,7 +81,7 @@ pub use learned::{Base, Learned};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,
-    check_cuda, check_metal, cuda_memory, default_cache, metal_max_buffer,
+    check_cuda, check_metal, cuda_compiler, cuda_memory, default_cache, metal_max_buffer,
 };
 pub use peek::{peek, peek_every};
 pub use pictures::{Picture, Placed};
