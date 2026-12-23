@@ -133,7 +133,8 @@ computer. It also needs a C compiler. Then start from your own file there:
 frugl new tickets.csv --job labels -o tickets
 ```
 
-It prints the commands to train, score and ask.
+It prints the commands to train, score and ask. Your security team can
+[check frugl before you bring it in](docs/air-gapped.md).
 
 ### See if a model fits before you train it
 
@@ -434,6 +435,8 @@ and I will add it to this list.
 - [Language](docs/language.md): how to write a model and its training run
 - [How it works](docs/how-it-works.md): one line followed from source to C
 - [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it
+- [Check frugl before you bring it in](docs/air-gapped.md): where it comes from,
+  what is inside and what it connects to
 - [Sealed runs](docs/sealed.md): let a program improve your model overnight
   while frugl refuses a run that breaks your rules
 - [How it is checked](docs/architecture.md#how-it-is-checked),

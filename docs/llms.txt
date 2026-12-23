@@ -40,6 +40,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [How frugl compiles a training step](https://ambujone.github.io/frugl/how-it-works.md): one line of a program followed through each compiler stage
 - [What is in frugl](https://ambujone.github.io/frugl/architecture.md): what each crate does and how results are checked
 - [What frugl checks, tests and trusts](https://ambujone.github.io/frugl/trust.md): what you can rely on and the known gaps
+- [Check frugl before you bring it in](https://ambujone.github.io/frugl/air-gapped.md): commands that show where a release comes from, what is inside, what it connects to and that you can build the same file
 - [Sealed runs](https://ambujone.github.io/frugl/sealed.md): `frugl train --sealed RULES` trains a change only if it keeps to a rules file, names each cheat it refuses and prints a result line with a hash
 - [Checked against llm.c](https://ambujone.github.io/frugl/llmc-check.md): accuracy and speed compared with llm.c
 - [Releases](https://github.com/ambujone/frugl/releases): binaries and checksums
