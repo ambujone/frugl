@@ -9,6 +9,7 @@
 use crate::Template;
 use crate::chat::written;
 use crate::json::{Json, quote};
+use std::collections::HashSet;
 
 /// The members of a schema that say nothing about what is valid.
 const NOTES: [&str; 11] = [
@@ -52,6 +53,9 @@ const OPEN_DEPTH: usize = 3;
 /// The most digits of an integer, and of each part of a number. An integer
 /// of so many fits in 64 bits.
 const DIGITS: usize = 18;
+
+/// The most values in a schema, with the lists and objects around them.
+const MAX_PARTS: usize = 1 << 14;
 
 /// The most states of an automaton.
 const MAX_STATES: usize = 1 << 18;
@@ -167,6 +171,7 @@ impl Automaton {
         let mut a = Automaton::default();
         let start = a.state();
         if let Some(schema) = &shape.schema {
+            small(schema)?;
             let end = a.value(start, schema, &Within::new(schema, Unknown::Refuse))?;
             a.states[end as usize].ends = true;
         }
@@ -505,6 +510,7 @@ impl Automaton {
         };
         let nothing = Json::Obj(Vec::new());
         let schema = f.get("parameters").unwrap_or(&nothing);
+        small(schema)?;
         let within = Within::new(schema, unknown);
         // Says what is wrong with the schema itself.
         ways(schema, &within)?;
@@ -578,6 +584,20 @@ impl Automaton {
         }
         Ok(close)
     }
+}
+
+/// Says so if `schema` has too many parts to build an automaton of it while
+/// other replies wait.
+fn small(schema: &Json) -> Result<(), String> {
+    fn count(v: &Json, left: &mut usize) -> Option<()> {
+        *left = left.checked_sub(1)?;
+        match v {
+            Json::Arr(list) => list.iter().try_for_each(|v| count(v, left)),
+            Json::Obj(members) => members.iter().try_for_each(|(_, v)| count(v, left)),
+            _ => Some(()),
+        }
+    }
+    count(schema, &mut MAX_PARTS.clone()).ok_or_else(|| "the schema is too large".into())
 }
 
 /// The ways in which a value may match `schema`. What frugl does not know is
@@ -727,10 +747,12 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
         Some(_) => return Err("`required` must be a list of names".into()),
         None => Vec::new(),
     };
-    let missing = (required.iter()).find(|r| list.iter().all(|(k, _)| k != *r));
+    let known: HashSet<&str> = list.iter().map(|(k, _)| k.as_str()).collect();
+    let missing = required.iter().find(|r| !known.contains(*r));
     if let (Some(name), Unknown::Refuse) = (missing, unknown) {
         return Err(format!("`properties` has no {name}, which is required"));
     }
+    let required: HashSet<&str> = required.into_iter().collect();
     let list = list.iter();
     Ok(Some(
         list.map(|(k, v)| (k.as_str(), v, required.contains(&k.as_str())))
@@ -777,5 +799,44 @@ mod tests {
             let n = a.states.len();
             assert!(n <= MAX_STATES + 100, "{n} states");
         }
+    }
+
+    /// A schema with very many names or values gets its error at once, as
+    /// other replies wait for it.
+    #[test]
+    fn a_schema_with_many_parts_is_refused() {
+        let numbers: Vec<String> = (0..20_000).map(|i| i.to_string()).collect();
+        let names: Vec<String> = (0..40_000).map(|i| format!("\"n{i}\"")).collect();
+        let list = names.join(", ");
+        let properties = names.join(": {}, ");
+        for schema in [
+            format!(r#"{{"enum": [{}]}}"#, numbers.join(", ")),
+            format!(r#"{{"properties": {{{properties}: {{}}}}, "required": [{list}]}}"#),
+        ] {
+            let shape = Shape {
+                schema: Some(Json::parse(schema.as_bytes()).unwrap()),
+                ..Shape::default()
+            };
+            let e = Automaton::new(&Template::Qwen3, &[], &shape).unwrap_err();
+            assert_eq!(e, "the schema is too large");
+        }
+    }
+
+    /// Each required name is looked up once.
+    #[test]
+    fn many_required_names_are_found_fast() {
+        let n = 100_000;
+        let names: Vec<String> = (0..n).map(|i| format!("a name {i}")).collect();
+        let list = names.iter().map(|k| (k.clone(), Json::Null)).collect();
+        let required = names.iter().rev().map(|k| Json::Str(k.clone())).collect();
+        let schema = Json::Obj(vec![
+            ("properties".into(), Json::Obj(list)),
+            ("required".into(), Json::Arr(required)),
+        ]);
+        let start = std::time::Instant::now();
+        let list = properties(&schema, Unknown::Refuse).unwrap().unwrap();
+        assert!(list.len() == n && list.iter().all(|p| p.2));
+        let took = start.elapsed();
+        assert!(took.as_secs() < 3, "{took:?}");
     }
 }

@@ -86,6 +86,9 @@ pub struct Guide {
     pieces: Arc<Pieces>,
     sets: Vec<Set>,
     ids: HashMap<Vec<u32>, u32>,
+    /// Whether [`Guide::set`] has seen each state of the automaton. All are
+    /// false between its calls.
+    seen: Vec<bool>,
     /// Where the reply is.
     at: u32,
 }
@@ -104,6 +107,7 @@ impl Guide {
         };
         let mut guide = Guide {
             left: distances(&automaton),
+            seen: vec![false; automaton.states.len()],
             automaton,
             pieces: pieces.clone(),
             sets: Vec::new(),
@@ -125,17 +129,18 @@ impl Guide {
         }
     }
 
-    /// The deterministic state of `states` and those that no byte leads
-    /// to from them.
-    fn set(&mut self, mut states: Vec<u32>) -> u32 {
-        let mut i = 0;
-        while i < states.len() {
-            for &to in &self.automaton.states[states[i] as usize].skips {
-                if !states.contains(&to) {
-                    states.push(to);
-                }
+    /// The deterministic state of the states `from`, which may come twice,
+    /// and those that no byte leads to from them.
+    fn set(&mut self, mut from: Vec<u32>) -> u32 {
+        let mut states = Vec::new();
+        while let Some(s) = from.pop() {
+            if !std::mem::replace(&mut self.seen[s as usize], true) {
+                from.extend(&self.automaton.states[s as usize].skips);
+                states.push(s);
             }
-            i += 1;
+        }
+        for &s in &states {
+            self.seen[s as usize] = false;
         }
         // No reply ends after the others.
         states.retain(|&s| self.left[s as usize] < usize::MAX);
@@ -167,7 +172,7 @@ impl Guide {
         let mut to = Vec::new();
         for &s in &self.sets[at as usize].states {
             for &(first, last, t) in &self.automaton.states[s as usize].bytes {
-                if (first..=last).contains(&b) && !to.contains(&t) {
+                if (first..=last).contains(&b) {
                     to.push(t);
                 }
             }
@@ -657,6 +662,38 @@ mod tests {
             // The model writes text by itself, as without tools.
             assert!(STEPS.with(|s| s.get()) >= 10 || max == 100);
         }
+    }
+
+    /// The time to find a state does not grow with the square of how many
+    /// alternatives it stands for.
+    #[test]
+    fn many_alternatives_are_found_fast() {
+        use crate::schema::State;
+        let n = 300_000;
+        let mut states = vec![State::default(); n + 2];
+        states[0].skips = (1..=n as u32).collect();
+        for s in &mut states[1..=n] {
+            s.bytes.push((b'a', b'a', n as u32 + 1));
+            s.bytes.push((b'b', b'b', 0));
+        }
+        states[n + 1].ends = true;
+        let automaton = Automaton { states };
+        let start = std::time::Instant::now();
+        let mut guide = Guide {
+            left: distances(&automaton),
+            seen: vec![false; n + 2],
+            automaton,
+            pieces: Arc::new(Pieces::new(&tokenizer())),
+            sets: Vec::new(),
+            ids: HashMap::new(),
+            at: 0,
+        };
+        guide.set(vec![0]);
+        let [a, b] = b"ab".map(|k| guide.step(0, k));
+        assert_eq!(guide.sets[a as usize].states, [n as u32 + 1]);
+        assert_eq!(b, 0);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 3, "{took:?}");
     }
 
     #[test]
