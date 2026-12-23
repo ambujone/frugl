@@ -195,7 +195,7 @@ frugl new smol/config.json --lora 16 --chat --context 256 -o smol/mine.frugl
 It prints the command to train it, or which files are missing.
 
 - `let x = ...;` is fixed and `var x = ...;` can change. There is no `+=`: write `x = x + y;`.
-- `for l in 0..L { }` runs with fixed bounds. `if l % 2 == 0 { } else { }` picks a block by a condition on fixed numbers such as the layer. There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor.
+- `for l in 0..L { }` runs with fixed bounds. `if l % 2 == 0 { } else { }` picks a block by a condition on fixed numbers such as the layer. `floor(l / 2)` divides two such integers and rounds down, as `l // 2` does in Python. There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor.
 - All shapes are fixed. Sizes are `const` numbers.
 - A weight is `[out, in]`, so a linear layer is `x @ m.w[l].T`. The weights of all layers sit in one `param` with the layer as its first axis.
 - `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them.

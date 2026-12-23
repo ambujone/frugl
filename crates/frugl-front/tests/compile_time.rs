@@ -150,6 +150,71 @@ fn the_words_still_name_values() {
     );
 }
 
+/// `floor` of an integer is that integer, also above 2^53, and of a float
+/// that has no integer it is an error.
+#[test]
+fn floor_takes_every_number_exactly() {
+    assert_eq!(value("floor(9007199254740993) - 9007199254740990"), 3);
+    for e in ["1e300", "-1e300", "sqrt(-1.0)", "1.0 / 0.0"] {
+        fails(
+            &format!("const N = floor({e});\nfn f(x: f32[N]) -> f32[N] {{ return x; }}"),
+            e,
+            "`floor` takes a number between -2^63 and 2^63, got ",
+        );
+    }
+}
+
+/// A program with its own `fn floor` keeps it, as before `floor` came.
+#[test]
+fn a_program_keeps_its_own_floor() {
+    let own = |name: &str| {
+        graph(&format!(
+            "fn {name}(x: f32[4]) -> f32[4] {{ return x * 2.0; }}\n\
+             fn f(x: f32[4]) -> f32[4] {{ return {name}(x); }}"
+        ))
+    };
+    assert_eq!(own("floor"), own("twice").replace("/twice", "/floor"));
+}
+
+#[test]
+fn floor_rounds_a_division_down() {
+    for (e, want) in [
+        ("floor(7 / 2)", 3),
+        ("floor(-7 / 2)", -4),
+        ("floor(7 / -2)", -4),
+        ("floor(-7 / -2)", 3),
+        ("floor(-8 / 2)", -4),
+        ("floor(2 * 5 / 2)", 5),
+        ("floor(7.0 / 2)", 3),
+        ("floor(-3.5)", -4),
+        ("floor(3)", 3),
+    ] {
+        assert_eq!(value(&format!("{e} + 10")) as i64 - 10, want, "{e}");
+    }
+    // It builds what the long way of writing it builds.
+    let f = |i: &str| {
+        format!(
+            "const L = 5;\nfn f(x: f32[4]) -> f32[4] {{\n  var h = x;\n  for l in 0..L {{ h = h * {i}; }}\n  return h;\n}}"
+        )
+    };
+    same(&f("floor(l / 2)"), &f("((l - l % 2) / 2)"));
+    fails(
+        "fn f(x: f32[4]) -> f32[4] { return x * floor(x); }",
+        "x)",
+        "`floor` takes compile-time numbers such as the layer `l`, got f32[4], as in `floor(l / 2)`",
+    );
+    fails(
+        "const N = floor(1 / 0);\nfn f(x: f32[4]) -> f32[4] { return x; }",
+        "1 / 0",
+        "`floor` divides by zero",
+    );
+    fails(
+        "const N = 7 / 2;\nfn f(x: f32[4]) -> f32[4] { return x; }",
+        "7 / 2",
+        "`7 / 2` is not exact: 7 is not a multiple of 2, pick numbers that divide, or write `floor(7 / 2)` to round down",
+    );
+}
+
 #[test]
 fn not_before_a_minus_needs_parentheses() {
     let src = "const L = 4;\nfn f(x: f32[4]) -> f32[4] {\n  let c = not -1 < L;\n  return x;\n}";

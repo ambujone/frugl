@@ -89,7 +89,8 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
             BinOp::Div if y == 0 => return Err(format!("`{lhs} / {rhs}` divides by zero")),
             BinOp::Div if x % y != 0 => {
                 return Err(format!(
-                    "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}"
+                    "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}, pick numbers \
+                     that divide, or write `floor({lhs} / {rhs})` to round down"
                 ));
             }
             BinOp::Rem if y == 0 => return Err(format!("`{lhs} % {rhs}` divides by zero")),

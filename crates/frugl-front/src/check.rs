@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 20] = [
+const BUILTINS: [&str; 21] = [
     "sum",
     "mean",
     "max",
@@ -28,6 +28,7 @@ const BUILTINS: [&str; 20] = [
     "dropout",
     "cross_entropy",
     "where",
+    "floor",
     "reshape",
     "permute",
     "concat",
@@ -409,7 +410,12 @@ fn tables<'a>(
                     .with_note(Some(first), "first defined here"),
             );
         }
-        if !matches!(item, Item::Model(_) | Item::Optimizer(_)) && is_builtin(&id.name) {
+        // Programs from before `floor` may have one of their own, which
+        // their calls keep.
+        if !matches!(item, Item::Model(_) | Item::Optimizer(_))
+            && is_builtin(&id.name)
+            && id.name != "floor"
+        {
             errs.push(Diagnostic::new(
                 id.span,
                 format!("`{}` is the name of a builtin function", id.name),
