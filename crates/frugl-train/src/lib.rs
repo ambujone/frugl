@@ -35,6 +35,7 @@ mod native;
 mod nfc;
 mod peek;
 mod pictures;
+mod places;
 mod replies;
 mod reward;
 mod rows;
@@ -1454,8 +1455,8 @@ impl Trainer {
         env: &Env<F>,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
-        self.check_logits()?;
         let g = &self.fwd;
+        let stride = sample::stride(g)?;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
         let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
@@ -1475,7 +1476,7 @@ impl Trainer {
             set_batch(g, &mut fenv, shape.clone(), &batch)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             let width = *outs[out].shape.last().unwrap();
-            Ok(outs[out].data[(ctx.len() - 1) * width..][..width]
+            Ok(outs[out].data[(ctx.len() - 1) * stride * width..][..width]
                 .iter()
                 .map(|v| v.to_f64())
                 .collect())

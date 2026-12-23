@@ -1,7 +1,7 @@
 //! Generating text with a trained model.
 
 use crate::{
-    Draw, Kv, LOGITS, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model,
+    Draw, Kv, LOGITS, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model, places,
 };
 use frugl_front::Module;
 use frugl_interp::round_values;
@@ -610,20 +610,36 @@ fn plan_extra(
     Some((p, plan))
 }
 
-/// Checks that sampling can read the logits of the forward graph `fwd`.
-/// Without the graphs `kv` it takes the row of the last token from them, so
-/// they must have a row for each token of a batch.
+/// Checks that sampling can read the logits of the forward graph `fwd`: with
+/// the graphs `kv`, or else as [`stride`] says.
 fn check_logits(fwd: &Graph, kv: &Result<Kv, String>) -> Result<(), String> {
-    let [b, t] = context(fwd);
-    let ty = fwd.ty(fwd
-        .output(LOGITS)
-        .expect("the forward graph gives its logits"));
-    if kv.is_ok() || rows(ty) == b * t {
-        return Ok(());
+    match kv {
+        Ok(_) => Ok(()),
+        Err(_) => stride(fwd).map(|_| ()),
     }
+}
+
+/// How many rows lie between the logits of a token and those of the next in
+/// the output of the forward graph `fwd`, as [`places::stride`] finds it.
+/// Fails if there is not one row for each token of a batch or if they are in
+/// another order.
+pub(crate) fn stride(fwd: &Graph) -> Result<usize, String> {
+    let [b, t] = context(fwd);
+    let logits = fwd
+        .output(LOGITS)
+        .expect("the forward graph gives its logits");
+    let ty = fwd.ty(logits);
+    let why = match rows(ty) == b * t {
+        true => match places::stride(fwd, logits, [b, t]) {
+            Some(n) => return Ok(n),
+            None => "which are not in the order of",
+        },
+        false => "which are not one row for each of",
+    };
     Err(format!(
-        "cannot generate text: `cross_entropy` reads logits of shape {:?}, which are not one row \
-         for each of the {b} x {t} tokens of a batch. To write text, let the loss read `[B, T, V]` logits, as in `cross_entropy(forward(model, batch.idx), batch.tgt)`",
+        "cannot generate text: `cross_entropy` reads logits of shape {:?}, {why} the {b} x {t} \
+         tokens of a batch. To write text, let the loss read `[B, T, V]` logits, as in \
+         `cross_entropy(forward(model, batch.idx), batch.tgt)`",
         ty.shape
     ))
 }
