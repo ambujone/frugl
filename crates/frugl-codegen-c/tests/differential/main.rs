@@ -283,8 +283,22 @@ fn compile(g: &Graph, build: Build) -> Result<(Graph, KernelProgram, Layout), Fa
             let whole = frugl_plan::fit(g, None, allow).map_err(plan)?;
             let budget = whole.total_bytes() * percent / 100;
             let f = match frugl_plan::fit(g, Some(budget), allow) {
+                Ok(f) if f.total_bytes() > budget => {
+                    let n = f.total_bytes();
+                    return fail("budget", format!("a plan of {n} bytes for {budget}"));
+                }
                 Ok(f) => f,
-                Err(FitError::TooBig { best, .. }) => *best,
+                Err(FitError::TooBig { best, .. }) => {
+                    // The reported plan fits its own size and nothing less does.
+                    let n = best.total_bytes();
+                    if n <= budget || frugl_plan::fit(g, Some(n), allow).is_err() {
+                        return fail("budget", format!("{n} bytes refused, budget {budget}"));
+                    }
+                    if n > 0 && frugl_plan::fit(g, Some(n - 1), allow).is_ok() {
+                        return fail("budget", format!("{n} bytes is not the smallest plan"));
+                    }
+                    *best
+                }
                 Err(e) => return Err(plan(e)),
             };
             Ok((f.graph, f.program, f.plan.layout))
