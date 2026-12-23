@@ -60,6 +60,10 @@ fn fails_closed_with_the_commands_stderr() {
             vec!["gave 1 rewards for 2 replies"],
         ),
         (
+            r#"read -r l; echo '{"rewards":[1,2,3]}'"#,
+            vec!["gave 3 rewards for 2 replies"],
+        ),
+        (
             r#"read -r l; echo '{"rewards":[1,1e999]}'"#,
             vec!["gave `1e999` as the reward of reply 2 of 2, not a finite number"],
         ),

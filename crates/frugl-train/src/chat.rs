@@ -2530,7 +2530,7 @@ mod tests {
         let (good, bad) = (reply("4"), reply("5"));
         let text = [
             format!(
-                r#"{{"input": {{"messages": [{user}]}}, "preferred_output": [{good}], "non_preferred_output": [{bad}]}}"#
+                r#"{{"input": {{"messages": [{user}], "tools": [{{"a": 1}}]}}, "preferred_output": [{good}], "non_preferred_output": [{bad}]}}"#
             ),
             String::new(),
             format!(r#"{{"prompt": "2+2?", "chosen": [{user}, {good}], "rejected": [{user}, {bad}]}}"#),
@@ -2544,6 +2544,7 @@ mod tests {
         for (i, c) in pairs.iter().enumerate() {
             assert_eq!(c.line, [1, 3, 4, 5, 6][i / 2]);
             assert_eq!(c.messages.len(), 2);
+            assert_eq!(c.tools.len(), (c.line == 1) as usize);
             assert_eq!(
                 (c.messages[0].role, &c.messages[0].content[..]),
                 (Role::User, "2+2?")
