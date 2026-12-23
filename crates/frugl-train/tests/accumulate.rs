@@ -28,6 +28,10 @@ const STEPS: &str = "  steps     200;";
 /// The small tiny example with batches of `b` rows and the train clauses
 /// `grads`, and with `edits`.
 fn trainer(b: usize, grads: &str, edits: &[(&str, &str)]) -> Trainer {
+    try_trainer(b, grads, edits).unwrap()
+}
+
+fn try_trainer(b: usize, grads: &str, edits: &[(&str, &str)]) -> Result<Trainer, String> {
     let batch = format!("const B = {b}; ");
     let clauses = format!("  {grads}\n{STEPS}");
     let own = [("const B = 8; ", batch.as_str()), (STEPS, clauses.as_str())];
@@ -38,7 +42,7 @@ fn trainer(b: usize, grads: &str, edits: &[(&str, &str)]) -> Trainer {
     }
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
-    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL])
 }
 
 fn portable() -> COptions {
@@ -144,6 +148,11 @@ fn every_target_weighs_the_same() {
         ..RunOptions::new(5, 3)
     };
     for (loss, clipped) in [
+        // A mask of the program itself: no spaces.
+        (
+            "sum(EACH * where(batch.tgt == 0, 0.0, batch.mask)) / sum(where(batch.tgt == 0, 0.0, batch.mask));",
+            false,
+        ),
         ("sum(EACH * batch.mask) / sum(batch.mask);", false),
         ("sum(EACH * batch.mask) / sum(batch.mask);", true),
         // A constant factor, a term with the same divisor and one without.
@@ -174,9 +183,46 @@ fn every_target_weighs_the_same() {
     }
 }
 
-/// Every batch counts the same with a loss that does not divide by a number
-/// of its batch, as `mean`, and with one whose terms divide by different
-/// numbers. The loss of the step is then the mean of those of its batches.
+/// A term without a divisor is weighed by the targets of its batch like the
+/// rest of the loss.
+#[test]
+fn a_term_without_a_divisor_is_weighed_too() {
+    let loss = format!("sum({EACH} * batch.mask) / sum(batch.mask) + mean({EACH});");
+    let edits = [(LOSS, loss.as_str())];
+    let first = |t: &Trainer, batch: &Batch| {
+        let o = RunOptions {
+            batch: Some(batch),
+            ..RunOptions::new(1, 3)
+        };
+        interp::<f64>(t, &o).1.losses[0]
+    };
+    let batch = uneven();
+    let mask = batch.mask.as_ref().unwrap();
+    let one = trainer(3, "", &edits);
+    let (mut sum, mut plain, mut targets) = (0.0, 0.0, 0.0);
+    for at in (0..12 * 8).step_by(3 * 8) {
+        let part = at..at + 3 * 8;
+        let d: f64 = mask[part.clone()].iter().sum();
+        let l = first(
+            &one,
+            &Batch {
+                idx: batch.idx[part.clone()].to_vec(),
+                tgt: batch.tgt[part.clone()].to_vec(),
+                mask: Some(mask[part].to_vec()),
+                adv: None,
+            },
+        );
+        (sum, plain, targets) = (sum + l * d, plain + l / 4.0, targets + d);
+    }
+    let l = first(&trainer(3, "accumulate 4;", &edits), &batch);
+    assert!((l - sum / targets).abs() < 1e-13, "{l} {}", sum / targets);
+    assert!((l - plain).abs() > 1e-4, "{l} {plain}");
+}
+
+/// Every batch counts the same with a loss that does not divide by the
+/// targets that count, as `mean`, and with one whose terms divide by the sums
+/// of different masks. The loss of the step is then the mean of those of its
+/// batches.
 #[test]
 fn other_losses_are_averaged_over_the_batches() {
     let weighs = |loss: &str| {
@@ -188,8 +234,37 @@ fn other_losses_are_averaged_over_the_batches() {
     assert!(!weighs("mean(EACH);"));
     assert!(!weighs("sum(EACH * batch.mask) / (B * T);"));
     assert!(!weighs(
-        "sum(EACH * batch.mask) / sum(batch.mask) + sum(EACH * batch.adv) / sum(batch.adv);"
+        "sum(EACH * batch.mask) / sum(batch.mask) + sum(EACH) / sum(where(batch.tgt == 0, 0.0, 1.0));"
     ));
+}
+
+/// A number of the batch that is not the sum of a mask can be 0 or negative,
+/// so it cannot weigh the batches. A loss that divides by one is an error
+/// with `accumulate` and only then.
+#[test]
+fn only_the_sum_of_a_mask_weighs_a_batch() {
+    for d in [
+        "sum(batch.adv)",
+        "sum(batch.mask * batch.adv)",
+        "sum(batch.mask - 1.0)",
+        "sum(where(batch.tgt == 0, -1.0, 1.0))",
+        "max(batch.mask)",
+    ] {
+        for loss in [
+            format!("sum({EACH} * batch.mask) / {d};"),
+            format!("sum({EACH} * batch.mask) / sum(batch.mask) + sum({EACH}) / {d};"),
+        ] {
+            let edits = [(LOSS, loss.as_str())];
+            assert!(try_trainer(3, "", &edits).is_ok(), "{loss}");
+            let e = try_trainer(3, "accumulate 4;", &edits).err().expect(&loss);
+            assert_eq!(
+                e,
+                "cannot build the training step: with `accumulate`, the only number of the batch \
+                 that the loss can divide by is the sum of a mask. Divide by `sum(batch.mask)` or \
+                 by a constant such as `(B * T)`"
+            );
+        }
+    }
 }
 
 /// Each optimizer step draws its batches one after the other, so with the
