@@ -4,7 +4,9 @@
 //! A thread for each connection reads its request and answers what it can
 //! on its own: the list of models, malformed requests and those that a web
 //! page sent, which it refuses. Chat requests wait in a queue for the one
-//! thread that runs the model, which answers them in order. A request that
+//! thread that runs the model, which answers them in order. The thread of the
+//! connection then writes the reply, so a slow client holds up no other. A
+//! request that
 //! comes when no other runs runs alone, and the model keeps its
 //! conversation in the KV cache, so a request that continues it is read
 //! only from where it differs. Requests that wait run together in the rows
@@ -383,7 +385,8 @@ impl<'m> Running<'_, 'm> {
 /// A chat request that waits for the model.
 struct Job {
     request: ChatRequest,
-    conn: TcpStream,
+    /// Takes the parts of the response.
+    out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came.
     came: Instant,
 }
@@ -395,8 +398,23 @@ const MAX_TOP_LOGPROBS: u64 = 20;
 /// part of the reply.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The most parts of a response that wait for a client to take them, besides
+/// what the system keeps. A client that is further behind is dropped.
+const BEHIND: usize = 1024;
+
+/// Writes the `parts` of a response to `conn` as they come, until the last one
+/// or until the client left.
+fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>) {
+    for part in parts {
+        if conn.write_all(&part).is_err() {
+            return;
+        }
+    }
+}
+
 /// Reads the request of `conn`, answers it or, for a chat request, puts
-/// it in the queue. Its messages may have what `accepts` says.
+/// it in the queue and writes the response. Its messages may have what
+/// `accepts` says.
 fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<Job>) {
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
@@ -438,11 +456,9 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             Ok(request) => {
                 // The model's thread runs until the process ends.
                 let came = Instant::now();
-                let _ = queue.send(Job {
-                    request,
-                    conn,
-                    came,
-                });
+                let (out, parts) = mpsc::sync_channel(BEHIND);
+                let _ = queue.send(Job { request, out, came });
+                write_parts(conn, parts);
             }
             Err(e) => reply_error(&mut conn, &e),
         },
@@ -788,7 +804,7 @@ impl From<HttpError> for ApiError {
     }
 }
 
-fn reply_error(conn: &mut TcpStream, e: &ApiError) {
+fn reply_error(conn: &mut impl Write, e: &ApiError) {
     let _ = respond(conn, e.status, &e.json());
 }
 
@@ -1044,13 +1060,15 @@ fn prepare<'m>(
 ) -> Option<Prepared<'m>> {
     let Job {
         request: mut r,
-        mut conn,
+        out,
         came,
     } = job;
     let started = Instant::now();
-    let mut refuse = |e: ApiError| {
+    let refuse = |e: ApiError| {
         eprintln!("request {n}: refused: {}", e.message);
-        reply_error(&mut conn, &e);
+        let mut response = Vec::new();
+        reply_error(&mut response, &e);
+        let _ = out.try_send(response);
         None
     };
     let files = std::mem::take(&mut r.pictures);
@@ -1134,7 +1152,7 @@ fn prepare<'m>(
     let mut call = Call {
         model,
         n,
-        conn,
+        out,
         came,
         started,
         id: format!("chatcmpl-{}-{n}", now()),
@@ -1154,13 +1172,10 @@ fn prepare<'m>(
         request: r,
     };
     if call.request.stream {
-        let ok = write!(
-            call.conn,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-             Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
-        );
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                    Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
         let start = call.event(r#"{"role":"assistant","content":""}"#, "null", "null");
-        if ok.is_err() || !call.chunk(&start) {
+        if !call.send(head.into()) || !call.chunk(&start) {
             return None;
         }
     }
@@ -1181,7 +1196,8 @@ struct Call<'m> {
     /// The request is the `n`th.
     n: usize,
     request: ChatRequest,
-    conn: TcpStream,
+    /// Takes the parts of the response.
+    out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came and when the model took it.
     came: Instant,
     started: Instant,
@@ -1200,7 +1216,7 @@ struct Call<'m> {
     /// The bytes of content streamed so far.
     streamed: usize,
     logprobs: Logprobs,
-    /// Whether the client closed the stream, which ends the reply.
+    /// Whether the client left or stopped reading, which ends the reply.
     gone: bool,
     /// The tokens of the reply so far.
     written: usize,
@@ -1230,11 +1246,20 @@ impl Call<'_> {
     /// Sends the event `json` of a stream, and says whether the client
     /// still takes the stream.
     fn chunk(&mut self, json: &str) -> bool {
-        if !self.gone {
-            let sent = write!(self.conn, "data: {json}\n\n").and_then(|_| self.conn.flush());
-            self.gone = sent.is_err();
-        }
+        self.send(format!("data: {json}\n\n").into_bytes())
+    }
+
+    /// Sends `part` of the response without waiting for the client, and says
+    /// whether it still takes the response.
+    fn send(&mut self, part: Vec<u8>) -> bool {
+        self.gone = self.gone || self.out.try_send(part).is_err();
         !self.gone
+    }
+
+    /// Sends the whole response `body`.
+    fn respond(&mut self, status: u16, body: &str) -> bool {
+        let mut response = Vec::new();
+        respond(&mut response, status, body).is_ok() && self.send(response)
     }
 
     /// Takes the token `k` of the reply, drawn from the logits `row` if
@@ -1266,7 +1291,7 @@ impl Call<'_> {
         let e = ApiError::new(500, e);
         match self.request.stream {
             true => self.chunk(&e.json()),
-            false => respond(&mut self.conn, e.status, &e.json()).is_ok(),
+            false => self.respond(e.status, &e.json()),
         };
     }
 
@@ -1334,7 +1359,7 @@ impl Call<'_> {
                 );
                 self.chunk(&json);
             }
-            let _ = write!(self.conn, "data: [DONE]\n\n").and_then(|_| self.conn.flush());
+            self.chunk("[DONE]");
         } else {
             let message = match calls.is_empty() {
                 true => format!(r#""content":{}"#, quote(&content_text)),
@@ -1354,7 +1379,7 @@ impl Call<'_> {
                 self.id,
                 quote(&self.model.id),
             );
-            let _ = respond(&mut self.conn, 200, &body);
+            self.respond(200, &body);
         }
         let first = self.first.map_or("no token".into(), |t| {
             format!("first token after {:.3} s", t.as_secs_f64())
@@ -2142,6 +2167,13 @@ mod tests {
         Tokenizer::parse_json(json.as_bytes()).unwrap()
     }
 
+    /// What takes the parts of a response to the client of `conn`.
+    fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
+        let (out, parts) = mpsc::sync_channel(BEHIND);
+        std::thread::spawn(move || write_parts(conn, parts));
+        out
+    }
+
     /// A model that takes any pictures and does not look at them.
     struct Blind<F>(F);
 
@@ -2202,7 +2234,7 @@ mod tests {
         let came = Instant::now();
         let job = Job {
             request,
-            conn,
+            out: out_to(conn),
             came,
         };
         let mut kept = Kept {
@@ -2875,8 +2907,10 @@ mod tests {
         )
         .unwrap();
         let (queue, jobs) = mpsc::channel();
-        accept(listener.accept().unwrap().0, "m", TEXT, &queue);
-        let asked = jobs.try_recv().is_ok();
+        let conn = listener.accept().unwrap().0;
+        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        // The queue closes when the request gets its answer without a job.
+        let asked = jobs.recv().is_ok();
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         (out, asked)
@@ -3098,7 +3132,7 @@ mod tests {
         );
         let job = Job {
             request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
-            conn,
+            out: out_to(conn),
             came: Instant::now(),
         };
         (client, job)
@@ -3230,7 +3264,7 @@ mod tests {
             );
             waiting.push_back(Job {
                 request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
-                conn: listener.accept().unwrap().0,
+                out: out_to(listener.accept().unwrap().0),
                 came: Instant::now(),
             });
         }
@@ -3297,6 +3331,65 @@ mod tests {
         let f = tools[0].get("function").unwrap();
         assert_eq!(f.get("name").and_then(Json::as_str), Some("f"));
         check(f.get("arguments").and_then(Json::as_str).unwrap());
+    }
+
+    /// A client that sends a request and reads nothing is dropped, and the
+    /// other rows do not wait for it.
+    #[test]
+    fn a_client_that_stops_reading_holds_up_no_other() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let most = 40_000;
+        let (_idle, mut slow) = job(&model, "Hi", most);
+        slow.request.stream = true;
+        // Long events fill what the system keeps for the client sooner.
+        slow.request.logprobs = Some(20);
+        let (mut client, other) = job(&model, "Hi", 500);
+        let mut calls = 0;
+        let mut run = |_: Feeds| {
+            calls += 1;
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row.repeat(2))
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); 2], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+        };
+        let mut on = Running {
+            model: &model,
+            size: most + 1000,
+            classes: tk.len(),
+            widths: Widths {
+                short: None,
+                chunk: 1024,
+            },
+            held: &mut held,
+            kept: &mut kept,
+            n: &mut n,
+        };
+        let start = Instant::now();
+        on.answer(&mut run, &mut VecDeque::from([slow, other]), &jobs);
+        let took = start.elapsed();
+        assert!(took < TIMEOUT / 2, "{took:?}");
+        assert!(calls < most, "{calls}");
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.contains(&"a".repeat(500)), "{out}");
     }
 
     /// Requests that wait run together in rows, each with its own reply.
@@ -3376,7 +3469,7 @@ mod tests {
             let came = Instant::now();
             waiting.push_back(Job {
                 request,
-                conn,
+                out: out_to(conn),
                 came,
             });
         }
