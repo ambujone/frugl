@@ -27,8 +27,8 @@ sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 468
 2. It runs `frugl train PROGRAM --sealed rules.txt`. A refused run counts as
    a failed experiment. The error names the cheat, so the agent learns the
    rules from the errors.
-3. It reads `val_loss` from the `sealed result` line and keeps the program
-   if the loss is lower than the best so far.
+3. It reads `val_loss` from the last line of a run that ended with exit code
+   0 and keeps the program if the loss is lower than the best so far.
 4. Your harness keeps the result lines. To check one, it reruns the same
    command on the program the agent kept. The same backend gives the same
    bits and the same hash.

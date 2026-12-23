@@ -81,6 +81,9 @@ frugl train examples/research/baseline.frugl --sealed examples/research/rules.tx
 sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 4685774000 params 27008 seed 0 backend c sha256 …
 ```
 
+In a script, take the last line and only if frugl ends with exit code 0. An
+error quotes the program, which can hold a line that looks like a result.
+
 ## Prove the gain at the end
 
 An agent sees the val text or its score, so its program can hold what it
@@ -171,6 +174,6 @@ source, and that source has to be the train file of your rules.
 ## Get the most from it
 
 - Keep the result lines in a place the agent cannot write and rerun the best
-  one there. The fingerprint and the score come out the same.
+  one there, as another user or on another computer. The fingerprint and the score come out the same.
 - Let the agent read the errors. Each one names the rule, so it learns the
   rules as it goes.

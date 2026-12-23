@@ -161,8 +161,9 @@ def rerun_frugl(program, hidden, seed=0):
         rules.write_text(re.sub(r"^seed .*$", f"seed {seed}", rules.read_text(), flags=re.M))
         run = subprocess.run([FRUGL, "train", p, "--sealed", str(rules), "--seed", str(seed), "--backend", "c",
                               "--sample", "0", "--save", ck], capture_output=True, text=True, timeout=1800)
-        m = re.search(r"sealed result: val_loss ([0-9.]+) .* sha256 (\w+)", run.stdout)
-        if not m:
+        last = run.stdout.rstrip().rsplit("\n", 1)[-1]
+        m = re.match(r"sealed result: val_loss ([0-9.]+) .* sha256 (\w+)$", last)
+        if run.returncode != 0 or not m:
             return None, None, None
         score = subprocess.run([FRUGL, "score", p, "--load", ck, "--test", str(hidden), "--backend", "c",
                                 "--no-untrained"], capture_output=True, text=True, timeout=1800)
