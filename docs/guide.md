@@ -2165,7 +2165,31 @@ whatever your reward command needs on each line, and the command itself.
 says whether a step and its replies fit in memory. A task where the model
 never gets a reward right, or always does, ties every group and teaches
 nothing, so check the base model first with `frugl sample --prompts` and
-your reward.
+your reward. Pass `--tokenizer` with the tokenizer.json of an instruct
+model: the run writes its prompts and reads the replies it draws with it,
+and the chat template in the tokenizer_config.json beside it turns each
+prompt into the tokens the model expects.
+
+When the run ends it reads its own numbers back to you.
+
+A run whose every group tied says so in one line, with the reward the
+groups tied at. Two runs end that way and the line names both: a reward
+that gives the replies to one prompt the same number, and a model that
+already gets the reward's best number on every reply. It points at
+`frugl sample MODEL --prompts FILE`, whose replies you can score by hand
+to tell the two apart. Where the groups tied at rewards that differ, your
+reward does tell the prompts apart and only the replies to one prompt
+score alike, and the line says that instead. It reads the rewards the
+groups agreed on rather than the mean reward of the step, which two
+groups tied at 1 and at 0 leave at 0.5, a reward no reply got.
+
+A run whose last evaluation came in below the best of the run says both
+rewards and the step the best was at, so `--steps` can stop the next run
+there. The fall counts in replies of an evaluation, measured against the
+spread of the rewards the run saw, so the line means the same whether
+your reward is scored out of 1 or out of 100. More than two replies'
+worth earns the line: of 16 replies, three that change what they score
+are a fall, and an evaluation of 160 replies follows ten times finer.
 
 ## Training on preferences (DPO)
 
