@@ -1,0 +1,60 @@
+// Masks that are close to the one of attention over a KV cache. All but one
+// need scores past position `pos`: one that compares token ids, one along
+// the rows, one that keeps every column, two of the same scores up to other
+// positions and one that fills with the scores. The other one fills with a
+// number that a softmax does not make zero, so its result is needed there.
+input a: f32[6,4]
+input b: f32[6,4]
+input id: i32[6]
+input pos: i32[1]
+input end: i32[1]
+
+%a = input(a) : f32[6,4]
+%b = input(b) : f32[6,4]
+%id = input(id) : i32[6]
+%pos = input(pos) : i32[1]
+%end = input(end) : i32[1]
+%upto = broadcast(%pos) : i32[6,6]
+%upto2 = broadcast(%end) : i32[6,6]
+%zero = const(0.0) : f32[6,6]
+%low = const(-1.0) : f32[6,6]
+%column = iota(axis=1) : i32[6,6]
+%keep = le(%column, %upto) : bool[6,6]
+
+%s1 = matmul(%a, %b, tb) : f32[6,6] loc("ids")
+%idb = broadcast(%id) : i32[6,6]
+%c1 = le(%idb, %upto) : bool[6,6]
+%ids = where(%c1, %s1, %zero) : f32[6,6] loc("ids")
+
+%s2 = matmul(%b, %a, tb) : f32[6,6] loc("rows")
+%row = iota(axis=0) : i32[6,6]
+%c2 = le(%row, %upto) : bool[6,6]
+%rows = where(%c2, %s2, %zero) : f32[6,6] loc("rows")
+
+%s3 = matmul(%a, %a, tb) : f32[6,6] loc("all")
+%i3 = iota(axis=1) : i32[6,1]
+%i3b = broadcast(%i3) : i32[6,6]
+%c3 = le(%i3b, %upto) : bool[6,6]
+%all = where(%c3, %s3, %zero) : f32[6,6] loc("all")
+
+%s4 = matmul(%b, %b, tb) : f32[6,6] loc("fill")
+%m4 = where(%keep, %s4, %low) : f32[6,6] loc("fill")
+%p4 = softmax(%m4) : f32[6,6] loc("fill")
+%fill = matmul(%p4, %a) : f32[6,4] loc("fill")
+
+%ab = add(%a, %b) : f32[6,4]
+%s5 = matmul(%ab, %a, tb) : f32[6,6] loc("two")
+%keep2 = le(%column, %upto2) : bool[6,6]
+%m5 = where(%keep, %s5, %zero) : f32[6,6] loc("two")
+%m6 = where(%keep2, %s5, %low) : f32[6,6] loc("two")
+%two = add(%m5, %m6) : f32[6,6] loc("two")
+
+%s7 = matmul(%ab, %b, tb) : f32[6,6] loc("rest")
+%rest = where(%keep, %zero, %s7) : f32[6,6] loc("rest")
+
+output ids = %ids
+output rows = %rows
+output all = %all
+output fill = %fill
+output two = %two
+output rest = %rest
