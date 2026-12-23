@@ -75,6 +75,9 @@ fn step_flags() -> Vec<&'static str> {
     if frugl_codegen_c::cc_is_gcc() {
         flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
     }
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        flags.push(frugl_codegen_c::CHUNK_FLAG);
+    }
     flags
 }
 
@@ -1825,6 +1828,7 @@ fn sums_in_chunks_give_the_same_bits() {
         ("one", ""),
         ("five", "-DFRUGL_CHUNK=5"),
         ("many", "-DFRUGL_CHUNK=16"),
+        ("step", frugl_codegen_c::CHUNK_FLAG),
     ]
     .map(|(exe, chunk)| {
         let more = ["-DFRUGL_NO_THREADS", chunk];
@@ -1835,6 +1839,10 @@ fn sums_in_chunks_give_the_same_bits() {
     });
     assert!(dumps[1] == dumps[0], "chunks of 5 give other results");
     assert!(dumps[2] == dumps[0], "chunks of 16 give other results");
+    assert!(
+        dumps[3] == dumps[0],
+        "the chunks of a step give other results"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -54,6 +54,12 @@ pub const LOOP_FLAGS: [&str; 4] = [
     "-fno-builtin-pow",
 ];
 
+/// The flag for a step on x86-64 Linux, where `frugl_expf` is code and not
+/// a call: a loop computes 64 values before it adds them to a sum in the
+/// same order, and a pass of maximums keeps 64 of them. So these loops
+/// become vector code and the results stay the same.
+pub const CHUNK_FLAG: &str = "-DFRUGL_CHUNK=64";
+
 /// More such flags, which only GCC knows. At `-O2` GCC only vectorizes a
 /// loop that needs no check and no scalar rest, which leaves out most loops
 /// of a step, so it gets the cost model that `-O3` would give it one step
