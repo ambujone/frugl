@@ -161,10 +161,15 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let file = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let file = file.filter(|_| o.load.is_none());
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
-    let resume = o.load.map(|p| t.open_checkpoint(p)).transpose()?;
-    let mut learned = match small {
-        Some(p) if file.is_none() => Some(t.learned(p, None)?),
-        _ => None,
+    let mut resume = o.load.map(|p| t.open_checkpoint(p)).transpose()?;
+    let what = |from: Option<&mut frugl_train::Params>| match (small, save, from) {
+        (Some(p), _, from) => t.learned(p, from).map(Saves::Learned),
+        (None, Some(p), Some(from)) => Ok(t.base(p, from)?.map_or(Saves::All, Saves::On)),
+        _ => Ok(Saves::All),
+    };
+    let mut saves = match file {
+        None => what(resume.as_mut().map(|r| &mut r.params))?,
+        Some(_) => Saves::All,
     };
     // Open the log before the long part, so that a bad path fails first.
     let log = log
@@ -187,9 +192,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             Some(file) => {
                 let file = program_dir(path).join(file);
                 let mut params = t.open_from(&file)?;
-                if let Some(p) = small {
-                    learned = Some(t.learned(p, Some(&mut params))?);
-                }
+                saves = what(Some(&mut params))?;
                 println!("starting from {}", file.display());
                 if let Some(line) = missing_line(&t, &params) {
                     println!("{line}");
@@ -217,7 +220,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
         };
-        let save = save.map(|path| Save { path, learned });
+        let save = save.map(|path| Save { path, saves });
         let done = resume.as_ref().map_or(0, |r| r.step);
         status::checked(done, done + steps);
         train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
@@ -405,18 +408,27 @@ impl Report {
     }
 }
 
-/// Where a run saves the trained model: to a checkpoint, or only the params
-/// that `learned` names.
+/// Where a run saves the trained model.
 struct Save<'a> {
     path: &'a Path,
-    learned: Option<frugl_train::Learned>,
+    saves: Saves,
+}
+
+enum Saves {
+    /// A checkpoint with every param.
+    All,
+    /// A checkpoint without the frozen params, which are in the model's file.
+    On(frugl_train::Base),
+    /// Only the params that trained.
+    Learned(frugl_train::Learned),
 }
 
 impl Save<'_> {
     fn native(&self, run: &mut frugl_train::NativeRun, step: u64) -> Result<(), String> {
-        match &self.learned {
-            Some(l) => run.save_learned(l, self.path),
-            None => run.save(self.path, step),
+        match &self.saves {
+            Saves::All => run.save(self.path, step),
+            Saves::On(base) => run.save_on(base, self.path, step),
+            Saves::Learned(l) => run.save_learned(l, self.path),
         }
     }
 
@@ -425,9 +437,10 @@ impl Save<'_> {
         t: &frugl_train::Trainer,
         ck: frugl_train::Checkpoint,
     ) -> Result<(), String> {
-        match &self.learned {
-            Some(l) => t.write_learned(&ck.params, l, self.path),
-            None => ck.write(self.path),
+        match &self.saves {
+            Saves::All => ck.write(self.path),
+            Saves::On(base) => ck.write_on(base, self.path),
+            Saves::Learned(l) => t.write_learned(&ck.params, l, self.path),
         }
     }
 }
@@ -744,11 +757,16 @@ fn train_with(
         say!("sample at temperature {}:", s.temperature);
         say!("{}{text}", s.prompt);
     }
-    if let Some(Save { path, learned }) = save {
+    if let Some(Save { path, saves }) = save {
         let path = path.display();
-        match learned.map(|l| (l.params.len(), t.fwd.params.len())) {
-            None => say!("saved step {last} to {path}"),
-            Some((n, all)) => {
+        match saves {
+            Saves::All => say!("saved step {last} to {path}"),
+            Saves::On(_) => say!(
+                "saved step {last} to {path}. Keep the model it started from, which has the \
+                 frozen weights"
+            ),
+            Saves::Learned(l) => {
+                let (n, all) = (l.params.len(), t.fwd.params.len());
                 let what = match n == all {
                     true => format!("all {all} params"),
                     false => format!("the {n} of {all} params that trained"),

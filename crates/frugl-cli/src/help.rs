@@ -251,11 +251,13 @@ options for train:
   --warmup N                   also report the time of the steps after the
                                first N
   --save FILE                  write the trained params and optimizer state
-                               to a checkpoint. If FILE ends in
-                               .safetensors, write only the params that
-                               trained, which --load of sample, chat, serve
-                               and export reads together with the model the
-                               program starts from. No run can resume from
+                               to a checkpoint, which --load goes on from.
+                               Frozen params that the program's model file
+                               holds are left out, so keep that file.
+                               If FILE ends in .safetensors, write only the
+                               params that trained, which --load of sample,
+                               chat, serve and export reads together with
+                               the model file. No run can resume from
                                that small file. Ctrl-C ends the run after
                                the step it is in and saves that. A second
                                Ctrl-C ends it at once and saves nothing.
