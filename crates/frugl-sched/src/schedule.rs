@@ -5,8 +5,8 @@ use crate::copies::drop_copies;
 use crate::half::halve;
 use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
-    Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
+    Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
+    KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
@@ -571,9 +571,10 @@ pub enum Target {
     /// Many threads, which need outer iterations that do not write the same
     /// memory. Sums over leading axes become reductions, scatter_add loops
     /// over every output axis but the indexed one, and pad over every axis
-    /// it copies whole. Masks, the gradients of softmaxes and short sums
-    /// are computed where they are read (see [`fusable`]) and copies that
-    /// another kernel can stand in for are dropped, which keeps every bit.
+    /// it copies whole. Convolutions are loops instead of a [`Conv`]. Masks,
+    /// the gradients of softmaxes and short sums are computed where they are
+    /// read (see [`fusable`]) and copies that another kernel can stand in for
+    /// are dropped, which keeps every bit.
     Gpu,
     /// As [`Target::Gpu`], for cuBLAS. A GEMM also adds its products to a
     /// sum of matmuls and multiplies them by a constant of its operands.
@@ -1784,17 +1785,61 @@ impl Sched<'_> {
         out
     }
 
-    /// The kernel of a [`Op::Conv2d`] or of one of its gradients `n`. All
-    /// three visit the same products, one for each row `r` of the batch, channels
-    /// `o` and `c`, place `p, q` in the filter and place `i, j` in the
-    /// result. The place in the input is a sum of the last two, so every
-    /// access is affine.
+    /// The kernel of a [`Op::Conv2d`] or of one of its gradients `n` for a
+    /// CPU, whose backend runs it as GEMMs.
+    fn conv(&mut self, n: &Node, args: &[Val], src: &Src, label: String, name: String) -> BufferId {
+        let shape = |k: usize| self.g.ty(n.args[k]).shape[..].try_into();
+        let out = n.ty.shape[..].try_into();
+        let (of, stride, x, w) = match n.op {
+            Op::Conv2d { stride } => (ConvOf::Output, stride, shape(0), shape(1)),
+            Op::Conv2dInputBwd { stride } => (ConvOf::Input, stride, out, shape(1)),
+            Op::Conv2dWeightBwd { stride } => (ConvOf::Weight, stride, shape(1), out),
+            _ => unreachable!("not a convolution"),
+        };
+        let (x, w) = (
+            x.expect("images have 4 axes"),
+            w.expect("filters have 4 axes"),
+        );
+        let args = [0, 1].map(|k| {
+            let ty = self.g.ty(n.args[k]);
+            match &args[k] {
+                Val::View(v)
+                    if self.p.buffer(v.buf).dtype == DType::F32
+                        && v.is_contiguous()
+                        && v.offset >= 0 =>
+                {
+                    (v.buf, v.offset as usize)
+                }
+                v => (self.materialize(v, ty, src, "conv2d"), 0),
+            }
+        });
+        let room = (of == ConvOf::Input).then(|| {
+            let ty = self.g.ty(n.args[1]);
+            self.temp(format!("{name}.filters"), ty, &src.origin)
+        });
+        let out = self.temp(name, &n.ty, &src.origin);
+        let conv = Conv {
+            of,
+            x,
+            w,
+            stride,
+            args,
+            out,
+            room,
+        };
+        self.push(src, label, KernelBody::Conv(conv));
+        out
+    }
+
+    /// The loops of a [`Op::Conv2d`] or of one of its gradients `n` for a
+    /// GPU. All three visit the same products, one for each row `r` of the
+    /// batch, channels `o` and `c`, place `p, q` in the filter and place
+    /// `i, j` in the result. The place in the input is a sum of the last two,
+    /// so every access is affine.
     ///
-    /// A gradient of the filter adds up each element in a register. On a CPU
-    /// the other two add into memory along `j`, where the C compiler can
-    /// vectorize. A GPU has a thread for each element of the result, but
-    /// only one for each channel of a gradient of the input. The order of
-    /// the sums is the same everywhere.
+    /// Each element of a result and of a gradient of the filter has a thread
+    /// that adds it up in a register. A gradient of the input has a thread
+    /// for each channel, which adds into memory.
     fn conv2d(
         &mut self,
         n: &Node,
@@ -1822,8 +1867,7 @@ impl Sched<'_> {
         let (y, w) = (&y.shape, &w.shape);
         let sizes = [y[0], w[0], w[1], w[2], w[3], y[2], y[3]];
         let (outer, inner, in_register): (&[usize], &[usize], bool) = match n.op {
-            Op::Conv2d { .. } if self.target.gpu() => (&[r, o, i, j], &[c, p, q], true),
-            Op::Conv2d { .. } => (&[r, o], &[c, p, q, i, j], false),
+            Op::Conv2d { .. } => (&[r, o, i, j], &[c, p, q], true),
             Op::Conv2dInputBwd { .. } => (&[r, c], &[o, p, q, i, j], false),
             _ => (&[o, c, p, q], &[r, i, j], true),
         };
@@ -2546,7 +2590,10 @@ impl Sched<'_> {
                 ew_view(self.decay(n, &args, &src, label(), name()))
             }
             Op::Conv2d { .. } | Op::Conv2dInputBwd { .. } | Op::Conv2dWeightBwd { .. } => {
-                ew_view(self.conv2d(n, &args, &src, label(), name()))
+                ew_view(match self.target {
+                    Target::Cpu => self.conv(n, &args, &src, label(), name()),
+                    _ => self.conv2d(n, &args, &src, label(), name()),
+                })
             }
             Op::Gather { .. } if self.picked[id.index()] => {
                 let table = self.view_of(&arg(0), aty(0), &src, "gather");

@@ -4,8 +4,8 @@ use crate::c_ident;
 use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{DType, Init, Origin, QBLOCK, ReduceOp};
 use frugl_sched::{
-    ALIGN, Access, Arena, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    LoopNest,
+    ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, Gemm, Inst, Kernel, KernelBody,
+    KernelProgram, Layout, LoopNest,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -17,7 +17,7 @@ const HEADER_BYTES: u64 = 64;
 /// Outer loops with fewer element iterations than this stay serial.
 const PARALLEL_MIN_WORK: usize = 1 << 15;
 
-/// GEMMs with fewer multiply-adds than this stay serial.
+/// GEMMs and convolutions with fewer multiply-adds than this stay serial.
 const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 
 /// The same for a GEMM with a bf16, q8 or q4 B. Its few rows of C, as for
@@ -391,6 +391,7 @@ impl<'a> Model<'a> {
             let k = &self.p.kernels[i];
             parallel_rows(k).is_some()
                 || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
+                || matches!(&k.body, KernelBody::Conv(c) if c.work() >= PARALLEL_MIN_FLOPS)
         });
         let define = |w: &mut String, r: &Range<usize>| {
             for (i, c, also) in functions.iter().filter(|f| r.contains(&f.0)) {
@@ -651,6 +652,14 @@ impl<'a> Model<'a> {
                 self.gemm(w, &mut at, g, rows.is_some());
                 writeln!(w, "}}\n").unwrap();
             }
+            KernelBody::Conv(c) => {
+                let call = self.conv(&mut at, c);
+                writeln!(
+                    w,
+                    "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n    {call}\n}}\n"
+                )
+                .unwrap();
+            }
         }
         if let Some(rows) = rows {
             writeln!(
@@ -794,6 +803,31 @@ impl<'a> Model<'a> {
             writeln!(w, "    for (p = 0; p < {}; p++)", g.batch).unwrap();
             writeln!(w, "        {}", call("p")).unwrap();
         }
+    }
+
+    /// The call that runs `c`, on the thread pool if it has enough work.
+    fn conv(&self, at: &mut Offsets, c: &Conv) -> String {
+        let mut ptr = |b, i: usize| at.addr(self.addr(b) + 4 * i as u64);
+        let [a, b] = c
+            .args
+            .map(|(b, i)| format!("(const float *)({})", ptr(b, i)));
+        let mut own = vec![format!("(float *)({})", ptr(c.out, 0))];
+        own.extend(c.room.map(|b| format!("(float *)({})", ptr(b, 0))));
+        let of = match c.of {
+            ConvOf::Output => "frugl_conv2d",
+            ConvOf::Input => "frugl_conv2d_input",
+            ConvOf::Weight => "frugl_conv2d_weight",
+        };
+        let pool = match c.work() >= PARALLEL_MIN_FLOPS {
+            true => format!("&{}_pool", self.name),
+            false => "NULL".into(),
+        };
+        let ([n, _, h, w], [o, ch, kh, kw]) = (c.x, c.w);
+        format!(
+            "{of}({pool}, {n}, {o}, {ch}, {kh}, {kw}, {h}, {w}, {}, {a}, {b},\n        {});",
+            c.stride,
+            own.join(", ")
+        )
     }
 
     /// The loops of a loop kernel, as the body of a function that gets the
@@ -1347,6 +1381,8 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
             (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
         }
         KernelBody::Gemm(g) => (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch),
+        // It splits its own work.
+        KernelBody::Conv(_) => None,
     }
 }
 

@@ -67,6 +67,8 @@ use std::fmt::Write;
 
 pub use frugl_sched::F16_PRODUCTS;
 
+const NO_CONV: &str = "the scheduler writes loops for a convolution on a GPU";
+
 /// The fixed host header included by every generated `<name>.cu`.
 pub const HOST: &str = include_str!("frugl_cuda.h");
 
@@ -214,6 +216,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .map(|k| match &k.body {
             KernelBody::Loop(l) => Some(launch(p, &addr, l)),
             KernelBody::Gemm(_) => None,
+            KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         })
         .collect()
 }
@@ -298,6 +301,7 @@ pub fn emit_with(
                 !(rows && kernel::reports(p, l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
+            KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         };
         written |= writes;
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
@@ -322,6 +326,7 @@ pub fn emit_with(
                 };
                 kernel::kernel(p, &addr, l, launch, guard, &unread)?
             }
+            KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
             KernelBody::Gemm(g) => {
                 gemms += 1;
                 unchecked |= g.pick.is_some();
@@ -575,7 +580,7 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
                                 && g.k_limit == Some(limit)
                                 && stops_along_k(p, g)
                         }
-                        KernelBody::Loop(_) => false,
+                        KernelBody::Loop(_) | KernelBody::Conv(_) => false,
                     }
             });
             if temp && filled && own && others && !out.contains(&x) {
@@ -622,6 +627,7 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
     };
     let l = match k {
         KernelBody::Gemm(g) => return vec![whole(g.c.buf)],
+        KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         KernelBody::Loop(l) => l,
     };
     let of = |pass: &frugl_sched::Pass, a: &Access| {
@@ -836,7 +842,7 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let p = iota::fold(p);
     let merged = frugl_sched::merge(&p, addr, |k| match &k.body {
         KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
-        KernelBody::Gemm(_) => false,
+        KernelBody::Gemm(_) | KernelBody::Conv(_) => false,
     });
     let mut p = group::group(&rows::rows(&merged, addr), addr);
     for i in 0..p.kernels.len() {

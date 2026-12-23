@@ -561,7 +561,7 @@ fn only_large_quantized_matmuls_widen() {
     let large = (p.kernels.iter())
         .filter(|k| match &k.body {
             KernelBody::Gemm(g) => g.b.dtype.is_quantized() && (g.m > 8 || !g.tb),
-            KernelBody::Loop(_) => false,
+            _ => false,
         })
         .count();
     assert_eq!(large, 7);

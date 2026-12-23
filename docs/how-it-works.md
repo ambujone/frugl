@@ -13,7 +13,7 @@ can rely on them.
 .frugl source  --frugl-front-->     forward graph (Graph IR, .fgir)
                --frugl-autodiff-->  training step graph: forward, backward, AdamW
                --frugl-plan-->      kernel order, recomputation, memory layout
-               --frugl-sched-->     kernels: loop nests and GEMM calls
+               --frugl-sched-->     kernels: loop nests, GEMMs and convolutions
                --frugl-codegen-c--> C99: the step, its header and a runtime header
 ```
 

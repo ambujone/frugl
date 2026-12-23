@@ -2,7 +2,7 @@
 //!
 //! A [`KernelProgram`] is what the memory planner places and what a backend
 //! emits. Kernels run in order, each one completely before the next. There
-//! are two kinds:
+//! are three kinds:
 //!
 //! - [`LoopNest`]: an outer loop nest, optionally parallel, whose body runs a
 //!   sequence of passes. Each pass is an inner loop nest that computes scalar
@@ -10,6 +10,7 @@
 //!   results. Accumulators of a pass are visible to later passes of the same
 //!   outer iteration, which is how row kernels such as softmax are written.
 //! - [`Gemm`]: a batched row-major single-precision matrix product.
+//! - [`Conv`]: a convolution or one of its gradients, for the C backend.
 //!
 //! Memory is addressed through affine [`Access`]es: an element offset plus one
 //! stride per loop index, with stride 0 for broadcast dimensions. An access
@@ -372,10 +373,71 @@ impl Gemm {
     }
 }
 
+/// What a [`Conv`] computes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ConvOf {
+    /// `Op::Conv2d`, from its input and its filters.
+    Output,
+    /// `Op::Conv2dInputBwd`, from the gradient of the output and the filters.
+    Input,
+    /// `Op::Conv2dWeightBwd`, from the gradient of the output and the input.
+    Weight,
+}
+
+/// A convolution or one of its gradients, on f32 elements. A CPU runs it as
+/// GEMMs of blocks that fit in its cache, which one [`Gemm`] cannot say.
+/// Other targets than [`crate::Target::Cpu`] get loops instead.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Conv {
+    pub of: ConvOf,
+    /// The shape of the input, `[N, C, H, W]`.
+    pub x: [usize; 4],
+    /// The shape of the filters, `[O, C, KH, KW]`.
+    pub w: [usize; 4],
+    pub stride: usize,
+    /// The buffers of the args of the op, each with the offset from which
+    /// its elements lie in order.
+    pub args: [(BufferId, usize); 2],
+    pub out: BufferId,
+    /// Room for a copy of the filters, for a gradient of the input.
+    pub room: Option<BufferId>,
+}
+
+impl Conv {
+    /// The shape of the output, `[N, O, OH, OW]`.
+    pub fn y(&self) -> [usize; 4] {
+        let places = |k: usize| (self.x[k] - self.w[k]) / self.stride + 1;
+        [self.x[0], self.w[0], places(2), places(3)]
+    }
+
+    /// The elements of each arg and of the result, in this order.
+    pub fn elems(&self) -> [usize; 3] {
+        let [x, w, y] = [self.x, self.w, self.y()].map(|s| s.iter().product());
+        match self.of {
+            ConvOf::Output => [x, w, y],
+            ConvOf::Input => [y, w, x],
+            ConvOf::Weight => [y, x, w],
+        }
+    }
+
+    /// The multiply-adds, or `usize::MAX` if there are more.
+    pub fn work(&self) -> usize {
+        let filter: usize = self.w[1..].iter().product();
+        (self.y().iter().product::<usize>()).saturating_mul(filter)
+    }
+
+    /// The buffers it uses.
+    pub fn buffers(&mut self) -> impl Iterator<Item = &mut BufferId> {
+        let args = self.args.iter_mut().map(|a| &mut a.0);
+        args.chain([&mut self.out]).chain(&mut self.room)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum KernelBody {
     Loop(LoopNest),
     Gemm(Gemm),
+    Conv(Conv),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -412,6 +474,7 @@ impl Kernel {
                 g.pick.iter_mut().for_each(|i| set(&mut i.buf));
                 g.factors.iter_mut().for_each(set);
             }
+            KernelBody::Conv(c) => c.buffers().for_each(set),
         }
     }
 
@@ -443,6 +506,7 @@ impl Kernel {
                 v.extend(g.pick.map(|i| i.buf));
                 v.extend(g.factors);
             }
+            KernelBody::Conv(c) => v.extend(c.args.map(|a| a.0)),
         }
         v.sort();
         v.dedup();
@@ -458,6 +522,7 @@ impl Kernel {
                 .flat_map(|p| p.stores.iter().map(|s| s.access.buf))
                 .collect(),
             KernelBody::Gemm(g) => vec![g.c.buf],
+            KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).collect(),
         };
         v.sort();
         v.dedup();
@@ -523,6 +588,7 @@ impl KernelProgram {
                 KernelBody::Loop(o) if o == l => false,
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
+                KernelBody::Conv(_) => k.reads().contains(&b) || k.writes().contains(&b),
             })
         };
         own.retain(|(a, n)| *n > 0 && !others(a.buf));

@@ -28,8 +28,8 @@ mod schedule;
 pub use half::F16_PRODUCTS;
 pub use join::joined_gradients;
 pub use kir::{
-    Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch, one_to_one,
+    Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
+    KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch, one_to_one,
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;

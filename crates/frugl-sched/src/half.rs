@@ -84,7 +84,7 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
         .filter(|(i, _)| h.large[*i])
         .filter_map(|(i, k)| match &k.body {
             KernelBody::Gemm(g) => Some((i, [g.a.clone(), g.b.clone()])),
-            KernelBody::Loop(_) => None,
+            KernelBody::Loop(_) | KernelBody::Conv(_) => None,
         })
         .collect();
     let mut made: Vec<(Place, Half)> = Vec::new();
@@ -196,7 +196,7 @@ impl Halver {
                         && (g.pick.is_none() && g.limits().next().is_none())
                         && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
                 }
-                KernelBody::Loop(_) => false,
+                KernelBody::Loop(_) | KernelBody::Conv(_) => false,
             });
         }
         // Whether a GEMM can read a param depends on the GEMMs before it
@@ -367,7 +367,7 @@ impl Halver {
                 let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
                 stores.all(|s| s.access.buf != b || !s.accumulate && s.access.index.is_none())
             }
-            KernelBody::Gemm(_) => false,
+            KernelBody::Gemm(_) | KernelBody::Conv(_) => false,
         });
         let Buffer { name, elems, .. } = p.buffer(b).clone();
         let halves = |r: &usize| self.large[*r] && self.operands[b.index()].contains(r);
@@ -451,7 +451,7 @@ impl Halver {
 fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
     let passes = match &mut p.kernels[k].body {
         KernelBody::Loop(l) => &mut l.passes[..],
-        KernelBody::Gemm(_) => &mut [],
+        KernelBody::Gemm(_) | KernelBody::Conv(_) => &mut [],
     };
     passes.iter_mut().flat_map(|pass| &mut pass.stores)
 }

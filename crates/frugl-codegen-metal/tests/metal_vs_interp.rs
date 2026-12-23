@@ -945,6 +945,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
                     limits += pass.limit.take().iter().count();
                 }
             }
+            KernelBody::Conv(_) => {}
         }
     }
     assert!(limits >= 5, "{name}: {limits} limits");

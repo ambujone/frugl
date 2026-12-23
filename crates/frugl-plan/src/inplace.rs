@@ -271,6 +271,14 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
             }
             v.extend(g.factors.map(|f| (f, (0, 2))));
         }
+        KernelBody::Conv(c) => {
+            let elems = c.elems();
+            for ((b, at), n) in c.args.into_iter().zip(elems) {
+                v.push((b, (at as isize, (at + n) as isize)));
+            }
+            v.push((c.out, (0, elems[2] as isize)));
+            v.extend(c.room.map(|b| (b, (0, elems[1] as isize))));
+        }
     }
     v
 }
@@ -342,6 +350,11 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                     i.offset += copy.shift as usize;
                 }
             }
+            KernelBody::Conv(c) => {
+                for (b, at) in c.args.iter_mut().filter(|a| a.0 == copy.src) {
+                    (*b, *at) = (copy.dst, *at + copy.shift as usize);
+                }
+            }
         }
     }
 }
@@ -400,6 +413,7 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                     map(f);
                 }
             }
+            KernelBody::Conv(c) => c.buffers().for_each(map),
         }
     }
     for b in p
