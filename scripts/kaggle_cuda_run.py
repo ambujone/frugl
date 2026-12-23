@@ -16,9 +16,9 @@ and STAGES, the checks to run:
             with NVIDIA's Python packages of CUDA 12 and, if the driver runs
             them, of CUDA 13. Compares the losses of tiny with those of the
             step that nvcc built
-    lora    the time of each kernel of a step of a rank-16 LoRA at batch
-            4x128, on Qwen3-0.6B in f16 and q4 and on Qwen3-8B in q4. It
-            reads no weights and takes about ten minutes.
+    lora    the time of each kernel of a step of a rank-16 LoRA: Qwen3-0.6B
+            at batch 4x128 in f16 and q4 and at 2x2048 in f16, and Qwen3-8B
+            at 4x128 in q4. It reads no weights.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -230,11 +230,19 @@ def main():
     if "lora" in stages:
         sh("cargo build --release -q -p frugl-cli")
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_times")
-        for model, weights, steps in [("0.6B", "f16", 20), ("0.6B", "q4", 20), ("8B", "q4", 4)]:
-            program = f"/tmp/qwen3-{model}.frugl"
+        runs = [
+            ("0.6B", "4", "128", "--weights f16 --steps 20"),
+            ("0.6B", "4", "128", "--weights q4 --steps 20"),
+            ("0.6B", "2", "2048", "--weights f16 --steps 4 --budget 11000"),
+            ("8B", "4", "128", "--weights q4 --steps 4"),
+        ]
+        for model, batch, context, options in runs:
+            name = f"{model}-{batch}x{context}"
+            program = f"/tmp/qwen3-{name}.frugl"
+            shape = f"--batch {batch} --context {context}"
             if not os.path.exists(program):
-                sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16")
-            stage(f"lora {model} {weights}", f"{TIMES} {program} --weights {weights} --steps {steps}")
+                sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16 {shape}")
+            stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
