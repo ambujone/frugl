@@ -78,6 +78,14 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
 #endif
 #endif
 
+/* Fully unrolled, a short loop over sums keeps them in registers, as the
+ * micro-kernel of the GEMM does with its block of C. */
+#if defined(__GNUC__)
+#define FRUGL_UNROLL _Pragma("GCC unroll 16")
+#else
+#define FRUGL_UNROLL
+#endif
+
 /* Results must not depend on how ops were grouped into expressions. */
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
@@ -765,13 +773,6 @@ FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, 
 #define FRUGL_KC 256
 #define FRUGL_MC 60
 #define FRUGL_NC 256
-
-/* Fully unrolled, the micro-kernel keeps its block of C in registers. */
-#if defined(__GNUC__)
-#define FRUGL_UNROLL _Pragma("GCC unroll 16")
-#else
-#define FRUGL_UNROLL
-#endif
 
 typedef struct {
     int status; /* first, where frugl_parallel reports errors: never set */
