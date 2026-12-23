@@ -19,8 +19,8 @@ use frugl_train::{Feed, Logits, Tokenizer};
 use std::io::Write;
 use std::path::Path;
 
-/// The tokens that a model directory reads, as lm-evaluation-harness reads
-/// at most 2048 by default.
+/// The most tokens that a model directory reads, as lm-evaluation-harness
+/// reads at most 2048 by default.
 const CONTEXT: usize = 2048;
 
 /// A question of the file with its choices and the index of the right one.
@@ -233,23 +233,12 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let path = &hub::local(path, hub::Need::Text)?;
     o.pick_backend(false);
     let dir = Path::new(path).is_dir();
-    let m = ChatModel::find(
-        "score",
-        path,
-        &o,
-        context.or(dir.then_some(CONTEXT)),
-        0,
-        true,
-    )?;
-    o.load = Some(&m.load);
-    o.tokenizer = m.tokenizer.as_deref();
-    let weights = o.sampling_weights(&m.module);
-    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
-    let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
-    let (window, classes) = (t.shape[1], t.classes());
+    let tk_file =
+        (o.tokenizer).map_or_else(|| Path::new(path).join("tokenizer.json"), Path::to_path_buf);
+    let tk = Tokenizer::read(&tk_file)?;
     let mut encoded = Vec::with_capacity(questions.len());
     for q in &questions {
-        let e = encode(tk, q).map_err(|c| {
+        let e = encode(&tk, q).map_err(|c| {
             format!(
                 "{}:{}: the tokenizer has no token for {c:?}",
                 file.display(),
@@ -258,6 +247,19 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         })?;
         encoded.push(e);
     }
+    // A model directory reads as many tokens as the longest question and
+    // choice need, up to the most that lm-evaluation-harness reads.
+    let longest = (encoded.iter())
+        .flat_map(|(ctx, choices)| choices.iter().map(|c| ctx.len() + c.len().max(1) - 1))
+        .max()
+        .unwrap_or(1);
+    let context = context.or(dir.then(|| longest.next_multiple_of(64).min(CONTEXT)));
+    let m = ChatModel::find("score", path, &o, context, 0, true)?;
+    o.load = Some(&m.load);
+    o.tokenizer = m.tokenizer.as_deref();
+    let weights = o.sampling_weights(&m.module);
+    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    let (window, classes) = (t.shape[1], t.classes());
     let params = open_params(&t, &m.load)?;
     let mut progress = Progress::new("the model", questions.len());
     let (scored, skipped) = with_logits(&o, &t, params, weights, |logits, cache| {
