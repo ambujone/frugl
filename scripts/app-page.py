@@ -203,7 +203,7 @@ SCRIPT = [
     ("Right means the same answer as yours.", "Right means the same answer as in the examples."),
     ('"Your answer"', '"In the examples"'),
     # The recording plays faster than the run was, so the page looks more often.
-    ("if (now.models.every((m) => m.fits !== null) && !running() && !saving()) wait = 4000;", "wait = running() ? 150 : 500;"),
+    ("if (!now.models.some((m) => m.checking) && !running() && !saving()) wait = 4000;", "wait = running() ? 150 : 500;"),
 ]
 
 

@@ -142,6 +142,9 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         Some(Err(_)) => {
             return Err(busy("frugl cannot train this model. Pick another one."));
         }
+        None if !state.models[model].asked => {
+            return Err(busy("Pick this model first."));
+        }
         None => {
             return Err(busy(
                 "frugl still checks if this model fits. Wait a moment.",

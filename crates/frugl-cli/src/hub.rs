@@ -74,7 +74,7 @@ pub enum Miss {
     Locked(String),
     /// Hugging Face did not answer.
     Offline(String),
-    /// frugl did not ask, as there is no curl.
+    /// frugl did not ask: there is no curl or `HF_HUB_OFFLINE` is set.
     NotAsked(String),
     Other(String),
 }
@@ -176,6 +176,11 @@ pub fn downloaded(id: &str) -> Option<PathBuf> {
     kept(&frugl_train::default_cache()?, id, Need::Model)
 }
 
+/// Whether the config.json of model `id` is on this computer.
+pub fn has_config(id: &str) -> bool {
+    frugl_train::default_cache().is_some_and(|c| kept(&c, id, Need::Config).is_some())
+}
+
 /// The directory that frugl downloads model `id` to.
 pub fn cache_dir(id: &str) -> Result<PathBuf, String> {
     let cache = frugl_train::default_cache();
@@ -215,6 +220,13 @@ pub fn downloaded_bytes(id: &str) -> u64 {
     files
         .filter_map(|f| Some(f.ok()?.metadata().ok()?.len()))
         .sum()
+}
+
+/// Whether a switch of Hugging Face's own library with the value `v` is on.
+fn is_on(v: &std::ffi::OsStr) -> bool {
+    ["1", "on", "yes", "true"]
+        .iter()
+        .any(|t| v.eq_ignore_ascii_case(t))
 }
 
 /// The value of the environment variable `name`, unless it is empty.
@@ -642,6 +654,11 @@ impl Hub {
     /// users can see, and curl sends it only to the endpoint, not to the
     /// hosts it is redirected to.
     fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, Miss> {
+        if var("HF_HUB_OFFLINE").is_some_and(|v| is_on(&v)) {
+            return Err(Miss::NotAsked(
+                "HF_HUB_OFFLINE is set, so frugl downloads nothing".into(),
+            ));
+        }
         let mut c = Command::new("curl");
         // Without --globoff a file name with [1-9] or {a,b} is many URLs.
         c.args(["--location", "--silent", "--show-error", "--globoff"])
