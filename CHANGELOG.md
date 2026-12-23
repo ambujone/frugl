@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
+- Stop a LoRA fine-tune and go on later from a small file: `--save my.ck` now leaves out the frozen weights, so a checkpoint of SmolLM2-135M takes 59 MB in place of 597 MB. Keep the model file that the run started from. Checkpoints of older versions still load. frugl 0.5.13 cannot read the new ones. The [guide](docs/guide.md#save-only-what-trained) shows how.
+- To start another program from a LoRA checkpoint, write the whole model first with `frugl export PROGRAM --load my.ck -o whole.safetensors`.
 - Training a model with `conv2d`, such as one that learns from photos, takes less time a step on a Linux CPU.
 - Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
