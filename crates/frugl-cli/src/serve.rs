@@ -1616,6 +1616,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     })?;
     let port = listener.local_addr().map_or(port, |a| a.port());
     let params = open_params(&t, &m.load)?;
+    if let Some(line) = system_line(Path::new(path)) {
+        eprintln!("note: {line}");
+    }
     let named = Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| path.into());
@@ -1678,6 +1681,20 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             run(logits, cache, None)
         })
     }
+}
+
+/// What to send with each request if `program` is one that `frugl new`
+/// wrote next to a system.txt. A client that sends other words gets wrong
+/// answers and no error.
+fn system_line(program: &Path) -> Option<String> {
+    let file = program.with_file_name("system.txt");
+    (program.ends_with("job.frugl") && file.is_file()).then(|| {
+        format!(
+            "the model learned with the system message in {}, so send that text as the \
+             system message of each request",
+            file.display()
+        )
+    })
 }
 
 /// Ends this process when stdin closes. A program that holds the other end
@@ -2424,6 +2441,22 @@ mod tests {
             opts: COptions::default(),
             device: None,
         }
+    }
+
+    #[test]
+    fn a_model_of_frugl_new_says_what_to_send() {
+        let dir = std::env::temp_dir().join(format!("frugl-serve-system-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("job.frugl");
+        assert_eq!(system_line(&program), None);
+        std::fs::write(dir.join("system.txt"), "Sort it.\n").unwrap();
+        let line = system_line(&program).unwrap();
+        let file = dir.join("system.txt").display().to_string();
+        assert!(line.contains(&file), "{line}");
+        // Someone else's program or a folder may have nothing to do with it.
+        assert_eq!(system_line(&dir.join("other.frugl")), None);
+        assert_eq!(system_line(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A picture of a request takes the place of its token. The next request
