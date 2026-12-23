@@ -2570,6 +2570,7 @@ impl Sched<'_> {
                 if *op == ReduceOp::Sum
                     && xty.dtype == DType::F32
                     && self.target == Target::Cpu
+                    && (outer.len() == 1 || matches!(x, Val::View(_)))
                     && walks_kept(&x, &xty.shape, axes)
                 {
                     // Summing over leading axes, such as a bias gradient over
@@ -2577,7 +2578,9 @@ impl Sched<'_> {
                     // element into its output keeps the order of additions
                     // of every output, so the results do not change. A GPU
                     // reads in order across threads instead and keeps the
-                    // reduction.
+                    // reduction. So does a fused value with several kept
+                    // axes: the C backend computes many of its sums side by
+                    // side and on all threads.
                     let os = contiguous(&outer);
                     lb.pass(outer.clone());
                     let z = lb.def(DType::F32, Inst::Const(0.0));
