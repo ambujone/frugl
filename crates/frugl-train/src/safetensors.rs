@@ -654,6 +654,21 @@ mod tests {
         assert_eq!(st.get("b").unwrap().shape, Vec::<usize>::new());
     }
 
+    /// Long tensors that differ only in their last value are not the same.
+    #[test]
+    fn same_bytes_reads_all_of_long_tensors() {
+        let a = vec![0.5f32; 40_000];
+        let mut b = a.clone();
+        b[39_999] = 1.0;
+        let tensors = [("a", &a), ("b", &b), ("c", &a)].map(|(n, v)| out(n, &[40_000], v));
+        let mut bytes = Vec::new();
+        write(&mut bytes, &[], &tensors).unwrap();
+        let mut st = open(bytes).unwrap();
+        let t = st.tensors.clone();
+        assert_eq!(st.same_bytes(&t[0], &t[1]), Ok(false));
+        assert_eq!(st.same_bytes(&t[0], &t[2]), Ok(true));
+    }
+
     #[test]
     fn half_precision_converts_exactly() {
         let h = |bits: u16| f16_to_f32(bits);

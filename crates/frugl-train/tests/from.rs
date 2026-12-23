@@ -838,6 +838,13 @@ fn merged_lora_loads_as_the_model_without_it() {
     assert_eq!(values(&small), rounded);
     assert_eq!(SafeTensors::open(&small).unwrap().tensors[0].dtype, "BF16");
 
+    // One tensor for all layers holds what the two hold.
+    let stacked = dir.join("stacked.safetensors");
+    let one = edited(&dir, LORA, &[(" from \"layers.{}.w\"", "")]).unwrap();
+    one.write_merged(&p, &stacked, false).unwrap();
+    let (each, all) = (values(&path), values(&stacked));
+    assert_eq!(all[1], each[1..3].concat());
+
     // The model without LoRA, from the merged file, computes the logits
     // of the model with it.
     let base = edited(

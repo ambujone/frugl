@@ -289,6 +289,24 @@ fn check_adapter(src: &str) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An adapter's config has one scale for all updates, so one with two is
+/// refused under PEFT's name.
+#[test]
+fn an_adapter_with_two_scales_is_refused() {
+    let dir = temp_dir("scales");
+    let src = program(CONFIGS[2], 2, "q,v");
+    let update = "lora(h, m.v_lora_a[l], m.v_lora_b[l])";
+    assert!(src.contains(update), "{src}");
+    let src = src.replace(update, &format!("{update} * 2.0"));
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::Bf16);
+    let file = dir.join("adapter_model.safetensors");
+    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+    let e = t.learned(&file, Some(&mut from)).unwrap_err();
+    assert!(e.contains("only LoRA of one rank and scale"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// frugl 0.5.13 saved the LoRA params of some programs under the program's
 /// own names. Such a file loads as the one with PEFT's names does.
 #[test]
