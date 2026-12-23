@@ -3583,6 +3583,84 @@ fn train_with_a_reward_runs_grpo() {
     let err = text_of(&run("one.frugl", &["--steps", "1"]).stderr);
     let want = "`sample group 1` needs batches of 1 rows, but B is 2";
     assert!(err.contains(want), "{err}");
+
+    // A step whose groups all tie. Steps have 2 groups, and the evaluation
+    // after step 2 has 2 more. `none.sh` ties no group, `late.sh` those of
+    // steps 2 and 3, `mid.sh` those of step 2 and `half.sh` one in each step.
+    for (name, tied) in [
+        ("none", "1 = 0"),
+        ("late", "$n -gt 2"),
+        ("mid", "$n -gt 2 ] && [ $n -le 4"),
+        ("half", "$((n % 2)) = 0"),
+    ] {
+        let script = format!(
+            "n=0\nwhile read -r l; do n=$((n + 1)); if [ {tied} ]; then echo '{{\"rewards\": [1, 1]}}'; \
+             else echo '{{\"rewards\": [1, 0]}}'; fi; done\n"
+        );
+        std::fs::write(path(&format!("{name}.sh")), script).unwrap();
+        std::fs::write(path(&format!("{name}.frugl")), grpo(&format!("{name}.sh"))).unwrap();
+    }
+    let ck = path("steps.ck");
+    let run = |prog: &str, more: &[&str]| {
+        let (text, _) = train(prog, &[more, &["--save", &ck]].concat());
+        let bytes = std::fs::read(&ck).unwrap();
+        // The params and the optimizer state follow the line of the step.
+        let step = bytes.iter().enumerate().filter(|b| *b.1 == b'\n').nth(1);
+        (text, bytes[step.unwrap().0..].to_vec())
+    };
+    for backend in ["interp", "c"] {
+        let run = |prog: &str, steps: &str| run(prog, &["--backend", backend, "--steps", steps]);
+        let (_, one) = run("late.frugl", "1");
+        assert!(one == run("late.frugl", "3").1, "{backend}");
+        assert!(one != run("mid.frugl", "3").1, "{backend}");
+        // One group that ties does not keep the other from training.
+        let (text, one) = run("half.frugl", "1");
+        assert!(text.contains("  1 of 2 groups tied, "), "{text}");
+        assert!(one != run("half.frugl", "3").1, "{backend}");
+    }
+    // A step after a skipped one trains as if the run started from there.
+    let c = ["--backend", "c", "--portable-gemm", "--steps"];
+    let (_, whole) = run("mid.frugl", &[&c[..], &["3"]].concat());
+    run("mid.frugl", &[&c[..], &["2"]].concat());
+    std::fs::copy(&ck, path("two.ck")).unwrap();
+    let (_, resumed) = run(
+        "none.frugl",
+        &[&c[..], &["1", "--load", &path("two.ck")]].concat(),
+    );
+    assert!(whole == resumed);
+
+    // The log shows that a run diverged also in the steps it skips.
+    let wild = (grpo("late.sh").replace("lr = 1e-2", "lr = 100.0")).replace(
+        "/ sum(batch.mask);",
+        "/ sum(batch.mask) * exp(sum(model.wte * model.wte));",
+    );
+    std::fs::write(path("wild.frugl"), wild).unwrap();
+    for backend in ["interp", "c"] {
+        let (text, _) = run("wild.frugl", &["--backend", backend]);
+        assert!(
+            text.contains("   3  NaN  1.0000  2 of 2 groups tied"),
+            "{text}"
+        );
+    }
+
+    // A penalty on the params has a gradient of its own, so it trains in
+    // steps whose groups all tie, and the log shows it.
+    let penalty = grpo("tie.sh").replace(
+        "/ sum(batch.mask);",
+        "/ sum(batch.mask) + 0.01 * sum(model.wte * model.wte);",
+    );
+    assert_ne!(penalty, grpo("tie.sh"));
+    std::fs::write(path("penalty.frugl"), penalty).unwrap();
+    for backend in ["interp", "c"] {
+        let run = |steps: &str| run("penalty.frugl", &["--backend", backend, "--steps", steps]);
+        let ((_, one), (text, three)) = (run("1"), run("3"));
+        assert!(one != three, "{backend}");
+        assert!(text.contains("  1.0000  2 of 2 groups tied"), "{text}");
+        assert!(
+            !text.contains("  0.0000  1.0000") && text.contains("tokens/s"),
+            "{text}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

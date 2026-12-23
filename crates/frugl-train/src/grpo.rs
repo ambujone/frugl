@@ -55,6 +55,7 @@ impl Trainer {
                 g.group, g.group
             ));
         }
+        let ties_skip = self.ties_teach_nothing();
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
@@ -62,7 +63,7 @@ impl Trainer {
         }
         let (mut losses, mut times) = (Vec::new(), Vec::new());
         if o.eval_first && done == 0 {
-            self.log_eval(engine, &mut reward, g, 0, f64::NAN, None, log)?;
+            self.log_eval(engine, &mut reward, g, (0, f64::NAN, 0), None, log)?;
         }
         for k in done + 1..=done + o.steps {
             let picks: Vec<usize> = (0..self.accumulate)
@@ -74,10 +75,8 @@ impl Trainer {
             let replies = self.draw(engine, prompts, g, &draws)?;
             let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
             let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut time = Duration::ZERO;
-            let loss = self.step_on(|j| {
-                let q = picks[j - 1];
-                let group = &replies[(j - 1) * b..j * b];
+            let mut batches = Vec::with_capacity(self.accumulate);
+            for (&q, group) in picks.iter().zip(replies.chunks(b)) {
                 let rewards = self.score(&mut reward, prompts, q, group)?;
                 sum += rewards.iter().sum::<f64>();
                 length += group.iter().map(reply_len).sum::<usize>();
@@ -88,12 +87,21 @@ impl Trainer {
                 if adv.is_none() {
                     tied.extend(rewards.first().copied());
                 }
-                let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv.as_deref());
-                let start = Instant::now();
-                let loss = engine.step(k, j, &Inputs::Tokens(batch));
-                time += start.elapsed();
-                loss
-            })?;
+                let adv = adv.as_deref();
+                let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv);
+                batches.push(Inputs::Tokens(batch));
+            }
+            // Without a gradient the optimizer would still move the params
+            // by its momentum and weight decay. The loss is 0, or NaN in a run
+            // that has diverged, which the log has to show.
+            let (loss, time, tokens) = match ties_skip && tied.len() == self.accumulate {
+                true => (engine.eval(&batches)?, Duration::ZERO, 0),
+                false => {
+                    let start = Instant::now();
+                    let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
+                    (loss, start.elapsed(), self.accumulate * b * self.shape[1])
+                }
+            };
             times.push(time);
             losses.push(loss);
             let n = replies.len() as f64;
@@ -105,12 +113,12 @@ impl Trainer {
             };
             match &self.eval {
                 Some(e) if k.is_multiple_of(e.every) => {
-                    self.log_eval(engine, &mut reward, g, k, loss, Some(grpo), log)?
+                    self.log_eval(engine, &mut reward, g, (k, loss, tokens), Some(grpo), log)?
                 }
                 _ => log(&Log {
                     step: k,
                     loss,
-                    tokens: self.accumulate * b * self.shape[1],
+                    tokens,
                     val: None,
                     sample: None,
                     grpo: Some(grpo),
@@ -121,6 +129,17 @@ impl Trainer {
             }
         }
         Ok((losses, times))
+    }
+
+    /// Whether the loss is 0 and has no gradient when every group ties: each
+    /// of its terms is multiplied by `batch.adv`. A loss with a term of its
+    /// own, such as a penalty on the params, trains on tied groups too.
+    fn ties_teach_nothing(&self) -> bool {
+        let g = &self.fwd;
+        match (g.lookup(crate::ADV), g.output("loss")) {
+            (Some(adv), Some(loss)) => frugl_ir::zero_with(g, adv, loss),
+            _ => false,
+        }
     }
 
     /// The prompts of `s`, made into tokens.
@@ -181,17 +200,16 @@ impl Trainer {
     }
 
     /// Evaluates after step `k` if the run has an `eval` clause, and logs
-    /// the step with its `loss` and `grpo` log. The evaluation is the mean
-    /// reward of a group of replies to each of `batches` prompts spread
-    /// evenly over its source, drawn with the same seeds each time.
-    #[allow(clippy::too_many_arguments)]
+    /// the step with its `loss`, the `tokens` it read and its `grpo` log. The
+    /// evaluation is the mean reward of a group of replies to each of
+    /// `batches` prompts spread evenly over its source, drawn with the same
+    /// seeds each time.
     fn log_eval(
         &self,
         engine: &mut impl Engine,
         reward: &mut Reward,
         g: &Grpo,
-        k: u64,
-        loss: f64,
+        (k, loss, tokens): (u64, f64, usize),
         grpo: Option<GrpoLog>,
         log: &mut impl FnMut(&Log),
     ) -> Result<(), String> {
@@ -214,7 +232,7 @@ impl Trainer {
         log(&Log {
             step: k,
             loss,
-            tokens: self.accumulate * b * self.shape[1],
+            tokens,
             val: Some(sum / replies.len() as f64),
             sample: None,
             grpo,

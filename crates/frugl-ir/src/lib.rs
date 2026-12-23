@@ -13,6 +13,7 @@ mod graph;
 pub mod text;
 mod types;
 mod validate;
+mod zero;
 
 pub use chain::chain;
 pub use graph::{
@@ -21,3 +22,4 @@ pub use graph::{
 };
 pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
 pub use validate::{IrError, infer_type, take_shape};
+pub use zero::zero_with;
