@@ -414,6 +414,7 @@ mod tests {
         Rows {
             rows: ends.into_iter().map(row).collect(),
             pad: 0,
+            paired: false,
         }
     }
 
@@ -477,6 +478,56 @@ mod tests {
             let all = passes.concat();
             for want in &all[per + 2..] {
                 assert_eq!(batch(&mut later), *want);
+            }
+        }
+    }
+
+    /// Rows 2i and 2i + 1 of paired rows stay together in that order in
+    /// every batch of a pass, also when rows of other lengths are grouped,
+    /// and each pair comes once. The evaluation batches keep them too.
+    #[test]
+    fn a_pass_keeps_each_pair_together() {
+        let m = module(&[]);
+        let line = |n: usize| format!("{} > a\n", "b".repeat(n));
+        for (n, grouped) in [(48, false), (48, true), (52, true), (6, false)] {
+            let text: String = (1..=n).map(line).collect();
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            if grouped {
+                let fit = t.fit(None).unwrap();
+                t.add_short_steps(&m, &fit, 0).unwrap();
+                assert!(t.groups.len() > 1);
+            }
+            let Source::Lines(rows) = &mut t.sources[0].1 else {
+                panic!("not lines")
+            };
+            rows.paired = true;
+            let b_token = t.vocab.as_ref().unwrap().id('b').unwrap() as f64;
+            let count = |r: &[f64]| r.iter().filter(|&&x| x == b_token).count();
+            let counts = |b: &crate::Batch| -> Vec<usize> { b.idx.chunks(64).map(count).collect() };
+            let mut at = t.batches(5, 0);
+            let mut seen = Vec::new();
+            for _ in 0..n.div_ceil(8) {
+                let rows = counts(&t.next_batch(&mut at));
+                for pair in rows.chunks(2) {
+                    // Line k has k letters, so a pair is an odd count and the next.
+                    assert!(pair[0] % 2 == 1 && pair[1] == pair[0] + 1, "{rows:?}");
+                }
+                seen.extend(rows.into_iter().step_by(2));
+            }
+            seen.truncate(n / 2);
+            seen.sort_unstable();
+            assert_eq!(seen, (1..=n).step_by(2).collect::<Vec<_>>());
+            let e = frugl_front::Eval {
+                every: 1,
+                on: "train".into(),
+                batches: 2,
+            };
+            for b in t.eval_batches(&e) {
+                let rows = counts(&b);
+                assert!(
+                    rows.chunks(2).all(|p| p[0] % 2 == 1 && p[1] == p[0] + 1),
+                    "{rows:?}"
+                );
             }
         }
     }

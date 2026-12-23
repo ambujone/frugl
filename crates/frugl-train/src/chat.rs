@@ -1109,10 +1109,10 @@ pub struct Conversation {
 }
 
 /// Why a line of OpenAI's preference files, which has no `messages`, is
-/// refused.
-pub const PREFERENCE: &str = "`preferred_output` is of a preference (DPO) file and frugl does not \
-                              learn from preferences. Write `messages` that end with the \
-                              preferred reply";
+/// refused where conversations are read.
+pub const PREFERENCE: &str = "`preferred_output` is of a preference (DPO) file. This reads \
+                              conversations, so write `messages` that end with the preferred \
+                              reply. A program's `tokens` source reads preference files for DPO";
 
 /// Why a conversation whose replies all have weight 0 is refused.
 pub const ALL_CONTEXT: &str = "every reply has `weight` 0, so there is nothing to learn. Give the \
@@ -1468,6 +1468,10 @@ pub struct Chats {
     pub dropped: Vec<usize>,
     /// The tokens of the longest conversation before it was cut.
     pub longest: usize,
+    /// Whether the conversations are preference pairs: 2i ends with the
+    /// chosen reply and 2i + 1 with the rejected one. A batch then holds
+    /// whole pairs, in rows 2i and 2i + 1.
+    pub paired: bool,
 }
 
 impl Chats {
@@ -1479,6 +1483,15 @@ impl Chats {
             cut: Vec::new(),
             dropped: Vec::new(),
             longest: 0,
+            paired: false,
+        }
+    }
+
+    /// The preference pairs `conversations`, as [`parse_pairs`] gives them.
+    pub fn pairs(file: String, conversations: Vec<Conversation>) -> Chats {
+        Chats {
+            paired: true,
+            ..Chats::new(file, conversations)
         }
     }
 
@@ -1503,28 +1516,36 @@ impl Chats {
             .ok_or_else(|| format!("tokenizer.json has no token {end}"))?;
         let (mut rows, mut cut, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
         let mut longest = 0;
-        for c in &self.conversations {
-            let line = c.line;
-            let (mut tokens, mut marks) = template
-                .tokens(tk, &c.messages, &c.tools, false)
-                .map_err(|e| format!("{file}:{line}: {e}"))?;
-            if let Some(&k) = tokens.iter().find(|&&k| k as usize >= classes) {
-                return Err(format!(
-                    "{file}:{line}: token {k}, but the loss has {classes} classes"
-                ));
-            }
-            longest = longest.max(tokens.len());
-            if tokens.len() > t + 1 {
-                tokens.truncate(t + 1);
-                marks.truncate(t + 1);
-                cut.push(line);
+        // A pair is kept or left out as a whole.
+        let unit = if self.paired { 2 } else { 1 };
+        for group in self.conversations.chunks(unit) {
+            let mut kept = Vec::with_capacity(unit);
+            for c in group {
+                let line = c.line;
+                let (mut tokens, mut marks) = template
+                    .tokens(tk, &c.messages, &c.tools, false)
+                    .map_err(|e| format!("{file}:{line}: {e}"))?;
+                if let Some(&k) = tokens.iter().find(|&&k| k as usize >= classes) {
+                    return Err(format!(
+                        "{file}:{line}: token {k}, but the loss has {classes} classes"
+                    ));
+                }
+                longest = longest.max(tokens.len());
+                if tokens.len() > t + 1 {
+                    tokens.truncate(t + 1);
+                    marks.truncate(t + 1);
+                    if cut.last() != Some(&line) {
+                        cut.push(line);
+                    }
+                }
+                kept.push((tokens, marks));
             }
             // The first token is never a target.
-            if !marks[1..].contains(&true) {
-                dropped.push(line);
+            if kept.iter().any(|(_, marks)| !marks[1..].contains(&true)) {
+                dropped.push(group[0].line);
                 continue;
             }
-            rows.push((tokens, marks));
+            rows.extend(kept);
         }
         if rows.is_empty() {
             return Err(format!(
@@ -1532,7 +1553,8 @@ impl Chats {
                 t + 1
             ));
         }
-        (self.rows, self.cut, self.dropped) = (Rows { rows, pad }, cut, dropped);
+        let paired = self.paired;
+        (self.rows, self.cut, self.dropped) = (Rows { rows, pad, paired }, cut, dropped);
         self.longest = longest;
         Ok(())
     }

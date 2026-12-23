@@ -1,6 +1,6 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
-use crate::chat::{Chats, Conversation, Prompt, Template, read_chats, read_prompts};
+use crate::chat::{Chats, Conversation, Prompt, Template, read_conversations, read_prompts};
 use crate::tokenizer::Tokenizer;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -56,6 +56,9 @@ pub enum Data {
     /// Conversations, which a tokenizer and its chat template turn into
     /// tokens.
     Chats(Vec<Conversation>),
+    /// Preference pairs, as conversations: each one that ends with the
+    /// chosen reply followed by the one that ends with the rejected reply.
+    Pairs(Vec<Conversation>),
     /// Prompts that GRPO draws replies to, from a `.jsonl` file of a
     /// program with a `reward` clause.
     Prompts(Vec<Prompt>),
@@ -160,6 +163,7 @@ impl Lines {
         Rows {
             rows: lines.zip(&self.answers).map(row).collect(),
             pad: vocab.id('\n').expect("every line ends with a line break"),
+            paired: false,
         }
     }
 }
@@ -173,6 +177,9 @@ pub struct Rows {
     pub(crate) rows: Vec<(Vec<u32>, Vec<bool>)>,
     /// The token after the end of a shorter example.
     pub(crate) pad: u32,
+    /// Whether rows 2i and 2i + 1 are a preference pair, which batches
+    /// keep together in that order.
+    pub paired: bool,
 }
 
 impl Rows {
@@ -431,7 +438,10 @@ pub fn read_data(path: &Path, prompts: bool) -> Result<Data, String> {
             .map(Data::Text)
             .map_err(|e| err(crate::io_message(&e))),
         Some("jsonl") if prompts => read_prompts(path).map(Data::Prompts),
-        Some("jsonl") => read_chats(path).map(Data::Chats),
+        Some("jsonl") => read_conversations(path).map(|(c, pairs)| match pairs {
+            true => Data::Pairs(c),
+            false => Data::Chats(c),
+        }),
         _ => read_tokens(path).map(Data::Tokens).map_err(err),
     }
 }
