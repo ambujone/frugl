@@ -11,7 +11,7 @@ use std::process::Command;
 
 /// Returns false with a note, or fails the test if `FRUGL_REQUIRE_TOOLS=1` is
 /// set.
-fn missing(tool: &str) -> bool {
+pub fn missing(tool: &str) -> bool {
     if std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1") {
         panic!("no {tool} found and FRUGL_REQUIRE_TOOLS=1 requires it");
     }

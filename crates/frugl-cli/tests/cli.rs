@@ -1646,9 +1646,10 @@ fn train_runs_the_c_step_by_default() {
         assert!(out.status.success(), "{out:?}");
         std::fs::read(file).unwrap()
     };
-    let own = saved("", &[]);
-    assert!(own == saved("", &["--backend", "c"]));
-    assert!(own == saved("", &["--threads", "3"]));
+    // A library for the matrix products promises no bits.
+    let own = saved("", &["--portable-gemm"]);
+    assert!(own == saved("", &["--portable-gemm", "--threads", "3"]));
+    assert!(own == saved("", &["--portable-gemm", "--backend", "c"]));
     if !cfg!(windows) {
         assert!(own == saved("", &["--f32"]));
         if have_cc() {

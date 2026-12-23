@@ -360,7 +360,7 @@ impl<'a> Common<'a> {
         device != Device::Cuda
             && *gemm == GemmLib::Portable
             && !self.portable
-            && !self.own_kernels
+            && !(self.own_kernels && cfg!(windows))
             && !cfg!(target_os = "macos")
             && ["", "auto"].contains(&asked().as_str())
     }
