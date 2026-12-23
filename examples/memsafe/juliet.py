@@ -77,7 +77,10 @@ def fetch(args):
         part = zpath + ".part"
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(URL, timeout=60) as r, \
+                # NIST answers 403 to the name that urllib gives itself.
+                req = urllib.request.Request(
+                    URL, headers={"User-Agent": "juliet.py"})
+                with urllib.request.urlopen(req, timeout=60) as r, \
                         open(part, "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 20)
                 break
@@ -426,7 +429,14 @@ def build(args):
     os.makedirs(os.path.join(outdir, "cases"), exist_ok=True)
     paths = sorted(os.path.join(d, f) for d, _, fs in os.walk(root)
                    for f in fs if NAME_RE.match(f))
-    reward.support_objects(support, cache)
+    # Without its library every case would be skipped as one that does not
+    # compile.
+    with tempfile.TemporaryDirectory(prefix="memsafe-build-") as wd:
+        err = reward.compile_tu("int main(void) { return 0; }", wd, support,
+                                cache)[1]
+    if err:
+        sys.exit("%s cannot build with -fsanitize=address: %s\nOn Debian and "
+                 "Ubuntu install libclang-rt-dev" % (reward.CC, err))
     start = time.time()
     recs, left = [], 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
