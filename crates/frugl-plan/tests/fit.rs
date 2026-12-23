@@ -955,6 +955,18 @@ fn flops_that_do_not_fit_in_64_bits_are_the_most_that_do() {
     assert_eq!((f.flops, f.total_bytes()), (u64::MAX, 3 << 46));
 }
 
+/// The gradient of the first layer of this MLP reads `w2` after the gradient
+/// of `w2` is complete. The update of `w2` waits for that read, so it needs
+/// no copy.
+#[test]
+fn an_update_waits_for_the_last_read_of_its_param() {
+    let g = text::parse(include_str!("../../../examples/mlp.fgir")).unwrap();
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let f = fit_for(&g, None, Allow::default(), target).unwrap();
+        assert_eq!((f.in_place.done, f.in_place.total), (4, 4), "{target:?}");
+    }
+}
+
 /// Every example plans on each target, without a budget and with one that
 /// makes it recompute. [`prepare`] verifies each plan that the search tries.
 #[test]
