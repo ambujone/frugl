@@ -655,3 +655,23 @@ fn a_model_of_columns_writes_no_text() {
     let e = t.check_logits().unwrap_err();
     assert!(e.starts_with("the program reads `columns`"), "{e}");
 }
+
+/// The program that docs/guide.md gives for a CSV table trains.
+#[test]
+fn the_program_of_the_guide_trains() {
+    let guide = include_str!("../../../docs/guide.md");
+    let part = (guide.split("### From a CSV table to a model\n").nth(1)).unwrap();
+    let src = part.split("```frugl\n").nth(1).unwrap();
+    // The labels of `fill` have three classes.
+    let src = (src.split("```").next().unwrap()).replace("K = 2;", "K = 3;");
+    let dir = dir("guide");
+    for file in ["train.safetensors", "test.safetensors"] {
+        fill(&dir.join(file), &src, 256);
+    }
+    let t = trainer(&src, &dir);
+    let mut vals = Vec::new();
+    t.run::<f32>(RunOptions::new(200, 0), |l| vals.extend(l.val))
+        .unwrap();
+    assert!(vals[1] < vals[0], "{vals:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
