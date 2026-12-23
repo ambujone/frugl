@@ -2,7 +2,7 @@
 
 use crate::c_ident;
 use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
-use frugl_ir::{DType, Init, Origin, QBLOCK, ReduceOp};
+use frugl_ir::{BinaryOp, DType, Init, Origin, QBLOCK, ReduceOp, UnaryOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, Gemm, Inst, Kernel, KernelBody,
     KernelProgram, Layout, LoopNest, Pass, Reduction,
@@ -843,6 +843,8 @@ impl<'a> Model<'a> {
     /// runs from the parameter `lo` to `hi`. Index errors go to the
     /// parameter `status`.
     fn loop_nest(&self, at: &mut Offsets, l: &LoopNest, rows: bool) -> Loops {
+        let joined = abreast(l).map(|_| joined(l));
+        let l = joined.as_ref().unwrap_or(l);
         let ptrs = Ptrs::new(self.p, l);
         let (mut params, mut args) = (Vec::new(), Vec::new());
         let mut body = String::new();
@@ -932,12 +934,27 @@ impl<'a> Model<'a> {
 
         let mut depth = 1;
         let ind = |d: usize| "    ".repeat(d);
+        let abreast = abreast(l);
         for (k, &d) in l.outer.iter().enumerate() {
             let (lo, hi) = if rows && k == 0 {
                 ("lo".to_string(), "hi".to_string())
             } else {
                 ("0".to_string(), d.to_string())
             };
+            if let Some(n) = abreast.filter(|_| k + 1 == l.outer.len()) {
+                let (lo, hi) = match (rows && k == 0, lo.as_str()) {
+                    (true, _) => (format!("lo * {n}"), format!("hi * {n}")),
+                    _ => (lo, hi),
+                };
+                writeln!(
+                    w,
+                    "{}for (ptrdiff_t o{k} = {lo}; o{k} < {hi}; o{k} += {n}) {{",
+                    ind(depth)
+                )
+                .unwrap();
+                depth += 1;
+                continue;
+            }
             writeln!(
                 w,
                 "{}for (ptrdiff_t i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
@@ -947,7 +964,53 @@ impl<'a> Model<'a> {
             depth += 1;
         }
         let mut ix = 0;
-        for pass in &l.passes {
+        let mut passes = &l.passes[..];
+        if let Some(n) = abreast {
+            // The sums of the first pass, `n` outputs at a time, then for
+            // each of these outputs the other passes.
+            let k = l.outer.len() - 1;
+            let pass = &passes[0];
+            passes = &passes[1..];
+            for red in &pass.reductions {
+                writeln!(w, "{}float s{}[{n}] = {{0.0f}};", ind(depth), red.acc.0).unwrap();
+            }
+            let mut d = depth;
+            for (j, &m) in pass.inner.iter().enumerate() {
+                let i = l.outer.len() + j;
+                writeln!(w, "{}for (ptrdiff_t i{i} = 0; i{i} < {m}; i{i}++)", ind(d)).unwrap();
+                d += 1;
+            }
+            let each = format!("for (ptrdiff_t i{k} = o{k}; i{k} < o{k} + {n}; i{k}++) {{");
+            // Only a loop of 8 is unrolled. A longer one uses SIMD.
+            let unroll = if n == 8 { "FRUGL_UNROLL " } else { "" };
+            writeln!(w, "{}{unroll}{each}", ind(d)).unwrap();
+            let pad = ind(d + 1);
+            let nl = l.outer.len() + pass.inner.len();
+            for (r, i) in &pass.insts {
+                let rhs = inst(self.p, &l.regs, *r, i, |a| {
+                    self.access(w, &pad, &ptrs, a, nl, &mut ix)
+                });
+                writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
+                if uses[r.index()] == 0 {
+                    writeln!(w, "{pad}(void)r{};", r.0).unwrap();
+                }
+            }
+            for red in &pass.reductions {
+                let sum = format!("s{}[i{k} - o{k}]", red.acc.0);
+                writeln!(w, "{pad}{sum} = {sum} + r{};", red.value.0).unwrap();
+            }
+            writeln!(w, "{}}}", ind(d)).unwrap();
+            writeln!(w, "{}{each}", ind(depth)).unwrap();
+            depth += 1;
+            for red in &pass.reductions {
+                let a = red.acc.0;
+                writeln!(w, "{}float r{a} = s{a}[i{k} - o{k}];", ind(depth)).unwrap();
+                if uses[red.acc.index()] == 0 {
+                    writeln!(w, "{}(void)r{a};", ind(depth)).unwrap();
+                }
+            }
+        }
+        for pass in passes {
             let base = depth;
             for red in &pass.reductions {
                 let init = match red.op {
@@ -1448,12 +1511,16 @@ fn indexed(l: &LoopNest) -> bool {
 fn parallel_rows(k: &Kernel) -> Option<usize> {
     match &k.body {
         KernelBody::Loop(l) => {
-            let rows = *l.outer.first()?;
+            let mut rows = *l.outer.first()?;
             let work = l.outer.iter().product::<usize>()
                 * l.passes
                     .iter()
                     .map(|p| p.inner.iter().product::<usize>())
                     .sum::<usize>();
+            if l.outer.len() == 1 {
+                // A block of rows is as many outputs as it computes at once.
+                rows /= abreast(l).unwrap_or(1);
+            }
             (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
         }
         KernelBody::Gemm(g) => (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch),
@@ -1493,6 +1560,106 @@ fn chunked(l: &LoopNest, pass: &Pass) -> bool {
     !pass.inner.is_empty()
         && pass.reductions.iter().any(computed)
         && pass.reductions.iter().all(float)
+}
+
+/// How many outputs next to each other a nest that sums computes at the same
+/// time, if it does. Each sum has to add its values in order, so a processor
+/// waits for every addition of one sum but not between those of several. The
+/// loop over the outputs then is the innermost one.
+///
+/// If the values of these outputs lie next to each other, it uses SIMD and is
+/// long, to read much of a plane before the next one. Planes often lie a
+/// multiple of 4096 bytes apart, so otherwise it reads 8 at a time, as many as
+/// fit in the L1 cache. That only pays for long sums: a processor already
+/// overlaps the end of a short sum with the start of the next one.
+///
+/// All loads of such a group come before its stores. They read what they
+/// would one output at a time, because no output reads another one's.
+fn abreast(l: &LoopNest) -> Option<usize> {
+    let (pass, rest) = l.passes.split_first()?;
+    let sum =
+        |r: &Reduction| r.op == ReduceOp::Sum && !r.wide && l.regs[r.value.index()] == DType::F32;
+    // The C library's functions take most of the time of a loop with them. The
+    // number of a loop would change where loops are joined.
+    let other = |i: &Inst| {
+        use UnaryOp::*;
+        matches!(
+            i,
+            Inst::Unary(Exp | Log | Tanh | Sin | Cos, _)
+                | Inst::Binary(BinaryOp::Pow, ..)
+                | Inst::Index(_)
+        )
+    };
+    let fits = !l.outer.is_empty()
+        && l.ordered == 0
+        && !indexed(l)
+        && !pass.inner.is_empty()
+        && !pass.reductions.is_empty()
+        && pass.reductions.iter().all(sum)
+        && pass.stores.is_empty()
+        && !l
+            .passes
+            .iter()
+            .flat_map(|p| &p.insts)
+            .any(|(_, i)| other(i))
+        && rest
+            .iter()
+            .all(|p| p.inner.is_empty() && p.reductions.is_empty());
+    if !fits {
+        return None;
+    }
+    let outer = joined_outer(l);
+    let (last, &size) = outer.iter().enumerate().next_back()?;
+    let near = pass.insts.iter().all(|(_, i)| match i {
+        Inst::Load(a) => (0..=1).contains(&a.strides[l.outer.len() - 1]),
+        _ => true,
+    });
+    if !near && pass.inner.iter().product::<usize>() < 512 {
+        return None;
+    }
+    // The first loop is the one that the threads split.
+    let sizes: &[usize] = match (near, last) {
+        (true, 0) => &[16],
+        (true, _) => &[512, 256, 128, 64, 32, 16],
+        (false, _) => &[8],
+    };
+    sizes.iter().copied().find(|n| size > 0 && size % n == 0)
+}
+
+/// How many of the last outer loops of `l` after the first one run as one loop,
+/// as every access steps through them without a gap.
+fn joinable(l: &LoopNest) -> usize {
+    let mut n = 1;
+    while l.outer.len() > n + 1 {
+        let k = l.outer.len() - 1 - n;
+        let size = l.outer[k + 1] as isize;
+        let mut accesses = l.passes.iter().flat_map(|p| p.accesses());
+        if !accesses.all(|a| a.strides[k] == a.strides[k + 1] * size) {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// The sizes of the outer loops of [`joined`].
+fn joined_outer(l: &LoopNest) -> Vec<usize> {
+    let (n, mut outer) = (joinable(l), l.outer.clone());
+    let end = outer.len().saturating_sub(n);
+    let size = outer.drain(end..).product();
+    outer.push(size);
+    outer
+}
+
+/// `l` with its [`joinable`] loops as one.
+fn joined(l: &LoopNest) -> LoopNest {
+    let (n, mut l) = (joinable(l), l.clone());
+    l.outer = joined_outer(&l);
+    let at = l.outer.len() - 1;
+    for a in l.passes.iter_mut().flat_map(|p| p.accesses_mut()) {
+        a.strides.drain(at..at + n - 1);
+    }
+    l
 }
 
 /// Whether `pass` only takes maximums over its loops.

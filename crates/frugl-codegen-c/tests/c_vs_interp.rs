@@ -626,6 +626,43 @@ fn conv2d_in_blocks_has_the_interpreters_bits() {
     });
 }
 
+/// Sums of outputs next to each other are computed at the same time, each in the
+/// order of the interpreter: of planes a step apart and of values side by side,
+/// from loops that join and that do not, alone and with threads.
+#[test]
+fn sums_side_by_side_have_the_interpreters_bits() {
+    let src = "param y: f32[6,16,8,32] = normal(0.5)\ninput x: f32[6,16,8,32]\n\
+               %x = input(x) : f32[6,16,8,32]\n%y = param(y) : f32[6,16,8,32]\n\
+               %xy = mul(%x, %y) : f32[6,16,8,32]\n\
+               %xx = mul(%x, %x) : f32[6,16,8,32]\n%yy = mul(%y, %y) : f32[6,16,8,32]\n\
+               %yx = sub(%y, %x) : f32[6,16,8,32]\n\
+               %planes = reduce_sum(%xy, axes=[0,2,3]) : f32[16]\n\
+               %pixels = reduce_sum(%xx, axes=[1]) : f32[6,8,32]\n\
+               %rows = reduce_sum(%x, axes=[3]) : f32[6,16,8]\n\
+               %images = reduce_sum(%yy, axes=[0]) : f32[16,8,32]\n\
+               %columns = reduce_sum(%y, axes=[0,1,2]) : f32[32]\n\
+               %mixed = reduce_sum(%yx, axes=[0,2]) : f32[16,32]\n\
+               output planes = %planes\noutput pixels = %pixels\noutput rows = %rows\n\
+               output images = %images\noutput columns = %columns\noutput mixed = %mixed\n";
+    let g = text::parse(src).unwrap();
+    let p = schedule(&g).unwrap();
+    let opts = Options {
+        name: "sums".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "sums.c").unwrap().1;
+    for sums in ["[8] = {0.0f}", "[256] = {0.0f}"] {
+        assert!(c.contains(sums), "no {sums}");
+    }
+    // `rows` has short sums, which run one after the other.
+    assert_eq!(c.matches("[8] = {0.0f}").count(), 1);
+    let builds = [vec![], vec!["-O3"], vec!["-DFRUGL_NO_THREADS"]];
+    same_bits_in(&builds, "sums", &g, 1, &[]);
+}
+
 /// So does a step of `examples/cnn` on two pictures.
 #[test]
 fn cnn_example_trains_like_the_interpreter() {
