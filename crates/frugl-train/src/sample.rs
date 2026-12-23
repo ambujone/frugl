@@ -623,7 +623,7 @@ fn check_logits(fwd: &Graph, kv: &Result<Kv, String>) -> Result<(), String> {
     }
     Err(format!(
         "cannot generate text: `cross_entropy` reads logits of shape {:?}, which are not one row \
-         for each of the {b} x {t} tokens of a batch, so nothing says which token comes next",
+         for each of the {b} x {t} tokens of a batch. To write text, let the loss read `[B, T, V]` logits, as in `cross_entropy(forward(model, batch.idx), batch.tgt)`",
         ty.shape
     ))
 }

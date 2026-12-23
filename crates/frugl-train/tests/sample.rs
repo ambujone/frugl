@@ -1174,7 +1174,11 @@ fn trains_without_text(logits: &str, tgt: &str) {
     let o = RunOptions::new(3, 0);
     let run = t.run::<f32>(o.clone(), |l| losses.push(l.loss)).unwrap();
     assert_eq!(losses.len(), 3);
-    let refused = |e: String| assert!(e.starts_with("cannot generate text: "), "{logits}: {e}");
+    let refused = |e: String| {
+        assert!(e.starts_with("cannot generate text: "), "{logits}: {e}");
+        let instead = "as in `cross_entropy(forward(model, batch.idx), batch.tgt)`";
+        assert!(e.ends_with(instead), "{logits}: {e}");
+    };
     let s = sampling(5, 0.0, 0);
     refused(t.check_sampling(&s).unwrap_err());
     refused(t.sample(&run.env, &s).unwrap_err());
