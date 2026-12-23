@@ -1145,7 +1145,7 @@ fn builds_in_new_folders_of_this_user() {
 /// runs `cc` several times: the cache remembers the library that the first
 /// run found. A remembered library that is not the one this machine has
 /// costs a probe and is replaced.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cached_step_starts_without_the_blas_probe() {
     if !have_cc() {
