@@ -2569,7 +2569,7 @@ fn exact(i: i64, f: f64) -> Option<std::cmp::Ordering> {
 }
 
 /// A call of `f` with the names of its parameters: `linear(x, w)`.
-fn signature(f: &FnDecl) -> String {
+pub(crate) fn signature(f: &FnDecl) -> String {
     let params: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
     format!("{}({})", f.name.name, params.join(", "))
 }
