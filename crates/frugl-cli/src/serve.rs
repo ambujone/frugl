@@ -3171,6 +3171,109 @@ mod tests {
         }
     }
 
+    /// In rows, each reply keeps to what its own request asks, also with a
+    /// model that only wants to write `a`, and all of them share steps.
+    #[test]
+    fn rows_keep_to_their_own_schemas() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let object = r#"{"type": "object", "properties": {"name": {"type": "string"}, "ok": {"type": "boolean"}}, "required": ["name", "ok"]}"#;
+        let format = format!(
+            r#", "response_format": {{"type": "json_schema", "json_schema": {{"schema": {object}}}}}"#
+        );
+        let tool = format!(
+            r#", "tool_choice": "required", "tools": [{{"type": "function", "function": {{"name": "f", "parameters": {object}}}}}]"#
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut clients = Vec::new();
+        let mut waiting = VecDeque::new();
+        // Two of the same schema, of which the last waits for a row.
+        for more in [&format[..], &tool, "", &format] {
+            clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let body = format!(
+                r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "max_tokens": 90{more}}}"#
+            );
+            waiting.push_back(Job {
+                request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
+                conn: listener.accept().unwrap().0,
+                came: Instant::now(),
+            });
+        }
+        let mut calls = 0;
+        let mut run = |_: Feeds| {
+            calls += 1;
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row.repeat(3))
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); 3], 0);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+        };
+        let mut on = Running {
+            model: &model,
+            size: 4000,
+            classes: tk.len(),
+            widths: Widths {
+                short: None,
+                chunk: 1024,
+            },
+            held: &mut held,
+            kept: &mut kept,
+            n: &mut n,
+        };
+        on.answer(&mut run, &mut waiting, &jobs);
+        // Fewer than one reply after another would take.
+        assert!(calls < 3 * 90, "{calls}");
+        let replies: Vec<String> = (clients.iter_mut())
+            .map(|c| {
+                let mut out = String::new();
+                c.read_to_string(&mut out).unwrap();
+                out
+            })
+            .collect();
+        let message = |i: usize| {
+            let body = replies[i].split("\r\n\r\n").nth(1).unwrap();
+            let reply = Json::parse(body.as_bytes()).unwrap();
+            let Some(Json::Arr(choices)) = reply.get("choices") else {
+                panic!("{body}")
+            };
+            choices[0].get("message").unwrap().clone()
+        };
+        let check = |text: &str| {
+            let v = Json::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}: {text}"));
+            let name = v.get("name").and_then(Json::as_str).unwrap();
+            assert!(name.starts_with("aaaa"), "{text}");
+            assert!(matches!(v.get("ok"), Some(Json::Bool(_))), "{text}");
+        };
+        let content = |i: usize| message(i).get("content").unwrap().clone();
+        for i in [0, 3] {
+            check(content(i).as_str().unwrap());
+        }
+        assert_eq!(content(2), Json::Str("a".repeat(90)));
+        let message = message(1);
+        let Some(Json::Arr(tools)) = message.get("tool_calls") else {
+            panic!("{message:?}")
+        };
+        let f = tools[0].get("function").unwrap();
+        assert_eq!(f.get("name").and_then(Json::as_str), Some("f"));
+        check(f.get("arguments").and_then(Json::as_str).unwrap());
+    }
+
     /// Requests that wait run together in rows, each with its own reply.
     /// One that waits for a row takes the one that a reply leaves, and
     /// reads only the part of its prompt after the start that the row's
