@@ -796,7 +796,9 @@ step. The 0.47 ms per step in the [benchmarks](benchmarks.md) is the median of 7
 2,000 steps on one thread after 10 warmup steps. The first run also
 compiles the step with `cc`, which takes about 7 seconds on an idle M4 and
 longer on a busy one. The compiled step is kept in `~/.cache/frugl` (or
-`$XDG_CACHE_HOME/frugl`) and later runs load it. A large step, such as that
+`$XDG_CACHE_HOME/frugl`) and later runs load it. Where no file can be
+written there, set `XDG_CACHE_HOME` to a folder that can hold the cache.
+A large step, such as that
 of a language model, compiles in parts at the same time, one `cc` per
 performance core and at most 6. `FRUGL_JOBS=2` runs only 2 at once.
 At the end, `train` prints 100 characters the model generates after the
