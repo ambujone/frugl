@@ -996,6 +996,7 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         fns: HashMap::new(),
         models: Vec::new(),
         opts: HashMap::new(),
+        watch: None,
     };
     let v = Lowerer::new(&cx, "const", Phase::Forward)
         .num(&n)

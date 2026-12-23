@@ -77,9 +77,58 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
 /// space before them where their text alone does not say so.
 pub(crate) fn glued(src: &str) -> Result<(Vec<Token>, HashSet<usize>), Diagnostic> {
     let mut p = Parser::new(lex(src)?);
+    p.bounded = true;
     p.program()?;
     Ok((p.toks, p.glued))
 }
+
+/// Parses a program that is still being typed: what parses of it and every
+/// error, at most one on a line. A statement with an error is left out and
+/// the rest stays, so that the rest can be checked.
+pub(crate) fn recover(src: &str) -> (Program, Vec<Diagnostic>) {
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    let mut text = src.to_string();
+    let toks = loop {
+        let d = match lex(&text) {
+            Ok(toks) => break toks,
+            Err(d) => d,
+        };
+        // Blank out what is no token, with all of a string that does not end
+        // or of another language's comment, and read the text again.
+        let (lo, mut hi) = (d.span.lo as usize, d.span.hi as usize);
+        if text[lo..].starts_with(['"', '#']) || text[lo..].starts_with("/*") {
+            hi = text[lo..].find('\n').map_or(text.len(), |n| lo + n);
+        }
+        text.replace_range(lo..hi, &" ".repeat(hi - lo));
+        errors.push(d);
+        if errors.len() == MAX_ERRORS {
+            return (Program { items: Vec::new() }, errors);
+        }
+    };
+    let mut p = Parser::new(toks);
+    p.errors = Some(errors);
+    p.bounded = true;
+    let program = p.program().expect("the errors are kept");
+    let mut errors = p.errors.take().unwrap_or_default();
+    let line = |d: &Diagnostic| src[..d.span.lo as usize].matches('\n').count();
+    let mut lines = HashSet::new();
+    errors.retain(|d| lines.insert(line(d)));
+    errors.truncate(MAX_ERRORS);
+    (program, errors)
+}
+
+/// The most errors that [`recover`] gives.
+const MAX_ERRORS: usize = 50;
+
+/// The most operands of a statement and the most blocks in each other for
+/// a bounded parser. They bound how deep the tree is and so the stack that
+/// it takes.
+const MAX_PARTS: usize = 10_000;
+const MAX_BLOCKS: usize = 200;
+
+/// A stack that holds the work of [`crate::analyze`] and [`crate::format()`]
+/// on any text.
+pub const STACK: usize = 256 << 20;
 
 struct Parser {
     toks: Vec<Token>,
@@ -89,6 +138,12 @@ struct Parser {
     /// The tokens that belong to the one before them: the bracket of a list,
     /// the operand of a unary `-` and the parts of a pattern such as `ln*`.
     glued: HashSet<usize>,
+    /// The errors so far, for a parser that goes on after one.
+    errors: Option<Vec<Diagnostic>>,
+    /// Whether [`MAX_PARTS`] and [`MAX_BLOCKS`] hold.
+    bounded: bool,
+    parts: usize,
+    blocks: usize,
 }
 
 fn describe(t: &Tok) -> String {
@@ -109,15 +164,100 @@ impl Parser {
             pos: 0,
             callee: None,
             glued: HashSet::new(),
+            errors: None,
+            bounded: false,
+            parts: 0,
+            blocks: 0,
         }
     }
 
     fn program(&mut self) -> Result<Program, Diagnostic> {
         let mut items = Vec::new();
         while self.peek() != &Tok::Eof {
-            items.push(self.item()?);
+            let from = self.pos;
+            self.parts = 0;
+            match (self.item(), &mut self.errors) {
+                (Ok(item), _) => items.push(item),
+                (Err(d), None) => return Err(d),
+                (Err(d), Some(errors)) => {
+                    errors.push(d);
+                    while self.peek() != &Tok::Eof && (self.pos == from || !self.at_item()) {
+                        self.bump();
+                    }
+                }
+            }
         }
         Ok(Program { items })
+    }
+
+    /// Whether an item starts here. A `train` block has clauses that start
+    /// with `model` and `optimizer` too.
+    fn at_item(&self) -> bool {
+        let Tok::Ident(word) = self.peek() else {
+            return false;
+        };
+        let next = |k: usize, p: &str| matches!(self.peek_at(k), Tok::Punct(q) if *q == p);
+        let named = matches!(self.peek_at(1), Tok::Ident(_));
+        named
+            && match word.as_str() {
+                "fn" => true,
+                "const" => next(2, "="),
+                "model" | "train" => next(2, "{"),
+                "optimizer" => next(2, "(") && (next(3, ")") || next(4, ":")),
+                _ => false,
+            }
+    }
+
+    /// Whether a parser that goes on after an error is past the end of the
+    /// `{ ... }` that it reads, which then has no `}`.
+    fn unclosed(&mut self) -> bool {
+        if self.errors.is_none() || self.peek() != &Tok::Eof && !self.at_item() {
+            return false;
+        }
+        let d = self.error::<()>("`}`").unwrap_err();
+        self.errors.as_mut().unwrap().push(d);
+        true
+    }
+
+    /// Passes on what was read from token `from` on. After an error a parser
+    /// that goes on skips the rest of the statement.
+    fn or_skip<T>(
+        &mut self,
+        from: usize,
+        read: Result<T, Diagnostic>,
+    ) -> Result<Option<T>, Diagnostic> {
+        let d = match read {
+            Ok(v) => return Ok(Some(v)),
+            Err(d) => d,
+        };
+        let Some(errors) = &mut self.errors else {
+            return Err(d);
+        };
+        errors.push(d);
+        let mut depth = 0;
+        loop {
+            let ident = matches!(self.peek_at(1), Tok::Ident(_));
+            let starts = match self.peek() {
+                Tok::Ident(w) => match w.as_str() {
+                    "let" | "return" | "param" => true,
+                    "var" => ident,
+                    "for" => ident && matches!(self.peek_at(2), Tok::Ident(i) if i == "in"),
+                    _ => self.at_item(),
+                },
+                Tok::Eof => return Ok(None),
+                _ => false,
+            };
+            if starts && self.pos > from && depth == 0 || depth == 0 && self.is("}") {
+                return Ok(None);
+            }
+            match self.bump().tok {
+                Tok::Punct("{") => depth += 1,
+                Tok::Punct("}") if depth == 1 => return Ok(None),
+                Tok::Punct("}") => depth -= 1,
+                Tok::Punct(";") if depth == 0 => return Ok(None),
+                _ => {}
+            }
+        }
     }
 
     fn peek(&self) -> &Tok {
@@ -332,26 +472,11 @@ impl Parser {
                 let name = self.ident()?;
                 self.expect("{")?;
                 let mut params = Vec::new();
-                while !self.eat("}") {
-                    self.expect_kw("param")?;
-                    let name = self.binder()?;
-                    self.expect(":")?;
-                    let ty = self.ty()?;
-                    self.expect("=")?;
-                    let init = self.expr()?;
-                    let from = if self.eat_kw("from") {
-                        let span = self.span();
-                        Some((self.string()?, span))
-                    } else {
-                        None
-                    };
-                    self.expect(";")?;
-                    params.push(ParamDecl {
-                        name,
-                        ty,
-                        init,
-                        from,
-                    });
+                while !self.unclosed() && !self.eat("}") {
+                    let from = self.pos;
+                    self.parts = 0;
+                    let param = self.param();
+                    params.extend(self.or_skip(from, param)?);
                 }
                 Ok(Item::Model(ModelDecl { name, params }))
             }
@@ -386,6 +511,28 @@ impl Parser {
                 Err(Diagnostic::new(self.span(), hint))
             }
         }
+    }
+
+    fn param(&mut self) -> Result<ParamDecl, Diagnostic> {
+        self.expect_kw("param")?;
+        let name = self.binder()?;
+        self.expect(":")?;
+        let ty = self.ty()?;
+        self.expect("=")?;
+        let init = self.expr()?;
+        let from = if self.eat_kw("from") {
+            let span = self.span();
+            Some((self.string()?, span))
+        } else {
+            None
+        };
+        self.expect(";")?;
+        Ok(ParamDecl {
+            name,
+            ty,
+            init,
+            from,
+        })
     }
 
     fn function(&mut self) -> Result<FnDecl, Diagnostic> {
@@ -498,130 +645,137 @@ impl Parser {
         let name = self.ident()?;
         self.expect("{")?;
         let mut clauses = Vec::new();
-        while !self.eat("}") {
-            let lo = self.span();
-            let kind = match self.peek() {
-                Tok::Ident(s) => s.clone(),
-                _ => return self.error("a train clause"),
-            };
-            self.bump();
-            if self.is("=") && CLAUSES.contains(&kind.as_str()) {
-                let msg = match kind.as_str() {
-                    "data" => "name the data, as in `data train = tokens(\"file\", B, T);`".into(),
-                    _ => format!("`{kind}` takes no `=`, its value comes right after it"),
-                };
-                return Err(Diagnostic::new(self.span(), msg));
-            }
-            let kind = match kind.as_str() {
-                "model" => {
-                    let name = self.ident()?;
-                    let from = if self.eat_kw("from") {
-                        Some(self.string()?)
-                    } else {
-                        None
-                    };
-                    ClauseKind::Model { name, from }
-                }
-                "data" => {
-                    let mut v = Vec::new();
-                    loop {
-                        let name = self.ident()?;
-                        self.expect("=")?;
-                        v.push((name, self.expr()?));
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    ClauseKind::Data(v)
-                }
-                "loss" => ClauseKind::Loss(self.expr()?),
-                "optimizer" => {
-                    let name = self.ident()?;
-                    let args = self.args(&name.name)?;
-                    let mut groups = Vec::new();
-                    while self.is_kw("with") {
-                        groups.push(self.opt_group()?);
-                    }
-                    ClauseKind::Optimizer { name, args, groups }
-                }
-                "freeze" => {
-                    let mut v = vec![self.pattern()?];
-                    while self.eat(",") {
-                        v.push(self.pattern()?);
-                    }
-                    ClauseKind::Freeze(v)
-                }
-                "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
-                "accumulate" => ClauseKind::Accumulate(self.expr()?),
-                "steps" => ClauseKind::Steps(self.expr()?),
-                "eval" => {
-                    self.expect_kw("every")?;
-                    let every = self.expr()?;
-                    self.expect_kw("on")?;
-                    let on = self.ident()?;
-                    self.expect_kw("batches")?;
-                    let batches = self.expr()?;
-                    ClauseKind::Eval { every, on, batches }
-                }
-                "budget" => {
-                    if self.eat_kw("none") {
-                        ClauseKind::Budget(None)
-                    } else {
-                        let (n, unit) = self.size()?;
-                        let Some(unit) = unit else {
-                            return self.error("a unit, as in `budget 64 MiB;`");
-                        };
-                        ClauseKind::Budget(Some((n, unit)))
-                    }
-                }
-                "allow" => {
-                    let mut v = Vec::new();
-                    loop {
-                        self.expect_kw("store")?;
-                        let dtype = self.ident()?;
-                        self.expect_kw("for")?;
-                        v.push(AllowItem {
-                            dtype,
-                            class: self.ident()?,
-                        });
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    ClauseKind::Allow(v)
-                }
-                "reward" => ClauseKind::Reward(self.string()?),
-                "sample" => {
-                    let mut v = Vec::new();
-                    loop {
-                        let name = self.ident()?;
-                        v.push((name, self.expr()?));
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    ClauseKind::Sample(v)
-                }
-                "store" => {
-                    let dtype = self.ident()?;
-                    self.expect_kw("for")?;
-                    ClauseKind::Store(AllowItem {
-                        dtype,
-                        class: self.ident()?,
-                    })
-                }
-                _ => {
-                    self.pos -= 1;
-                    return Err(unknown_clause(&kind, lo));
-                }
-            };
-            self.expect(";")?;
-            clauses.push(Clause {
-                kind,
-                span: lo.to(self.last()),
-            });
+        while !self.unclosed() && !self.eat("}") {
+            let from = self.pos;
+            self.parts = 0;
+            let clause = self.clause();
+            clauses.extend(self.or_skip(from, clause)?);
         }
         Ok(TrainDecl { name, clauses })
+    }
+
+    fn clause(&mut self) -> Result<Clause, Diagnostic> {
+        let lo = self.span();
+        let kind = match self.peek() {
+            Tok::Ident(s) => s.clone(),
+            _ => return self.error("a train clause"),
+        };
+        self.bump();
+        if self.is("=") && CLAUSES.contains(&kind.as_str()) {
+            let msg = match kind.as_str() {
+                "data" => "name the data, as in `data train = tokens(\"file\", B, T);`".into(),
+                _ => format!("`{kind}` takes no `=`, its value comes right after it"),
+            };
+            return Err(Diagnostic::new(self.span(), msg));
+        }
+        let kind = match kind.as_str() {
+            "model" => {
+                let name = self.ident()?;
+                let from = if self.eat_kw("from") {
+                    Some(self.string()?)
+                } else {
+                    None
+                };
+                ClauseKind::Model { name, from }
+            }
+            "data" => {
+                let mut v = Vec::new();
+                loop {
+                    let name = self.ident()?;
+                    self.expect("=")?;
+                    v.push((name, self.expr()?));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                ClauseKind::Data(v)
+            }
+            "loss" => ClauseKind::Loss(self.expr()?),
+            "optimizer" => {
+                let name = self.ident()?;
+                let args = self.args(&name.name)?;
+                let mut groups = Vec::new();
+                while self.is_kw("with") {
+                    groups.push(self.opt_group()?);
+                }
+                ClauseKind::Optimizer { name, args, groups }
+            }
+            "freeze" => {
+                let mut v = vec![self.pattern()?];
+                while self.eat(",") {
+                    v.push(self.pattern()?);
+                }
+                ClauseKind::Freeze(v)
+            }
+            "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
+            "accumulate" => ClauseKind::Accumulate(self.expr()?),
+            "steps" => ClauseKind::Steps(self.expr()?),
+            "eval" => {
+                self.expect_kw("every")?;
+                let every = self.expr()?;
+                self.expect_kw("on")?;
+                let on = self.ident()?;
+                self.expect_kw("batches")?;
+                let batches = self.expr()?;
+                ClauseKind::Eval { every, on, batches }
+            }
+            "budget" => {
+                if self.eat_kw("none") {
+                    ClauseKind::Budget(None)
+                } else {
+                    let (n, unit) = self.size()?;
+                    let Some(unit) = unit else {
+                        return self.error("a unit, as in `budget 64 MiB;`");
+                    };
+                    ClauseKind::Budget(Some((n, unit)))
+                }
+            }
+            "allow" => {
+                let mut v = Vec::new();
+                loop {
+                    self.expect_kw("store")?;
+                    let dtype = self.ident()?;
+                    self.expect_kw("for")?;
+                    v.push(AllowItem {
+                        dtype,
+                        class: self.ident()?,
+                    });
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                ClauseKind::Allow(v)
+            }
+            "reward" => ClauseKind::Reward(self.string()?),
+            "sample" => {
+                let mut v = Vec::new();
+                loop {
+                    let name = self.ident()?;
+                    v.push((name, self.expr()?));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                ClauseKind::Sample(v)
+            }
+            "store" => {
+                let dtype = self.ident()?;
+                self.expect_kw("for")?;
+                ClauseKind::Store(AllowItem {
+                    dtype,
+                    class: self.ident()?,
+                })
+            }
+            _ => {
+                self.pos -= 1;
+                return Err(unknown_clause(&kind, lo));
+            }
+        };
+        self.expect(";")?;
+        Ok(Clause {
+            kind,
+            span: lo.to(self.last()),
+        })
     }
 
     /// A memory size: a number expression and, if one follows, its unit.
@@ -681,10 +835,18 @@ impl Parser {
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
         let lo = self.expect("{")?;
-        let mut stmts = Vec::new();
-        while !self.eat("}") {
-            stmts.push(self.stmt()?);
+        if self.bounded && self.blocks == MAX_BLOCKS {
+            return Err(Diagnostic::new(lo, "too many blocks in each other"));
         }
+        self.blocks += 1;
+        let mut stmts = Vec::new();
+        while !self.unclosed() && !self.eat("}") {
+            let from = self.pos;
+            self.parts = 0;
+            let stmt = self.stmt();
+            stmts.extend(self.or_skip(from, stmt)?);
+        }
+        self.blocks -= 1;
         Ok(Block {
             stmts,
             span: lo.to(self.last()),
@@ -886,6 +1048,7 @@ impl Parser {
     fn cast(&mut self) -> Result<Expr, Diagnostic> {
         let mut e = self.unary()?;
         while self.eat_kw("as") {
+            self.part()?;
             let id = self.ident()?;
             let Some(d) = dtype(&id.name) else {
                 return Err(unknown_dtype(&id));
@@ -898,7 +1061,20 @@ impl Parser {
         Ok(e)
     }
 
+    /// Counts a part of a statement.
+    fn part(&mut self) -> Result<(), Diagnostic> {
+        self.parts += 1;
+        match self.bounded && self.parts > MAX_PARTS {
+            true => Err(Diagnostic::new(
+                self.span(),
+                "this is too long, split it into shorter lines with `let`",
+            )),
+            false => Ok(()),
+        }
+    }
+
     fn unary(&mut self) -> Result<Expr, Diagnostic> {
+        self.part()?;
         if self.is("-") {
             let lo = self.bump().span;
             self.glued.insert(self.pos);
@@ -919,6 +1095,7 @@ impl Parser {
     fn postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut e = self.primary()?;
         loop {
+            self.part()?;
             if self.is("(") {
                 let ExprKind::Name(name) = &e.kind else {
                     return Err(Diagnostic::new(
@@ -936,6 +1113,10 @@ impl Parser {
                     kind: ExprKind::Call(callee, args),
                 };
             } else if self.eat(".") {
+                // Half a line, such as `let y = x.`, ends before the next one.
+                if matches!(self.peek(), Tok::Ident(w) if RESERVED.contains(&w.as_str())) {
+                    return self.error("a name");
+                }
                 let name = self.ident()?;
                 if self.is("(") {
                     let args = self.args(&name.name)?;

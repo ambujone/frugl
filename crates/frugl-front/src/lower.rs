@@ -16,6 +16,7 @@ use crate::print;
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, NodeId, Op, Origin, Phase, ReduceOp, TensorType, UnaryOp, dropout,
 };
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// Program-wide tables, built once by [`crate::check`].
@@ -25,6 +26,38 @@ pub(crate) struct Ctx<'a> {
     pub fns: HashMap<&'a str, &'a FnDecl>,
     pub models: Vec<Model<'a>>,
     pub opts: HashMap<&'a str, &'a OptDecl>,
+    /// Set for a program that is open in an editor.
+    pub watch: Option<Watch>,
+}
+
+/// The value of an expression, a `let`, a parameter or a loop's variable.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    Number(String),
+    Tensor {
+        ty: TensorType,
+        /// The size of each axis as the program writes it, such as `3*C`.
+        names: Vec<Option<String>>,
+    },
+}
+
+/// Notes the values of a program while it is lowered.
+#[derive(Default)]
+pub(crate) struct Watch {
+    /// The values at each place, without repeats. A place in a function has
+    /// a value for each call and one in a loop for each time around.
+    pub values: RefCell<HashMap<Span, Vec<Value>>>,
+    /// How many more expressions to lower. A number that is half typed can
+    /// make a loop far too long.
+    fuel: Cell<u32>,
+}
+
+impl Watch {
+    /// Enough for the largest models, which have some 100,000 nodes.
+    const FUEL: u32 = 2_000_000;
+
+    /// The most values kept for a place.
+    const MOST: usize = 16;
 }
 
 /// A model declaration with its param types and initializers evaluated.
@@ -34,6 +67,17 @@ pub(crate) struct Model<'a> {
 }
 
 impl Ctx<'_> {
+    /// Lowers `f`, a part of the program on its own. `None` if the program is
+    /// open in an editor and lowering takes too long.
+    pub fn part<T>(&self, f: impl FnOnce() -> R<T>) -> Option<R<T>> {
+        if let Some(w) = &self.watch {
+            w.fuel.set(Watch::FUEL);
+        }
+        let r = f();
+        let spent = self.watch.as_ref().is_some_and(|w| w.fuel.get() == 0);
+        (!spent).then_some(r)
+    }
+
     pub fn text(&self, span: Span) -> &str {
         span.text(self.src)
     }
@@ -386,6 +430,60 @@ impl<'a> Lowerer<'a> {
     // ---- Expressions ----
 
     pub fn expr(&mut self, e: &Expr) -> R<Val> {
+        self.burn(e.span)?;
+        let v = self.eval(e)?;
+        self.note(e.span, &v);
+        Ok(v)
+    }
+
+    /// Counts a step of the work on a program that is open in an editor.
+    fn burn(&self, span: Span) -> R<()> {
+        let Some(w) = &self.cx.watch else {
+            return Ok(());
+        };
+        match w.fuel.get() {
+            0 => err(span, "the program is too large"),
+            n => {
+                w.fuel.set(n - 1);
+                Ok(())
+            }
+        }
+    }
+
+    /// Notes the value at `span` for an editor. An elementwise `step` sees
+    /// one element, whose shape says nothing.
+    pub fn note(&self, span: Span, v: &Val) {
+        let Some(w) = self.cx.watch.as_ref().filter(|_| !self.elementwise) else {
+            return;
+        };
+        if span.in_part() {
+            return;
+        }
+        let mut values = w.values.borrow_mut();
+        let seen = values.entry(span).or_default();
+        let value = match v {
+            _ if seen.len() == Watch::MOST => return,
+            Val::Num(n) => Value::Number(n.to_string()),
+            Val::Tensor(t) => {
+                let ty = self.ty(*t);
+                let same = |v: &Value| matches!(v, Value::Tensor { ty: t, .. } if t == ty);
+                if seen.iter().any(same) {
+                    return;
+                }
+                let name = |k| axes::name(&self.g, &self.written, *t, k);
+                Value::Tensor {
+                    ty: ty.clone(),
+                    names: (0..ty.rank()).map(name).collect(),
+                }
+            }
+            Val::Model(_) | Val::Batch(_) => return,
+        };
+        if !seen.contains(&value) {
+            seen.push(value);
+        }
+    }
+
+    fn eval(&mut self, e: &Expr) -> R<Val> {
         match &e.kind {
             ExprKind::Int(v) => Ok(Val::Num(Num::Int(*v))),
             ExprKind::Float(v) => Ok(Val::Num(Num::Float(*v))),
@@ -1957,6 +2055,7 @@ impl<'a> Lowerer<'a> {
         let mut packs = HashMap::new();
         for (p, (v, vspan)) in f.params.iter().zip(args) {
             let v = self.match_param(f, p, v.clone(), *vspan, &mut packs, layer)?;
+            self.note(p.name.span, &v);
             self.bind(&p.name.name, v, Binding::Param);
         }
         Ok(packs)
@@ -2187,6 +2286,7 @@ impl<'a> Lowerer<'a> {
                     if let Some(ty) = ty {
                         v = self.annotated(name, ty, v, value.span)?;
                     }
+                    self.note(name.span, &v);
                     let kind = if *mutable { Binding::Var } else { Binding::Let };
                     self.bind(&name.name, v, kind);
                 }
@@ -2198,6 +2298,8 @@ impl<'a> Lowerer<'a> {
                 StmtKind::For { var, lo, hi, body } => {
                     let (a, b) = (self.int(lo)?, self.int(hi)?);
                     for i in a..b {
+                        self.burn(var.span)?;
+                        self.note(var.span, &Val::Num(Num::Int(i)));
                         let outer = self.layer;
                         // An outermost iteration is a layer, numbered by its
                         // index where it can be. A later loop, or one that

@@ -9,12 +9,13 @@
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
-use crate::lower::{Ctx, Lowerer, Model, Val};
+use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch};
 use crate::near::did_you_mean;
 use crate::num::math_fn;
 use crate::train::{self, Module};
-use frugl_ir::{Graph, Init, Phase};
+use frugl_ir::{Graph, Init, Phase, TensorType};
 use std::collections::{HashMap, HashSet};
+use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
 const BUILTINS: [&str; 20] = [
@@ -91,18 +92,87 @@ pub fn compile_fn(src: &str, prog: &Program, name: &str) -> Result<Function, Vec
 
 /// Checks a parsed program and compiles its `train` block, if it has one.
 fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec<Diagnostic>> {
-    let mut errs = Vec::new();
-    let cx = match tables(src, prog, &mut errs) {
-        Ok(cx) => cx,
-        Err(d) => {
-            errs.push(d);
-            return Err(errs);
-        }
+    match lowered(src, prog, None) {
+        (cx, Ok(module)) => Ok((cx, module)),
+        (_, Err(errs)) => Err(errs),
+    }
+}
+
+/// What an editor shows of a program that is still being typed.
+pub struct Analysis {
+    /// What parses of the program, with the [`crate::PARTS`] that it uses.
+    pub program: Program,
+    pub errors: Vec<Diagnostic>,
+    pub warnings: Vec<Diagnostic>,
+    values: HashMap<Span, Vec<Value>>,
+}
+
+impl Analysis {
+    /// The values of the expression or the name at `span`: one for each
+    /// type that it has in the calls of its function. Empty if no call
+    /// reaches it or an error comes first.
+    pub fn values(&self, span: Span) -> &[Value] {
+        self.values.get(&span).map_or(&[], Vec::as_slice)
+    }
+
+    /// The smallest expression or name around byte `at` that has a value.
+    pub fn around(&self, at: usize) -> Option<Span> {
+        let at = at as u32;
+        let around = self.values.keys().filter(|s| s.lo <= at && at <= s.hi);
+        around.min_by_key(|s| (s.hi - s.lo, s.lo)).copied()
+    }
+}
+
+/// Checks a program that has the errors `syntax` in its text and lowers as
+/// much of it as has a shape.
+pub fn analyze(src: &str, program: Program, syntax: Vec<Diagnostic>) -> Analysis {
+    let (cx, result) = lowered(src, &program, Some(Watch::default()));
+    let values = cx.watch.map(|w| w.values.into_inner()).unwrap_or_default();
+    let (errors, warnings) = match result {
+        // The rest of the errors can come from the lines left out.
+        _ if !syntax.is_empty() => (syntax, Vec::new()),
+        Ok(m) => (Vec::new(), m.warnings),
+        Err(errs) => (errs, Vec::new()),
     };
+    Analysis {
+        program,
+        errors,
+        warnings,
+        values,
+    }
+}
+
+/// Checks and lowers a parsed program. With `watch` it goes on after errors,
+/// to note the values that they leave.
+fn lowered<'a>(
+    src: &'a str,
+    prog: &'a Program,
+    watch: Option<Watch>,
+) -> (Ctx<'a>, Result<Module, Vec<Diagnostic>>) {
+    let mut errs = Vec::new();
+    let (mut cx, failed) = tables(src, prog, watch, &mut errs);
+    let watched = cx.watch.is_some();
+    let failed = failed.map(|d| errs.push(d)).is_some();
+    if failed && !watched {
+        return (cx, Err(errs));
+    }
+    let found = errs.len();
+    // The items with an error that lowering does not expect.
+    let mut unsound = Vec::new();
     for item in &prog.items {
         match item {
-            Item::Fn(f) => check_fn(&cx, f, "fn", &mut errs),
-            Item::Optimizer(o) => check_optimizer(&cx, o, &mut errs),
+            Item::Fn(f) => {
+                if !check_fn(&cx, f, "fn", &mut errs) {
+                    unsound.push(&f.name.name);
+                }
+            }
+            Item::Optimizer(o) => {
+                let before = errs.len();
+                check_optimizer(&cx, o, &mut errs);
+                if errs.len() > before {
+                    unsound.push(&o.name.name);
+                }
+            }
             Item::Train(t) => {
                 let names = ["model", "batch"].map(String::from).to_vec();
                 for c in &t.clauses {
@@ -128,9 +198,19 @@ fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec
             "only one `train` block is supported",
         ));
     }
-    if !errs.is_empty() {
-        return Err(errs);
+    if failed {
+        // These come from the constant or the model that is missing.
+        errs.truncate(found);
     }
+    let checked = errs.len();
+    if checked > 0 && !watched {
+        return (cx, Err(errs));
+    }
+    for name in unsound {
+        cx.fns.remove(name.as_str());
+        cx.opts.remove(name.as_str());
+    }
+    let cx = cx;
 
     // Lowering: standalone functions and optimizers first, for errors in
     // code the train block does not reach.
@@ -143,7 +223,10 @@ fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec
         }
     };
     for item in &prog.items {
-        let r = match item {
+        let r = cx.part(|| match item {
+            // One that is defined twice has an error and is there once.
+            Item::Fn(f) if !cx.fns.get(&*f.name.name).is_some_and(|g| ptr::eq(*g, f)) => Ok(()),
+            Item::Optimizer(o) if !cx.opts.contains_key(&*o.name.name) => Ok(()),
             Item::Fn(f) if is_whole(f) => lower_fn(&cx, f).map(|_| ()),
             // A step with a typed param is lowered at the types of the
             // params it updates, as a generic function is at each call.
@@ -151,25 +234,27 @@ fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec
                 train::lower_step(&cx, o, None, None, &train::How::default()).map(|_| ())
             }
             _ => Ok(()),
-        };
-        if let Err(d) = r {
+        });
+        if let Some(Err(d)) = r {
             push(&mut errs, d);
         }
     }
-    let module = match trains.first() {
-        Some(t) => match train::lower_train(&cx, t) {
-            Ok(m) => Some(m),
-            Err(d) => {
-                push(&mut errs, d);
-                None
-            }
-        },
-        None => None,
-    };
-    if !errs.is_empty() {
-        return Err(errs);
+    let mut module = Module::default();
+    if let Some(t) = trains.first() {
+        match cx.part(|| train::lower_train(&cx, t)) {
+            Some(Ok(m)) => module = m,
+            Some(Err(d)) => push(&mut errs, d),
+            None => {}
+        }
     }
-    Ok((cx, module.unwrap_or_default()))
+    if checked > 0 {
+        // Lowering finds the same mistakes again, in other words.
+        errs.truncate(checked);
+    }
+    match errs.is_empty() {
+        true => (cx, Ok(module)),
+        false => (cx, Err(errs)),
+    }
 }
 
 /// Whether the signature of `f` gives every shape, so that it can be
@@ -276,12 +361,14 @@ fn indices(list: &str) -> Option<Vec<std::ops::Range<usize>>> {
     list.split(',').map(run).collect()
 }
 
-/// Collects items, evaluates constants and model params.
+/// Collects items, evaluates constants and model params. Returns the first
+/// error of a constant or a model, which is then left out.
 fn tables<'a>(
     src: &'a str,
     prog: &'a Program,
+    watch: Option<Watch>,
     errs: &mut Vec<Diagnostic>,
-) -> Result<Ctx<'a>, Diagnostic> {
+) -> (Ctx<'a>, Option<Diagnostic>) {
     let mut seen: HashMap<&str, Span> = HashMap::new();
     let mut cx = Ctx {
         src,
@@ -289,6 +376,7 @@ fn tables<'a>(
         fns: HashMap::new(),
         models: Vec::new(),
         opts: HashMap::new(),
+        watch,
     };
     for item in &prog.items {
         let id = item.name();
@@ -318,56 +406,90 @@ fn tables<'a>(
             _ => {}
         }
     }
+    let mut failed = None;
     for item in &prog.items {
-        if let Item::Const(c) = item {
+        let Item::Const(c) = item else { continue };
+        let value = || {
             in_order(prog, &cx, &c.value)?;
-            let v = Lowerer::new(&cx, "const", Phase::Forward).num(&c.value)?;
-            cx.consts.insert(&c.name.name, v);
+            let mut lw = Lowerer::new(&cx, "const", Phase::Forward);
+            let v = lw.num(&c.value)?;
+            lw.note(c.name.span, &Val::Num(v));
+            Ok(v)
+        };
+        match cx.part(value) {
+            Some(Ok(v)) => {
+                cx.consts.insert(&c.name.name, v);
+            }
+            Some(Err(d)) => {
+                failed.get_or_insert(d);
+            }
+            None => {}
         }
     }
     for item in &prog.items {
         let Item::Model(m) = item else { continue };
-        let mut names = HashSet::new();
-        let mut params = Vec::new();
-        for p in &m.params {
-            if !names.insert(&p.name.name) {
-                return Err(Diagnostic::new(
-                    p.name.span,
-                    format!(
-                        "model `{}` has two params named `{}`",
-                        m.name.name, p.name.name
-                    ),
-                ));
+        match cx.part(|| model(&cx, m)) {
+            Some(Ok(params)) => cx.models.push(Model { decl: m, params }),
+            Some(Err(d)) => {
+                failed.get_or_insert(d);
             }
-            let mut lw = Lowerer::new(&cx, "const", Phase::Forward);
-            if let TypeKind::Tensor { dims, .. } = &p.ty.kind
-                && let Some(Dim::Pack(n)) = dims.iter().find(|d| matches!(d, Dim::Pack(_)))
-            {
-                return Err(Diagnostic::new(
-                    n.span,
-                    "`..` packs are only allowed in function signatures",
-                ));
-            }
-            let ty = lw.eval_type(&p.ty, &HashMap::new())?;
-            if ty.dtype != frugl_ir::DType::F32 {
-                return Err(Diagnostic::new(
-                    p.ty.span,
-                    format!("params must be f32, got {ty}"),
-                ));
-            }
-            if let Some((from, span)) = &p.from {
+            None => {}
+        }
+    }
+    (cx, failed)
+}
+
+/// Evaluates the types and the initializers of the params of model `m`.
+fn model(cx: &Ctx, m: &ModelDecl) -> Result<Vec<(TensorType, Init)>, Diagnostic> {
+    let mut names = HashSet::new();
+    let mut params = Vec::new();
+    for p in &m.params {
+        if !names.insert(&p.name.name) {
+            return Err(Diagnostic::new(
+                p.name.span,
+                format!(
+                    "model `{}` has two params named `{}`",
+                    m.name.name, p.name.name
+                ),
+            ));
+        }
+        let mut lw = Lowerer::new(cx, "const", Phase::Forward);
+        if let TypeKind::Tensor { dims, .. } = &p.ty.kind
+            && let Some(Dim::Pack(n)) = dims.iter().find(|d| matches!(d, Dim::Pack(_)))
+        {
+            return Err(Diagnostic::new(
+                n.span,
+                "`..` packs are only allowed in function signatures",
+            ));
+        }
+        let ty = lw.eval_type(&p.ty, &HashMap::new())?;
+        if ty.dtype != frugl_ir::DType::F32 {
+            return Err(Diagnostic::new(
+                p.ty.span,
+                format!("params must be f32, got {ty}"),
+            ));
+        }
+        if cx.watch.is_some() {
+            let n = lw.input(&p.name.name, ty.clone(), p.name.span)?;
+            lw.write_type(n, &p.ty);
+            lw.note(p.name.span, &Val::Tensor(n));
+        }
+        if let Some((from, span)) = &p.from {
+            // A size that is half typed can stand for billions of names.
+            let axes = ty.shape.iter().take(from.matches('{').count());
+            let names = axes.fold(1, |n: usize, d| n.saturating_mul(*d));
+            if cx.watch.is_none() || names <= 1 << 16 {
                 tensor_names(from, &ty.shape).map_err(|e| Diagnostic::new(*span, e))?;
             }
-            if let ExprKind::Call(f, args) = &p.init.kind
-                && f.name == "normal"
-            {
-                args.iter().try_for_each(|a| resolved(&cx, &a.value))?;
-            }
-            params.push((ty, init(&mut lw, &p.init)?));
         }
-        cx.models.push(Model { decl: m, params });
+        if let ExprKind::Call(f, args) = &p.init.kind
+            && f.name == "normal"
+        {
+            args.iter().try_for_each(|a| resolved(cx, &a.value))?;
+        }
+        params.push((ty, init(&mut lw, &p.init)?));
     }
-    Ok(cx)
+    Ok(params)
 }
 
 /// Checks that the constants that `e`, the value of a constant, reads are
@@ -438,7 +560,10 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
 ///
 /// `kw` is how the signature starts, `fn` or, for an optimizer's step,
 /// `step`.
-fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) {
+///
+/// Returns whether the signature has no error.
+fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool {
+    let before = errs.len();
     let generic = |n: &str| f.generics.iter().find(|g| g.name.name == n);
     let mut names = HashSet::new();
     let mut packs = Vec::new();
@@ -622,6 +747,7 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) {
     if let Some(r) = &f.ret {
         check_dims(r, true, &mut bound, &mut reported, errs);
     }
+    let sound = errs.len() == before;
     let mut scope: Vec<String> = f
         .generics
         .iter()
@@ -643,6 +769,7 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) {
     }
     let body = &f.body.stmts;
     returns(&body[..body.len().saturating_sub(1)], errs);
+    sound
 }
 
 /// Reports every `return` in `stmts`, including nested loop bodies.
