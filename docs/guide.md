@@ -1438,8 +1438,10 @@ frugl finds the updates in the program, not by their names. Each sum
 `a` and `b` are params, or one layer of a param such as `m.q_w[l]`, and
 `s` is a constant. The sum may
 also add a bias, and `s` may multiply either product or divide it. Export
-refuses a program with no such sum, and one that reads `w`, `a` or `b`
-anywhere else, since the merged model would then compute something else.
+refuses a program with no such sum, and one whose logits read `w`, `a` or
+`b` anywhere else, since the merged model would then compute something else.
+The reference model of a [DPO loss](#training-on-preferences-dpo) can read
+`w` as it was before training.
 The file is f32, as without `--merge-lora`. `--weights bf16` stores it in half
 the space, as most models are published.
 
@@ -2279,8 +2281,10 @@ Write the model's name from the program in place of `Llama`. Before the
 first step LoRA adds nothing, so every margin is 0 and the loss is ln 2,
 0.6931. It falls as the model gives the chosen replies more of its
 probability than the reference does. `eval` reports the same loss on the val
-pairs. `frugl chat` and `frugl serve` then run the trained model as after any
-LoRA fine-tune.
+pairs. `frugl chat`, `frugl serve` and
+[`frugl export --merge-lora`](#lora) then run and write the
+trained model as after any LoRA fine-tune, and PEFT reads its
+[LoRA params](#save-only-what-trained).
 
 The loss is frugl source like the rest of the program, so other preference
 losses take a few lines too. SimPO needs no reference: divide each
