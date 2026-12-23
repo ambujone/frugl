@@ -249,6 +249,10 @@ fn rejects_bad_graphs() {
         ),
         ("%a = frob() : f32[]\n", "unknown op `frob`"),
         (
+            "param w: f32[2] = normal(1e999)\n",
+            "`w` starts from normal(inf), use a finite number",
+        ),
+        (
             "input x: f32[2]\n%a = input(x) : f32[2]\n%b = exp(%a, keep) : f32[2]\n",
             "does not take `keep`",
         ),

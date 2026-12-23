@@ -572,6 +572,9 @@ impl Graph {
             Init::Values(v) if ty.check_size().is_ok() && v.len() != ty.elems() => {
                 Some(format!("`{name}` has {} initial values for {ty}", v.len()))
             }
+            Init::Normal { std } if !std.is_finite() => Some(format!(
+                "`{name}` starts from normal({std}), use a finite number"
+            )),
             _ => None,
         };
         for p in &self.params {
