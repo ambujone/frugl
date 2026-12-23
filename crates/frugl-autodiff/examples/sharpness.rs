@@ -7,7 +7,7 @@
 //!     cargo run --release -p frugl-autodiff --example sharpness
 
 use frugl_autodiff::{build_template_step, hvp, split_params};
-use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
+use frugl_interp::{eval_graph, eval_nodes, Env, Tensor};
 use frugl_ir::{Graph, Leaf, NodeId, Op};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -71,6 +71,15 @@ impl Hessian {
         let (mut shift, mut products) = (0.0, 0);
         loop {
             let length = dot(&v, &v).sqrt();
+            // A zero product, or two eigenvalues of the same size and opposite
+            // sign, never settle: stop after a fixed number of products.
+            if length == 0.0 || products == 10_000 {
+                return (
+                    dot(&v, &self.times(env, &v)) / length.max(f64::MIN_POSITIVE),
+                    v,
+                    products,
+                );
+            }
             v.iter_mut().for_each(|x| *x /= length);
             let mut hv = self.times(env, &v);
             products += 1;

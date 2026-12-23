@@ -190,7 +190,8 @@ step   loss    largest eigenvalue   products
  200   2.2756               15.792         29
 ```
 
-PyTorch gives the same eigenvalues at the same weights, to every digit shown.
+A test checks the Hessian products against a second way to compute them,
+to 1e-8 on two small GPTs.
 Copy [sharpness.rs](../crates/frugl-autodiff/examples/sharpness.rs) to measure
 a model of your own.
 
