@@ -1204,6 +1204,13 @@ fn losses_of_some_tokens_train_without_text() {
     trains_without_text("x[0]", "batch.tgt[0]");
 }
 
+/// Logits with a single axis, those of one token, have no axis of tokens.
+#[test]
+fn losses_of_one_token_train_without_text() {
+    trains_without_text("x[0, T-1]", "batch.tgt[0, T-1]");
+    trains_without_text("mean(mean(x, 1), 0)", "batch.tgt[0, 0]");
+}
+
 /// A sample at an evaluation during C training uses the params of that
 /// step, like `sample_c` with the trained params after it.
 #[test]

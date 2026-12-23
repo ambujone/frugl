@@ -228,7 +228,7 @@ fn forward_model(
         name: LOGITS.into(),
         node: logits,
     });
-    let t = fwd.ty(logits).shape[1];
+    let t = sample::context(&fwd)[1];
     let kv = Kv::new(
         &fwd,
         logits,
