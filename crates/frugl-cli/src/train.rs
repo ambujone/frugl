@@ -1201,7 +1201,9 @@ fn train_with(
             }
             let took = start.elapsed().as_secs_f64();
             if o.own_kernels {
-                say!("step ready on frugl's own kernels in {took:.2} s, arena {arena}");
+                say!(
+                    "step ready on frugl's own kernels in {took:.2} s, arena {arena}, GEMM: {gemm}"
+                );
             } else {
                 say!(
                     "{} step {how} in {took:.2} s, arena {arena}, GEMM: {gemm}",

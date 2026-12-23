@@ -77,11 +77,12 @@ use cards::{Second, Wire};
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct COptions {
     /// Run the kernels of a CPU step in frugl itself, for a computer without
-    /// a C compiler. The results are those of the C with `portable_gemm`.
+    /// a C compiler. With `portable_gemm`, or if there is no library for the
+    /// matrix products, the results are those of the C with `portable_gemm`.
     pub own_kernels: bool,
     /// Use the portable GEMM instead of the one [`GemmLib::from_env`] picks:
     /// Accelerate on macOS, a CBLAS library such as OpenBLAS elsewhere if
-    /// there is one. With it the losses match the f32 interpreter exactly.
+    /// there is one. Own kernels load Accelerate or OpenBLAS themselves. With it the losses match the f32 interpreter exactly.
     /// Metal steps then also run the GPU's reference GEMM, which adds
     /// products in the same order, instead of the tiled one.
     pub portable_gemm: bool,
@@ -2787,8 +2788,12 @@ fn load<'p>(
     let models: Vec<_> = models.collect();
     // A step on several devices needs copies of a library.
     if opts.own_kernels && device == Device::Cpu && copies == 0 {
-        let programs = own::Programs::new(&models, threads());
-        return Ok((Library::Own(programs), false, GemmLib::Portable));
+        let (gemm_lib, blas) = match opts.portable_gemm {
+            true => (GemmLib::Portable, None),
+            false => own::gemm()?,
+        };
+        let programs = own::Programs::new(&models, threads(), blas);
+        return Ok((Library::Own(programs), false, gemm_lib));
     }
     let names: Vec<_> = models.iter().map(|m| m.0).collect();
     // The C of a CUDA step runs no GEMM.
