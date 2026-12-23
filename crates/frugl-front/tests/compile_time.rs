@@ -235,6 +235,39 @@ fn not_before_a_minus_needs_parentheses() {
 }
 
 #[test]
+fn not_still_names_a_value_or_a_function() {
+    let cast = "fn f(x: f32[4]) -> f32[4] {\n  return (x > 0.0) as f32;\n}";
+    same(
+        "fn f(x: f32[4]) -> f32[4] {\n  let not = x > 0.0;\n  return not as f32;\n}",
+        cast,
+    );
+    // The call builds what a call of the same function by another name does.
+    let own = |name: &str| {
+        let f = format!("fn {name}(c: bool[4]) -> f32[4] {{\n  return 1.0 - c as f32;\n}}\n");
+        graph(&format!(
+            "{f}fn f(x: f32[4]) -> f32[4] {{\n  return {name}(x > 0.0);\n}}"
+        ))
+    };
+    assert_eq!(own("not"), own("flip").replace("/flip", "/not"));
+}
+
+/// `if` still names a value or a function before `as`, `and`, `or` or `(`.
+#[test]
+fn if_still_names_a_value_or_a_function() {
+    same(
+        "fn f(x: f32[4]) -> f32[4] {\n  let if = x > 0.0;\n  return if as f32;\n}",
+        "fn f(x: f32[4]) -> f32[4] {\n  return (x > 0.0) as f32;\n}",
+    );
+    let own = |name: &str| {
+        graph(&format!(
+            "fn {name}(x: f32[4]) -> f32[4] {{ return x * 2.0; }}\n\
+             fn f(x: f32[4]) -> f32[4] {{ var y = x; y = {name}(x); return y; }}"
+        ))
+    };
+    assert_eq!(own("if"), own("twice").replace("/twice", "/if"));
+}
+
+#[test]
 fn condition_errors() {
     let f = |e: &str| format!("fn f(x: f32[4]) -> f32[4] {{ let c = {e}; return x; }}");
     fails(
