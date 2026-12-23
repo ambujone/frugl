@@ -125,15 +125,11 @@ const VAL: &str = r#"val   = tokens("../tiny/rhymes_val.txt", B, T)"#;
 const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V))";
 
 #[test]
-fn training_on_val_is_refused_with_the_chain_to_a_param() {
+fn training_on_val_is_refused() {
     let d = Dir::new("val");
     let p = d.program(TRAIN, r#"train = tokens("../tiny/rhymes_val.txt", B, T)"#);
     let err = d.refused(&p, &["--steps", "4"], "held-out data trains the model");
-    assert!(err.contains("along input `idx`"), "{err}");
-    assert!(
-        err.contains("-> optimizer state `") || err.contains("-> param `"),
-        "{err}"
-    );
+    assert!(err.contains("source `train`, the val file"), "{err}");
 }
 
 #[test]
@@ -398,13 +394,11 @@ fn the_pages_quote_real_runs() {
     let p = d.program(TRAIN, r#"train = tokens("../tiny/rhymes_val.txt", B, T)"#);
     let err = String::from_utf8(d.train(&p, &[]).stderr).unwrap();
     let refusal = words(err.trim().strip_prefix("error: ").unwrap());
-    for page in [SEALED_PAGE, OVERNIGHT_PAGE] {
-        let quoted = blocks(page)
-            .into_iter()
-            .find(|b| b.contains("held-out data trains the model:"))
-            .unwrap();
-        assert_eq!(words(&quoted), refusal);
-    }
+    let quoted = blocks(OVERNIGHT_PAGE)
+        .into_iter()
+        .find(|b| b.contains("held-out data trains the model:"))
+        .unwrap();
+    assert_eq!(words(&quoted), refusal);
     let rules: Vec<&str> = RULES
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())

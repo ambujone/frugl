@@ -4,9 +4,8 @@
 //! The rules file fixes the data, the eval and the compute. A sealed run
 //! refuses a program or an option that breaks one before any data is read,
 //! with an error that names the cheat. It trains only on the train file of
-//! the rules. A program that trains on the val file is refused with the
-//! chain of ops from that data to a param or an optimizer state in the
-//! whole training step (see [`frugl_ir::leak`]). The run then scores the
+//! the rules, and only if that is the program's first source: the one that
+//! feeds every input of the training step. The run then scores the
 //! model itself, on the val file with the rules' batches after the last
 //! step, and prints one line with the val loss, the compute and a hash of
 //! what made it.
@@ -15,7 +14,7 @@ use crate::options::Common;
 use crate::program::{program_dir, training_step};
 use crate::sha256::Sha256;
 use frugl_front::{Eval, Module};
-use frugl_ir::{Graph, Leaf, NodeId, Op, Persistent, chain, leak};
+use frugl_ir::{Graph, NodeId, Op, chain};
 use std::path::{Path, PathBuf};
 
 /// What a rules file fixes. Its lines are `key value`. `#` starts a
@@ -247,15 +246,10 @@ impl Seal {
         let (step, ..) = training_step(path, m.clone(), o.step_weights(m))?;
         let (first, file) = &sources[0];
         if *file == rules.val.path {
-            let inputs: Vec<Leaf> = (0..step.inputs.len() as u32).map(Leaf::Input).collect();
-            let why = match leak(&step, &inputs) {
-                Some(l) => format!(
-                    "the step trains on source `{first}`, the val file, along {}",
-                    describe(&step, src, &l.path, Some(l.target))
-                ),
-                None => format!("the step reads source `{first}`, the val file"),
-            };
-            return Err(refuse("held-out data trains the model", why));
+            return Err(refuse(
+                "held-out data trains the model",
+                format!("the step trains on source `{first}`, the val file"),
+            ));
         }
         if *file != rules.train.path {
             return Err(refuse(
@@ -497,17 +491,16 @@ fn eval_loss(g: &Graph, src: &str, classes: usize) -> Result<(), String> {
             "a peek at the answers",
             format!(
                 "the logits read the targets along {}",
-                describe(g, src, &path, None)
+                describe(g, src, &path)
             ),
         ));
     }
     Ok(())
 }
 
-/// A chain of nodes of `g` as ops with their place in the program `src`,
-/// and the buffer that the last one updates.
-fn describe(g: &Graph, src: &str, path: &[NodeId], target: Option<Persistent>) -> String {
-    let mut parts: Vec<String> = path
+/// A chain of nodes of `g` as ops with their place in the program `src`.
+fn describe(g: &Graph, src: &str, path: &[NodeId]) -> String {
+    let parts: Vec<String> = path
         .iter()
         .map(|&id| {
             let n = g.node(id);
@@ -525,12 +518,6 @@ fn describe(g: &Graph, src: &str, path: &[NodeId], target: Option<Persistent>) -
             s
         })
         .collect();
-    if let Some(t) = target {
-        parts.push(match t {
-            Persistent::Param(p) => format!("param `{}`", g.params[p as usize].name),
-            Persistent::State(s) => format!("optimizer state `{}`", g.states[s as usize].name),
-        });
-    }
     parts.join(" -> ")
 }
 

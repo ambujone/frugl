@@ -32,15 +32,11 @@ next change starts from the best program. Every number above comes from
 frugl's own scoring after the last step, so the best score is one you can
 trust.
 
-Each refusal names the cheat and says what the program did. The first one
-also shows the path that the val text would take into the model, here on
-several lines:
+Each refusal names the cheat and says what the program did:
 
 ```
 sealed run refused, held-out data trains the model: the step trains on source
-`train`, the val file, along input `idx` in fwd (line 73) -> scatter_add in
-bwd/forward (line 49) -> mul in update/wte (line 63) -> add in update/wte
-(line 63) -> optimizer state `m.wte`
+`train`, the val file
 ```
 
 Swap the six fixed changes for a real agent and you have the overnight loop

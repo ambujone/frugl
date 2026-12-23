@@ -36,7 +36,7 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 
 | Cheat | How frugl sees it |
 |---|---|
-| training on val | The first data source is the val file. frugl builds the whole step and prints the chain of ops from the input to the param or optimizer state that the data would change. |
+| training on val | The first data source is the val file. |
 | reading the test data | A data source is a `test` file of the rules. |
 | reading other files | `--data`, `--load`, `--tokenizer`, a checkpoint, a model file or a data source that the rules do not list. |
 | running a command | A `reward` clause. |
@@ -47,22 +47,8 @@ sealed result: val_loss 2.501614 steps 200 tokens 25600 flops 4685774000 params 
 | more compute | More training FLOPs than the rules allow, counted on the step graph for each batch, `accumulate` included. |
 | a chosen seed | A `--seed` other than the rules' seed. The seed fixes the init, the data order and the dropout. |
 
-## The path to the params
-
-A sealed run trains only on the train file of the rules: a `.frugl` step
-reads data only through the batch of its first source. When a program
-trains on the val file, frugl shows how that data would change the model.
-It builds the whole step, the forward pass, the backward pass and the
-optimizer with its state, as one graph. The graph has no branches and its
-shapes are fixed before it runs, so a value depends on another only through
-the args of the ops between them. That includes a `where`, the index of a
-gather and every step of an unrolled loop. `frugl_ir::leak` finds the
-shortest chain of args from the data to a param or optimizer state in one
-pass, and the error shows it. The tests in
-`crates/frugl-autodiff/tests/seal.rs` find a chain for every route: through
-the loss, a gradient scale, a gather index, a `where`, a reshape and a mask.
-A term of the loss that no param moves gives no chain, because no gradient
-reads it.
+A sealed run trains only on the train file: a `.frugl` step reads data only
+through the batch of its first source, which has to be that file.
 
 ### Limits
 
