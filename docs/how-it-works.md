@@ -502,6 +502,7 @@ strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)
 [expr.rs](../crates/frugl-codegen-c/src/expr.rs) (the C text).
 `frugl train` runs the same path by default: it compiles the C with `cc`
 and loads it as a shared library ([native.rs](../crates/frugl-train/src/native.rs)).
+Without `cc` it runs the Kernel IR on [frugl's own kernels](compiler.md#without-a-c-compiler).
 
 ## The Graph IR in brief
 
