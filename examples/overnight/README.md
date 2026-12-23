@@ -44,4 +44,5 @@ bwd/forward (line 49) -> mul in update/wte (line 63) -> add in update/wte
 ```
 
 Swap the six fixed changes for a real agent and you have the overnight loop
-of [examples/research](../research/README.md).
+of [examples/research](../research/README.md). [Sealed runs](../../docs/sealed.md)
+lists everything that a sealed run checks.
