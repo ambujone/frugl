@@ -112,8 +112,8 @@ async function pick(id) {
   now.pick = id;
   show();
   try {
-    now = await ask("/api/pick", { method: "POST", body: JSON.stringify({ model: id }) });
-    show();
+    await ask("/api/pick", { method: "POST", body: JSON.stringify({ model: id }) });
+    await refresh();
   } catch (e) {
     showFindBad(e.message);
   }
@@ -126,7 +126,6 @@ async function look(id) {
   $("hits").hidden = true;
   showFindBad("");
   await pick(id);
-  refresh();
   $("found").scrollIntoView({ block: "nearest" });
 }
 
@@ -619,7 +618,7 @@ async function refresh() {
   try {
     now = await ask("/api/state");
     show();
-    if (now.models.every((m) => m.fits !== null) && !running() && !saving()) wait = 4000;
+    if (!now.models.some((m) => m.checking) && !running() && !saving()) wait = 4000;
   } catch (e) {
     // frugl app was started again, so this page has an old token.
     if (e.status === 403) return location.reload();
