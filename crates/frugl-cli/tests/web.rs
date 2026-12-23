@@ -313,7 +313,7 @@ fn compare(web: (&str, &[u8]), native: (&str, &[u8])) {
 }
 
 /// The plain build and the C step of `frugl build` compute the same sums in
-/// the same order. Only exp, tanh and the like differ, by the last bit.
+/// the same order. Only exp, log and the like differ, by the last bit.
 #[test]
 fn the_browser_and_the_native_step_agree() {
     let dir = temp_dir();
