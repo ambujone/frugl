@@ -598,6 +598,8 @@ options for export:
 
 /// What plain `frugl` prints.
 pub const SHORT_USAGE: &str = "\
+Train your own AI model on your computer. Your data stays here.
+Run `frugl app` to teach a small model from your spreadsheet.
 usage: frugl COMMAND FILE [options]
 commands:
   skill    print how a coding agent makes a model: agents read this first

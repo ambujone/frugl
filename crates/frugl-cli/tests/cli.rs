@@ -130,7 +130,8 @@ fn skill_prints_the_page_for_agents() {
     }
 }
 
-/// Plain `frugl` lists the commands and says where the options are.
+/// Plain `frugl` says what you can do with it, lists the commands and says
+/// where the options are.
 #[test]
 fn no_command_lists_the_commands() {
     let out = frugl(&[]);
@@ -138,7 +139,12 @@ fn no_command_lists_the_commands() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.starts_with("usage: frugl COMMAND FILE [options]\n"),
+        stderr.starts_with("Train your own AI model on your computer."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Run `frugl app` to "), "{stderr}");
+    assert!(
+        stderr.contains("\nusage: frugl COMMAND FILE [options]\n"),
         "{stderr}"
     );
     assert!(stderr.contains("\n  train    "), "{stderr}");
