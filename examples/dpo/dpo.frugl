@@ -19,7 +19,8 @@
 //   frugl train dpo.frugl --tokenizer tokenizer.json --save dpo.ck
 //   frugl chat dpo.frugl --load dpo.ck --tokenizer tokenizer.json
 //
-// A pair takes two rows of a batch, so B = 4 is two pairs.
+// A pair takes two rows of a batch, so B = 4 is two pairs. compare_trl.py
+// trains the same model with TRL's DPOTrainer and compares the two runs.
 const V = 49152;
 const C = 576;  const L = 30;  const NH = 9;  const HS = C / NH;  const R = HS / 2;
 const NKV = 3;  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels
