@@ -641,6 +641,23 @@ fn conv2d_in_blocks_has_the_interpreters_bits() {
     });
 }
 
+/// The gradient of a param that both branches of a `where` read, as a step
+/// with a budget computes it. With the flags of `frugl train`, GCC 13 dropped
+/// the part of one branch for a CPU with AVX-512.
+#[test]
+fn both_branches_of_a_where_add_up() {
+    let src = "input x: f32[40]\ninput y: f32[40]\ninput dy: f32[1]\n\
+               %x = input(x) : f32[40]\n%y = input(y) : f32[40]\n\
+               %dy = input(dy) : f32[1]\n%d = broadcast(%dy) : f32[40]\n\
+               %zero = const(0.0) : f32[40]\n%c = gt(%x, %y) : bool[40]\n\
+               %a = where(%c, %d, %zero) : f32[40]\n\
+               %b = where(%c, %zero, %d) : f32[40]\n\
+               %dp = add(%a, %b) : f32[40]\noutput dp = %dp\n";
+    let native = vec!["-march=native", "-ffp-contract=off"];
+    let g = text::parse(src).unwrap();
+    same_bits_in(&[vec![], native], "where", &g, 1, &[]);
+}
+
 /// Sums of outputs next to each other are computed at the same time, each in the
 /// order of the interpreter: of planes a step apart and of values side by side,
 /// from loops that join and that do not, alone and with threads.
