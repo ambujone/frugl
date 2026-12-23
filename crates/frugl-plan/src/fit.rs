@@ -11,7 +11,7 @@ use crate::remat::{flops, forward, node_flops, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
-use frugl_sched::{BufferId, KernelProgram, Target, schedule_for, split};
+use frugl_sched::{BufferId, KernelProgram, Target, schedule_for, scores, split};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -23,6 +23,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub struct Recompute {
     /// Groups that recompute cheap ops (see [`Tier::Cheap`]).
     pub cheap: Vec<Option<u16>>,
+    /// Groups that recompute the scores of their attention (see
+    /// [`frugl_sched::scores`]).
+    pub scores: Vec<Option<u16>>,
     /// Groups that recompute every op from their inputs.
     pub all: Vec<Option<u16>>,
 }
@@ -39,7 +42,7 @@ impl Recompute {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cheap.is_empty() && self.all.is_empty()
+        self.cheap.is_empty() && self.scores.is_empty() && self.all.is_empty()
     }
 }
 
@@ -50,15 +53,16 @@ impl fmt::Display for Recompute {
         if self.is_empty() {
             return f.write_str("nothing");
         }
-        let cheap: Vec<Option<u16>> = self
-            .cheap
-            .iter()
-            .filter(|g| !self.all.contains(g))
-            .copied()
-            .collect();
         let mut parts = Vec::new();
-        if !cheap.is_empty() {
-            parts.push(format!("cheap ops {}", groups(&cheap)));
+        for (what, of) in [
+            ("cheap ops", &self.cheap),
+            ("attention scores", &self.scores),
+        ] {
+            let some = of.iter().filter(|g| !self.all.contains(g));
+            let some: Vec<Option<u16>> = some.copied().collect();
+            if !some.is_empty() {
+                parts.push(format!("{what} {}", groups(&some)));
+            }
         }
         if !self.all.is_empty() {
             parts.push(format!("every op {}", groups(&self.all)));
@@ -544,6 +548,9 @@ pub struct Planner<'a> {
     target: Target,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
+    /// The large scores of attention in the step and in the step in pieces,
+    /// for a target that can compute them in parts.
+    scores: [Vec<bool>; 2],
     /// The step in pieces (see [`pieces`]) with its `inline`, if its logits
     /// can be cut.
     cut: Option<(Graph, Pieces, Vec<bool>)>,
@@ -591,8 +598,26 @@ impl<'a> Planner<'a> {
             r.cheap.push(g);
             cands.push(r.clone());
         }
+        let scores_of = |g: &Graph| match target.cuda() {
+            true => scores(g),
+            false => vec![false; g.nodes.len()],
+        };
+        let large = scores_of(&g);
+        if large.contains(&true) {
+            // A quarter of the layers at a time, as each plan takes time.
+            for some in r.cheap.clone().chunks(r.cheap.len().div_ceil(4)) {
+                r.scores.extend(some);
+                cands.push(r.clone());
+            }
+        }
         for g in layers.iter().map(|&l| Some(l)).chain([None]) {
             r.all.push(g);
+            if !r.scores.is_empty() {
+                // The scores of the other layers may not pay any more.
+                let scores = std::mem::take(&mut r.scores);
+                cands.push(r.clone());
+                r.scores = scores;
+            }
             cands.push(r.clone());
         }
         let cut = pieces(&g).map(|(g, p)| {
@@ -606,6 +631,7 @@ impl<'a> Planner<'a> {
         };
         Planner {
             inline: inline(&g, target),
+            scores: [large, cut.as_ref().map_or(Vec::new(), |c| scores_of(&c.0))],
             cut,
             g,
             target,
@@ -769,10 +795,16 @@ impl<'a> Planner<'a> {
     fn distinct(&mut self, pieces: bool) -> Option<Known> {
         while let Some(c) = self.cands[pieces as usize].next() {
             let (g, inline) = self.step(pieces);
+            let scores = &self.scores[pieces as usize];
             let mut marks = choose(g, |grp| c.tier(grp));
             // The cut of a group already recomputes them if it is best.
             for (i, m) in marks.iter_mut().enumerate() {
-                *m |= inline[i] && c.tier(g.nodes[i].origin.layer) == Tier::Keep;
+                let layer = g.nodes[i].origin.layer;
+                *m |= match c.tier(layer) {
+                    Tier::Keep => inline[i],
+                    Tier::Cheap => scores[i] && c.scores.contains(&layer),
+                    Tier::All => false,
+                };
             }
             let last = self.plans.iter().rfind(|p| p.pieces == pieces);
             if last.is_some_and(|p| p.marks == marks) {
@@ -783,6 +815,11 @@ impl<'a> Planner<'a> {
             };
             let recompute = Recompute {
                 cheap: c.cheap.iter().copied().filter(used).collect(),
+                scores: (c.scores.iter().copied())
+                    .filter(|l| {
+                        (0..g.nodes.len()).any(|i| scores[i] && g.nodes[i].origin.layer == *l)
+                    })
+                    .collect(),
                 all: c.all.iter().copied().filter(used).collect(),
             };
             let again = (g.nodes.iter().zip(&marks)).filter(|(_, m)| **m);
