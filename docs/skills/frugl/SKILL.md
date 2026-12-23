@@ -10,8 +10,8 @@ trained model with a score. You write no program: `frugl new` with `--job` write
 it and prints the commands that come next. Do not write a frugl program from
 memory. It is a language of its own.
 
-`frugl skill` prints this page as it is for the installed version. If the two
-differ follow that one.
+`frugl skill` prints this page as it is for the installed version. If it prints
+something else than you read here follow what it prints.
 
 ## Install
 
@@ -37,14 +37,17 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 | questions answered in any words or a style of talking | a question and its answer in each row or whole conversations | `frugl new faq.csv --job answers -o faq` |
 | a tiny model from nothing | short questions with fixed answers or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
 
+- For a file of questions ask yourself who will type them. If people ask in their own
+  words, such as customers, take `answers`. Take `tiny` only if every question will be
+  typed as it is in the file. If you cannot tell ask the person: "Will people ask in
+  their own words?"
 - The file is a CSV table whose first line names the columns or a JSONL file with
   an object on each line. `tiny` also takes a `.txt` file with `question > answer`
   on each line.
 - If frugl picks the wrong columns name them: `--text COLUMN --label COLUMN`. For
   `fields` give `--label` once for each field.
 - The first three jobs teach SmolLM2-135M-Instruct and download it once (269 MB).
-  `tiny` downloads nothing. It knows the lines of its file and nothing else, so a
-  question in other words gets a guess.
+  `tiny` downloads nothing. It knows the lines of its file and nothing else.
 - 10 rows are the least for the first three. A few hundred work better. If the
   person has too few ask for more. Do not make up rows without telling them.
 
@@ -216,7 +219,7 @@ Most messages of frugl say what to do. These need a little more:
 | ``expected a train clause (...), found `save` `` | There is no `save` and no `batch_size` in a program. Use the flag `--save` |
 | `this AI never saw "+" in the text it learned from` | A tiny model knows only the characters of its file. Add lines with that one and train again |
 | `note: this AI never saw the word "mars", so its answer is a guess` | Add lines with that word and train again |
-| A tiny model answers `capital of peru?` and not `capital of peru` | It knows each question as it is in the file. Add a line for each way to ask it |
+| `note: this question is not in the text that this AI learned from` | A tiny model knows each question as it is in the file. Add a line for each way to ask it or take `--job answers` |
 | A tiny model gets worse near the end with `--steps` | Its steps are set with `STEPS` in the program or with `--steps` of `frugl new` and not of `frugl train` |
 | Training is slow and the computer has an NVIDIA GPU with `nvcc` | Add `--backend cuda` to `train`, `score` and `chat` |
 
