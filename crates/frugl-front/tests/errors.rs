@@ -752,7 +752,22 @@ fn operators_name_themselves() {
     fails(
         "fn f(i: i32[2]) -> i32[2] { return -i; }",
         "i; }",
-        "`-` needs a float tensor, got i32[2]",
+        "`-` needs a float tensor, got i32[2], convert it with `as f32`",
+    );
+    // Only shifted token ids go back to integers.
+    let first = |src: &str| compile(src).unwrap_err()[0].message.clone();
+    assert_eq!(
+        first("fn f(a: bool[2]) -> f32 { return sum(-a); }"),
+        "`-` needs a float tensor, got bool[2], convert it with `as f32`"
+    );
+    assert_eq!(
+        first("fn f(l: i32[2, 4], t: i32[2]) -> f32 { return cross_entropy(l, t); }"),
+        "`cross_entropy` needs a float tensor, got i32[2,4], convert it with `as f32`"
+    );
+    fails(
+        "fn f(i: i32[2, 4]) -> i32[2, 4] { return shift(i, 1, axis = 1); }",
+        "i, 1",
+        "`shift` needs a float tensor, got i32[2,4], convert it with `as f32` and back with `as i32`",
     );
     // The signature is not repeated when it reads the same as its value.
     let src = "fn f(x: f32[2]) -> f32[3] { return x; }";
@@ -773,7 +788,27 @@ fn assignments() {
     fails(
         "fn f(x: f32[2, 2]) -> f32[2, 2] { var y = x; y = x[0]; return y; }",
         "x[0]",
-        "assignment changes the type of `y` from f32[2,2] to f32[2]",
+        "assignment changes the type of `y` from f32[2,2] to f32[2], write `let y = ...;` for a value of the new type",
+    );
+    // An optimizer's param and its states keep the param's type.
+    fails(
+        "optimizer O(lr: f32) {\n  state m = zeros;\n  \
+         step(p, g, t) {\n    m = g as bf16;\n  }\n}\n",
+        "g as bf16",
+        "assignment changes the type of `m` from f32[] to bf16[], the param and its states keep \
+         the param's type, give a value of another type a new name with `let`",
+    );
+    // A `var` made in the loop is a new value in each turn.
+    fails(
+        "fn f(x: f32[2, 2]) -> f32[2, 2] {\n  for k in 0..2 {\n    var y = x;\n    y = x[0];\n  }\n  return x;\n}",
+        "x[0]",
+        "assignment changes the type of `y` from f32[2,2] to f32[2], write `let y = ...;` for a value of the new type",
+    );
+    // A `concat` that grows in a loop, as `torch.cat` of a list.
+    fails(
+        "fn f(x: f32[2, 2]) -> f32[2, 8] {\n  var y = x;\n  for k in 1..4 {\n    y = concat(y, x, axis = -1);\n  }\n  return y;\n}",
+        "concat(y",
+        "assignment changes the type of `y` from f32[2,2] to f32[2,4], a `var` from before a loop keeps its type in the loop, write the steps out with a `let` for each new type",
     );
     fails(
         "fn f(x: f32[2]) -> f32[2] { x = x * 2.0; return x; }",

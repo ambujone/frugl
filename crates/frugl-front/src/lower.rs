@@ -107,8 +107,10 @@ struct Local {
 /// what an error says when it cannot.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(crate) enum Binding {
-    /// `var`, an optimizer's param or a state: assignable.
+    /// `var`: assignable.
     Var,
+    /// An optimizer's param or a state: assignable at the param's type.
+    Weight,
     Let,
     Param,
     Loop,
@@ -606,8 +608,13 @@ impl<'a> Lowerer<'a> {
             return err(
                 span,
                 format!(
-                    "{what} needs a float tensor, got {}, convert it with `as f32`",
-                    self.ty(t)
+                    "{what} needs a float tensor, got {}, convert it with `as f32`{}",
+                    self.ty(t),
+                    // Token ids up to 2^24 come back exactly.
+                    match (what, self.ty(t).dtype) {
+                        ("`shift`", DType::I32) => " and back with `as i32`",
+                        _ => "",
+                    }
                 ),
             );
         }
@@ -2484,7 +2491,7 @@ impl<'a> Lowerer<'a> {
         };
         let order = "`step` takes the param, its gradient and the step number, in that order";
         let why = match self.locals[i].kind {
-            Binding::Var => None,
+            Binding::Var | Binding::Weight => None,
             Binding::Let => Some("it is declared with `let`, use `var` to make it mutable".into()),
             Binding::Param => {
                 Some("it is a function parameter, copy it with `var` to change it".into())
@@ -2508,10 +2515,26 @@ impl<'a> Lowerer<'a> {
                 Val::Tensor(self.constant(n, self.ty(*old).clone(), vspan)?)
             }
             (Val::Tensor(old), Val::Tensor(new)) if self.ty(*old) != self.ty(new) => {
+                // Whether the `var` is from before the loop that assigns it.
+                let turns = (self.locals.iter())
+                    .rposition(|l| l.kind == Binding::Loop)
+                    .is_some_and(|k| k > i);
+                let fix = match (self.locals[i].kind, turns) {
+                    (Binding::Weight, _) => "the param and its states keep the param's type, \
+                                             give a value of another type a new name with `let`"
+                        .to_string(),
+                    (_, true) => "a `var` from before a loop keeps its type in the loop, write \
+                                  the steps out with a `let` for each new type"
+                        .to_string(),
+                    _ => format!(
+                        "write `let {} = ...;` for a value of the new type",
+                        name.name
+                    ),
+                };
                 return err(
                     vspan,
                     format!(
-                        "assignment changes the type of `{}` from {} to {}",
+                        "assignment changes the type of `{}` from {} to {}, {fix}",
                         name.name,
                         self.ty(*old),
                         self.ty(new)
