@@ -1462,7 +1462,7 @@ fn train_logs_every_step() {
 }
 
 /// Ctrl-C during a run with `--save` saves what it learned until then, as a
-/// run of that many steps does.
+/// run of that many steps does, in the interpreter and in C.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_saves_what_a_run_learned() {
@@ -1477,47 +1477,55 @@ fn ctrl_c_saves_what_a_run_learned() {
         "/../../examples/tiny/tiny.frugl"
     );
     let dir = std::env::temp_dir().join(format!("frugl-cli-ctrl-c-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let log = dir.join("log.jsonl");
-    let train = |steps: &str, save: &str| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
-        c.args(["train", tiny, "--f32", "--steps", steps, "--sample", "0"])
-            .arg("--save")
-            .arg(dir.join(save))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        c
-    };
-    let mut long = train("1000000", "early.bin");
-    long.arg("--log").arg(&log);
-    // The tests may run in the background of a script, which ignores Ctrl-C.
-    // SAFETY: `signal` may be called between fork and exec and 0 is its
-    // default handler.
-    unsafe {
-        long.pre_exec(|| {
-            signal(SIGINT, 0);
-            Ok(())
-        });
+    for backend in ["interp", "c"] {
+        if backend == "c" && !have_cc() {
+            eprintln!("skipped the compiled run, no `cc` found");
+            continue;
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log.jsonl");
+        let train = |steps: &str, save: &str| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+            c.args(["train", tiny, "--f32", "--steps", steps, "--sample", "0"])
+                .args(["--backend", backend])
+                .arg("--save")
+                .arg(dir.join(save))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            c
+        };
+        let mut long = train("1000000", "early.bin");
+        long.arg("--log").arg(&log);
+        // The tests may run in the background of a script, which ignores Ctrl-C.
+        // SAFETY: `signal` may be called between fork and exec and 0 is its
+        // default handler.
+        unsafe {
+            long.pre_exec(|| {
+                signal(SIGINT, 0);
+                Ok(())
+            });
+        }
+        let mut child = long.spawn().unwrap();
+        while std::fs::read_to_string(&log).map_or(0, |t| t.lines().count()) < 3 {
+            assert!(child.try_wait().unwrap().is_none(), "the run ended early");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // SAFETY: the child was not waited for, so its number is its own.
+        unsafe { kill(child.id() as i32, SIGINT) };
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let steps = std::fs::read_to_string(&log).unwrap().lines().count();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("saved step {steps} to")),
+            "{stdout}"
+        );
+        let out = train(&steps.to_string(), "whole.bin").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let read = |name| std::fs::read(dir.join(name)).unwrap();
+        assert!(read("early.bin") == read("whole.bin"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    let child = long.spawn().unwrap();
-    while std::fs::read_to_string(&log).map_or(0, |t| t.lines().count()) < 3 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    // SAFETY: the child was not waited for, so its number is its own.
-    unsafe { kill(child.id() as i32, SIGINT) };
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let steps = std::fs::read_to_string(&log).unwrap().lines().count();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        stdout.contains(&format!("saved step {steps} to")),
-        "{stdout}"
-    );
-    let out = train(&steps.to_string(), "whole.bin").output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let read = |name| std::fs::read(dir.join(name)).unwrap();
-    assert!(read("early.bin") == read("whole.bin"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `frugl train` writes its checkpoint before it samples, so a run that
@@ -3289,7 +3297,7 @@ fn train_with_a_reward_runs_grpo() {
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let prompts = "{\"prompt\": \"ping\", \"id\": 1}\n{\"prompt\": \"salt\"}\n";
     std::fs::write(path("prompts.jsonl"), prompts).unwrap();
-    // Two evaluations of these take the first and the third.
+    // An evaluation of two batches takes the first and the third.
     let held = "{\"prompt\": \"ping\"}\n{\"prompt\": \"ping\"}\n{\"prompt\": \"salt\"}\n{\"prompt\": \"sea\"}\n";
     std::fs::write(path("held.jsonl"), held).unwrap();
     // The reward of the first reply is the length of the request line, so
