@@ -247,16 +247,14 @@ impl Report<'_> {
                 "Most right answers here are sentences. The same answer in other words counts as \
                  wrong, so read what it said before you say how good it is:"
             )?;
-            for r in all.iter().take(SHOWN) {
-                writeln!(s, "  question: {}", brief(&r.question))?;
-                writeln!(s, "  right:    {}", brief(&r.right))?;
-                let given = r.given.as_deref();
-                writeln!(
-                    s,
-                    "  given:    {}",
-                    given.map_or("(not asked)".into(), brief)
-                )?;
-            }
+            write_answers(s, all.iter().copied())?;
+        } else if !labels && !objects && count(&model) < n {
+            writeln!(
+                s,
+                "An answer is right if it is the same text but for capitals and a period at its \
+                 end. Wrong ones, and -o FILE writes all:"
+            )?;
+            write_answers(s, all.iter().copied().filter(|r| !r.is_right(&r.given)))?;
         }
         let rows = if self.own { &all } else { &new };
         if !rows.is_empty() {
@@ -460,6 +458,21 @@ fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
         .collect()
 }
 
+/// The first of `rows` with their questions and both answers.
+fn write_answers<'a>(s: &mut String, rows: impl Iterator<Item = &'a Row>) -> std::fmt::Result {
+    for r in rows.take(SHOWN) {
+        writeln!(s, "  question: {}", brief(&r.question))?;
+        writeln!(s, "  right:    {}", brief(&r.right))?;
+        let given = r.given.as_deref();
+        writeln!(
+            s,
+            "  given:    {}",
+            given.map_or("(not asked)".into(), brief)
+        )?;
+    }
+    Ok(())
+}
+
 /// The labels that the model gives for others most often.
 fn write_mixed_up(s: &mut String, rows: &[&Row]) -> std::fmt::Result {
     let mut mixed: Vec<(String, String, usize)> = Vec::new();
@@ -556,6 +569,18 @@ mod tests {
             text.contains("wrong on 30 of 40.\nTo make it better"),
             "{text}"
         );
+    }
+
+    /// A person who sees "0 right" needs the rule and some of the answers.
+    #[test]
+    fn wrong_answers_stand_next_to_the_right_ones() {
+        let rows: Vec<Row> = (1..=40)
+            .map(|i| row(i, &format!("n{i}"), &format!("n{}", i.max(3)), ""))
+            .collect();
+        let text = report(&rows, &["x", "y"]).text();
+        let shown = "-o FILE writes all:\n  question: q1\n  right:    n1\n  given:    n3\n  \
+                     question: q2\n  right:    n2\n  given:    n3\nIt learned";
+        assert!(text.contains(shown), "{text}");
     }
 
     /// Counting words has the first `words` of 40 right and the model 39.
