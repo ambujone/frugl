@@ -11,7 +11,7 @@ use crate::remat::{flops, forward, node_flops, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
-use frugl_sched::{BufferId, KernelProgram, Target, schedule_for};
+use frugl_sched::{BufferId, KernelProgram, Target, schedule_for, split};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -1173,11 +1173,26 @@ fn make(
 
 /// Schedules `g` for `target`, moves its updates in place and plans and
 /// checks its memory. This makes the program that a backend runs and the
-/// one whose planned size [`fit`] compares with the budget.
+/// one whose planned size [`fit`] compares with the budget. On CUDA attention
+/// runs in parts ([`split`]) if the program then takes no more memory.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
-    let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
-    let in_place = update_in_place(&mut program);
-    let plan = plan_for(&program, target);
-    verify(&program, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
-    Ok((program, in_place, plan))
+    let planned = |p: &KernelProgram| {
+        let mut p = p.clone();
+        let in_place = update_in_place(&mut p);
+        let plan = plan_for(&p, target);
+        (p, in_place, plan)
+    };
+    let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
+    let mut best = planned(&program);
+    if target.cuda() {
+        let mut p = program.clone();
+        if split(&mut p, g) {
+            let new = planned(&p);
+            if new.2.layout.transient_bytes <= best.2.layout.transient_bytes {
+                best = new;
+            }
+        }
+    }
+    verify(&best.0, &best.2.layout).map_err(|e| FitError::Internal(e.0))?;
+    Ok(best)
 }

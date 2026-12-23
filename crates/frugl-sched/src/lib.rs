@@ -22,6 +22,7 @@ mod join;
 mod kir;
 mod layout;
 mod merge;
+mod parts;
 mod rows;
 mod schedule;
 mod shared;
@@ -34,6 +35,7 @@ pub use kir::{
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;
+pub use parts::{PART, in_parts, scores, split};
 pub use rows::{RowLaunch, rows};
 pub use schedule::{
     SchedError, Target, compute_dtype, fusing_readers, is_view, own_buffers, schedule, schedule_for,

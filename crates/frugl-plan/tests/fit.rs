@@ -440,6 +440,36 @@ fn no_plan_is_smaller_than_its_lower_bound() {
     }
 }
 
+/// A step for CUDA that trains `model` with `forward`.
+fn cuda_step(consts: &str, params: &str, forward: &str) -> Graph {
+    step(&format!(
+        "{consts}
+         model M {{ {params} }}
+         fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{ {forward} }}
+         optimizer Sgd(lr: f32) {{ state m = zeros; step(p, g, t) {{ m = 0.9 * m + g; p = p - lr * m; }} }}
+         train t {{
+           model M;
+           data train = tokens(\"a\", B, T);
+           loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+           optimizer Sgd(lr = 0.1);
+           steps 1;
+         }}"
+    ))
+}
+
+/// The update of a param of more than 16 MiB is not split into parts and
+/// writes the param in place.
+#[test]
+fn the_update_of_a_large_param_stays_in_place_on_cuda() {
+    let g = cuda_step(
+        "const V = 4096; const B = 2; const T = 256;",
+        "param w: f32[V, V] = normal(0.02);",
+        "return m.w[idx];",
+    );
+    let f = fit_for(&g, None, Allow::default(), Target::Cuda).unwrap();
+    assert_eq!((f.in_place.done, f.in_place.total), (2, 2));
+}
+
 /// The plans of a Llama-shaped step stay as they are.
 #[test]
 fn a_llama_step_keeps_its_plans() {

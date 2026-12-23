@@ -1,6 +1,6 @@
 use frugl_ir::{DType, text};
 use frugl_sched::{
-    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, schedule, schedule_for,
+    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, schedule, schedule_for, split,
 };
 
 const GRAPH: &str = r#"
@@ -1252,4 +1252,21 @@ fn metal_refuses_conv2d() {
     assert!(schedule_for(&g, Target::Cuda).is_ok());
     let e = schedule_for(&g, Target::Gpu).unwrap_err();
     assert_eq!(e.0, "`conv2d` does not run on Metal yet: use `--backend c`");
+}
+
+/// A value of more than 16 MiB between two kernels is computed in parts in a
+/// training step for CUDA, but not if one of them sums columns: the backend
+/// picks the order of such a sum by the number of columns.
+#[test]
+fn sums_of_columns_are_not_split_on_cuda() {
+    let src = "input x: f32[2,4194336]\n\
+               %x = input(x) : f32[2,4194336]\n\
+               %s = reduce_sum(%x, axes=[0]) : f32[4194336]\n\
+               %a = exp(%s) : f32[4194336]\n\
+               %b = tanh(%s) : f32[4194336] loc(\"\", phase=bwd)\n\
+               output a = %a\n\
+               output b = %b\n";
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
+    assert!(!split(&mut p, &g));
 }
