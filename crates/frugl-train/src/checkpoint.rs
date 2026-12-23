@@ -1478,8 +1478,13 @@ impl Trainer {
     /// program's params give with `from`, or else tensors named as the
     /// program's params.
     fn read_safetensors(&self, mut st: SafeTensors<std::fs::File>) -> Result<Params, String> {
+        // Another model may name a tensor of its own like that.
+        let own = self.own_tensors();
+        let own = |name: &String| own.iter().any(|t| t.0.contains(name));
+        let gpt2 = self.gpt2_dims("Hugging Face").is_ok();
         for prefix in ["", "transformer."] {
-            if st.get(&format!("{prefix}wte.weight")).is_some() {
+            let wte = format!("{prefix}wte.weight");
+            if st.get(&wte).is_some() && (gpt2 || !own(&wte)) {
                 return self.read_hf_gpt2(&mut st, prefix).map(Params::from);
             }
         }

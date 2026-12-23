@@ -271,6 +271,36 @@ fn safetensors_files_round_trip_bit_exact() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A program that is not GPT-2 but has a tensor of its name reads the file
+/// that it wrote.
+#[test]
+fn a_model_of_another_kind_may_name_a_tensor_wte_weight() {
+    let dir = temp_dir("wte");
+    write_tokens(&dir.join("t.bin"), &pattern(100));
+    let src = r#"
+const V = 32; const C = 4; const B = 2; const T = 4;
+model M {
+  param wte: f32[V, C] = normal(0.02) from "wte.weight";
+  param out: f32[V, C] = normal(0.02) from "out.weight";
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] { return m.wte[idx] @ m.out.T; }
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train t {
+  model M;
+  data train = tokens("t.bin", B, T);
+  loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 0.1);
+  steps 2;
+}
+"#;
+    let t = Trainer::new(&frugl_front::compile(src).unwrap(), &dir, None).unwrap();
+    let want = params(&t, 1);
+    let path = dir.join("model.safetensors");
+    t.write_safetensors(&want, &path, false).unwrap();
+    assert_eq!(t.load_from(&path).unwrap(), want);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The tensors of a Hugging Face GPT-2 model with the params `p` of the
 /// small program, written out by hand: per-layer tensors under `h.<l>.`,
 /// linear weights transposed to `[in, out]` and `wte` without its padded
