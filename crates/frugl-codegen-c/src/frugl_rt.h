@@ -177,24 +177,43 @@ FRUGL_FN int frugl_limit(int32_t x, int n)
 /* The IR's max and min: a NaN operand gives the other one and -0 is below
  * +0, as in IEEE 754-2019 maximumNumber and minimumNumber. On arm64 fmaxf
  * and fminf already order the zeros so, and loops of them vectorize.
- * Elsewhere they may return either zero, as x86-64 and CUDA do. */
+ * Elsewhere they may return either zero, as x86-64 and CUDA do. On a CPU the
+ * tests then have no branch and no call, so that GCC makes vectors of a loop
+ * of them, such as a ReLU.
+ *
+ * frugl_topf is the same maximum for a loop that carries one from value to
+ * value: its branch is easy to predict, so the next value need not wait. */
 #if defined(__aarch64__) && !defined(__CUDACC__)
 #define frugl_maxf fmaxf
 #define frugl_minf fminf
+#define frugl_topf fmaxf
 #else
-FRUGL_FN float frugl_maxf(float x, float y)
+FRUGL_FN float frugl_topf(float x, float y)
 {
     if (x == y)
         return signbit(x) ? y : x;
     return fmaxf(x, y);
 }
 
+#ifdef __CUDACC__
+#define frugl_maxf frugl_topf
 FRUGL_FN float frugl_minf(float x, float y)
 {
     if (x == y)
         return signbit(x) ? x : y;
     return fminf(x, y);
 }
+#else
+FRUGL_FN float frugl_maxf(float x, float y)
+{
+    return (x > y) | (y != y) | ((x == y) & !signbit(x)) ? x : y;
+}
+
+FRUGL_FN float frugl_minf(float x, float y)
+{
+    return (x < y) | (y != y) | ((x == y) & !!signbit(x)) ? x : y;
+}
+#endif
 #endif
 
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:

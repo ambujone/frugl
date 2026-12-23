@@ -1035,7 +1035,7 @@ impl<'a> Model<'a> {
                     writeln!(w, "{pad}t{a}[i{last} - c{last}] = r{v};").unwrap();
                 } else if lanes {
                     let m = format!("m{a}[i{last} - c{last}]");
-                    writeln!(w, "{pad}{m} = frugl_maxf({m}, r{v});").unwrap();
+                    writeln!(w, "{pad}{m} = frugl_topf({m}, r{v});").unwrap();
                 } else {
                     writeln!(w, "{pad}{}", reduce(red, &format!("r{v}"))).unwrap();
                 }
@@ -1478,7 +1478,7 @@ fn reduce(red: &Reduction, value: &str) -> String {
     match red.op {
         ReduceOp::Sum if red.wide => format!("w{a} = w{a} + (double){value};"),
         ReduceOp::Sum => format!("r{a} = r{a} + {value};"),
-        ReduceOp::Max => format!("r{a} = frugl_maxf(r{a}, {value});"),
+        ReduceOp::Max => format!("r{a} = frugl_topf(r{a}, {value});"),
     }
 }
 
