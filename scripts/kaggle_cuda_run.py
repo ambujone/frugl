@@ -12,12 +12,17 @@ and STAGES, the checks to run:
     gpt3m   bench/gpt_3m.frugl, the same
     gpt2    GPT-2 124M at batch 4x64 for a few steps, the same
     torch   bench/torch_gpt.py on the same GPU
+    driver  tiny and the CUDA tests of frugl-train without the CUDA toolkit:
+            with NVIDIA's Python packages of CUDA 12 and, if the driver runs
+            them, of CUDA 13. Compares the losses of tiny with those of the
+            step that nvcc built
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
 """
 
 import base64
+import glob
 import json
 import lzma
 import os
@@ -59,6 +64,72 @@ def stage(name, cmd, env=None):
     print(f"RESULT {name}: {'ok' if code == 0 else 'FAILED'}", flush=True)
     if code != 0:
         failed.append(name)
+
+
+def without_toolkit():
+    """The environment without the directories of the CUDA toolkit."""
+    env = {}
+    for name, files in [("PATH", ["nvcc"]), ("LD_LIBRARY_PATH", ["libcublas.so*", "libnvrtc.so*"])]:
+        dirs = [d for d in os.environ.get(name, "").split(":") if d]
+        env[name] = ":".join(d for d in dirs if not any(glob.glob(f"{d}/{f}") for f in files))
+    if shutil.which("nvcc", path=env["PATH"]) or not shutil.which("cc", path=env["PATH"]):
+        sys.exit("cannot take nvcc off the PATH and keep cc on it")
+    return env
+
+
+def losses(env=None):
+    """Trains tiny on the GPU and returns the losses it prints, in order, and
+    the paths of the libraries of NVIDIA it used. A failed run has no
+    losses."""
+    cmd = f"{TRAIN} {TINY} --no-c"
+    print(f"$ {cmd}", flush=True)
+    run = subprocess.run(cmd, shell=True, cwd=WORK, env=env, stdout=subprocess.PIPE, text=True)
+    print(run.stdout, flush=True)
+    # A line has the step, the loss, two dashes for the C step and, for
+    # some steps, the loss on held-out text.
+    rows = [line.split() for line in run.stdout.splitlines()]
+    values = [float(x) for r in rows if r and r[0].isdigit() for x in r[1:] if x != "-"]
+    if run.returncode != 0:
+        print(f"exit code {run.returncode}")
+        values = []
+    return values, [r[1] for r in rows if r and r[0] == "library"]
+
+
+def driver_only():
+    """Compares tiny built with nvcc and without the CUDA toolkit."""
+    want, _ = losses()
+    packages = {"CUDA 12": "nvidia-cublas-cu12"}
+    query = "nvidia-smi --query-gpu=driver_version --format=csv,noheader"
+    driver = subprocess.run(query, shell=True, stdout=subprocess.PIPE, text=True).stdout
+    if int(driver.split(".")[0]) >= 580:
+        packages["CUDA 13"] = "nvidia-cublas>=13,<14"
+    else:
+        print("the driver does not run CUDA 13, so only CUDA 12 is checked")
+    for name, package in packages.items():
+        home = tempfile.mkdtemp()
+        # Kaggle's Python can lack the module that puts pip in the environment.
+        sh(f"python3 -m venv --without-pip {home}")
+        sh(f"python3 -m pip --python {home}/bin/python3 install -q '{package}'")
+        env = {**os.environ, **without_toolkit()}
+        env["PATH"] = f"{home}/bin:{env['PATH']}"
+        # Empty, since sh() adds what the environment of this script has.
+        env["PYTHONPATH"] = ""
+        got, libraries = losses(env)
+        ok = len(got) == len(want) > 0
+        if ok:
+            worst = max(abs(g - w) / abs(w) for g, w in zip(got, want))
+            print(f"{len(got)} losses, the largest difference is {worst:.1e} relative (bound 1e-4)")
+            # A NaN fails each comparison but max() may pass over it.
+            ok = all(abs(g - w) <= 1e-4 * abs(w) for g, w in zip(got, want))
+        if len(libraries) != 2 or not all(path.startswith(f"{home}/") for path in libraries):
+            print(f"expected NVRTC and cuBLAS of {home} and got {libraries}")
+            ok = False
+        print(f"RESULT driver {name}: {'ok' if ok else 'FAILED'}", flush=True)
+        if not ok:
+            failed.append(f"driver {name}")
+        env |= {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
+        run = "-- --test-threads=1 --nocapture"
+        stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
 
 
 def unpack():
@@ -150,6 +221,8 @@ def main():
         sh("python -c 'import torch; print(torch.__version__, torch.cuda.is_available())'", check=False)
         stage("torch 3m", "python bench/torch_gpt.py --device cuda --config 3m")
         stage("torch 124m", "python bench/torch_gpt.py --device cuda --config gpt2-4x64 --steps 12 --warmup 2 --eval-every 10")
+    if "driver" in stages:
+        driver_only()
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
