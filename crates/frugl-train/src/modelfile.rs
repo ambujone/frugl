@@ -11,6 +11,9 @@ use std::path::Path;
 /// What Ollama writes in the place of a message.
 const CONTENT: &str = "{{ .Content }}";
 const SYSTEM: &str = "{{ .System }}";
+/// The same with `$system`, which holds the system message, before the first.
+const FIRST_CONTENT: &str =
+    "{{ if $system }}{{ $system }}\n\n{{ $system = \"\" }}{{ end }}{{ .Content }}";
 
 /// The Modelfile that runs `gguf`, as its `FROM` line names it, with the chat
 /// format of the model whose files are in `dir`. `system` is the system
@@ -64,10 +67,10 @@ pub fn runs_in_ollama(dir: &Path) -> Result<(), String> {
 /// What `template` writes, as a template of Ollama. `first` is what Ollama
 /// puts before it.
 fn go_template(template: &Template, first: &str) -> Result<String, String> {
-    if matches!(template, Template::Gemma3 | Template::Mistral) {
+    if *template == Template::Mistral {
         return Err(
-            "this chat template puts the system message in a message of the user, which frugl \
-             cannot write for Ollama"
+            "this chat template puts the system message in the last message of the user, which \
+             frugl cannot write for Ollama"
                 .into(),
         );
     }
@@ -79,13 +82,26 @@ fn go_template(template: &Template, first: &str) -> Result<String, String> {
         let pieces = template.message(&Message::new(role, CONTENT));
         pieces.into_iter().map(|p| p.0).collect()
     };
+    // Gemma 3 has no turn for the system message. It goes in the first
+    // message of the user.
+    let (begin, user) = match template {
+        Template::Gemma3 => (
+            format!("{{{{ $system := .System }}}}{}", start(None)),
+            message(Role::User).replace(CONTENT, FIRST_CONTENT),
+        ),
+        _ => (
+            format!(
+                "{{{{ if .System }}}}{}{{{{ else }}}}{}{{{{ end }}}}",
+                start(Some(SYSTEM)),
+                start(None)
+            ),
+            message(Role::User),
+        ),
+    };
     Ok(format!(
-        "{{{{ if .System }}}}{}{{{{ else }}}}{}{{{{ end }}}}{{{{ range .Messages }}}}\
-         {{{{ if eq .Role \"user\" }}}}{}{{{{ else if eq .Role \"assistant\" }}}}{}\
+        "{begin}{{{{ range .Messages }}}}\
+         {{{{ if eq .Role \"user\" }}}}{user}{{{{ else if eq .Role \"assistant\" }}}}{}\
          {{{{ end }}}}{{{{ end }}}}{}",
-        start(Some(SYSTEM)),
-        start(None),
-        message(Role::User),
         message(Role::Assistant),
         template.reply()
     ))
@@ -127,6 +143,14 @@ mod tests {
         let bos = "<|begin_of_text|>";
         assert!(!go_template(&llama3, bos).unwrap().contains(bos));
         assert_eq!(go_template(&llama3, "").unwrap().matches(bos).count(), 2);
+        assert_eq!(
+            go_template(&Template::Gemma3, "<bos>").unwrap(),
+            "{{ $system := .System }}{{ range .Messages }}{{ if eq .Role \"user\" }}\
+             <start_of_turn>user\n{{ if $system }}{{ $system }}\n\n{{ $system = \"\" }}{{ end }}\
+             {{ .Content }}<end_of_turn>\n{{ else if eq .Role \"assistant\" }}\
+             <start_of_turn>model\n{{ .Content }}<end_of_turn>\n{{ end }}{{ end }}\
+             <start_of_turn>model\n"
+        );
         assert!(go_template(&Template::Mistral, "").is_err());
         assert!(quoted("a \"\"\" b").is_err());
     }
