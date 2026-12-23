@@ -3772,6 +3772,144 @@ fn a_reward_command_that_is_not_there_is_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A reward command that fails in the middle of a run ends it with an error
+/// and keeps the steps before. The command that the error gives goes on from
+/// there and ends with the model of a run that never failed.
+#[cfg(unix)]
+#[test]
+fn a_reward_that_fails_keeps_the_steps_before() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-reward-fails-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    // A step has 2 groups and each of the evaluations after steps 2 and 4
+    // has 1. While there is a file `fail`, the group with the number in it
+    // gets no rewards.
+    let score = "n=0; bad=$(cat fail 2>/dev/null)\n\
+        while read -r l; do n=$((n + 1)); [ \"$n\" = \"$bad\" ] && { echo oops >&2; exit 3; }\n\
+        echo '{\"rewards\": [1, 0]}'; done\n";
+    std::fs::write(path("score.sh"), score).unwrap();
+    let grpo = |command: &str| {
+        let clauses = format!(
+            "AdamW(lr = 1e-2);\n  reward    \"{command}\";\n  \
+             sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;"
+        );
+        (std::fs::read_to_string(path("export.frugl")).unwrap())
+            .replace(r#"Llama from "model.safetensors""#, "Llama")
+            .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+            .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+            .replace("* batch.mask) / sum", "* batch.adv) / sum")
+            .replace("AdamW(lr = 1e-5);", &clauses)
+            .replace("every 50 on val batches 10", "every 2 on val batches 2")
+    };
+    let (prog, ck, tokenizer) = (path("grpo.frugl"), path("run.ck"), path("tokenizer.json"));
+    std::fs::write(&prog, grpo("sh score.sh")).unwrap();
+    let train = |prog: &str, more: &[&str]| {
+        let out = frugl(&[&["train", prog, "--tokenizer", &tokenizer][..], more].concat());
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    // Checkpoints hold f32, so a run in f32 resumes exactly.
+    for backend in [&["--f32"][..], &["--backend", "c"]] {
+        let options = [backend, &["--save", &ck, "--steps", "5"]].concat();
+        let (code, _, e) = train(&prog, &options);
+        assert_eq!(code, Some(0), "{e}");
+        let whole = std::fs::read(&ck).unwrap();
+        // Group 7 is the second of step 3 and group 10 the evaluation after
+        // step 4, which has trained by then.
+        for (group, step) in [("7", 2), ("10", 4)] {
+            std::fs::write(path("fail"), group).unwrap();
+            let (code, out, e) = train(&prog, &options);
+            assert_eq!(code, Some(1), "{out}{e}");
+            assert!(out.contains(&format!("saved step {step} to ")), "{out}");
+            assert!(
+                e.contains("(exit status: 3). The end of its stderr:\noops\n"),
+                "{e}"
+            );
+            let go_on = e.split_once("To go on from there: frugl ").expect(&e).1;
+            let args: Vec<&str> = go_on.split_whitespace().collect();
+            assert_eq!(args[args.len() - 1], (5 - step).to_string(), "{e}");
+            std::fs::remove_file(path("fail")).unwrap();
+            // The first command would start over and lose the steps.
+            let status = frugl(&["status", &ck]);
+            assert_eq!(status.status.code(), Some(1));
+            let text = String::from_utf8_lossy(&status.stdout);
+            assert!(
+                text.contains(&format!("failed: step {step} of 5")),
+                "{text}"
+            );
+            assert!(!text.contains("run it again"), "{text}");
+            let out = frugl(&args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                whole == std::fs::read(&ck).unwrap(),
+                "{backend:?}, group {group}"
+            );
+        }
+        // Before the first step there is nothing to keep, so the file of an
+        // earlier run stays.
+        std::fs::write(path("fail"), "1").unwrap();
+        let (code, _, e) = train(&prog, &options);
+        assert_eq!(code, Some(1));
+        assert!(!e.contains("is saved in"), "{e}");
+        assert!(whole == std::fs::read(&ck).unwrap());
+        std::fs::write(path("fail"), "7").unwrap();
+        let (_, _, e) = train(&prog, &[backend, &["--steps", "5"]].concat());
+        assert!(
+            e.contains("Nothing was saved. With --save FILE a run keeps"),
+            "{e}"
+        );
+        std::fs::remove_file(path("fail")).unwrap();
+    }
+
+    // The run saves to the last `--save`, and a value can look like an
+    // option. The interpreter in f64 keeps the steps too.
+    std::fs::write(path("fail"), "7").unwrap();
+    let (last, log) = (path("last.ck"), path("log"));
+    let options = ["--prompt", "--steps", "--log", &log, "--steps", "5"];
+    let (code, _, e) = train(
+        &prog,
+        &[&options[..], &["--save", &ck, "--save", &last]].concat(),
+    );
+    assert_eq!(code, Some(1), "{e}");
+    let want = format!(
+        "Step 2 is saved in {last}. To go on from there: frugl train {prog} --tokenizer \
+         {tokenizer} --prompt --steps --save {ck} --save {last} --load {last} --steps 3\n"
+    );
+    assert!(e.ends_with(&want), "{e}");
+    // The command holds in the directory of the run.
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["status", &last])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let e = String::from_utf8(status.stderr).unwrap();
+    assert!(e.contains("To go on from there: cd "), "{e}");
+
+    // After the last step and from a file without optimizer state no run
+    // can go on.
+    std::fs::write(path("fail"), "5").unwrap();
+    let (_, _, e) = train(&prog, &["--steps", "2", "--save", &ck]);
+    assert!(e.ends_with(&format!("Step 2 is saved in {ck}\n")), "{e}");
+    std::fs::write(path("fail"), "7").unwrap();
+    let small = path("small.safetensors");
+    let (_, _, e) = train(&prog, &["--steps", "5", "--save", &small]);
+    assert!(e.ends_with(&format!("Step 2 is saved in {small}\n")), "{e}");
+
+    // A save that fails too does not hide why the rewards did.
+    let moves = score.replace("echo oops", "mv out gone; echo oops");
+    std::fs::write(path("score.sh"), moves).unwrap();
+    std::fs::create_dir(path("out")).unwrap();
+    let (code, _, e) = train(&prog, &["--steps", "5", "--save", &path("out/run.ck")]);
+    assert_eq!(code, Some(1), "{e}");
+    assert!(e.contains("\noops\nThe steps before are lost: "), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The `frugl sample MODEL --prompts FILE` that a tied run offers runs on
 /// that run's own model and prompts, and draws a group of replies to each
 /// prompt for the reward command to score by hand.

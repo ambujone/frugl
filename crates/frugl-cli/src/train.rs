@@ -22,8 +22,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let mut sealed = None;
+    // Where each option starts, since a value can look like an option.
+    let mut starts = Vec::new();
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
+        starts.push(args.len() - rest.len() - 1);
         if o.parse(a, &mut rest)? {
             continue;
         }
@@ -198,7 +201,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let log = log
         .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
         .transpose()?;
+    let ends = starts.iter().skip(1).copied().chain([args.len()]);
+    let same = (starts.iter().zip(ends))
+        .filter(|(at, _)| !["--load", "--steps", "--log"].contains(&args[**at].as_str()))
+        .flat_map(|(at, end)| &args[*at..end])
+        .collect();
     let report = Report {
+        path,
+        same,
         warmup,
         log,
         last_val: std::cell::Cell::new(None),
@@ -337,6 +347,35 @@ fn saved_next(
     }
 }
 
+/// The error of a run of program `path` whose rewards failed with `e` after
+/// step `step` of `last`, with how to go on from the file `save` if the run
+/// has one. `same` are its options without `--load`, `--steps` and `--log`,
+/// whose file another run would write over.
+fn rewards_failed(
+    e: &str,
+    (step, last): (u64, u64),
+    path: &str,
+    save: Option<&Path>,
+    same: &[&String],
+) -> String {
+    let Some(save) = save else {
+        return format!("{e}\nNothing was saved. With --save FILE a run keeps the steps before");
+    };
+    let file = save.display().to_string();
+    let kept = format!("{e}\nStep {step} is saved in {file}");
+    if step == last || save.extension().is_some_and(|e| e == "safetensors") {
+        return kept;
+    }
+    let same: Vec<String> = same.iter().map(|a| shell_arg(a)).collect();
+    format!(
+        "{kept}. To go on from there: frugl train {} {} --load {} --steps {}",
+        shell_arg(path),
+        same.join(" "),
+        shell_arg(&file),
+        last - step
+    )
+}
+
 /// How to repeat a run of program `path` with the options `args` that saved
 /// nothing, so that there is a model.
 fn unsaved_next(path: &str, args: &[String]) -> String {
@@ -391,7 +430,10 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
 }
 
 /// What a run reports besides the losses it prints.
-struct Report {
+struct Report<'a> {
+    /// The program, and the options for a run that goes on from this one.
+    path: &'a str,
+    same: Vec<&'a String>,
     /// The steps before those whose time it prints on its own.
     warmup: u64,
     /// The file of `--log`, which gets a JSON line for each step.
@@ -400,7 +442,7 @@ struct Report {
     last_val: std::cell::Cell<Option<(u64, f64)>>,
 }
 
-impl Report {
+impl Report<'_> {
     /// Writes the line of a step that ended after `time`. A log that
     /// cannot be written does not end the run.
     fn log(&self, l: &frugl_train::Log, time: Duration) {
@@ -715,7 +757,16 @@ fn train_with(
                 .is_some_and(|e| last.is_multiple_of(e.every))
     };
     let sample = |last: u64| s.tokens > 0 && !sampled(last);
-    let (times, wall, sampled, last) = match (engine, &compiled) {
+    let end = last;
+    let file = save.as_ref().map(|s| s.path);
+    // The error of the rewards is why the run saves here.
+    let saved = |r: Result<(), String>, failed: &Option<String>| {
+        r.map_err(|e| match failed {
+            Some(f) => format!("{f}\nThe steps before are lost: {e}"),
+            None => e,
+        })
+    };
+    let (times, wall, sampled, last, failed) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
@@ -727,31 +778,39 @@ fn train_with(
             };
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
-                save.native(&mut run, last)?;
+                saved(save.native(&mut run, last), &run.failed)?;
                 status::saved();
             }
-            let text = sample(last).then(|| run.sample(s)).transpose()?;
-            (run.times, run.wall, text, last)
+            let text = (sample(last) && run.failed.is_none())
+                .then(|| run.sample(s))
+                .transpose()?;
+            (run.times, run.wall, text, last, run.failed)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
+                let ck = t.checkpoint(run.env.clone(), last)?;
+                saved(save.checkpoint(t, ck), &run.failed)?;
                 status::saved();
             }
-            let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, text, last)
+            let text = (sample(last) && run.failed.is_none())
+                .then(|| t.sample(&run.env, s))
+                .transpose()?;
+            (run.times, wall, text, last, run.failed)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
+                let ck = t.checkpoint(run.env.clone(), last)?;
+                saved(save.checkpoint(t, ck), &run.failed)?;
                 status::saved();
             }
-            let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, text, last)
+            let text = (sample(last) && run.failed.is_none())
+                .then(|| t.sample(&run.env, s))
+                .transpose()?;
+            (run.times, wall, text, last, run.failed)
         }
     };
     for line in speed_lines(&times, (&tokens.take(), read), report.warmup, wall) {
@@ -786,7 +845,13 @@ fn train_with(
             }
         }
     }
-    Ok(())
+    match failed {
+        Some(e) => {
+            let steps = (last, end);
+            Err(rewards_failed(&e, steps, report.path, file, &report.same))
+        }
+        None => Ok(()),
+    }
 }
 
 /// The lines that give the time of a run and, after `warmup` steps, that of

@@ -1277,10 +1277,11 @@ impl Trainer {
             }
         }
         let wall = Instant::now();
-        let (losses, times) = self.train(&mut engine, &o, done, log)?;
+        let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
         Ok(NativeRun {
             losses,
             times,
+            failed,
             wall: wall.elapsed(),
             engine,
         })
@@ -2797,6 +2798,8 @@ pub struct NativeRun<'a> {
     pub losses: Vec<f64>,
     /// Time spent in each training step, without evaluation.
     pub times: Vec<Duration>,
+    /// Why the rewards of a GRPO run failed, as in [`Run`].
+    pub failed: Option<String>,
     /// Time spent in all steps with evaluation and sampling, but without
     /// loading the params.
     pub wall: Duration,
@@ -2810,6 +2813,7 @@ impl NativeRun<'_> {
         let NativeRun {
             losses,
             times,
+            failed,
             engine,
             ..
         } = self;
@@ -2826,7 +2830,12 @@ impl NativeRun<'_> {
         let Ok(env) = Env::try_from_fn(&t.step, |_, ty, _| {
             Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
         });
-        Run { losses, env, times }
+        Run {
+            losses,
+            env,
+            times,
+            failed,
+        }
     }
 
     /// Generates text with the trained params where the step left them,

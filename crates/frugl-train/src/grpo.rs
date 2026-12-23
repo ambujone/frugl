@@ -12,7 +12,7 @@ use crate::reward::Reward;
 use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
 };
-use frugl_front::Grpo;
+use frugl_front::{Eval, Grpo};
 use std::time::{Duration, Instant};
 
 /// How long the reward command may take to score one group.
@@ -38,7 +38,9 @@ pub struct GrpoLog {
 impl Trainer {
     /// Trains with GRPO as `g` sets it: each optimizer step draws a group
     /// of replies to each of `accumulate` prompts of the first data
-    /// source and runs the step on each group.
+    /// source and runs the step on each group. If the rewards fail after
+    /// a step, the run ends there and keeps the steps before, and the error
+    /// comes with the losses and times.
     pub(crate) fn train_grpo(
         &self,
         engine: &mut impl Engine,
@@ -46,7 +48,7 @@ impl Trainer {
         done: u64,
         g: &Grpo,
         log: &mut impl FnMut(&Log),
-    ) -> Result<(Vec<f64>, Vec<Duration>), String> {
+    ) -> Result<crate::Steps, String> {
         let prompts = self.prompts(&self.sources[0].1)?;
         let b = self.shape[0];
         if g.group as usize != b {
@@ -62,39 +64,35 @@ impl Trainer {
             rng.next_u64();
         }
         let (mut losses, mut times) = (Vec::new(), Vec::new());
-        if o.eval_first && done == 0 {
-            self.log_eval(engine, &mut reward, g, (0, f64::NAN, 0), None, log)?;
+        if let Some(e) = self.eval.as_ref().filter(|_| o.eval_first && done == 0) {
+            log(&Log {
+                step: 0,
+                loss: f64::NAN,
+                tokens: 0,
+                val: Some(self.eval_reward(engine, &mut reward, g, e)?),
+                sample: None,
+                grpo: None,
+            });
         }
+        let mut failed = None;
         for k in done + 1..=done + o.steps {
             let picks: Vec<usize> = (0..self.accumulate)
                 .map(|_| rng.below(prompts.prompts.len()))
                 .collect();
-            let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
-                .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(o.seed, k, i * b + r))))
-                .collect();
-            let replies = self.draw(engine, prompts, g, &draws)?;
-            let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
-            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut batches = Vec::with_capacity(self.accumulate);
-            for (&q, group) in picks.iter().zip(replies.chunks(b)) {
-                let rewards = self.score(&mut reward, prompts, q, group)?;
-                sum += rewards.iter().sum::<f64>();
-                length += group.iter().map(reply_len).sum::<usize>();
-                low = rewards.iter().copied().fold(low, f64::min);
-                high = rewards.iter().copied().fold(high, f64::max);
-                let adv = advantages(&rewards);
-                // The group agreed on one reward, so any of them is it.
-                if adv.is_none() {
-                    tied.extend(rewards.first().copied());
-                }
-                let adv = adv.as_deref();
-                let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv);
-                batches.push(Inputs::Tokens(batch));
-            }
+            // Nothing trains before every group has its rewards, so without
+            // them the params are those of the step before.
+            let (batches, grpo) =
+                match self.scored_groups(engine, &mut reward, g, prompts, &picks, (o.seed, k)) {
+                    Ok(scored) => scored,
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                };
             // Without a gradient the optimizer would still move the params
             // by its momentum and weight decay. The loss is 0, or NaN in a run
             // that has diverged, which the log has to show.
-            let (loss, time, tokens) = match ties_skip && tied.len() == self.accumulate {
+            let (loss, time, tokens) = match ties_skip && grpo.tied.len() == self.accumulate {
                 true => (engine.eval(&batches)?, Duration::ZERO, 0),
                 false => {
                     let start = Instant::now();
@@ -104,31 +102,74 @@ impl Trainer {
             };
             times.push(time);
             losses.push(loss);
-            let n = replies.len() as f64;
-            let grpo = GrpoLog {
-                reward: sum / n,
-                tied,
-                range: (low, high),
-                length: length as f64 / n,
-            };
-            match &self.eval {
-                Some(e) if k.is_multiple_of(e.every) => {
-                    self.log_eval(engine, &mut reward, g, (k, loss, tokens), Some(grpo), log)?
+            let mut val = None;
+            if let Some(e) = self.eval.as_ref().filter(|e| k.is_multiple_of(e.every)) {
+                match self.eval_reward(engine, &mut reward, g, e) {
+                    Ok(v) => val = Some(v),
+                    Err(e) => failed = Some(e),
                 }
-                _ => log(&Log {
-                    step: k,
-                    loss,
-                    tokens,
-                    val: None,
-                    sample: None,
-                    grpo: Some(grpo),
-                }),
             }
-            if o.stopped() {
+            log(&Log {
+                step: k,
+                loss,
+                tokens,
+                val,
+                sample: None,
+                grpo: Some(grpo),
+            });
+            if failed.is_some() || o.stopped() {
                 break;
             }
         }
-        Ok((losses, times))
+        match failed {
+            Some(e) if losses.is_empty() => Err(e),
+            failed => Ok((losses, times, failed)),
+        }
+    }
+
+    /// Draws a group of replies to each prompt of `picks` for step `k` of a
+    /// run with `seed` and scores them. Returns the batch of each group and
+    /// the log of the step.
+    fn scored_groups(
+        &self,
+        engine: &mut impl Engine,
+        reward: &mut Reward,
+        g: &Grpo,
+        prompts: &Prompts,
+        picks: &[usize],
+        (seed, k): (u64, u64),
+    ) -> Result<(Vec<Inputs>, GrpoLog), String> {
+        let b = self.shape[0];
+        let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
+            .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(seed, k, i * b + r))))
+            .collect();
+        let replies = self.draw(engine, prompts, g, &draws)?;
+        let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut batches = Vec::with_capacity(picks.len());
+        for (&q, group) in picks.iter().zip(replies.chunks(b)) {
+            let rewards = self.score(reward, prompts, q, group)?;
+            sum += rewards.iter().sum::<f64>();
+            length += group.iter().map(reply_len).sum::<usize>();
+            low = rewards.iter().copied().fold(low, f64::min);
+            high = rewards.iter().copied().fold(high, f64::max);
+            let adv = advantages(&rewards);
+            // The group agreed on one reward, so any of them is it.
+            if adv.is_none() {
+                tied.extend(rewards.first().copied());
+            }
+            let adv = adv.as_deref();
+            let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv);
+            batches.push(Inputs::Tokens(batch));
+        }
+        let n = replies.len() as f64;
+        let grpo = GrpoLog {
+            reward: sum / n,
+            tied,
+            range: (low, high),
+            length: length as f64 / n,
+        };
+        Ok((batches, grpo))
     }
 
     /// Whether the loss is 0 and has no gradient when every group ties: each
@@ -199,23 +240,16 @@ impl Trainer {
         Ok(scores.rewards)
     }
 
-    /// Evaluates after step `k` if the run has an `eval` clause, and logs
-    /// the step with its `loss`, the `tokens` it read and its `grpo` log. The
-    /// evaluation is the mean reward of a group of replies to each of
+    /// The evaluation `e`: the mean reward of a group of replies to each of
     /// `batches` prompts spread evenly over its source, drawn with the same
     /// seeds each time.
-    fn log_eval(
+    fn eval_reward(
         &self,
         engine: &mut impl Engine,
         reward: &mut Reward,
         g: &Grpo,
-        (k, loss, tokens): (u64, f64, usize),
-        grpo: Option<GrpoLog>,
-        log: &mut impl FnMut(&Log),
-    ) -> Result<(), String> {
-        let Some(e) = &self.eval else {
-            return Ok(());
-        };
+        e: &Eval,
+    ) -> Result<f64, String> {
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let prompts = self.prompts(source)?;
         let b = self.shape[0];
@@ -229,15 +263,7 @@ impl Trainer {
         for (&q, group) in picks.iter().zip(replies.chunks(b)) {
             sum += self.score(reward, prompts, q, group)?.iter().sum::<f64>();
         }
-        log(&Log {
-            step: k,
-            loss,
-            tokens,
-            val: Some(sum / replies.len() as f64),
-            sample: None,
-            grpo,
-        });
-        Ok(())
+        Ok(sum / replies.len() as f64)
     }
 }
 
