@@ -1,7 +1,7 @@
 //! Fitting a training step into a budget: updates moved up, outputs that
 //! take over the memory of dying inputs and recomputation.
 
-use frugl_autodiff::{Optimizer, build_step};
+use frugl_autodiff::{Optimizer, StepOptions, Template, build_step, build_template_step_with};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{
@@ -10,10 +10,40 @@ use frugl_plan::{
 };
 use frugl_sched::{BufKind, Kernel, KernelBody, KernelProgram, Target, schedule};
 use std::borrow::Cow;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn step(src: &str) -> Graph {
     let m = frugl_front::compile(src).unwrap();
     frugl_autodiff::build_template_step(&m.graph, "loss", &m.step.unwrap().graph)
+        .unwrap()
+        .graph
+}
+
+/// The training step of an example, with its frozen params and the
+/// optimizers of its groups.
+fn example_step(src: &str) -> Graph {
+    let m = frugl_front::compile(src).unwrap();
+    let (opt, train) = (m.step.unwrap(), m.train.unwrap());
+    let groups: Vec<_> = (opt.groups.iter())
+        .map(|g| {
+            let template = match &g.at[..] {
+                [] => Template::Each(&g.graph),
+                steps => Template::At {
+                    name: &g.optimizer,
+                    steps,
+                },
+            };
+            (&g.params[..], template)
+        })
+        .collect();
+    let options = StepOptions {
+        frozen: train.frozen,
+        clip_grad_norm: train.clip_grad_norm,
+        accumulate: train.accumulate,
+    };
+    let each = Template::Each(&opt.graph);
+    build_template_step_with(&m.graph, "loss", each, &groups, &options)
         .unwrap()
         .graph
 }
@@ -923,4 +953,51 @@ fn flops_that_do_not_fit_in_64_bits_are_the_most_that_do() {
     .unwrap();
     let f = fit(&g, None, Allow::default()).unwrap();
     assert_eq!((f.flops, f.total_bytes()), (u64::MAX, 3 << 46));
+}
+
+/// Every example plans on each target, without a budget and with one that
+/// makes it recompute. [`prepare`] verifies each plan that the search tries.
+#[test]
+fn every_example_has_a_plan_that_verifies() {
+    let mut left = vec![PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples"
+    ))];
+    let mut graphs = Vec::new();
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            left.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        let read = || std::fs::read_to_string(&path).unwrap();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("fgir") => graphs.push((path.clone(), text::parse(&read()).unwrap())),
+            Some("frugl") => graphs.push((path.clone(), example_step(&read()))),
+            _ => {}
+        }
+    }
+    assert!(graphs.len() > 20, "{} examples", graphs.len());
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            s.spawn(|| {
+                while let Some((path, g)) = graphs.get(next.fetch_add(1, Relaxed)) {
+                    let half = Target::CudaF16 { least: 1 };
+                    for target in [Target::Cpu, Target::Gpu, Target::Cuda, half] {
+                        let whole = match fit_for(g, None, Allow::default(), target) {
+                            Ok(whole) => whole,
+                            // Only the CPU and CUDA have a conv2d.
+                            Err(FitError::Schedule(_)) if target == Target::Gpu => continue,
+                            Err(e) => panic!("{} for {target:?}: {e}", path.display()),
+                        };
+                        let budget = Some(whole.total_bytes() * 7 / 10);
+                        match fit_for(g, budget, Allow::default(), target) {
+                            Ok(_) | Err(FitError::TooBig { .. }) => {}
+                            Err(e) => panic!("{} for {target:?}: {e}", path.display()),
+                        }
+                    }
+                }
+            });
+        }
+    });
 }

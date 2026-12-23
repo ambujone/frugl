@@ -267,7 +267,10 @@ fn compile(g: &Graph, build: Build) -> Result<(Graph, KernelProgram, Layout), Fa
         Build::Plain => match schedule(g) {
             Ok(p) => {
                 let layout = Layout::no_reuse(&p);
-                Ok((g.clone(), p, layout))
+                match frugl_plan::verify(&p, &layout) {
+                    Ok(()) => Ok((g.clone(), p, layout)),
+                    Err(e) => fail("verify", e.0),
+                }
             }
             Err(e) => fail("schedule", e),
         },
