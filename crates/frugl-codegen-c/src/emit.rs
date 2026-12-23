@@ -194,6 +194,65 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// The loop of `l` whose iterations the thread pool splits and how many
+    /// it has: the first independent outer loop with more than one. The
+    /// model that reads a prompt has one row, so its first loop has one
+    /// iteration. The tokens of that row are then split: they are the next
+    /// outer loop, or an inner loop of a kernel with one pass and no
+    /// reduction if no iteration reads what another one stores. The last
+    /// inner loop is never split: compilers vectorize it only with the
+    /// bounds it has without threads. A nest that computes several outputs
+    /// at the same time is the one with joined loops and the pool splits
+    /// its blocks of outputs.
+    fn split_loop(&self, l: &LoopNest) -> Option<(usize, usize)> {
+        // The loops as `loop_nest` writes them.
+        let joined = abreast(l).map(|_| joined(l));
+        let l = joined.as_ref().unwrap_or(l);
+        let independent = l.outer.len().saturating_sub(l.ordered);
+        if let Some(k) = l.outer[..independent].iter().position(|&n| n > 1) {
+            // A block of the last loop is as many outputs as it computes
+            // at once.
+            let block = abreast(l).filter(|_| k + 1 == l.outer.len());
+            let rows = l.outer[k] / block.unwrap_or(1);
+            // A put may store one element on several iterations of its
+            // axis, and the last one has to win. A later loop is split
+            // only if every such store moves with it.
+            let moves =
+                |s: &frugl_sched::Store| s.access.index.is_none() || s.access.strides[k] != 0;
+            let apart = k == 0 || l.passes.iter().all(|p| p.stores.iter().all(moves));
+            return (l.parallel && apart && rows > 1).then_some((k, rows));
+        }
+        let [pass] = &l.passes[..] else { return None };
+        let k = (pass.inner.iter().position(|&n| n > 1)).filter(|k| k + 1 < pass.inner.len())?;
+        let addr: Vec<u64> = (0..self.p.buffers.len())
+            .map(|b| self.addr(BufferId(b as u32)))
+            .collect();
+        let alone = l.outer.iter().all(|&n| n == 1) && pass.reductions.is_empty();
+        (alone && self.p.splits(&addr, l, false)).then_some((l.outer.len() + k, pass.inner[k]))
+    }
+
+    /// The number of rows of `k` to split over the thread pool, if it has
+    /// enough work: the iterations of the loop of [`Model::split_loop`] in a
+    /// loop kernel, or the batches of a GEMM.
+    fn parallel_rows(&self, k: &Kernel) -> Option<usize> {
+        match &k.body {
+            KernelBody::Loop(l) => {
+                let work = l.outer.iter().product::<usize>()
+                    * l.passes
+                        .iter()
+                        .map(|p| p.inner.iter().product::<usize>())
+                        .sum::<usize>();
+                let (_, rows) = self.split_loop(l)?;
+                (work >= PARALLEL_MIN_WORK).then_some(rows)
+            }
+            KernelBody::Gemm(g) => {
+                (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch)
+            }
+            // It splits its own work.
+            KernelBody::Conv(_) => None,
+        }
+    }
+
     /// Parameter names of the typed step function, one per input then one
     /// per scalar.
     fn arg_names(&self) -> Vec<String> {
@@ -389,7 +448,7 @@ impl<'a> Model<'a> {
         };
         let pool = kernels.iter().any(|&(i, ..)| {
             let k = &self.p.kernels[i];
-            parallel_rows(k).is_some()
+            self.parallel_rows(k).is_some()
                 || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
                 || matches!(&k.body, KernelBody::Conv(c) if c.work() >= PARALLEL_MIN_FLOPS)
         });
@@ -608,7 +667,7 @@ impl<'a> Model<'a> {
     fn kernel(&self, k: &Kernel) -> (String, Vec<u64>) {
         let (mut c, mut at) = (String::new(), Offsets::default());
         let w = &mut c;
-        let rows = parallel_rows(k);
+        let rows = self.parallel_rows(k);
         // What the function that `frugl_parallel` runs starts with.
         let job = "    const frugl_rows_job *j_ = (const frugl_rows_job *)J_;\n    uint8_t *A_ = j_->A_;\n    const ptrdiff_t *o_ = j_->o_;";
         let rows_fn = format!(
@@ -839,9 +898,9 @@ impl<'a> Model<'a> {
     }
 
     /// The loops of a loop kernel, as the body of a function that gets the
-    /// kernel's buffers as parameters. With `rows`, the first outer loop
-    /// runs from the parameter `lo` to `hi`. Index errors go to the
-    /// parameter `status`.
+    /// kernel's buffers as parameters. With `rows`, the loop of
+    /// [`Model::split_loop`] runs from the parameter `lo` to `hi`. Index
+    /// errors go to the parameter `status`.
     fn loop_nest(&self, at: &mut Offsets, l: &LoopNest, rows: bool) -> Loops {
         let joined = abreast(l).map(|_| joined(l));
         let l = joined.as_ref().unwrap_or(l);
@@ -935,16 +994,18 @@ impl<'a> Model<'a> {
         let mut depth = 1;
         let ind = |d: usize| "    ".repeat(d);
         let abreast = abreast(l);
+        let split = self.split_loop(l).filter(|_| rows).map(|(k, _)| k);
+        let bounds = |k: usize, n: usize| match split == Some(k) {
+            true => ("lo".to_string(), "hi".to_string()),
+            false => ("0".to_string(), n.to_string()),
+        };
         for (k, &d) in l.outer.iter().enumerate() {
-            let (lo, hi) = if rows && k == 0 {
-                ("lo".to_string(), "hi".to_string())
-            } else {
-                ("0".to_string(), d.to_string())
-            };
+            let (lo, hi) = bounds(k, d);
             if let Some(n) = abreast.filter(|_| k + 1 == l.outer.len()) {
-                let (lo, hi) = match (rows && k == 0, lo.as_str()) {
-                    (true, _) => (format!("lo * {n}"), format!("hi * {n}")),
-                    _ => (lo, hi),
+                // The pool splits blocks of `n` outputs.
+                let (lo, hi) = match split == Some(k) {
+                    true => (format!("lo * {n}"), format!("hi * {n}")),
+                    false => (lo, hi),
                 };
                 writeln!(
                     w,
@@ -1072,9 +1133,10 @@ impl<'a> Model<'a> {
                     d += 2;
                     continue;
                 }
+                let (lo, hi) = bounds(k, n);
                 writeln!(
                     w,
-                    "{}for (ptrdiff_t i{k} = 0; i{k} < {n}; i{k}++) {{",
+                    "{}for (ptrdiff_t i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
                     ind(d)
                 )
                 .unwrap();
@@ -1494,9 +1556,6 @@ fn parts(functions: &[(usize, usize)], count: usize, split: Option<usize>) -> Ve
     starts.windows(2).map(|s| s[0]..s[1]).collect()
 }
 
-/// The number of rows of `k` to split over the thread pool, if it has enough
-/// work: the first outer iterations of a loop kernel whose outer iterations
-/// are independent, or the batches of a GEMM.
 /// True if loop nest `l` loads or stores at a runtime index, which it
 /// checks and reports in the step status.
 fn indexed(l: &LoopNest) -> bool {
@@ -1506,27 +1565,6 @@ fn indexed(l: &LoopNest) -> bool {
             .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
             || p.stores.iter().any(|st| st.access.index.is_some())
     })
-}
-
-fn parallel_rows(k: &Kernel) -> Option<usize> {
-    match &k.body {
-        KernelBody::Loop(l) => {
-            let mut rows = *l.outer.first()?;
-            let work = l.outer.iter().product::<usize>()
-                * l.passes
-                    .iter()
-                    .map(|p| p.inner.iter().product::<usize>())
-                    .sum::<usize>();
-            if l.outer.len() == 1 {
-                // A block of rows is as many outputs as it computes at once.
-                rows /= abreast(l).unwrap_or(1);
-            }
-            (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
-        }
-        KernelBody::Gemm(g) => (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch),
-        // It splits its own work.
-        KernelBody::Conv(_) => None,
-    }
 }
 
 /// Whether `g` is a single GEMM, not a batch of them, with enough work to

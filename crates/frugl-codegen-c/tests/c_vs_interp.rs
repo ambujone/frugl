@@ -1602,6 +1602,110 @@ fn thread_count_does_not_change_results() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A model of one row, as the one that reads a prompt, splits the tokens of
+/// its row over the pool: the first loop of its kernels has one iteration.
+/// It gives the interpreter's values, and the same bytes with 1 to 4
+/// threads as a build without threads.
+#[test]
+fn one_row_splits_its_tokens_over_the_pool() {
+    one_row(
+        "one_row",
+        include_str!("graphs/one_row.fgir"),
+        |c, kernels| {
+            let split = "for (ptrdiff_t i1 = lo; i1 < hi; i1++)";
+            assert_eq!(c.matches(split).count(), kernels);
+            assert_eq!(c.matches(", 200);\n").count(), kernels);
+            assert!(!c.contains("i0 = lo"));
+        },
+    );
+}
+
+/// The same for sums that run 8 outputs at the same time over the joined
+/// loops of the heads and the tokens: the pool splits that loop of 256 in
+/// 32 blocks of outputs.
+#[test]
+fn one_row_splits_its_blocks_of_sums_over_the_pool() {
+    let src = include_str!("graphs/one_row_sums.fgir");
+    one_row("one_row_sums", src, |c, _| {
+        let split = "for (ptrdiff_t o1 = lo * 8; o1 < hi * 8; o1 += 8)";
+        assert_eq!(c.matches(split).count(), 1, "{c}");
+        assert_eq!(c.matches(", 32);\n").count(), 1);
+        assert!(!c.contains("i0 = lo"));
+    });
+}
+
+/// A put of one row whose iterations along its axis store the same element
+/// runs them in order on one thread.
+#[test]
+fn one_row_keeps_a_put_along_its_axis_in_order() {
+    let src = include_str!("graphs/one_row_put.fgir");
+    one_row("one_row_put", src, |c, kernels| {
+        // The kernels before the put split their tokens.
+        let split = "for (ptrdiff_t i1 = lo; i1 < hi; i1++)";
+        assert_eq!(c.matches(split).count(), kernels - 1, "{c}");
+        assert!(!c.contains("i0 = lo"));
+    });
+}
+
+/// Checks the C of the one-row graph `src` with `splits`, which gets the
+/// text and the number of kernels, then the values and the thread counts.
+fn one_row(name: &'static str, src: &'static str, splits: impl Fn(&str, usize)) {
+    let case = Case {
+        name,
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let g = text::parse(src).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let model = format!("{name}_pool");
+    let opts = Options {
+        name: model.clone(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let file = format!("{model}.c");
+    splits(
+        &files.iter().find(|f| f.0 == file).unwrap().1,
+        p.kernels.len(),
+    );
+    check(case);
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{model}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("feed.bin"), random_feed(&g, 1, 1, &[])).unwrap();
+    let _slot = slot();
+    let main = format!("{model}_main.c");
+    let sources = [file.as_str(), main.as_str()];
+    build_model(
+        &dir,
+        &["-DFRUGL_NO_THREADS"],
+        &sources,
+        "serial",
+        &GemmLib::Portable,
+    );
+    build_model(&dir, &[], &sources, "pool", &GemmLib::Portable);
+    let serial = dump_of(&dir, "serial", 1, None);
+    for threads in 1..=4 {
+        assert!(
+            dump_of(&dir, "pool", 1, Some(threads)) == serial,
+            "{threads} threads give different results than a build without threads"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A softmax and a loss compute their exponentials FRUGL_CHUNK at a time
 /// and then add them up in order. Their maximum is that of FRUGL_CHUNK
 /// maximums. So a build with chunks, as for a processor whose SIMD has an

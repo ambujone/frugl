@@ -1,0 +1,13 @@
+// A put of one row that stores the same element on every iteration of
+// its axis: each of the 200 values of a column goes to place 3. The last
+// one has to win, so the pool must not split that loop.
+input b: f32[1,200,300]
+input c: f32[1,200,300]
+
+%b = input(b) : f32[1,200,300]
+%c = input(c) : f32[1,200,300]
+%three = const(3.0) : f32[1,200,300]
+%at = cast(%three) : i32[1,200,300]
+%p = put_along_axis(%b, %at, %c, axis=1) : f32[1,200,300] loc("put/same")
+
+output p = %p
