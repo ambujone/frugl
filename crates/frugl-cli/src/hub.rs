@@ -38,6 +38,9 @@ pub enum Need {
     Config,
     /// Everything that `frugl chat` and `frugl serve` read.
     Model,
+    /// The weights and the tokenizer that `frugl score --choices` reads,
+    /// also of a base model without a chat template.
+    Text,
 }
 
 /// Why a model did not come from Hugging Face, with the message of the
@@ -116,7 +119,7 @@ pub fn local_checked(
     };
     match need {
         Need::Config => utf8(dir.join("config.json")),
-        Need::Model => utf8(dir),
+        Need::Model | Need::Text => utf8(dir),
     }
 }
 
@@ -137,7 +140,7 @@ fn kept(cache: &Path, id: &str, need: Need) -> Option<PathBuf> {
     if complete(&dir, need) {
         return Some(dir);
     }
-    hf_home().and_then(|h| hf_snapshot(&hf_hub(h), id))
+    hf_home().and_then(|h| hf_snapshot(&hf_hub(h), id, need))
 }
 
 /// The directory of model `id` if all its files are on this computer.
@@ -211,7 +214,7 @@ fn hf_hub(home: PathBuf) -> PathBuf {
 /// with every file of the model that frugl reads: that of the commit the
 /// library last downloaded from the main branch, or another. The library
 /// gives a file its name only when it is whole.
-fn hf_snapshot(hub: &Path, id: &str) -> Option<PathBuf> {
+fn hf_snapshot(hub: &Path, id: &str, need: Need) -> Option<PathBuf> {
     let repo = hub.join(format!("models--{}", id.replace('/', "--")));
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo.join("snapshots"))
         .ok()?
@@ -228,7 +231,11 @@ fn hf_snapshot(hub: &Path, id: &str) -> Option<PathBuf> {
     }
     // config.json alone does not show whether the weights are split, so
     // even frugl new uses only a whole model from there.
-    dirs.into_iter().find(|d| complete(d, Need::Model))
+    let need = match need {
+        Need::Text => Need::Text,
+        _ => Need::Model,
+    };
+    dirs.into_iter().find(|d| complete(d, need))
 }
 
 /// The directory of model `id` in the cache directory `cache`.
@@ -254,7 +261,7 @@ fn complete(dir: &Path, need: Need) -> bool {
     };
     (has(WEIGHTS) || split() == Some(true))
         && has("tokenizer.json")
-        && (has("tokenizer_config.json") || has("chat_template.jinja"))
+        && (need == Need::Text || has("tokenizer_config.json") || has("chat_template.jinja"))
 }
 
 /// Downloads the files of model `id` that `need` reads to `dir`, skipping
@@ -276,7 +283,7 @@ fn fetch(
     }
     match need {
         Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
-        Need::Model => eprintln!(
+        Need::Model | Need::Text => eprintln!(
             "Downloading {id} to {}. If it stops, run the same command again to resume.",
             dir.display()
         ),
@@ -287,7 +294,7 @@ fn fetch(
     if need == Need::Config {
         return Ok(());
     }
-    check(id, dir, split)?;
+    check(id, dir, split, need)?;
     fits()?;
     for f in &weights(id, &repo, split, dir)? {
         hub.download(id, &repo, f, dir)?;
@@ -328,8 +335,8 @@ fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
 }
 
 /// Refuses the model in `dir` before its weights download if frugl cannot
-/// run it or does not know its chat template.
-fn check(id: &str, dir: &Path, split: bool) -> Result<(), String> {
+/// run it or, for `Need::Model`, does not know its chat template.
+fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
     let config = dir.join("config.json");
     let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
     let new = frugl_train::NewOptions {
@@ -343,6 +350,9 @@ fn check(id: &str, dir: &Path, split: bool) -> Result<(), String> {
     frugl_train::hf_program(&bytes, &new).map_err(|e| format!("{}: {e}", config.display()))?;
     let path = dir.join("tokenizer.json");
     let tk = frugl_train::Tokenizer::read(&path)?;
+    if need == Need::Text {
+        return Ok(());
+    }
     frugl_train::Template::find(&path, &tk)
         .map(|_| ())
         .map_err(|e| format!("{id}: {e}"))
@@ -463,12 +473,15 @@ fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), 
     }
     let split = has(INDEX) && !has(WEIGHTS);
     let mut files = Vec::new();
-    if need == Need::Model {
+    if need != Need::Config {
         let missing = if !has(WEIGHTS) && !split {
             Some("model.safetensors, so it has no weights that frugl reads")
         } else if !has("tokenizer.json") {
             Some("tokenizer.json")
-        } else if !has("tokenizer_config.json") && !has("chat_template.jinja") {
+        } else if need == Need::Model
+            && !has("tokenizer_config.json")
+            && !has("chat_template.jinja")
+        {
             Some("tokenizer_config.json or chat_template.jinja, so its chat template is unknown")
         } else {
             None
@@ -1045,6 +1058,8 @@ mod tests {
             "o/m has no tokenizer_config.json or chat_template.jinja, so its chat template \
              is unknown"
         );
+        let text = plan("o/m", &answer(&base), Need::Text).unwrap();
+        assert_eq!(text, (vec!["tokenizer.json", "config.json"], false));
         // frugl new reads only the config.
         assert!(plan("o/m", &answer(&bin), Need::Config).is_ok());
     }
@@ -1091,6 +1106,8 @@ mod tests {
         assert!(complete(&dir, Need::Model));
         std::fs::remove_file(dir.join("chat_template.jinja")).unwrap();
         assert!(!complete(&dir, Need::Model));
+        // A base model has all that a score of choices reads.
+        assert!(complete(&dir, Need::Text));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1098,7 +1115,7 @@ mod tests {
     fn hugging_face_snapshots_are_used_when_whole() {
         let hub = std::env::temp_dir().join(format!("frugl-hub-hf-{}", std::process::id()));
         let repo = hub.join("models--o--m");
-        assert_eq!(hf_snapshot(&hub, "o/m"), None);
+        assert_eq!(hf_snapshot(&hub, "o/m", Need::Model), None);
         let whole = |d: &str| {
             let d = repo.join("snapshots").join(d);
             std::fs::create_dir_all(&d).unwrap();
@@ -1119,13 +1136,13 @@ mod tests {
         let part = repo.join("snapshots/ccc");
         std::fs::create_dir_all(&part).unwrap();
         std::fs::write(part.join("config.json"), "{}").unwrap();
-        assert_eq!(hf_snapshot(&hub, "o/m"), Some(old.clone()));
+        assert_eq!(hf_snapshot(&hub, "o/m", Need::Model), Some(old.clone()));
         std::fs::create_dir_all(repo.join("refs")).unwrap();
         std::fs::write(repo.join("refs/main"), "bbb\n").unwrap();
-        assert_eq!(hf_snapshot(&hub, "o/m"), Some(main.clone()));
+        assert_eq!(hf_snapshot(&hub, "o/m", Need::Model), Some(main.clone()));
         std::fs::write(repo.join("refs/main"), "ccc\n").unwrap();
-        assert_eq!(hf_snapshot(&hub, "o/m"), Some(old));
-        assert_eq!(hf_snapshot(&hub, "o/other"), None);
+        assert_eq!(hf_snapshot(&hub, "o/m", Need::Model), Some(old));
+        assert_eq!(hf_snapshot(&hub, "o/other", Need::Model), None);
         std::fs::remove_dir_all(&hub).unwrap();
     }
 

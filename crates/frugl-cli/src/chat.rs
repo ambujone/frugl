@@ -250,7 +250,8 @@ impl ChatModel {
                     "model.safetensors",
                 ),
                 (o.tokenizer.is_some() || file.exists(), "tokenizer.json"),
-                (template, "tokenizer_config.json"),
+                // A score of choices reads no conversations.
+                (template || cmd == "score", "tokenizer_config.json"),
             ]
             .iter()
             .filter_map(|&(found, f)| (!found).then_some(f))
