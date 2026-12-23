@@ -119,7 +119,7 @@ fn input(g: &Graph, n: NodeId) -> Option<&str> {
 }
 
 /// The graph of program `src` with another batch and context and with two
-/// layers, as far as constants hold them.
+/// layers, as far as constants hold them. Sizes that an `if` reads stay.
 fn resized(src: &str, size: [i64; 2]) -> Option<Graph> {
     let prog = parse(src).ok()?;
     let mut conds = Vec::new();
@@ -135,11 +135,22 @@ fn resized(src: &str, size: [i64; 2]) -> Option<Graph> {
         let text = src
             .get(e.span.lo as usize..e.span.hi as usize)
             .unwrap_or("");
+        let start = text.as_ptr() as usize;
         (text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+            // `x.T` names no `T`, but `0..T` does.
+            .filter(|w| {
+                let before = &text[..w.as_ptr() as usize - start];
+                !before.ends_with('.') || before.ends_with("..")
+            })
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
-    let mut read: Vec<String> = conds.iter().flat_map(|e| words(e)).collect();
+    let mut read = Vec::new();
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            reads(&f.body.stmts, &mut Vec::new(), &words, &mut read);
+        }
+    }
     let mut grew = true;
     while grew {
         grew = false;
@@ -186,6 +197,73 @@ fn resized(src: &str, size: [i64; 2]) -> Option<Graph> {
         }
     }
     Some(compile_program(src, small).ok()?.graph.eval_mode())
+}
+
+/// The names in scope with the names that their values read.
+type Scope = Vec<(String, Vec<String>)>;
+
+/// Adds to `out` the names that the conditions of the `if`s in `stmts` read,
+/// through the `let`, `var`, `=` and loop variables in `scope` and `stmts`.
+fn reads(
+    stmts: &[Stmt],
+    scope: &mut Scope,
+    words: &dyn Fn(&Expr) -> Vec<String>,
+    out: &mut Vec<String>,
+) {
+    let of = |scope: &Scope, e: &Expr| -> Vec<String> {
+        (words(e).into_iter())
+            .flat_map(|w| match scope.iter().rev().find(|(n, _)| *n == w) {
+                Some((_, read)) => read.clone(),
+                None => vec![w],
+            })
+            .collect()
+    };
+    let outer = scope.len();
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Let { name, value, .. } => {
+                let read = of(scope, value);
+                scope.push((name.name.clone(), read));
+            }
+            StmtKind::Assign { name, value } => {
+                let read = of(scope, value);
+                if let Some((_, old)) = scope.iter_mut().rev().find(|(n, _)| *n == name.name) {
+                    for w in read {
+                        if !old.contains(&w) {
+                            old.push(w);
+                        }
+                    }
+                }
+            }
+            StmtKind::For { var, lo, hi, body } => {
+                let read = [of(scope, lo), of(scope, hi)].concat();
+                scope.push((var.name.clone(), read));
+                // Again while a turn assigns what an earlier condition read.
+                loop {
+                    let known = |s: &Scope| s.iter().map(|(_, r)| r.len()).sum::<usize>();
+                    let before = known(scope);
+                    reads(&body.stmts, scope, words, out);
+                    if known(scope) == before {
+                        break;
+                    }
+                }
+                scope.pop();
+            }
+            StmtKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                out.extend(of(scope, cond));
+                reads(&then.stmts, scope, words, out);
+                if let Some(b) = otherwise {
+                    reads(&b.stmts, scope, words, out);
+                }
+            }
+            StmtKind::Return(_) => {}
+        }
+    }
+    scope.truncate(outer);
 }
 
 /// The conditions of the `if`s in `stmts`, also in loops and other `if`s.
