@@ -89,7 +89,12 @@ macro_rules! impl_float {
     };
 }
 
+// `frugl_rt.h` uses frugl's own exp only where it was measured. Elsewhere
+// both sides call the system's.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl_float!(f32, tanh_f32, exp_f32);
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+impl_float!(f32, tanh_f32, f32::exp);
 impl_float!(f64, f64::tanh, f64::exp);
 
 /// The IR's tanh in f32, with the bits of `frugl_tanhf` in the C runtime,
@@ -122,7 +127,7 @@ pub fn tanh_f32(x: f32) -> f32 {
 /// `exp(x)` in f32 with the operations of `frugl_expf` in `frugl_rt.h` in
 /// the same order, so that the compiled step gives the same bits. Every
 /// result is within 1.03 ulp of the true value. `frugl_rt.h` says how it
-/// works.
+/// works. The interpreter uses it on x86-64 Linux, as the C does.
 pub fn exp_f32(x: f32) -> f32 {
     // As written in C: a NaN compares false, so it leaves as -104.
     let z = if x > -104.0 { x } else { -104.0 };

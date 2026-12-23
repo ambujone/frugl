@@ -13,8 +13,7 @@ using namespace metal;
 #define INT32_MIN (-2147483647 - 1)
 
 static inline float fabsf(float x) { return fabs(x); }
-/* The GPU's own exp, not the operations of frugl_rt.h's. */
-static inline float frugl_expf(float x) { return exp(x); }
+static inline float expf(float x) { return exp(x); }
 static inline float logf(float x) { return log(x); }
 static inline float sqrtf(float x) { return sqrt(x); }
 /* Metal's default tanh gives 0 at 44 and NaN from 45 on, even in safe

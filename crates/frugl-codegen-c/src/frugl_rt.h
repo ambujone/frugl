@@ -293,11 +293,14 @@ FRUGL_FN float frugl_float(uint32_t u)
     return x;
 }
 
-/* exp(x), the same bits on every CPU and in the interpreter, which runs
- * the same operations in the same order. Every result is within 1.03 ulp
- * of the true value. That was measured over all 2^32 inputs. There is no
- * call in it and nothing that a compiler has to turn into a branch, so a
- * loop of it becomes vector code, which a loop of expf cannot.
+/* exp(x). On x86-64 Linux, where it was measured, it is frugl's own: the
+ * same bits as the interpreter, which runs the same operations in the same
+ * order there. Every result is within 1.03 ulp of the true value. That was
+ * measured over all 2^32 inputs. There is no call in it and nothing that a
+ * compiler has to turn into a branch, so a loop of it becomes vector code,
+ * which a loop of expf cannot. Everywhere else it is the C library's expf,
+ * which the interpreter calls there too. Code compiled for CUDA keeps expf on
+ * every machine and is compared within a tolerance.
  *
  * x = k * ln 2 + r with |r| <= 0.35, where ln 2 is split so that the
  * product with its upper 16 bits is exact. exp(r) is the Taylor series up to
@@ -305,6 +308,7 @@ FRUGL_FN float frugl_float(uint32_t u)
  * finite and a subnormal result is rounded once. The clamp keeps k in
  * range: below -104 the result is 0 and above 89 it is infinity. It also
  * takes a NaN out of the arithmetic, which the last line puts back. */
+#if defined(__x86_64__) && defined(__linux__) && !defined(__CUDACC__)
 FRUGL_FN float frugl_expf(float x)
 {
     float z = x > -104.0f ? x : -104.0f;
@@ -328,6 +332,9 @@ FRUGL_FN float frugl_expf(float x)
     q = q * frugl_float((uint32_t)(k - k / 2 + 127) << 23);
     return q + (x == x ? 0.0f : x);
 }
+#else
+#define frugl_expf expf
+#endif
 
 FRUGL_FN float frugl_bf16_load(uint16_t h)
 {
