@@ -7,10 +7,12 @@
 
 mod support;
 
-use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_autodiff::{Optimizer, build_step, build_template_step, hvp, split_params, vjp};
 use frugl_codegen_c::{GemmLib, Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Op, Phase, text};
+use frugl_ir::{
+    DType, Graph, Leaf, Op, ParamInfo, ParamSource, Persistent, Phase, TensorType, Update, text,
+};
 use frugl_plan::{Tier, choose, rewrite};
 use frugl_sched::{Gemm, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
@@ -500,6 +502,62 @@ fn pad_sums_train_like_the_interpreter() {
     same_bits_each_step("pad_sum", &g, 3, &[("lr", 0.01)]);
 }
 
+/// examples/tiny differentiated twice, with random vectors as inputs: the
+/// product of the Hessian of its loss with a vector, and the gradient
+/// through its first AdamW step, where the update of the padding rows of the
+/// embedding takes the root of 0.
+fn tiny_twice() -> [(&'static str, Graph); 2] {
+    let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+    let vector = |g: &mut Graph, name: &str, ty: &TensorType| {
+        let v = g.add_input(&format!("vec.{name}"), ty.clone());
+        g.op(Op::Input(v), &[])
+    };
+
+    let mut h = split_params(&m.graph);
+    let parent = |p: &ParamInfo| match p.source {
+        ParamSource::Slice { parent, .. } => Some(parent),
+        ParamSource::Init(_) => None,
+    };
+    let parents: Vec<u32> = h.params.iter().filter_map(parent).collect();
+    let (mut wrt, mut v) = (Vec::new(), Vec::new());
+    for (i, p) in h.params.clone().iter().enumerate() {
+        if !parents.contains(&(i as u32)) {
+            wrt.push(Leaf::Param(i as u32));
+            v.push(vector(&mut h, &p.name, &p.ty));
+        }
+    }
+    let loss = h.output("loss").unwrap();
+    for (w, d) in wrt.iter().zip(hvp(&mut h, loss, &wrt, &v).unwrap()) {
+        let name = format!("hv.{}", h.leaf_name(*w).unwrap());
+        h.add_output(&name, d.unwrap());
+    }
+
+    let (mut s, _) = tiny_step();
+    let wte = s.lookup("wte").unwrap();
+    let update = |u: &&Update| matches!(u.target, Persistent::Param(p) if Leaf::Param(p) == wte);
+    let new = s.updates.iter().find(update).unwrap().value;
+    let ty = s.ty(new).clone();
+    let v = vector(&mut s, "wte", &ty);
+    let wrt = [wte, s.lookup("lr").unwrap()];
+    let d = vjp(&mut s, new, v, &wrt).unwrap();
+    s.add_output("d.wte", d[0].unwrap());
+    s.add_output("d.lr", d[1].unwrap());
+
+    [("tiny_hvp", h), ("tiny_meta", s)]
+}
+
+/// Second derivatives have the interpreter's bits with the portable GEMM and
+/// no NaN.
+#[test]
+fn second_derivatives_have_the_interpreters_bits() {
+    for (name, g) in tiny_twice() {
+        g.validate().unwrap();
+        for (what, vals) in &same_bits_each_step(name, &g, 1, &[("lr", 3e-3)])[0] {
+            assert!(vals.iter().all(|v| v.is_finite()), "{name}: {what}");
+        }
+    }
+}
+
 /// Runs a step of `badidx` with an out-of-range index and exits with 0 if
 /// it failed and left the table as it was, as the interpreter does.
 const BAD_STEP: &str = r#"#include "badidx.h"
@@ -861,7 +919,13 @@ fn same_bits_each_step(
     persistent(&env, &mut expect);
     for step in 0..steps {
         for inp in &g.inputs {
-            let vals: Vec<f64> = (0..inp.ty.elems()).map(|_| rng.uniform()).collect();
+            let vals: Vec<f64> = (0..inp.ty.elems())
+                .map(|_| match inp.ty.dtype {
+                    // The tokens of examples/tiny.
+                    DType::I32 => rng.below(30),
+                    _ => rng.uniform(),
+                })
+                .collect();
             push_values(&mut feed, inp.ty.dtype, &vals);
             let t = Tensor::from_f64(inp.ty.shape.clone(), &vals);
             env.set(g, &inp.name, t).unwrap();
@@ -1094,6 +1158,7 @@ fn gpu_schedule_gives_the_same_bits() {
     let pad = text::parse(PAD).unwrap();
     let concat = text::parse(include_str!("graphs/concat.fgir")).unwrap();
     let (tiny, classes) = tiny_step();
+    let [(_, hvp), (_, meta)] = tiny_twice();
     let tiny_scalars = [("lr", 1e-3), ("t", 1.0)];
     for (name, g, steps, int_bound, scalars) in [
         ("reduce_gpu", reduce, 2, 1, &[][..]),
@@ -1101,6 +1166,8 @@ fn gpu_schedule_gives_the_same_bits() {
         ("pad_gpu", pad, 1, 1, &[]),
         ("concat_gpu", concat, 1, 1, &[]),
         ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
+        ("tiny_hvp_gpu", hvp, 1, classes, &[]),
+        ("tiny_meta_gpu", meta, 1, classes, &tiny_scalars),
     ] {
         let program = |target| {
             let mut p = schedule_for(&g, target).unwrap();
