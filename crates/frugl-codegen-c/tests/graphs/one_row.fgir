@@ -1,0 +1,17 @@
+// One row of 200 tokens, as the model that reads a prompt has it: the
+// first loop of each kernel has one iteration and the second one is large
+// enough for the thread pool.
+input x: f32[1,200,300]
+input w: f32[300]
+
+%x = input(x) : f32[1,200,300]
+%w = input(w) : f32[300]
+%wb = broadcast(%w) : f32[1,200,300]
+%y = mul(%x, %wb) : f32[1,200,300] loc("row/scale")
+%t = tanh(%y) : f32[1,200,300] loc("row/tanh")
+%s = reduce_sum(%t, axes=[2]) : f32[1,200] loc("row/sum")
+%p = softmax(%y) : f32[1,200,300] loc("row/softmax")
+
+output t = %t
+output s = %s
+output p = %p
