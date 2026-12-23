@@ -774,8 +774,21 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
         .filter(|g| !g.pack)
         .map(|g| g.name.name.clone())
         .collect();
+    let first = scope.len();
     scope.extend(f.params.iter().map(|p| p.name.name.clone()));
     let mut r = Resolver::new(cx, scope, packs);
+    r.fixed
+        .extend((0..first).map(|i| (i, "it is a shape variable")));
+    let param = "it is a function parameter, copy it with `var` to change it";
+    r.fixed
+        .extend((first..first + f.params.len()).map(|i| (i, param)));
+    for (i, p) in f.params.iter().enumerate() {
+        if let TypeKind::Named(m) = &p.ty.kind
+            && let Some(model) = cx.models.iter().find(|x| x.decl.name.name == m.name)
+        {
+            r.models.push((first + i, model.decl));
+        }
+    }
     r.block(&f.body.stmts, errs);
     match f.body.stmts.last() {
         Some(Stmt {
@@ -1009,6 +1022,15 @@ struct Resolver<'c, 'a> {
     step: bool,
     /// The unknown names already reported, so that each gets one error.
     reported: HashSet<String>,
+    /// How many `if` blocks are open. Lowering skips the block that is not
+    /// built, so the checks of the params of a model, of the arguments of a
+    /// call and of an assignment run here too.
+    choices: usize,
+    /// The places in `scope` of the parameters that are a model.
+    models: Vec<(usize, &'a ModelDecl)>,
+    /// The places in `scope` of the names that cannot be assigned, with why:
+    /// a `let`, a parameter, a shape or a loop variable.
+    fixed: Vec<(usize, &'static str)>,
     /// The `if` and `for` blocks that are open, innermost last.
     open: Vec<&'static str>,
     /// The names that a closed `if` or `for` block declared, with its word.
@@ -1035,6 +1057,9 @@ impl<'c, 'a> Resolver<'c, 'a> {
             packs,
             step: false,
             reported: HashSet::new(),
+            choices: 0,
+            models: Vec::new(),
+            fixed: Vec::new(),
             open: Vec::new(),
             ended: Vec::new(),
         }
@@ -1044,23 +1069,49 @@ impl<'c, 'a> Resolver<'c, 'a> {
         let mark = self.scope.len();
         for s in stmts {
             match &s.kind {
-                StmtKind::Let { name, value, .. } => {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value,
+                    ..
+                } => {
                     self.expr(value, errs);
+                    if !mutable {
+                        let why = "it is declared with `let`, use `var` to make it mutable";
+                        self.fixed.push((self.scope.len(), why));
+                    }
                     self.scope.push(name.name.clone());
                 }
                 StmtKind::Assign { name, value } => {
                     self.assigned(name, errs);
+                    let at = self.scope.iter().rposition(|n| *n == name.name);
+                    let why = at.and_then(|i| self.fixed.iter().find(|f| f.0 == i));
+                    if self.choices > 0
+                        && let Some((_, why)) = why
+                    {
+                        let msg = format!("cannot assign to `{}`: {why}", name.name);
+                        errs.push(Diagnostic::new(name.span, msg));
+                    } else if self.choices > 0
+                        && at.is_none()
+                        && self.cx.consts.contains_key(name.name.as_str())
+                    {
+                        let msg = format!("cannot assign to constant `{}`", name.name);
+                        errs.push(Diagnostic::new(name.span, msg));
+                    }
                     self.expr(value, errs);
                 }
                 StmtKind::Return(e) => self.expr(e, errs),
                 StmtKind::For { var, lo, hi, body } => {
                     self.expr(lo, errs);
                     self.expr(hi, errs);
+                    self.fixed
+                        .push((self.scope.len(), "it is the loop variable"));
                     self.scope.push(var.name.clone());
                     self.open.push("for");
                     self.block(&body.stmts, errs);
                     self.open.pop();
                     self.scope.pop();
+                    self.fixed.retain(|&(i, _)| i < self.scope.len());
                 }
                 // Both blocks, though lowering builds only one.
                 StmtKind::If {
@@ -1069,11 +1120,13 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     otherwise,
                 } => {
                     self.expr(cond, errs);
+                    self.choices += 1;
                     self.open.push("if");
                     for b in std::iter::once(then).chain(otherwise) {
                         self.block(&b.stmts, errs);
                     }
                     self.open.pop();
+                    self.choices -= 1;
                 }
             }
         }
@@ -1082,6 +1135,61 @@ impl<'c, 'a> Resolver<'c, 'a> {
             self.ended.extend(gone);
         }
         self.scope.truncate(mark);
+        self.fixed.retain(|&(i, _)| i < mark);
+    }
+
+    /// Checks a call of a function of the program in an `if` block, with
+    /// `args` after the `before` that a method call has.
+    fn own_call(
+        &self,
+        f: &Ident,
+        before: usize,
+        args: &[Arg],
+        span: Span,
+        errs: &mut Vec<Diagnostic>,
+    ) {
+        let Some(decl) = self
+            .cx
+            .fns
+            .get(f.name.as_str())
+            .filter(|_| self.choices > 0)
+        else {
+            return;
+        };
+        let write = crate::lower::signature(decl);
+        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            let msg = format!("`{}` takes no named arguments, write `{write}`", f.name);
+            errs.push(Diagnostic::new(n.span, msg));
+        } else if before + args.len() != decl.params.len() {
+            let s = if decl.params.len() == 1 { "" } else { "s" };
+            let msg = format!(
+                "`{}` takes {} argument{s}, got {}, write `{write}`",
+                f.name,
+                decl.params.len(),
+                before + args.len()
+            );
+            errs.push(Diagnostic::new(span, msg));
+        }
+    }
+
+    /// Checks `m.name` in an `if` block, where `m` is a model.
+    fn model_param(&self, x: &Expr, name: &Ident, errs: &mut Vec<Diagnostic>) {
+        let ExprKind::Name(m) = &x.kind else { return };
+        let at = self.scope.iter().rposition(|n| n == m);
+        let model = self.models.iter().find(|(i, _)| Some(*i) == at);
+        let Some((_, model)) = model.filter(|_| self.choices > 0) else {
+            return;
+        };
+        let params = model.params.iter().map(|p| p.name.name.as_str());
+        if !model.params.iter().any(|p| p.name.name == name.name) {
+            let msg = format!(
+                "model `{}` has no param `{}`{}",
+                model.name.name,
+                name.name,
+                did_you_mean(&name.name, params)
+            );
+            errs.push(Diagnostic::new(name.span, msg));
+        }
     }
 
     fn known(&self, n: &str) -> bool {
@@ -1182,8 +1290,10 @@ impl<'c, 'a> Resolver<'c, 'a> {
     fn expr(&mut self, e: &Expr, errs: &mut Vec<Diagnostic>) {
         match &e.kind {
             ExprKind::Name(n) => self.name(n, e.span, errs),
-            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
-                self.expr(x, errs)
+            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) => self.expr(x, errs),
+            ExprKind::Field(x, name) => {
+                self.expr(x, errs);
+                self.model_param(x, name, errs);
             }
             ExprKind::Binary(_, l, r) => {
                 self.expr(l, errs);
@@ -1191,6 +1301,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
             }
             ExprKind::Call(f, args) => {
                 self.callee(f, errs);
+                self.own_call(f, 0, args, e.span, errs);
                 self.args(f, args, errs);
             }
             ExprKind::Method(x, f, args) => {
@@ -1203,6 +1314,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     errs.push(Diagnostic::new(x.span, msg));
                 }
                 self.callee(f, errs);
+                self.own_call(f, 1, args, e.span, errs);
                 self.args(f, args, errs);
             }
             ExprKind::Index(x, items) => {

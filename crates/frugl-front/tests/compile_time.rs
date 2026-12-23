@@ -368,6 +368,60 @@ fn both_blocks_are_checked() {
         "g = h",
         "`g` is not declared",
     );
+    fails(
+        &turns("  if L > 8 { h = h + m.bb[0]; }"),
+        "bb",
+        "model `M` has no param `bb`, did you mean `b`?",
+    );
+    fails(
+        &turns("  if L > 8 { h = f(m); }"),
+        "f(m)",
+        "`f` takes 2 arguments, got 1, write `",
+    );
+    fails(
+        &turns("  if L > 8 { h = m.f(x, h); }"),
+        "m.f(x, h)",
+        "`f` takes 2 arguments, got 3, write `",
+    );
+    fails(
+        &turns("  if L > 8 { h = f(m, x = h); }"),
+        "x = h",
+        "`f` takes no named arguments, write `",
+    );
+    fails(
+        &turns("  let k = h;\n  if L > 8 { k = x; }"),
+        "k = x",
+        "cannot assign to `k`: it is declared with `let`, use `var` to make it mutable",
+    );
+    fails(
+        &turns("  if L > 8 { let k = h; k = x; }"),
+        "k = x",
+        "cannot assign to `k`: it is declared with `let`",
+    );
+    // Nor can a block that is not built assign a loop variable, a
+    // parameter or a constant.
+    let l = |body: &str| {
+        turns(&format!(
+            "  for l in 0..L {{\n    if l == 99 {{ {body} }}\n  }}"
+        ))
+    };
+    fails(
+        &l("l = 3;"),
+        "l = 3",
+        "cannot assign to `l`: it is the loop variable",
+    );
+    fails(
+        &l("x = h;"),
+        "x = h",
+        "cannot assign to `x`: it is a function parameter",
+    );
+    fails(&l("L = 3;"), "L = 3", "cannot assign to constant `L`");
+    // A `var` of the same name hides the `let`, and a parameter that is
+    // not a model has no params to check.
+    same(
+        &turns("  let k = h;\n  if L > 8 { var k = x; k = h; let m = x; h = m.T; }"),
+        &turns(""),
+    );
     // A shape belongs to the block that is built, so a block of other layers
     // may read an index that this one does not have.
     same(
