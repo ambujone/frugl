@@ -127,6 +127,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/openai"
           "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1
           echo "FRUGL_PYTHON=$RUNNER_TEMP/openai/bin/python" >> "$GITHUB_ENV"
+      # NVIDIA's compiler, which compiles CUDA kernels without a GPU: 90 MB.
+      - name: Install NVRTC
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv ~/.frugl-cuda
+          ~/.frugl-cuda/bin/pip install --quiet nvidia-cuda-nvrtc-cu12==12.9.86
       - if: matrix.part == 1
         run: cargo fmt --check
       # Clippy runs in part 6, whose tests are the shortest.
@@ -182,6 +188,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # NVIDIA's compiler, which compiles CUDA kernels without a GPU: 90 MB.
+      - name: Install NVRTC
+        run: |
+          python3 -m venv ~/.frugl-cuda
+          ~/.frugl-cuda/bin/pip install --quiet nvidia-cuda-nvrtc-cu12==12.9.86
       - run: cargo nextest run --profile ci --workspace --no-fail-fast
         env:
           FRUGL_REQUIRE_TOOLS: 1
