@@ -51,7 +51,9 @@ fn random_env(g: &Graph, ranges: &[(&str, f64, f64)], seed: u64) -> Env<f64> {
 }
 
 /// Checks the VJP of output `y` of `src` with respect to every float input,
-/// for a random cotangent and returns the largest relative error.
+/// for a random cotangent, and then the VJPs of those gradients with respect
+/// to every float input and the cotangent. Returns the largest relative error
+/// of the first.
 fn check(name: &str, src: &str, ranges: &[(&str, f64, f64)]) -> f64 {
     let mut g = text::parse(src).unwrap_or_else(|e| panic!("{name}: {e}"));
     let y = g.output("y").unwrap();
@@ -69,9 +71,34 @@ fn check(name: &str, src: &str, ranges: &[(&str, f64, f64)]) -> f64 {
         assert!(n.origin.scope.starts_with("bwd/"), "{name}");
     }
 
+    let mut again = wrt.clone();
+    again.push(Leaf::Input(dy));
+    let mut seconds = Vec::new();
+    for (k, d) in grads.iter().enumerate() {
+        let d = d.unwrap_or_else(|| panic!("{name}: no gradient for {:?}", wrt[k]));
+        let u = g.add_input(&format!("u{k}"), g.ty(d).clone());
+        let seed = g.op(Op::Input(u), &[]);
+        let dd = vjp(&mut g, d, seed, &again).unwrap_or_else(|e| panic!("{name}: {e}"));
+        seconds.push((d, Leaf::Input(u), dd));
+    }
+    g.validate().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+
     let env = random_env(&g, ranges, 1);
     let cot = env.get(&g, Leaf::Input(dy)).unwrap();
     let vals = eval_nodes(&g, &env).unwrap();
+    for (d, u, dd) in seconds {
+        let cot = env.get(&g, u).unwrap();
+        for (&w, dd) in again.iter().zip(dd) {
+            // A leaf that the gradient does not depend on has derivative 0.
+            let analytic = match dd {
+                Some(dd) => vals[dd.index()].to_f64(),
+                None => vec![0.0; g.leaf_type(w).unwrap().elems()],
+            };
+            let tol = Tolerance::default();
+            let r = gradcheck::check(&g, &env, d, &cot, w, &analytic, None, tol).unwrap();
+            assert!(r.passed, "{name}: {d} again wrt {w:?}: {r:?}");
+        }
+    }
     let mut worst = 0.0f64;
     for (&w, d) in wrt.iter().zip(&grads) {
         let wname = g.leaf_name(w).unwrap();
@@ -538,11 +565,30 @@ fn nodes_off_the_path_are_pruned() {
     assert_eq!((d[0], g.nodes.len()), (None, before));
 }
 
+/// The backward ops that the rules emit are ops of their own, so each has a
+/// rule. `check` differentiates them twice here: a third derivative.
+#[test]
+fn backward_ops() {
+    let y = "%y = softmax_bwd(%p, %d) : f32[2,3,4]";
+    let args = [("p", "f32[2,3,4]"), ("d", "f32[2,3,4]")];
+    check("softmax_bwd", &graph(&args, y), &[]);
+    for (lt, tt, classes) in [("f32[3,5]", "i32[3]", 4), ("f32[2,2,4]", "i32[2,2]", 4)] {
+        let dt = &tt[3..];
+        let src = format!(
+            "input x: {lt}\ninput t: {tt}\ninput d: f32{dt}\n%x = input(x) : {lt}\n\
+             %t = input(t) : {tt}\n%d = input(d) : f32{dt}\n\
+             %y = softmax_xent_bwd(%x, %t, %d, classes={classes}) : {lt}\noutput y = %y\n"
+        );
+        let ranges = [("t", 0.0, classes as f64), ("x", -2.0, 2.0)];
+        check(&format!("softmax_xent_bwd {lt}"), &src, &ranges);
+    }
+}
+
 #[test]
 fn errors() {
     let src = graph(
-        &[("x", "f32[2,3]"), ("dy", "f32[2,3]")],
-        "%s = softmax(%x) : f32[2,3]\n%y = softmax_bwd(%s, %dy) : f32[2,3]\n%l = reduce_sum(%y, axes=[0,1]) : f32[]\noutput l = %l",
+        &[("x", "f32[2,3]"), ("v", "f32[2,1]")],
+        "%i = const(0) : i32[2,1]\n%y = put_along_axis(%x, %i, %v, axis=1) : f32[2,3]\n%l = reduce_sum(%y, axes=[0,1]) : f32[]\noutput l = %l",
     );
     let mut g = text::parse(&src).unwrap();
     let y = g.output("y").unwrap();
@@ -550,8 +596,5 @@ fn errors() {
     assert_eq!(e.to_string(), "%3: the loss must be a scalar, got f32[2,3]");
     let l = g.output("l").unwrap();
     let e = grad(&mut g, l, &[Leaf::Input(0)]).unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "%3: no VJP rule for softmax_bwd: second derivatives are not supported"
-    );
+    assert_eq!(e.to_string(), "%3: no VJP rule for put_along_axis");
 }
