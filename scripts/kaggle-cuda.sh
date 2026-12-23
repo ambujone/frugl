@@ -3,8 +3,8 @@
 #
 #   scripts/kaggle-cuda.sh [STAGE...]
 #
-# The stages are those of scripts/kaggle_cuda_run.py: test, tiny, gpt3m,
-# gpt2 and torch. Without arguments all of them run.
+# The stages are those of scripts/kaggle_cuda_run.py: test, cache, tiny,
+# gpt3m, gpt2 and torch. Without arguments all of them run.
 #
 # The script runs the commit HEAD (so commit first) in a private Kaggle
 # kernel with a GPU for at most 30 minutes, waits for it and prints its log.
@@ -27,7 +27,7 @@ cd "$(dirname "$0")/.."
 user="${KAGGLE_USERNAME:?set KAGGLE_USERNAME to your Kaggle user}"
 kernel="$user/${FRUGL_KAGGLE_KERNEL:-frugl-cuda-check}"
 gpu="${FRUGL_KAGGLE_GPU:-NvidiaTeslaT4}"
-stages="${*:-test tiny gpt3m gpt2 torch}"
+stages="${*:-test cache tiny gpt3m gpt2 torch}"
 sha="$(git rev-parse HEAD)"
 base="$(git merge-base HEAD origin/main)"
 
