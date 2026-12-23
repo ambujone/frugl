@@ -265,23 +265,47 @@ fn a_term_without_a_divisor_is_weighed_too() {
     assert!((l - plain).abs() > 1e-4, "{l} {plain}");
 }
 
+/// Whether batches of `b` rows with `loss` are weighed by their targets.
+fn weighs(b: usize, loss: &str, edits: &[(&str, &str)]) -> bool {
+    let loss = loss.replace("EACH", EACH);
+    let edits = [&[(LOSS, loss.as_str())], edits].concat();
+    let t = trainer(b, "accumulate 4;", &edits);
+    t.step.states.iter().any(|s| s.name == LOSS_SUM)
+}
+
 /// Every batch counts the same with a loss that does not divide by the
 /// targets that count, as `mean`, and with one whose terms divide by the sums
 /// of different masks. The loss of the step is then the mean of those of its
 /// batches.
 #[test]
 fn other_losses_are_averaged_over_the_batches() {
-    let weighs = |loss: &str| {
-        let loss = loss.replace("EACH", EACH);
-        let t = trainer(3, "accumulate 4;", &[(LOSS, &loss)]);
-        t.step.states.iter().any(|s| s.name == LOSS_SUM)
-    };
+    let weighs = |loss: &str| weighs(3, loss, &[]);
     assert!(weighs("sum(EACH * batch.mask) / sum(batch.mask);"));
     assert!(!weighs("mean(EACH);"));
     assert!(!weighs("sum(EACH * batch.mask) / (B * T);"));
     assert!(!weighs(
         "sum(EACH * batch.mask) / sum(batch.mask) + sum(EACH) / sum(where(batch.tgt == 0, 0.0, 1.0));"
     ));
+}
+
+/// A program that names a value and reads it twice, 40 times over, is checked
+/// in no time: each value is looked at once and not once for each of the 2^40
+/// ways to it.
+#[test]
+fn values_that_are_read_twice_are_looked_at_once() {
+    let twice = |name: &str, op: &str, shape: &str| {
+        let lines = format!("  let x = x {op} x;\n").repeat(40);
+        format!("fn {name}(x: f32{shape}) -> f32{shape} {{\n{lines}  return x;\n}}\n")
+    };
+    let fns = twice("squares", "*", "[B, T]") + &twice("doubles", "+", "[]");
+    let context = "const T = 8;";
+    let with = format!("{context}\n{fns}");
+    let edits = [(context, with.as_str())];
+    let sum = "sum(EACH * batch.mask) / sum(squares(batch.mask))";
+    // The factors of the mask, two divisors that are compared and the terms.
+    assert!(weighs(3, &format!("{sum};"), &edits));
+    assert!(weighs(3, &format!("{sum} + {sum};"), &edits));
+    assert!(weighs(3, &format!("doubles({sum});"), &edits));
 }
 
 /// A number of the batch that is not the sum of a mask can be 0 or negative,

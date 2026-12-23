@@ -7,6 +7,7 @@ use crate::{AdError, Step};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, NodeId, Op, Persistent, ReduceOp, TensorType, UnaryOp,
 };
+use std::collections::HashSet;
 
 /// How the gradients of a `train` block reach its optimizer step.
 #[derive(Clone, PartialEq, Debug)]
@@ -203,7 +204,11 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<(NodeId, f64)>, AdError> {
     let constant = |x: NodeId| reads[x.index()] == (false, false);
     let mut found: Vec<(NodeId, f64)> = Vec::new();
     let mut terms = vec![loss];
+    let mut seen = vec![false; g.nodes.len()];
     while let Some(x) = terms.pop() {
+        if std::mem::replace(&mut seen[x.index()], true) {
+            continue;
+        }
         let node = g.node(x);
         match (&node.op, &node.args[..]) {
             (Op::Binary(BinaryOp::Div), &[_, d])
@@ -274,30 +279,45 @@ fn counts(g: &Graph, x: NodeId) -> bool {
 /// Whether every element of `x` is 0 or 1: `batch.mask`, a condition as a
 /// number and what is picked from or the product of such values.
 fn is_mask(g: &Graph, x: NodeId) -> bool {
-    let node = g.node(x);
-    let all = |args: &[NodeId]| args.iter().all(|&a| is_mask(g, a));
-    match node.op {
-        Op::Input(i) => g.inputs[i as usize].name == "mask",
-        Op::Const(c) => c == 0.0 || c == 1.0,
-        Op::Cast => g.ty(node.args[0]).dtype == DType::Bool || all(&node.args),
-        Op::Where => all(&node.args[1..]),
-        Op::Binary(BinaryOp::Mul)
-        | Op::Reshape
-        | Op::Broadcast
-        | Op::Permute(_)
-        | Op::Slice { .. } => all(&node.args),
-        _ => false,
+    let mut todo = vec![x];
+    let mut seen = vec![false; g.nodes.len()];
+    while let Some(x) = todo.pop() {
+        if std::mem::replace(&mut seen[x.index()], true) {
+            continue;
+        }
+        let node = g.node(x);
+        match node.op {
+            Op::Input(i) if g.inputs[i as usize].name == "mask" => {}
+            Op::Const(c) if c == 0.0 || c == 1.0 => {}
+            Op::Cast if g.ty(node.args[0]).dtype == DType::Bool => {}
+            Op::Where => todo.extend(&node.args[1..]),
+            Op::Cast
+            | Op::Binary(BinaryOp::Mul)
+            | Op::Reshape
+            | Op::Broadcast
+            | Op::Permute(_)
+            | Op::Slice { .. } => todo.extend(&node.args),
+            _ => return false,
+        }
     }
+    true
 }
 
 /// Whether two nodes are computed in the same way.
 fn same(g: &Graph, a: NodeId, b: NodeId) -> bool {
-    let (x, y) = (g.node(a), g.node(b));
-    a == b
-        || x.op == y.op
-            && x.ty == y.ty
-            && x.args.len() == y.args.len()
-            && x.args.iter().zip(&y.args).all(|(&a, &b)| same(g, a, b))
+    let mut todo = vec![(a, b)];
+    let mut seen = HashSet::new();
+    while let Some((a, b)) = todo.pop() {
+        if a == b || !seen.insert((a, b)) {
+            continue;
+        }
+        let (x, y) = (g.node(a), g.node(b));
+        if x.op != y.op || x.ty != y.ty || x.args.len() != y.args.len() {
+            return false;
+        }
+        todo.extend(x.args.iter().copied().zip(y.args.iter().copied()));
+    }
+    true
 }
 
 pub fn cast(e: &mut Emit, x: NodeId, ty: &TensorType) -> NodeId {
