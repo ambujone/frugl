@@ -25,7 +25,8 @@ use frugl_autodiff::{
 };
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::{
-    EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, launches, link_kernels, wide_bytes,
+    EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, kernels, launches, link_kernels,
+    wide_bytes,
 };
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
@@ -33,6 +34,7 @@ use frugl_sched::{
     Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
 };
 use run::{compare, interpret, scalar, sums_are_exact};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1317,7 +1319,9 @@ fn kernels_share_functions() {
     let layout = frugl_plan::plan(&p).layout;
     let src = emit(&p, &layout, &options("tiny")).unwrap();
     let cu = &src.files.iter().find(|f| f.0 == "tiny.cu").unwrap().1;
-    let functions = cu.matches("\nFRUGL_CUDA_KERNEL void tiny_f").count();
+    let names: HashSet<_> = kernels(cu).map(|k| k.0).collect();
+    let functions = names.len();
+    assert_eq!(functions, cu.matches("\nFRUGL_CUDA_KERNEL void ").count());
     assert!(functions > 0);
     let launched = cu.matches("    FRUGL_LAUNCH(").count();
     let loops = p

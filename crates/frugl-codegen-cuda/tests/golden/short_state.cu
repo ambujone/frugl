@@ -1,4 +1,4 @@
-FRUGL_CUDA_KERNEL void short_state_f0(uint8_t *A_, long o0, long o1)
+FRUGL_CUDA_KERNEL void frugl_87c267240b9a8c8d(uint8_t *A_, long o0, long o1)
 {
     unsigned t_ = (unsigned)blockIdx.x * 256u + threadIdx.x;
     if (t_ >= 36u)
@@ -13,7 +13,7 @@ FRUGL_CUDA_KERNEL void short_state_f0(uint8_t *A_, long o0, long o1)
     b1[i0 * 12 + i1] = r2;
 }
 
-FRUGL_CUDA_KERNEL void short_state_f1(uint8_t *A_, long o0, long o1, long o2, long o3)
+FRUGL_CUDA_KERNEL void frugl_7042cd9ac3a01303(uint8_t *A_, long o0, long o1, long o2, long o3)
 {
     unsigned t_ = (unsigned)blockIdx.x * 64u + threadIdx.x;
     if (t_ >= 24u)
@@ -67,7 +67,7 @@ FRUGL_CUDA_KERNEL void short_state_f1(uint8_t *A_, long o0, long o1, long o2, lo
     }
 }
 
-FRUGL_CUDA_KERNEL void short_state_f2(uint8_t *A_, long o0, long o1, long o2, long o3)
+FRUGL_CUDA_KERNEL void frugl_b2a64f7d13439168(uint8_t *A_, long o0, long o1, long o2, long o3)
 {
     unsigned t_ = (unsigned)blockIdx.x * 64u + threadIdx.x;
     if (t_ >= 24u)
@@ -113,7 +113,7 @@ FRUGL_CUDA_KERNEL void short_state_f2(uint8_t *A_, long o0, long o1, long o2, lo
     }
 }
 
-FRUGL_CUDA_KERNEL void short_state_f3(uint8_t *A_, long o0, long o1, long o2, long o3)
+FRUGL_CUDA_KERNEL void frugl_25215f762ce008ab(uint8_t *A_, long o0, long o1, long o2, long o3)
 {
     unsigned t_ = (unsigned)blockIdx.x * 64u + threadIdx.x;
     if (t_ >= 24u)
@@ -182,13 +182,13 @@ float short_state_step_v(short_state_model *model, const void *const *inputs, co
     frugl_cuda_upload(m_, 64, inputs[1], 1152);
     frugl_cuda_upload(m_, 4992, inputs[2], 144);
     /* k0: abs+neg f32[3,12] */
-    FRUGL_LAUNCH(m_, short_state_f0, 1, 256, 1, (A_, 4992L, 5184L));
+    FRUGL_LAUNCH(m_, frugl_87c267240b9a8c8d, 1, 256, 1, (A_, 4992L, 5184L));
     /* k1: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, short_state_f1, 1, 64, 1, (A_, 5184L, 64L, 4672L, 1216L));
+    FRUGL_LAUNCH(m_, frugl_7042cd9ac3a01303, 1, 64, 1, (A_, 5184L, 64L, 4672L, 1216L));
     /* k2: decay_mul f32[3,12,8] */
-    FRUGL_LAUNCH(m_, short_state_f2, 1, 64, 1, (A_, 5184L, 1216L, 4672L, 2368L));
+    FRUGL_LAUNCH(m_, frugl_b2a64f7d13439168, 1, 64, 1, (A_, 5184L, 1216L, 4672L, 2368L));
     /* k3: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, short_state_f3, 1, 64, 1, (A_, 5228L, 416L, 4760L, 3872L));
+    FRUGL_LAUNCH(m_, frugl_25215f762ce008ab, 1, 64, 1, (A_, 5228L, 416L, 4760L, 3872L));
     return frugl_cuda_end(m_, H_, 0);
 }
 

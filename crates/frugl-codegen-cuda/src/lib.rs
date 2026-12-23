@@ -43,7 +43,9 @@
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
-//! op in each layer, share one function.
+//! op in each layer, share one function. A function is named by a hash of
+//! its text, so the same kernel has the same name in every program and a
+//! compiled one can be used again (see [`kernels`]).
 //!
 //! The same file compiles as plain C with [`EMULATE_FLAGS`]. Each launch
 //! then runs the blocks and threads of its kernel one after another on the
@@ -92,6 +94,32 @@ pub fn halves(name: &str) -> [String; 2] {
             "-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST={name}_kernels {name}.cu -o {name}.cu.o"
         ),
     ]
+}
+
+/// What starts the line of a generated kernel, before its name.
+const KERNEL: &str = "FRUGL_CUDA_KERNEL void ";
+
+/// The name of the kernel with the arguments and body `text`: its FNV-1a
+/// hash.
+fn kernel_name(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("frugl_{hash:016x}")
+}
+
+/// The name and the text of each generated kernel in `source`, a
+/// `<name>.cu` of [`emit_with`]. Kernels with the same name are the same.
+pub fn kernels(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    source.match_indices(KERNEL).map(|(at, _)| {
+        let text = &source[at..];
+        let end = text.find("\n}\n").expect("a kernel ends with a brace") + 3;
+        let name = &text[KERNEL.len()..end];
+        (
+            &name[..name.find('(').expect("a kernel has arguments")],
+            &text[..end],
+        )
+    })
 }
 
 /// A C file that puts the kernels of each `<name>.cu` in the library, from
@@ -241,17 +269,18 @@ pub fn emit_with(
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
 
-    // The functions and the lines of the step that run the kernels.
-    let mut fns: Vec<String> = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    // The functions with their names and the lines of the step that run
+    // the kernels.
+    let mut fns: Vec<(String, String)> = Vec::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
     let mut run = |k: kernel::Kernel| {
-        let f = *seen.entry(k.text).or_insert_with_key(|text| {
-            fns.push(text.clone());
-            fns.len() - 1
+        let f = seen.entry(k.text).or_insert_with_key(|text| {
+            fns.push((kernel_name(text), text.clone()));
+            kernel_name(text)
         });
         let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
         format!(
-            "FRUGL_LAUNCH(m_, {n}_f{f}, {}, {}, {}, (A_{offsets}));",
+            "FRUGL_LAUNCH(m_, {f}, {}, {}, {}, (A_{offsets}));",
             k.grid, k.block, k.phases
         )
     };
@@ -382,8 +411,8 @@ pub fn emit_with(
     }
     w.push_str(&host.source);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
-    for (f, text) in fns.iter().enumerate() {
-        writeln!(w, "FRUGL_CUDA_KERNEL void {n}_f{f}{text}").unwrap();
+    for (f, text) in &fns {
+        writeln!(w, "{KERNEL}{f}{text}").unwrap();
     }
 
     if ahead.is_some() {
