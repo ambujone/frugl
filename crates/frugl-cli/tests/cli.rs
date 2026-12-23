@@ -2909,6 +2909,66 @@ fn train_with_a_reward_runs_grpo() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A `reward` clause reads prompts from .jsonl files, not conversations,
+/// so the errors about the tokenizer and the chat template name the clause
+/// and say what each is for. Before, both blamed conversations that such a
+/// program does not have.
+#[test]
+fn grpo_errors_about_the_tokenizer_name_the_reward_clause() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-grpo-tk-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    std::fs::write(
+        path("score.sh"),
+        "while read -r l; do echo '{\"rewards\": [1]}'; done\n",
+    )
+    .unwrap();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  \
+                   sample    group 1, tokens 6, temperature 1.0;";
+    let grpo = src
+        .replace(r#"Llama from "model.safetensors""#, "Llama")
+        .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+        .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-5);", clauses)
+        .replace("every 50 on val batches 10", "every 2 on val batches 1");
+    std::fs::write(path("grpo.frugl"), &grpo).unwrap();
+    // A tokenizer with no tokenizer_config.json next to it, so frugl can
+    // read its tokens but not find a chat template.
+    std::fs::create_dir_all(dir.join("bare")).unwrap();
+    std::fs::copy(path("tokenizer.json"), dir.join("bare/tokenizer.json")).unwrap();
+
+    let prog = path("grpo.frugl");
+    let bare = dir
+        .join("bare/tokenizer.json")
+        .to_str()
+        .unwrap()
+        .to_string();
+    for (args, want) in [
+        (
+            vec!["train", &prog, "--steps", "1"],
+            "the `reward` clause trains with GRPO, which needs a tokenizer to write its \
+             prompts and to read the replies it draws: pass --tokenizer with the \
+             tokenizer.json of an instruct model",
+        ),
+        (
+            vec!["train", &prog, "--tokenizer", &bare, "--steps", "1"],
+            "the `reward` clause trains with GRPO, whose prompts need a chat template to \
+             become tokens: no tokenizer_config.json next to",
+        ),
+    ] {
+        let out = frugl(&args);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{err}");
+        assert!(err.contains(want), "wanted {want:?}, got {err:?}");
+        // The program has no conversations, so the error must not claim any.
+        assert!(!err.contains("conversations"), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Trains a tiny model in `dir` on two conversations, ping to pong and
 /// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
 /// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.
