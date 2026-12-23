@@ -156,10 +156,9 @@ downloads no weights. LoRA trains a small add-on while the model's own
 weights stay frozen. With a budget of 1.5 GiB the whole report is:
 
 ```
-error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.92 GiB, over by 430.38 MiB
-  with `allow store bf16 for activations` the smallest plan is 1.86 GiB, still over by 372.14 MiB
-  with `allow store int8 for optimizer` the smallest plan is 1.86 GiB, still over by 372.93 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 1.81 GiB, still over by 314.69 MiB
+error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.54 GiB, over by 37.70 MiB
+  with `allow store bf16 for activations` it fits: 1.48 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
+  with `allow store int8 for optimizer` it fits: 1.49 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
   with --weights q8 it fits: 1.40 GiB
 ```
 
@@ -562,10 +561,10 @@ frugl fit unsloth/Llama-3.2-1B --budget 8GiB
 ```
 
 ```
-error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.43 GiB, over by 7.43 GiB
-  with `allow store bf16 for activations` the smallest plan is 15.36 GiB, still over by 7.36 GiB
-  with `allow store int8 for optimizer` the smallest plan is 8.56 GiB, still over by 571.48 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.49 GiB, still over by 503.36 MiB
+error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.31 GiB, over by 7.31 GiB
+  with `allow store bf16 for activations` the smallest plan is 15.24 GiB, still over by 7.24 GiB
+  with `allow store int8 for optimizer` the smallest plan is 8.44 GiB, still over by 451.29 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.38 GiB, still over by 387.04 MiB
   with --task lora it fits: 7.74 GiB
 ```
 
@@ -672,12 +671,11 @@ what that costs:
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 ...
-total planned          1.75 GiB  (1873991936 bytes)
+total planned          1.75 GiB  (1875150080 bytes)
 ...
-budget 1.75 GiB: fits, 4.82 MiB to spare
-computed in pieces: the head and the loss in 16 pieces, with 3.07 MiB of logits at a time in place of 49.12 MiB
-recomputed in the backward pass: cheap ops in layers 0-2
-  207 values, 17.71 MFLOP more per step (+0.01%), 1.80 GiB planned without recomputation
+budget 1.75 GiB: fits, 3.72 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-7
+  552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
 If no plan fits, `plan` fails with an itemised report. That search has to
@@ -1745,17 +1743,17 @@ with `--budget 1GiB`:
 
 | rank-16 LoRA, batch 1x1024 | bf16 | q8 | q4 |
 |---|---|---|---|
-| Llama 3.2 1B | 3.06 GiB | 1.98 GiB | 1.40 GiB |
-| Llama 3.2 3B | 7.10 GiB | 4.29 GiB | 2.80 GiB |
-| Qwen3 4B | 8.81 GiB | 5.30 GiB | 3.43 GiB |
-| Llama 3.1 8B | 16.58 GiB | 9.57 GiB | 5.83 GiB |
+| Llama 3.2 1B | 2.96 GiB | 1.89 GiB | 1.31 GiB |
+| Llama 3.2 3B | 7.00 GiB | 4.19 GiB | 2.69 GiB |
+| Qwen3 4B | 8.71 GiB | 5.20 GiB | 3.33 GiB |
+| Llama 3.1 8B | 16.56 GiB | 9.55 GiB | 5.81 GiB |
 
 On a 16 GB Mac, `frugl fit` fits in 12 GiB. Llama 3.1 8B does not fit
 there with bf16 weights, and `frugl fit` says what q8 and q4 give:
 
 ```
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora
-error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.58 GiB, over by 4.58 GiB
+error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.56 GiB, over by 4.56 GiB
 ...
   with --weights q8 it fits: 11.85 GiB
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
@@ -1791,7 +1789,7 @@ fine-tune does not fit in 15 GiB:
 
 ```
 frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
-error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.93 GiB, over by 1.93 GiB
+error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.91 GiB, over by 1.91 GiB
 ...
   with --weights q8 it fits: 14.90 GiB
 ```
@@ -3430,9 +3428,9 @@ are plans, not runs:
 
 | | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|
-| Llama 3.2 1B | 15.75 GiB | 14.95 GiB | 8.07 GiB |
+| Llama 3.2 1B | 15.75 GiB | 14.94 GiB | 8.07 GiB |
 | Llama 3.2 3B | 39.09 GiB | 37.61 GiB | 19.75 GiB |
-| Llama 3.1 8B | 94.65 GiB | 91.96 GiB | 47.30 GiB |
+| Llama 3.1 8B | 94.65 GiB | 91.90 GiB | 47.30 GiB |
 
 Their weights come in several safetensors files, with an index,
 `model.safetensors.index.json`, that names the file of each tensor. frugl
