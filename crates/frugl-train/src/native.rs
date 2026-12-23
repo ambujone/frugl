@@ -2523,7 +2523,7 @@ fn sources<'a>(
     });
     if device == Device::Cpu {
         let models: Vec<_> = models.collect();
-        files = emit_library(&models).map_err(|e| e.0)?.files;
+        files = emit_library(&models, |_| false).map_err(|e| e.0)?.files;
     } else {
         for (p, layout, opts) in models {
             let src = match device {

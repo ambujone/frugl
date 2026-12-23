@@ -152,12 +152,18 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
 /// The library is for a program that loads it, fills the arena itself and
 /// passes the inputs as arrays. It has no `<name>_create`, `<name>_step`,
 /// `<name>_save` and `<name>_load`, which would only take time to compile.
-pub fn emit_library(models: &[(&KernelProgram, &Layout, Options)]) -> Result<CSource, CgError> {
+///
+/// A model whose name is `watched` has a step like that of [`emit_watched`].
+pub fn emit_library(
+    models: &[(&KernelProgram, &Layout, Options)],
+    watched: impl Fn(&str) -> bool,
+) -> Result<CSource, CgError> {
     let mut shared = emit::Shared::default();
     let mut files: Vec<(String, String)> = Vec::new();
     for (p, layout, opts) in models {
         let external = vec![false; p.kernels.len()];
-        for f in emit_model(p, layout, opts, &external, Some(&mut shared))?.files {
+        let watched = watched(&opts.name);
+        for f in emit_model(p, layout, opts, &external, watched, Some(&mut shared))?.files {
             // Every model has the runtime header.
             if !files.contains(&f) {
                 files.push(f);
@@ -165,6 +171,19 @@ pub fn emit_library(models: &[(&KernelProgram, &Layout, Options)]) -> Result<CSo
         }
     }
     Ok(CSource { files })
+}
+
+/// Emits C like [`emit`], with a step that calls a function between its
+/// kernels, such as one that times them. `void <name>_watch(void
+/// (*watch)(void *on, int done), void *on)` sets the function and must be
+/// called before the first step. The step calls it with the number of
+/// kernels that have run, from 0 to all of them.
+pub fn emit_watched(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+) -> Result<CSource, CgError> {
+    emit_model(p, layout, opts, &vec![false; p.kernels.len()], true, None)
 }
 
 /// Emits C like [`emit`], but without the kernels `i` where `external[i]`
@@ -178,16 +197,18 @@ pub fn emit_external(
     opts: &Options,
     external: &[bool],
 ) -> Result<CSource, CgError> {
-    emit_model(p, layout, opts, external, None)
+    emit_model(p, layout, opts, external, false, None)
 }
 
-/// Emits C like [`emit_external`], for a library of several models if it has
-/// what they share.
+/// Emits C like [`emit_external`], with a step like that of [`emit_watched`]
+/// if it is `watched`, and for a library of several models if it has what they
+/// share.
 fn emit_model(
     p: &KernelProgram,
     layout: &Layout,
     opts: &Options,
     external: &[bool],
+    watched: bool,
     shared: Option<&mut emit::Shared>,
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
@@ -197,7 +218,8 @@ fn emit_model(
             "a GEMM of two f16 operands runs only on the CUDA backend".into(),
         ));
     }
-    let model = emit::Model::new(p, layout, &opts.name, external);
+    let mut model = emit::Model::new(p, layout, &opts.name, external);
+    model.watched = watched;
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split, shared));
     Ok(CSource { files })
