@@ -27,6 +27,7 @@ User-visible changes in each release. A pull request that changes what users see
 - An optimizer step that names the type of a param in a model without params gets an error with its line, as does a division of constants that overflows. Before, both crashed frugl.
 - `frugl app` shows an error when the `system.txt` of a trained model is missing. Before, the model answered without its system message.
 - Train on an NVIDIA GPU without the CUDA toolkit: `--backend cuda` needs only the driver, a C++ compiler and NVIDIA's Python package `nvidia-cublas-cu12`. The [README](README.md) has the commands.
+- Train on your own columns of numbers from a safetensors file. Write `columns("train.safetensors")` as the data and `batch x: f32[B, 8], y: f32[B];` and the loss can use `batch.x` and `batch.y`. The [guide](docs/guide.md#your-own-columns) lists the columns and the loss of ten common tasks.
 
 ## 0.5.13 (2026-12-23)
 
