@@ -21,9 +21,14 @@ const REWARD_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct GrpoLog {
     /// The mean reward of the step's replies.
     pub reward: f64,
-    /// The groups whose replies all got the same reward, which teach
-    /// nothing.
-    pub skipped: usize,
+    /// The reward that each group whose replies all got the same one gave
+    /// to every one of them. Such a group teaches nothing, and the reward
+    /// it agreed on says why: the mean of the step does not, since groups
+    /// tied at different rewards average to one that no reply got.
+    pub tied: Vec<f64>,
+    /// The lowest and the highest reward of any reply of the step, which
+    /// is the scale the rewards of this run are on.
+    pub range: (f64, f64),
     /// The mean number of tokens of a reply, with its stop token.
     pub length: f64,
 }
@@ -65,7 +70,8 @@ impl Trainer {
                 .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(o.seed, k, i * b + r))))
                 .collect();
             let replies = self.draw(engine, prompts, g, &draws)?;
-            let (mut sum, mut skipped, mut length) = (0.0, 0, 0);
+            let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
             let mut time = Duration::ZERO;
             let loss = self.step_on(|j| {
                 let q = picks[j - 1];
@@ -73,8 +79,13 @@ impl Trainer {
                 let rewards = self.score(&mut reward, prompts, q, group)?;
                 sum += rewards.iter().sum::<f64>();
                 length += group.iter().map(reply_len).sum::<usize>();
+                low = rewards.iter().copied().fold(low, f64::min);
+                high = rewards.iter().copied().fold(high, f64::max);
                 let adv = advantages(&rewards);
-                skipped += usize::from(adv.is_none());
+                // The group agreed on one reward, so any of them is it.
+                if adv.is_none() {
+                    tied.extend(rewards.first().copied());
+                }
                 let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv.as_deref());
                 let start = Instant::now();
                 let loss = engine.step(k, j, &batch);
@@ -86,7 +97,8 @@ impl Trainer {
             let n = replies.len() as f64;
             let grpo = GrpoLog {
                 reward: sum / n,
-                skipped,
+                tied,
+                range: (low, high),
                 length: length as f64 / n,
             };
             match &self.eval {
