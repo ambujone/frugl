@@ -521,8 +521,7 @@ PyTorch up to rounding.
 There is no dilation, no groups and no transposed convolution. To average over
 the whole image write `mean(reshape(x, N, C, H * W), -1)`. To make the image
 smaller use a `stride` of 2. `conv2d` runs in the interpreter and on the C and
-CUDA backends. Metal refuses it with an error. The kernels are plain loops
-that do not call BLAS. The CUDA kernels were only tested as C on a CPU.
+CUDA backends.
 [examples/cnn](../examples/cnn/cnn.frugl) is a whole program that learns to
 read handwritten digits.
 
