@@ -525,6 +525,25 @@ mod tests {
     }
 
     #[test]
+    fn guide_gives_the_numbers_of_the_check() {
+        let guide = include_str!("../../../../docs/guide.md");
+        let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+        let own = own().unwrap().len();
+        let all = own + LONG_ASKS.len();
+        let chats = own - MORE.lines().count();
+        for says in [
+            format!("reply of up to {TOKENS} tokens"),
+            format!("{all} of {all} replies match"),
+            format!("{chats} of the prompts come from the pirate chats"),
+            format!("up to {LONG} tokens"),
+            format!("room for {TOKENS} more tokens"),
+            format!("a T of {} or more", LONG + TOKENS),
+        ] {
+            assert!(guide.contains(&says), "the guide does not say: {says}");
+        }
+    }
+
+    #[test]
     fn sends_the_conversation_as_it_is() {
         let of = |line: &str| {
             let p = frugl_train::parse_prompts(line.as_bytes()).unwrap();
