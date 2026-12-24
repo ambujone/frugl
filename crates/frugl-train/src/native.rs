@@ -5080,6 +5080,20 @@ mod tests {
         assert!(!note([90, 40, 10, 40], 2, 2).contains("One GPU"));
         // 5 batches take 3 rounds, so a batch takes 20 ms.
         assert!(note([60, 30, 0, 11], 2, 5).contains("100.0 ms for the same step"));
+        // GPUs that add up the sums themselves.
+        let ms = Duration::from_millis;
+        let both = Exchange {
+            compute: ms(70),
+            update: ms(14),
+            all: ms(84),
+            on_devices: true,
+            ..Exchange::default()
+        };
+        assert_eq!(
+            both.note(2, 2),
+            "note: a step on 2 GPUs took 84.0 ms: 70.0 running the batches and adding up their \
+             gradients and 14.0 updating"
+        );
     }
 
     /// The params that all cores draw are those that the interpreter draws
