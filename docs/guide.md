@@ -4367,8 +4367,8 @@ frugl looks for the packages in the `python3` next to the `frugl` command, as in
 a virtual environment, then in `~/.frugl-cuda` and then in the `python3` on the
 `PATH`. PyTorch for CUDA installs the same packages, so an environment that has
 it needs no other one. With `nvcc` from the CUDA toolkit on the `PATH` frugl
-uses the toolkit and needs no Python. If something is missing the command stops
-and says what to install.
+uses the toolkit and needs no Python. If something is missing or damaged
+the command stops and says what to install.
 
 The step's kernels and the code that starts them compile in several parts.
 They run one per CPU and at most 6 at once, or as many as
