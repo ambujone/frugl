@@ -173,8 +173,8 @@ pub(crate) struct Lowerer<'a> {
     /// Whether this is an elementwise `step`, lowered on one element, so
     /// that a reduction would see a single number.
     pub elementwise: bool,
-    /// Whether calls skip the program's functions, for the expressions
-    /// that a builtin writes for itself.
+    /// Whether these are the expressions that a builtin writes for itself,
+    /// which an editor does not show.
     builtins_only: bool,
     /// The picks of each `topk(x, k)`, as `(x, k, picks)`.
     topk_picks: Vec<(NodeId, usize, NodeId)>,
@@ -1212,7 +1212,7 @@ impl<'a> Lowerer<'a> {
 
     fn call(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let cx = self.cx;
-        if let Some(decl) = cx.fns.get(f.name.as_str()).filter(|_| !self.builtins_only) {
+        if let Some(decl) = cx.fns.get(f.name.as_str()) {
             if let Some(a) = args.iter().find_map(|a| a.name) {
                 let write = signature(decl);
                 return err(
