@@ -973,6 +973,17 @@ impl Trainer {
         Ok(run)
     }
 
+    /// The least working memory that the other models of a run take, and the
+    /// least outside the arena: those of evaluation and, with GRPO, of
+    /// sampling one row at once. `fit` is any plan of the step.
+    pub(crate) fn least_beside(&self, fit: &frugl_plan::Fit) -> Result<(u64, u64), String> {
+        let mut fit = fit.clone();
+        fit.plan.layout.transient_bytes = 0;
+        fit.outside = 0;
+        let run = self.plan_run(&fit, self.grpo.as_ref().map(|_| 1), false)?;
+        Ok((run.eval_bytes.max(run.rows_bytes), run.outside))
+    }
+
     /// The other models of a run whose training step is `graph`, scheduled
     /// for `target` as `step` and laid out by `at`, with those for `rows`
     /// rows and, with `text`, those that write text. Each is laid out to
@@ -1018,7 +1029,10 @@ impl Trainer {
             (cut, _) => cut,
         };
         if let Some(g) = &cut {
-            fwd = planned(g, target, &waiting)?;
+            let less = planned(g, target, &waiting)?;
+            if less.1.layout.transient_bytes < fwd.1.layout.transient_bytes {
+                fwd = less;
+            }
         }
         let fwd = inside(fwd)?;
         let mut short = Vec::new();

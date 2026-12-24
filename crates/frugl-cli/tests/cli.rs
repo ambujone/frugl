@@ -760,6 +760,49 @@ fn file_errors_leave_out_the_error_code() {
     );
 }
 
+/// Evaluation of long rows takes more memory on a GPU than the smallest step.
+/// The one budget that a refusal names fits the whole run, with the optimizer
+/// state stored as the program allows.
+#[test]
+fn the_budget_that_a_refusal_names_fits_the_run() {
+    let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
+    for [from, to] in [
+        ["maxT = 16;", "maxT = 2048;"],
+        ["const T = 16;", "const T = 2048;"],
+        ["const L = 2;", "const L = 1;"],
+        ["const B = 8;", "const B = 4;"],
+        ["store bf16 for activations, ", ""],
+    ] {
+        assert!(src.contains(from), "{from}");
+        src = src.replace(from, to);
+    }
+    let name = format!("frugl-cli-named-{}.frugl", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, src).unwrap();
+    let plan = |budget: &str| {
+        let path = path.to_str().unwrap();
+        frugl(&["plan", path, "--backend", "cuda", "--budget", budget])
+    };
+    let refused = plan("1KiB");
+    assert!(!refused.status.success(), "{refused:?}");
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    let want = " of working memory for evaluation or sampling, more than the step takes\n";
+    assert!(refused.contains(want), "{refused}");
+    let (_, named) = refused
+        .split_once("the smallest budget that fits is ")
+        .unwrap();
+    let named = named.split_once('(').unwrap().1;
+    let named: u64 = named.split_once(" bytes)").unwrap().0.parse().unwrap();
+    let fits = plan(&named.to_string());
+    let less = plan(&(named - 1).to_string());
+    std::fs::remove_file(&path).unwrap();
+    assert!(fits.status.success(), "{fits:?}");
+    let fits = String::from_utf8(fits.stdout).unwrap();
+    assert!(fits.contains("optimizer state stored in int8"), "{fits}");
+    assert!(fits.contains(": fits, 0 B to spare\n"), "{fits}");
+    assert!(!less.status.success(), "{less:?}");
+}
+
 /// A model that writes text from whole logits, as it has no KV cache, does
 /// not take more memory for the text than its budget. Without the text it
 /// trains in the memory of the step in pieces. `plan` and `train` agree.

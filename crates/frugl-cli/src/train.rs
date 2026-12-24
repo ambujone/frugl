@@ -222,7 +222,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             0 => String::new(),
             n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
         };
-        let step = frugl_plan::fmt_bytes(fit.total_bytes());
+        let p = &run.plan;
+        let step = frugl_plan::fmt_bytes(p.persistent_bytes + p.step_bytes + fit.outside);
         let most = run.most().map_or(String::new(), |what| {
             let (first, rest) = what.split_at(1);
             let first = first.to_uppercase();
