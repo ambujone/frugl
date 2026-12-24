@@ -595,6 +595,36 @@ values for each index of the axes before time. On CUDA and Metal one thread
 runs the steps of each column of `x`. The backward pass is made of the same scans, from the last step to the
 first.
 
+### Picking the largest with `topk`
+
+```frugl
+const B = 2;  const T = 8;  const E = 4;  const K = 2;
+
+// The K experts with the highest router logits and their weights.
+fn router(s: f32[B, T, E]) -> f32[B, T, K] {
+  return softmax(topk(s, K).values, -1);
+}
+
+fn experts(s: f32[B, T, E]) -> i32[B, T, K] {
+  return topk(s, K).indices;
+}
+
+// Each query keeps the scores of the K keys it rates highest.
+fn sparse(s: f32[B, T, T]) -> f32[B, T, T] {
+  return where(s >= min(topk(s, K).values, axis = -1, keep), s, -1e30);
+}
+```
+
+`topk(x, k)` looks at the last axis of a float tensor `x` and `k` is a
+compile-time integer from 1 to its size. `.values` holds the `k` largest
+values, largest first, and `.indices` their places along the axis. Of two
+equal values the one at the lower place comes first. A NaN counts as
+larger than every number. `x.topk(k)`, `topk(x, k, -1)` and
+`topk(x, k, axis = -1)` mean the same. To pick along another axis, move
+it last with `permute`. The gradient of `.values` goes to the values
+picked. `.values` and `.indices` of the same `x` and `k` are computed
+once.
+
 ### Convolutions with `conv2d`
 
 ```frugl
@@ -663,6 +693,7 @@ This is the full list, taken from `BUILTINS` in
 | `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
+| `topk(x, k).values` `topk(x, k).indices` | The `k` largest values of the last axis of a float `x`, largest first, and their places as `i32`, see [below](#picking-the-largest-with-topk). |
 | `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. Without it your model sees the tokens it has to guess and `frugl train` and `frugl check` [warn you](#the-train-block). With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
 | `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |

@@ -1172,6 +1172,11 @@ fn train_blocks() {
         "`@` cannot be used in this `step`: it runs once per element, give its param a type",
     );
     fails(
+        &train("p = p - lr", "p = p - topk(g, 1).values - lr"),
+        "topk",
+        "`topk` cannot be used in this `step`: it runs once per element, give its param a type to see the whole tensor, as in `step[R, C](p: f32[R, C], g, t)`",
+    );
+    fails(
         &train("step(p, g, t)", "step(g, p, t)"),
         "p = p",
         "cannot assign to `p`: it is the gradient. `step` takes the param, its gradient and the step number, in that order",
