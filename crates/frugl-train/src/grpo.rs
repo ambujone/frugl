@@ -9,6 +9,7 @@
 
 use crate::data::Prompts;
 use crate::reward::Reward;
+use crate::save::is_broken_after;
 use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
 };
@@ -117,7 +118,7 @@ impl Trainer {
                 sample: None,
                 grpo: Some(grpo),
             });
-            if failed.is_some() || o.stopped() {
+            if failed.is_some() || o.stopped() || is_broken_after(engine, k - done, loss) {
                 break;
             }
         }
