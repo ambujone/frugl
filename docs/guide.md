@@ -1920,14 +1920,14 @@ each message on its own and does not read the ones before it. See [From a file
 of questions to a chat](from-questions-to-chat.md).
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows ten kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
+`tokenizer_config.json`. frugl knows these templates: ChatML, which
+SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
 3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 (E2B and
 E4B), that of Mistral 7B Instruct v0.3 and Muse Glimmer 1.5's. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
-for each of SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B
-Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
+for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
+1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
 and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it, on
 15 for Mistral-7B-Instruct-v0.3 and on 14 for Muse-Glimmer-1.5-30B. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
