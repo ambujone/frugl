@@ -3,8 +3,10 @@
 use crate::help::unknown_option;
 use crate::options::{MATMUL_NEEDS_CUDA, count, parse_budget, parse_matmul, parse_weights};
 use crate::program::{program_dir, step_weights, training_step};
-use crate::{kinds, program};
+use crate::{kinds, program, train};
 use frugl_front::Module;
+use frugl_plan::{Fit, FitError};
+use frugl_sched::Target;
 use frugl_train::Device;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -13,7 +15,7 @@ use std::time::Duration;
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let frugl = path.ends_with(".frugl");
     let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
-    let (mut device, mut matmul) = (None, None);
+    let (mut device, mut matmul, mut devices) = (None, None, 1);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -22,6 +24,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--sample" => sample = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--rows" => rows = Some(count(a, rest.next())?),
+            "--devices" => devices = count(a, rest.next())?,
             "--backend" => {
                 device = match rest.next().map(String::as_str) {
                     Some("c") => Some(Device::Cpu),
@@ -72,6 +75,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
         print!("{path}: {text}");
         return Ok(());
+    }
+    if devices > 1 {
+        return plan_devices(path, budget, matmul == Some(true), weights, device, devices);
     }
     let weights = |m: &Module| step_weights(weights, m, device);
     let (g, own, allow, at) = if frugl {
@@ -140,6 +146,86 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The plan of a step that trains on `devices` GPUs: that of the copy on each,
+/// or if it does not fit on one of two, that of each card of a split.
+fn plan_devices(
+    path: &str,
+    budget: Option<Option<u64>>,
+    f16: bool,
+    weights: Option<frugl_train::Weights>,
+    device: Device,
+    devices: usize,
+) -> Result<(), String> {
+    let (src, given) = program::compile_source(path)?;
+    let m = train::on_devices(path, &src, &given, devices, device == Device::Cuda)?;
+    kinds::check_lines(&m, program_dir(path), None, None)?;
+    let own = m.train.as_ref().and_then(|t| t.budget);
+    let at = match budget {
+        Some(_) => path.to_string(),
+        None => budget_place(path, &src, &m),
+    };
+    let budget = budget.unwrap_or(own);
+    let trainer = |m: &Module| -> Result<_, String> {
+        let t = frugl_train::Trainer::for_plan(m, step_weights(weights, m, device));
+        let mut t = t.map_err(|e| format!("{path}: {e}"))?;
+        t.f16_matmuls = f16;
+        Ok(t)
+    };
+    let target = device.step_target(f16);
+    let mut t = trainer(&m)?;
+    match noting_slow_plan(budget, || t.fit_for(budget, target)) {
+        Err(FitError::TooBig { budget, .. }) if devices == 2 => {
+            let mut t = trainer(&given)?;
+            let fits = split_step(&at, budget, &mut t, target)?;
+            println!("{path}: {SPLIT}");
+            for (gpu, fit) in fits.iter().enumerate() {
+                let layers = layers_on(&t, gpu);
+                print!("\nGPU {gpu}, {layers}: {}", fit.plan_text(Some(budget)));
+                println!("{}", on_cuda(fit.total_bytes(), fit.outside));
+            }
+        }
+        fit => {
+            let fit = fit.map_err(|e| format!("{at}: {e}"))?;
+            println!("{path}: a copy of the step on each of {devices} GPUs");
+            print!("{}", fit.plan_text(budget));
+            println!("{}", on_cuda(fit.total_bytes(), fit.outside));
+        }
+    }
+    Ok(())
+}
+
+/// Splits the step of `t` over two GPUs with `budget` bytes on each. An error
+/// starts with `at`, the place it is about.
+pub fn split_step(
+    at: &str,
+    budget: u64,
+    t: &mut frugl_train::Trainer,
+    target: Target,
+) -> Result<[Fit; 2], String> {
+    let split = || t.split_for(Some(budget), target);
+    noting_slow_plan(Some(budget), split)
+        .map_err(|e| format!("{at}: the step does not fit on one GPU, {e}"))
+}
+
+const SPLIT: &str = "the step does not fit on one GPU, so its layers are split over two";
+
+fn layers_on(t: &frugl_train::Trainer, gpu: usize) -> String {
+    frugl_train::layers_on(gpu, t.split_at().unwrap_or(1), t.layers())
+}
+
+/// What each of two GPUs holds of the step of `t` that `fits` plans.
+pub fn on_two_cards(t: &frugl_train::Trainer, fits: &[Fit; 2]) -> String {
+    let mut text = SPLIT.to_string();
+    for (gpu, fit) in fits.iter().enumerate() {
+        let cuda = on_cuda(fit.total_bytes(), fit.outside);
+        text += &format!("\nGPU {gpu}, {}: {cuda}", layers_on(t, gpu));
+        if let Some(d) = fit.describe() {
+            text += &format!("\n{d}");
+        }
+    }
+    text
 }
 
 /// Runs `plan`, which fits a step in `budget`. If the search is still
@@ -256,8 +342,7 @@ pub fn on_cuda(total: u64, outside: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frugl_plan::{Allow, FitError, Planner};
-    use frugl_sched::Target;
+    use frugl_plan::{Allow, Planner};
     use std::borrow::Cow;
 
     /// GPT-2 124M at batch 16x64, whose plan shrinks by more than CUDA's

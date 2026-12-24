@@ -12,7 +12,7 @@
 use super::*;
 use frugl_autodiff::{Cards, Held, cut, split_params};
 use frugl_ir::{NodeId, Op};
-use frugl_plan::{Fit, FitError, Planner};
+use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Kernel;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -161,11 +161,16 @@ impl Trainer {
             true => frugl_codegen_cuda::wide_bytes(p, widen(name, f16)),
             false => 0,
         };
+        // Checkpoints are written from states in f32.
+        let allow = Allow {
+            optimizer: None,
+            ..self.allow
+        };
         let fwd = frugl_sched::schedule_for(fwd, target).map_err(|e| FitError::Schedule(e.0))?;
         let least = wide(&fwd, FWD);
         Planner::new(Cow::Borrowed(step), target)
             .counting(move |p| wide(p, STEP).max(least))
-            .fit_as_allowed(budget, self.allow)
+            .fit_as_allowed(budget, allow)
     }
 
     /// Compiles the models of both cards into one library.
