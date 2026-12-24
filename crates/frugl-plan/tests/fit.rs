@@ -520,6 +520,39 @@ fn no_change_for_cuda_makes_a_plan_larger() {
     assert!(best.total_bytes() <= 5_076_992, "{e}");
 }
 
+/// A layer that computes every op again computes its scores once for its
+/// output and once for its backward pass, so that neither they nor their
+/// gradient is whole while the rest of the layer runs. Only a small budget
+/// needs that.
+#[test]
+fn a_small_budget_computes_the_scores_of_a_layer_twice() {
+    let g = cuda_step(
+        "const V = 32; const C = 64; const NKV = 4; const G = 2; const HS = 8;
+         const KC = NKV * HS; const B = 1; const T = 2048;",
+        "param e: f32[V, C] = normal(0.02); param q: f32[2, C, C] = normal(0.02);
+         param k: f32[2, KC, C] = normal(0.02); param u: f32[2, C, C] = normal(0.02);",
+        "var x = m.e[idx];
+         for l in 0..2 {
+           let q = (x @ m.q[l].T).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
+           let k = (x @ m.k[l].T).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+           let y = softmax(causal_mask(q @ k.T), -1) @ k;
+           x = x + tanh(y.permute(0, 3, 1, 2, 4).reshape(B, T, C) @ m.u[l].T);
+         }
+         return x @ m.e.T;",
+    );
+    let e = fit_for(&g, Some(1), Allow::default(), Target::Cuda).unwrap_err();
+    let FitError::TooBig { best, .. } = &e else {
+        panic!("{e}")
+    };
+    assert!(best.total_bytes() <= 141_000_000, "{e}");
+    assert!(
+        e.to_string().contains("attention scores twice in layer 0"),
+        "{e}"
+    );
+    let f = fit_for(&g, None, Allow::default(), Target::Cuda).unwrap();
+    assert!(f.recompute.is_empty(), "{}", f.recompute);
+}
+
 /// Computing scores again in a few layers does not hide the plans that
 /// compute every op of the others again and keep the scores of the rest. The
 /// scores of a single head are whole wherever they are computed.

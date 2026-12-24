@@ -44,7 +44,7 @@ pub(crate) struct Bound {
 
 impl Bound {
     pub fn new(step: &Graph, target: Target) -> Bound {
-        let (g, map) = rewrite_mapped(step, &[], target);
+        let (g, map) = rewrite_mapped(step, &[], &[], target);
         let mut node = vec![0; g.nodes.len()];
         for (i, new) in map.iter().enumerate() {
             if let Some(new) = new {
