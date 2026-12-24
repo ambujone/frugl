@@ -638,6 +638,9 @@ impl Report {
     }
 }
 
+/// In the line that says that a run waits until it can save.
+pub const ONLY_IN_MEMORY: &str = "The trained model is only in memory";
+
 /// Where a run saves the trained model, what of it and how often on its way.
 struct Save<'a> {
     path: &'a Path,
@@ -722,29 +725,29 @@ impl Save<'_> {
             // that nobody reads stays so.
             let device = self.path.metadata().is_ok_and(|m| !m.is_file());
             let file = e.starts_with(&self.path.display().to_string());
-            if device || !file || interrupt::unseen() {
+            if device || !file || interrupt::unread() {
                 return Err(match failed {
                     Some(_) => format!("{why}The steps before are lost: {e}"),
                     None => e,
                 });
             }
+            // Before the line that names `kill`, which somebody may send at once.
+            interrupt::end_on_kill();
             if !std::mem::replace(&mut told, true) {
-                // First, since the text says that `kill` works.
-                interrupt::end_on_kill();
-                let kill = match cfg!(unix) {
-                    true => format!(" or `kill {}`", std::process::id()),
-                    false => String::new(),
+                let up = match (std::env::var_os(interrupt::APP), cfg!(unix)) {
+                    (Some(_), _) => "Stop".into(),
+                    (None, true) => format!("Ctrl-C twice or `kill {}`", std::process::id()),
+                    (None, false) => "Ctrl-C twice".into(),
                 };
                 interrupt::tell(&format!(
-                    "{why}warning: {e}. The trained model is only in memory now. frugl tries to save \
-                     it every 10 seconds, so make room on the disk or make the folder writable. \
-                     Ctrl-C twice{kill} gives it up"
+                    "{why}warning: {e}. {ONLY_IN_MEMORY} now. frugl tries to save it every 10 \
+                     seconds, so make room on the disk or make the folder writable. {up} gives it up"
                 ));
             }
             // A first Ctrl-C while it waits makes the process ignore `kill` again.
             for _ in 0..10 {
-                interrupt::end_on_kill();
                 std::thread::sleep(Duration::from_secs(1));
+                interrupt::end_on_kill();
             }
         }
     }

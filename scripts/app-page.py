@@ -194,7 +194,7 @@ SCRIPT = [
      '["Playing the training of " + r.name, "Nothing is trained on your computer."]'),
     ("Stopped. This run kept nothing.", "Stopped."),
     ("Your examples are still here.", "You can play the recording again."),
-    ("""  if (now.run.phase !== "train" || !now.run.step) return stop(false);
+    ("""  if (now.run.phase !== "train" || !now.run.step || now.run.waits) return stop(false);
   asking = true;
   show();
   $("keep").focus();

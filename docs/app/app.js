@@ -294,7 +294,7 @@ function showRun() {
   // Before the first step there is nothing to keep.
   asking &&= r.phase === "train" && !last && !r.keep;
   $("ask").hidden = !asking;
-  $("stop").hidden = !busy || asking || (r.keep && r.phase === "train");
+  $("stop").hidden = !busy || asking || (r.keep && r.phase === "train" && !r.waits);
   $("stop").textContent = r.phase === "test" ? "Skip the test" : "Stop";
   showResult(r);
   showChat(r);

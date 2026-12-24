@@ -6,8 +6,7 @@
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Set for the commands of `frugl app`, which shows an error only once the
-/// command has ended.
+/// Set for the commands of `frugl app`, which has a button to stop them.
 pub const APP: &str = "FRUGL_APP";
 
 /// Whether the run was told to end since [`catch`].
@@ -32,15 +31,10 @@ pub fn printed(result: std::io::Result<()>) {
     }
 }
 
-/// Whether nobody can end a wait or see that there is one: `frugl app`
-/// started this process or the program that read its errors has ended.
-pub fn unseen() -> bool {
-    std::env::var_os(APP).is_some() || unread()
-}
-
-/// Whether the standard error is a pipe that nobody reads any more.
+/// Whether nobody can see that there is a wait: the standard error is a pipe
+/// that nobody reads any more.
 #[cfg(unix)]
-fn unread() -> bool {
+pub fn unread() -> bool {
     let mut error = sys::PollFd {
         fd: 2,
         // macOS says nothing of a pipe if this is 0.
@@ -53,7 +47,7 @@ fn unread() -> bool {
 }
 
 #[cfg(windows)]
-fn unread() -> bool {
+pub fn unread() -> bool {
     false
 }
 
