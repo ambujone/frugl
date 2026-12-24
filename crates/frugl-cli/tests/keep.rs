@@ -408,6 +408,38 @@ fn a_killed_run_goes_on_from_its_last_save() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A kill can come after a save and before the status that tells of it. Then
+/// `frugl status` still finds the save: a checkpoint, the last one of a run
+/// that replaces an older model and a file with only the params.
+#[test]
+fn a_save_that_the_status_does_not_know_is_found() {
+    let dir = folder("unknown");
+    let forget = |name: &str| {
+        let path = dir.join(format!("{name}.status"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replace("\"state\": \"done\"", "\"state\": \"running\"");
+        assert!(text.contains("\"saved\": true"), "{text}");
+        std::fs::write(&path, text.replace("\"saved\": true", "\"saved\": false")).unwrap();
+        status(&dir, name)
+    };
+    for (name, again) in [("a.ck", false), ("a.ck", true)] {
+        good(&dir, &train("tiny.frugl", "4", &["--save", name]));
+        let out = forget(name);
+        assert!(out.contains("a.ck has step 4."), "{again} {out}");
+        assert!(out.contains("so the model is trained"), "{again} {out}");
+    }
+    good(
+        &dir,
+        &train("tiny.frugl", "4", &["--save", "a.safetensors"]),
+    );
+    let out = forget("a.safetensors");
+    assert!(
+        out.contains("It had saved a.safetensors before that."),
+        "{out}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A typo in the command that goes on with a run does not take the advice how
 /// to go on away.
 #[test]
