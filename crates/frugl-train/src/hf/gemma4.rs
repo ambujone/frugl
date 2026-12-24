@@ -13,13 +13,16 @@
 //! scales its output by a constant. In E2B and E4B it also takes an input of
 //! its own, made from the tokens and the embedding. In the larger models the
 //! layers with full attention have their own number of key/value heads and
-//! one matrix gives their keys and values. The logits go through a soft cap.
+//! one matrix gives their keys and values. In 26B-A4B each layer adds a
+//! mixture of experts to its MLP. The logits go through a soft cap.
 //!
 //! Layers with different sizes have params of their own, stacked over the
-//! layers with those sizes. Models with a mixture of experts are refused.
+//! layers with those sizes.
 
 use super::gemma3::{count, flag, full_layers, positive};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
+use super::{
+    LORA_FN, Lora, NewOptions, RANK_FN, WeightFiles, adapted_block, comment, grouped, lora_consts,
+};
 use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
 use std::collections::HashSet;
@@ -66,6 +69,9 @@ struct Config {
     /// Channels of the input that each layer has of its own, 0 if it has
     /// none.
     side: u64,
+    /// The experts of a layer, those that a token goes through and the
+    /// channels inside one, if the model has any.
+    experts: Option<[u64; 3]>,
     /// Whether each layer has full attention rather than a sliding window.
     full: Vec<bool>,
     /// The first layer that reads the keys and values of an earlier one.
@@ -119,11 +125,23 @@ fn read(j: &Json) -> Result<Config, String> {
     {
         return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
     }
-    for field in ["enable_moe_block", "attention_bias"] {
-        if flag(j, field, false)? {
-            return Err(refused(field, "is true"));
-        }
+    if flag(j, "attention_bias", false)? {
+        return Err(refused("attention_bias", "is true"));
     }
+    let experts = match flag(j, "enable_moe_block", false)? {
+        false => None,
+        true => {
+            let fields = ["num_experts", "top_k_experts", "moe_intermediate_size"];
+            if let Some(field) = fields.iter().find(|f| j.get(f).is_none()) {
+                return Err(refused(field, "is missing"));
+            }
+            let [n, top, _] = [count(j, fields[0], 0)?, count(j, fields[1], 0)?, 0];
+            if top > n {
+                return Err(refused("top_k_experts", "is above `num_experts`"));
+            }
+            Some([n, top, count(j, fields[2], 0)?])
+        }
+    };
     // With `vision` only the tokens of an image see later ones.
     if j.get("use_bidirectional_attention")
         .is_some_and(|b| b.as_str() != Some("vision"))
@@ -218,6 +236,7 @@ fn read(j: &Json) -> Result<Config, String> {
         head,
         mlp: [mlp, if wide { 2 * mlp } else { mlp }],
         side,
+        experts,
         full,
         shared,
         window: count(j, "sliding_window", 512)?,
@@ -291,9 +310,14 @@ impl Config {
             0 => 0,
             _ => v * l * p + l * p * c + p + l * (2 * p + 1) * c,
         };
+        // The experts, then a router with two scales and three norms.
+        let experts = match self.experts {
+            None => 0,
+            Some([n, _, h]) => l * (n * 3 * h * c + n * c + n + c + 3 * c),
+        };
         let head = if self.tied { 0 } else { v * c };
         // Four norms and the scale of a layer.
-        v * c + side + attention + mlp + l * (4 * c + 1) + c + head
+        v * c + side + attention + mlp + experts + l * (4 * c + 1) + c + head
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
@@ -425,6 +449,13 @@ fn write(c: &Config, o: &NewOptions) -> String {
         0 => String::new(),
         n => format!(" Each layer also takes {n} channels of its own for each token."),
     };
+    let experts = match c.experts {
+        None => String::new(),
+        Some([n, top, _]) => format!(
+            " Each layer adds a mixture of {n} experts, of which a token goes through {top}, \
+             to its MLP."
+        ),
+    };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
          {l} layers, {} channels, {} query heads over {}, RMSNorm \
@@ -432,7 +463,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          norms, GeGLU and {lm_head}. {local} layers have a sliding window of {} \
          tokens, heads of {} channels and RoPE with base {}. {full} layers have \
          full attention, heads of {} channels{full_heads} and RoPE with base {} on {} of \
-         them.{sharing}{side} {} params.{}",
+         them.{sharing}{side}{experts} {} params.{}",
         c.arch,
         c.hidden,
         c.heads,
@@ -482,6 +513,11 @@ fn write(c: &Config, o: &NewOptions) -> String {
             c.side
         );
     }
+    if let Some([n, top, h]) = c.experts {
+        s += &format!(
+            "const E = {n};  const TOPK = {top};  const EH = {h};   // experts of a layer, those a token goes through and channels inside one\n"
+        );
+    }
     if wide {
         s += &format!(
             "const LN = {};  const LW = {};  const WH = {};   // layers with an MLP of H and of WH channels\n",
@@ -504,7 +540,11 @@ fn write(c: &Config, o: &NewOptions) -> String {
     s += &forward(c);
     let side = if c.side > 0 { ", ple" } else { "" };
     let head = if c.tied { "" } else { ", lm_head" };
-    let names = format!("wte{side}, *_norm, *_w, layer_scale{head}");
+    let scales = match c.experts {
+        Some(_) => "layer_scale, router_scale, expert_scale",
+        None => "layer_scale",
+    };
+    let names = format!("wte{side}, *_norm, *_w, {scales}{head}");
     let frozen = lora.map(|l| (names, l.weights));
     let train = train_block("Gemma4", w.weights, frozen, o.tune, false);
     s += &match lora {
@@ -630,6 +670,49 @@ fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> 
                 "f32[L, C]",
                 "ones",
                 layer("post_per_layer_input_norm.weight"),
+            ),
+        ]);
+    }
+    if c.experts.is_some() {
+        let norm = |w: &str| layer(&format!("{w}.weight"));
+        params.extend([
+            (
+                "mlp_part_norm",
+                "f32[L, C]",
+                "ones",
+                norm("post_feedforward_layernorm_1"),
+            ),
+            (
+                "expert_norm",
+                "f32[L, C]",
+                "ones",
+                norm("pre_feedforward_layernorm_2"),
+            ),
+            (
+                "expert_out_norm",
+                "f32[L, C]",
+                "ones",
+                norm("post_feedforward_layernorm_2"),
+            ),
+            ("router_scale", "f32[L, C]", "ones", layer("router.scale")),
+            ("router_w", "f32[L, E, C]", std, norm("router.proj")),
+            (
+                "expert_scale",
+                "f32[L, E]",
+                "ones",
+                layer("router.per_expert_scale"),
+            ),
+            (
+                "expert_gate_up_w",
+                "f32[L, E, 2 * EH, C]",
+                std,
+                layer("experts.gate_up_proj"),
+            ),
+            (
+                "expert_down_w",
+                "f32[L, E, C, EH]",
+                std,
+                layer("experts.down_proj"),
             ),
         ]);
     }
@@ -770,18 +853,47 @@ fn {pre}attention(m: Gemma4, h: f32[B, T, C], i: int, k: f32[B, {kv}, 1, T, {hs}
 "#
         );
     }
+    if c.experts.is_some() {
+        s += RANK_FN;
+        s += r#"
+// The mixture of experts of layer l. The router gives each token a
+// probability for each expert, the token goes through the TOPK most likely
+// ones and their outputs are added, each times its share and its scale.
+// `m.expert_gate_up_w[l][idx]` reads the weights of those experts where the
+// model holds them.
+fn experts(m: Gemma4, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let p = softmax((unit(x) * m.router_scale[l] * (1.0 / sqrt(C))) @ m.router_w[l].T, -1);   // [B,T,E]
+  let picks = (rank(p).reshape(B, T, 1, E) == arange(TOPK).reshape(TOPK, 1)) as f32;   // [B,T,TOPK,E]
+  let idx = sum(picks * arange(E), -1) as i32;         // [B,T,TOPK]: the expert of each rank
+  let w = sum(picks * p.reshape(B, T, 1, E), -1);      // and its probability
+  let w = w / sum(w, -1, keep) * m.expert_scale[l][idx];
+  let h = rmsnorm(x, m.expert_norm[l]).reshape(B, T, 1, 1, C);
+  let gu = h @ m.expert_gate_up_w[l][idx].T;           // [B,T,TOPK,1,2EH]: gate, then up
+  let g = gelu(gu[:, :, :, :, :EH]) * gu[:, :, :, :, EH:];
+  let y = (g @ m.expert_down_w[l][idx].T).reshape(B, T, TOPK, C);
+  return sum(y * w.reshape(B, T, TOPK, 1), 2);
+}
+"#;
+    }
     let mlps: &[&str] = if c.wide() { &["", "wide_"] } else { &[""] };
     for pre in mlps {
         let [gate, up] = ["gate", "up"].map(|t| linear(&format!("{pre}{t}"), "h"));
+        let down = linear(&format!("{pre}down"), "g");
+        let out = match c.experts {
+            None => down,
+            Some(_) => format!(
+                "rmsnorm({down}, m.mlp_part_norm[l])\n                 \
+                 + rmsnorm(experts(m, x, l), m.expert_out_norm[l])"
+            ),
+        };
         s += &format!(
             r#"
 fn {pre}mlp(m: Gemma4, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
   let h = rmsnorm(x, m.mlp_norm[l]);
   let g = gelu({gate}) * ({up});
-  return x + rmsnorm({}, m.mlp_out_norm[l]);
+  return x + rmsnorm({out}, m.mlp_out_norm[l]);
 }}
-"#,
-            linear(&format!("{pre}down"), "g")
+"#
         );
     }
     if c.side == 0 {
@@ -1015,6 +1127,10 @@ mod tests {
                 r#""attention_k_eq_v": true"#,
             ),
             (r#"_layer_input": 256"#, r#"_layer_input": 0"#),
+            (
+                r#""enable_moe_block": false"#,
+                r#""enable_moe_block": true, "num_experts": 8, "top_k_experts": 2, "moe_intermediate_size": 64"#,
+            ),
         ] {
             let config = config(from, edit);
             let m = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
@@ -1041,7 +1157,7 @@ mod tests {
             (
                 r#""enable_moe_block": false"#,
                 r#""enable_moe_block": true"#,
-                "`enable_moe_block`",
+                "`num_experts`",
             ),
             (
                 r#"_attention": null"#,

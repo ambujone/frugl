@@ -62,6 +62,43 @@ ON_HUB = {
     ),
 }
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
+# The text model of a Gemma 4 without inputs of its own for each layer.
+GEMMA4 = {
+    "attention_bias": False,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": True,
+    "enable_moe_block": False,
+    "final_logit_softcapping": 30.0,
+    "global_head_dim": 16,
+    "head_dim": 8,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "hidden_size_per_layer_input": 0,
+    "intermediate_size": 48,
+    "layer_types": ["sliding_attention", "full_attention"] * 2,
+    "max_position_embeddings": 64,
+    "model_type": "gemma4_unified_text",
+    "num_attention_heads": 4,
+    "num_global_key_value_heads": 1,
+    "num_hidden_layers": 4,
+    "num_key_value_heads": 2,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+        "full_attention": {
+            "partial_rotary_factor": 0.25,
+            "rope_theta": 1000000.0,
+            "rope_type": "proportional",
+        },
+        "sliding_attention": {"rope_theta": 10000.0, "rope_type": "default"},
+    },
+    "sliding_window": 5,
+    "tie_word_embeddings": True,
+    "use_bidirectional_attention": "vision",
+    "vocab_size": V,
+    "vocab_size_per_layer_input": V,
+}
 
 # The name of a model, the class that computes it, its config.json and the
 # linear layers that LoRA adapts.
@@ -177,43 +214,21 @@ MODELS = {
         {
             "architectures": ["Gemma4UnifiedForConditionalGeneration"],
             "model_type": "gemma4_unified",
-            "text_config": {
-                "attention_bias": False,
-                "attention_dropout": 0.0,
-                "attention_k_eq_v": True,
-                "enable_moe_block": False,
-                "final_logit_softcapping": 30.0,
-                "global_head_dim": 16,
-                "head_dim": 8,
-                "hidden_activation": "gelu_pytorch_tanh",
-                "hidden_size": 32,
-                "hidden_size_per_layer_input": 0,
-                "intermediate_size": 48,
-                "layer_types": ["sliding_attention", "full_attention"] * 2,
-                "max_position_embeddings": 64,
-                "model_type": "gemma4_unified_text",
-                "num_attention_heads": 4,
-                "num_global_key_value_heads": 1,
-                "num_hidden_layers": 4,
-                "num_key_value_heads": 2,
-                "num_kv_shared_layers": 0,
-                "pad_token_id": 0,
-                "rms_norm_eps": 1e-06,
-                "rope_parameters": {
-                    "full_attention": {
-                        "partial_rotary_factor": 0.25,
-                        "rope_theta": 1000000.0,
-                        "rope_type": "proportional",
-                    },
-                    "sliding_attention": {"rope_theta": 10000.0, "rope_type": "default"},
-                },
-                "sliding_window": 5,
-                "tie_word_embeddings": True,
-                "use_bidirectional_attention": "vision",
-                "vocab_size": V,
-                "vocab_size_per_layer_input": V,
-            },
+            "text_config": GEMMA4,
             "tie_word_embeddings": True,
+        },
+        LLAMA,
+    ),
+    "gemma4_experts": (
+        "Gemma4ForCausalLM",
+        {
+            **GEMMA4,
+            "architectures": ["Gemma4ForCausalLM"],
+            "enable_moe_block": True,
+            "model_type": "gemma4_text",
+            "moe_intermediate_size": 24,
+            "num_experts": 8,
+            "top_k_experts": 2,
         },
         LLAMA,
     ),
@@ -259,7 +274,10 @@ def build(cls, config, dtype):
             cls = get_class_from_dynamic_module(f"{file}.{cls}", model, revision=commit)
     else:
         cls = getattr(transformers, cls)
-    model = cls(cls.config_class(**copy.deepcopy(config))).to(dtype).eval()
+    config = cls.config_class(**copy.deepcopy(config))
+    # The faster code for experts takes no float64.
+    config._experts_implementation = "eager"
+    model = cls(config).to(dtype).eval()
     with torch.no_grad():
         # The scale of a layer of Gemma 4 is not a parameter.
         scales = [b for b in model.named_buffers() if b[0].endswith("layer_scalar")]

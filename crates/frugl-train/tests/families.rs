@@ -459,6 +459,14 @@ fn nanbeige() {
 }
 
 #[test]
+fn gemma4_experts() {
+    let m = Model::new("gemma4_experts");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
+#[test]
 fn lfm3() {
     let m = Model::new("lfm3");
     logits(&m);
