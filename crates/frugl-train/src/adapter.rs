@@ -1,0 +1,323 @@
+//! LoRA adapters that other tools trained: a folder with
+//! `adapter_model.safetensors` and `adapter_config.json`, as PEFT and Unsloth
+//! save it.
+//!
+//! [`Adapter::find`] reads what `frugl new` needs to write the program of the
+//! model with the adapter: the base model, the rank, the scale and the linear
+//! layers. It refuses an adapter that the program would not compute exactly.
+//! [`Trainer::open_adapter`] then reads the params. A layer that the adapter
+//! leaves out gets an update of zeros. That adds nothing, and since the
+//! gradients of `a` and `b` are zero where both are zero, it stays so in
+//! training.
+
+use crate::checkpoint::{Params, Saved};
+use crate::hf::{HEAD, text_name};
+use crate::json::Json;
+use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, places};
+use crate::lora::updates;
+use crate::safetensors::SafeTensors;
+use crate::{Lora, Trainer, io_message};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+/// The modules that frugl adapts, by the last part of their name, with the
+/// name that [`Lora`] has for each. Those of Qwen 3.5's linear attention go
+/// with the attention of its other layers, and some tools call the LM head
+/// `unembed_tokens`.
+const MODULES: [(&str, &str); 11] = [
+    ("q_proj", "q"),
+    ("k_proj", "k"),
+    ("v_proj", "v"),
+    ("in_proj_qkv", "q"),
+    ("o_proj", "o"),
+    ("out_proj", "o"),
+    ("gate_proj", "gate"),
+    ("up_proj", "up"),
+    ("down_proj", "down"),
+    ("lm_head", HEAD),
+    ("unembed_tokens", HEAD),
+];
+
+/// The keys of `adapter_config.json` that [`read`] uses, that the tensors
+/// show or that do not change what the adapter computes. Another key that is
+/// set asks for something that frugl does not do.
+const KNOWN: [&str; 15] = [
+    "r",
+    "lora_alpha",
+    "use_rslora",
+    "base_model_name_or_path",
+    "target_modules",
+    "exclude_modules",
+    "layers_to_transform",
+    "layers_pattern",
+    "lora_dropout",
+    "task_type",
+    "inference_mode",
+    "auto_mapping",
+    "peft_version",
+    "megatron_core",
+    "ensure_weight_tying",
+];
+
+/// What to do with an adapter that frugl does not run.
+const MERGE: &str = "Merge it into its model with PEFT's merge_and_unload() and give frugl the \
+                     folder of the merged model";
+
+/// How to get the program of an adapter.
+const NEW: &str = "`frugl new DIR -o FILE.frugl` writes one for the folder DIR of the adapter";
+
+/// An adapter in a folder, for `frugl chat`, `serve` and `new`.
+#[derive(Debug)]
+pub struct Adapter {
+    /// Its params.
+    pub file: PathBuf,
+    /// The base model, an id or a folder.
+    pub base: String,
+    /// Its rank, its scale as an alpha over the rank and its linear layers.
+    pub lora: Lora,
+    /// The folder's own tokenizer, if it has one.
+    pub tokenizer: Option<PathBuf>,
+}
+
+impl Adapter {
+    /// The adapter in the folder `dir`. `None` if it is no folder of an
+    /// adapter or has the weights of a whole model too.
+    pub fn find(dir: &Path) -> Result<Option<Adapter>, String> {
+        let has = |f: &str| dir.join(f).is_file();
+        if !has(PEFT_CONFIG) || has("model.safetensors") || has("model.safetensors.index.json") {
+            return Ok(None);
+        }
+        let file = dir.join(PEFT_FILE);
+        if !file.is_file() {
+            let pickle = "adapter_model.bin";
+            return Err(match has(pickle) {
+                true => format!(
+                    "{}: this is a pickle, which can run any code when it is read, so frugl does \
+                     not open it. Save the adapter again with \
+                     save_pretrained(DIR, safe_serialization=True)",
+                    dir.join(pickle).display()
+                ),
+                false => format!("{} has no {PEFT_FILE}", dir.display()),
+            });
+        }
+        let st = SafeTensors::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let (lora, base) = read(&file, &st)?;
+        let config = dir.join(PEFT_CONFIG);
+        let write = |e: String, id: &str| {
+            format!(
+                "{}: {e}. Write the model that the adapter was trained on, such as \
+                 \"base_model_name_or_path\": \"{id}\"",
+                config.display()
+            )
+        };
+        let base = base.ok_or_else(|| write("it names no base model".into(), "Qwen/Qwen3-8B"))?;
+        // Unsloth trains on copies that bitsandbytes stored in 4 bits.
+        if let Some(id) = base.strip_suffix("-bnb-4bit") {
+            let id = id.strip_suffix("-unsloth").unwrap_or(id);
+            let e = format!("the weights of {base:?} are in a 4-bit format that frugl cannot read");
+            return Err(write(e, id));
+        }
+        let tokenizer = Some(dir.join("tokenizer.json")).filter(|t| t.is_file());
+        Ok(Some(Adapter {
+            file,
+            base,
+            lora,
+            tokenizer,
+        }))
+    }
+}
+
+/// Whether the safetensors file `path` holds LoRA params as PEFT names them,
+/// which a training run can start from.
+pub fn is_adapter(path: &Path) -> bool {
+    let kind = path.extension().is_some_and(|e| e == "safetensors");
+    kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st))
+}
+
+pub(crate) fn is_peft(st: &SafeTensors<File>) -> bool {
+    (st.tensors.iter()).any(|t| t.name.starts_with(PEFT_PREFIX) && t.name.contains(".lora_"))
+}
+
+/// The LoRA of the adapter `st` in `file` and its base model, if the config
+/// next to it names one. Fails if frugl does not compute what PEFT does.
+fn read(file: &Path, st: &SafeTensors<File>) -> Result<(Lora, Option<String>), String> {
+    let path = file.with_file_name(PEFT_CONFIG);
+    let at = |e: String| format!("{}: {e}", path.display());
+    let bytes = std::fs::read(&path).map_err(|e| at(io_message(&e)))?;
+    let j = Json::parse(&bytes).map_err(at)?;
+    let Json::Obj(members) = &j else {
+        return Err(at("it is not a JSON object".into()));
+    };
+    let set = |(key, v): &&(String, Json)| match (&key[..], v) {
+        // These start the adapter from other random values. The rest, such as
+        // pissa, change the weights of the base model too.
+        ("init_lora_weights", Json::Str(s)) => !["gaussian", "eva", "orthogonal"].contains(&&s[..]),
+        ("init_lora_weights", _) => false,
+        ("peft_type", Json::Str(s)) => s != "LORA",
+        ("bias", Json::Str(s)) => s != "none",
+        ("revision", Json::Str(s)) => s != "main",
+        (key, _) if KNOWN.contains(&key) => false,
+        (_, Json::Null | Json::Bool(false) | Json::Num(_)) => false,
+        (_, Json::Str(s)) => !s.is_empty(),
+        (_, Json::Arr(v)) => !v.is_empty(),
+        (_, Json::Obj(v)) => !v.is_empty(),
+        (_, Json::Bool(true)) => true,
+    };
+    if let Some((key, v)) = members.iter().find(set) {
+        let v = v.tojson();
+        return Err(at(format!(
+            "frugl does not run an adapter with {key:?}: {v}. {MERGE}"
+        )));
+    }
+    let rank = (j.get("r").and_then(Json::as_u64)).filter(|&r| r > 0);
+    let rank = rank.ok_or_else(|| at("it needs \"r\", the rank of the adapter".into()))? as usize;
+    let alpha = (j.get("lora_alpha").and_then(Json::as_f64)).filter(|a| *a > 0.0);
+    let mut alpha = alpha.ok_or_else(|| at("it needs a \"lora_alpha\" above 0".into()))?;
+    if let Some(Json::Bool(true)) = j.get("use_rslora") {
+        // rsLoRA scales by alpha / sqrt(r).
+        alpha *= (rank as f64).sqrt();
+    }
+
+    let at = |e: String| format!("{}: {e}", file.display());
+    let mut found = Vec::new();
+    for t in &st.tensors {
+        let name = t.name.strip_prefix(PEFT_PREFIX).unwrap_or(&t.name);
+        if copy_of_head(name) {
+            continue;
+        }
+        let part = [("A", "B", 0), ("B", "A", 1)].into_iter().find_map(|p| {
+            let module = name.strip_suffix(&format!(".lora_{}.weight", p.0))?;
+            Some((module, p.1, p.2))
+        });
+        let target = part.and_then(|(module, ..)| {
+            let last = module.rsplit('.').next()?;
+            // The experts of a mixture stay frozen.
+            let module = MODULES.iter().find(|m| m.0 == last);
+            module.filter(|_| !name.contains(".experts."))
+        });
+        let (Some((module, other, axis)), Some(target)) = (part, target) else {
+            return Err(at(format!(
+                "frugl cannot run `{}`. It runs LoRA on q_proj, k_proj, v_proj, o_proj, \
+                 gate_proj, up_proj, down_proj and lm_head. {MERGE}",
+                t.name
+            )));
+        };
+        if t.shape.len() != 2 || t.shape[axis] != rank {
+            return Err(at(format!(
+                "`{}` is {:?}, which is not of the rank {rank} that {PEFT_CONFIG} gives",
+                t.name, t.shape
+            )));
+        }
+        let other = format!("{PEFT_PREFIX}{module}.lora_{other}.weight");
+        if st.get(&other).is_none() {
+            return Err(at(format!("it has `{}` and no `{other}`", t.name)));
+        }
+        found.push(target.1);
+    }
+    if found.is_empty() {
+        return Err(at("it has no LoRA params".into()));
+    }
+    let mut lora = Lora::new(rank, Vec::new());
+    lora.alpha = alpha;
+    for (_, target) in MODULES {
+        if found.contains(&target) && !lora.targets.contains(&target) {
+            lora.targets.push(target);
+        }
+    }
+    let base = j.get("base_model_name_or_path").and_then(Json::as_str);
+    Ok((lora, base.filter(|b| !b.is_empty()).map(String::from)))
+}
+
+/// Whether `name` is the frozen head that PEFT saves next to its LoRA.
+fn copy_of_head(name: &str) -> bool {
+    name == "lm_head.base_layer.weight"
+}
+
+impl Trainer {
+    /// The params of the adapter `st` in the file `path`, whose config is
+    /// next to it, and those of the model that the program starts from.
+    pub(crate) fn open_adapter(
+        &self,
+        mut st: SafeTensors<File>,
+        path: &Path,
+    ) -> Result<Params, String> {
+        let at = |e: String| format!("{}: {e}", path.display());
+        let (lora, base_model) = read(path, &st)?;
+        // The graph has the scale in f32.
+        let same = |scale: f64| (scale * lora.rank as f64 / lora.alpha - 1.0).abs() < 1e-6;
+        let updates = updates(&self.fwd).map_err(|_| {
+            at(format!(
+                "this is a LoRA adapter, but the program has no LoRA. {NEW}"
+            ))
+        })?;
+        if !updates.iter().all(|u| same(u.scale)) {
+            return Err(at(format!(
+                "the program scales LoRA by another number than the adapter. Write \
+                 `const RANK = {};  const ALPHA = {:?};`",
+                lora.rank, lora.alpha
+            )));
+        }
+        let base = self.base_file(path, "this file has only the params of an adapter")?;
+        let mut params = self.open_from(base)?;
+        for t in &mut st.tensors {
+            let Some(module) = t.name.strip_prefix(PEFT_PREFIX) else {
+                continue;
+            };
+            let module = match text_name(module).filter(|_| !self.names_multimodal()) {
+                Some(text) => text,
+                None => module.replace("model.unembed_tokens.", "lm_head."),
+            };
+            t.name = format!("{PEFT_PREFIX}{module}");
+        }
+        let mut left: Vec<_> = std::mem::take(&mut st.tensors);
+        let mut held = Vec::new();
+        for (p, (names, shape)) in self.fwd.params.iter().zip(self.learned_tensors(false)) {
+            if !names[0].starts_with(PEFT_PREFIX) {
+                continue;
+            }
+            let size: usize = shape.iter().product();
+            let mut data = Vec::with_capacity(names.len() * size);
+            for name in names {
+                match left.iter().position(|t| t.name == name) {
+                    Some(i) if left[i].shape != shape => {
+                        return Err(at(format!(
+                            "`{name}` is {:?}, param `{}` needs {shape:?}. The program is for \
+                             another model or rank",
+                            left[i].shape, p.name
+                        )));
+                    }
+                    Some(i) => data.extend(st.read(&left.swap_remove(i)).map_err(at)?),
+                    None => data.resize(data.len() + size, 0.0),
+                }
+            }
+            held.push(Saved {
+                name: p.name.clone(),
+                shape: p.ty.shape.clone(),
+                data: data.into(),
+            });
+        }
+        for t in left {
+            if !t.name.strip_prefix(PEFT_PREFIX).is_some_and(copy_of_head) {
+                return Err(at(format!(
+                    "the program has no LoRA for `{}`. {NEW}",
+                    t.name
+                )));
+            }
+            let mut copy = Vec::new();
+            for r in places(t.shape.iter().product()) {
+                copy.extend(st.read_range(&t, r).map_err(at)?);
+            }
+            if params.values_at_places(HEAD, 1)? != Some(copy) {
+                return Err(at(format!(
+                    "`{}` is not the head of {}",
+                    t.name,
+                    base.display()
+                )));
+            }
+        }
+        params.retain(|name| held.iter().all(|s| s.name != name));
+        params.append(held.into());
+        params.base_model = base_model;
+        Ok(params)
+    }
+}
