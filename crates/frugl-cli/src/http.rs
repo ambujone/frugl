@@ -2,6 +2,8 @@
 //! 127.0.0.1.
 
 use std::io::{BufRead, BufReader, Read as _, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 /// The most bytes of a request's line and headers, and of its body.
 const MAX_HEAD: usize = 64 << 10;
@@ -101,7 +103,7 @@ pub fn accept_each<T>(
     for conn in conns {
         if conn.and_then(&mut start).is_err() {
             // The next try would fail as fast and keep a core busy.
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -148,6 +150,39 @@ pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, H
         }
     }
     Ok(request)
+}
+
+/// Reads for up to two seconds what the client still sends after an answer
+/// to a request that was not read whole. To close the connection before
+/// that would reset it, and most clients then lose the answer.
+pub fn read_rest(conn: &TcpStream) {
+    let start = Instant::now();
+    let _ = conn.shutdown(std::net::Shutdown::Write);
+    let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut part = [0; 1 << 16];
+    while start.elapsed() < Duration::from_secs(2)
+        && matches!((&*conn).read(&mut part), Ok(n) if n > 0)
+    {}
+}
+
+/// `path` with each `%` and two hex digits as the byte that they stand for.
+pub fn unescaped(path: &str) -> String {
+    let (mut out, mut rest) = (Vec::new(), path.as_bytes());
+    while let [first, more @ ..] = rest {
+        let byte = more.get(..2).filter(|_| *first == b'%');
+        let byte = byte.and_then(|h| std::str::from_utf8(h).ok());
+        match byte.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                rest = &more[2..];
+            }
+            None => {
+                out.push(*first);
+                rest = more;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The request without its body, the length of the body and whether the

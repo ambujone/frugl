@@ -16,7 +16,9 @@ mod save;
 mod search;
 
 use crate::fit::{self, Room};
-use crate::http::{Foreign, HttpError, Request, accept_each, read_request, respond, respond_as};
+use crate::http::{
+    Foreign, HttpError, Request, accept_each, read_request, read_rest, respond, respond_as,
+};
 use crate::hub;
 use chat::{Chat, Reply};
 use examples::Examples;
@@ -405,7 +407,9 @@ impl App {
             Ok(Answer::Chat(reply)) => reply.send(&mut conn),
             Err(e) => {
                 let body = format!(r#"{{"error":{}}}"#, quote(&e.message));
-                respond(&mut conn, e.status, &body)
+                let sent = respond(&mut conn, e.status, &body);
+                read_rest(&conn);
+                sent
             }
         };
         // The browser left, which needs no answer.
