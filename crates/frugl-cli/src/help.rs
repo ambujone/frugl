@@ -170,11 +170,15 @@ usage:
                                config.json, to plan or train. A model's
                                id in place of CONFIG.json downloads its
                                config.json
+  frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
+                               write a program and the weights next to it
+                               for another text or image model of Hugging
+                               Face, such as BERT, T5, CLIP or a model of
+                               timm. It needs Python with `pip install
+                               torch transformers`
   frugl new MODEL.pt2 -o FILE.frugl
-                               write a program for a model of your own that
-                               PyTorch saved with `torch.export.save`, and
-                               its weights next to it. The model takes
-                               tokens [B, T] and gives logits [B, T, V]
+                               the same for a model of your own that
+                               PyTorch saved with `torch.export.save`
   frugl new DATA --job labels|fields|answers|tiny -o FOLDER
             [--text COLUMN] [--label COLUMN] [--model MODEL]
             [--context T] [--steps N] [--skip-bad]

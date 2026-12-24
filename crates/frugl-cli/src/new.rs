@@ -4,7 +4,8 @@ use crate::help::unknown_option;
 use crate::options::{count, parse_weights};
 use crate::train::unused;
 use crate::{dir_of, file_error, hub, job, list, shell_arg};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--job") {
@@ -73,6 +74,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     let out = out.ok_or("new needs -o FILE.frugl")?;
     program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
+    let id = path;
     let path = &hub::local(path, hub::Need::Config)?;
     // Larger models split their weights across several files with an
     // index. The config's directory says which this model does.
@@ -80,6 +82,16 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     o.sharded = dir.join("model.safetensors.index.json").exists()
         && !dir.join("model.safetensors").exists();
     let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
+    if hub::is_id(id) && !Path::new(id).exists() && !frugl_train::hf_knows(&config) {
+        let own =
+            |a: &&String| a.starts_with("--") && !["--batch", "--context"].contains(&a.as_str());
+        if let Some(a) = args.iter().find(own) {
+            return Err(format!(
+                "{id}: {a} is for the language models that frugl has a program for. Leave it out"
+            ));
+        }
+        return from_library(id, out, [o.batch, o.context]);
+    }
     // LoRA on every linear layer, the MLP's too, comes closest to a full
     // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). The
     // experts of a mixture stay frozen.
@@ -110,7 +122,60 @@ fn from_torch(path: &Path, args: &[String]) -> Result<(), String> {
             ));
         }
     };
+    let weights = weights_of(out)?;
+    let label = path.file_name().unwrap_or_default().to_string_lossy();
+    let file = std::fs::File::open(path).map_err(|e| file_error(path, &e))?;
+    let named = path.display().to_string();
+    write_torch(file, [&named, &label], out, &weights, None)
+}
+
+/// The Python code that exports a model of Hugging Face.
+const EXPORT: &str = include_str!("export.py");
+
+/// `frugl new OWNER/NAME` for a model that PyTorch and its library
+/// `transformers` have to load first.
+fn from_library(id: &str, out: &Path, sizes: [usize; 2]) -> Result<(), String> {
+    let weights = weights_of(out)?;
+    eprintln!("exporting {id} with PyTorch");
+    let file = weights.with_extension(format!("{}.pt2", std::process::id()));
+    let [batch, context] = sizes.map(|n| n.to_string());
+    let run = Command::new("python3")
+        .args(["-c", EXPORT, id, &batch, &context])
+        .arg(&file)
+        .stdin(Stdio::null())
+        .output();
+    let done = match run {
+        Ok(o) if o.status.success() => {
+            let gives = String::from_utf8_lossy(&o.stdout);
+            let gives = gives.lines().last().unwrap_or("").trim();
+            let open = std::fs::File::open(&file).map_err(|e| file_error(&file, &e))?;
+            // The open file is enough. Without a name it goes when frugl ends.
+            let _ = std::fs::remove_file(&file);
+            write_torch(open, [id; 2], out, &weights, Some((gives, sizes)))
+        }
+        Ok(o) => {
+            let said = String::from_utf8_lossy(&o.stderr);
+            let last = said.lines().rfind(|l| !l.trim().is_empty());
+            Err(format!("{id}: {}", last.unwrap_or("python3 stopped")))
+        }
+        Err(e) => Err(format!(
+            "{id}: frugl reads this model with PyTorch, but python3 does not start: {e}. Install \
+             Python and run `pip install torch transformers`"
+        )),
+    };
+    let _ = std::fs::remove_file(&file);
+    done
+}
+
+/// The file for the weights next to the program `out`. Neither may exist.
+fn weights_of(out: &Path) -> Result<PathBuf, String> {
     program_name(out)?;
+    if let Some(dir) = out
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty() && !d.is_dir())
+    {
+        return Err(format!("no directory {}: create it first", dir.display()));
+    }
     let weights = out.with_extension("safetensors");
     for file in [out, &weights] {
         if file.exists() {
@@ -131,19 +196,26 @@ fn from_torch(path: &Path, args: &[String]) -> Result<(), String> {
             out.display()
         ));
     }
-    let at = |e| format!("{}: {e}", path.display());
-    let file = std::fs::File::open(path).map_err(|e| file_error(path, &e))?;
-    let model = frugl_train::Torch::read(
-        file,
-        &path.file_name().unwrap_or_default().to_string_lossy(),
-        &name,
-        None,
-    )
-    .map_err(at)?;
-    model.write_weights(&weights)?;
+    Ok(weights)
+}
+
+/// Writes the program and the weights of the exported model `file`. An error
+/// names it `label[0]` and the program `label[1]`. `asked` has what the model
+/// gives and the batch and the context of the program.
+fn write_torch(
+    file: std::fs::File,
+    label: [&str; 2],
+    out: &Path,
+    weights: &Path,
+    asked: Option<(&str, [usize; 2])>,
+) -> Result<(), String> {
+    let name = weights.file_name().unwrap().to_string_lossy();
+    let model = frugl_train::Torch::read(file, label[1], &name, asked)
+        .map_err(|e| format!("{}: {e}", label[0]))?;
+    model.write_weights(weights)?;
     if let Err(e) = std::fs::write(out, &model.program) {
         // Weights without a program would stop the next try.
-        let _ = std::fs::remove_file(&weights);
+        let _ = std::fs::remove_file(weights);
         return Err(file_error(out, &e));
     }
     println!("wrote {}", out.display());
