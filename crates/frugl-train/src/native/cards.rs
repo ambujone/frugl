@@ -148,7 +148,8 @@ impl Trainer {
         Ok(cut(&fwd, at, Some(&params))?.graphs)
     }
 
-    /// Plans the `step` of a card that evaluates with `fwd`. The budget
+    /// Plans the `step` of a card that evaluates with `fwd`, with all its
+    /// weights on the GPU, as [`Trainer::build_split`] runs it. The budget
     /// counts what CUDA matmuls take outside the arena, as
     /// [`Trainer::outside`] says.
     fn plan_card(
@@ -172,6 +173,7 @@ impl Trainer {
         let least = wide(&fwd, FWD);
         Planner::new(Cow::Borrowed(step), target)
             .counting(move |p| wide(p, STEP).max(least))
+            .on_gpu()
             .fit_as_allowed(budget, allow)
     }
 
