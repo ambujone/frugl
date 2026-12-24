@@ -602,7 +602,8 @@ options for fit:
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
-  -o FILE                      the safetensors file to write (required).
+  -o FILE                      the safetensors file to write (required
+                               without --torch).
                                When it holds only the model's tensors
                                under the names of `model ... from FILE`,
                                the config and tokenizer files next to
