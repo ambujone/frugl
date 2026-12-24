@@ -11,7 +11,9 @@ Qwen 3.5, 3.6 and 3.8 and Qwen 4 also get the conversations of QWEN3_CASES, abou
 their think blocks, and those of TOOL_CASES, with tools, tool calls and their
 results. All of them but Qwen3 also get QWEN3_5_CASES, about the values that they
 write in a call. Qwen 4 gets those of QWEN4_CASES, about the order of results.
-Their templates take the arguments of a call only as an object. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
+Their templates take the arguments of a call only as an object. Nemotron 3 gets
+those of Qwen 3.5 and NEMOTRON3_CASES, about its list of tools and the replies
+before the last user message. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
 Mistral those of MISTRAL_CASES, about their system messages and the order of
 roles. Muse Glimmer gets those of MUSE_GLIMMER_CASES, about its system message
 and the text that it breaks up. Its current_date is set to None, and the start
@@ -20,7 +22,8 @@ text.
 
     python chat_reference.py OUT.json DIR...
 
-The directory's name names the model in OUT.json. The models checked are
+The directory's name names the model in OUT.json. chat_golden_nemotron3.json
+holds the last model below and chat_golden.json the others. They are
 HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
@@ -32,7 +35,8 @@ google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
 Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct,
 google/gemma-4-12B-it, Nanbeige/Nanbeige4.3-3B and LiquidAI/LFM3-1.7B, in
-chat_golden_2.json.
+chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, whose
+template is Nemotron 3's, is in chat_golden_nemotron3.json.
 """
 
 import importlib.util
@@ -389,6 +393,74 @@ QWEN4_CASES = [
     ),
 ]
 
+# Tools whose schemas have what Nemotron 3's template writes in tags of their
+# own, and one without the `function` around it.
+SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search",
+            "description": "  Find pages.\n",
+            "strict": True,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": " Words. ", "minLength": 1},
+                    "limit": {"type": ["integer", "null"], "default": None, "maximum": 50.5},
+                    "exact": {"type": "boolean", "default": False},
+                    "sites": {"type": "array", "items": {"type": "string"}, "examples": ["é.org", 1]},
+                    "sort": {"enum": ["date", "é", None, 2], "title": "Sort"},
+                    "any": {},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+                "$defs": {"a": {"b": [1.0]}},
+            },
+        },
+    },
+    {"name": "now", "description": "The time.", "extra": {"zone": "UTC"}},
+    {"type": "function", "function": {"name": "empty", "parameters": {}}},
+]
+
+# Nemotron 3 empties the think block of the replies before the last user
+# message, keeps the space around the text of one that calls a tool there,
+# and opens no message for a tool's result that comes first.
+NEMOTRON3_CASES = [
+    ([{"role": "user", "content": "Find it."}], SCHEMAS, True),
+    ([{"role": "system", "content": " S "}, {"role": "user", "content": " spaced "}], SCHEMAS[1:], True),
+    (
+        [
+            {"role": "user", "content": "Find it."},
+            {"role": "assistant", "content": "<think>\nWhere?\n</think>\n Here: ", "tool_calls": [call("now", {})]},
+            {"role": "tool", "content": " 1 "},
+            {"role": "tool", "content": "2"},
+            {"role": "assistant", "content": "<think>\nSo.\n</think>\n\nDone. "},
+            {"role": "user", "content": "Again."},
+            {"role": "assistant", "content": "<think>\nAgain?\n</think>\n Here: ", "tool_calls": [call("odd", VALUES)]},
+            {"role": "tool", "content": "3"},
+        ],
+        SCHEMAS,
+        True,
+    ),
+    (
+        [
+            {"role": "user", "content": "a"},
+            {"role": "assistant", "content": "cut <think> off", "tool_calls": [call("now", {})]},
+            {"role": "assistant", "content": " open <think> only "},
+            {"role": "assistant", "content": " close </think> only "},
+            {"role": "assistant", "content": "  two  ", "tool_calls": [call("now", {}), call("now", {})]},
+            {"role": "user", "content": "b"},
+            {"role": "assistant", "content": " open <think> only "},
+            {"role": "assistant", "content": " close </think> only "},
+            {"role": "assistant", "content": "  two  ", "tool_calls": [call("now", {}), call("now", {})]},
+        ],
+        None,
+        False,
+    ),
+    ([{"role": "system", "content": "S"}, {"role": "tool", "content": "first"}], None, True),
+    ([{"role": "assistant", "content": "A reply first."}, {"role": "system", "content": " later "}], None, True),
+]
+
 
 def with_objects(messages):
     """The messages with the arguments of each call as an object."""
@@ -508,7 +580,8 @@ def main():
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         nanbeige = "BOSS" in tok.chat_template
-        lfm3 = "<think></think>" in tok.chat_template
+        nemotron3 = "truncate_history_thinking" in tok.chat_template
+        lfm3 = "<think></think>" in tok.chat_template and not nemotron3
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
         qwen4 = "Reasoning effort is set to " in tok.chat_template
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
@@ -522,6 +595,8 @@ def main():
             chats += QWEN3_5_CASES
         if qwen4:
             chats += QWEN4_CASES
+        if nemotron3:
+            chats += NEMOTRON3_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
         if gemma4:
@@ -575,7 +650,7 @@ def main():
                 # its think block, so the text of the conversation up to a
                 # reply is not always the start of the whole text.
                 empty = ["<think></think>", "<think>"] if lfm3 else ["<think>\n\n</think>\n\n"]
-                if qwen4:
+                if qwen4 or nemotron3:
                     empty = ["<think></think>"]
                 spans = qwen3_spans(text, messages, empty)
             if gemma4:

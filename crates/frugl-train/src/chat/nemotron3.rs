@@ -1,0 +1,177 @@
+//! What the chat template of Nemotron 3 writes in another way than Qwen's:
+//! the list of tools, think blocks without newlines and the text of replies.
+//! The rest of its text about tools is that of Qwen 3.5's.
+
+use super::{Message, Role, qwen3_5, strip};
+use crate::json::Json;
+
+/// The think block of a reply without reasoning.
+pub(super) const EMPTY: &str = "<think></think>";
+const HEAD: &str = "<|im_start|>assistant\n";
+
+/// What only this template writes.
+pub(super) const LITERALS: [&str; 11] = [
+    EMPTY,
+    "<|im_start|>assistant\n<think></think>",
+    "\n</tools>",
+    qwen3_5::TOOLS_TAIL,
+    "\n<function>\n<name>",
+    "\n<required>",
+    "<tool_call>\n<function=",
+    "\n</parameter>\n",
+    "</function>\n</tool_call>\n",
+    "<tool_response>\n",
+    "\n</tool_response>\n",
+];
+/// How it writes past replies, that it leaves their reasoning out and that it
+/// has no system message of its own. Nemotron Cascade 3 keeps the reasoning and
+/// Cascade 2 writes a system message.
+pub(super) const RULES: [&str; 3] = [
+    "truncate_history_thinking and loop.index0 < ns.last_user_idx",
+    "truncate_history_thinking is defined else True",
+    "set system_message = \"\"",
+];
+
+/// The system message, which the template writes for every conversation,
+/// with `tools` after its content.
+pub(super) fn system(content: &str, tools: &[String]) -> String {
+    let mut text = format!("<|im_start|>system\n{content}");
+    if !tools.is_empty() {
+        if !content.is_empty() {
+            text += "\n\n";
+        }
+        text += qwen3_5::TOOLS_HEAD;
+        let read = |t: &String| Json::parse(t.as_bytes()).unwrap_or(Json::Null);
+        text.extend(tools.iter().map(|t| tool(&read(t))));
+        text = text + qwen3_5::TOOLS_END + qwen3_5::TOOLS_TAIL;
+    }
+    text + "<|im_end|>\n"
+}
+
+fn tool(v: &Json) -> String {
+    let f = v.get("function").unwrap_or(v);
+    let name = f.get("name").map_or(String::new(), string);
+    let mut text = format!("\n<function>\n<name>{name}</name>{}", description(f));
+    text += "\n<parameters>";
+    let parameters = f.get("parameters").unwrap_or(&Json::Null);
+    if let Some(Json::Obj(properties)) = parameters.get("properties") {
+        for (name, p) in properties {
+            text += &format!("\n<parameter>\n<name>{name}</name>");
+            if let Some(t) = p.get("type") {
+                text += &format!("\n<type>{}</type>", string(t));
+            }
+            text += &description(p);
+            if let Some(list) = p.get("enum") {
+                text += &format!("\n<enum>{}</enum>", list.tojson());
+            }
+            text += &others(p, &["name", "type", "description", "enum"]);
+            text += "\n</parameter>";
+        }
+    }
+    text += &others(parameters, &["type", "properties", "required"]);
+    if let Some(list) = parameters.get("required") {
+        text += &format!("\n<required>{}</required>", list.tojson());
+    }
+    text += "\n</parameters>";
+    text += &others(f, &["type", "name", "description", "parameters"]);
+    text + "\n</function>"
+}
+
+fn description(v: &Json) -> String {
+    v.get("description").map_or(String::new(), |d| {
+        format!("\n<description>{}</description>", strip(&string(d)))
+    })
+}
+
+/// The members of `v` that are not in `known`, each in a tag of its name.
+fn others(v: &Json, known: &[&str]) -> String {
+    let Json::Obj(members) = v else {
+        return String::new();
+    };
+    (members.iter())
+        .filter(|(k, _)| !known.contains(&k.as_str()))
+        .map(|(k, v)| format!("\n<{k}>{}</{k}>", qwen3_5::written(v, false)))
+        .collect()
+}
+
+/// `v` as Python's `str` writes it. A type may be a list of names, such as
+/// `['string', 'null']`.
+fn string(v: &Json) -> String {
+    let Json::Arr(names) = v else {
+        return qwen3_5::written(v, false);
+    };
+    let names = names.iter().map(|n| match n {
+        Json::Str(s) => format!("'{s}'"),
+        n => string(n),
+    });
+    format!("[{}]", names.collect::<Vec<_>>().join(", "))
+}
+
+/// The pieces of the reply `m`, as [`super::Template::message`] marks them.
+/// One in the `past`, before the last user message, loses its reasoning. The
+/// empty think block is the end of the start of a reply, which the model
+/// reads but does not write. The arguments of its calls are objects.
+pub(super) fn reply(m: &Message, past: bool) -> Vec<(String, bool)> {
+    let content = &m.content;
+    let calls = !m.tool_calls.is_empty();
+    let (open, close) = (content.contains("<think>"), content.contains("</think>"));
+    let mut text = match (open, close) {
+        (false, false) => format!("{EMPTY}{content}"),
+        (_, true) if past && (calls || open) => {
+            format!("{EMPTY}{}", content.rsplit("</think>").next().unwrap_or(""))
+        }
+        (_, false) if past && calls => {
+            format!("{EMPTY}{}", content.split("<think>").next().unwrap_or(""))
+        }
+        _ => content.clone(),
+    };
+    if !(past && calls) {
+        text = strip(&text).to_string();
+    }
+    for c in &m.tool_calls {
+        text += "\n";
+        text += &qwen3_5::call(c, false).unwrap_or_default();
+    }
+    if calls {
+        text += "\n";
+    }
+    let (head, text) = match text.strip_prefix(EMPTY) {
+        Some(rest) => (format!("{HEAD}{EMPTY}"), rest),
+        None => (HEAD.to_string(), &text[..]),
+    };
+    vec![
+        (head, false),
+        (format!("{text}<|im_end|>"), m.learned),
+        ("\n".to_string(), false),
+    ]
+}
+
+/// The result `content` of a tool. The results of tools in a row are one
+/// user message, which the first one `open`s and the last one `close`s.
+pub(super) fn tool_response(content: &str, open: bool, close: bool) -> String {
+    let open = if open { "<|im_start|>user\n" } else { "" };
+    let close = if close { "<|im_end|>\n" } else { "" };
+    format!("{open}<tool_response>\n{content}\n</tool_response>\n{close}")
+}
+
+/// The pieces of `messages`, those after the first system message.
+pub(super) fn messages(messages: &[Message]) -> Vec<(String, bool)> {
+    let last = messages.iter().rposition(|m| m.role == Role::User);
+    let mut pieces = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        match m.role {
+            Role::Assistant => pieces.extend(reply(m, last.is_some_and(|l| i < l))),
+            Role::Tool => {
+                let result = |i: usize| messages.get(i).is_some_and(|m| m.role == Role::Tool);
+                // The template opens no message for a result that comes first.
+                let open = i > 0 && !result(i - 1);
+                pieces.push((tool_response(&m.content, open, !result(i + 1)), false));
+            }
+            _ => pieces.push((
+                format!("<|im_start|>{}\n{}<|im_end|>\n", m.role.name(), m.content),
+                false,
+            )),
+        }
+    }
+    pieces
+}
