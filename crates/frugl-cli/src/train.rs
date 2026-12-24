@@ -11,7 +11,7 @@ use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shel
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
 use frugl_train::{Device, Saves};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,16 @@ macro_rules! say {
     }};
 }
 
+/// The minutes between two saves of a run, if --save-every does not say.
+const SAVE_EVERY: f64 = 10.0;
+
 pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let mut devices = 1;
+    let mut save_every = None;
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let (mut sealed, mut test) = (None, None);
     // Where each option starts, since a value can look like an option.
@@ -49,6 +53,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
+            "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
@@ -94,6 +99,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     }
     if let Some(p) = save {
         status::begin_once(p)?;
+    } else if save_every.is_some() {
+        return Err("--save-every needs --save FILE".into());
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err(
@@ -293,13 +300,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
         .transpose()?;
     let ends = starts.iter().skip(1).copied().chain([args.len()]);
-    let same = (starts.iter().zip(ends))
-        .filter(|(at, _)| !["--load", "--steps", "--log"].contains(&args[**at].as_str()))
-        .flat_map(|(at, end)| &args[*at..end])
-        .collect();
+    let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
     let report = Report {
-        path,
-        same,
         warmup,
         log,
         last_val: std::cell::Cell::new(None),
@@ -347,10 +349,26 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
         };
-        let save = save.map(|path| Save { path, saves });
+        let program = path;
+        let save = save.map(|path| Save {
+            path,
+            // A sealed run is one run from its start to its end.
+            on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
+                .then(|| go_on(program, &options, path)),
+            saves,
+            every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
+            older: Cell::new(
+                path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+                    && !o.load.is_some_and(|l| frugl_train::same_file(l, path)),
+            ),
+        });
+        if let Some(s) = save.as_ref().filter(|s| !s.older.get()) {
+            status::goes_on(s.on.as_deref());
+        }
         let done = resume.as_ref().map_or(0, |r| r.step);
         status::checked(done, done + steps);
-        train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
+        let on = train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
+        let again = on.map_or(again.clone(), |on| format!("go on: {on}\n{again}"));
         status::done(Some(&again));
         say!("{again}");
         if let (Some(seal), Some(c)) = (&seal, &compute) {
@@ -373,6 +391,39 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         Ok(())
     })
+}
+
+/// The value of --save-every.
+fn minutes(v: Option<&String>) -> Result<f64, String> {
+    v.and_then(|v| v.parse().ok())
+        .filter(|m| *m > 0.0 && *m <= 1e6)
+        .ok_or_else(|| "--save-every needs a number of minutes, such as 5 or 0.5".into())
+}
+
+/// The command that goes on with a run of program `path` with `options`, each
+/// with its values, from the checkpoint `save`, without the number of steps
+/// that are left. The log of the run stays, so the new one goes to another
+/// file.
+fn go_on(path: &str, options: &[&[String]], save: &Path) -> String {
+    let mut command = format!("frugl train {}", shell_arg(path));
+    for o in options {
+        match (o[0].as_str(), o.get(1)) {
+            ("--steps" | "--load", _) => {}
+            ("--log", Some(log)) => {
+                let log = Path::new(log);
+                let ext = log.extension().unwrap_or_default().to_string_lossy();
+                let new = unused(log, &ext).display().to_string();
+                command += &format!(" --log {}", shell_arg(&new));
+            }
+            _ => o
+                .iter()
+                .for_each(|a| command += &format!(" {}", shell_arg(a))),
+        }
+    }
+    format!(
+        "{command} --load {}",
+        shell_arg(&save.display().to_string())
+    )
 }
 
 /// A note if a step of `planned` bytes takes more than the 3/4 of the
@@ -441,33 +492,11 @@ fn saved_next(
     }
 }
 
-/// The error of a run of program `path` whose rewards failed with `e` after
-/// step `step` of `last`, with how to go on from the file `save` if the run
-/// has one. `same` are its options without `--load`, `--steps` and `--log`,
-/// whose file another run would write over.
-fn rewards_failed(
-    e: &str,
-    (step, last): (u64, u64),
-    path: &str,
-    save: Option<&Path>,
-    same: &[&String],
-) -> String {
-    let Some(save) = save else {
-        return format!("{e}\nNothing was saved. With --save FILE a run keeps the steps before");
-    };
-    let file = save.display().to_string();
-    let kept = format!("{e}\nStep {step} is saved in {file}");
-    if step == last || save.extension().is_some_and(|e| e == "safetensors") {
-        return kept;
-    }
-    let same: Vec<String> = same.iter().map(|a| shell_arg(a)).collect();
-    format!(
-        "{kept}. To go on from there: frugl train {} {} --load {} --steps {}",
-        shell_arg(path),
-        same.join(" "),
-        shell_arg(&file),
-        last - step
-    )
+/// The error `e` that ended a run after step `step`, which is in `file`, with
+/// the command `on` that goes on from there.
+fn ended(e: &str, step: u64, file: &Path, on: Option<String>) -> String {
+    let on = on.map_or(String::new(), |on| format!(". {}{on}", status::GO_ON));
+    format!("{e}\nStep {step} is saved in {}{on}", file.display())
 }
 
 /// How to repeat a run of program `path` with the options `args` that saved
@@ -488,10 +517,12 @@ fn unsaved_next(path: &str, args: &[String]) -> String {
 /// such a file or that is `path` itself, which a run may not have written yet.
 pub fn unused(path: &Path, ext: &str) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let numbered = (2..).map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")));
+    let dot = if ext.is_empty() { "" } else { "." };
+    let numbered = (2..).map(|n| path.with_file_name(format!("{stem}-{n}{dot}{ext}")));
     std::iter::once(path.with_extension(ext))
         .chain(numbered)
-        .find(|p| p != path && !p.exists())
+        // A run that did not save yet has the name of its status.
+        .find(|p| p != path && !p.exists() && !status::status_file(p).exists())
         .expect("a free name")
 }
 
@@ -524,10 +555,7 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
 }
 
 /// What a run reports besides the losses it prints.
-struct Report<'a> {
-    /// The program, and the options for a run that goes on from this one.
-    path: &'a str,
-    same: Vec<&'a String>,
+struct Report {
     /// The steps before those whose time it prints on its own.
     warmup: u64,
     /// The file of `--log`, which gets a JSON line for each step.
@@ -536,7 +564,7 @@ struct Report<'a> {
     last_val: std::cell::Cell<Option<(u64, f64)>>,
 }
 
-impl Report<'_> {
+impl Report {
     /// Writes the line of a step that ended after `time`. A log that
     /// cannot be written does not end the run.
     fn log(&self, l: &frugl_train::Log, time: Duration) {
@@ -565,10 +593,76 @@ impl Report<'_> {
     }
 }
 
-/// Where a run saves the trained model.
+/// Where a run saves the trained model, what of it and how often on its way.
 struct Save<'a> {
     path: &'a Path,
     saves: Saves,
+    every: Duration,
+    /// The command of [`go_on`], if a run can go on from the file.
+    on: Option<String>,
+    /// Whether the file has the model of a run that this one does not go on
+    /// from. The last step of this run replaces it and nothing before that.
+    older: Cell<bool>,
+}
+
+impl Save<'_> {
+    /// Gives the model of another run a name of its own before this run,
+    /// which is not at its end, saves to the file.
+    fn put_aside(&self) -> Result<(), String> {
+        if !self.older.get() {
+            return Ok(());
+        }
+        if self.path.exists() {
+            self.rename()?;
+        }
+        self.older.set(false);
+        status::goes_on(self.on.as_deref());
+        Ok(())
+    }
+
+    /// Gives the model in the file another name and says so. If the path is
+    /// a symbolic link, that is the file it names, which the run writes to.
+    fn rename(&self) -> Result<(), String> {
+        let file = frugl_train::followed(self.path).unwrap_or_else(|_| self.path.to_path_buf());
+        let ext = file.extension().unwrap_or_default().to_string_lossy();
+        let new = unused(&file, &ext);
+        // With a hard link the file is there all the time. Some disks have none.
+        std::fs::hard_link(&file, &new)
+            .or_else(|_| std::fs::rename(&file, &new))
+            .map_err(|e| {
+                format!(
+                    "{}: the model that is there cannot get another name: {}",
+                    self.path.display(),
+                    frugl_train::io_message(&e)
+                )
+            })?;
+        // The scale of a LoRA adapter is in a file next to it.
+        let name = new.file_stem().unwrap_or_default().to_string_lossy();
+        if let Some(number) = name.strip_prefix("adapter_model") {
+            let config = |of: &Path, n| of.with_file_name(format!("adapter_config{n}.json"));
+            let _ = std::fs::copy(config(self.path, ""), config(&new, number));
+        }
+        interrupt::tell(&format!(
+            "note: the model that was in {} is now in {}",
+            self.path.display(),
+            new.display()
+        ));
+        Ok(())
+    }
+
+    /// The file has the model after step `step` of `last`. Returns the command
+    /// that goes on from there if the run ends there and that is not its end.
+    fn saved(&self, step: u64, last: u64) -> Option<String> {
+        status::saved();
+        interrupt::release();
+        self.rest(step, last)
+    }
+
+    /// The command for the steps after `step` up to `last`, if some are left.
+    fn rest(&self, step: u64, last: u64) -> Option<String> {
+        let on = self.on.as_ref().filter(|_| step < last)?;
+        Some(format!("{on} --steps {}", last - step))
+    }
 }
 
 /// A step that another thread compiles, and when it started.
@@ -587,7 +681,8 @@ enum Engine<'a> {
 /// Trains, from the params `from` or the checkpoint `resume` if one is given,
 /// and prints the losses, writes the trained model to `save` if it is given,
 /// then prints the time and a sample of `s.tokens` tokens. The file comes
-/// first so that a failed sample does not lose the run.
+/// first so that a failed sample does not lose the run. Returns the command
+/// that goes on with a run that ended early.
 #[allow(clippy::too_many_arguments)]
 fn train_with(
     t: &frugl_train::Trainer,
@@ -599,7 +694,7 @@ fn train_with(
     report: &Report,
     s: &frugl_train::Sampling,
     save: Option<Save>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let elems: u128 = t.fwd.params.iter().map(|p| p.ty.elems() as u128).sum();
     let [b, bt] = t.shape;
     let batches = match (t.accumulate, t.devices) {
@@ -752,6 +847,44 @@ fn train_with(
     let every = o.steps.div_ceil(20);
     // A run that saves what it learned can end early and keep it.
     o.stop = save.is_some().then(interrupt::catch);
+    // The step that the run saved last on its way.
+    let kept = Cell::new(None);
+    let failing = Cell::new(false);
+    let told = |step: u64, saved: Result<(), String>| {
+        let Some(s) = &save else { return };
+        match saved {
+            Ok(()) => {
+                status::saved();
+                failing.set(false);
+                if kept.replace(Some(step)).is_none() {
+                    let file = s.path.display();
+                    say!("saved step {step} to {file} and saves again as it goes on");
+                }
+            }
+            // Once until a save works, since a disk can stay full.
+            Err(e) if !failing.replace(true) => interrupt::tell(&format!(
+                "warning: {e}. Step {step} is not saved. The run goes on and tries again later"
+            )),
+            Err(_) => {}
+        }
+    };
+    let before = || save.as_ref().map_or(Ok(()), Save::put_aside);
+    // A pipe or a device takes one model.
+    let keep = (save.as_ref())
+        .filter(|s| s.path.metadata().map_or(true, |m| m.is_file()))
+        .map(|s| frugl_train::Keep {
+            path: s.path,
+            saves: &s.saves,
+            every: s.every,
+            before: &before,
+            told: &told,
+        });
+    let o = frugl_train::RunOptions { keep, ..o };
+    // After an error that ends the run.
+    let failed = |e: String| match (&save, kept.get()) {
+        (Some(s), Some(k)) => ended(&e, k, s.path, s.rest(k, last)),
+        _ => e,
+    };
     let wall = Instant::now();
     // The tokens that each step read.
     let tokens = RefCell::new(Vec::new());
@@ -826,25 +959,30 @@ fn train_with(
         true => Err(broken_error(
             done + steps as u64,
             save.as_ref().map(|s| s.path),
+            kept.get(),
         )),
         false => Ok(()),
     };
+    let mut on = None;
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
             // twice and int8 state is never all held as f32.
             let mut run = match (from, resume) {
-                (Some(params), _) => t.train_from(c, params, o, log)?,
-                (_, Some(ck)) => t.resume_from(c, ck, o, log)?,
-                _ => t.train_c(c, o, log)?,
-            };
+                (Some(params), _) => t.train_from(c, params, o, log),
+                (_, Some(ck)) => t.resume_from(c, ck, o, log),
+                _ => t.train_c(c, o, log),
+            }
+            .map_err(failed)?;
             check(run.is_broken(), run.times.len())?;
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
+                if last < end {
+                    saved(save.put_aside(), &run.failed)?;
+                }
                 saved(run.save_as(&save.saves, save.path, last), &run.failed)?;
-                status::saved();
-                interrupt::release();
+                on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| run.sample(s))
@@ -852,16 +990,18 @@ fn train_with(
             (run.times, run.wall, text, last, run.failed)
         }
         (Engine::F32, _) => {
-            let run = t.run::<f32>(o, log)?;
+            let run = t.run::<f32>(o, log).map_err(failed)?;
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
+                if last < end {
+                    saved(save.put_aside(), &run.failed)?;
+                }
                 saved(
                     t.save_env(run.env.clone(), &save.saves, save.path, last),
                     &run.failed,
                 )?;
-                status::saved();
-                interrupt::release();
+                on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| t.sample(&run.env, s))
@@ -869,16 +1009,18 @@ fn train_with(
             (run.times, wall, text, last, run.failed)
         }
         _ => {
-            let run = t.run::<f64>(o, log)?;
+            let run = t.run::<f64>(o, log).map_err(failed)?;
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
+                if last < end {
+                    saved(save.put_aside(), &run.failed)?;
+                }
                 saved(
                     t.save_env(run.env.clone(), &save.saves, save.path, last),
                     &run.failed,
                 )?;
-                status::saved();
-                interrupt::release();
+                on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| t.sample(&run.env, s))
@@ -900,7 +1042,7 @@ fn train_with(
         say!("sample at temperature {}:", s.temperature);
         say!("{}{text}", s.prompt);
     }
-    if let Some(Save { path, saves }) = save {
+    if let Some(Save { path, saves, .. }) = &save {
         let path = path.display();
         match saves {
             Saves::All => say!("saved step {last} to {path}"),
@@ -919,11 +1061,13 @@ fn train_with(
         }
     }
     match failed {
-        Some(e) => {
-            let steps = (last, end);
-            Err(rewards_failed(&e, steps, report.path, file, &report.same))
-        }
-        None => Ok(()),
+        Some(e) => Err(match file {
+            Some(file) => ended(&e, last, file, on),
+            None => {
+                format!("{e}\nNothing was saved. With --save FILE a run keeps the steps before")
+            }
+        }),
+        None => Ok(on),
     }
 }
 
@@ -968,11 +1112,12 @@ fn speed_lines(
 }
 
 /// The error of a run whose params broke by step `step` and that would have
-/// saved to `save`.
-fn broken_error(step: u64, save: Option<&Path>) -> String {
-    let kept = save.map_or(String::new(), |p| match p.exists() {
-        true => format!(" {} still has the model from before.", p.display()),
-        false => format!(" Nothing was saved to {}.", p.display()),
+/// saved to `save`, where it saved step `kept` on its way.
+fn broken_error(step: u64, save: Option<&Path>, kept: Option<u64>) -> String {
+    let kept = save.map_or(String::new(), |p| match (kept, p.exists()) {
+        (Some(k), _) => format!(" {} has step {k}.", p.display()),
+        (None, true) => format!(" {} still has the model from before.", p.display()),
+        (None, false) => format!(" Nothing was saved to {}.", p.display()),
     });
     format!(
         "the params are NaN or infinite after step {step} and no later step can repair \

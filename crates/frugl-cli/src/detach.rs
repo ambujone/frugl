@@ -109,7 +109,8 @@ pub fn start(save: &Path) -> Result<(), String> {
     let begin = Instant::now();
     let checked = loop {
         let ended = child.try_wait().map_err(|e| frugl_train::io_message(&e))?;
-        let status = Status::read(save);
+        // Until the run writes its own, the status is that of the last run.
+        let status = Status::read(save).filter(|s| s.pid == child.id());
         if let Some(end) = ended.filter(|e| !e.success()) {
             let text = std::fs::read(&path).map_err(at)?;
             let text = String::from_utf8_lossy(&text);
