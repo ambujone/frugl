@@ -212,3 +212,9 @@ pub unsafe fn unmap_file(ptr: *const u8, bytes: usize) {
 pub fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
 }
+
+/// WebAssembly has no files to read from.
+#[cfg(not(unix))]
+pub fn read_exact_at(_: &std::fs::File, _: &mut [u8], _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}

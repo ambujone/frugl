@@ -30,6 +30,7 @@ mod data;
 mod draw;
 mod encoder;
 mod generate;
+mod grams;
 mod grpo;
 mod guide;
 mod hf;
@@ -122,6 +123,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -185,6 +187,10 @@ pub struct Trainer {
     frozen: Vec<String>,
     /// The file that the program's model starts from, if it names one.
     base: Option<PathBuf>,
+    /// The token that ends a text in the n-grams of the model, if it reads
+    /// any and the table of their embeddings once something reads it.
+    eos: Option<u32>,
+    grams: OnceLock<Result<grams::Table, String>>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
     /// Whether a CUDA training step rounds both operands of its large
@@ -1121,6 +1127,8 @@ impl Trainer {
             tensors: train.tensors.clone(),
             frozen: train.frozen.clone(),
             base: None,
+            eos: train.eos,
+            grams: OnceLock::new(),
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
             no_text: false,
@@ -1751,10 +1759,42 @@ impl Trainer {
         match batch {
             Inputs::Tokens(b) => {
                 let shape = vec![self.shape[0], self.row_tokens(b)];
-                set_batch(g, env, shape, b)
+                set_batch(g, env, shape, b, &self.batch_grams(&b.idx)?)
             }
             Inputs::Columns(values) => (self.columns.iter().zip(values))
                 .try_for_each(|((name, ty), v)| set(g, env, name, ty.shape.clone(), &v.to_f64())),
+        }
+    }
+
+    /// The table that the model reads its n-gram embeddings from, or `None`
+    /// for a model without them.
+    fn grams(&self) -> Result<Option<&grams::Table>, String> {
+        let Some(input) = self.fwd.inputs.iter().find(|i| i.name == grams::INPUT) else {
+            return Ok(None);
+        };
+        let table = self.grams.get_or_init(|| {
+            let base = self.base.as_ref().ok_or(
+                "`batch.grams` reads a table in the model's file: write `model M from \"FILE\"` \
+                 with that file",
+            )?;
+            let eos = self.eos.ok_or("internal error: n-grams without `eos`")?;
+            grams::Table::open(base, input.ty.shape[2], eos)
+        });
+        table.as_ref().map(Some).map_err(Clone::clone)
+    }
+
+    /// The n-gram embeddings of the tokens `idx` of a batch, or nothing for
+    /// a model without them.
+    fn batch_grams(&self, idx: &[f64]) -> Result<Vec<f32>, String> {
+        let table = self.grams()?;
+        table.map_or(Ok(Vec::new()), |t| t.batch(idx, self.shape[0]))
+    }
+
+    /// As [`Trainer::batch_grams`] for what a step reads.
+    fn input_grams(&self, inputs: &Inputs) -> Result<Vec<f32>, String> {
+        match inputs {
+            Inputs::Tokens(b) => self.batch_grams(&b.idx),
+            Inputs::Columns(_) => Ok(Vec::new()),
         }
     }
 
@@ -1899,7 +1939,7 @@ impl Trainer {
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
-        set_batch(g, &mut fenv, shape, batch)?;
+        set_batch(g, &mut fenv, shape, batch, &self.batch_grams(&batch.idx)?)?;
         let mut outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
         let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
         Ok((
@@ -2055,6 +2095,7 @@ impl Trainer {
             recurrent: kv.recurrent.then_some(self.shape[1]),
             saved: Vec::new(),
             shown: Shown::of(&kv.step),
+            grams: self.grams()?.map(grams::Reader::new),
         };
         f(&mut model, true)
     }
@@ -2084,7 +2125,8 @@ impl Trainer {
             for (d, &k) in batch.idx.iter_mut().zip(ctx) {
                 *d = k as f64;
             }
-            set_batch(g, &mut fenv, shape.clone(), &batch)?;
+            let grams = self.batch_grams(&batch.idx)?;
+            set_batch(g, &mut fenv, shape.clone(), &batch, &grams)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             let width = *outs[out].shape.last().unwrap();
             Ok(outs[out].data[(ctx.len() - 1) * stride * width..][..width]
@@ -2108,6 +2150,8 @@ struct Cached<'a, F> {
     saved: Vec<Vec<(usize, Tensor<F>)>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
+    /// The n-grams of the tokens, if the model reads them.
+    grams: Option<grams::Reader<'a>>,
 }
 
 impl<F: Float> Cached<'_, F> {
@@ -2130,6 +2174,10 @@ impl<F: Float> Cached<'_, F> {
                 }
             }
         }
+        if let Some(grams) = &mut self.grams {
+            grams.fill(from, idx.len())?;
+            set_grams(g, env, &[1, idx.len()], &grams.values)?;
+        }
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
     }
@@ -2140,6 +2188,9 @@ impl<F: Float> Predict for Cached<'_, F> {
         let kv = self.kv;
         match feed {
             Feed::Window(ctx, from) => {
+                if let Some(grams) = &mut self.grams {
+                    grams.window(ctx);
+                }
                 let mut row = Vec::new();
                 let short = kv.short.as_ref().map(|_| kv::SHORT);
                 for (width, start, pos) in
@@ -2158,7 +2209,12 @@ impl<F: Float> Predict for Cached<'_, F> {
                 }
                 Ok(row)
             }
-            Feed::Next(k, pos) => self.run(&kv.step, &[k as f64], pos, pos),
+            Feed::Next(k, pos) => {
+                if let Some(grams) = &mut self.grams {
+                    grams.next(k, pos);
+                }
+                self.run(&kv.step, &[k as f64], pos, pos)
+            }
         }
     }
 
@@ -2175,12 +2231,18 @@ impl<F: Float> Predict for Cached<'_, F> {
             self.saved.resize_with(slot + 1, Vec::new);
         }
         self.saved[slot] = copy;
+        if let Some(grams) = &mut self.grams {
+            grams.save(slot);
+        }
         Ok(true)
     }
 
     fn restore(&mut self, slot: usize) -> Result<(), String> {
         for (i, t) in &self.saved[slot] {
             self.env.states[*i] = t.clone();
+        }
+        if let Some(grams) = &mut self.grams {
+            grams.restore(slot);
         }
         Ok(())
     }
@@ -2397,15 +2459,19 @@ fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Resu
 }
 
 /// Binds the inputs of `batch`: its tokens, its targets and, if the
-/// graph reads them, its mask, its weights and the positions whose loss
-/// counts.
+/// graph reads them, its mask, its weights, the positions whose loss
+/// counts and the n-gram embeddings `grams`.
 fn set_batch<F: Float>(
     g: &Graph,
     env: &mut Env<F>,
     shape: Vec<usize>,
     batch: &Batch,
+    grams: &[f32],
 ) -> Result<(), String> {
     set(g, env, "idx", shape.clone(), &batch.idx)?;
+    if !grams.is_empty() {
+        set_grams(g, env, &shape, grams)?;
+    }
     if g.inputs.iter().any(|i| i.name == MASK) {
         set(g, env, MASK, shape.clone(), &batch.mask())?;
     }
@@ -2421,6 +2487,18 @@ fn set_batch<F: Float>(
         set(g, env, ADV, shape.clone(), &batch.adv())?;
     }
     set(g, env, "tgt", shape, &batch.tgt)
+}
+
+/// Binds the n-gram embeddings of the tokens of `shape`.
+fn set_grams<F: Float>(
+    g: &Graph,
+    env: &mut Env<F>,
+    shape: &[usize],
+    grams: &[f32],
+) -> Result<(), String> {
+    let channels = grams.len() / shape.iter().product::<usize>();
+    let values: Vec<f64> = grams.iter().map(|&x| x.into()).collect();
+    set(g, env, grams::INPUT, [shape, &[channels]].concat(), &values)
 }
 
 /// The name of the input that `batch.mask` reads.
