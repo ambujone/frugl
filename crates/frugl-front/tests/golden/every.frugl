@@ -109,6 +109,14 @@ fn moved(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
   return p @ y + r * 0.1 + i[:, 0] + i.permute(1, 0, 2, 3)[-1] + sin(x) * cos(pi * x) + log(1.0 + x * x);
 }
 
+// Equal values are picked in the order of their places.
+fn largest(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
+  let steps = where(x > 0.0, 1.0, 0.0) + zeros(T, 1);
+  let near = topk(x, torch).values @ m.filter[:, 0, 0, :1] * ones(1, T, C);
+  let far = sum(m.wte[topk(steps, 2 + 1, axis = -1).indices] * x.topk(3, -1).values.reshape(B, T, 3, 1), 2);
+  return near + far + where(x >= min(topk(x, 4).values, axis = -1, keep), x, zeros(B, 1, C));
+}
+
 fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
   var x = m.wte[idx] * lambda + m.loss + m._in * m.class;
   x = x + scaled(m.half + m.w[0, :5])[0] + spread(m.half, 2, 3) + placed(m, m.w[1, 1:4])[1] * 0.1;
@@ -134,7 +142,7 @@ fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
   let s: f32 = 2;
   x = x + noisier(h) * 0.0 + exp(s) * one() + places(C) + total + other - S;
   x = x + hides(m.half, 0.5) + later();
-  let range = never(m, _apply(m, x)) * 0.1 + extremes(x * 0.1) + chosen(x * 0.1, idx) + moved(m, x * 0.1);
+  let range = never(m, _apply(m, x)) * 0.1 + extremes(x * 0.1) + chosen(x * 0.1, idx) + moved(m, x * 0.1) + largest(m, x) * 0.1;
   return (range + h) @ m.wte.T;
 }
 

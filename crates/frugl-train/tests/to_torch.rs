@@ -41,11 +41,17 @@ const GPT2: Sizes = &[
 ];
 
 #[rustfmt::skip]
-const EXAMPLES: [(&str, Sizes); 26] = [
+const EXAMPLES: [(&str, Sizes); 32] = [
     ("examples/autoresearch/autoresearch.frugl", &[("B", 2), ("T", 12)]),
     ("examples/chat/chat.frugl", &[("C", 60)]),
     ("examples/cifar/cifar.frugl", &[("B", 2), ("C1", 4), ("C2", 4), ("C3", 8), ("H", 16)]),
     ("examples/cnn/cnn.frugl", &[("B", 2)]),
+    ("examples/designs/deltanet.frugl", &[("B", 2), ("T", 12)]),
+    ("examples/designs/mamba.frugl", &[("B", 2), ("T", 12)]),
+    ("examples/designs/moe.frugl", &[("B", 2), ("T", 12)]),
+    ("examples/designs/mtp.frugl", &[("B", 2), ("T", 12)]),
+    ("examples/designs/sparse.frugl", &[("B", 2), ("T", 12)]),
+    ("examples/designs/window.frugl", &[("B", 2), ("T", 12)]),
     ("examples/dpo/dpo.frugl", &[("C", 36)]),
     ("examples/gpt2-124m/gpt2.frugl", GPT2),
     ("examples/gpt2-124m/gpt2_16x256.frugl", GPT2),

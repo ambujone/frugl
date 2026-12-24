@@ -67,6 +67,12 @@ def amin(x, axis=None, keepdim=False):
     return torch.where(x.isnan(), math.inf, x).amin(axes, keepdim=keepdim)
 
 
+def topk(x, k, axis=-1):
+    """The `k` largest values of the last axis and their places. Of equal ones the first is first."""
+    values, places = x.sort(dim=axis, descending=True, stable=True)
+    return values[..., :k], places[..., :k].int()
+
+
 def causal_mask(x, window=None):
     """Hides the later places, and with `window` those `window` or more places back."""
     seen = torch.ones(x.shape[-2:], dtype=torch.bool, device=x.device).tril()
@@ -347,6 +353,21 @@ class Odd(nn.Module):
             + torch.log(1.0 + x * x)
         )
 
+    # Equal values are picked in the order of their places.
+    def largest(self, x):
+        # x: f32[B, T, C] -> f32[B, T, C]
+        B, T = x.shape[:2]
+        steps = torch.where(x > 0.0, 1.0, 0.0) + torch.zeros(T, 1, device=x.device)  # [B, T, C]
+        near = topk(x, torch_)[0] @ self.filter[:, 0, 0, :1] * torch.ones(1, T, C, device=x.device)
+        far = (
+            self.wte[topk(steps, 2 + 1, axis=-1)[1]] * topk(x, 3, -1)[0].reshape(B, T, 3, 1)
+        ).sum(2)
+        return near + far + torch.where(
+            x >= amin(topk(x, 4)[0], -1, keepdim=True),
+            x,
+            torch.zeros(B, 1, C, device=x.device),
+        )
+
     def forward(self, idx):
         # idx: i32[B, T] -> f32[B, T, V]
         B, T = idx.shape
@@ -392,6 +413,7 @@ class Odd(nn.Module):
             + extremes(x * 0.1)
             + chosen(x * 0.1, idx)
             + self.moved(x * 0.1)
+            + self.largest(x) * 0.1
         )
         return (range_ + h) @ self.wte.mT
 
