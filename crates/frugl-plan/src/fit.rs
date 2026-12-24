@@ -554,6 +554,8 @@ pub struct Planner<'a> {
     target: Target,
     /// See [`Planner::counting`].
     outside: Option<Outside<'a>>,
+    /// See [`Planner::on_gpu`].
+    on_gpu: bool,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -644,6 +646,7 @@ impl<'a> Planner<'a> {
             g,
             target,
             outside: None,
+            on_gpu: false,
             cands: [cands.into_iter(), in_pieces.into_iter()],
             next: [None, None],
             plans: Vec::new(),
@@ -661,6 +664,12 @@ impl<'a> Planner<'a> {
     /// its size: memory that the backend takes for it outside the plan.
     pub fn counting(mut self, outside: impl Fn(&KernelProgram) -> u64 + Send + Sync + 'a) -> Self {
         self.outside = Some(Box::new(outside));
+        self
+    }
+
+    /// Keeps every weight on the GPU, so no plan lets one wait in host memory.
+    pub fn on_gpu(mut self) -> Self {
+        self.on_gpu = true;
         self
     }
 
@@ -704,7 +713,7 @@ impl<'a> Planner<'a> {
         allow: Allow,
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
-        if !self.target.cuda() {
+        if !self.target.cuda() || self.on_gpu {
             return Ok(Err(best));
         }
         let all = host::names(&best.program);

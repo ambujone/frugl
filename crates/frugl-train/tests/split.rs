@@ -11,8 +11,8 @@ mod tools;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights,
-    hf_program,
+    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer,
+    Tune, Weights, hf_program,
 };
 use std::path::{Path, PathBuf};
 use tools::have_cc;
@@ -313,4 +313,43 @@ fn one_layer_does_not_split() {
     );
     let e = t.split_for(None, Target::Cpu).err().unwrap();
     assert!(e.contains("`for l in 0..L`"), "{e}");
+}
+
+/// With a budget in which one card trains only with weights in host memory,
+/// each card of a split has all its weights and trains with the bits of one.
+/// A budget that is too small for that says so before the first step.
+#[test]
+fn a_split_keeps_its_weights_on_the_cards() {
+    if !cc() {
+        return;
+    }
+    let device = Device::CudaEmulated;
+    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+        // The activations stay in f32, so the bits have to be those of one.
+        let lora = || {
+            let mut t = lora(weights);
+            t.allow = Allow::default();
+            t
+        };
+        // The largest budget in which weights of one card wait.
+        let budgets = (1..90).rev().map(|n| n * 8192);
+        let waits = |b: &u64| {
+            let fit = lora().fit_for(Some(*b), target(device));
+            fit.is_ok_and(|f| f.hosted.is_some())
+        };
+        let budget = budgets.into_iter().find(waits);
+        assert!(budget.is_some());
+        let mut two = lora();
+        for fit in two.split_for(budget, target(device)).unwrap() {
+            assert!(fit.hosted.is_none());
+            assert!(Some(fit.total_bytes()) <= budget);
+        }
+        let o = RunOptions::new(3, 2);
+        let one = train(&lora(), device, &o);
+        same("a budget", &one, &train(&two, device, &o));
+        match lora().split_for(Some(1), target(device)) {
+            Err(e) => assert!(e.to_string().contains("does not fit"), "{e}"),
+            Ok(_) => panic!("1 byte fits"),
+        }
+    }
 }
