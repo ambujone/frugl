@@ -1455,6 +1455,15 @@ fn a_batch_clause_types_the_columns() {
         "reward",
         "a `reward` command scores replies to the prompts of",
     );
+    // A column may have the name of a word of the language.
+    for word in ["state", "step", "in", "model", "T"] {
+        let src = src.replace("y: f32[B]", &format!("{word}: f32[B]"));
+        let src = src.replace("batch.y", &format!("batch.{word}"));
+        let m = compile(&src).unwrap_or_else(|e| panic!("{word}: {e:?}"));
+        assert_eq!(m.train.unwrap().columns[1].0, word);
+        let fmt = frugl_front::format(&src).unwrap();
+        assert!(fmt.contains(&format!("batch.{word})")), "{fmt}");
+    }
     // The clause takes no name from a program that has no `columns` data.
     let old = "const batch = 2;\nfn columns(x: f32[batch]) -> f32[batch] { return x * 2.0; }\n\
                model M { param w: f32[batch] = zeros; }\n\
