@@ -503,14 +503,7 @@ impl Config {
     /// The layers with full attention, or the others, as a list of indices
     /// for a tensor's name.
     fn layers(&self, full: bool) -> String {
-        let runs = self.runs().into_iter().filter(|r| r.0 == full);
-        let list: Vec<String> = runs
-            .map(|(_, a, b, _)| match b - a {
-                1 => a.to_string(),
-                _ => format!("{a}..{b}"),
-            })
-            .collect();
-        list.join(",")
+        super::list((0..self.full.len()).filter(|&l| self.full[l] == full))
     }
 }
 
@@ -620,6 +613,43 @@ fn add_grams(m: {m}, x: f32[B, T, S, C], grams: f32[B, T, P]) -> f32[B, T, S, C]
 "#,
         copies = vec!["e"; s.count as usize].join(", "),
         conv = conv.join("\n              + ")
+    )
+}
+
+/// The functions of a program with Gated DeltaNets whose convolution reads
+/// `tokens` tokens.
+pub(super) fn delta_fns(tokens: u64) -> String {
+    // The convolution adds the channels of W tokens, the last one first.
+    let conv: Vec<String> = (0..tokens)
+        .map(|by| match by {
+            0 => "x * w[:, 0, W - 1]".into(),
+            _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
+        })
+        .collect();
+    format!(
+        r#"fn l2norm[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
+  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
+}}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
+  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
+}}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {{
+  return x * sigmoid(x);
+}}
+
+fn softplus[..S](x: f32[..S]) -> f32[..S] {{
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
+}}
+
+// A causal convolution over time, for each channel alone.
+fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
+  return {};
+}}
+
+"#,
+        conv.join("\n       + ")
     )
 }
 
@@ -853,13 +883,6 @@ fn write(c: &Config, o: &NewOptions) -> String {
         ),
     };
 
-    // The convolution adds the channels of W tokens, the last one first.
-    let conv: Vec<String> = (0..c.conv)
-        .map(|by| match by {
-            0 => "x * w[:, 0, W - 1]".into(),
-            _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
-        })
-        .collect();
     // Text has one position for each token. With pictures each token has a
     // time, a height and a width, which turn every third pair each.
     let (by, turn, wte, forward) = match c.image {
@@ -920,28 +943,7 @@ fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
   return unit(x) * (1.0 + w);
 }}
 
-fn l2norm[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
-  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
-}}
-
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn silu[..S](x: f32[..S]) -> f32[..S] {{
-  return x * sigmoid(x);
-}}
-
-fn softplus[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
-}}
-
-// A causal convolution over time, for each channel alone.
-fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
-  return {conv};
-}}
-
-// Gated DeltaNet. Each value head keeps an HK x HV matrix that is 0 before
+{delta_fns}// Gated DeltaNet. Each value head keeps an HK x HV matrix that is 0 before
 // the first token. At each token it decays by exp(g), then takes the key
 // times the part of the value that it does not give for that key yet,
 // scaled by beta. The query then reads it. Value head h uses query and key
@@ -1010,7 +1012,7 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) ->
         k = linear("k", "x", "i"),
         v = linear("v", "x", "i"),
         o = linear("o", "y", "i"),
-        conv = conv.join("\n       + "),
+        delta_fns = delta_fns(c.conv),
         rope = match c.rotary == c.head {
             true => {
                 "concat(x[:, :, :, :, :R] * ct - x[:, :, :, :, R:] * st,\n                x[:, :, :, :, R:] * ct + x[:, :, :, :, :R] * st, axis = -1)"
