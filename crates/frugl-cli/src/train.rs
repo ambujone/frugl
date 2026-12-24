@@ -729,7 +729,6 @@ impl Save<'_> {
                 });
             }
             if !std::mem::replace(&mut told, true) {
-                interrupt::end_on_kill();
                 let kill = match cfg!(unix) {
                     true => format!(" or `kill {}`", std::process::id()),
                     false => String::new(),
@@ -740,7 +739,11 @@ impl Save<'_> {
                      Ctrl-C twice{kill} gives it up"
                 ));
             }
-            std::thread::sleep(Duration::from_secs(10));
+            // A first Ctrl-C while it waits makes the process ignore `kill` again.
+            for _ in 0..10 {
+                interrupt::end_on_kill();
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 
