@@ -316,6 +316,12 @@ typedef struct {
      * into and store A in f16 in, of wide_floats f32 values. */
     float *wide;
     size_t wide_floats;
+    /* Only with weights in host memory: */
+    /* That memory, once a step tried to pin it. NULL if it could not be
+     * pinned. */
+    uint8_t *pinned;
+    int tried_pin;
+    /* Always: */
     /* The steps that are queued, oldest first from `first`, and what each
      * reports once it is done: its status and its i32 states of one
      * element, one row of `reports` for each. */
@@ -460,6 +466,15 @@ static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t byt
     memcpy(dst, m->dev, bytes);
 }
 
+/* Only with weights in host memory: */
+static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
+{
+    (void)m;
+    (void)p;
+    (void)bytes;
+}
+
+/* Always: */
 /* Clears `bytes` of device memory at p. */
 static inline void frugl_cuda_clear(frugl_cuda_model *m, void *p, size_t bytes)
 {
@@ -534,6 +549,24 @@ static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t byt
         frugl_cuda_fail(m, "copy on the GPU failed", cudaGetErrorString(e));
 }
 
+/* Only with weights in host memory: */
+/* Pins the pages of the `bytes` of host memory at p, so that the GPU copies
+ * from them itself. Without that, which a system may refuse, the copies are
+ * slower and just as right. */
+static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
+{
+    size_t before = (size_t)p % 4096;
+    if (m->tried_pin)
+        return;
+    m->tried_pin = 1;
+    if (cudaHostRegister(p - before, (bytes + before + 4095) / 4096 * 4096,
+                         cudaHostRegisterDefault) == cudaSuccess)
+        m->pinned = p - before;
+    else
+        cudaGetLastError();
+}
+
+/* Always: */
 static inline void frugl_cuda_clear(frugl_cuda_model *m, void *p, size_t bytes)
 {
     cudaError_t e;
@@ -1206,6 +1239,10 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
     frugl_cuda_upload(m, 0, zero, sizeof zero);
     for (i = 0; i < m->written.len; i++) {
         frugl_cuda_range r = m->written.at[i];
+        /* Only with weights in host memory: */
+        if (r.at >= m->bytes)
+            continue;
+        /* Always: */
         m->changed = 1;
         frugl_cuda_upload(m, r.at, H + r.at, r.bytes);
         if (frugl_cuda_find(&m->on_dev, r.at) < 0 && !frugl_cuda_push(&m->on_dev, r.at, r.bytes))
@@ -1216,6 +1253,9 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
         ;
     if (i == m->n_synced) {
         for (i = 0; i < count; i++)
+            /* Only with weights in host memory: */
+            if (offset[i] < m->bytes)
+            /* Always: */
             if (frugl_cuda_find(&m->on_dev, offset[i]) < 0) {
                 m->changed = 1;
                 frugl_cuda_upload(m, offset[i], H + offset[i], info[i].bytes);
@@ -1478,6 +1518,10 @@ static inline void frugl_cuda_release(uint8_t *H)
         cudaFreeHost(m->reports);
         cudaFree(m->report);
     }
+    /* Only with weights in host memory: */
+    if (m->pinned)
+        cudaHostUnregister(m->pinned);
+    /* Always: */
 #endif
     frugl_cuda_free(m->dev);
     frugl_cuda_free((uint8_t *)m->wide);

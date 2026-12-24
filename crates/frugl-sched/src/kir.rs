@@ -445,11 +445,23 @@ impl Conv {
     }
 }
 
+/// Copies elements of a param that waits in host memory (see
+/// [`KernelProgram::host`]) to the GPU, in the dtype they are stored in: as
+/// many as `to` has, from element `first` of `from` on.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fetch {
+    pub from: BufferId,
+    pub first: usize,
+    pub to: BufferId,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum KernelBody {
     Loop(LoopNest),
     Gemm(Gemm),
     Conv(Conv),
+    /// Only in steps for CUDA.
+    Fetch(Fetch),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -487,6 +499,7 @@ impl Kernel {
                 g.factors.iter_mut().for_each(set);
             }
             KernelBody::Conv(c) => c.buffers().for_each(set),
+            KernelBody::Fetch(f) => [&mut f.from, &mut f.to].into_iter().for_each(set),
         }
     }
 
@@ -519,6 +532,7 @@ impl Kernel {
                 v.extend(g.factors);
             }
             KernelBody::Conv(c) => v.extend(c.args.map(|a| a.0)),
+            KernelBody::Fetch(f) => v.push(f.from),
         }
         v.sort();
         v.dedup();
@@ -535,6 +549,7 @@ impl Kernel {
                 .collect(),
             KernelBody::Gemm(g) => vec![g.c.buf],
             KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).collect(),
+            KernelBody::Fetch(f) => vec![f.to],
         };
         v.sort();
         v.dedup();
@@ -563,6 +578,9 @@ pub struct KernelProgram {
     /// persistent buffer since the last one. None in steps for other
     /// backends than CUDA.
     pub refresh: Vec<Kernel>,
+    /// The params that wait in host memory and have no place on the GPU. Only
+    /// a [`Fetch`] reads them. None in steps for other backends than CUDA.
+    pub host: Vec<BufferId>,
 }
 
 impl KernelProgram {
@@ -600,7 +618,9 @@ impl KernelProgram {
                 KernelBody::Loop(o) if o == l => false,
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
-                KernelBody::Conv(_) => k.reads().contains(&b) || k.writes().contains(&b),
+                KernelBody::Conv(_) | KernelBody::Fetch(_) => {
+                    k.reads().contains(&b) || k.writes().contains(&b)
+                }
             })
         };
         own.retain(|(a, n)| *n > 0 && !others(a.buf));

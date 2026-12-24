@@ -20,11 +20,12 @@ impl std::error::Error for VerifyError {}
 
 /// Checks that `layout` is safe for `p`:
 ///
-/// - every buffer has a place, persistent buffers in the persistent arena
-///   and all others in the transient arena.
+/// - every buffer has a place, params that wait in host memory in the host
+///   arena, other persistent buffers in the persistent arena and all others
+///   in the transient arena.
 /// - every offset is a multiple of [`ALIGN`] and every buffer fits in its
 ///   arena.
-/// - no two persistent buffers share a byte.
+/// - no two buffers of the persistent or the host arena share a byte.
 /// - every kernel that reads a transient buffer runs after one that wrote it
 ///   and before another buffer is written over it. This replays the step: the
 ///   caller writes the inputs and scalars, each kernel reads and writes its
@@ -33,6 +34,7 @@ impl std::error::Error for VerifyError {}
 ///   after it lost bytes.
 /// - a kernel that writes over a buffer it reads loads each element before
 ///   it stores there.
+/// - only copies to the GPU read the host arena, each within its param.
 ///
 /// It takes the program as it is. An update that
 /// [`update_in_place`](crate::update_in_place) wrote over a param that a later
@@ -57,7 +59,9 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
     let mut persistent = Vec::new();
     for (b, buf) in p.buffers.iter().enumerate() {
         let (arena, off) = layout.place[b];
-        let (want, size) = if buf.kind.is_persistent() {
+        let (want, size) = if p.host.contains(&BufferId(b as u32)) {
+            (Arena::Host, layout.host_bytes)
+        } else if buf.kind.is_persistent() {
             (Arena::Persistent, layout.persistent_bytes)
         } else {
             (Arena::Transient, layout.transient_bytes)
@@ -77,12 +81,15 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
             ));
         }
         if buf.kind.is_persistent() && end > off {
-            persistent.push((off, end, b));
+            persistent.push((arena == Arena::Host, off, end, b));
         }
     }
     persistent.sort_unstable();
-    if let Some(w) = persistent.windows(2).find(|w| w[1].0 < w[0].1) {
-        let [a, b] = [w[0].2, w[1].2].map(|b| step.place(b));
+    if let Some(w) = persistent
+        .windows(2)
+        .find(|w| w[1].0 == w[0].0 && w[1].1 < w[0].2)
+    {
+        let [a, b] = [w[0].3, w[1].3].map(|b| step.place(b));
         return err(format!("{a} overlaps {b}"));
     }
 
@@ -171,6 +178,19 @@ impl Step<'_> {
     /// Runs the kernel `k`, called `by`.
     fn run(&mut self, k: &Kernel, by: &str) -> Result<(), VerifyError> {
         let (reads, writes) = touched(k);
+        let waits = |b: &&BufferId| self.layout.place[b.index()].0 == Arena::Host;
+        if let KernelBody::Fetch(f) = &k.body {
+            let [from, to] = [f.from, f.to].map(|b| self.p.buffer(b).elems);
+            if !waits(&&f.from) || f.first + to > from {
+                let b = self.name(f.from.index());
+                return Err(VerifyError(format!("{by} copies what {b} does not hold")));
+            }
+        } else if let Some(b) = reads.iter().chain(&writes).find(waits) {
+            let b = self.name(b.index());
+            return Err(VerifyError(format!(
+                "{by} uses {b}, which waits on the host"
+            )));
+        }
         for b in reads.iter().chain(&writes) {
             self.uses(b.index(), by, !reads.contains(b) || fills(k, *b))?;
         }
@@ -312,6 +332,10 @@ fn touched(k: &Kernel) -> (Vec<BufferId>, Vec<BufferId>) {
             reads.extend(c.args.map(|a| a.0));
             writes.push(c.out);
             writes.extend(c.room);
+        }
+        KernelBody::Fetch(f) => {
+            reads.push(f.from);
+            writes.push(f.to);
         }
     }
     for v in [&mut reads, &mut writes] {
