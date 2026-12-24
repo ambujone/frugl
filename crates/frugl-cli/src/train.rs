@@ -1,6 +1,7 @@
 //! `frugl train`: a training run, what it prints and what it says to do next.
 
 use crate::datafile::shared_system;
+use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_matmul, step_name,
@@ -650,6 +651,49 @@ impl Save<'_> {
         Ok(())
     }
 
+    /// Makes the folder of the file again if somebody moved it.
+    fn make_folder(&self) {
+        let file = frugl_train::followed(self.path).unwrap_or_else(|_| self.path.to_path_buf());
+        let _ = std::fs::create_dir_all(dir_of(&file));
+    }
+
+    /// Saves the model of a run that ended, `early` or not, with `write`. This
+    /// is the only copy of its last steps, so if that fails it waits until the
+    /// file can be written. `failed` is why the run ended, if it had to.
+    fn at_end(
+        &self,
+        early: bool,
+        failed: Option<&str>,
+        mut write: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut told = false;
+        let why = failed.map_or(String::new(), |f| format!("{f}\n"));
+        loop {
+            self.make_folder();
+            let ready = if early { self.put_aside() } else { Ok(()) };
+            let Err(e) = ready.and_then(|()| write()) else {
+                return Ok(());
+            };
+            // Another error than one of the file does not go away and a pipe
+            // that nobody reads stays so.
+            let device = self.path.metadata().is_ok_and(|m| !m.is_file());
+            if device || !e.starts_with(&self.path.display().to_string()) {
+                return Err(match failed {
+                    Some(_) => format!("{why}The steps before are lost: {e}"),
+                    None => e,
+                });
+            }
+            if !std::mem::replace(&mut told, true) {
+                interrupt::tell(&format!(
+                    "{why}warning: {e}. The trained model is only in memory now. frugl tries to save \
+                     it every 10 seconds, so make room on the disk or make the folder writable. \
+                     Ctrl-C twice gives it up"
+                ));
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
+
     /// The file has the model after step `step` of `last`. Returns the command
     /// that goes on from there if the run ends there and that is not its end.
     fn saved(&self, step: u64, last: u64) -> Option<String> {
@@ -868,7 +912,11 @@ fn train_with(
             Err(_) => {}
         }
     };
-    let before = || save.as_ref().map_or(Ok(()), Save::put_aside);
+    let before = || {
+        let Some(s) = &save else { return Ok(()) };
+        s.make_folder();
+        s.put_aside()
+    };
     // A pipe or a device takes one model.
     let keep = (save.as_ref())
         .filter(|s| s.path.metadata().map_or(true, |m| m.is_file()))
@@ -947,13 +995,6 @@ fn train_with(
     let sample = |last: u64| s.tokens > 0 && !sampled(last);
     let end = last;
     let file = save.as_ref().map(|s| s.path);
-    // The error of the rewards is why the run saves here.
-    let saved = |r: Result<(), String>, failed: &Option<String>| {
-        r.map_err(|e| match failed {
-            Some(f) => format!("{f}\nThe steps before are lost: {e}"),
-            None => e,
-        })
-    };
     // However a run ends, its params are looked at before they are saved.
     let check = |broken: bool, steps: usize| match broken {
         true => Err(broken_error(
@@ -978,10 +1019,10 @@ fn train_with(
             check(run.is_broken(), run.times.len())?;
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
-                if last < end {
-                    saved(save.put_aside(), &run.failed)?;
-                }
-                saved(run.save_as(&save.saves, save.path, last), &run.failed)?;
+                let failed = run.failed.clone();
+                save.at_end(last < end, failed.as_deref(), || {
+                    run.save_as(&save.saves, save.path, last)
+                })?;
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())
@@ -994,13 +1035,9 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                if last < end {
-                    saved(save.put_aside(), &run.failed)?;
-                }
-                saved(
-                    t.save_env(run.env.clone(), &save.saves, save.path, last),
-                    &run.failed,
-                )?;
+                save.at_end(last < end, run.failed.as_deref(), || {
+                    t.save_env(run.env.clone(), &save.saves, save.path, last)
+                })?;
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())
@@ -1013,13 +1050,9 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                if last < end {
-                    saved(save.put_aside(), &run.failed)?;
-                }
-                saved(
-                    t.save_env(run.env.clone(), &save.saves, save.path, last),
-                    &run.failed,
-                )?;
+                save.at_end(last < end, run.failed.as_deref(), || {
+                    t.save_env(run.env.clone(), &save.saves, save.path, last)
+                })?;
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none())

@@ -4338,13 +4338,29 @@ fn a_reward_that_fails_keeps_the_steps_before() {
     let (_, _, e) = train(&prog, &["--steps", "5", "--save", &small]);
     assert!(e.ends_with(&format!("Step 2 is saved in {small}\n")), "{e}");
 
-    // A save that fails too does not hide why the rewards did.
-    let moves = score.replace("echo oops", "mv out gone; echo oops");
+    // A save that has to wait does not hide why the rewards failed.
+    let moves = score.replace("echo oops", "mv out gone; touch out; echo oops");
     std::fs::write(path("score.sh"), moves).unwrap();
     std::fs::create_dir(path("out")).unwrap();
-    let (code, _, e) = train(&prog, &["--steps", "5", "--save", &path("out/run.ck")]);
-    assert_eq!(code, Some(1), "{e}");
-    assert!(e.contains("\noops\nThe steps before are lost: "), "{e}");
+    use std::io::BufRead;
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &prog, "--tokenizer", &tokenizer, "--steps", "5"])
+        .args(["--save", &path("out/run.ck")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = std::io::BufReader::new(run.stderr.take().unwrap()).lines();
+    let mut e = String::new();
+    for line in lines {
+        e += &(line.unwrap() + "\n");
+        if e.contains("\nwarning: ") && std::path::Path::new(&path("out")).is_file() {
+            assert!(e.contains("\noops\nwarning: "), "{e}");
+            std::fs::remove_file(path("out")).unwrap();
+        }
+    }
+    assert_eq!(run.wait().unwrap().code(), Some(1), "{e}");
+    assert!(e.contains("\nStep 2 is saved in "), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
