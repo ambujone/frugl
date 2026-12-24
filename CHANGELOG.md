@@ -27,6 +27,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
 - `frugl new --lora` starts Gemma 4 12B, 26B-A4B and 31B at a learning rate of 1e-4.
 - `frugl chat`, `frugl fit` and `frugl new CONFIG.json` name the nearest model that works when frugl has no program for a model.
+- Several agents can share one `frugl serve` on a CPU: each conversation keeps its cache, so frugl reads only the new tokens when they take turns.
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
 - The name of a special token in a message or a tool description is read as plain text in training, chat, sample, score and serve.
 - `frugl export` never overwrites a file that it reads. `--log` and `--save` refuse to replace the reward script. Saving to a symlink writes the file that it names and keeps the link.
