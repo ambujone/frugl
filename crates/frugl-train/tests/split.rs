@@ -187,6 +187,34 @@ fn on_two_cards(device: Device) {
     as_one("LoRA on experts", mixture, device);
 }
 
+/// The layers of Gemma 4 read values of a stack in an order that some cuts do
+/// not keep, and wait for each other after others. The split takes one that
+/// runs, also where the search starts at one that does not.
+#[test]
+fn a_split_leaves_out_cuts_that_cannot_run() {
+    if !cc() {
+        return;
+    }
+    let o = NewOptions {
+        batch: 2,
+        context: 8,
+        file: "gemma.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(2, vec!["q", "v"])),
+        tune: Tune::Text,
+    };
+    let src = hf_program(include_bytes!("gemma4_config.json"), &o).unwrap();
+    let dir = frugl_codegen_c::new_temp_dir("split-gemma").unwrap();
+    let tokens: Vec<u32> = (0..640).map(|i| i * i % 31).collect();
+    for file in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(file), &tokens, 32).unwrap();
+    }
+    let m = compile("gemma.frugl", &src);
+    let t = || Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap();
+    as_one("Gemma 4", t, Device::CudaEmulated);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_c_step_trains_on_two_cards_as_on_one() {
     if cc() {
