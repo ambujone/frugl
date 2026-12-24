@@ -6,6 +6,8 @@
 //! happens on the concrete types of one instantiation, so a shape error
 //! names real dims and a note names the call that bound them.
 
+mod topk;
+
 use crate::ast::*;
 use crate::axes::{self, Written};
 use crate::check::{names_in, no_argument};
@@ -171,6 +173,11 @@ pub(crate) struct Lowerer<'a> {
     /// Whether this is an elementwise `step`, lowered on one element, so
     /// that a reduction would see a single number.
     pub elementwise: bool,
+    /// Whether calls skip the program's functions, for the expressions
+    /// that a builtin writes for itself.
+    builtins_only: bool,
+    /// The picks of each `topk(x, k)`, as `(x, k, picks)`.
+    topk_picks: Vec<(NodeId, usize, NodeId)>,
 }
 
 /// The f32 fields of a batch that are inputs only once the loss reads
@@ -212,6 +219,8 @@ impl<'a> Lowerer<'a> {
             warnings: Vec::new(),
             choices: Vec::new(),
             elementwise: false,
+            builtins_only: false,
+            topk_picks: Vec::new(),
         }
     }
 
@@ -465,7 +474,10 @@ impl<'a> Lowerer<'a> {
     /// Notes the value at `span` for an editor. An elementwise `step` sees
     /// one element, whose shape says nothing.
     pub fn note(&self, span: Span, v: &Val) {
-        let Some(w) = self.cx.watch.as_ref().filter(|_| !self.elementwise) else {
+        // The steps that a builtin such as `topk` writes for itself all have
+        // the span of its call, so they are not shown.
+        let Some(w) = (self.cx.watch.as_ref()).filter(|_| !self.elementwise && !self.builtins_only)
+        else {
             return;
         };
         let mut values = w.values.borrow_mut();
@@ -561,6 +573,9 @@ impl<'a> Lowerer<'a> {
                 self.call(f, &all, e.span)
             }
             ExprKind::Field(recv, name) => {
+                if let Some((f, args)) = self.topk_call(recv) {
+                    return self.topk(f, &args, name, recv.span);
+                }
                 let v = self.expr(recv)?;
                 self.field(v, recv.span, name, e.span)
             }
@@ -1197,7 +1212,7 @@ impl<'a> Lowerer<'a> {
 
     fn call(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let cx = self.cx;
-        if let Some(decl) = cx.fns.get(f.name.as_str()) {
+        if let Some(decl) = cx.fns.get(f.name.as_str()).filter(|_| !self.builtins_only) {
             if let Some(a) = args.iter().find_map(|a| a.name) {
                 let write = signature(decl);
                 return err(
@@ -1743,6 +1758,11 @@ impl<'a> Lowerer<'a> {
                     "normal" => "`normal` is only allowed as an initializer".to_string(),
                     _ => format!("`{name}` needs the sizes of its axes, as in `{name}(B, T)`"),
                 },
+            ),
+            "topk" => err(
+                f.span,
+                "`topk` gives two tensors, write `topk(x, k).values` for the k largest values \
+                 of the last axis and `topk(x, k).indices` for their places",
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(

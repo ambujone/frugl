@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 21] = [
+const BUILTINS: [&str; 22] = [
     "sum",
     "mean",
     "max",
@@ -40,6 +40,7 @@ const BUILTINS: [&str; 21] = [
     "normal",
     "zeros",
     "ones",
+    "topk",
 ];
 
 fn is_builtin(name: &str) -> bool {
@@ -410,11 +411,12 @@ fn tables<'a>(
                     .with_note(Some(first), "first defined here"),
             );
         }
-        // Programs from before `floor` may have one of their own, which
-        // their calls keep.
+        // Programs from before `floor` and `topk` may have one of their
+        // own, which their calls keep.
         if !matches!(item, Item::Model(_) | Item::Optimizer(_))
             && is_builtin(&id.name)
             && id.name != "floor"
+            && id.name != "topk"
         {
             errs.push(Diagnostic::new(
                 id.span,

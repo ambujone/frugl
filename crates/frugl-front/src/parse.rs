@@ -1038,9 +1038,15 @@ impl Parser {
         let kind = if self.is_kw("let") || var {
             let mutable = self.is_kw("var");
             self.bump();
+            let word = if mutable { "var" } else { "let" };
+            if self.is("(") {
+                return Err(Diagnostic::new(
+                    self.span(),
+                    format!("`{word}` takes one name, write a line for each value"),
+                ));
+            }
             let name = self.binder()?;
             if self.is(",") {
-                let word = if mutable { "var" } else { "let" };
                 return Err(Diagnostic::new(
                     self.span(),
                     format!("`{word}` takes one name, write a line for each value"),
