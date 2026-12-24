@@ -3214,7 +3214,7 @@ struct Exchange {
     compute: Duration,
     /// Copying the sums of the gradients to the host, on that device.
     copy: Duration,
-    /// Adding them on the host.
+    /// Adding them on the host, or on the devices after the batches ran.
     sum: Duration,
     /// Writing the totals into each device and updating the params.
     update: Duration,
@@ -3228,12 +3228,13 @@ struct Exchange {
 impl Exchange {
     /// A line that says how a step of `batches` batches on `n` devices
     /// spent its time, and what to write to train on one if that is
-    /// faster. One device runs each batch as long as a round does. That
-    /// has the time of its update, whose kernels run for every batch and
-    /// keep the old values until the last.
+    /// faster. One device runs each batch as long as a round does, and the
+    /// update too, whose kernels run for every batch and keep the old
+    /// values until the last.
     fn note(&self, n: usize, batches: usize) -> String {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        let one = ms(self.compute) / batches.div_ceil(n) as f64 * batches as f64;
+        let round = ms(self.compute) / batches.div_ceil(n) as f64;
+        let one = (round + ms(self.update)) * batches as f64;
         let then = match ms(self.all) > one {
             true => format!(
                 ". One GPU would take about {one:.1} ms for the same step, so leave out \
@@ -3243,10 +3244,11 @@ impl Exchange {
         };
         if self.on_devices {
             return format!(
-                "note: a step on {n} GPUs took {:.1} ms: {:.1} running the batches and adding up \
-                 their gradients and {:.1} updating{then}",
+                "note: a step on {n} GPUs took {:.1} ms: {:.1} running the batches, {:.1} more \
+                 adding up their gradients and {:.1} updating{then}",
                 ms(self.all),
                 ms(self.compute),
+                ms(self.sum),
                 ms(self.update)
             );
         }
@@ -3588,7 +3590,11 @@ impl Native<'_> {
             .ok_or((0, "internal error: no update".into()))?;
         let n = 1 + others.0.len();
         let mut losses = Vec::with_capacity(batches.len());
+        // The time until all batches of each round ran, and after that
+        // until their sums were added up.
+        let (mut ran, mut added) = (Duration::ZERO, Duration::ZERO);
         for (r, round) in batches.chunks(n).enumerate() {
+            let begun = Instant::now();
             *exchanged += 1;
             let id = *exchanged;
             // Batch j(i) runs on device i, and an error of a device without
@@ -3600,7 +3606,9 @@ impl Native<'_> {
                 let sharing = o.sharing.ok_or((0, "internal error: no exchange".into()))?;
                 sharing.arm(&o.step, id, round.len()).map_err(|e| (0, e))?;
             }
-            let got: Vec<Result<Option<f64>, String>> = std::thread::scope(|s| {
+            // Each device's result and when its batch was done: a step
+            // ends before its adds do.
+            let got: Vec<(Result<Option<f64>, String>, Instant)> = std::thread::scope(|s| {
                 let jobs: Vec<_> = (others.0.iter_mut().enumerate())
                     .map(|(i, o)| {
                         let (d, batch) = (i + 1, round.get(i + 1));
@@ -3612,21 +3620,28 @@ impl Native<'_> {
                                     .map(|b| run_step(t, step, short, tokens, seed, k, j(d), 1, b)))
                                 .transpose()
                             });
+                            let done = Instant::now();
                             // A device whose step failed or did not run ends
                             // the round of every device.
                             let ended = (o.sharing.map(|x| x.finish(&o.step))).transpose();
-                            ran.and_then(|loss| ended.map(|_| loss))
-                                .map_err(|e| on_device(d, e))
+                            let got = (ran.and_then(|loss| ended.map(|_| loss)))
+                                .map_err(|e| on_device(d, e));
+                            (got, done)
                         })
                     })
                     .collect();
                 let ran = run_step(t, step, short, tokens, seed, k, j(0), micro(0), &round[0]);
+                let done = Instant::now();
                 let ended = own.finish(step);
                 let ran = ran.and_then(|loss| ended.map(|()| Some(loss)));
-                std::iter::once(ran)
+                std::iter::once((ran, done))
                     .chain(jobs.into_iter().map(joined))
                     .collect()
             });
+            let done = got.iter().map(|g| g.1).max().unwrap_or(begun);
+            ran += done - begun;
+            added += done.elapsed();
+            let got: Vec<Result<Option<f64>, String>> = got.into_iter().map(|g| g.0).collect();
             // An error names the device that failed first.
             let first = (got.iter().enumerate())
                 .filter_map(|(i, g)| Some((i, g.as_ref().err()?)))
@@ -3668,7 +3683,8 @@ impl Native<'_> {
             other.map_err(|e| (0, on_device(i + 1, e)))?;
         }
         let time = Exchange {
-            compute: updated - start,
+            compute: ran,
+            sum: added,
             update: updated.elapsed(),
             all: start.elapsed(),
             on_devices: true,
@@ -5070,7 +5086,9 @@ mod tests {
     }
 
     /// The line after the third step says what to write when one device
-    /// takes less time, also if only by less than its update takes.
+    /// takes less time, also if only by 1 ms. One device runs the kernels
+    /// of the update for every batch. With GPUs that add up the sums
+    /// themselves, the time after their batches is not that of a batch.
     #[test]
     fn a_step_on_devices_says_when_one_is_faster() {
         let note = |[compute, copy, sum, update]: [u64; 4], n, batches| {
@@ -5085,35 +5103,41 @@ mod tests {
             };
             time.note(n, batches)
         };
-        let slow = note([90, 250, 100, 266], 2, 2);
+        let slow = note([90, 250, 100, 60], 2, 2);
         assert_eq!(
             slow,
-            "note: a step on 2 GPUs took 706.0 ms: 90.0 running the batches, 250.0 copying the \
-             sums of the gradients, 100.0 adding them and 266.0 updating. One GPU would take \
-             about 180.0 ms for the same step, so leave out --devices and write `accumulate 2;` \
+            "note: a step on 2 GPUs took 500.0 ms: 90.0 running the batches, 250.0 copying the \
+             sums of the gradients, 100.0 adding them and 60.0 updating. One GPU would take \
+             about 300.0 ms for the same step, so leave out --devices and write `accumulate 2;` \
              in the train block"
         );
         let fast = note([60, 2, 1, 5], 2, 2);
         assert!(fast.ends_with("and 5.0 updating"), "{fast}");
-        // Two devices take 1 ms more than two batches of 90.
-        assert!(note([90, 40, 10, 41], 2, 2).contains("One GPU would take about 180.0 ms"));
-        assert!(!note([90, 40, 10, 40], 2, 2).contains("One GPU"));
-        // 5 batches take 3 rounds, so a batch takes 20 ms.
-        assert!(note([60, 30, 0, 11], 2, 5).contains("100.0 ms for the same step"));
+        // Two devices take 1 ms more than two batches of 90 with their updates.
+        assert!(note([90, 40, 61, 10], 2, 2).contains("One GPU would take about 200.0 ms"));
+        assert!(!note([90, 40, 60, 10], 2, 2).contains("One GPU"));
+        // 5 batches take 3 rounds, so a batch takes 20 ms and its update 4.
+        assert!(note([60, 100, 0, 4], 2, 5).contains("120.0 ms for the same step"));
         // GPUs that add up the sums themselves.
-        let ms = Duration::from_millis;
-        let both = Exchange {
-            compute: ms(70),
-            update: ms(14),
-            all: ms(84),
-            on_devices: true,
-            ..Exchange::default()
+        let on_devices = |[compute, sum, update]: [u64; 3]| {
+            let ms = Duration::from_millis;
+            let time = Exchange {
+                compute: ms(compute),
+                sum: ms(sum),
+                update: ms(update),
+                all: ms(compute + sum + update),
+                on_devices: true,
+                ..Exchange::default()
+            };
+            time.note(2, 2)
         };
         assert_eq!(
-            both.note(2, 2),
-            "note: a step on 2 GPUs took 84.0 ms: 70.0 running the batches and adding up their \
-             gradients and 14.0 updating"
+            on_devices([83, 37, 28]),
+            "note: a step on 2 GPUs took 148.0 ms: 83.0 running the batches, 37.0 more adding \
+             up their gradients and 28.0 updating"
         );
+        // Small batches whose sums take long to add up.
+        assert!(on_devices([15, 70, 28]).contains("One GPU would take about 86.0 ms"));
     }
 
     /// The params that all cores draw are those that the interpreter draws
