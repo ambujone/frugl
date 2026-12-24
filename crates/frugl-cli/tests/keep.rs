@@ -578,6 +578,16 @@ fn a_wait_for_room_can_end() {
         send(&child, sig);
         assert_eq!(end(child).signal(), Some(sig));
     }
+    // A run that ended by itself and got one Ctrl-C while it waited.
+    let short = train("tiny.frugl", "2", &["--save", "a.ck", "--log", "a.log"]);
+    let mut child = trains(&mut on_a_full_disk(&dir, &short));
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(err.any(|l| l.unwrap().contains("only in memory now")));
+    send(&child, SIGINT);
+    assert!(err.any(|l| l.unwrap().contains("Ctrl-C again quits")));
+    std::thread::sleep(Duration::from_millis(1500));
+    send(&child, SIGTERM);
+    assert_eq!(end(child).signal(), Some(SIGTERM));
     // Nobody reads the errors, from before the end or from the wait on.
     for waits in [false, true] {
         let mut child = trains(&mut on_a_full_disk(&dir, &args));
