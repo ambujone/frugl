@@ -405,7 +405,7 @@ fn forward(m: MuseGlimmer, idx: i32[B, T]) -> f32[B, T, V] {
     s += "  let logits = unit(x) * m.norm_w @ m.lm_head.T;   // this norm scales by w\n  \
           return CAP * tanh(logits * (MULTIPLIER / CAP));\n}\n";
     let frozen = (o.lora.as_ref()).map(|l| ("wte, *_norm, *_w, lm_head".to_string(), l.weights));
-    s += &train_block("MuseGlimmer", w.weights, frozen, o.tune, false);
+    s += &train_block("MuseGlimmer", w.weights, frozen, o.tune, ["", ""]);
     s
 }
 

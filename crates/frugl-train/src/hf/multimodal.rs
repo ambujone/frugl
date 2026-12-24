@@ -27,7 +27,7 @@ struct Wrapper {
     alone: Option<&'static str>,
 }
 
-const WRAPPERS: [Wrapper; 9] = [
+const WRAPPERS: [Wrapper; 10] = [
     Wrapper {
         arch: "Qwen2VLForConditionalGeneration",
         text_arch: Some("Qwen2ForCausalLM"),
@@ -77,6 +77,12 @@ const WRAPPERS: [Wrapper; 9] = [
         alone: None,
     },
     Wrapper {
+        arch: "Qwen4MoeForConditionalGeneration",
+        text_arch: Some("Qwen4MoeForCausalLM"),
+        text_type: "qwen4_moe_text",
+        alone: None,
+    },
+    Wrapper {
         arch: "MuseGlimmerForConditionalGeneration",
         text_arch: None,
         text_type: super::muse_glimmer::TYPE,
@@ -85,7 +91,7 @@ const WRAPPERS: [Wrapper; 9] = [
 ];
 
 /// The modules of those models that are not in the text model. `mtp` is the
-/// draft head of Qwen 3.5.
+/// draft head of Qwen 3.5 and Qwen 4.
 const OTHER_PARTS: [&str; 10] = [
     "vision_tower.",
     "vision_adapter.",

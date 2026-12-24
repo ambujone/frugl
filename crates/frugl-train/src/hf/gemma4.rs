@@ -408,12 +408,17 @@ impl Config {
 /// Whether the tensor `name` holds keys or values of a layer that reads
 /// those of an earlier layer. The files on the Hub still have them and
 /// transformers ignores them. `names` are the tensors that the program
-/// reads: the queries of such a layer but no keys.
+/// reads: the queries of such a layer but no keys. The tensors that pick the
+/// tokens which the sparse attention of Qwen 4 reads are not read either: a
+/// program of it has no context where that attention leaves one out.
 pub(crate) fn unread_key(name: &str, names: &HashSet<String>) -> bool {
     let Some((layer, name)) = name.split_once(".self_attn.") else {
         return false;
     };
     let named = |name: &str| names.contains(&format!("{layer}.self_attn.{name}"));
+    if name.starts_with("indexer.") {
+        return named("q_proj.weight");
+    }
     let keys = ["k_proj.weight", "v_proj.weight", "k_norm.weight"];
     keys.contains(&name) && named("q_proj.weight") && !keys.into_iter().any(named)
 }
@@ -547,7 +552,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     };
     let names = format!("wte{side}, *_norm, *_w, {scales}{head}");
     let frozen = lora.map(|l| (names, l.weights));
-    let train = train_block("Gemma4", w.weights, frozen, o.tune, false);
+    let train = train_block("Gemma4", w.weights, frozen, o.tune, ["", ""]);
     s += &match lora {
         // At 1e-3 the loss of 12B falls and then rises again. E2B learns at
         // that rate. The line is between E4B, with 7.5 billion params, and 12B.

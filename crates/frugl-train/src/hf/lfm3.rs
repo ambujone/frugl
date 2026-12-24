@@ -424,7 +424,7 @@ fn forward(m: Lfm3, idx: i32[B, T]) -> f32[B, T, V] {{
     }
     s += "  return rmsnorm(x, m.norm_w) @ m.wte.T;               // tied LM head\n}\n";
     let frozen = (o.lora.as_ref()).map(|l| ("wte, *_norm, *_w, conv".to_string(), l.weights));
-    s += &train_block("Lfm3", w.weights, frozen, o.tune, false);
+    s += &train_block("Lfm3", w.weights, frozen, o.tune, ["", ""]);
     s
 }
 
