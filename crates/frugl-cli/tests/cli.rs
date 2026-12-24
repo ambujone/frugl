@@ -7180,6 +7180,20 @@ train mean {
     );
     assert!(text.contains(" rows/s"), "{text}");
 
+    // No command writes over the table.
+    for file in ["train.safetensors", "val.safetensors"] {
+        let file = path(file);
+        let before = std::fs::read(&file).unwrap();
+        for args in [
+            [&train[..], &["--save", &file]].concat(),
+            vec!["export", &prog, "--load", &ck, "-o", &file],
+        ] {
+            let e = fails(&args);
+            assert!(e.contains("holds the data of the program"), "{e}");
+            assert!(std::fs::read(&file).unwrap() == before, "{args:?}");
+        }
+    }
+
     let e = fails(&["chat", &prog, "--load", &ck]);
     assert!(e.contains("the program reads `columns`"), "{e}");
     let e = fails(&["score", &prog, "--load", &ck]);

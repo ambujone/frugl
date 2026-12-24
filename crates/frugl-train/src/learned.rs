@@ -100,7 +100,7 @@ pub(crate) fn places(len: usize) -> Vec<Range<usize>> {
 }
 
 /// Whether `a` and `b` are the same file, which exists.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 

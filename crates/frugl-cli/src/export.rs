@@ -5,7 +5,7 @@ mod llama;
 
 use crate::chat::CHAT_TEMPERATURE;
 use crate::help::unknown_option;
-use crate::options::{Common, parse_weights};
+use crate::options::{Common, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
@@ -53,6 +53,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     let load = o.load.ok_or("export needs --load FILE")?;
     let out = out.ok_or("export needs -o FILE")?;
+    keep_data(path, m, o.data, out)?;
     if ollama {
         if hf {
             return Err("--ollama does not go with --hf-gpt2".into());
