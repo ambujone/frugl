@@ -103,9 +103,9 @@ sealed result: test_loss 2.287975 steps 200 tokens 25600 flops 4685774000 params
 
 This trains the same model again and scores it on the test text only. Do the
 same with the program you started from. The gain is real if the `test_loss` of
-the new program is lower. A line that ends its scores with `test_loss none`
-has not been through this yet. The step table and the `--log` file show
-the test loss of such a run as `val`.
+the new program is lower and the program holds no table of numbers. A line that
+ends its scores with `test_loss none` has not been through this yet. The step
+table and the `--log` file show the test loss of such a run as `val`.
 
 The research baseline with the val text pasted in as numbers looks like this:
 
@@ -164,6 +164,10 @@ source, and that source has to be the train file of your rules.
 - **Pasted text.** A program can hold the val text as numbers or in the
   shape of its code and still pass every check. `--test` with a text that the
   agent never saw [shows it](#prove-the-gain-at-the-end).
+- **Pasted training.** Numbers in the program count neither as params nor as
+  steps. A table of what follows what in the train text, or weights that
+  trained elsewhere, lowers the `test_loss` too. Read the final program and
+  look for long lists of numbers.
 - **Data.** Without a sha256 in the rules, a sealed run checks the names of
   the files and not what they hold.
 - **Seed.** A program can change its start with a dummy param or another
