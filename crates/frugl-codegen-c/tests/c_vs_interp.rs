@@ -2940,6 +2940,20 @@ fn quantized_ties_and_zeros() {
     }
 }
 
+/// Counts the calls of the library, from any thread, in a file of its own,
+/// where the name still means the library's function.
+const COUNTED_SGEMM: &str = r#"
+void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                 int lda, const float *b, int ldb, float beta, float *c, int ldc);
+int calls;
+void counted_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                   int lda, const float *b, int ldb, float beta, float *c, int ldc)
+{
+    __atomic_fetch_add(&calls, 1, __ATOMIC_RELAXED);
+    cblas_sgemm(order, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+}
+"#;
+
 /// A product with bf16 weights whose rows of op(B) are long, as in the
 /// gradient of a tied LM head, gives the library blocks of 64 columns of C,
 /// or as many as 16 MiB hold: it reads all of A for each block. The blocks
@@ -2947,19 +2961,6 @@ fn quantized_ties_and_zeros() {
 /// divide the columns, and write nothing past a row of C.
 #[test]
 fn a_bf16_product_with_long_rows_runs_in_wide_blocks() {
-    // Counts the calls of the library in a file of its own, where the name
-    // still means the library's function.
-    const COUNT: &str = r#"
-void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
-                 int lda, const float *b, int ldb, float beta, float *c, int ldc);
-int calls;
-void counted_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
-                   int lda, const float *b, int ldb, float beta, float *c, int ldc)
-{
-    calls++;
-    cblas_sgemm(order, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-}
-"#;
     const MAIN: &str = r#"
 #define cblas_sgemm counted_sgemm
 #include "frugl_rt.h"
@@ -3017,10 +3018,126 @@ int main(void)
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
     std::fs::write(dir.join("blocks.c"), MAIN).unwrap();
-    std::fs::write(dir.join("count.c"), COUNT).unwrap();
+    std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
     let _slot = slot();
     build_model(&dir, &[], &["blocks.c", "count.c"], "blocks", &lib);
     run(&mut Command::new(dir.join("blocks")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A product with bf16, q8 or q4 weights that the pool splits for a library
+/// widens runs of rows of B of at most 4 MiB and gives the library each run
+/// once for each block of rows of C. Under 128 rows of C, and runs of
+/// under 64 rows of B that are not all of B, stay in blocks of columns.
+/// Each is the product of the widened weights for both ways to store A and
+/// B, an alpha and a beta, and writes nothing past a row of C.
+#[test]
+fn a_split_product_with_narrow_weights_runs_in_runs_of_rows() {
+    const MAIN: &str = r#"
+#define cblas_sgemm counted_sgemm
+#include "frugl_rt.h"
+extern int calls;
+FRUGL_POOL(pool)
+enum { M = 130, N = 17000, K = 70000, B = (K + 1) * 38 };
+static float a[(M + 2) * (K + 2)], wide[B], c[M * (N + 3)];
+static uint16_t half[B], scales[B / FRUGL_QBLOCK + 1];
+static uint8_t codes[B];
+int main(void)
+{
+    /* Rows and columns of C, the length of a row of op(B) and the calls of
+       the library without and with tb. A run is a call for each of the 3
+       blocks of rows that 3 threads give, and a block of columns is one
+       call. 127 rows stay in blocks. 4 MiB hold 28339 rows of 37 values,
+       so 70000 terms for 37 columns are 3 runs without tb. With tb they
+       hold 14 rows of 70000 values, under 64 and not all 37, which stay
+       in blocks: here one, of up to 59 columns. 70 terms for 16384 columns
+       are runs of 64 and 6 without tb. For 17000 columns a run would be
+       61, so they stay in 19 blocks of 936 columns, which are 256 KiB.
+       With tb 65 rows of 16384 values are runs of 64 and 1, and 4 MiB
+       hold 63 of the 64 rows of 16385 values, which stay in one block. */
+    static const int cases[9][5] = {{127, 5, 9, 1, 1},      {128, 5, 9, 3, 3},
+                                    {127, 37, K, 1, 1},     {130, 37, K, 9, 1},
+                                    {130, 37, 30000, 6, 1}, {130, 16384, 70, 6, 6},
+                                    {130, N, 70, 19, 6},    {130, 65, 16384, 6, 6},
+                                    {130, 64, 16385, 6, 1}};
+    uint32_t x = 1;
+    int s, kind, ta, tb, i, j, l;
+    for (i = 0; i < (M + 2) * (K + 2); i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (i = 0; i < B; i++) {
+        x = x * 1664525u + 1013904223u;
+        half[i] = frugl_bf16_store((float)(int32_t)x / 1e9f);
+        codes[i] = (uint8_t)(x >> 24);
+    }
+    for (i = 0; i < B / FRUGL_QBLOCK + 1; i++)
+        scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
+    for (s = 0; s < 9; s++)
+        for (kind = 0; kind < 3; kind++)
+            for (ta = 0; ta < 2; ta++)
+                for (tb = 0; tb < 2; tb++) {
+                    int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
+                    int lda = (ta ? m : k) + 2, ldb = (tb ? k : n) + 1;
+                    int size = (tb ? n : k) * ldb;
+                    for (i = 0; i < size; i++)
+                        wide[i] = kind == 0   ? frugl_bf16_load(half[i])
+                                  : kind == 1 ? frugl_q8_at(codes, scales, i)
+                                              : frugl_q4_at(codes, scales, i);
+                    for (i = 0; i < m * ldc; i++)
+                        c[i] = 7.0f;
+                    calls = 0;
+                    if (kind == 0)
+                        frugl_sgemm_bf16_split(&pool, ta, tb, m, n, k, 2.0f, a, lda, half, ldb,
+                                               0.5f, c, ldc);
+                    else
+                        frugl_sgemm_q_split(&pool, kind == 2, ta, tb, m, n, k, 2.0f, a, lda, codes,
+                                            scales, ldb, 0.5f, c, ldc);
+                    if (calls != cases[s][3 + tb]) {
+                        printf("kind %d, %d by %d of %d, ta %d, tb %d: %d calls of the library\n",
+                               kind, m, n, k, ta, tb, calls);
+                        return 1;
+                    }
+                    for (i = 0; i < m; i++)
+                        for (j = 0; j < ldc; j++) {
+                            /* The sum in double and the size of its terms,
+                               which bounds what the order of an f32 sum
+                               can change. */
+                            double want = 3.5, size = 3.5;
+                            float got = c[i * ldc + j];
+                            /* Of a large product only the first and the
+                               last row and those where the first block
+                               of rows ends, to keep the test short. */
+                            if (j < n && n * k > 1000 && i != 0 && i != 42 && i != 43 && i != m - 1)
+                                continue;
+                            for (l = 0; l < k && j < n; l++) {
+                                double t = 2.0 * (double)a[ta ? l * lda + i : i * lda + l] *
+                                           (double)wide[tb ? j * ldb + l : l * ldb + j];
+                                want += t, size += fabs(t);
+                            }
+                            if (j >= n ? got != 7.0f : fabs(got - want) > 1e-6 * size) {
+                                printf("kind %d, %d by %d of %d, ta %d, tb %d: C[%d][%d] is %g, "
+                                       "not %g\n",
+                                       kind, m, n, k, ta, tb, i, j, got, want);
+                                return 1;
+                            }
+                        }
+                }
+    return 0;
+}
+"#;
+    let Some(lib) = cblas() else {
+        eprintln!("narrow_runs: skipped, no CBLAS library found");
+        return;
+    };
+    let dir = frugl_codegen_c::new_temp_dir("c-narrow-runs").unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("runs.c"), MAIN).unwrap();
+    std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    let _slot = slot();
+    build_model(&dir, &[], &["runs.c", "count.c"], "runs", &lib);
+    // The calls that the cases expect are those of 3 threads.
+    run(Command::new(dir.join("runs")).env("FRUGL_THREADS", "3"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
