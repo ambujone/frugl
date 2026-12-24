@@ -2,7 +2,6 @@
 
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -288,12 +287,7 @@ fn a_status_from_elsewhere_has_commands_that_run() {
     let mut shell = Command::new("sh");
     let ran = shell.args(["-c", &next]).current_dir(&elsewhere).output();
     assert!(ran.unwrap().status.success(), "{next}");
-    let closed = dir.join("closed");
-    std::fs::create_dir(&closed).unwrap();
-    let mode = |m| std::fs::set_permissions(&closed, PermissionsExt::from_mode(m)).unwrap();
-    mode(0o555);
-    let out = frugl(&dir, &train("5", "closed/a.bin"));
-    mode(0o755);
+    let out = frugl(&dir, &train("5", "/dev/null"));
     assert!(text(&out.stdout).contains("\nstep  loss\n"), "{out:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
