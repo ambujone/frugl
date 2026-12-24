@@ -256,11 +256,14 @@ pub fn main_c(name: &str, scalars: &[(String, DriverScalar)]) -> String {
             comment_safe(s)
         );
     }
+    // A name can hold any of these words, so what comes after it is found by
+    // what no name brings along: `@` or four spaces.
     TEMPLATE
         .replace("SEED_MASK", &format!("{SEED_MASK:#X}"))
-        .replace("MODEL_NUM_", &format!("{}_NUM_", name.to_ascii_uppercase()))
+        .replace("MODEL_NUM_", "@_NUM_")
         .replace("MODEL", name)
-        .replace("DEFAULT_ROWS", &rows)
+        .replace('@', &name.to_ascii_uppercase())
+        .replace("DEFAULT_ROWS    ", &(rows + "    "))
 }
 
 #[cfg(test)]
@@ -272,5 +275,20 @@ mod tests {
     fn the_driver_masks_the_seed_as_the_trainer() {
         let c = main_c("m", &[("dropout.seed".into(), DriverScalar::Seed)]);
         assert!(c.contains("(float)(seed & 0xFFFFFFull)"), "{c}");
+    }
+
+    /// A program may have the name of a place in the template.
+    #[test]
+    fn a_name_is_filled_in_once() {
+        let scalars = [("MODEL".into(), DriverScalar::Step)];
+        let want = main_c("m", &scalars);
+        for name in ["model", "MODEL_NUM_", "DEFAULT_ROWS"] {
+            let c = main_c(name, &scalars);
+            let count = format!("[{}_NUM_INPUTS + 1]", name.to_ascii_uppercase());
+            let file = format!("#include \"{name}.h\"");
+            assert!(c.contains(&count) && c.contains(&file), "{c}");
+            assert!(c.contains("{\"MODEL\", 0.0f, 1, 0}"), "{c}");
+            assert_eq!(c.lines().count(), want.lines().count());
+        }
     }
 }
