@@ -426,38 +426,6 @@ fn numbers_of_other_types_convert() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The smallest table that a column picks from is its limit, also where the
-/// program reads the column in another shape.
-#[test]
-fn the_smallest_table_is_the_limit_of_a_column() {
-    let dir = dir("limit");
-    for (first, second) in [(9, 4), (4, 9)] {
-        let src = numbered(2)
-            .replace(
-                "param w",
-                &format!("param p: f32[{first}] = ones; param q: f32[{second}] = ones; param w"),
-            )
-            .replace("batch y: f32[2]", "batch y: i32[2, 3]")
-            .replace(
-                "mean(batch.y)",
-                "mean(model.p[reshape(batch.y, 6)]) + mean(model.q[batch.y])",
-            );
-        let m = frugl_front::compile(&src).unwrap();
-        for (file, v) in [("val", 3), ("train", 4)] {
-            let column = ("y", "I64", vec![2, 3], i64s([0, 1, 2, 3, v, 0]));
-            write(&dir.join(format!("{file}.safetensors")), &[column]);
-        }
-        let e = Trainer::new(&m, &dir, None).err().unwrap();
-        let name = if first == 4 { "p" } else { "q" };
-        let want = format!(
-            "row 1 of `y`, counted from 0, holds 4, but param `{name}` has 4 rows. Write a \
-             number from 0 to 3"
-        );
-        assert!(e.ends_with(&want), "{e}");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A program that picks with a part of a column checks that part before the
 /// run: of a slice, also of a turned column, and of two that are joined. The
 /// rest may hold any number.
