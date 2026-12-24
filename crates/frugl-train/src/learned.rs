@@ -270,7 +270,7 @@ impl Trainer {
             Some(_) => self.fwd.params[k].ty.shape[0],
             None => 1,
         };
-        // PEFT has no names for a matrix of each expert that frugl reads.
+        // frugl writes no PEFT names for a matrix of each expert.
         if mine.len() != n || mine[0].picked {
             return None;
         }

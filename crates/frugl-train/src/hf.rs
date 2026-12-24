@@ -694,7 +694,13 @@ fn read(j: &Json) -> Result<Config, String> {
     // covers has experts, so none has an MLP of `intermediate_size`.
     let moe = match arch {
         Arch::Qwen3Moe | Arch::Qwen2Moe => {
-            let (experts, top) = (count("num_experts")?, count("num_experts_per_tok")?);
+            // transformers 5 saves the number of experts of a Qwen3Moe
+            // under another name.
+            let experts = match (j.get("num_experts"), j.get("num_local_experts")) {
+                (None, Some(_)) => count("num_local_experts")?,
+                _ => count("num_experts")?,
+            };
+            let top = count("num_experts_per_tok")?;
             if top > experts {
                 return Err(format!(
                     "`num_experts_per_tok` {top} is more than `num_experts` {experts}"
@@ -2358,6 +2364,16 @@ mod tests {
         assert_eq!(
             hf_lora_targets(SMOLLM2_135M.as_bytes()),
             Lora::targets("all").unwrap()
+        );
+    }
+
+    #[test]
+    fn the_config_that_transformers_5_saves_gives_the_same_program() {
+        let saved = QWEN3_30B_A3B.replace("\"num_experts\"", "\"num_local_experts\"");
+        assert_ne!(saved, QWEN3_30B_A3B);
+        assert_eq!(
+            hf_program(saved.as_bytes(), &opts()).unwrap(),
+            hf_program(QWEN3_30B_A3B.as_bytes(), &opts()).unwrap()
         );
     }
 
