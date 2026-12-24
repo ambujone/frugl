@@ -26,7 +26,8 @@
 //! `Qwen3_5MoeForConditionalGeneration` and
 //! `Qwen4MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
 //! of the text model in `MuseGlimmerForConditionalGeneration`, [`gpt2`] that
-//! of a `GPT2LMHeadModel` and [`lfm3`] that of an `Lfm3ForCausalLM`. Any program may
+//! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
+//! that of a `Dory2ForCausalLM`, whose middle block runs several times. Any program may
 //! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
 //! those are the layers of the attention: the experts and the router stay
 //! frozen.
@@ -36,6 +37,7 @@
 use crate::Weights;
 use crate::json::Json;
 
+mod dory2;
 mod gemma3;
 mod gemma4;
 mod gguf;
@@ -486,6 +488,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if lfm3::is_lfm3(config) {
         return lfm3::program(config, o);
     }
+    if dory2::is_dory2(config) {
+        return dory2::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     // The experts stay frozen: the gradient goes through the ones a token
@@ -524,6 +529,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(gpt2::POSITIONS))
     } else if lfm3::is_lfm3(&j) {
         (None, Some(lfm3::POSITIONS))
+    } else if dory2::is_dory2(&j) {
+        (None, Some(dory2::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -624,6 +631,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || gemma4::is_gemma4(&j)
         || qwen3_5::is_qwen3_5(&j)
         || muse_glimmer::is_muse_glimmer(&j)
+        || dory2::is_dory2(&j)
     {
         return true;
     }
@@ -647,9 +655,9 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     NanbeigeForCausalLM, Lfm3ForCausalLM, GPT2LMHeadModel, Gemma3ForCausalLM, \
-                     Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
-                     Qwen4MoeForCausalLM, \
+                     NanbeigeForCausalLM, Lfm3ForCausalLM, Dory2ForCausalLM, GPT2LMHeadModel, \
+                     Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
+                     Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
@@ -2077,6 +2085,7 @@ mod tests {
             include_str!("../tests/qwen3_5_moe_config.json"),
             include_str!("../tests/qwen3_moe_config.json"),
             include_str!("../tests/qwen4_moe_config.json"),
+            r#"{"architectures": ["Dory2ForCausalLM"]}"#,
             r#"{"architectures": ["Gemma3ForCausalLM"]}"#,
             r#"{"architectures": ["LlamaForCausalLM"]}"#,
             r#"{"architectures": ["GPT2LMHeadModel"], "model_type": "gpt2"}"#,
