@@ -19,6 +19,9 @@ and STAGES, the checks to run:
     lora    the time of each kernel of a step of a rank-16 LoRA: Qwen3-0.6B
             at batch 4x128 in f16 and q4 and at 2x2048 in f16, and Qwen3-8B
             at 4x128 in q4. It reads no weights.
+    8gb     the same of Qwen3-8B at 4x512 in q4, with a budget that leaves
+            1 GiB of a GPU with 8 GB for CUDA itself. It prints the GPU
+            memory in use.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -227,15 +230,19 @@ def main():
         stage("torch 124m", "python bench/torch_gpt.py --device cuda --config gpt2-4x64 --steps 12 --warmup 2 --eval-every 10")
     if "driver" in stages:
         driver_only()
-    if "lora" in stages:
+    if "lora" in stages or "8gb" in stages:
         sh("cargo build --release -q -p frugl-cli")
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_times")
-        runs = [
-            ("0.6B", "4", "128", "--weights f16 --steps 20"),
-            ("0.6B", "4", "128", "--weights q4 --steps 20"),
-            ("0.6B", "2", "2048", "--weights f16 --steps 4 --budget 11000"),
-            ("8B", "4", "128", "--weights q4 --steps 4"),
-        ]
+        runs = []
+        if "lora" in stages:
+            runs += [
+                ("0.6B", "4", "128", "--weights f16 --steps 20"),
+                ("0.6B", "4", "128", "--weights q4 --steps 20"),
+                ("0.6B", "2", "2048", "--weights f16 --steps 4 --budget 11000"),
+                ("8B", "4", "128", "--weights q4 --steps 4"),
+            ]
+        if "8gb" in stages:
+            runs.append(("8B", "4", "512", "--weights q4 --steps 2 --budget 7168"))
         for model, batch, context, options in runs:
             name = f"{model}-{batch}x{context}"
             program = f"/tmp/qwen3-{name}.frugl"
