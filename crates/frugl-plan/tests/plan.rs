@@ -4,7 +4,8 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
 use frugl_plan::{
-    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, update_in_place, verify,
+    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, prepare_waiting,
+    update_in_place, verify,
 };
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody,
@@ -832,4 +833,37 @@ fn verifier_rejects_reads_before_writes() {
         .unwrap();
     p.kernels.remove(k);
     rejects(&p, &Layout::no_reuse(&p), "before any kernel writes it");
+}
+
+/// The verifier takes a step whose frozen weight waits in host memory and
+/// refuses it if a matmul reads the weight there or a copy goes past its end.
+#[test]
+fn only_copies_read_host_memory() {
+    let src = "param w: bf16[2,64,64] = zeros\ninput x: f32[32,64]\n\
+               %w = param(w) : bf16[2,64,64]\n%x = input(x) : f32[32,64]\n\
+               %a = slice(%w, start=[1,0,0], end=[2,64,64]) : bf16[1,64,64]\n\
+               %b = reshape(%a) : bf16[64,64]\n%c = cast(%b) : f32[64,64]\n\
+               %y = matmul(%x, %c) : f32[32,64]\noutput y = %y\n";
+    let g = text::parse(src).unwrap();
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &["w".into()]).unwrap();
+    let copy = (p.kernels.iter())
+        .position(|k| matches!(k.body, KernelBody::Fetch(_)))
+        .unwrap();
+
+    let mut past = p.clone();
+    let KernelBody::Fetch(f) = &mut past.kernels[copy].body else {
+        unreachable!()
+    };
+    let window = f.to;
+    f.first += 64;
+    let e = verify(&past, &plan.layout).unwrap_err();
+    assert!(e.0.contains("copies what") && e.0.contains("`w`"), "{e}");
+
+    let mut direct = p.clone();
+    let w = p.host[0];
+    for k in &mut direct.kernels[copy + 1..] {
+        k.rename(window, w);
+    }
+    let e = verify(&direct, &plan.layout).unwrap_err();
+    assert!(e.0.contains("waits on the host"), "{e}");
 }

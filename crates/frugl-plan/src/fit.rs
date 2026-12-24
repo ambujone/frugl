@@ -2,6 +2,7 @@
 
 use crate::bound::Bound;
 use crate::cut::{Tier, choose};
+use crate::host::{self, Hosted};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
@@ -202,6 +203,8 @@ pub struct Fit {
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
     pub quantized: Option<Quantized>,
+    /// Frozen weights that wait in host memory, if any.
+    pub hosted: Option<Hosted>,
     /// Nodes that recompute a forward value in the groups of `recompute`.
     pub recomputed: usize,
     /// Floating-point operations of the step, by [`node_flops`](crate::node_flops).
@@ -213,6 +216,21 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// This plan with the frozen weights `names` in host memory.
+    fn waiting(mut self, names: &[String]) -> Result<Fit, FitError> {
+        let before = self.total_bytes();
+        host::wait_on_host(&mut self.program, names);
+        self.plan = checked_plan(&self.program, self.target)?;
+        let saved = before.saturating_sub(self.total_bytes());
+        for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
+            .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
+        {
+            *bytes -= saved;
+        }
+        self.hosted = Some(Hosted::of(&self.program));
+        Ok(self)
+    }
+
     pub fn report(&self) -> Report<'_> {
         Report::new(&self.program, &self.plan).with_outside(self.outside)
     }
@@ -321,6 +339,9 @@ impl Fit {
                 pct(q.flops)
             ));
         }
+        if let Some(h) = &self.hosted {
+            s.push(h.to_string());
+        }
         (!s.is_empty()).then(|| s.join("\n"))
     }
 }
@@ -388,6 +409,13 @@ impl fmt::Display for FitError {
                 }
                 if let Some(q) = &best.quantized {
                     writeln!(f, "  storing {} optimizer states in int8", q.states.len())?;
+                }
+                if let Some(h) = &best.hosted {
+                    writeln!(
+                        f,
+                        "  with {} of frozen weights in host memory",
+                        fmt_bytes(h.bytes)
+                    )?;
                 }
                 write!(f, "{}", best.report().breakdown(10))?;
                 for line in self.allow_lines() {
@@ -653,12 +681,63 @@ impl<'a> Planner<'a> {
     /// Plans the step as [`Planner::fit`] does. If no plan fits, `more` is
     /// empty: it does not look for what other `allow` lines would give.
     pub fn fit_as_allowed(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
-        self.search(budget, allow)?
-            .map_err(|(budget, best)| FitError::TooBig {
+        let (budget, best) = match self.search(budget, allow)? {
+            Ok(fit) => return Ok(fit),
+            Err(e) => e,
+        };
+        self.with_host(budget, allow, best)?
+            .map_err(|best| FitError::TooBig {
                 budget,
                 best: Box::new(best),
                 more: Vec::new(),
             })
+    }
+
+    /// Fits `best`, the smallest plan, in `budget` bytes, which it is over,
+    /// with frozen weights that wait in host memory. A copy to the GPU takes
+    /// about as long as the recomputation that frees as many bytes, or
+    /// longer on a fast GPU, so weights wait only if no other plan fits and
+    /// then as few as it takes. Returns the smallest plan if none fits.
+    fn with_host(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+        best: Fit,
+    ) -> Result<Result<Fit, Fit>, FitError> {
+        if !self.target.cuda() {
+            return Ok(Err(best));
+        }
+        let all = host::names(&best.program);
+        if all.is_empty() {
+            return Ok(Err(best));
+        }
+        let every = best.clone().waiting(&all)?;
+        if every.total_bytes() > budget {
+            let small = every.total_bytes() < best.total_bytes();
+            return Ok(Err(if small { every } else { best }));
+        }
+        // Bring back each weight that the budget has room for, the one that
+        // costs the most copying for what it frees first.
+        let mut fit = every;
+        let mut names = host::by_cost(&fit);
+        for i in (0..names.len()).rev() {
+            let name = names.remove(i);
+            let with = best.clone().waiting(&names)?;
+            if with.total_bytes() <= budget {
+                fit = with;
+            } else {
+                names.insert(i, name);
+            }
+        }
+        // What the weights free beyond the budget may save recomputation.
+        let room = budget + best.total_bytes().saturating_sub(fit.total_bytes());
+        if let Ok(less) = self.search(Some(room), allow)? {
+            let less = less.waiting(&names)?;
+            if less.total_bytes() <= budget {
+                return Ok(Ok(less));
+            }
+        }
+        Ok(Ok(fit))
     }
 
     /// Plans the step within `budget` bytes, if given, as [`fit_for`] does.
@@ -1187,6 +1266,7 @@ fn make(
         pieces: None,
         lowered,
         quantized,
+        hosted: None,
         base_flops: 0,
         base_bytes: 0,
     })
@@ -1221,4 +1301,26 @@ pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Pla
     }
     verify(&best.0, &best.2.layout).map_err(|e| FitError::Internal(e.0))?;
     Ok(best)
+}
+
+/// As [`prepare`], with the frozen weights `names` in host memory, as
+/// [`Fit::hosted`] gives them.
+pub fn prepare_waiting(
+    g: &Graph,
+    target: Target,
+    names: &[String],
+) -> Result<(KernelProgram, InPlace, Plan), FitError> {
+    let (mut program, in_place, mut plan) = prepare(g, target)?;
+    if !names.is_empty() {
+        host::wait_on_host(&mut program, names);
+        plan = checked_plan(&program, target)?;
+    }
+    Ok((program, in_place, plan))
+}
+
+/// The memory plan of `p`, checked.
+fn checked_plan(p: &KernelProgram, target: Target) -> Result<Plan, FitError> {
+    let plan = plan_for(p, target);
+    verify(p, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    Ok(plan)
 }
