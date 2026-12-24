@@ -1217,7 +1217,7 @@ impl Parser {
             };
             return Err(Diagnostic::new(at, msg));
         }
-        if self.is(":") {
+        if self.no_brace() {
             let msg = "an `if` takes its statements in braces, as in `if l % 2 == 0 { ... }`";
             return Err(Diagnostic::new(self.span(), msg));
         }
@@ -1239,7 +1239,7 @@ impl Parser {
                     stmts: vec![Stmt { kind, span }],
                     span: lo.to(span),
                 })
-            } else if self.is(":") {
+            } else if self.no_brace() {
                 let msg = "an `else` takes its statements in braces, as in `else { ... }`";
                 return Err(Diagnostic::new(self.span(), msg));
             } else {
@@ -1253,6 +1253,15 @@ impl Parser {
             then,
             otherwise,
         })
+    }
+
+    /// Whether a `:` or a statement stands where a block has its `{`.
+    fn no_brace(&self) -> bool {
+        let op = matches!(self.peek_at(1), Tok::Punct("+" | "-" | "*" | "/" | "%"));
+        let assigns = self.peek_at(1 + op as usize) == &Tok::Punct("=");
+        self.is(":")
+            || matches!(self.peek(), Tok::Ident(_)) && assigns
+            || (["let", "var", "return", "for", "if"].iter()).any(|w| self.is_kw(w))
     }
 
     /// Whether an `if` that a value would follow starts here, as in
