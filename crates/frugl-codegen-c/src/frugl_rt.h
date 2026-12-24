@@ -1451,11 +1451,22 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
 /* Eight codes of q8 as floats. */
 static inline frugl_f8 frugl_q8_floats(const int8_t *q)
 {
-    typedef int8_t codes __attribute__((vector_size(8)));
     typedef int32_t ints __attribute__((vector_size(32)));
+#if defined(__clang__)
+    typedef int8_t codes __attribute__((vector_size(8)));
     codes c;
     memcpy(&c, q, sizeof c);
     return __builtin_convertvector(__builtin_convertvector(c, ints), frugl_f8);
+#else
+    /* GCC 13 compiles that to a shift for each code. This is one
+     * instruction, which the function of immintrin.h stands for too. */
+    typedef char codes __attribute__((vector_size(16)));
+    typedef long long halves __attribute__((vector_size(16)));
+    long long low;
+    memcpy(&low, q, sizeof low);
+    halves c = {low, 0};
+    return __builtin_convertvector((ints)__builtin_ia32_pmovsxbd256((codes)c), frugl_f8);
+#endif
 }
 #endif
 
