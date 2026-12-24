@@ -572,6 +572,12 @@ pub struct Update {
     pub value: NodeId,
 }
 
+/// The name of the state in which a step that accumulates gradients sums
+/// those of param `param` over its batches.
+pub fn grad_sum(param: &str) -> String {
+    format!("accumulate.grad.{param}")
+}
+
 /// A whole program in Graph IR.
 ///
 /// Invariants (checked by [`Graph::validate`]):
@@ -636,6 +642,20 @@ impl Graph {
 
     pub fn output(&self, name: &str) -> Option<NodeId> {
         self.outputs.iter().find(|o| o.name == name).map(|o| o.node)
+    }
+
+    /// Whether the graph trains param `p`: it updates `p` or the state
+    /// [`grad_sum`] of `p`. The part of a step that only sums the
+    /// gradients of a batch does the latter, and its update runs apart.
+    pub fn trains(&self, p: u32) -> bool {
+        let sum = grad_sum(&self.params[p as usize].name);
+        self.updates.iter().any(|u| match u.target {
+            Persistent::Param(q) => q == p,
+            Persistent::State(s) => {
+                let s = &self.states[s as usize];
+                s.param.is_none() && s.name == sum
+            }
+        })
     }
 
     /// Number of uses of each node by other nodes, outputs and updates.
