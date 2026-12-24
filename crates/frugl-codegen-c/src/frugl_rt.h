@@ -1077,6 +1077,16 @@ static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, in
             to[0] = s[0], to[width] = s[1], to[2 * width] = s[2], to[3 * width] = s[3];
         }
     }
+#elif defined(__wasm__)
+    /* A whole panel: clang unrolls these loops because their length is fixed. */
+    if (rows == FRUGL_NR)
+        for (; l < n; l++)
+            for (r = 0; r < FRUGL_NR; r++)
+                panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
+    else if (rows == FRUGL_MR)
+        for (; l < n; l++)
+            for (r = 0; r < FRUGL_MR; r++)
+                panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
 #endif
     for (; l < n; l++)
         for (r = 0; r < rows; r++)
