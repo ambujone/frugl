@@ -778,11 +778,39 @@ pub(crate) fn causal(g: &Graph, logits: NodeId) -> Result<(), (NodeId, String)> 
 /// `g` with the values that its masked attention reads held to finite
 /// numbers. A masked weight is 0 and 0 times infinity is NaN, so without
 /// this a later place could show through a NaN. A finite value of at most
-/// [`LARGEST`] keeps its bits. The cross entropy adds the largest logit to a
-/// log, which a logit such as 1e12 swallows, so logits beyond [`EXACT`] are
-/// moved to 0 before it. Fails unless [`causal`] holds for `logits`.
+/// [`LARGEST`] keeps its bits. Fails unless [`causal`] holds for `logits`.
 pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
     let ax = axes(g, logits).map_err(|(_, e)| e)?;
+    with_args(g, |out, n, args| {
+        if matches!(n.op, Op::MatMul { .. }) && ax[n.args[0].index()].contains(&Ax::Key(Key::Zero))
+        {
+            // `max` and `min` of a NaN and a number are the number.
+            for (op, k) in [(BinaryOp::Max, -LARGEST), (BinaryOp::Min, LARGEST)] {
+                let ty = Some(g.ty(n.args[1]).clone());
+                let k = push(out, Op::Const(k), &[], ty)?;
+                args[1] = push(out, Op::Binary(op), &[args[1], k], None)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `g` with logits beyond [`EXACT`] moved to 0 before each cross entropy. It
+/// adds the largest logit to a log, which a logit such as 1e12 swallows.
+pub(crate) fn exact(g: &Graph) -> Result<Graph, String> {
+    with_args(g, |out, n, args| {
+        if let Op::SoftmaxXent { classes } = n.op {
+            args[0] = near_zero(out, args[0], classes)?;
+        }
+        Ok(())
+    })
+}
+
+/// `g` with what `change` makes of the arguments of each node.
+fn with_args(
+    g: &Graph,
+    mut change: impl FnMut(&mut Graph, &frugl_ir::Node, &mut [NodeId]) -> Result<(), String>,
+) -> Result<Graph, String> {
     let mut out = Graph {
         nodes: Vec::with_capacity(g.nodes.len()),
         ..g.clone()
@@ -790,20 +818,7 @@ pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
     let mut at: Vec<NodeId> = Vec::with_capacity(g.nodes.len());
     for n in &g.nodes {
         let mut args: Vec<NodeId> = n.args.iter().map(|a| at[a.index()]).collect();
-        if matches!(n.op, Op::MatMul { .. }) && ax[n.args[0].index()].contains(&Ax::Key(Key::Zero))
-        {
-            // `max` and `min` of a NaN and a number are the number.
-            for (op, k) in [(BinaryOp::Max, -LARGEST), (BinaryOp::Min, LARGEST)] {
-                let ty = Some(g.ty(n.args[1]).clone());
-                let k = push(&mut out, Op::Const(k), &[], ty)?;
-                args[1] = push(&mut out, Op::Binary(op), &[args[1], k], None)?;
-            }
-        }
-        if let Op::SoftmaxXent { classes } = n.op
-            && n.args[0] == logits
-        {
-            args[0] = near_zero(&mut out, args[0], classes)?;
-        }
+        change(&mut out, n, &mut args)?;
         at.push(NodeId(out.nodes.len() as u32));
         out.nodes.push(frugl_ir::Node { args, ..n.clone() });
     }

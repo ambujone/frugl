@@ -657,12 +657,16 @@ impl Trainer {
         let cut = ((self.kv.is_ok() || self.no_text)
             && fwd_plan.layout.transient_bytes > step_plan.layout.transient_bytes)
             .then(|| {
-                let mut loss = self.fwd.clone();
+                let mut loss = self.inexact.as_ref().unwrap_or(&self.fwd).clone();
                 loss.outputs.retain(|o| o.name != LOGITS);
                 frugl_plan::pieces(&loss)
             })
             .flatten();
-        if let Some((g, _)) = &cut {
+        let cut = match (cut, &self.inexact) {
+            (Some((g, _)), Some(_)) => Some(crate::kv::exact(&g)?),
+            (cut, _) => cut.map(|(g, _)| g),
+        };
+        if let Some(g) = &cut {
             (fwd, _, fwd_plan) = program(g)?;
         }
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;

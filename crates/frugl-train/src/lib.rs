@@ -162,6 +162,9 @@ pub struct Trainer {
     pub kv: Result<Kv, String>,
     /// See [`Trainer::write_no_text`].
     no_text: bool,
+    /// The forward graph before [`kv::exact`], if [`Trainer::score_finite`]
+    /// changed it. This one can be cut in pieces.
+    inexact: Option<Graph>,
     /// The names that params give their tensors in a model file with
     /// `from`, as `(param, name)`.
     pub tensors: Vec<(String, String)>,
@@ -1019,6 +1022,7 @@ impl Trainer {
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
             no_text: false,
+            inexact: None,
             typed: std::iter::once((&opt.optimizer, &opt.at))
                 .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
                 .find(|(_, at)| !at.is_empty())
@@ -1439,7 +1443,9 @@ impl Trainer {
         let mut guesses = (self.fwd.nodes.iter().zip(need))
             .filter(|(n, need)| *need && matches!(n.op, Op::SoftmaxXent { .. }));
         let (guess, _) = guesses.next().ok_or("the loss has no cross_entropy")?;
-        self.fwd = kv::finite(&self.fwd, guess.args[0])?;
+        let finite = kv::finite(&self.fwd, guess.args[0])?;
+        self.fwd = kv::exact(&finite)?;
+        self.inexact = Some(finite);
         Ok(())
     }
 
