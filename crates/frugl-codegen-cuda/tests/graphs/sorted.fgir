@@ -1,0 +1,69 @@
+// Matmuls whose batches pick large matrices from a small table, with more
+// rows for each matrix than a GEMV takes: see
+// rows_that_pick_a_matrix_multiply_it_together in cuda_vs_interp.rs.
+param f32: f32[4,384,352] = normal(0.02)
+param q4: q4[4,384,352] = normal(0.02)
+param q8: q8[4,384,352] = normal(0.02)
+param bf16: bf16[4,384,352] = normal(0.02)
+param f16: f16[4,384,352] = normal(0.02)
+param two: q4[2,512,352] = normal(0.02)
+param s: f32[4,64,32] = normal(0.02)
+input idx: i32[40]
+input pair: i32[20]
+input few: i32[3]
+input x: f32[40,1,352]
+input y: f32[40,1,384]
+input xs: f32[20,2,352]
+input z: f32[3,9,32]
+%i = input(idx) : i32[40]
+%p = input(pair) : i32[20]
+%n = input(few) : i32[3]
+%x = input(x) : f32[40,1,352]
+%y = input(y) : f32[40,1,384]
+%xs = input(xs) : f32[20,2,352]
+%z = input(z) : f32[3,9,32]
+%f32 = param(f32) : f32[4,384,352]
+%f32g = gather(%f32, %i, axis=0) : f32[40,384,352]
+%f32y = matmul(%x, %f32g, tb) : f32[40,1,384]
+%f32d = matmul(%y, %f32g) : f32[40,1,352]
+%q4 = param(q4) : q4[4,384,352]
+%q4w = cast(%q4) : f32[4,384,352]
+%q4g = gather(%q4w, %i, axis=0) : f32[40,384,352]
+%q4y = matmul(%x, %q4g, tb) : f32[40,1,384]
+%q4d = matmul(%y, %q4g) : f32[40,1,352]
+%q8 = param(q8) : q8[4,384,352]
+%q8w = cast(%q8) : f32[4,384,352]
+%q8g = gather(%q8w, %i, axis=0) : f32[40,384,352]
+%q8y = matmul(%x, %q8g, tb) : f32[40,1,384]
+%q8d = matmul(%y, %q8g) : f32[40,1,352]
+%bf16 = param(bf16) : bf16[4,384,352]
+%bf16w = cast(%bf16) : f32[4,384,352]
+%bf16g = gather(%bf16w, %i, axis=0) : f32[40,384,352]
+%bf16y = matmul(%x, %bf16g, tb) : f32[40,1,384]
+%bf16d = matmul(%y, %bf16g) : f32[40,1,352]
+%f16 = param(f16) : f16[4,384,352]
+%f16w = cast(%f16) : f32[4,384,352]
+%f16g = gather(%f16w, %i, axis=0) : f32[40,384,352]
+%f16y = matmul(%x, %f16g, tb) : f32[40,1,384]
+%f16d = matmul(%y, %f16g) : f32[40,1,352]
+// Two rows a batch.
+%two = param(two) : q4[2,512,352]
+%twow = cast(%two) : f32[2,512,352]
+%twog = gather(%twow, %p, axis=0) : f32[20,512,352]
+%twoy = matmul(%xs, %twog, tb) : f32[20,2,512]
+// More rows a batch than a GEMV takes, of small matrices.
+%s = param(s) : f32[4,64,32]
+%sg = gather(%s, %n, axis=0) : f32[3,64,32]
+%sy = matmul(%z, %sg, tb) : f32[3,9,64]
+output f32y = %f32y
+output f32d = %f32d
+output q4y = %q4y
+output q4d = %q4d
+output q8y = %q8y
+output q8d = %q8d
+output bf16y = %bf16y
+output bf16d = %bf16d
+output f16y = %f16y
+output f16d = %f16d
+output twoy = %twoy
+output sy = %sy
