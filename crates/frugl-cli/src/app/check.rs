@@ -148,7 +148,11 @@ fn can_train_kind(dir: &Path) -> Result<(), String> {
         lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
         tune: Tune::Text,
     };
-    frugl_train::hf_program(&config, &new).map(|_| ())
+    frugl_train::hf_program(&config, &new)?;
+    match frugl_train::hf_is_mixture(&config) {
+        true => Err("a mixture of experts".into()),
+        false => Ok(()),
+    }
 }
 
 /// Why `frugl new` refused the config of model `id` with the error `e`, in
@@ -296,7 +300,9 @@ mod tests {
             "{{{llama}, \"rope_scaling\": {{\"rope_type\": \"yarn\"}}}}"
         ));
         assert!(rope.contains("The terminal window says"), "{rope}");
-        for config in [&format!("{{{llama}}}"), gemma4] {
+        let gpt2 = r#"{"architectures": ["GPT2LMHeadModel"], "model_type": "gpt2",
+            "n_embd": 64, "n_head": 2, "n_layer": 1, "n_positions": 1024, "vocab_size": 64}"#;
+        for config in [&format!("{{{llama}}}"), gemma4, gpt2] {
             std::fs::write(dir.join("config.json"), config).unwrap();
             can_train_kind(&dir).unwrap();
         }

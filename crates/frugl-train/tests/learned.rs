@@ -65,6 +65,41 @@ fn devices() -> Vec<Device> {
     devices
 }
 
+/// The learned file of a mixture of experts holds the LoRA of each expert
+/// under the program's names, next to that of the attention under PEFT's.
+/// PEFT would not find the experts, so no adapter is written for it.
+#[test]
+fn a_mixture_keeps_the_lora_of_each_expert() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("experts");
+    let config = include_str!("qwen3_moe_config.json");
+    let config = config.replace("\"vocab_size\": 32", "\"vocab_size\": 64");
+    let src = program(&config, 2, "all");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::Q4);
+    let learned = dir.join("learned.safetensors");
+    let ck = train(&t, &dir, Device::Cpu, &learned);
+    let st = SafeTensors::open(&learned).unwrap();
+    // q, k, v and o in 2 layers, and gate, up and down.
+    assert_eq!(st.tensors.len(), 2 * 4 * 2 + 3 * 2);
+    let b = st.get("down_lora_b").unwrap();
+    let saved = ck.params.iter().find(|p| p.name == "down_lora_b").unwrap();
+    assert_eq!(b.shape, saved.shape);
+    assert!(saved.data.to_f32().iter().any(|&x| x != 0.0));
+    let of = |file: &Path| logits(&src, &dir, file, Device::Cpu, Weights::Q4);
+    let full = of(&dir.join("full.ck"));
+    assert!(full == of(&learned));
+
+    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+    let adapter = dir.join("adapter_model.safetensors");
+    let e = t.learned(&adapter, Some(&mut from)).unwrap_err();
+    assert!(e.contains("Save to another name"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn base_and_learned_file_give_the_logits_of_the_checkpoint() {
     if !have_cc() {
