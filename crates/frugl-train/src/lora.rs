@@ -9,7 +9,8 @@
 //! ```
 //!
 //! where `w`, `a` and `b` are params, or one index of a param's first axis
-//! such as `m.q_w[l]`, and `s` is a constant that may multiply either
+//! such as `m.q_w[l]`. A weight that is stored as `[in, out]`, as GPT-2's
+//! are, has `x @ w` instead of `x @ w.T`. `s` is a constant that may multiply either
 //! product, or divide it. Other terms, such as a bias, may be added to
 //! `x @ w.T` first. The sum equals `x @ (w + s * b @ a).T`, so the merged weight is
 //! `w + s * b @ a` and `a` and `b` are no longer needed. The function that
@@ -20,6 +21,7 @@
 //! model's logits need counts: the reference model of a DPO loss reads `w`
 //! too.
 
+use crate::checkpoint::transpose;
 use crate::{LOGITS, Saved, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
@@ -39,6 +41,8 @@ pub(crate) struct Update {
     pub a: Part,
     pub b: Part,
     pub scale: f64,
+    /// Whether `w` is `[in, out]`: it becomes `w + scale * (b @ a).T`.
+    pub turned: bool,
     /// The `matmul` nodes of `x @ w.T`, `x @ a.T` and `(..) @ b.T`.
     matmuls: [NodeId; 3],
 }
@@ -153,9 +157,13 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
 fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update> {
     let one = |n: NodeId| uses[n.index()] == 1;
     let (s1, outer) = scaled(g, uses, term)?;
-    let (y, b) = linear(g, outer)?;
+    let (y, b, true) = linear(g, outer)? else {
+        return None;
+    };
     let (s2, inner) = scaled(g, uses, y)?;
-    let (x, a) = linear(g, inner)?;
+    let (x, a, true) = linear(g, inner)? else {
+        return None;
+    };
     if !one(outer) || !one(inner) {
         return None;
     }
@@ -165,8 +173,8 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
     while let Some(n) = todo.pop() {
         let node = g.node(n);
         match linear(g, n) {
-            Some((x2, w)) if x2 == x => {
-                if base.replace((n, w)).is_some() {
+            Some((x2, w, t)) if x2 == x => {
+                if base.replace((n, w, !t)).is_some() {
                     return None;
                 }
             }
@@ -177,27 +185,26 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
             return None;
         }
     }
-    let (base, w) = base?;
+    let (base, w, turned) = base?;
     Some(Update {
         w: part(g, w)?,
         a: part(g, a)?,
         b: part(g, b)?,
         scale: s1 * s2,
+        turned,
         matmuls: [base, inner, outer],
     })
 }
 
-/// `(x, w)` if `n` is `x @ w.T` with `w` a param or one index of one.
-fn linear(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId)> {
+/// `(x, w, t)` if `n` is `x @ w.T`, where `t` is true, or `x @ w`, where it is
+/// false. `w` is a param or one index of one.
+fn linear(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, bool)> {
     let node = g.node(n);
-    let ok = node.op
-        == Op::MatMul {
-            ta: false,
-            tb: true,
-        }
-        && g.ty(node.args[1]).rank() == 2
-        && part(g, node.args[1]).is_some();
-    ok.then(|| (node.args[0], node.args[1]))
+    let Op::MatMul { ta: false, tb } = node.op else {
+        return None;
+    };
+    let ok = g.ty(node.args[1]).rank() == 2 && part(g, node.args[1]).is_some();
+    ok.then(|| (node.args[0], node.args[1], tb))
 }
 
 /// `n` as `s * m` for a constant `s`: the product of the constants that
@@ -328,7 +335,12 @@ pub(crate) fn merged<'a>(
         if start >= end {
             continue;
         }
-        let (a, b) = (values(u.a), values(u.b));
+        let (mut a, mut b) = (values(u.a), values(u.b));
+        if u.turned {
+            // (b @ a).T is a.T @ b.T.
+            let rank = a.len() / shape[0];
+            (a, b) = (transpose(&b, shape[1]).into(), transpose(&a, rank).into());
+        }
         let (first, rows) = ((start - w.start) / shape[1], (end - start) / shape[1]);
         let k = b.len() / shape[0];
         let w = &mut out.to_mut()[start - range.start..end - range.start];
