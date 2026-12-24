@@ -2947,6 +2947,89 @@ fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl chat` and `frugl serve` say how long a context the model takes when
+/// `--context` is longer, for every family of models. Without `--context` a
+/// short model gets all that it takes.
+#[test]
+fn a_context_longer_than_the_model_takes_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-longest-{}", std::process::id()));
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    let name = model.to_str().unwrap();
+    let llama = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_hidden_layers": 2,
+        "rms_norm_eps": 1e-05, "vocab_size": 259, "max_position_embeddings": 64}"#;
+    let of = |family: &str| llama.replace("LlamaFor", &format!("{family}For"));
+    let window = r#""sliding_window": 32, "max_position"#;
+    let gemma3 = r#"{"architectures": ["Gemma3ForCausalLM"], "head_dim": 8, "hidden_size": 16,
+        "intermediate_size": 24, "num_attention_heads": 4, "num_key_value_heads": 1,
+        "num_hidden_layers": 1, "sliding_window": 8, "vocab_size": 30,
+        "max_position_embeddings": 64}"#;
+    let designs = include_bytes!("../../frugl-train/tests/designs_golden.json");
+    let designs = frugl_train::json::Json::parse(designs).unwrap();
+    let design = |name| designs.get(name).unwrap().get("config").unwrap().tojson();
+    for (config, longest) in [
+        (llama.to_string(), 64),
+        (of("Mistral").replace(r#""max_position"#, window), 32),
+        (of("Qwen2"), 64),
+        (of("Qwen3").replace('{', r#"{"head_dim": 16, "#), 64),
+        (gemma3.to_string(), 64),
+        (design("gpt2"), 16),
+        (design("nanbeige"), 64),
+        (design("lfm3"), 64),
+        (
+            include_str!("../../frugl-train/tests/qwen2_moe_config.json").into(),
+            64,
+        ),
+        (
+            include_str!("../../frugl-train/tests/qwen3_moe_config.json").into(),
+            64,
+        ),
+        (
+            include_str!("../../frugl-train/tests/qwen3_5_config.json").into(),
+            64,
+        ),
+        (
+            include_str!("../../frugl-train/tests/qwen3_5_moe_config.json").into(),
+            64,
+        ),
+        (
+            include_str!("../../frugl-train/tests/gemma4_config.json").into(),
+            64,
+        ),
+        (
+            include_str!("../../frugl-train/tests/muse_glimmer_config.json").into(),
+            4096,
+        ),
+    ] {
+        std::fs::write(model.join("config.json"), &config).unwrap();
+        let run = |cmd: &str, context: &[&str]| {
+            let args = [&[cmd, name, "--backend", "interp"][..], context].concat();
+            let out = frugl(&args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            String::from_utf8(out.stderr).unwrap()
+        };
+        let long = (longest + 1).to_string();
+        for cmd in ["chat", "serve"] {
+            let e = run(cmd, &["--context", &long]);
+            assert_eq!(
+                e,
+                format!(
+                    "error: a context of {long} tokens is longer than the {longest} that {name} \
+                     takes. Use --context {longest} or less\n"
+                ),
+                "{config}"
+            );
+            // The next check is that of the other files.
+            for context in [&["--context", &longest.to_string()][..], &[]] {
+                let e = run(cmd, context);
+                assert!(e.contains("has no model.safetensors"), "{config}: {e}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl score --choices` scores each choice of a question by the sum of
 /// its log probabilities, in the interpreter as in C, and skips a question
 /// with a choice longer than the context.

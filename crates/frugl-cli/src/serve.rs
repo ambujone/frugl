@@ -1718,7 +1718,12 @@ fn fit_serving(
             .map_err(|e| format!("{}: {e}", m.program))
     };
     // What reading pictures takes next to the text model with `t` tokens.
-    let first = find(context.unwrap_or(fit::SHORTEST))?;
+    let longest = match context {
+        None if dir => longest_context(path)?,
+        _ => None,
+    };
+    let shortest = longest.map_or(fit::SHORTEST, |n| n.min(fit::SHORTEST));
+    let first = find(context.unwrap_or(shortest))?;
     let weights = o.sampling_weights(&first.module);
     let eyes = first.eyes.ok();
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
@@ -1728,7 +1733,6 @@ fn fit_serving(
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
         None if dir => {
-            let longest = longest_context(path)?;
             let most = match (longest, limit) {
                 (Some(n), Some(_)) => n,
                 (n, _) => n.map_or(fit::UNKNOWN, |n| n.min(fit::UNKNOWN)),
