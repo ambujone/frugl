@@ -201,6 +201,9 @@ fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
 }
 
+/// The advice for the weights of all layers outside a loop over them.
+const LAYER: &str = ", put the number of its layer in `[]` for one layer";
+
 impl<'a> Lowerer<'a> {
     pub fn new(cx: &'a Ctx<'a>, root: &str, phase: Phase) -> Lowerer<'a> {
         Lowerer {
@@ -326,7 +329,9 @@ impl<'a> Lowerer<'a> {
             lo: span.lo,
             hi: span.hi,
         });
-        Some(format!(", write `{}, keep)`", call.strip_suffix(')')?))
+        let call = call.strip_suffix(')')?.trim_end();
+        let call = call.strip_suffix(',').unwrap_or(call);
+        Some(format!(", write `{call}, keep)`"))
     }
 
     /// If `x`, written at `span`, ends in a `.T` and would broadcast with
@@ -384,7 +389,10 @@ impl<'a> Lowerer<'a> {
 
     fn declared(&self, name: &str, span: Span) -> R<()> {
         if self.g.lookup(name).is_some() {
-            return err(span, format!("`{name}` is declared twice in the graph"));
+            return err(
+                span,
+                format!("`{name}` is the name of a model's param too, give the param another one"),
+            );
         }
         Ok(())
     }
@@ -1132,6 +1140,9 @@ impl<'a> Lowerer<'a> {
         if let [Some((Val::Tensor(idx), ispan))] = at[..] {
             if self.ty(idx).dtype != DType::I32 {
                 let hint = match self.g.node(idx).op {
+                    _ if self.ty(idx).dtype == DType::Bool => {
+                        "a mask with the shape of `x` picks values with `where(mask, x, 0.0)`"
+                    }
                     Op::Input(_) => "declare it as i32",
                     _ => "convert it with `as i32`",
                 };
@@ -2112,7 +2123,10 @@ impl<'a> Lowerer<'a> {
         let number = |l: &&Local| {
             matches!(l.kind, Binding::Loop | Binding::Param) && matches!(l.val, Val::Num(_))
         };
-        let layer = self.locals.iter().rev().find(number);
+        // With several numbers, such as a layer and a count of heads, the
+        // wrong one could pass the check.
+        let mut numbers = self.locals.iter().filter(number);
+        let layer = numbers.next().filter(|_| numbers.next().is_none());
         let layer = layer.map(|l| l.name.clone());
         let saved = std::mem::take(&mut self.locals);
         self.calls.push(name.clone());
@@ -2156,8 +2170,20 @@ impl<'a> Lowerer<'a> {
         let (site, layer) = site.map_or((None, None), |(s, l)| (Some(s), l));
         let packs = self.match_params(f, &args, layer.as_deref());
         let packs = packs.map_err(|mut d| {
-            if let Some((a, b)) = self.swapped(f, args) {
-                d.message = format!("{}, did you swap `{a}` and `{b}`?", d.message);
+            // An argument with the weights of all layers fits a `..N`.
+            let mut each = f.params.iter().zip(&args);
+            let pack = |p: &FnParam| match &p.ty.kind {
+                TypeKind::Tensor { dims, .. } => matches!(dims.first(), Some(Dim::Pack(_))),
+                _ => false,
+            };
+            let stacked = f.params.iter().any(pack)
+                && each.any(|(p, (v, _))| match (&p.ty.kind, v) {
+                    (TypeKind::Tensor { dims, .. }, Val::Tensor(t)) => self.all_layers(*t, dims),
+                    _ => false,
+                });
+            if !stacked && let Some((a, b)) = self.swapped(f, args) {
+                let what = d.message.trim_end_matches(LAYER);
+                d.message = format!("{what}, did you swap `{a}` and `{b}`?");
             }
             d
         })?;
@@ -2245,6 +2271,14 @@ impl<'a> Lowerer<'a> {
             self.bind(&p.name.name, v, Binding::Param);
         }
         Ok(packs)
+    }
+
+    /// Whether `t` is a param with one axis more than `dims`, which often
+    /// holds the weights of all layers.
+    fn all_layers(&self, t: NodeId, dims: &[Dim]) -> bool {
+        !matches!(dims.first(), Some(Dim::Pack(_)))
+            && self.ty(t).rank() == dims.len() + 1
+            && matches!(self.g.node(t).op, Op::Param(_))
     }
 
     /// The two parameters of `f` whose arguments fit when they change
@@ -2340,13 +2374,9 @@ impl<'a> Lowerer<'a> {
             None if ty.rank() != fixed.len() => {
                 // One param often holds the weights of all layers.
                 let hint = match layer {
-                    Some(l)
-                        if ty.rank() == fixed.len() + 1
-                            && matches!(self.g.node(t).op, Op::Param(_)) =>
-                    {
-                        format!(", write `{}[{l}]` for one layer", self.cx.text(vspan))
-                    }
-                    _ => String::new(),
+                    _ if !self.all_layers(t, dims) => String::new(),
+                    Some(l) => format!(", write `{}[{l}]` for one layer", self.cx.text(vspan)),
+                    None => LAYER.into(),
                 };
                 return Err(mismatch(format!(
                     "must have rank {}, got {ty}{hint}",

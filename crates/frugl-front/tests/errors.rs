@@ -129,6 +129,12 @@ fn syntax_from_other_languages() {
         "+=",
         "`+=` is not supported, write `y = y + ...`",
     );
+    // Without the brackets `y *= x + 1.0` would mean something else.
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { var y = x; y *= x + 1.0; return y; }",
+        "*=",
+        "`*=` is not supported, write `y = y * (...)`",
+    );
     fails(
         "fn f(x: f32[2]) -> f32[2] { x * 2.0 }",
         "x * 2.0",
@@ -994,6 +1000,12 @@ fn train_blocks() {
         "w*",
         "param `w` is already in another group",
     );
+    // The step reads both under one name.
+    fails(
+        &train("normal(1.0); }", "normal(1.0); param idx: f32 = ones; }"),
+        "data d",
+        "`idx` is the name of a model's param too, give the param another one",
+    );
     fails(
         &train("lr = 0.1);", "lr = 0.1);\n  freeze x*;"),
         "x*",
@@ -1052,6 +1064,16 @@ fn train_blocks() {
         &train("batch.tgt", "batch.image"),
         "image))",
         "`batch.image` needs data with pictures, as in `tokens(\"file\", B, T, image = C)` for vectors of C channels",
+    );
+    fails(
+        &train("tokens(\"d.bin\", B, T)", r#"tokens("C:\new.bin", B, T)"#),
+        "\"C:",
+        r"`\n` in a file name is a line break, write `/` or `\\` between folders",
+    );
+    fails(
+        &train("\"d.bin\"", r#""C:\data.bin""#),
+        r"\d",
+        r"unknown escape `\d`, write `\\` for a `\`",
     );
     fails(
         &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
@@ -1609,6 +1631,7 @@ fn a_reduction_without_keep_is_named() {
         ("mean(x, -1)", "mean(x, -1, keep)"),
         ("x.max(axis = 1)", "x.max(axis = 1, keep)"),
         ("min(x, axis = 2)", "min(x, axis = 2, keep)"),
+        ("mean(x, -1, )", "mean(x, -1, keep)"),
     ] {
         let src = f(wrong);
         fails(&src, "x - s", "shape mismatch in `-`: ");
@@ -1834,6 +1857,11 @@ fn syntax_from_python() {
              and pass that, or pass `eps` in each call",
         ),
         (
+            f("let h = tanh(x); h2 = h * 2.0; return h2;"),
+            "h2 =",
+            "`h2` is not declared, write `let h2 = ...;`, or `var` to assign it again later",
+        ),
+        (
             f("y = tanh(x); return y;"),
             "y =",
             "`y` is not declared, write `let y = ...;`, or `var` to assign it again later",
@@ -2034,6 +2062,50 @@ fn calls_with_wrong_arguments() {
         fails(&src, "m.w)", msg);
         compile(&src.replace("m.w)", "m.w[l])")).unwrap();
     }
+    // With two numbers the name of one could be the wrong layer, and without
+    // one there is no name to give. A `..N` takes any rank, and to swap the
+    // arguments does not help.
+    let g = "fn g[..N](x: f32[..N, 2], w: f32[2, 2]) -> f32[..N, 2] { return x @ w; }\n\
+             model M { param w: f32[3, 2, 2] = ones; }\n";
+    let msg = "argument `w` of `g` must have rank 2, got f32[3,2,2], put the number of its \
+               layer in `[]` for one layer";
+    for body in [
+        "fn f(m: M, y: f32[4, 2]) -> f32[4, 2] { return g(y, m.w); }",
+        "fn b(m: M, y: f32[4, 2], l: int, heads: int) -> f32[4, 2] { return g(y, m.w); }\n\
+         fn f(m: M, y: f32[4, 2]) -> f32[4, 2] { return b(m, y, 2, 1); }",
+    ] {
+        let e = compile(&format!("{g}{body}")).unwrap_err();
+        assert_eq!(e[0].message, msg);
+    }
+}
+
+/// A param and an argument may have the same name, as they are written
+/// `m.w` and `w`, in any order.
+#[test]
+fn an_argument_may_have_the_name_of_a_param() {
+    let model = "model M { param w: f32[2] = ones; }\n";
+    for args in ["m: M, w: f32[2]", "w: f32[2], m: M"] {
+        compile(&format!(
+            "{model}fn f({args}) -> f32[2] {{ return m.w * w; }}"
+        ))
+        .unwrap();
+    }
+}
+
+/// The caret stands under the place, also after a mark at the start of the
+/// file.
+#[test]
+fn the_caret_stands_under_the_place() {
+    let shown = |src: &str| render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    let out = shown("\u{feff}def f(x):");
+    assert!(out.starts_with("t.frugl:1:1: error"), "{out}");
+    assert!(out.ends_with("| ^^^\n"), "{out}");
+    let out = shown("\u{feff}const A = TT;");
+    assert!(out.starts_with("t.frugl:1:11: error"), "{out}");
+    assert!(
+        out.ends_with("const A = TT;\n    |           ^^\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -2048,6 +2120,16 @@ fn dtypes_and_axes_say_what_to_write() {
             "x[j]",
             "j]",
             "index tensor must be i32, got f32[2], declare it as i32",
+        ),
+        (
+            "x[j > 0.0]",
+            "j >",
+            "index tensor must be i32, got bool[2], a mask with the shape of `x` picks values with `where(mask, x, 0.0)`",
+        ),
+        (
+            "mean(j, keep, 0)",
+            "keep",
+            "unknown name `keep`, `keep` comes last, as in `mean(x, -1, keep)`",
         ),
         (
             "x[j * 2.0]",
@@ -2302,6 +2384,14 @@ fn swapped_arguments_are_named() {
         let e = errors(&call(args));
         assert!(!e.contains("swap"), "{args}: {e}");
     }
+    // One axis too many is no missing layer when a swap fits.
+    let src = "model M { param w: f32[4, 4] = ones; }
+        fn g(x: f32[4], w: f32[4, 4]) -> f32[4] { return x * w[0]; }
+        fn f(m: M, x: f32[4]) -> f32[4] { return g(m.w, x); }";
+    assert_eq!(
+        errors(src),
+        "argument `x` of `g` must have rank 1, got f32[4,4], did you swap `x` and `w`?"
+    );
 }
 
 /// Sizes that are equal by chance hide a missing `.T`, but the names of the

@@ -96,7 +96,7 @@ fn remainder_errors() {
     fails(
         "fn f(x: f32[4]) -> f32[4] { var n = 3; n %= 2; return x; }",
         "%=",
-        "`%=` is not supported, write `n = n % ...`",
+        "`%=` is not supported, write `n = n % (...)`",
     );
 }
 

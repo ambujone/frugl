@@ -179,7 +179,7 @@ fn string(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
                     let at = start + 1 + j;
                     return Err(Diagnostic::new(
                         Span::new(at - 1, at + e.len_utf8()),
-                        format!("unknown escape `\\{e}`"),
+                        format!("unknown escape `\\{e}`, write `\\\\` for a `\\`"),
                     ));
                 }
                 None => break,
