@@ -81,6 +81,41 @@ pub(super) fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String>
     }
 }
 
+/// Whether `obj` has `name` on, or `default` if it does not say.
+pub(super) fn flag(obj: &Json, name: &str, default: bool) -> Result<bool, String> {
+    match obj.get(name) {
+        None => Ok(default),
+        Some(Json::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{name}` is not true or false")),
+    }
+}
+
+/// Which of the `layers` have full attention by the `layer_types` of `obj`, if
+/// it has them. The others have to be `other`.
+pub(super) fn full_layers(
+    obj: &Json,
+    layers: u64,
+    other: &str,
+) -> Result<Option<Vec<bool>>, String> {
+    let bad = |why: &str| refused("layer_types", why);
+    let types = match obj.get("layer_types") {
+        None => return Ok(None),
+        Some(Json::Arr(types)) => types,
+        Some(_) => return Err(bad("is not a list")),
+    };
+    if types.len() as u64 != layers {
+        return Err(bad(&format!("does not name the {layers} layers")));
+    }
+    let kind = |t: &Json| match t.as_str() {
+        Some("full_attention") => Ok(true),
+        Some(t) if t == other => Ok(false),
+        _ => Err(bad(&format!(
+            "names a layer other than full_attention or {other}"
+        ))),
+    };
+    types.iter().map(kind).collect::<Result<_, _>>().map(Some)
+}
+
 /// A finite number of `obj` above 0, or `default` if it has none.
 pub(super) fn positive(obj: &Json, at: &str, name: &str, default: f64) -> Result<f64, String> {
     match obj.get(name) {
@@ -150,13 +185,6 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
             "`head_dim` is {head}. RoPE turns pairs of channels, so it needs an even number"
         ));
     }
-    let flag = |name: &str, default: bool| -> Result<bool, String> {
-        match j.get(name) {
-            None => Ok(default),
-            Some(Json::Bool(b)) => Ok(*b),
-            Some(_) => Err(format!("`{name}` is not true or false")),
-        }
-    };
     if j.get("hidden_activation")
         .map_or(Some("gelu_pytorch_tanh"), Json::as_str)
         != Some("gelu_pytorch_tanh")
@@ -168,10 +196,10 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
             return Err(refused(field, "is set"));
         }
     }
-    if flag("use_bidirectional_attention", false)? {
+    if flag(j, "use_bidirectional_attention", false)? {
         return Err(refused("use_bidirectional_attention", "is true"));
     }
-    if flag("attention_bias", false)? {
+    if flag(j, "attention_bias", false)? {
         return Err(refused("attention_bias", "is true"));
     }
     if j.get("attention_dropout")
@@ -183,25 +211,8 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
 
     // Layer i has full attention when `layer_types` says so. Older configs
     // give only `sliding_window_pattern`: every sixth layer by default.
-    let full = match j.get("layer_types") {
-        Some(Json::Arr(types)) => {
-            if types.len() as u64 != layers {
-                return Err(refused(
-                    "layer_types",
-                    &format!("does not name the {layers} layers"),
-                ));
-            }
-            let kind = |t: &Json| match t.as_str() {
-                Some("full_attention") => Ok(true),
-                Some("sliding_attention") => Ok(false),
-                _ => Err(refused(
-                    "layer_types",
-                    "names a layer other than full_attention or sliding_attention",
-                )),
-            };
-            types.iter().map(kind).collect::<Result<Vec<_>, _>>()?
-        }
-        Some(_) => return Err(refused("layer_types", "is not a list")),
+    let full = match full_layers(j, layers, "sliding_attention")? {
+        Some(full) => full,
         None => {
             let p = count(j, "sliding_window_pattern", 6)?;
             (1..=layers).map(|i| i % p == 0).collect()
@@ -258,7 +269,7 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         local_rope,
         scalar: positive(j, "", "query_pre_attn_scalar", 256.0)?,
         eps: positive(j, "", "rms_norm_eps", 1e-6)?,
-        tied: flag("tie_word_embeddings", true)?,
+        tied: flag(j, "tie_word_embeddings", true)?,
     })
 }
 

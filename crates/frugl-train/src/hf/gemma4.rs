@@ -15,7 +15,7 @@
 //! layers with those sizes. Models with a mixture of experts and those
 //! without per-layer embeddings are refused.
 
-use super::gemma3::{count, positive};
+use super::gemma3::{count, flag, full_layers, positive};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
 use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -94,20 +94,13 @@ fn read(j: &Json) -> Result<Config, String> {
             ));
         }
     }
-    let flag = |name: &str, default: bool| -> Result<bool, String> {
-        match j.get(name) {
-            None => Ok(default),
-            Some(Json::Bool(b)) => Ok(*b),
-            Some(_) => Err(format!("`{name}` is not true or false")),
-        }
-    };
     if j.get("hidden_activation")
         .is_some_and(|a| a.as_str() != Some("gelu_pytorch_tanh"))
     {
         return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
     }
     for field in ["enable_moe_block", "attention_k_eq_v", "attention_bias"] {
-        if flag(field, false)? {
+        if flag(j, field, false)? {
             return Err(refused(field, "is true"));
         }
     }
@@ -132,25 +125,8 @@ fn read(j: &Json) -> Result<Config, String> {
         return Err(refused("vocab_size_per_layer_input", "is not `vocab_size`"));
     }
 
-    let full: Vec<bool> = match j.get("layer_types") {
-        Some(Json::Arr(types)) => {
-            if types.len() as u64 != layers {
-                return Err(refused(
-                    "layer_types",
-                    &format!("does not name the {layers} layers"),
-                ));
-            }
-            let kind = |t: &Json| match t.as_str() {
-                Some("full_attention") => Ok(true),
-                Some("sliding_attention") => Ok(false),
-                _ => Err(refused(
-                    "layer_types",
-                    "names a layer other than full_attention or sliding_attention",
-                )),
-            };
-            types.iter().map(kind).collect::<Result<_, _>>()?
-        }
-        Some(_) => return Err(refused("layer_types", "is not a list")),
+    let full = match full_layers(j, layers, "sliding_attention")? {
+        Some(full) => full,
         None => (1..=layers).map(|i| i % 6 == 0).collect(),
     };
     // transformers changes the last layer of such a config.
@@ -172,7 +148,7 @@ fn read(j: &Json) -> Result<Config, String> {
         }
     }
     let mlp = count(j, "intermediate_size", 9216)?;
-    let wide = flag("use_double_wide_mlp", false)?;
+    let wide = flag(j, "use_double_wide_mlp", false)?;
 
     let mut theta = [10_000.0, 1_000_000.0];
     let mut part = 0.25;
@@ -227,7 +203,7 @@ fn read(j: &Json) -> Result<Config, String> {
             Some(_) => Some(positive(j, "", "final_logit_softcapping", 1.0)?),
         },
         eps: positive(j, "", "rms_norm_eps", 1e-6)?,
-        tied: flag("tie_word_embeddings", true)?,
+        tied: flag(j, "tie_word_embeddings", true)?,
     })
 }
 

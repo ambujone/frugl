@@ -25,7 +25,7 @@
 //! and the router stay frozen, so LoRA adapts only the attention and the
 //! Gated DeltaNets.
 
-use super::gemma3::{count, positive};
+use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
 use super::{EXPERT, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, moe_fns, not_quantized, refused, shared_params, train_block};
@@ -190,13 +190,6 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
         }
     }
-    let flag = |name: &str, default: bool| -> Result<bool, String> {
-        match j.get(name) {
-            None => Ok(default),
-            Some(Json::Bool(b)) => Ok(*b),
-            Some(_) => Err(format!("`{name}` is not true or false")),
-        }
-    };
     // transformers does not read `output_gate_type`. It is SiLU either way.
     for (name, names) in [
         ("hidden_act", ["silu", "swish"]),
@@ -208,10 +201,10 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(refused(name, "is not silu"));
         }
     }
-    if flag("attention_bias", false)? {
+    if flag(j, "attention_bias", false)? {
         return Err(refused("attention_bias", "is true"));
     }
-    if !flag("attn_output_gate", true)? {
+    if !flag(j, "attn_output_gate", true)? {
         return Err(refused("attn_output_gate", "is false"));
     }
     if j.get("attention_dropout")
@@ -226,25 +219,8 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     not_quantized(j)?;
 
-    let full: Vec<bool> = match j.get("layer_types") {
-        Some(Json::Arr(types)) => {
-            if types.len() as u64 != layers {
-                return Err(refused(
-                    "layer_types",
-                    &format!("does not name the {layers} layers"),
-                ));
-            }
-            let kind = |t: &Json| match t.as_str() {
-                Some("full_attention") => Ok(true),
-                Some("linear_attention") => Ok(false),
-                _ => Err(refused(
-                    "layer_types",
-                    "names a layer other than full_attention or linear_attention",
-                )),
-            };
-            types.iter().map(kind).collect::<Result<_, _>>()?
-        }
-        Some(_) => return Err(refused("layer_types", "is not a list")),
+    let full = match full_layers(j, layers, "linear_attention")? {
+        Some(full) => full,
         None => {
             let every = count(j, "full_attention_interval", 4)?;
             (1..=layers).map(|i| i % every == 0).collect()
@@ -317,7 +293,7 @@ fn read(j: &Json) -> Result<Config, String> {
         rotary,
         theta,
         eps: positive(j, "", "rms_norm_eps", 1e-6)?,
-        tied: flag("tie_word_embeddings", false)?,
+        tied: flag(j, "tie_word_embeddings", false)?,
         key,
         value,
         conv: count(j, "linear_conv_kernel_dim", 4)?,
