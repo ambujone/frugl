@@ -25,7 +25,7 @@
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
 use crate::encoder::Values;
 use crate::kernels::Pieces;
-use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
+use crate::kv::{CLASSES, Cache, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
 use crate::pictures::{self, INPUTS, Placed, Shown};
@@ -1715,6 +1715,13 @@ struct Decoder<'a> {
     running: Vec<usize>,
     /// The copies, by slot, each with the tensors in the order of `running`.
     saved: Vec<Vec<Vec<u8>>>,
+    /// The persistent tensors of `next` that hold the KV cache and how
+    /// their bytes lie, if [`Predict::park`] copies them: on the CPU, for a
+    /// model that is not recurrent.
+    caches: Vec<(usize, Cache)>,
+    /// The copies of the cache, by slot: the positions that each holds and
+    /// the bytes of each tensor, in the order of `caches`.
+    parked: Vec<Option<(usize, Vec<Vec<u8>>)>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
 }
@@ -1748,7 +1755,26 @@ impl<'a> Decoder<'a> {
                 }
             }
         }
+        let caches = match (device, kv.recurrent) {
+            (Device::Cpu, false) => kv.caches(),
+            _ => Vec::new(),
+        };
+        let held = |c: &Cache| {
+            let size = c.blocks * c.positions * c.bytes;
+            (0..models[1].persistent.len()).find(|&i| {
+                models[1].buffer(models[1].persistent[i]).name == c.name
+                    && next.persistent[i] == size
+            })
+        };
+        let places: Vec<usize> = caches.iter().filter_map(held).collect();
+        // A cache that is not found as its graph has it is not copied.
+        let caches = match places.len() == caches.len() {
+            true => places.into_iter().zip(caches).collect(),
+            false => Vec::new(),
+        };
         Ok(Decoder {
+            caches,
+            parked: Vec::new(),
             outs: [prefill.logits()?, next.logits()?],
             prefill,
             next,
@@ -1833,6 +1859,53 @@ impl Predict for Decoder<'_> {
             self.next.persistent(i).copy_from_slice(from);
         }
         Ok(())
+    }
+
+    fn park(&mut self, slot: usize, n: usize) -> Result<Option<usize>, String> {
+        if self.caches.is_empty() {
+            return Ok(None);
+        }
+        let mut copy = Vec::with_capacity(self.caches.len());
+        for (i, c) in &self.caches {
+            let n = n.min(c.positions);
+            let mut to = Vec::with_capacity(c.blocks * n * c.bytes);
+            for block in self.next.persistent(*i).chunks(c.positions * c.bytes) {
+                to.extend_from_slice(&block[..n * c.bytes]);
+            }
+            copy.push(to);
+        }
+        let bytes = copy.iter().map(Vec::len).sum();
+        if self.parked.len() <= slot {
+            self.parked.resize_with(slot + 1, || None);
+        }
+        self.parked[slot] = Some((n, copy));
+        Ok(Some(bytes))
+    }
+
+    fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
+        let copy = self.parked.get_mut(slot).and_then(Option::take);
+        let Some((held, copy)) = copy.filter(|c| n <= c.0) else {
+            return Err(format!(
+                "internal error: slot {slot} does not hold {n} positions of a cache"
+            ));
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        for ((i, c), from) in self.caches.iter().zip(&copy) {
+            let (n, held) = (n.min(c.positions), held.min(c.positions));
+            let blocks = self.next.persistent(*i).chunks_mut(c.positions * c.bytes);
+            for (block, from) in blocks.zip(from.chunks(held * c.bytes)) {
+                block[..n * c.bytes].copy_from_slice(&from[..n * c.bytes]);
+            }
+        }
+        Ok(())
+    }
+
+    fn free(&mut self, slot: usize) {
+        if let Some(copy) = self.parked.get_mut(slot) {
+            *copy = None;
+        }
     }
 
     /// With the greedy model at temperature 0, or with the draw or sorted
