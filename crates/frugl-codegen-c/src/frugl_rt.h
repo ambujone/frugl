@@ -580,15 +580,18 @@ typedef struct {
 
 /* What a poll does between two looks. On x86 it tells the CPU that the
  * thread waits, which leaves the core to its other thread and makes a
- * poll long enough that FRUGL_SPIN of them outlast the serial kernels
+ * poll long enough that FRUGL_PAUSES of them outlast most serial kernels
  * between two jobs of a sampler's step. Without it the workers slept
- * there and each job waited for them to wake. A pool with more threads
- * than CPUs does not pause: a thread that polls there keeps a CPU from
- * one that has work, so it should sleep soon. */
+ * there and each job waited for them to wake. More pauses gained nothing
+ * and used up the time of a container with a CPU quota. A pool with more
+ * threads than CPUs does not pause: a thread that polls there keeps a CPU
+ * from one that has work, so it should sleep soon. */
 #if defined(__x86_64__) || defined(__i386__)
 #define FRUGL_PAUSE() __builtin_ia32_pause()
+#define FRUGL_PAUSES 6000
 #else
 #define FRUGL_PAUSE() ((void)0)
+#define FRUGL_PAUSES FRUGL_SPIN
 #endif
 
 /* Worker threads, started by the first job. `busy` is held for a whole
@@ -603,6 +606,7 @@ typedef struct {
     int threads; /* the caller included, 0 before the first job */
     int stop;
     int pause;    /* whether a poll pauses: each thread has a CPU */
+    int polls;    /* before a thread sleeps */
     int sleeping; /* workers waiting on `wake` */
     int err;      /* the first index error of the job */
     unsigned long long next;
@@ -692,7 +696,7 @@ static inline void *frugl_worker_main(void *arg)
     unsigned long long seen = 0, job = 0;
     for (;;) {
         int spin;
-        for (spin = 0; spin < FRUGL_SPIN; spin++) {
+        for (spin = 0; spin < p->polls; spin++) {
             job = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE) >> 32;
             if (job != seen)
                 break;
@@ -742,6 +746,7 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, p
 #endif
         p->threads = 1;
         p->pause = want <= frugl_cpus();
+        p->polls = p->pause ? FRUGL_PAUSES : FRUGL_SPIN;
         for (i = 1; i < want; i++) {
             if (pthread_create(&p->tid[i], NULL, frugl_worker_main, p) != 0)
                 break;
@@ -765,13 +770,13 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, p
     job = frugl_publish(p, (unsigned long long)p->blocks);
     pthread_mutex_unlock(&p->mu);
     frugl_work(p, job);
-    for (spin = 0; spin < FRUGL_SPIN; spin++) {
+    for (spin = 0; spin < p->polls; spin++) {
         if (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) == p->blocks)
             break;
         if (p->pause)
             FRUGL_PAUSE();
     }
-    if (spin == FRUGL_SPIN) {
+    if (spin == p->polls) {
         pthread_mutex_lock(&p->mu);
         while (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) < p->blocks)
             pthread_cond_wait(&p->done, &p->mu);
