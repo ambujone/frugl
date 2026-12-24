@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
 - Stop a LoRA fine-tune and go on later from a small file: `--save my.ck` now leaves out the frozen weights, so a checkpoint of SmolLM2-135M takes 59 MB in place of 597 MB. Keep the model file that the run started from. Checkpoints of older versions still load. frugl 0.5.13 cannot read the new ones. The [guide](docs/guide.md#save-only-what-trained) shows how.
 - To start another program from a LoRA checkpoint, write the whole model first with `frugl export PROGRAM --load my.ck -o whole.safetensors`.
@@ -28,7 +29,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl app` shows an error when the `system.txt` of a trained model is missing. Before, the model answered without its system message.
 - Train on an NVIDIA GPU without the CUDA toolkit: `--backend cuda` needs only the driver, a C++ compiler and NVIDIA's Python package `nvidia-cublas-cu12`. The [README](README.md) has the commands.
 - Train on your own columns of numbers from a safetensors file. Write `columns("train.safetensors")` as the data and `batch x: f32[B, 8], y: f32[B];` and the loss can use `batch.x` and `batch.y`. The [guide](docs/guide.md#your-own-columns) lists the columns and the loss of ten common tasks.
-- `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written.
+- `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written. `frugl export` also keeps the model that your program starts from.
 - Your editor no longer shows a false error for an optimizer without arguments, such as `optimizer AdamW();`.
 - frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
 - `frugl serve` calls a tool when a request requires one.
