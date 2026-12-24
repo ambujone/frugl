@@ -30,6 +30,12 @@ LAST = -1
 maximum_ = 1.0
 
 
+def sqrt(x):
+    """The square root, with the slope 0 at 0, where that of `torch.sqrt` has no end."""
+    zero = x == 0
+    return torch.where(zero, 0.0 * x, torch.where(zero, 1.0, x).sqrt())
+
+
 def as_int(x):
     """`x` without its fraction. NaN gives 0 and what is too large for an i32 its largest."""
     x = x.float()
@@ -200,9 +206,10 @@ def extremes(x):
         - b * 0.1
         + c * 0.01
         + torch.abs(x)
-        + torch.sqrt(torch.abs(x) + 1.0)
+        + sqrt(torch.abs(x) + 1.0)
         + 1.0 / (2.0 + torch.abs(x))
         + torch.rsqrt(1.0 + x ** 2)
+        + sqrt(x - x)
     )
 
 

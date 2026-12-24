@@ -68,7 +68,7 @@ fn extremes(x: f32[B, T, C]) -> f32[B, T, C] {
   let a = max(x, 0.25) + min(0.5, x) + max(x, -x) + max(1, x);
   let b = max(x, axis = 1, keep) + min(x, axis = -1, keep) + max(x) + min(x, keep);
   let c = sum(x, 1, keep) - sum(x, axis = 0) + mean(x, keep) - sum(x) / (B * T);
-  return a - b * 0.1 + c * 0.01 + abs(x) + sqrt(abs(x) + 1.0) + recip(2.0 + abs(x)) + rsqrt(1.0 + x ** 2);
+  return a - b * 0.1 + c * 0.01 + abs(x) + sqrt(abs(x) + 1.0) + recip(2.0 + abs(x)) + rsqrt(1.0 + x ** 2) + sqrt(x - x);
 }
 
 fn chosen(x: f32[B, T, C], idx: i32[B, T]) -> f32[B, T, C] {
