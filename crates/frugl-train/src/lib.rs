@@ -103,7 +103,7 @@ use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, NodeId, Op, Output, TensorType, dropout};
 use frugl_plan::{Planner, quantizable, store_params};
-use frugl_sched::Target;
+use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1059,10 +1059,27 @@ impl Trainer {
         budget: Option<u64>,
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
-        let outside = (self.outside(target)).map_err(|e| frugl_plan::FitError::Schedule(e.0))?;
-        let fit = Planner::new(Cow::Borrowed(&self.step), target)
-            .counting(outside)
-            .fit(budget, self.allow)?;
+        let error = |e: SchedError| frugl_plan::FitError::Schedule(e.0);
+        let outside = &self.outside(target).map_err(error)?;
+        let planner = |least: u64| {
+            Planner::new(Cow::Borrowed(&self.step), target).counting(move |p| outside(p).max(least))
+        };
+        // Steps for short rows run in the memory of this step. With only that
+        // of a piece outside the arena, they would run in pieces too, which
+        // is slower. So a step that may get them leaves room for whole
+        // logits if it fits so.
+        let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
+        let roomy = match short {
+            true => {
+                let whole = outside(&schedule_for(&self.step, target).map_err(error)?);
+                planner(whole).fit_as_allowed(budget, self.allow).ok()
+            }
+            false => None,
+        };
+        let fit = match roomy {
+            Some(fit) => fit,
+            None => planner(0).fit(budget, self.allow)?,
+        };
         self.fitted = Some(target);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
