@@ -22,8 +22,9 @@
 use crate::half::{GEMV_ROWS, copy, factors, stored, temp};
 use crate::schedule::is_view;
 use crate::{BufKind, BufferId, Gemm, Kernel, KernelBody, KernelProgram};
-use frugl_ir::{DType, Graph, NodeId, Op, Phase};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
+use std::mem::discriminant;
 
 /// Stores the activations that frozen weights multiply in f16 after the loop
 /// that computes them, and lets the GEMMs read them there. `p` is the program of
@@ -116,20 +117,29 @@ struct Values {
 
 impl Values {
     fn of(g: &Graph) -> Values {
-        let mut known = HashMap::new();
+        // The nodes with a number of their own by their op and arguments.
+        let mut known: HashMap<_, Vec<(usize, &Node)>> = HashMap::new();
         let mut number: Vec<usize> = Vec::with_capacity(g.nodes.len());
+        let mut count = 0;
         for n in &g.nodes {
             let args: Vec<usize> = n.args.iter().map(|a| number[a.index()]).collect();
-            let next = known.len();
-            number.push(
-                *known
-                    .entry(format!("{:?} {:?} {args:?}", n.op, n.ty))
-                    .or_insert(next),
-            );
+            let alike = known.entry((discriminant(&n.op), args)).or_default();
+            let same = |m: &Node| match (&n.op, &m.op) {
+                (Op::Const(a), Op::Const(b)) => a.to_bits() == b.to_bits() && n.ty == m.ty,
+                (a, b) => a == b && n.ty == m.ty,
+            };
+            number.push(match alike.iter().find(|(_, m)| same(m)) {
+                Some((i, _)) => *i,
+                None => {
+                    alike.push((count, n));
+                    count += 1;
+                    count - 1
+                }
+            });
         }
         let mut shared: HashSet<usize> = by_frozen(g).map(|x| number[x]).collect();
         // A copy for one matmul saves nothing.
-        let mut matmuls = vec![0; known.len()];
+        let mut matmuls = vec![0; count];
         for n in g
             .nodes
             .iter()
