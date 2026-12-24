@@ -38,23 +38,41 @@ fn _apply(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
 fn scaled[T](x: f32[T, C]) -> f32[T, C] { return x / BT + T; }
 fn spread(x: f32[C], T: int, V: int) -> f32[C] { return x / BT + T * V; }
 fn placed[T](m: Odd, x: f32[T, C]) -> f32[T, C] { return x + m.wpe[LAST] + sum(m.wpe) / ROWS; }
-fn moving[N](x: f32[N, C]) -> f32[N, C] {
-  let y = x;
-  let x = N;
-  return y + arange(C) * x;
-}
 fn never(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
-  var x = x;
   for l in 1..EMPTY {
-    let small = where(x > 0.0, 1, 0) + sqrt(C) * C / 2 + C / 2.0 + double(l) ** -1;
-    let y = x @ m.w[l].T + m.w.T[0, 0] * small + max(x, axis = -1, keep) + max(C, l);
-    x = moving(y[0]) + reshape(arange(BT), B, T, 1) + ((x as i8) as f32);
-    // The last line of a loop.
+    let y = x @ m.w[l].T;
   }
   for l in 0..0 {
     // An empty loop.
   }
   return x;
+}
+fn even(l: int) { return l % 2 == 0; }
+// What each turn builds is known before training.
+fn picked(x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  var y = x;
+  let k = floor(l / 2) + floor(-7 / 2) + floor(C / 3.0) + floor(2.5) + -7 % 4;
+  // One of four.
+  if even(l) and not (l == 4 or l < 0) {       // 0 and 2
+    let x = x * k;
+    y = y + x;
+  } else if l == 1 {
+    let x = tanh(x);
+    y = y - x;
+  } else if l > 100 or false {
+    y = sqrt(y);
+  } else {
+    // 3 and 4
+    y = y * (0.5 + l);
+  }
+  if l > 0 and 4 % l == 0 { if l == 4 { y = y + 1.0; } }
+  if true { } else { y = y * 3.0; }
+  return y;
+}
+fn sized[N](x: f32[N, C]) -> f32[N, C] {
+  var y = x;
+  if N > 3 { y = y * 2.0; } else { y = y + N; }
+  return y;
 }
 fn noisy[..N](x: f32[..N]) -> f32[..N] { return dropout(x, 0.5); }
 fn noisier[..N](x: f32[..N]) -> f32[..N] { return noisy(x) - x; }
@@ -106,6 +124,13 @@ fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
     total = total + l / 2.0;
   }
   other = 0.5;
+  var norm = 0.0;
+  for l in 0..5 {
+    let y = picked(x, l) * 0.01;
+    norm = norm + mean(y * y);
+    x = x + y;
+  }
+  x = x + sized(m.half + m.w[0, :5])[0] + sized(m.w[1, 1:4])[0] + norm;
   let s: f32 = 2;
   x = x + noisier(h) * 0.0 + exp(s) * one() + places(C) + total + other - S;
   x = x + hides(m.half, 0.5) + later();

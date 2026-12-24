@@ -174,12 +174,48 @@ def spread(x, T, V, B, T_):
     return x / BT + T * V
 
 
-def moving(x):
+def even(l):
+    # l: int
+    return l % 2 == 0
+
+
+# What each turn builds is known before training.
+def picked(x, l):
+    # x: f32[B, T, C], l: int -> f32[B, T, C]
+    y = x  # [B, T, C]
+    k = l // 2 + -7 // 2 + math.floor(C / 3.0) + math.floor(2.5) + -7 % 4
+    # One of four.
+    # 0 and 2
+    if even(l) and not (l == 4 or l < 0):
+        x_ = x * k  # [B, T, C]
+        y = y + x_  # [B, T, C]
+    elif l == 1:
+        x_ = torch.tanh(x)  # [B, T, C]
+        y = y - x_  # [B, T, C]
+    elif l > 100 or False:
+        raise NotImplementedError("frugl never runs the block at line 62 of the program")
+    else:
+        # 3 and 4
+        y = y * (0.5 + l)  # [B, T, C]
+    if l > 0 and 4 % l == 0:
+        if l == 4:
+            y = y + 1.0  # [B, T, C]
+    if True:
+        pass
+    else:
+        raise NotImplementedError("frugl never runs the block at line 69 of the program")
+    return y
+
+
+def sized(x):
     # x: f32[N, C] -> f32[N, C]
     N = x.shape[0]
     y = x
-    x_ = N
-    return y + torch.arange(C, device=x.device).float() * x_
+    if N > 3:
+        y = y * 2.0
+    else:
+        y = y + N
+    return y
 
 
 def noisy(x, training):
@@ -277,23 +313,8 @@ class Odd(nn.Module):
 
     def never(self, x):
         # x: f32[B, T, C] -> f32[B, T, C]
-        B, T = x.shape[:2]
-        BT = B * T
-        x = x  # [B, T, C]
         for l in range(1, EMPTY):
-            small = (
-                torch.where(x > 0.0, 1.0, 0.0)
-                + math.sqrt(C) * C / 2
-                + C / 2.0
-                + double(l) ** -1
-            )
-            y = x @ self.w[l].mT + self.w.mT[0, 0] * small + amax(x, -1, keepdim=True) + max(C, l)
-            x = (
-                moving(y[0])
-                + torch.arange(BT, device=x.device).float().reshape(B, T, 1)
-                + x.clamp(-128, 127).char().float()
-            )
-            # The last line of a loop.
+            raise NotImplementedError("frugl never runs the block at line 42 of the program")
         for l in range(0):
             # An empty loop.
             pass
@@ -349,6 +370,12 @@ class Odd(nn.Module):
             x = x + h_ * self.scale  # [B, T, C]
             total = total + l / 2.0
         other = torch.full_like(other, 0.5)
+        norm_ = 0.0
+        for l in range(5):
+            y = picked(x, l) * 0.01  # [B, T, C]
+            norm_ = norm_ + (y * y).mean()
+            x = x + y  # [B, T, C]
+        x = x + sized(self.half_ + self.w[0, :5])[0] + sized(self.w[1, 1:4])[0] + norm_  # [B, T, C]
         s = torch.tensor(2.0)
         x = (
             x

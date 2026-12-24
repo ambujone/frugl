@@ -20,14 +20,13 @@ use crate::parts;
 use crate::print::{self, ADD, CMP, MUL, NOT, OR, POSTFIX, POW, UNARY, level};
 use crate::train::{glob, mean_of};
 use frugl_ir::DType;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// The longest line that is not wrapped.
 const WIDTH: usize = 100;
 
-/// The most loops in each other that every Python takes.
-const LOOPS: usize = 20;
+/// The most loops in each other that every Python takes. An `if` counts too.
+const BLOCKS: usize = 20;
 
 #[rustfmt::skip]
 const KEYWORDS: [&str; 35] = [
@@ -39,10 +38,14 @@ const KEYWORDS: [&str; 35] = [
 
 /// The other names that `model.py` uses itself.
 #[rustfmt::skip]
-const OWN: [&str; 14] = [
-    "abs", "device", "float", "int", "math", "max", "min", "nn", "range", "self", "super",
-    "torch", "training", "tuple",
+const OWN: [&str; 15] = [
+    "NotImplementedError", "abs", "device", "float", "int", "math", "max", "min", "nn", "range",
+    "self", "super", "torch", "training", "tuple",
 ];
+
+/// The most expressions and brackets in each other that every Python takes.
+const NESTED: usize = 1000;
+const BRACKETS: usize = 200;
 
 /// The attributes of an `nn.Module`, which a param or a method would hide.
 #[rustfmt::skip]
@@ -223,21 +226,9 @@ fn walk<'e>(e: &'e Expr, see: &mut dyn FnMut(&'e Expr)) {
     parts_of(e).into_iter().for_each(|x| walk(x, see));
 }
 
-/// The expressions of the statements, without those inside other ones.
-fn values_of(stmts: &[Stmt]) -> Vec<&Expr> {
-    let mut values = Vec::new();
-    for s in stmts {
-        match &s.kind {
-            StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => values.push(value),
-            StmtKind::Return(e) => values.push(e),
-            StmtKind::For { lo, hi, body, .. } => {
-                values.extend([lo, hi]);
-                values.extend(values_of(&body.stmts));
-            }
-            StmtKind::If { cond, .. } => values.push(cond),
-        }
-    }
-    values
+/// The blocks of an `if`.
+fn sides<'s>(then: &'s Block, otherwise: &'s Option<Block>) -> impl Iterator<Item = &'s Block> {
+    std::iter::once(then).chain(otherwise)
 }
 
 /// The function that `e` calls, if it is a call.
@@ -326,6 +317,8 @@ enum Kind<'a> {
     /// Another number.
     Fraction,
     Tensor(DType),
+    /// Not the same in every call or turn of a loop.
+    Mixed,
 }
 
 impl<'a> Kind<'a> {
@@ -379,7 +372,8 @@ struct Reads<'a> {
     fixed: HashSet<&'a str>,
 }
 
-/// The fields of a batch with their types, after its rows and tokens.
+/// The fields of a batch of tokens with their types, after its rows and
+/// tokens.
 const FIELDS: [(&str, DType, &str); 6] = [
     ("idx", DType::I32, ""),
     ("tgt", DType::I32, ""),
@@ -413,8 +407,6 @@ struct Writer<'a> {
     /// The names of the params of each model in Python.
     attrs: HashMap<(&'a str, &'a str), String>,
     needs: HashMap<&'a str, Needs>,
-    /// The kinds that functions without a type for their result return.
-    results: RefCell<HashMap<&'a str, Kind<'a>>>,
     /// The constants that size a batch, its rows and its tokens, if the
     /// `data` clause names them.
     batch: [Option<&'a str>; 2],
@@ -428,6 +420,10 @@ struct Writer<'a> {
     // Of the function that is being written.
     locals: Vec<Local<'a>>,
     depth: usize,
+    /// The statement, constant or param that is being written, and how many
+    /// expressions are around the one that is.
+    place: Span,
+    around: usize,
     /// The constants of the file that no parameter may hide.
     fixed: HashSet<&'a str>,
     /// The function, unless it is the loss.
@@ -460,7 +456,6 @@ impl<'a> Writer<'a> {
             globals: HashMap::new(),
             attrs: HashMap::new(),
             needs: HashMap::new(),
-            results: RefCell::default(),
             batch: [None; 2],
             varying: HashMap::new(),
             used: HashSet::new(),
@@ -468,6 +463,8 @@ impl<'a> Writer<'a> {
             seen: HashSet::new(),
             locals: Vec::new(),
             depth: 0,
+            place: Span::default(),
+            around: 0,
             fixed: HashSet::new(),
             function: None,
             outside: false,
@@ -500,6 +497,13 @@ impl<'a> Writer<'a> {
                     w.batch = [size(1), size(2)];
                 }
             }
+        }
+        // The first size of every column is the batch.
+        if let Some((_, t)) = w.columns().next()
+            && let Some(Dim::Expr(e)) = dims(t).first()
+            && let ExprKind::Name(n) = &e.kind
+        {
+            w.batch = [Some(n), None];
         }
         for item in &a.program.items {
             if let Item::Const(c) = item {
@@ -572,10 +576,63 @@ impl<'a> Writer<'a> {
         })
     }
 
+    /// Whether frugl ever builds `b`. It does not build the side of an `if`
+    /// that is never chosen nor a loop without turns, so nobody knows what is
+    /// in there.
+    fn runs(&self, b: &Block) -> bool {
+        let seen = |e: &Expr| {
+            let mut any = false;
+            walk(e, &mut |e| any |= !self.a.values(e.span).is_empty());
+            any
+        };
+        b.stmts.is_empty()
+            || b.stmts.iter().any(|s| match &s.kind {
+                StmtKind::Let { value: e, .. }
+                | StmtKind::Assign { value: e, .. }
+                | StmtKind::Return(e)
+                | StmtKind::For { hi: e, .. }
+                | StmtKind::If { cond: e, .. } => seen(e),
+            })
+    }
+
+    /// The expressions of the statements that run, without those inside
+    /// other ones.
+    fn values_of(&self, stmts: &'a [Stmt]) -> Vec<&'a Expr> {
+        let mut values = Vec::new();
+        for s in stmts {
+            let blocks: Vec<&Block> = match &s.kind {
+                StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => {
+                    values.push(value);
+                    continue;
+                }
+                StmtKind::Return(e) => {
+                    values.push(e);
+                    continue;
+                }
+                StmtKind::For { lo, hi, body, .. } => {
+                    values.extend([lo, hi]);
+                    vec![body]
+                }
+                StmtKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    values.push(cond);
+                    sides(then, otherwise).collect()
+                }
+            };
+            for b in blocks.into_iter().filter(|b| self.runs(b)) {
+                values.extend(self.values_of(&b.stmts));
+            }
+        }
+        values
+    }
+
     /// The functions that function `f` calls.
     fn calls(&self, stmts: &'a [Stmt]) -> Vec<&'a str> {
         let mut calls = Vec::new();
-        for e in values_of(stmts) {
+        for e in self.values_of(stmts) {
             walk(e, &mut |e| calls.extend(callee(e)));
         }
         calls
@@ -588,7 +645,7 @@ impl<'a> Writer<'a> {
         loop {
             let mut found = self.needs.clone();
             for (&name, f) in &self.fns {
-                let body = values_of(&f.body.stmts);
+                let body = self.values_of(&f.body.stmts);
                 let mut needs = Needs {
                     sizes: self.reads(Some(f), &body).sizes,
                     ..Needs::default()
@@ -774,6 +831,7 @@ impl<'a> Writer<'a> {
             if !self.used.contains(&*c.name.name) {
                 continue;
             }
+            self.place = c.name.span;
             let (mut above, blank) = self.above(c.name.span);
             let start = line_start(self.src, c.name.span.lo as usize);
             let line = self.src[start..].lines().next().unwrap();
@@ -806,6 +864,7 @@ impl<'a> Writer<'a> {
         self.out.push("    def __init__(self):".into());
         self.out.push("        super().__init__()".into());
         for p in &m.params {
+            self.place = p.name.span;
             let (above, blank) = self.above(p.name.span);
             if blank {
                 self.out.push(String::new());
@@ -847,7 +906,8 @@ impl<'a> Writer<'a> {
     fn function(&mut self, f: &'a FnDecl, indent: usize) {
         self.locals.clear();
         self.function = Some(f);
-        self.fixed = self.reads(Some(f), &values_of(&f.body.stmts)).fixed;
+        self.place = f.name.span;
+        self.fixed = self.reads(Some(f), &self.values_of(&f.body.stmts)).fixed;
         self.depth = 0;
         self.generic = !f.generics.is_empty();
         let method = receiver(f);
@@ -922,6 +982,7 @@ impl<'a> Writer<'a> {
             constant: false,
         });
         self.function = None;
+        self.place = loss.span;
         let reads = self.reads(None, &[loss]);
         self.fixed = reads.fixed;
         let mut read = HashSet::new();
@@ -937,15 +998,28 @@ impl<'a> Writer<'a> {
             read.insert("mask");
         }
         let mut types = Vec::new();
-        for (field, dtype, more) in FIELDS.into_iter().filter(|f| read.contains(f.0)) {
-            let py = self.bind(field, Kind::Tensor(dtype), false);
-            // The program calls it `batch.idx`, so `idx` is something else.
-            self.locals.last_mut().unwrap().name = "";
-            let sizes = match self.batch {
+        let columns = self.columns().map(|(name, t)| {
+            let TypeKind::Tensor { dtype, .. } = &t.kind else {
+                unreachable!("a column is a tensor")
+            };
+            (&*name.name, *dtype, print::ty(t))
+        });
+        let mut fields: Vec<_> = columns.collect();
+        if fields.is_empty() {
+            let of = |more| match self.batch {
                 [Some(b), Some(t)] => format!("[{b}, {t}{more}]"),
                 _ => String::new(),
             };
-            types.push(format!("{py}: {dtype}{sizes}"));
+            fields.extend(
+                FIELDS.map(|(name, dtype, more)| (name, dtype, format!("{dtype}{}", of(more)))),
+            );
+        }
+        fields.retain(|f| read.contains(f.0));
+        for (field, dtype, ty) in fields {
+            let py = self.bind(field, Kind::Tensor(dtype), false);
+            // The program calls it `batch.idx`, so `idx` is something else.
+            self.locals.last_mut().unwrap().name = "";
+            types.push(format!("{py}: {ty}"));
             self.fields.push((field, py));
         }
         self.device = match self.fields.first() {
@@ -1004,6 +1078,15 @@ impl<'a> Writer<'a> {
             _ => false,
         });
         mean_of(loss).filter(|_| lines)
+    }
+
+    /// The columns that the `batch` clause names, if there is one.
+    fn columns(&self) -> impl Iterator<Item = &'a (Ident, TypeExpr)> + use<'a> {
+        let list = self.train.clauses.iter().find_map(|c| match &c.kind {
+            ClauseKind::Batch(list) => Some(&list[..]),
+            _ => None,
+        });
+        list.unwrap_or_default().iter()
     }
 
     /// The rows and the tokens of the batch that `f` gets from its caller.
@@ -1130,7 +1213,7 @@ impl<'a> Writer<'a> {
     /// parameters: its shape variables and the constants that depend on the
     /// batch.
     fn sizes(&mut self, indent: usize, f: &'a FnDecl) {
-        let (values, shaped) = (values_of(&f.body.stmts), shaped(f));
+        let (values, shaped) = (self.values_of(&f.body.stmts), shaped(f));
         let mut names = Vec::new();
         values.iter().for_each(|e| names_in(e, &mut names));
         let reads = self.reads(Some(f), &values);
@@ -1194,6 +1277,7 @@ impl<'a> Writer<'a> {
         let mark = self.locals.len();
         let pad = "    ".repeat(indent);
         for (i, s) in b.stmts.iter().enumerate() {
+            self.place = s.span;
             let (above, blank) = self.above(s.span);
             if blank && i > 0 {
                 self.out.push(String::new());
@@ -1203,7 +1287,7 @@ impl<'a> Writer<'a> {
                     .iter()
                     .map(|c| format!("{pad}{c}").trim_end().to_string()),
             );
-            if !matches!(s.kind, StmtKind::For { .. }) {
+            if !matches!(s.kind, StmtKind::For { .. } | StmtKind::If { .. }) {
                 let inside = self.inside(s.span);
                 self.out.extend(inside.iter().map(|c| format!("{pad}{c}")));
             }
@@ -1220,14 +1304,7 @@ impl<'a> Writer<'a> {
                     self.assign(indent, format!("{py} = {text}"), end, shape);
                 }
                 StmtKind::Assign { name, value } => {
-                    let Some(local) = self.local(&name.name) else {
-                        // In a loop that never runs.
-                        let n = &name.name;
-                        let msg =
-                            format!("`{n}` is a constant, write `var {n} = ...;` to change it");
-                        self.errors.push(Diagnostic::new(name.span, msg));
-                        continue;
-                    };
+                    let local = self.local(&name.name).expect("frugl checked the name");
                     let (py, number) = (local.py.clone(), local.kind.is_number());
                     let shape = self.shape(value.span);
                     let text = self.expr(value);
@@ -1236,11 +1313,14 @@ impl<'a> Writer<'a> {
                         _ => text,
                     };
                     self.assign(indent, format!("{py} = {text}"), end, shape);
+                    let kind = self.kind(value);
+                    // A number that becomes a tensor stays one.
+                    if number && !kind.is_number() {
+                        let of = self.locals.iter_mut().rfind(|l| l.py == py);
+                        of.expect("it was just read").kind = kind;
+                    }
                 }
-                StmtKind::If { .. } => {
-                    let msg = "`frugl export --torch` cannot write an `if`";
-                    self.errors.push(Diagnostic::new(s.span, msg));
-                }
+                StmtKind::If { .. } => self.choice(s, "if", indent, end, ret),
                 StmtKind::Return(e) => {
                     let text = self.scalar(e, ret);
                     self.line(indent, format!("return {text}"), end);
@@ -1251,25 +1331,11 @@ impl<'a> Writer<'a> {
                         ExprKind::Int(0) => hi,
                         _ => format!("{}, {hi}", self.expr(lo)),
                     };
-                    let open = Span {
-                        lo: body.span.lo,
-                        hi: body.span.lo + 1,
-                    };
-                    let end = self.after(open).or(end);
-                    self.depth += 1;
-                    if self.depth == LOOPS + 1 {
-                        let msg = format!(
-                            "Python takes at most {LOOPS} loops in each other, move this one to a function"
-                        );
-                        self.errors.push(Diagnostic::new(s.span, msg));
-                    }
+                    let end = self.after(start_of(body)).or(end);
+                    self.deeper(s.span);
                     let py = self.bind(&var.name, Kind::Whole, false);
                     self.line(indent, format!("for {py} in range({range}):"), end);
-                    if body.stmts.is_empty() {
-                        self.below(open.hi, indent + 1);
-                        self.out.push(format!("{pad}    pass"));
-                    }
-                    self.block(body, indent + 1, ret);
+                    self.inner(body, indent + 1, ret);
                     self.locals.pop();
                     self.depth -= 1;
                 }
@@ -1279,6 +1345,81 @@ impl<'a> Writer<'a> {
             self.below(last.span.hi, indent);
         }
         self.locals.truncate(mark);
+    }
+
+    fn too_long(&mut self, span: Span) {
+        let msg = "this is too long for Python, split it with `let`";
+        self.errors.push(Diagnostic::new(span, msg));
+    }
+
+    /// Goes into a loop or an `if` at `span`.
+    fn deeper(&mut self, span: Span) {
+        self.depth += 1;
+        if self.depth == BLOCKS + 1 {
+            let msg = format!(
+                "Python takes at most {BLOCKS} loops in each other, move this block to a function"
+            );
+            self.errors.push(Diagnostic::new(span, msg));
+        }
+    }
+
+    /// Writes the `if` statement `s`, which starts with `word`. A frugl name
+    /// ends with its block, so each block has a depth of its own.
+    fn choice(
+        &mut self,
+        s: &'a Stmt,
+        word: &str,
+        indent: usize,
+        end: Option<String>,
+        ret: Option<&TypeExpr>,
+    ) {
+        let StmtKind::If {
+            cond,
+            then,
+            otherwise,
+        } = &s.kind
+        else {
+            unreachable!("called for an `if`")
+        };
+        let pad = "    ".repeat(indent);
+        let end = self.after(start_of(then)).or(end);
+        self.out.extend(end.map(|c| format!("{pad}{c}")));
+        let cond = self.expr(cond);
+        self.out.push(format!("{pad}{word} {cond}:"));
+        self.deeper(s.span);
+        self.inner(then, indent + 1, ret);
+        self.depth -= 1;
+        let Some(b) = otherwise else { return };
+        // The block of an `else if` has no brace.
+        if let [s] = &b.stmts[..]
+            && s.span.hi == b.span.hi
+            && self.runs(b)
+        {
+            return self.choice(s, "elif", indent, None, ret);
+        }
+        self.out.push(format!("{pad}else:"));
+        self.deeper(s.span);
+        self.inner(b, indent + 1, ret);
+        self.depth -= 1;
+    }
+
+    /// Writes the block of a loop or of an `if`. One that frugl never built
+    /// raises, as in a batch of another size it could be chosen.
+    fn inner(&mut self, b: &'a Block, indent: usize, ret: Option<&TypeExpr>) {
+        let pad = "    ".repeat(indent);
+        if !self.runs(b) {
+            let (src, lo, _) = self.at(b.span);
+            let line = src[..lo].matches('\n').count() + 1;
+            self.out.push(format!(
+                "{pad}raise NotImplementedError(\"frugl never runs the block at line {line} of the program\")"
+            ));
+            return;
+        }
+        if b.stmts.is_empty() {
+            self.below(start_of(b).hi, indent);
+            self.out.push(format!("{pad}pass"));
+        }
+        self.block(b, indent, ret);
     }
 
     /// Writes an assignment with the comment of the program or else the
@@ -1362,125 +1503,35 @@ impl<'a> Writer<'a> {
     // ---- Expressions ----
 
     /// Whether `e` is a number and, if so, whether it is an integer.
-    fn number(&self, e: &Expr) -> Option<bool> {
+    fn number(&mut self, e: &Expr) -> Option<bool> {
         let kind = self.kind(e);
+        if kind == Kind::Mixed {
+            let msg = "this is a number in one call or turn and a tensor in another, \
+                       PyTorch needs one of them";
+            self.errors.push(Diagnostic::new(e.span, msg));
+        }
         kind.is_number().then_some(kind == Kind::Whole)
     }
 
     fn kind(&self, e: &Expr) -> Kind<'a> {
-        self.kind_in(e, &self.locals)
-    }
-
-    /// The kind of `e` where the names in `locals` are known.
-    fn kind_in(&self, e: &Expr, locals: &[Local<'a>]) -> Kind<'a> {
-        match self.a.values(e.span) {
-            // In a loop that never runs.
-            [] => self.infer(e, locals),
-            [Value::Tensor { ty, .. }, ..] => Kind::Tensor(ty.dtype),
-            all => {
-                let whole = all.iter().all(|v| match v {
-                    Value::Number(n) => n.parse::<i64>().is_ok(),
-                    Value::Tensor { .. } => false,
-                });
-                if whole { Kind::Whole } else { Kind::Fraction }
-            }
-        }
-    }
-
-    /// The kind of `e` from its operands.
-    fn infer(&self, e: &Expr, locals: &[Local<'a>]) -> Kind<'a> {
-        let of = |x: &Expr| self.kind_in(x, locals);
-        let join = |kinds: &[Kind<'a>]| {
-            let tensor = kinds.iter().find(|k| matches!(k, Kind::Tensor(_)));
-            match tensor {
-                Some(t) => *t,
-                None if kinds.iter().all(|k| *k == Kind::Whole) => Kind::Whole,
-                None => Kind::Fraction,
-            }
-        };
-        match &e.kind {
-            ExprKind::Int(_) => Kind::Whole,
-            ExprKind::Float(_) | ExprKind::Str(_) => Kind::Fraction,
-            ExprKind::Name(n) => match lookup(locals, n) {
-                Some(l) => l.kind,
-                None => (self.consts.get(&**n)).map_or(Kind::Fraction, |c| of(&c.value)),
-            },
-            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Index(x, _) => of(x),
-            ExprKind::Cast(x, d) => match of(x) {
-                k if k.is_number() => k,
-                _ => Kind::Tensor(*d),
-            },
-            ExprKind::Field(x, f) => match &x.kind {
-                ExprKind::Name(n) if n == "batch" && !locals.iter().any(|l| l.name == n) => {
-                    let field = FIELDS.iter().find(|x| x.0 == f.name);
-                    Kind::Tensor(field.map_or(DType::F32, |f| f.1))
-                }
-                _ if matches!(of(x), Kind::Model(_)) => Kind::Tensor(DType::F32),
-                _ => of(x),
-            },
-            ExprKind::Binary(op, l, r) => match join(&[of(l), of(r)]) {
-                Kind::Tensor(_) if op.is_comparison() => Kind::Tensor(DType::Bool),
-                Kind::Whole if *op == BinOp::Pow && self.is_negative(r) => Kind::Fraction,
-                k => k,
-            },
-            ExprKind::Call(..) | ExprKind::Method(..) => {
-                let kinds: Vec<Kind> = parts_of(e).into_iter().map(of).collect();
-                let number = kinds.first().is_some_and(|k| k.is_number());
-                let name = callee(e).unwrap_or_default();
-                match name {
-                    _ if self.fns.contains_key(name) => self.result(self.fns[name]),
-                    "abs" | "max" | "min" => join(&kinds),
-                    "arange" => Kind::Tensor(DType::F32),
-                    "where" => match join(kinds.get(1..).unwrap_or_default()) {
-                        Kind::Tensor(d) => Kind::Tensor(d),
-                        _ => Kind::Tensor(DType::F32),
-                    },
-                    _ if math_fn(name).is_some() && number => Kind::Fraction,
-                    _ => join(&kinds),
+        let all = self.a.values(e.span);
+        let whole = |v: &Value| matches!(v, Value::Number(n) if n.parse::<i64>().is_ok());
+        match (all, &e.kind) {
+            // A model has no value of its own.
+            ([], ExprKind::Name(n)) => self.local(n).map_or(Kind::Mixed, |l| l.kind),
+            ([], _) => Kind::Mixed,
+            ([Value::Tensor { ty, .. }, rest @ ..], _) => {
+                let same =
+                    |v: &Value| matches!(v, Value::Tensor { ty: t, .. } if t.dtype == ty.dtype);
+                match rest.iter().all(same) {
+                    true => Kind::Tensor(ty.dtype),
+                    false => Kind::Mixed,
                 }
             }
+            _ if all.iter().any(|v| matches!(v, Value::Tensor { .. })) => Kind::Mixed,
+            _ if all.iter().all(whole) => Kind::Whole,
+            _ => Kind::Fraction,
         }
-    }
-
-    /// The kind of what `f` returns.
-    fn result(&self, f: &'a FnDecl) -> Kind<'a> {
-        if let Some(t) = &f.ret {
-            return Kind::of(t);
-        }
-        // A function that never runs can call itself.
-        let any = Kind::Tensor(DType::F32);
-        if let Some(kind) = self.results.borrow().get(&*f.name.name) {
-            return *kind;
-        }
-        self.results.borrow_mut().insert(&f.name.name, any);
-        let mut locals: Vec<Local> = Vec::new();
-        let local = |name, kind| Local {
-            name,
-            py: String::new(),
-            depth: 0,
-            kind,
-            constant: false,
-        };
-        locals.extend(
-            f.params
-                .iter()
-                .map(|p| local(&p.name.name, Kind::of(&p.ty))),
-        );
-        for s in &f.body.stmts {
-            match &s.kind {
-                StmtKind::Let { name, value, .. } => {
-                    let kind = self.kind_in(value, &locals);
-                    locals.push(local(&name.name, kind));
-                }
-                StmtKind::Return(e) => {
-                    let kind = self.kind_in(e, &locals);
-                    self.results.borrow_mut().insert(&f.name.name, kind);
-                    return kind;
-                }
-                _ => {}
-            }
-        }
-        any
     }
 
     /// The name of the model that `e` is.
@@ -1489,106 +1540,6 @@ impl<'a> Writer<'a> {
             Kind::Model(m) => Some(m),
             _ => None,
         }
-    }
-
-    /// What is wrong with `e` itself, if the file could not hold it.
-    fn misuse(&self, e: &Expr) -> Option<String> {
-        let tensor = |x: &Expr| match self.kind(x) {
-            Kind::Tensor(_) => None,
-            Kind::Model(_) => Some("this needs a tensor, got a model".into()),
-            _ => Some("this needs a tensor, got a number".into()),
-        };
-        let value = |x: &Expr| self.model(x).and_then(|_| tensor(x));
-        match &e.kind {
-            ExprKind::Str(_) => Some("a string can only name a file".into()),
-            ExprKind::Name(n) if self.named(n).is_none() && !self.consts.contains_key(&**n) => {
-                (n != "pi").then(|| format!("unknown name `{n}`"))
-            }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Name(_) => None,
-            ExprKind::Field(x, f) => match self.model(x) {
-                Some(m) if self.param_of(m, &f.name).is_some() => None,
-                Some(m) => Some(format!("model `{m}` has no param `{}`", f.name)),
-                None if f.name == "T" => tensor(x),
-                None => Some(format!("a tensor has no `.{}`, only `.T`", f.name)),
-            },
-            ExprKind::Index(x, _) => tensor(x),
-            ExprKind::Neg(_) | ExprKind::Not(_) | ExprKind::Binary(..) | ExprKind::Cast(..) => {
-                parts_of(e).into_iter().find_map(value)
-            }
-            ExprKind::Call(f, args) => self.misused_call(f, None, args),
-            ExprKind::Method(x, f, args) => self.misused_call(f, Some(x), args),
-        }
-    }
-
-    /// What is wrong with a call of `f`, on `x` if it is a method.
-    fn misused_call(&self, f: &Ident, x: Option<&Expr>, args: &[Arg]) -> Option<String> {
-        let name = &*f.name;
-        let given = args.iter().filter(|a| a.name.is_none()).map(|a| &a.value);
-        let pos: Vec<&Expr> = x.into_iter().chain(given).collect();
-        let any = usize::MAX;
-        let (least, most, named): (usize, usize, &[&str]) = match name {
-            _ if self.fns.contains_key(name) => {
-                let n = self.fns[name].params.len();
-                (n, n, &[])
-            }
-            "sum" | "mean" | "max" | "min" => (1, 3, &["axis"]),
-            "softmax" => (1, 2, &[]),
-            "causal_mask" => (1, 1, &["window"]),
-            "dropout" => (2, 2, &[]),
-            "cross_entropy" => (2, 2, &["classes"]),
-            "where" => (3, 3, &[]),
-            "reshape" | "permute" => (1, any, &[]),
-            "concat" => (2, any, &["axis"]),
-            "shift" => (2, 3, &["axis"]),
-            "decay_mul" | "decay_solve" => (4, 4, &[]),
-            "conv2d" => (2, 3, &["stride", "padding"]),
-            "arange" => (1, 1, &[]),
-            _ if math_fn(name).is_some() => (1, 1, &[]),
-            _ => return Some(format!("`{name}` cannot be called in a function")),
-        };
-        if let Some(n) = args
-            .iter()
-            .filter_map(|a| a.name.as_ref())
-            .find(|n| !named.contains(&&*n.name))
-        {
-            return Some(format!("`{name}` has no argument named `{}`", n.name));
-        }
-        let n = pos.len();
-        if n < least || n > most {
-            let want = if n < least { least } else { most };
-            let s = if want == 1 { "" } else { "s" };
-            let least = if least == most {
-                ""
-            } else if n < least {
-                "at least "
-            } else {
-                "at most "
-            };
-            return Some(format!("`{name}` takes {least}{want} argument{s}, got {n}"));
-        }
-        if let Some(f) = self.fns.get(name) {
-            let mut pairs = f.params.iter().zip(&pos);
-            let wrong = pairs.find(|(p, x)| match Kind::of(&p.ty) {
-                Kind::Model(m) => self.model(x) != Some(m),
-                _ => self.model(x).is_some(),
-            });
-            return wrong.map(|(p, _)| {
-                format!(
-                    "`{}` of `{name}` has the type `{}`",
-                    p.name.name,
-                    print::ty(&p.ty)
-                )
-            });
-        }
-        let numbers = matches!(name, "max" | "min") && pos.get(1).is_some_and(|e| !self.is_keep(e));
-        let numbers = numbers || name == "arange" || math_fn(name).is_some();
-        if !numbers && self.number(pos[0]).is_some() {
-            return Some(format!("`{name}` needs a tensor, got a number"));
-        }
-        let model = pos
-            .iter()
-            .any(|x| !self.is_keep(x) && self.model(x).is_some());
-        model.then(|| format!("`{name}` needs a tensor, got a model"))
     }
 
     /// Whether the program trains param `name` not.
@@ -1654,7 +1605,12 @@ impl<'a> Writer<'a> {
     /// `e` where at least precedence `min` is needed. Python's operators
     /// bind as those of frugl do.
     fn prec(&mut self, e: &'a Expr, min: u8) -> String {
+        self.around += 1;
+        if self.around == NESTED + 1 {
+            self.too_long(self.place);
+        }
         let (text, level) = self.text(e);
+        self.around -= 1;
         match level < min {
             true => format!("({text})"),
             false => text,
@@ -1663,13 +1619,6 @@ impl<'a> Writer<'a> {
 
     /// `e` and its precedence.
     fn text(&mut self, e: &'a Expr) -> (String, u8) {
-        // In a loop that never runs frugl checks only the names.
-        if self.a.values(e.span).is_empty()
-            && let Some(msg) = self.misuse(e)
-        {
-            self.errors.push(Diagnostic::new(e.span, msg));
-            return ("None".into(), POSTFIX);
-        }
         let text = match &e.kind {
             ExprKind::Int(v) => v.to_string(),
             ExprKind::Float(v) if v.is_infinite() => "math.inf".into(),
@@ -1681,18 +1630,33 @@ impl<'a> Writer<'a> {
                     self.used.insert(n);
                     self.globals[&**n].clone()
                 }
-                None => "math.pi".into(),
+                None => match n.as_str() {
+                    "true" => "True".into(),
+                    "false" => "False".into(),
+                    _ => "math.pi".into(),
+                },
             },
             ExprKind::Neg(x) => format!("-{}", self.prec(x, UNARY)),
             ExprKind::Not(x) => return (format!("not {}", self.prec(x, NOT)), NOT),
             ExprKind::Binary(op, l, r) => {
+                if matches!(op, BinOp::And | BinOp::Or)
+                    && self.a.values(r.span).is_empty()
+                    && !self.is_plain(r)
+                {
+                    let msg = format!(
+                        "frugl never reads this side of `{}`, so PyTorch cannot get it, leave it out",
+                        op.symbol()
+                    );
+                    self.errors.push(Diagnostic::new(r.span, msg));
+                    return ("None".into(), POSTFIX);
+                }
                 let level = level(e);
                 let (lmin, rmin) = match level {
                     CMP => (ADD, ADD),
                     POW => (POSTFIX, UNARY),
                     _ => (level, level + 1),
                 };
-                let whole = self.number(l) == Some(true) && self.number(r) == Some(true);
+                let whole = self.kind(l) == Kind::Whole && self.kind(r) == Kind::Whole;
                 let symbol = match op {
                     BinOp::Div if whole => "//",
                     _ => op.symbol(),
@@ -1771,6 +1735,21 @@ impl<'a> Writer<'a> {
         (text, level)
     }
 
+    /// Whether `e` can be written without knowing its type, which frugl does
+    /// not tell for the side of an `and` or `or` that it never evaluates.
+    fn is_plain(&self, e: &Expr) -> bool {
+        let mut plain = true;
+        walk(e, &mut |e| {
+            plain &= match &e.kind {
+                ExprKind::Name(n) => self.kind(e) != Kind::Mixed || self.consts.contains_key(&**n),
+                ExprKind::Binary(op, ..) => !matches!(op, BinOp::Div | BinOp::Pow | BinOp::MatMul),
+                ExprKind::Int(_) | ExprKind::Neg(_) | ExprKind::Not(_) => true,
+                _ => false,
+            }
+        });
+        plain
+    }
+
     /// Param `f` of `m`, which is the model `model`.
     fn param(&mut self, m: &'a Expr, model: &'a str, f: &'a Ident) -> String {
         let x = self.prec(m, POSTFIX);
@@ -1831,6 +1810,16 @@ impl<'a> Writer<'a> {
             };
         }
         let text = match name {
+            // frugl rounds the exact quotient of two integers, as `//` does.
+            "floor" => {
+                if let ExprKind::Binary(BinOp::Div, l, r) = &pos[0].kind
+                    && self.kind(l) == Kind::Whole
+                    && self.kind(r) == Kind::Whole
+                {
+                    return self.text(pos[0]);
+                }
+                format!("math.floor({})", self.expr(pos[0]))
+            }
             "max" | "min" if pos.get(1).is_some_and(|e| !self.is_keep(e)) => {
                 match (self.number(pos[0]), self.number(pos[1])) {
                     (Some(_), Some(_)) => {
@@ -1988,6 +1977,12 @@ impl<'a> Writer<'a> {
     /// Writes a line of code, wrapped if it is long. A comment that does not
     /// fit next to it goes above.
     fn line(&mut self, indent: usize, text: String, end: Option<String>) {
+        let mut brackets = 0;
+        scan(&text, |_, _, d| brackets = brackets.max(d));
+        // `wrap` can add one.
+        if brackets >= BRACKETS {
+            self.too_long(self.place);
+        }
         let pad = "    ".repeat(indent);
         let width = WIDTH.saturating_sub(pad.len());
         let lines = wrap(&text, width);
@@ -2124,6 +2119,14 @@ fn has_dim(f: &FnDecl, name: &str) -> bool {
 
 fn either(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
     [a[0] || b[0], a[1] || b[1]]
+}
+
+/// The brace that opens `b`.
+fn start_of(b: &Block) -> Span {
+    Span {
+        lo: b.span.lo,
+        hi: b.span.lo + 1,
+    }
 }
 
 /// Where the line of byte `at` starts.
