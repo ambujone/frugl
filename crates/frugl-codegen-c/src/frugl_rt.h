@@ -42,10 +42,10 @@
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread
- * per performance core on macOS and one per online CPU elsewhere. The
- * outer iterations are split into contiguous blocks, each block runs on
- * one thread and each iteration runs exactly as on one thread, so results
- * do not depend on the thread count.
+ * per performance core on macOS and one per CPU that the process may use
+ * elsewhere. The outer iterations are split into contiguous blocks, each
+ * block runs on one thread and each iteration runs exactly as on one thread,
+ * so results do not depend on the thread count.
  *
  * Indices and counts are ptrdiff_t, which has 64 bits on every 64-bit system.
  * long has only 32 on Windows.
@@ -81,6 +81,13 @@ __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char
 #endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#if !defined(__cplusplus)
+/* unistd.h leaves it out with -std=c99. */
+long syscall(long number, ...);
+#endif
 #endif
 #endif
 
@@ -606,9 +613,20 @@ typedef struct {
     pthread_t tid[FRUGL_MAX_THREADS];
 } frugl_pool;
 
-/* The CPUs that are online. */
+/* The CPUs that this process may run on. On Linux `taskset` or a container
+ * can leave it fewer than are online. */
 static inline long frugl_cpus(void)
 {
+#if defined(__linux__)
+    unsigned long set[1024 / sizeof(unsigned long)] = {0};
+    size_t i;
+    long n = 0;
+    if (syscall(SYS_sched_getaffinity, 0, sizeof set, set) > 0)
+        for (i = 0; i < sizeof set / sizeof set[0]; i++)
+            n += __builtin_popcountl(set[i]);
+    if (n > 0)
+        return n;
+#endif
 #if defined(_WIN32)
     return pthread_num_processors_np();
 #else
