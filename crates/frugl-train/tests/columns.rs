@@ -778,7 +778,9 @@ fn a_file_that_trains_does_not_test() {
         fill(&dir.join(file), &src, 6);
     }
     let m = frugl_front::compile(&src).unwrap();
-    let val = dir.join(".").join("val.safetensors");
+    // Rust compares `./a` and `a` as the same path but not this one.
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let val = dir.join("sub/../val.safetensors");
     let e = Trainer::new(&m, &dir, Some(&val)).err().unwrap();
     assert!(
         e.contains("the program trains on this file, so its rows test nothing"),
@@ -810,8 +812,11 @@ fn the_program_of_the_guide_trains() {
     }
     let t = trainer(&src, &dir);
     let mut vals = Vec::new();
-    t.run::<f32>(RunOptions::new(200, 0), |l| vals.extend(l.val))
-        .unwrap();
+    let log = |l: &frugl_train::Log| {
+        assert_eq!(l.tokens, 64, "the rows of a step");
+        vals.extend(l.val);
+    };
+    t.run::<f32>(RunOptions::new(200, 0), log).unwrap();
     assert!(vals[1] < vals[0], "{vals:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
