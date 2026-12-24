@@ -283,6 +283,14 @@ fn accumulated_batches_divide_by_a_constant_or_a_count() {
     // The same mean with the division inside of the sum.
     let share = of("* (batch.weight / sum(batch.weight)))").unwrap_err();
     assert_eq!(share, e);
+    for sum in [
+        "(sum(batch.weight) - 0.5)",
+        "sqrt(sum(batch.weight * batch.weight))",
+        "where(sum(batch.weight) > 0.0, sum(batch.weight), 1.0)",
+    ] {
+        let share = of(&format!("* (batch.weight / {sum}))"));
+        assert_eq!(share.unwrap_err(), e, "{sum}");
+    }
     of("* batch.weight) / max(sum((batch.weight != 0.0) as f32), 1.0)").unwrap();
     of("* batch.weight) / 4.0").unwrap();
     std::fs::remove_dir_all(&dir).unwrap();

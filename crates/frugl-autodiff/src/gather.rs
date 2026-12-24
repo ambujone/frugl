@@ -318,20 +318,16 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     Ok(Some(Targets { least, ..first }))
 }
 
-/// Whether `x` is a sum, also where a constant is added to it, or a mean.
+/// Whether `x` is a sum or computed from one, such as a mean or the root of a
+/// sum of squares.
 fn is_sum(g: &Graph, x: NodeId) -> bool {
     let node = g.node(x);
-    let is_const = |x: NodeId| matches!(g.node(x).op, Op::Const(_));
-    match (&node.op, &node.args[..]) {
-        (
-            Op::Reduce {
-                op: ReduceOp::Sum, ..
-            },
-            _,
-        ) => true,
-        (Op::Reshape | Op::Broadcast | Op::Cast, &[a]) => is_sum(g, a),
-        (Op::Binary(BinaryOp::Div | BinaryOp::Mul | BinaryOp::Add | BinaryOp::Max), &[a, b]) => {
-            is_const(b) && is_sum(g, a) || is_const(a) && is_sum(g, b)
+    match node.op {
+        Op::Reduce {
+            op: ReduceOp::Sum, ..
+        } => true,
+        Op::Reshape | Op::Broadcast | Op::Cast | Op::Unary(_) | Op::Binary(_) | Op::Where => {
+            node.args.iter().any(|&a| is_sum(g, a))
         }
         _ => false,
     }
