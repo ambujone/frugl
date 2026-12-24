@@ -562,8 +562,13 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
     if (cudaHostRegister(p - before, (bytes + before + 4095) / 4096 * 4096,
                          cudaHostRegisterDefault) == cudaSuccess)
         m->pinned = p - before;
-    else
+    else {
         cudaGetLastError();
+        fprintf(stderr,
+                "note: the system did not lock the %.2f GiB of weights in host memory in place, "
+                "so each step copies them slower than planned\n",
+                (double)bytes / (1 << 30));
+    }
 }
 
 /* Always: */
