@@ -6796,11 +6796,12 @@ fn others(config: &str, template: &str) -> Vec<Other> {
     let t = || template.to_string();
     // Petabytes of weights, more than any computer has memory for.
     let huge = config
-        .replace(r#""hidden_size": 32"#, r#""hidden_size": 65536"#)
+        .replace(r#""hidden_size": 32"#, r#""hidden_size": 1048576"#)
         .replace(
             r#""intermediate_size": 64"#,
             r#""intermediate_size": 4194304"#,
-        );
+        )
+        .replace(r#""vocab_size": 259"#, r#""vocab_size": 4294967296"#);
     vec![
         Other(
             "gguf",
