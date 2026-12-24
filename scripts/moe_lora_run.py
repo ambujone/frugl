@@ -9,8 +9,10 @@ small   wikimind-moe-3B-A0.9B learns to sort Banking77's questions to a bank
         its attention and every expert, each at two learning rates. The rate is picked
         by the loss on rows kept back. The score is on 500 questions of the
         test set. LoRA on the experts pays if it gets 15 more of them right
-        or more. `scripts/kaggle-cuda.sh moe` runs it. It stops after 22
-        minutes and trains for as long as leaves time for the score.
+        or more. The run fails if the loss before training is not near the one
+        transformers gives or if no question is right.
+        `scripts/kaggle-cuda.sh moe` runs it. It stops after 22 minutes and
+        trains for as long as leaves time for the score.
 30b     Qwen3-30B-A3B with LoRA of rank 4 on the attention and every expert,
         on one row of 1,024 tokens. Everything that can fail is tried before
         the download of 61 GB. The run stops at the first step that takes
@@ -52,6 +54,22 @@ SMALL = 22 * 60  # seconds that `small` takes at the most
 SLOW = 10  # seconds of a step that end the 30B run
 BUDGET = 22016  # MiB for the 30B step, 21.5 GiB
 STEPS = 20  # of the 30B run
+# The losses of the small model before training, as transformers gives them with
+# bf16 weights: on PROSE as the replies and on the rows kept back. A model that
+# knows nothing has ln(151936) = 11.9 on both. q4 weights moved them by up to
+# 0.4 on a CPU.
+UNTRAINED = {"plain English": 3.25, "the job": 8.35}
+NEAR = 0.8
+PROSE = [
+    "The capital of France is Paris, and the capital of Italy is Rome.",
+    "Water boils at one hundred degrees Celsius at sea level.",
+    "She opened the door and walked slowly into the dark room.",
+    "The company said on Monday that it would close two of its factories.",
+    "Plants use sunlight to turn water and carbon dioxide into sugar.",
+    "He put the book back on the shelf and went to bed.",
+    "The train leaves the station every morning at half past seven.",
+    "In the winter the days are short and the nights are long.",
+]
 START = time.time()
 
 
@@ -129,6 +147,11 @@ def small():
         f"{FRUGL} new {dir}/train.csv --job answers --text text --label category"
         f" --model wikimind/wikimind-moe-3B-A0.9B --context 64 -o {job}"
     )
+    # This base model never learned <|im_end|>. Its row in the frozen head is that
+    # of 296 other tokens, so no LoRA can teach it to end a reply. With the ids
+    # exchanged a reply ends with the token that ended its training texts.
+    ends = ['"<|endoftext|>"', '"<|im_end|>"', '"<|swap|>"']
+    edit(f"{job}/tokenizer.json", [(ends[0], ends[2]), (ends[1], ends[0]), (ends[2], ends[1])])
     # The programs differ in the targets and the rate only.
     ways = {"attention": "--lora 16", "experts": "--lora 4 --lora-targets all"}
     runs = [(way, rate) for way in ways for rate in ["1e-3", "3e-4"]]
@@ -136,7 +159,11 @@ def small():
         program = f"{job}/{way}-{rate}.frugl"
         sh(f"{FRUGL} new {job}/config.json -o {program} --chat --batch 8 --context 64 {ways[way]}")
         edit(program, [("lr = 1e-3", f"lr = {rate}"), ("on val batches 10;", "on val batches 25;")])
-    ms = {}
+    with open(f"{job}/val.jsonl") as f:
+        kept = f.read()
+    # The first runs score plain English, which a wrong model cannot guess.
+    write_chats(f"{job}/val.jsonl", [("Write a sentence.", text) for text in PROSE] * 25)
+    ms, english = {}, []
     began = time.time()
 
     def first(gpu):
@@ -144,12 +171,17 @@ def small():
             log = f"{job}/{way}.log"
             path = f"{job}/{way}-1e-3.frugl --tokenizer {job}/tokenizer.json --log {log}"
             train = f"{FRUGL} train {path} --backend cuda --weights q4 --steps 12 --sample 0"
-            if "12 steps in" in sh(train, gpu, check=False):
+            out = sh(train, gpu, check=False)
+            if "12 steps in" in out:
                 ms[way] = step_ms(log)
+                english.append(float(re.search(r"val ([\d.]+)", out)[1]))
 
     both(first, gpus)
     if len(ms) < len(ways):
         sys.exit("a first run failed")
+    untrained("plain English", english)
+    with open(f"{job}/val.jsonl", "w") as f:
+        f.write(kept)
     # Each of the four runs takes about as long to start as the first ones
     # did, and the scores need time too.
     turns = 2 if gpus > 1 else 4
@@ -165,7 +197,7 @@ def small():
             f"{job}/{way}-{rate}.frugl",
             [("eval      every 50 on", f"eval      every {steps} on")],
         )
-    losses = {}
+    losses, before = {}, []
 
     def train(gpu):
         for way, rate in runs[gpu :: min(gpus, 2)]:
@@ -179,9 +211,11 @@ def small():
             vals = re.findall(r"val ([\d.]+)", out)
             # The first is from before the training.
             if f"{steps} steps in" in out and len(vals) == 2:
+                before.append(float(vals[0]))
                 losses[way, rate] = float(vals[-1])
 
     both(train, gpus)
+    untrained("the job", before)
     with open(f"{dir}/test.csv") as f:
         rows = list(csv.DictReader(f))
     random.Random(0).shuffle(rows)
@@ -216,6 +250,17 @@ def small():
         print(f"RESULT {way} at {best[way][1]}: {right} questions right")
     if len(losses) < len(runs) or len(scores) < len(ways):
         sys.exit("a run failed")
+    for way, right in scores.items():
+        if right.startswith("0 "):
+            sys.exit(f"{way}: no question is right, so the scores compare nothing")
+
+
+def untrained(what, losses):
+    """Stops unless the losses before training are close to the reference."""
+    want = UNTRAINED[what]
+    print(f"RESULT untrained on {what}: loss {losses}, transformers {want}", flush=True)
+    if any(abs(loss - want) > NEAR for loss in losses):
+        sys.exit(f"the model is wrong before any training: its loss on {what} is not near {want}")
 
 
 def both(work, gpus):
