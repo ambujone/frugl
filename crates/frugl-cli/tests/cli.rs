@@ -624,8 +624,15 @@ fn the_packed_readme_links_to_packed_files() {
 /// one, with the smallest plan there.
 fn both_reasons(text: &str) {
     let (two, one) = text.split_once("\non one GPU: ").expect(text);
-    assert!(two.contains("does not fit on one GPU, "), "{text}");
-    assert!(two.contains("split over two GPUs"), "{text}");
+    assert!(
+        two.contains("the step fits neither on one GPU nor on two\n"),
+        "{text}"
+    );
+    assert!(
+        two.contains("\nsplit over two GPUs with ")
+            || two.contains("\na split over two GPUs needs "),
+        "{text}"
+    );
     let start = "training step does not fit: budget 100.00 KiB, smallest plan ";
     assert!(one.starts_with(start), "{text}");
     assert!(one.contains("\n  recomputing "), "{text}");

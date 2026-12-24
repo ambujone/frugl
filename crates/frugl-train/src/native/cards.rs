@@ -72,14 +72,13 @@ impl Trainer {
         let layers = self.layers();
         if layers < 2 {
             return Err(
-                "the step cannot be split over two GPUs, since the program has no \
-                 `for l in 0..L` loop with two layers or more"
-                    .into(),
+                "a split over two GPUs needs a `for l in 0..L` loop with two layers or more".into(),
             );
         }
         let (mut low, mut high) = (1, layers);
         let mut best: Option<(u16, [Fit; 2], [Vec<Held>; 2])> = None;
-        let mut failed = String::new();
+        // The smallest budget of the cuts that do not fit, and why.
+        let mut failed: Option<(u64, String)> = None;
         // What a split costs: the work that is done twice, then memory.
         let cost = |fits: &[Fit; 2]| {
             let [a, b] = fits;
@@ -100,14 +99,24 @@ impl Trainer {
                 };
                 [plan(0), plan(1)].map(joined)
             });
+            // What each card needs at least, if it does not fit.
+            let mut least = [0; 2];
             for (card, fit) in fits.iter().enumerate() {
-                if let Err(e) = fit {
-                    let on = layers_on(card, at, layers);
-                    failed = format!("split over two GPUs with {on} on GPU {card}: {e}");
-                    if !matches!(e, FitError::TooBig { .. }) {
-                        return Err(failed);
-                    }
+                match fit {
+                    Err(FitError::TooBig { best, .. }) => least[card] = best.total_bytes(),
+                    Err(e) => return Err(format!("split over two GPUs: {e}")),
+                    Ok(_) => {}
                 }
+            }
+            let card = usize::from(least[1] > least[0]);
+            if let Err(e) = &fits[card]
+                && failed.as_ref().is_none_or(|(b, _)| least[card] < *b)
+            {
+                let on = layers_on(card, at, layers);
+                failed = Some((
+                    least[card],
+                    format!("split over two GPUs with {on} on GPU {card}: {e}"),
+                ));
             }
             match fits {
                 [Ok(a), Ok(b)] => {
@@ -122,12 +131,12 @@ impl Trainer {
                         false => low = at + 1,
                     }
                 }
-                [Err(_), Ok(_)] => high = at,
-                [Ok(_), Err(_)] => low = at + 1,
-                [Err(_), Err(_)] => break,
+                // The card that needs more gets fewer layers.
+                _ if card == 0 => high = at,
+                _ => low = at + 1,
             }
         }
-        let (at, fits, held) = best.ok_or(failed)?;
+        let (at, fits, held) = best.ok_or_else(|| failed.map_or(String::new(), |(_, e)| e))?;
         self.fitted = Some(target);
         let steps = [0, 1].map(|card| fits[card].graph.clone());
         self.split = Some(Split { at, steps, held });

@@ -249,7 +249,7 @@ pub fn on_two(
         (Ok(fits), _) => Box::new(fits),
         (Err(e), Err(one)) => {
             return Err(format!(
-                "{at}: the step does not fit on one GPU, {e}\non one GPU: {one}"
+                "{at}: the step fits neither on one GPU nor on two\n{e}\non one GPU: {one}"
             ));
         }
         (Err(_), Ok(copy)) => {
