@@ -33,6 +33,7 @@ use crate::nvrtc::Nvrtc;
 use crate::own;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
+use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
@@ -790,22 +791,24 @@ impl Trainer {
     /// go after the step's params and optimizer state, as
     /// [`Trainer::plan_run`] plans them. A model that samples
     /// [`Trainer::one_row`] uses the models of one row that every step has.
-    /// Fails for a model without a KV cache.
+    /// With several replies to each prompt in `rows`, the models read each
+    /// prompt once. Fails for a model without a KV cache.
     pub fn build_with_rows(
         &self,
         opts: &COptions,
         device: Device,
-        rows: usize,
+        rows: impl Into<Replies>,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
-        self.build_step(opts, device, (!self.one_row()).then_some(rows), compiling)
+        let rows = (!self.one_row()).then(|| rows.into());
+        self.build_step(opts, device, rows, compiling)
     }
 
     fn build_step(
         &self,
         opts: &COptions,
         device: Device,
-        rows: Option<usize>,
+        rows: Option<Replies>,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
         if let (Device::Metal, Some(o)) = (device, &self.typed) {
@@ -974,7 +977,7 @@ impl Trainer {
     pub fn plan_run(
         &self,
         fit: &frugl_plan::Fit,
-        rows: Option<usize>,
+        rows: Option<Replies>,
         text: bool,
     ) -> Result<RunPlan, String> {
         match self.batch_of(fit)? {
@@ -998,7 +1001,7 @@ impl Trainer {
         &self,
         fit: &frugl_plan::Fit,
         (step, at): (&KernelProgram, &Layout),
-        rows: Option<usize>,
+        rows: Option<Replies>,
         text: bool,
     ) -> Result<RunPlan, String> {
         let writes = text && !self.no_text;
@@ -1052,7 +1055,7 @@ impl Trainer {
         fit.outside = 0;
         let grpo = self.grpo.is_some();
         let step = (&fit.program, &fit.plan.layout);
-        let run = self.run_beside(&fit, step, grpo.then_some(1), grpo)?;
+        let run = self.run_beside(&fit, step, grpo.then_some(1.into()), grpo)?;
         let least = run.eval_bytes.max(run.text_bytes).max(run.rows_bytes);
         Ok((least, run.outside))
     }
@@ -1083,7 +1086,7 @@ impl Trainer {
         &self,
         (graph, step, at): (&Graph, &KernelProgram, &Layout),
         target: Target,
-        rows: Option<usize>,
+        rows: Option<Replies>,
         text: bool,
     ) -> Result<Models, String> {
         let steps = target;
@@ -1174,10 +1177,10 @@ impl Trainer {
         &self,
         step: &KernelProgram,
         at: &Layout,
-        rows: usize,
+        rows: Replies,
         target: Target,
     ) -> Result<(Kv, [Planned; 2]), String> {
-        let kv = match (&self.kv, rows) {
+        let kv = match (&self.kv, rows.rows()) {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
@@ -2061,15 +2064,22 @@ impl<'a> RowModels<'a> {
     /// Runs the models on what each row is fed and gives the logits of
     /// each row's next token, one row after another. The short prefill
     /// reads the windows when no row reads more tokens than it does at
-    /// once.
+    /// once. A prefill with one row for all replies to a prompt reads the
+    /// window of the first, which has to be that of the others.
     pub fn logits(&mut self, feeds: Feeds) -> Result<Vec<f64>, String> {
+        let mut each = 1;
         let k = match feeds {
             Feeds::Windows(w) => {
+                each = self.rows() / self.kv.prefill.inputs[0].ty.shape[0];
+                if w.chunks(each).any(|w| w.iter().any(|x| *x != w[0])) {
+                    return Err("internal error: the replies have different prompts".into());
+                }
+                let w: Vec<_> = w.iter().step_by(each).copied().collect();
                 let most = w.iter().map(|(w, from)| w.len() - from).max().unwrap_or(0);
                 let widths = self.widths();
                 let width = widths.of(most);
                 let k = if widths.short == Some(width) { 2 } else { 0 };
-                for (idx, pos) in row_chunks(width, w) {
+                for (idx, pos) in row_chunks(width, &w) {
                     self.models[k].0.run_tokens(&idx, &pos, 0, None, &[])?;
                 }
                 k
@@ -2082,7 +2092,14 @@ impl<'a> RowModels<'a> {
             }
         };
         let (m, out) = &self.models[k];
-        Ok(m.output_data(*out).iter().map(|&v| v as f64).collect())
+        let out = m.output_data(*out);
+        let mut all = Vec::with_capacity(out.len() * each);
+        for row in out.chunks(out.len() / (self.rows() / each)) {
+            for _ in 0..each {
+                all.extend(row.iter().map(|&v| v as f64));
+            }
+        }
+        Ok(all)
     }
 }
 

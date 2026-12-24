@@ -1,6 +1,6 @@
-//! GRPO runs whose groups of replies train in the shortest step that holds
-//! them. They draw the replies and make the params of a run that pads them
-//! to `T`.
+//! GRPO runs whose groups of replies share the work on their prompt and
+//! train in the shortest step that holds them. They draw the replies and
+//! make the params of a run that does neither.
 #![cfg(unix)]
 
 #[path = "common/chatml.rs"]
@@ -11,7 +11,8 @@ mod tools;
 use chatml::tokenizer_json;
 use frugl_front::Module;
 use frugl_train::{
-    COptions, Log, NewOptions, Run, RunOptions, Template, Tokenizer, Trainer, Tune, hf_program,
+    COptions, Log, NewOptions, Replies, Run, RunOptions, Template, Tokenizer, Trainer, Tune,
+    hf_program,
 };
 use std::path::PathBuf;
 use tools::have_cc;
@@ -103,8 +104,9 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
     assert_eq!(x.env.params, y.env.params);
     assert_eq!(x.env.states, y.env.states);
 
-    // The C run has the bits of the interpreter for any number of replies at
-    // once.
+    // The C run reads each prompt once for its group and has the bits of
+    // the interpreter, which reads it for each reply, for any number of
+    // replies at once.
     if !have_cc() {
         eprintln!("skipped the C step, no `cc` found");
         return;
@@ -113,14 +115,15 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
         portable_gemm: true,
         ..COptions::default()
     };
-    for replies in [12, 8, 2] {
+    let of = |prompts, each| Replies { prompts, each };
+    for replies in [of(3, 4), of(2, 4), of(1, 4), of(1, 2), of(1, 1)] {
         let c = (short.build_with_rows(&opts, frugl_train::Device::Cpu, replies, || {})).unwrap();
         let mut got = Vec::new();
         let run = short.run_c(&c, RunOptions::new(5, 3), |l| got.push(l.clone()));
         let run = run.unwrap();
-        assert_eq!(got, logs, "{replies}");
-        assert_eq!(run.env.params, x.env.params, "{replies}");
-        assert_eq!(run.env.states, x.env.states, "{replies}");
+        assert_eq!(got, logs, "{replies:?}");
+        assert_eq!(run.env.params, x.env.params, "{replies:?}");
+        assert_eq!(run.env.states, x.env.states, "{replies:?}");
     }
     for dir in [a, b] {
         std::fs::remove_dir_all(dir).unwrap();

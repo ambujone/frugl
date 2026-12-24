@@ -8,7 +8,7 @@ use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
 use frugl_train::{
-    Device, Lora, NewOptions, RunPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
+    Device, Lora, NewOptions, Replies, RunPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
     prefill_chunk,
 };
 use std::borrow::Cow;
@@ -145,11 +145,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                         )
                     };
                     let most = match trainer.one_row() {
-                        true => 1,
-                        false => PROMPTS * user.batch,
+                        true => Replies::from(1),
+                        false => Replies {
+                            prompts: PROMPTS,
+                            each: user.batch,
+                        },
                     };
-                    let (n, p) = rows(limit, most, plan)?.map_err(one)?;
-                    Some(((n, p), most))
+                    let (r, p) = rows(limit, most, plan)?.map_err(one)?;
+                    Some(((r.rows(), p), most.rows()))
                 }
                 _ => None,
             };
@@ -348,31 +351,44 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     Err(s)
 }
 
-/// The most rows, up to `most`, that a GRPO run samples at once in the arena
+/// The most replies, up to `most`, that a GRPO run draws at once in the arena
 /// of its training step, with the plan of the run: the most that fit in
-/// `limit`, or without one all of them. `plan` plans the run for a number of
-/// rows. If even one row does not fit, the plan with one row.
+/// `limit`, or without one all of them. Those are the replies to fewer
+/// prompts, or to one prompt a part that divides them, so that all rows of a
+/// draw share their prompts. `plan` plans the run for a number of replies. If
+/// even one reply does not fit, the plan with one.
 pub fn rows(
     limit: Option<u64>,
-    most: usize,
-    plan: impl Fn(usize) -> Result<RunPlan, String>,
-) -> Result<Result<(usize, RunPlan), RunPlan>, String> {
+    most: Replies,
+    plan: impl Fn(Replies) -> Result<RunPlan, String>,
+) -> Result<Result<(Replies, RunPlan), RunPlan>, String> {
     let fits = |p: &RunPlan| limit.is_none_or(|b| p.total_bytes() <= b);
     let all = plan(most)?;
     if fits(&all) {
         return Ok(Ok((most, all)));
     }
-    let one = plan(1)?;
+    // The draws in the order of their rows: parts of a group, then groups.
+    let each = most.each;
+    let parts: Vec<_> = (1..each).filter(|&n| each.is_multiple_of(n)).collect();
+    let draw = |i: usize| match parts.get(i) {
+        Some(&each) => Replies { prompts: 1, each },
+        None => Replies {
+            prompts: i - parts.len() + 1,
+            each,
+        },
+    };
+    let one = plan(draw(0))?;
     if !fits(&one) {
         return Ok(Err(one));
     }
-    // The memory grows with the rows, so the rows that fit are the first.
-    let (mut found, mut over) = ((1, one), most);
-    while found.0 + 1 < over {
-        let mid = (found.0 + over) / 2;
-        let p = plan(mid)?;
+    // The memory grows with the rows, so the draws that fit are the first.
+    let (mut found, mut low) = ((draw(0), one), 0);
+    let mut over = parts.len() + most.prompts - 1;
+    while low + 1 < over {
+        let mid = (low + over) / 2;
+        let p = plan(draw(mid))?;
         match fits(&p) {
-            true => found = (mid, p),
+            true => (found, low) = ((draw(mid), p), mid),
             false => over = mid,
         }
     }
@@ -849,28 +865,49 @@ mod tests {
         Ok((1000 + t + w * t / 256) as u64)
     }
 
-    /// GRPO samples the most rows that fit in the budget, up to 4 groups:
-    /// here each row takes 10 bytes, after 100 bytes of params and beside
-    /// a step that works in 5.
+    /// GRPO draws the most groups that fit in the budget, up to 4, or a part
+    /// that divides one: here each row takes 10 bytes, after 100 bytes of
+    /// params and beside a step that works in 5.
     #[test]
     fn grpo_samples_the_most_rows_that_fit() {
-        let plan = |r: usize| {
+        let plan = |r: Replies| {
             Ok(RunPlan {
                 persistent_bytes: 100,
                 step_bytes: 5,
                 eval_bytes: 3,
                 text_bytes: 4,
-                rows_bytes: 10 * r as u64,
+                rows_bytes: 10 * r.rows() as u64,
                 outside: 0,
             })
         };
-        let most = |limit| rows(limit, 32, plan).unwrap().map(|r| r.0);
-        assert_eq!(most(None), Ok(32));
-        assert_eq!(most(Some(1000)), Ok(32));
-        assert_eq!(most(Some(100 + 10 * 20)), Ok(20));
-        assert_eq!(most(Some(100 + 10 * 20 + 9)), Ok(20));
-        assert_eq!(most(Some(110)), Ok(1));
+        let all = Replies {
+            prompts: 4,
+            each: 8,
+        };
+        let most = |limit| {
+            let found = rows(limit, all, plan).unwrap();
+            found.map(|(r, p)| {
+                assert_eq!(p.rows_bytes, 10 * r.rows() as u64);
+                (r.prompts, r.each)
+            })
+        };
+        assert_eq!(most(None), Ok((4, 8)));
+        for (fit, want) in [
+            (90, (4, 8)),
+            (32, (4, 8)),
+            (31, (3, 8)),
+            (16, (2, 8)),
+            (15, (1, 8)),
+            (7, (1, 4)),
+            (3, (1, 2)),
+            (1, (1, 1)),
+        ] {
+            assert_eq!(most(Some(100 + 10 * fit + 9)), Ok(want), "{fit} rows");
+        }
         assert_eq!(most(Some(109)).map_err(|p| p.total_bytes()), Err(110));
+        // One prompt with one reply is all that there is.
+        let one = rows(Some(109), 1.into(), plan).unwrap();
+        assert_eq!(one.map_err(|p| p.total_bytes()), Err(110));
     }
 
     fn fit(contexts: &[usize], limit: u64) -> Option<(usize, usize)> {

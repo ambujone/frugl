@@ -10,8 +10,8 @@ use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, Draw, Feed, Feeds, Kv, NewOptions, Rng, RunOptions, Sampled, Sampling,
-    Saved, SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
+    Batch, COptions, Device, Draw, Feed, Feeds, Kv, NewOptions, Replies, Rng, RunOptions, Sampled,
+    Sampling, Saved, SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal, largest};
 
@@ -1493,6 +1493,27 @@ fn caches_write_only_the_slots_they_read() {
     }
 }
 
+/// Prefills that several replies share write the cache of every reply in
+/// place, only the slots of the prompt's tokens.
+#[test]
+fn shared_prefills_write_the_cache_of_every_reply() {
+    let replies = Replies {
+        prompts: 2,
+        each: 3,
+    };
+    for t in [tiny(), llama_concat(), qwen2()] {
+        let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
+        for cache in [DType::F32, DType::F16] {
+            let kv = Kv::new(&t.fwd, logits.unwrap().node, 3, cache).unwrap();
+            let shared = kv.rows(replies).unwrap();
+            assert_eq!(shared.prefill.inputs[0].ty.shape[0], 2);
+            assert_eq!(shared.step.inputs[0].ty.shape[0], 6);
+            assert_eq!(shared.prefill.states, shared.step.states);
+            writes_slots_in_place(&shared.prefill, t.shape[1], kv.chunk);
+        }
+    }
+}
+
 /// The prefill multiplies by each weight once, on its chunk or at `pos`,
 /// and so computes each attention once, as the step does.
 #[test]
@@ -1869,11 +1890,41 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
             }
         }
     }
+    // Several replies to each prompt, whose prefill reads it once.
+    for t in [tiny(), chunked(qwen2(), 2), gemma3()] {
+        let env = Env::<f32>::new(&t.step, 1);
+        let params = t.checkpoint(env.clone(), 0).unwrap().params;
+        let s: Vec<TokenSampling> = (token_samplings(&t).into_iter())
+            .flat_map(|s| (0..3).map(move |i| (i, s.clone())))
+            .map(|(i, s)| TokenSampling {
+                seed: s.seed + 100 * i,
+                ..s
+            })
+            .collect();
+        let replies = Replies {
+            prompts: 2,
+            each: 3,
+        };
+        for &device in &devices {
+            let sampler = t.build_row_sampler(&opts, device, Weights::F32, 6, || {});
+            let mut want = Vec::new();
+            let each = |g| collect(&mut want, g);
+            t.sample_tokens_from(&sampler.unwrap(), params.clone(), 0, &s, each)
+                .unwrap();
+            let c = t.build_with_rows(&opts, device, replies, || {}).unwrap();
+            let mut got = Vec::new();
+            t.sample_tokens_c(&c, &env, &s, |g| collect(&mut got, g))
+                .unwrap();
+            assert_eq!(got, want, "{device:?}");
+            let e = t.sample_tokens_c(&c, &env, &s[1..], |_| Ok(()));
+            assert!(e.unwrap_err().contains("different prompts"));
+        }
+    }
     let mut t = tiny();
     let fit = t.fit(None).unwrap();
     let (one, many) = (
-        t.plan_run(&fit, Some(1), true),
-        t.plan_run(&fit, Some(128), true),
+        t.plan_run(&fit, Some(1.into()), true),
+        t.plan_run(&fit, Some(128.into()), true),
     );
     let (one, many) = (one.unwrap(), many.unwrap());
     assert_eq!(

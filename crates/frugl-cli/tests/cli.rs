@@ -4918,7 +4918,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         text,
         format!(
             "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 864.66 MiB\n  \
-             samples 32 rows at once: 262.53 MiB for their caches and working memory, inside \
+             samples 32 rows at once: 74.82 MiB for their caches and working memory, inside \
              the step's working memory\n"
         )
     );
@@ -4946,7 +4946,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         "{text}"
     );
     assert!(
-        text.ends_with("\n  samples 8 rows at once: 65.63 MiB for their caches and working memory, inside the step's working memory\n"),
+        text.ends_with("\n  samples 8 rows at once: 38.82 MiB for their caches and working memory, inside the step's working memory\n"),
         "{text}"
     );
 
