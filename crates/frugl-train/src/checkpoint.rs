@@ -683,6 +683,15 @@ const MAGIC: &str = "frugl checkpoint 1";
 /// raw arena and are not checkpoints.
 const C_MAGIC: &[u8] = b"FRUGLP01";
 
+/// The step of the checkpoint at `path`, if it is one.
+pub fn saved_step(path: &Path) -> Option<u64> {
+    let mut lines = BufReader::new(std::fs::File::open(path).ok()?.take(64)).lines();
+    let first = lines.next()?.ok()?;
+    let step = lines.next()?.ok()?;
+    let step = step.strip_prefix("step ").filter(|_| first == MAGIC)?;
+    step.parse().ok()
+}
+
 /// Whether a file that starts with the 9 bytes `head` holds a model.
 pub(crate) fn is_model(head: &[u8]) -> bool {
     MAGIC.as_bytes().starts_with(head)

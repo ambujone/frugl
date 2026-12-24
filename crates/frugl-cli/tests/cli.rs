@@ -3932,6 +3932,16 @@ fn train_with_a_reward_runs_grpo() {
             .collect();
         (text, steps)
     };
+    // Saves on the way change nothing.
+    let ck = path("grpo.ck");
+    let model = |more: &[&str]| {
+        let args = [&["--f32", "--save", &ck], more].concat();
+        let (_, steps) = train("grpo.frugl", &args);
+        (steps[..2].to_vec(), std::fs::read(&ck).unwrap())
+    };
+    let often = ["--save-every", "0.000001"];
+    assert!(model(&[]) == model(&often));
+
     let (text, interp) = train("grpo.frugl", &["--backend", "interp"]);
     assert!(
         text.contains(", 2 prompts, 2 replies to each, batch 2x64, 2 batches for each step"),
@@ -4285,7 +4295,8 @@ fn a_reward_that_fails_keeps_the_steps_before() {
     assert_eq!(code, Some(1), "{e}");
     let want = format!(
         "Step 2 is saved in {last}. To go on from there: frugl train {prog} --tokenizer \
-         {tokenizer} --prompt --steps --save {ck} --save {last} --load {last} --steps 3\n"
+         {tokenizer} --prompt --steps --log {log}-2 --save {ck} --save {last} --load {last} \
+         --steps 3\n"
     );
     assert!(e.ends_with(&want), "{e}");
     // The command holds in the directory of the run.

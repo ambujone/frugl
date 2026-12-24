@@ -15,7 +15,11 @@ use tools::have_cc;
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
+const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
+
+/// Saves after every step, or as often as the time of a save allows.
+const OFTEN: [&str; 2] = ["--save-every", "0.000001"];
 
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
@@ -88,6 +92,18 @@ fn bad(dir: &Path, args: &[&str]) -> String {
     text(&out.stderr)
 }
 
+/// What `frugl status` prints.
+fn status(dir: &Path, save: &str) -> String {
+    text(&frugl(dir, &["status", save]).stdout)
+}
+
+/// The command after `label` in `out`, without `frugl`.
+fn command_after<'a>(out: &'a str, label: &str) -> Vec<&'a str> {
+    let (_, rest) = out.split_once(label).expect(out);
+    let (_, args) = rest.split_once(": frugl ").expect(out);
+    args.lines().next().unwrap().split(' ').collect()
+}
+
 /// Starts a run and waits until it prints a line with `sign`. The rest of
 /// what it prints comes from the reader.
 fn start(dir: &Path, args: &[&str], sign: &str) -> (Child, BufReader<ChildStdout>) {
@@ -146,6 +162,18 @@ fn a_broken_model_is_never_saved() {
             assert!(run("b.ck").contains("Nothing was saved to b.ck."));
             assert!(!dir.join("b.ck").exists());
         }
+        // A save on the way is the last good model.
+        breaks(&dir, "late.frugl", 9);
+        let args = ["train", "late.frugl", "--steps", "20", "--save", "c.ck"];
+        let err = bad(&dir, &[&args[..], &OFTEN, backend].concat());
+        let step = number(&err, " c.ck has step ");
+        assert!((1..9).contains(&step), "{err}");
+        let out = status(&dir, "c.ck");
+        assert!(out.contains(&format!(" c.ck has step {step}.")), "{out}");
+        let on = format!("after a fix go on from step {step}: frugl train late.frugl ");
+        assert!(out.contains(&on), "{out}");
+        good(&dir, &train("tiny.frugl", "1", &["--load", "c.ck"]));
+        std::fs::remove_file(dir.join("c.ck")).unwrap();
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -208,18 +236,177 @@ fn a_run_saves_when_it_is_told_to_end() {
         out.read_to_string(&mut rest).unwrap();
         let ended = child.wait_with_output().unwrap();
         assert!(ended.status.success(), "{sig}: {ended:?}");
-        let step = number(&rest, "saved step ").to_string();
+        let step = number(&rest, "saved step ");
+        let on = format!(
+            "go on: frugl train tiny.frugl --f32 --sample 0 --save a.ck --load a.ck --steps {}\n",
+            1_000_000 - step
+        );
+        assert!(rest.contains(&on), "{rest}");
+        assert!(status(&dir, "a.ck").contains(&on));
+        let step = step.to_string();
         good(&dir, &train("tiny.frugl", &step, &["--save", "whole.ck"]));
         let read = |name| std::fs::read(dir.join(name)).unwrap();
         assert!(read("a.ck") == read("whole.ck"));
         std::fs::remove_file(dir.join("a.ck")).unwrap();
     }
     // The run sees that nobody reads its output at the next line it prints.
-    let args = train("tiny.frugl", "400", &["--save", "a.ck"]);
-    let (mut child, out) = start(&dir, &args, "   1  ");
+    let (mut child, out) = start(&dir, &[&args[..], &OFTEN].concat(), "   1  ");
     drop(out);
     drop(child.stderr.take());
     assert!(child.wait().unwrap().success());
     good(&dir, &train("tiny.frugl", "1", &["--load", "a.ck"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn losses(output: &str) -> Vec<&str> {
+    let lines = output.lines().skip_while(|l| !l.starts_with("step  loss"));
+    let losses = lines.take_while(|l| !l.contains(" steps in "));
+    losses.filter(|l| !l.starts_with("saved ")).collect()
+}
+
+/// A run that saves on its way trains as one that saves only at its end.
+#[test]
+fn saves_on_the_way_change_nothing() {
+    let dir = folder("same");
+    for backend in backends() {
+        for name in ["a.ck", "a.safetensors"] {
+            let run = |more: &[&str]| {
+                let args = ["train", "tiny.frugl", "--steps", "9", "--save", name];
+                let out = good(&dir, &[&args[..], backend, more].concat());
+                (out, std::fs::read(dir.join(name)).unwrap())
+            };
+            let (whole, want) = run(&[]);
+            let (often, got) = run(&OFTEN);
+            assert!(often.contains(" and saves again as it goes on"), "{often}");
+            assert!(!whole.contains(" and saves again as it goes on"), "{whole}");
+            assert_eq!(losses(&whole), losses(&often));
+            assert!(want == got, "{name} with {backend:?}");
+        }
+    }
+    let err = bad(&dir, &train("tiny.frugl", "2", &["--save-every", "5"]));
+    assert_eq!(err, "error: --save-every needs --save FILE\n");
+    for wrong in ["0", "-1", "x", "inf", "nan"] {
+        let more = ["--save", "a.ck", "--save-every", wrong];
+        let err = bad(&dir, &train("tiny.frugl", "2", &more));
+        assert!(err.contains("needs a number of minutes"), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `kill -9` at any time, also in the middle of a save, leaves a save that
+/// loads. The command of `frugl status` goes on from it and ends with the
+/// model of a run that nothing ended.
+#[test]
+fn a_killed_run_goes_on_from_its_last_save() {
+    let dir = folder("killed");
+    let whole = |name| train("tiny.frugl", "30", &["--save", name, "--log", "a.log"]);
+    good(&dir, &whole("whole.ck"));
+    let whole_ck = std::fs::read(dir.join("whole.ck")).unwrap();
+    let mut killed = 0;
+    // Two of the runs are killed while they write the next save.
+    for (wait, half) in [(0, false), (7, true), (19, false), (0, true)] {
+        let args = [&whole("a.ck")[..], &OFTEN].concat();
+        let (mut child, _) = start(&dir, &args, "saved step");
+        std::thread::sleep(Duration::from_millis(wait));
+        let tmp = dir.join(format!("a.ck.tmp-{}", child.id()));
+        while half && !tmp.exists() && child.try_wait().unwrap().is_none() {}
+        send(&child, SIGKILL);
+        // The run may have come to its end.
+        if child.wait().unwrap().success() {
+            continue;
+        }
+        let out = status(&dir, "a.ck");
+        assert!(out.starts_with("died: "), "{out}");
+        if out.contains("that was its last step, so the model is trained") {
+            continue;
+        }
+        killed += 1;
+        let log = std::fs::read(dir.join("a.log")).unwrap();
+        // The page for coding agents names the same words.
+        let page = include_str!("../../../docs/skills/frugl/SKILL.md");
+        let died = page.lines().find(|l| l.starts_with("| `died`")).unwrap();
+        assert!(died.contains("`go on from step`"), "{died}");
+        let again = command_after(&out, "\ngo on from step ");
+        assert!(again.contains(&"a-2.log"), "{out}");
+        good(&dir, &again);
+        assert!(std::fs::read(dir.join("a.ck")).unwrap() == whole_ck);
+        assert!(std::fs::read(dir.join("a.log")).unwrap() == log);
+        std::fs::remove_file(dir.join("a-2.log")).unwrap();
+        std::fs::remove_file(dir.join("a.ck")).unwrap();
+    }
+    assert!(killed > 0);
+    // What a killed run left of a save goes away and other files stay.
+    for name in ["a.ck.tmp-12", "a.ck.tmp-x", "b.ck.tmp-12"] {
+        std::fs::write(dir.join(name), "half").unwrap();
+    }
+    good(&dir, &train("tiny.frugl", "1", &["--save", "a.ck"]));
+    let there = |name: &str| dir.join(name).exists();
+    assert!(!there("a.ck.tmp-12") && there("a.ck.tmp-x") && there("b.ck.tmp-12"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The model of another run in the file is still there after a run that did
+/// not come to its end. One that did replaces it, as does one that goes on
+/// from it.
+#[test]
+fn an_older_model_is_put_aside() {
+    let dir = folder("older");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let there = |name: &str| dir.join(name).exists();
+    good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
+    let old = read("a.ck");
+    let on = [&["--save", "a.ck", "--load", "./a.ck"], &OFTEN[..]].concat();
+    good(&dir, &train("tiny.frugl", "4", &on));
+    good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
+    assert!(read("a.ck") == old && !there("a-2.ck"));
+
+    // Killed before its first save. The model in the file is not its own.
+    let long = |file| train("tiny.frugl", "1000000", &["--save", file]);
+    let (mut child, _) = start(&dir, &long("a.ck"), "   1  ");
+    send(&child, SIGKILL);
+    child.wait().unwrap();
+    let out = status(&dir, "a.ck");
+    assert!(read("a.ck") == old && out.contains("It did not save a.ck."));
+    assert!(out.contains("\nrun it again: frugl train "), "{out}");
+
+    // Another run has the name `a-2.ck` and did not save yet.
+    let (mut other, _) = start(&dir, &long("a-2.ck"), "   1  ");
+    let (mut child, _) = start(&dir, &[&long("a.ck")[..], &OFTEN].concat(), "saved step");
+    for child in [&mut child, &mut other] {
+        send(child, SIGKILL);
+        child.wait().unwrap();
+    }
+    assert!(!there("a-2.ck") && read("a-3.ck") == old && read("a.ck") != old);
+    assert!(status(&dir, "a.ck").contains("\ngo on from step "));
+
+    let (child, mut out) = start(&dir, &long("a-3.ck"), "   1  ");
+    send(&child, SIGINT);
+    out.read_to_string(&mut String::new()).unwrap();
+    let ended = child.wait_with_output().unwrap();
+    let note = "note: the model that was in a-3.ck is now in a-3-2.ck\n";
+    assert!(text(&ended.stderr).contains(note), "{ended:?}");
+    assert!(read("a-3.ck") != old && read("a-3-2.ck") == old);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run that saves through a symbolic link keeps the older model that the
+/// link leads to and cleans up next to that file.
+#[test]
+fn an_older_model_behind_a_link_is_put_aside() {
+    let dir = folder("linked");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    std::fs::create_dir(dir.join("disk")).unwrap();
+    std::os::unix::fs::symlink("disk/m.ck", dir.join("a.ck")).unwrap();
+    good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
+    let old = read("disk/m.ck");
+    std::fs::write(dir.join("disk/m.ck.tmp-12"), "half").unwrap();
+    let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+    let (mut child, _) = start(&dir, &[&args[..], &OFTEN].concat(), "saved step");
+    send(&child, SIGKILL);
+    child.wait().unwrap();
+    assert!(read("disk/m-2.ck") == old && read("disk/m.ck") != old);
+    assert!(dir.join("a.ck").is_symlink() && !dir.join("a-2.ck").exists());
+    assert!(!dir.join("disk/m.ck.tmp-12").exists());
+    assert!(status(&dir, "a.ck").contains("\ngo on from step "));
     std::fs::remove_dir_all(&dir).unwrap();
 }
