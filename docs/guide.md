@@ -2097,6 +2097,11 @@ replies, including the token that ends each reply, and 0 for the rest:
 the system and user messages, the template's own tokens and the padding.
 So the model learns to answer, not to write the questions.
 
+Start from an instruct model, such as Qwen/Qwen3-0.6B. A base model such as
+Qwen/Qwen3-0.6B-Base may never have learned the token that ends a reply.
+LoRA cannot teach it that token and `frugl train` says so before the first
+step.
+
 Each conversation is used once before any comes again. Then the next pass has
 a new random order. If the last few do not fill a batch, others of the same
 pass fill it.
