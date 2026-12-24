@@ -6356,7 +6356,15 @@ fn chat_answers_what_a_fine_tune_taught() {
         ),
         (
             vec!["fit", &prog],
-            format!("is a program. This prints the memory that it needs:\n  frugl plan {prog}"),
+            // A path is in quotes on Windows, where it has a backslash.
+            format!(
+                "is a program. This prints the memory that it needs:\n  frugl plan {}",
+                if cfg!(windows) {
+                    format!("'{prog}'")
+                } else {
+                    prog.clone()
+                }
+            ),
         ),
         (
             vec!["chat", &prog, "--tokenizer", &tk],
