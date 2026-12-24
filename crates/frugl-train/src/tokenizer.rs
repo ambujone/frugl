@@ -835,14 +835,26 @@ impl Tokenizer {
     }
 
     /// `text` with a space after the first character of each special token
-    /// in it, such as `< |im_end|>`, so that all of it is read as text.
-    pub fn plain(&self, text: &str) -> String {
+    /// in it, such as `< |im_end|>`, so that all of it is read as text. The
+    /// tokens `control` count as special too. Other text stays as it is.
+    pub(crate) fn plain(&self, text: &str, control: &[&str]) -> String {
         let Some(bpe) = &self.bpe else {
             return text.to_string();
         };
-        let special = |added: &Added, rest: &str| {
-            (added.at(rest)).is_some_and(|(_, id)| bpe.special_ids.contains(&id))
+        let control: Vec<u32> = control.iter().filter_map(|c| self.added(c)).collect();
+        let special = |id: &u32| self.is_special(*id) || control.contains(id);
+        // Most text has none, which one pass over it shows. A template may
+        // write a space before the text.
+        let none = |text: &str| {
+            let mut added = Vec::new();
+            let done = for_pieces(bpe, text, &mut added, |_, _, _| Ok(()));
+            done.is_ok() && !added.iter().any(special)
         };
+        if none(text) && none(&format!(" {text}")) {
+            return text.to_string();
+        }
+        let special =
+            |added: &Added, rest: &str| (added.at(rest)).is_some_and(|(_, id)| special(&id));
         // A normalized token matches the normalized text. With Llama 2's
         // normalizer `</s>` is `▁</s>` there, so the start of the rest that
         // can hold a token is normalized too. A character of n bytes is
@@ -3334,7 +3346,7 @@ mod tests {
         for form in ["llama2", "normalized", "metaspace", "split", "unk"] {
             let tk = llama2(&golden, form);
             for text in ["</s>", "hi </s> there", "hi</s><s>", "  </s>", "a <s></s>"] {
-                let tokens = tk.encoder().encode(&tk.plain(text)).unwrap();
+                let tokens = tk.encoder().encode(&tk.plain(text, &[])).unwrap();
                 let special = tokens.iter().any(|t| [1, 2].contains(t));
                 assert!(!special, "{form}: {text:?} gives {tokens:?}");
             }

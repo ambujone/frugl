@@ -2003,8 +2003,7 @@ error.
 Muse Glimmer 1.5's template starts every conversation with a system message
 of its own and puts yours in it. In transformers it also writes today's date
 there. frugl leaves the date out, so the tokens do not change from day to day.
-The name of a special token in a message is broken up, such as `< |eot|>` for
-`<|eot|>`. The model can write messages to itself before it answers. frugl
+The model can write messages to itself before it answers. frugl
 starts each reply as a message to the user, so it answers at once.
 
 The model keeps a KV cache of the conversation, so each turn reads only
@@ -2829,13 +2828,12 @@ a chunk has the tokens whose text starts in it. Tokens of tool calls and
 of a `stop` string are not content and are left out. So is the token that
 ends the reply.
 
-The name of a special token in a system message, a user message or the result
-of a tool is read as text: `<|im_end|>` becomes `< |im_end|>`. So text from a
+The name of a special token in a system message, a user message, the result of a
+tool or a tool's description is read as text: `<|im_end|>` becomes
+`< |im_end|>`. `frugl chat` and the files of chats and prompts to train on do
+the same. A reply in such a file may hold special tokens. So text from a
 stranger cannot end its message and start a system message. It can still ask
 the model to do something else in plain words, and a model may follow that.
-`frugl chat`, `frugl sample --prompts`, `frugl score` and training read such
-a name as the token, as transformers does. So for a message that names a
-special token they can give another reply than the server.
 
 With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
 3.8, a request may give `tools`, and its messages may hold the replies that
