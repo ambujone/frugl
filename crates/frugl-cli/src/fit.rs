@@ -8,8 +8,8 @@ use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
 use frugl_train::{
-    Device, Lora, NewOptions, Replies, RunPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
-    prefill_chunk,
+    Device, Lora, NewOptions, Replies, RunPlan, SamplePlan, Trainer, Tune, Weights,
+    plan_sampling_by, prefill_chunk,
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -96,7 +96,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
         let plan = |w: Weights, t: usize, chunk: usize| {
             plan_sampling_by(
-                &planner.program(1, t, None)?,
+                &planner.program(1, t, None, Tune::Text)?,
                 Target::Cpu,
                 w,
                 chunk,
@@ -113,7 +113,13 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         weights: weights.unwrap_or_default(),
         batch: batch.unwrap_or(if task == Task::Grpo { GROUP } else { 1 }),
         context: t,
-        accumulate: 1,
+        grpo: task == Task::Grpo,
+        // The step sums the gradients of the groups of its prompts.
+        accumulate: if task == Task::Grpo {
+            PROMPTS as u64
+        } else {
+            1
+        },
     };
     let plan = |s: Step| planner.plan(s, limit);
     let what = match task {
@@ -124,63 +130,31 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let what = format!("{path}: {what} at batch {} x {t} tokens", user.batch);
     let e = match plan(user)? {
         Ok(fit) => {
-            let rows = match task {
-                Task::Grpo => {
-                    let m = planner.program(user.batch, t, Some(planner.lora()))?;
-                    let trainer =
-                        Trainer::for_plan(&m, user.weights).map_err(|e| format!("{path}: {e}"))?;
-                    let plan = |r| {
-                        trainer
-                            .plan_run(&fit, Some(r), true)
-                            .map_err(|e| format!("{path}: {e}"))
-                    };
-                    let one = |p: RunPlan| {
-                        let b = limit.expect("without a budget all rows fit");
-                        format!(
-                            "{what} does not fit in {}: the step fits, but sampling one row at \
-                             once plans {}, over by {}",
-                            budget.text(b),
-                            fmt_bytes(p.total_bytes()),
-                            fmt_bytes(p.total_bytes() - b)
-                        )
-                    };
-                    let most = match trainer.one_row() {
-                        true => Replies::from(1),
-                        false => Replies {
-                            prompts: PROMPTS,
-                            each: user.batch,
-                        },
-                    };
-                    let (r, p) = rows(limit, most, plan)?.map_err(one)?;
-                    Some(((r.rows(), p), most.rows()))
+            let run = match user.grpo {
+                true => {
+                    let t = planner.trainer(user)?;
+                    Some(crate::plan::fit_run(&what, limit, &t, &fit, false)?)
                 }
-                _ => None,
+                false => None,
             };
-            let total = rows
-                .as_ref()
-                .map_or(fit.total_bytes(), |((_, p), _)| p.total_bytes());
+            let total = (run.as_ref()).map_or(fit.total_bytes(), |run| run.plan.total_bytes());
             println!("{what} {}", budget.fits(total));
             if let Some(d) = fit.describe() {
                 println!("  {}", d.replace('\n', "\n  "));
             }
-            if let Some(((n, p), most)) = rows {
-                let inside = match p.rows_bytes <= p.step_bytes {
+            if let Some(run) = run {
+                let inside = match run.plan.rows_bytes <= run.plan.step_bytes {
                     true => ", inside the step's working memory",
                     false => "",
                 };
-                let rows_bytes = fmt_bytes(p.rows_bytes);
-                let (samples, their) = match most {
+                let bytes = fmt_bytes(run.plan.rows_bytes);
+                let (samples, their) = match run.rows.map_or(1, Replies::rows) {
                     1 => ("one reply after another".into(), "its cache"),
-                    _ => (format!("{n} rows at once"), "their caches"),
+                    n => (format!("{n} rows at once"), "their caches"),
                 };
-                println!(
-                    "  samples {samples}: {rows_bytes} for {their} and working memory{inside}"
-                );
-                if n < user.batch.min(most) {
-                    println!(
-                        "  {} rows at once do not fit, and fewer give the same replies, slower",
-                        user.batch
-                    );
+                println!("  samples {samples}: {bytes} for {their} and working memory{inside}");
+                if let Some(note) = run.note {
+                    println!("  {note}");
                 }
             }
             return Ok(());
@@ -283,10 +257,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         s += &format!("\n  {} it fits: {total}", base.with(&user, a));
         return Err(s);
     }
-    // Then a smaller batch with `accumulate`, which trains the same, and
-    // last a shorter context, which changes what the model learns from.
-    // Each starts from the user's step, then from the cheapest one, if
-    // its params and optimizer state fit, as neither shrinks them.
+    // Then a smaller batch with `accumulate`, which trains the same, or for
+    // GRPO smaller groups of replies to as many prompts, and last a shorter
+    // context, which changes what the model learns from. Each starts from the
+    // user's step, then from the cheapest one, if its params and optimizer
+    // state fit, as neither shrinks them.
     let held = |r: Result<&Fit, &FitError>| {
         let least = plans(r)
             .iter()
@@ -328,11 +303,18 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let batches = (2..=from.batch).rev().filter(|n| from.batch % n == 0);
         let batches = batches.map(|n| Step {
             batch: from.batch / n,
-            accumulate: n as u64,
+            accumulate: match task {
+                Task::Grpo => from.accumulate,
+                _ => n as u64,
+            },
             ..*from
         });
         if let Some(line) = largest(batches.collect())? {
-            s += &format!("\n  {line}");
+            let groups = match task {
+                Task::Grpo => ", training on smaller groups",
+                _ => "",
+            };
+            s += &format!("\n  {line}{groups}");
             return Err(s);
         }
     }
@@ -429,14 +411,20 @@ impl Planner {
     }
 
     /// The program that `frugl new` writes for the model.
-    fn program(&self, batch: usize, context: usize, lora: Option<Lora>) -> Result<Module, String> {
+    fn program(
+        &self,
+        batch: usize,
+        context: usize,
+        lora: Option<Lora>,
+        tune: Tune,
+    ) -> Result<Module, String> {
         let o = NewOptions {
             batch,
             context,
             file: "model.frugl".into(),
             sharded: false,
             lora,
-            tune: frugl_train::Tune::Text,
+            tune,
         };
         let src = frugl_train::hf_program(&self.config, &o)
             .map_err(|e| format!("{}: {e}", self.file.display()))?;
@@ -448,17 +436,35 @@ impl Planner {
 
     /// The plan of step `s` in `limit` bytes, or why it does not fit.
     fn plan(&self, s: Step, limit: Option<u64>) -> Result<Result<Fit, FitError>, String> {
+        if s.grpo {
+            // As `frugl plan` and `frugl train` plan it.
+            let t = self.trainer(s)?;
+            return self.checked(limit, || t.plan_for(&t.step, limit, Target::Cpu));
+        }
         let (g, allow) = self.graph(s)?;
         self.checked(limit, || frugl_plan::fit(&g, limit, allow))
     }
 
-    /// The graph of step `s` and what its program allows.
-    fn graph(&self, s: Step) -> Result<(Graph, Allow), String> {
+    /// The program whose step is `s`.
+    fn module(&self, s: Step) -> Result<Module, String> {
         let lora = s.lora.then(|| self.lora());
-        let mut m = self.program(s.batch, s.context, lora)?;
+        let tune = if s.grpo { Tune::Grpo } else { Tune::Text };
+        let mut m = self.program(s.batch, s.context, lora, tune)?;
         if let Some(train) = &mut m.train {
             train.accumulate = s.accumulate;
         }
+        Ok(m)
+    }
+
+    /// The trainer of step `s`, which plans a run.
+    fn trainer(&self, s: Step) -> Result<Trainer, String> {
+        let m = self.module(s)?;
+        Trainer::for_plan(&m, s.weights).map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    /// The graph of step `s` and what its program allows.
+    fn graph(&self, s: Step) -> Result<(Graph, Allow), String> {
+        let m = self.module(s)?;
         let (g, train, _) = crate::program::training_step(&self.name, m, s.weights)?;
         Ok((g, Allow::of(&train.allow).0))
     }
@@ -510,6 +516,7 @@ pub fn lora_room(model: &str, limit: Option<u64>, weights: &[Weights]) -> Result
             batch: 1,
             context: CONTEXT,
             accumulate: 1,
+            grpo: false,
         };
         let (g, allow) = planner.graph(step)?;
         let params = stored(&g);
@@ -543,6 +550,8 @@ struct Step {
     weights: Weights,
     batch: usize,
     context: usize,
+    /// Whether the program is that of `frugl new --grpo`.
+    grpo: bool,
     /// The batches that each optimizer step reads, as `accumulate N;`
     /// sets it.
     accumulate: u64,
@@ -1113,6 +1122,7 @@ mod tests {
                 batch: 1,
                 context: CONTEXT,
                 accumulate: 1,
+                grpo: false,
             };
             let (g, _) = planner.graph(step).unwrap();
             let r = planner.plan(step, Some(1)).unwrap();
