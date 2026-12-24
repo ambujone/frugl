@@ -22,6 +22,14 @@ and STAGES, the checks to run:
     8gb     the same of Qwen3-8B at 4x512 in q4, with a budget that leaves
             1 GiB of a GPU with 8 GB for CUDA itself. It prints the GPU
             memory in use.
+    devices `--devices 2` against one GPU with `accumulate 2`: the tests of
+            frugl-train/tests/devices.rs, the checkpoints of tiny with and
+            without the CUDA toolkit, and the bits and the time of a step of
+            tiny, GPT-2 124M and a LoRA of SmolLM2-135M. The line after the
+            third step has to say that one GPU is faster exactly when it is.
+
+devices needs two GPUs, prints one RESULT line with what it measured and
+stops 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -32,18 +40,21 @@ import glob
 import json
 import lzma
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
+START = time.time()
 REPO = "https://github.com/ambujone/frugl"
 WORK = "/tmp/frugl"
 TRAIN = "target/release/examples/cuda_train"
 TIMES = "target/release/examples/cuda_times"
 RHYMES = "examples/tiny/rhymes.txt"
 TINY = "examples/tiny/tiny.frugl"
+FRUGL = "target/release/frugl"
 EDITS = {
     "one more layer": ("const L = 2; ", "const L = 3; "),
     "ReLU squared": (
@@ -137,6 +148,82 @@ def driver_only():
         env |= {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
         run = "-- --test-threads=1 --nocapture"
         stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
+
+
+def output(cmd, env=None, code=0):
+    """What a shell command prints, which is printed here too. It has to end
+    with `code` within the 25 minutes of the stage."""
+    left = max(1, START + 25 * 60 - time.time())
+    print(f"$ {cmd}", flush=True)
+    start = time.time()
+    # `timeout` also stops what the shell started.
+    run = subprocess.run(
+        ["timeout", "-k", "5", f"{left:.0f}", "bash", "-c", cmd],
+        cwd=WORK,
+        env={**os.environ, **(env or {})},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    print(f"{run.stdout}[{time.time() - start:.0f} s, exit {run.returncode}]", flush=True)
+    if run.returncode != code:
+        raise RuntimeError(f"`{cmd[:80]}` ended with {run.returncode}, not {code}")
+    return run.stdout
+
+
+def result(name, check, *args):
+    """Runs `check`, which adds what it measured to a list, and prints it."""
+    said = []
+    try:
+        check(said, *args)
+        ok = "ok"
+    except Exception as e:
+        ok = f"FAILED, {e}"
+        failed.append(name)
+    print(f"RESULT {name}: {ok}: {', '.join(said)}", flush=True)
+
+
+def devices(said):
+    """Two GPUs train as one and say when one is faster."""
+    env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
+    output("cargo test --release -q -p frugl-train --test devices -- --test-threads=1", env)
+    with open(f"{WORK}/{TINY}") as f:
+        source = f.read()
+    with open(f"{WORK}/examples/tiny/one.frugl", "w") as f:
+        f.write(source.replace("  steps ", "  accumulate 2;\n  steps ", 1))
+    home = tempfile.mkdtemp()
+    output(f"python3 -m venv --without-pip {home}")
+    output(f"python3 -m pip --python {home}/bin/python3 install -q nvidia-cublas-cu12")
+    alone = without_toolkit()
+    alone |= {"PATH": f"{home}/bin:{alone['PATH']}", "PYTHONPATH": ""}
+    for name, env in [("nvcc", {}), ("NVRTC", alone)]:
+        for gpus, program in [(1, "examples/tiny/one.frugl"), (2, TINY)]:
+            train = f"{FRUGL} train {program} --backend cuda --sample 0 --devices {gpus}"
+            to = f"{home}/{gpus}.ck"
+            text = output(f"{train} --steps 20 --save {to}", env)
+            if f"with {name}" not in text:
+                raise RuntimeError(f"{name} did not compile the step")
+            output(f"{train} --steps 10 --load {to} --save {to}2", env)
+        output(f"cmp {home}/1.ck {home}/2.ck && cmp {home}/1.ck2 {home}/2.ck2")
+        said.append(f"same checkpoints with {name}")
+    wrong = []
+    for name, args in [
+        ("tiny", f"{TINY} --steps 40"),
+        ("GPT-2", f"examples/gpt2-124m/gpt2.frugl --text {RHYMES} --steps 12"),
+        ("LoRA", f"examples/lora/lora.frugl --text {RHYMES} --steps 12"),
+    ]:
+        # It fails if a bit differs.
+        text = output(f"{TRAIN} {args} --devices 2")
+        two, one, times = map(float, re.search(r"([\d.]+) ms per step against ([\d.]+) on one \(([\d.]+)x\)", text).groups())
+        line = re.search(r"note: a step on 2 GPUs took .*", text)[0]
+        guess = re.search(r"One GPU would take about ([\d.]+) ms", line)
+        guess = f"line says one GPU takes {guess[1]}" if guess else "line names no faster way"
+        said.append(f"{name} {two} ms on two and {one} on one ({times}x), {guess}")
+        # Within 5% either answer is right.
+        if abs(times - 1) > 0.05 and ("One GPU" in line) != (times < 1):
+            wrong.append(name)
+    if wrong:
+        raise RuntimeError(f"the line after the third step is wrong for {' and '.join(wrong)}")
 
 
 def unpack():
@@ -253,6 +340,9 @@ def main():
             sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
             sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
             stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
+    if "devices" in stages:
+        sh("cargo build --release -q -p frugl-cli")
+        result("devices", devices)
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
