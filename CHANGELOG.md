@@ -45,6 +45,10 @@ User-visible changes in each release. A pull request that changes what users see
 - The guide says which commands read the name of a special token in a message as the token.
 - Fine-tune with a smaller `--budget`. When a training step does not fit, frugl can compute the last layer and the loss for a few rows of tokens at a time. The smallest plan for a LoRA of Qwen3-0.6B at batch 4x512 is now 1.78 GiB instead of 2.62 GiB. These are planned sizes.
 - LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
+- GRPO: a step whose groups all tie now keeps the model and the optimizer as they are, so a run with such steps gives other numbers than before. A part of the loss without `batch.adv` still trains in every step. The speeds count only the steps that trained.
+- The GRPO example trains at a learning rate of 3e-4 and the guide shows three seeds.
+- The guide compares the GRPO example with shuffled rewards.
+- GRPO: a reward command that fails no longer loses the run. `--save` keeps the steps before it and the error says how to go on.
 
 ## 0.5.13 (2026-12-23)
 
