@@ -39,6 +39,8 @@ and STAGES, the checks to run:
     q14b    a rank-16 LoRA of Qwen3-14B in q4 on rows of 1024 tokens: the
             tokens a second and the host memory on one GPU and on two. It
             downloads 30 GB.
+    moe     scripts/moe_lora_run.py small: LoRA on the experts of a small
+            mixture against LoRA on its attention, in a run of its own
 
 devices, free and q14b need two GPUs, print one RESULT line each with what
 they measured and stop 25 minutes after the start.
@@ -499,6 +501,8 @@ def main():
         result("devices", devices, download)
     if "q14b" in stages:
         result("q14b", q14b, download)
+    if "moe" in stages:
+        stage("moe", "python scripts/moe_lora_run.py small")
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
