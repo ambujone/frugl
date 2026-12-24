@@ -642,6 +642,8 @@ const CUTS: [&str; crate::short::MOST + 1] = [
     "frugl_train_cut2",
     "frugl_train_cut3",
     "frugl_train_cut4",
+    "frugl_train_cut5",
+    "frugl_train_cut6",
 ];
 const FWD: &str = "frugl_train_fwd";
 /// The step and the forward model of the second card of a [`Split`].

@@ -465,10 +465,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         && !short.is_empty()
     {
         let short: Vec<String> = short.iter().map(|s| s.to_string()).collect();
-        println!(
-            "a batch takes rows of about the same length and is padded to {} or {t} tokens",
-            short.join(", ")
-        );
+        let padded = format!("padded to {} or {t} tokens", short.join(", "));
+        match m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
+            true => println!("a step reads each group of replies {padded}"),
+            false => println!("a batch takes rows of about the same length and is {padded}"),
+        }
     }
     let s = o.sampling(&t, sample);
     if sample > 0 || o.prompt.is_some() {

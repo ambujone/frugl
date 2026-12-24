@@ -116,6 +116,7 @@ impl Trainer {
             let start = Instant::now();
             let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
             let time = start.elapsed();
+            let tokens = batches.iter().map(|b| self.read_by(b)).sum();
             times.push(time);
             losses.push(loss);
             let mut val = None;
@@ -128,7 +129,7 @@ impl Trainer {
             log(&Log {
                 step: k,
                 loss,
-                tokens: self.accumulate * b * self.shape[1],
+                tokens,
                 val,
                 sample: None,
                 grpo: Some(grpo),
@@ -162,7 +163,7 @@ impl Trainer {
         let replies = self.draw(engine, prompts, g, &draws)?;
         let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut batches = Vec::with_capacity(picks.len());
+        let mut groups = Vec::with_capacity(picks.len());
         for (&q, group) in picks.iter().zip(replies.chunks(b)) {
             let rewards = self.score(reward, prompts, q, group)?;
             let text = |r: &[u32]| match &self.tokenizer {
@@ -181,10 +182,16 @@ impl Trainer {
             if adv.is_none() {
                 tied.extend(rewards.first().copied());
             }
-            let adv = adv.as_deref();
-            let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv);
-            batches.push(Inputs::Tokens(batch));
+            groups.push((&prompts.tokens[q], group, adv));
         }
+        let batches = (groups.iter())
+            .map(|(prompt, group, adv)| {
+                let longest = group.iter().map(reply_len).max().unwrap_or(0);
+                let end = prompt.len() + longest - 1;
+                let t = self.padded(end);
+                Inputs::Tokens(group_batch(t, prompt, group, adv.as_deref()))
+            })
+            .collect();
         let n = replies.len() as f64;
         let grpo = GrpoLog {
             reward: sum / n,
@@ -288,7 +295,7 @@ fn draw_seed(seed: u64, k: u64, i: usize) -> u64 {
 /// The most tokens to draw for a reply to a prompt of `prompt` tokens, so
 /// that the reply and its stop token, which counts toward the limit, are
 /// all targets of a row of `t`: the last prompt token predicts the first.
-fn reply_budget(tokens: u64, prompt: usize, t: usize) -> usize {
+pub(crate) fn reply_budget(tokens: u64, prompt: usize, t: usize) -> usize {
     (tokens as usize).min(t + 1 - prompt)
 }
 

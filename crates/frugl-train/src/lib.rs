@@ -1886,8 +1886,7 @@ impl Trainer {
                 let unit = if all.paired { 2 } else { 1 };
                 let rows = self.next_rows(at, all.len(), unit, |r| all.end(r));
                 let end = rows.iter().map(|&r| all.end(r)).max().unwrap_or(0);
-                let fits = self.short.iter().find(|s| s.0 >= end);
-                all.batch(rows, fits.map_or(t, |s| s.0))
+                all.batch(rows, self.padded(end))
             }
             Source::Columns(all) => {
                 let rows = self.next_rows(at, all.len(), 1, |_| 0);
@@ -1895,6 +1894,13 @@ impl Trainer {
             }
             Source::Prompts(_) => unreachable!("GRPO makes its own batches"),
         })
+    }
+
+    /// The tokens that the rows of a batch whose longest one has `end` are
+    /// padded to: those of the shortest step that holds it.
+    fn padded(&self, end: usize) -> usize {
+        let fits = self.short.iter().find(|s| s.0 >= end);
+        fits.map_or(self.shape[1], |s| s.0)
     }
 
     /// The rows of the next batch of a source of `n` rows (see
