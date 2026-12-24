@@ -307,4 +307,11 @@ fn a_number_without_an_end_is_written() {
     let text = written(&tiny_with("", "  let y = min(m.wte[idx], 1e999);"));
     assert!(text.contains("minimum(self.wte[idx], math.inf)"), "{text}");
     assert!(text.contains("import math\n"), "{text}");
+    // `math.log(0.0)` stops Python.
+    let text = written(&tiny_with(
+        "",
+        "  let y = max(m.wte[idx], log(0.0)) * -log(0);",
+    ));
+    let line = "maximum(self.wte[idx], -math.inf) * --math.inf";
+    assert!(text.contains(line), "{text}");
 }

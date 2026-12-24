@@ -1804,6 +1804,10 @@ impl<'a> Writer<'a> {
                     format!("{}({})", self.helper(name), self.expr(pos[0])),
                     POSTFIX,
                 ),
+                // `math.log(0.0)` is an error in Python.
+                ("log", true) if matches!(pos[0].kind, ExprKind::Int(0) | ExprKind::Float(0.0)) => {
+                    ("-math.inf".into(), UNARY)
+                }
                 ("abs", true) => (format!("abs({})", self.expr(pos[0])), POSTFIX),
                 (_, true) => (format!("math.{name}({})", self.expr(pos[0])), POSTFIX),
                 _ => (format!("torch.{name}({})", self.expr(pos[0])), POSTFIX),
