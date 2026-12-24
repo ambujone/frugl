@@ -567,8 +567,8 @@ mod tests {
         assert_eq!(unique.len(), all.len(), "{all:?}");
     }
 
-    /// NVRTC compiles the kernels of a graph, which needs no GPU and no
-    /// cuBLAS. Without NVRTC the test passes with a note, but on Linux with
+    /// NVRTC compiles the kernels of a graph and those of frugl_cuda.h,
+    /// which needs no GPU and no cuBLAS. Without NVRTC the test passes with a note, but on Linux with
     /// `FRUGL_REQUIRE_TOOLS=1` it fails.
     #[test]
     fn nvrtc_compiles_kernels() {
@@ -611,6 +611,10 @@ mod tests {
         let code = std::fs::read(dir.join("k.fatbin"));
         std::fs::remove_dir_all(&dir).unwrap();
         done.unwrap();
-        assert!(code.unwrap().starts_with(b"\x7fELF"));
+        let code = code.unwrap();
+        assert!(code.starts_with(b"\x7fELF"));
+        // The add of the sums of several GPUs is in the code of every step.
+        let add = b"frugl_cuda_gather_k";
+        assert!(code.windows(add.len()).any(|w| w == add));
     }
 }
