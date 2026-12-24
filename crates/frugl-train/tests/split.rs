@@ -301,6 +301,14 @@ fn a_model_too_large_for_one_card_fits_on_two() {
     let e = t().split_for(Some(1), Target::Cpu).err().unwrap();
     assert!(e.contains("split over two GPUs with layer"), "{e}");
     assert!(e.contains("smallest plan"), "{e}");
+    // The budget that the error names is enough and a byte less is not.
+    let (_, least) = e.split_once("smallest budget that fits is ").unwrap();
+    let least = least
+        .split(['(', ' '])
+        .find_map(|w| w.parse::<u64>().ok().filter(|b| *b > 9999));
+    let least = least.expect(&e);
+    assert!(t().split_for(Some(least), Target::Cpu).is_ok());
+    assert!(t().split_for(Some(least - 1), Target::Cpu).is_err());
 }
 
 /// A program without two layers says what a split needs.
