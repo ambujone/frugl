@@ -1597,8 +1597,8 @@ static inline void frugl_cuda_release(uint8_t *H)
  * Emulated on the CPU, the copies and adds go into a queue. A device that
  * waits for its adds runs the ops of every device that can run, one at a
  * time and picked at random, in an order that their streams and events
- * allow. The seed is FRUGL_CUDA_ORDER, 1 if it is not set. A missing event
- * then shows as other bits. */
+ * allow. The picks go on through the run, so each step takes another
+ * order. A missing event then shows as other bits. */
 
 #if !defined(FRUGL_CUDA_EMULATE)
 #include <sched.h>
@@ -2057,8 +2057,7 @@ static inline frugl_cuda_shared *frugl_cuda_exchange_new(uint8_t *H, size_t byte
             a->pieces = pieces;
 #if defined(FRUGL_CUDA_EMULATE)
             {
-                const char *seed = getenv("FRUGL_CUDA_ORDER");
-                a->seed = 2 * (unsigned long long)(seed ? atoll(seed) : 1) + 1;
+                a->seed = 3;
                 a->issued = (int *)calloc(devices * (pieces + 1), sizeof(int));
                 a->reached = (int *)calloc(devices * (pieces + 1), sizeof(int));
                 ok = a->issued && a->reached;
