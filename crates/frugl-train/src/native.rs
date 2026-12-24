@@ -564,6 +564,50 @@ impl RowsPlan {
     }
 }
 
+/// The prefill and step models of `kv` scheduled for `target`, laid out to
+/// run in the arena of the training step `step`, which `at` lays out.
+fn text_programs(
+    kv: &Kv,
+    step: &KernelProgram,
+    at: &Layout,
+    target: Target,
+) -> Result<[(KernelProgram, frugl_plan::Plan); 2], String> {
+    let waiting: Vec<String> = (step.host.iter())
+        .map(|&b| step.buffer(b).name.clone())
+        .collect();
+    let program = |g| {
+        let (p, _, mut plan) =
+            frugl_plan::prepare_waiting(g, target, &waiting).map_err(|e| e.to_string())?;
+        share(step, at, &p, &mut plan.layout)?;
+        Ok::<_, String>((p, plan))
+    };
+    let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
+    same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
+    Ok([pre, next])
+}
+
+/// The memory of a step that `at` lays out and of `models` in its arena.
+fn beside_step(
+    at: &Layout,
+    models: &[(KernelProgram, frugl_plan::Plan)],
+) -> Result<RowsPlan, String> {
+    // Each model's memory starts after the step's params and optimizer
+    // state, where its transient memory does in the arena.
+    let start = at.persistent_bytes.next_multiple_of(ALIGN);
+    let rows_bytes = (models.iter())
+        .map(|(_, p)| {
+            p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
+        })
+        .max()
+        .unwrap_or(0);
+    frugl_ir::sum_bytes([at.persistent_bytes, at.transient_bytes.max(rows_bytes)])?;
+    Ok(RowsPlan {
+        persistent_bytes: at.persistent_bytes,
+        step_bytes: at.transient_bytes,
+        rows_bytes,
+    })
+}
+
 const STEP: &str = "frugl_train_step";
 /// The steps for short rows and the step of `T` tokens that computes only
 /// the logits that count (see [`Trainer::add_short_steps`]).
@@ -915,21 +959,20 @@ impl Trainer {
     pub fn plan_rows(&self, fit: &frugl_plan::Fit, rows: usize) -> Result<RowsPlan, String> {
         let at = &fit.plan.layout;
         let (_, models) = self.row_programs(&fit.program, at, rows, fit.target)?;
-        // Each model's memory starts after the step's params and optimizer
-        // state, where its transient memory does in the arena.
-        let start = at.persistent_bytes.next_multiple_of(ALIGN);
-        let rows_bytes = (models.iter())
-            .map(|(_, p)| {
-                p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
-            })
-            .max()
-            .unwrap_or(0);
-        frugl_ir::sum_bytes([at.persistent_bytes, at.transient_bytes.max(rows_bytes)])?;
-        Ok(RowsPlan {
-            persistent_bytes: at.persistent_bytes,
-            step_bytes: at.transient_bytes,
-            rows_bytes,
-        })
+        beside_step(at, &models)
+    }
+
+    /// The bytes of the step that `fit` plans and of the models of `kv` that
+    /// write one text at a time in its arena, scheduled for `target`.
+    pub(crate) fn kv_bytes(
+        &self,
+        kv: &Kv,
+        fit: &frugl_plan::Fit,
+        target: Target,
+    ) -> Result<u64, String> {
+        let at = &fit.plan.layout;
+        let models = text_programs(kv, &fit.program, at, target)?;
+        Ok(beside_step(at, &models)?.total_bytes())
     }
 
     /// The graphs of [`Kv::rows`] for `rows` rows and their prefill and
@@ -946,18 +989,8 @@ impl Trainer {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
-        let waiting: Vec<String> = (step.host.iter())
-            .map(|&b| step.buffer(b).name.clone())
-            .collect();
-        let program = |g| {
-            let (p, _, mut plan) =
-                frugl_plan::prepare_waiting(g, target, &waiting).map_err(|e| e.to_string())?;
-            share(step, at, &p, &mut plan.layout)?;
-            Ok::<_, String>((p, plan))
-        };
-        let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
-        same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
-        Ok((kv, [pre, next]))
+        let models = text_programs(&kv, step, at, target)?;
+        Ok((kv, models))
     }
 
     /// Compiles the models that sample, for `device`, to run on their own
