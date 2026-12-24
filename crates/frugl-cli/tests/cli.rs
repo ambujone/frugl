@@ -290,6 +290,14 @@ fn a_model_directory_names_its_missing_files() {
         serve(),
         format!("error: {d} has no tokenizer.json. {needs}")
     );
+    // The repository of Qwen 4 has the two files in a directory.
+    let compat = dir.join("tokenizer-compat");
+    std::fs::create_dir(&compat).unwrap();
+    for f in ["tokenizer.json", "chat_template.jinja"] {
+        std::fs::write(compat.join(f), "").unwrap();
+    }
+    let e = serve();
+    assert!(!e.contains("has no tokenizer.json"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -123,7 +123,7 @@ fn can_train_files(repo: &hub::Repo) -> Result<(), Refusal> {
              in the safetensors format.",
         );
     }
-    if !repo.has("tokenizer.json") {
+    if repo.find("tokenizer.json").is_none() {
         return refuse("This model has no tokenizer.json. frugl needs that file to read text.");
     }
     let task = NOT_CHAT.iter().find(|t| Some(t.0) == repo.task.as_deref());

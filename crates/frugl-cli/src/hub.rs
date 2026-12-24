@@ -47,6 +47,15 @@ const MAIN: &str = "main";
 /// Holds the commit that the files next to it are from.
 const COMMIT: &str = ".commit";
 
+/// Where Qwen 4 keeps its `tokenizer.json` and `chat_template.jinja`. frugl
+/// saves them next to `config.json`, as other models have them.
+const COMPAT: &str = "tokenizer-compat/";
+
+/// The name of a file of a model without that directory.
+fn plain_name(file: &str) -> &str {
+    file.strip_prefix(COMPAT).unwrap_or(file)
+}
+
 /// What a command reads of a model.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Need {
@@ -464,13 +473,19 @@ impl Repo {
         self.files.iter().any(|f| f.name == file)
     }
 
+    /// The file that is saved as `name`, if it has one.
+    pub fn find(&self, name: &str) -> Option<&RepoFile> {
+        let mut all = self.files.iter().filter(|f| plain_name(&f.name) == name);
+        all.clone().find(|f| f.name == name).or_else(|| all.next())
+    }
+
     /// Whether the name of a file ends in `end`.
     pub fn has_kind(&self, end: &str) -> bool {
         self.files.iter().any(|f| f.name.ends_with(end))
     }
 }
 
-struct RepoFile {
+pub struct RepoFile {
     name: String,
     size: Option<u64>,
     /// The id of the file's contents in git. It goes in the name of a
@@ -548,7 +563,7 @@ pub fn is_gated(j: &Json) -> bool {
 /// order to download them, and whether the weights are split across
 /// several files. `config.json` comes after the index of split weights, so
 /// a directory with `config.json` shows `frugl new` whether they are.
-fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), String> {
+fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool), String> {
     let has = |f: &str| repo.has(f);
     let split = has(INDEX) && !has(WEIGHTS);
     if has("adapter_config.json") && !has(WEIGHTS) && !split {
@@ -568,11 +583,11 @@ fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), 
     if need != Need::Config {
         let missing = if !has(WEIGHTS) && !split {
             Some("model.safetensors, so it has no weights that frugl reads")
-        } else if !has("tokenizer.json") {
-            Some("tokenizer.json")
+        } else if repo.find(TOKENIZER).is_none() {
+            Some(TOKENIZER)
         } else if need == Need::Model
             && !has("tokenizer_config.json")
-            && !has("chat_template.jinja")
+            && repo.find("chat_template.jinja").is_none()
         {
             Some("tokenizer_config.json or chat_template.jinja, so its chat template is unknown")
         } else {
@@ -581,8 +596,8 @@ fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), 
         if let Some(m) = missing {
             return Err(format!("{id} has no {m}"));
         }
-        files.extend(SMALL[..3].iter().filter(|f| has(f)));
-        files.push("tokenizer.json");
+        let found = SMALL[..4].iter().filter_map(|f| repo.find(f));
+        files.extend(found.map(|f| f.name.as_str()));
     }
     if split {
         files.push(INDEX);
@@ -765,7 +780,7 @@ impl Hub {
             if !file.is_file() {
                 continue;
             }
-            let known = latest.files.iter().find(|f| f.name == name);
+            let known = latest.find(name);
             let same = match known.and_then(|f| f.sha256.as_ref()) {
                 Some(want) => crate::sha256::file(&file).map_err(|e| error(&file, e))? == *want,
                 None => false,
@@ -813,7 +828,7 @@ impl Hub {
         let _lock = lock(dir, id)?;
         let repo = &self.same_commit(id, latest, dir, Need::Model)?;
         let (files, split) = plan(id, repo, Need::Model)?;
-        for f in files.iter().filter(|f| **f != TOKENIZER) {
+        for f in files.iter().filter(|f| plain_name(f) != TOKENIZER) {
             self.download(id, repo, f, dir)?;
         }
         let weights = weights(id, repo, split, dir)?;
@@ -822,9 +837,10 @@ impl Hub {
         Ok(sizes.filter_map(|f| f.size).sum())
     }
 
-    /// Downloads `file` of model `id` to `dir` unless `dir` has it.
+    /// Downloads `file` of model `id` to `dir` unless `dir` has it, by its
+    /// [`plain_name`].
     fn download(&self, id: &str, repo: &Repo, file: &str, dir: &Path) -> Result<(), Miss> {
-        let dest = dir.join(file);
+        let dest = dir.join(plain_name(file));
         if dest.is_file() {
             return Ok(());
         }
@@ -832,7 +848,7 @@ impl Hub {
         let size = known.and_then(|r| r.size);
         let blob = known.and_then(|r| r.blob.as_deref());
         let tag = blob.map_or(String::new(), |b| format!(".{}", &b[..b.len().min(8)]));
-        let part = dir.join(format!("{file}{tag}.part"));
+        let part = dir.join(format!("{}{tag}.part", plain_name(file)));
         let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
         if size.is_some_and(|n| len(&part) > n) {
             std::fs::remove_file(&part).map_err(|e| crate::file_error(&part, &e))?;
@@ -1183,6 +1199,42 @@ mod tests {
             plan("o/m", &split, Need::Config).unwrap(),
             (vec![INDEX, "config.json"], true)
         );
+        // Qwen 4 has files of a tokenizer that frugl does not read next to
+        // its config.json.
+        let qwen4 = answer(&[
+            ("config.json", 1),
+            (WEIGHTS, 1),
+            ("tiktoken.model", 1),
+            ("tokenizer-compat/chat_template.jinja", 1),
+            ("tokenizer-compat/tokenizer.json", 1),
+            ("tokenizer-compat/tokenizer_config.json", 1),
+            ("tokenizer_config.json", 1),
+        ]);
+        assert_eq!(
+            plan("o/m", &qwen4, Need::Model).unwrap().0,
+            [
+                "tokenizer_config.json",
+                "tokenizer-compat/chat_template.jinja",
+                "tokenizer-compat/tokenizer.json",
+                "config.json"
+            ]
+        );
+        // A tokenizer that was saved from there is not downloaded again.
+        let dir = std::env::temp_dir().join(format!("frugl-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join(TOKENIZER);
+        std::fs::write(&saved, "abc").unwrap();
+        let mut repo = qwen4;
+        let of = |f: &&mut RepoFile| f.name == "tokenizer-compat/tokenizer.json";
+        let file = repo.files.iter_mut().find(of).unwrap();
+        file.sha256 = Some(crate::sha256::file(&saved).unwrap());
+        let hub = Hub {
+            endpoint: String::new(),
+            token: None,
+        };
+        assert!(hub.same_commit("o/m", repo, &dir, Need::Model).is_ok());
+        assert!(saved.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1205,7 +1257,8 @@ mod tests {
             "o/m has no tokenizer_config.json or chat_template.jinja, so its chat template \
              is unknown"
         );
-        let text = plan("o/m", &answer(&base), Need::Text).unwrap();
+        let base = answer(&base);
+        let text = plan("o/m", &base, Need::Text).unwrap();
         assert_eq!(text, (vec!["tokenizer.json", "config.json"], false));
         // frugl new reads only the config.
         assert!(plan("o/m", &answer(&bin), Need::Config).is_ok());

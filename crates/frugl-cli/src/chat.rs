@@ -274,9 +274,10 @@ impl ChatModel {
             });
             program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
-            let file = o
-                .tokenizer
-                .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
+            // Qwen 4 has these files in a directory of their own.
+            let own = ["tokenizer.json", "tokenizer-compat/tokenizer.json"].map(|f| dir.join(f));
+            let own = own.iter().find(|f| f.exists()).unwrap_or(&own[0]);
+            let file = o.tokenizer.unwrap_or(own).to_path_buf();
             let template = ["chat_template.jinja", "tokenizer_config.json"]
                 .iter()
                 .any(|f| file.with_file_name(f).exists());
