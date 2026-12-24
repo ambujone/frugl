@@ -30,8 +30,11 @@ and STAGES, the checks to run:
     free    `frugl train` while another program holds memory of a GPU: it
             stops before it compiles and the `--budget` it names trains.
             Also the memory that CUDA takes besides the plan.
+    q14b    a rank-16 LoRA of Qwen3-14B in q4 on rows of 1024 tokens: the
+            tokens a second and the host memory on one GPU and on two. It
+            downloads 30 GB.
 
-devices and free need two GPUs, print one RESULT line each with what
+devices, free and q14b need two GPUs, print one RESULT line each with what
 they measured and stop 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
@@ -187,7 +190,7 @@ def result(name, check, *args):
     print(f"RESULT {name}: {ok}: {', '.join(said)}", flush=True)
 
 
-def devices(said):
+def devices(said, download):
     """Two GPUs train as one and say when one is faster."""
     env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
     output("cargo test --release -q -p frugl-train --test devices -- --test-threads=1", env)
@@ -210,6 +213,9 @@ def devices(said):
             output(f"{train} --steps 10 --load {to} --save {to}2", env)
         output(f"cmp {home}/1.ck {home}/2.ck && cmp {home}/1.ck2 {home}/2.ck2")
         said.append(f"same checkpoints with {name}")
+    # The download would slow the steps down.
+    if download:
+        download.join()
     wrong = []
     for name, args in [
         ("tiny", f"{TINY} --steps 40"),
@@ -299,6 +305,38 @@ def free(said):
             hold.wait()
 
 
+MODEL = "/tmp/qwen3-14b"
+GET = (
+    "from huggingface_hub import snapshot_download; "
+    f"snapshot_download('Qwen/Qwen3-14B', local_dir='{MODEL}', allow_patterns=['*.json', '*.safetensors'])"
+)
+
+
+def q14b(said, download):
+    """The tokens a second of a LoRA of Qwen3-14B on one T4 and on two."""
+    download.join()
+    text = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
+    program = f"{MODEL}/lora.frugl"
+    encode = f"{FRUGL} encode {MODEL}/input.txt --tokenizer {MODEL}/tokenizer.json"
+    output(
+        f"ls {MODEL}/*.safetensors && "
+        f"{FRUGL} new {MODEL}/config.json --lora 16 --weights q4 --batch 1 --context 1024 -o {program} && "
+        f"curl -fsSL {text} -o {MODEL}/input.txt && {encode} -o {MODEL}/train.bin && "
+        f"cp {MODEL}/train.bin {MODEL}/val.bin"
+    )
+    # Prints the most host memory that the run held at once.
+    peak = "python3 -c 'import resource, subprocess, sys; code = subprocess.call(sys.argv[1:]); "
+    peak += 'print("host peak", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10); sys.exit(code)\''
+    train = f"{peak} {FRUGL} train {program} --backend cuda --budget 13.5GiB --steps 5 --warmup 2 --sample 0"
+    rates = []
+    for gpus in [1, 2]:
+        text = output(f"{train} --devices {gpus}")
+        rates.append(float(re.search(r"warmup steps: .* ([\d.]+) tokens/s", text)[1]))
+        host = re.search(r"host peak (\d+)", text)[1]
+        said.append(f"{rates[-1]:.0f} tokens/s on {gpus} with {host} MiB of host memory")
+    said.append(f"{rates[1] / rates[0]:.2f}x")
+
+
 def unpack():
     """Puts the source in WORK."""
     print(f"commit {SHA}", flush=True)
@@ -355,6 +393,12 @@ def cache():
 def main():
     stages = STAGES.split()
     unpack()
+    download = None
+    if "q14b" in stages:
+        # It takes minutes, in which the rest is built and checked.
+        get = ["timeout", "900", "python", "-c", GET]
+        download = threading.Thread(target=subprocess.run, args=(get,), daemon=True)
+        download.start()
     sh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv")
     sh("nvcc --version | tail -2; nproc; cc --version | head -1")
     if not shutil.which("cargo"):
@@ -413,12 +457,14 @@ def main():
             sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
             sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
             stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
-    if {"devices", "free"} & set(stages):
+    if {"devices", "free", "q14b"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
     if "free" in stages:
         result("free", free)
     if "devices" in stages:
-        result("devices", devices)
+        result("devices", devices, download)
+    if "q14b" in stages:
+        result("q14b", q14b, download)
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
 
