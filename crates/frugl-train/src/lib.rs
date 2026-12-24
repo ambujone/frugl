@@ -1413,7 +1413,7 @@ impl Trainer {
     /// batches are made inside the groups of rows of about the same length
     /// and come in a random order too. The rows left over in a group go with
     /// those of the next longer one. If the last of them do not fill a
-    /// batch, it ends the pass and rows of the same pass fill it.
+    /// batch, it ends the pass and other rows of the same pass fill it.
     fn pass(
         &self,
         n: usize,
@@ -1427,14 +1427,17 @@ impl Trainer {
         let mut rng = Rng(Rng(seed ^ pass.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)).next_u64());
         let mut rows: Vec<usize> = (0..units).collect();
         rng.shuffle(&mut rows);
-        let again: Vec<usize> = rows.iter().copied().cycle().take(b).collect();
+        let drawn = rows.clone();
         rows.sort_by_key(|&u| self.groups.iter().position(|&g| Some(g) >= end(u)));
         let (full, rest) = rows.split_at(units / b * b);
         let mut batches: Vec<&[usize]> = full.chunks(b).collect();
         rng.shuffle(&mut batches);
         let mut order = batches.concat();
         if !rest.is_empty() {
-            order.extend(rest.iter().chain(&again).take(b));
+            // Only a file with fewer rows than a batch has none but `rest`.
+            let others = drawn.iter().filter(|u| !rest.contains(u));
+            let fill = others.chain(drawn.iter().cycle());
+            order.extend(rest.iter().chain(fill).take(b));
         }
         (order.into_iter())
             .flat_map(|u| u * unit..(u + 1) * unit)
@@ -2234,6 +2237,40 @@ fn set<F: Float>(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// The rows that fill the last batch of a pass are not those left over
+    /// for it, unless the file has too few rows for one batch.
+    #[test]
+    fn no_row_comes_twice_in_a_batch() {
+        let src = include_str!("../../../examples/questions/questions.frugl");
+        let m = frugl_front::compile(src).unwrap(); // Batches of 8 rows.
+        for n in [3, 8, 11, 20] {
+            // Row 1 has the most characters, so it is left over in each pass.
+            let text = |i: usize| format!("{} > b\n", "a".repeat(if i == 1 { 40 } else { 2 }));
+            let text: String = (0..n).map(text).collect();
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            let Source::Lines(rows) = &t.sources[0].1 else {
+                panic!("questions.frugl trains on lines")
+            };
+            let rows = rows.clone();
+            for groups in [vec![], vec![8, 64]] {
+                t.groups = groups;
+                for pass in 0..200 {
+                    let order = t.pass(n, 1, |r| rows.end(r), 3, pass);
+                    let mut all = order.clone();
+                    all.sort_unstable();
+                    all.dedup();
+                    assert!(all.into_iter().eq(0..n));
+                    for batch in order.chunks(8) {
+                        let mut once = batch.to_vec();
+                        once.sort_unstable();
+                        once.dedup();
+                        assert_eq!(once.len(), n.min(8), "{n} rows, pass {pass}: {batch:?}");
+                    }
+                }
+            }
+        }
+    }
 
     /// A write that fails partway leaves the old file and no temporary
     /// file. One that succeeds replaces the old file.
