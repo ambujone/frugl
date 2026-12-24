@@ -35,6 +35,12 @@ impl Hosted {
             copied: copied.sum(),
         }
     }
+
+    /// The seconds that the copies of a step take at 12 GB/s, which PCIe 3.0
+    /// x16 gives a GPU.
+    pub fn seconds(&self) -> f64 {
+        self.copied as f64 / 12e9
+    }
 }
 
 impl fmt::Display for Hosted {
@@ -46,7 +52,7 @@ impl fmt::Display for Hosted {
             fmt_bytes(self.bytes),
             self.names.join(", "),
             fmt_bytes(self.copied),
-            self.copied as f64 / 12e9
+            self.seconds()
         )
     }
 }

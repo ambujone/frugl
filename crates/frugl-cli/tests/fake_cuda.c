@@ -100,11 +100,13 @@ int cuCtxGetCurrent(void **context) { return *context = current, 0; }
 int cuCtxPushCurrent_v2(void *context) { return pushed = current, current = context, 0; }
 int cuCtxPopCurrent_v2(void **context) { return *context = current, current = pushed, 0; }
 int cuCtxSynchronize(void) { return !current; }
-/* With FAKE_FULL another program holds the memory of GPU 1. */
+/* With FAKE_FULL another program holds the memory of GPU 1. FAKE_FREE is the
+ * number of bytes that are free on each GPU. */
 int cuMemGetInfo_v2(size_t *free, size_t *total)
 {
+    const char *bytes = getenv("FAKE_FREE");
     *total = 16 * room;
-    *free = gpu() == 1 && getenv("FAKE_FULL") ? 1 << 20 : 15 * room;
+    *free = gpu() == 1 && getenv("FAKE_FULL") ? 1 << 20 : bytes ? strtoull(bytes, 0, 10) : 15 * room;
     return 0;
 }
 int cuMemAlloc_v2(ptr *p, size_t bytes)
@@ -122,6 +124,8 @@ int cuMemAlloc_v2(ptr *p, size_t bytes)
 int cuMemFree_v2(ptr p) { return on(p); }
 int cuMemAllocHost_v2(void **p, size_t bytes) { return (*p = calloc(bytes, 1)) ? 0 : 2; }
 int cuMemFreeHost(void *p) { return free(p), 0; }
+int cuMemHostRegister_v2(void *p, size_t bytes, unsigned flags) { return 0; }
+int cuMemHostUnregister(void *p) { return 0; }
 int cuMemsetD8Async(ptr p, unsigned char v, size_t n, void *s)
 {
     return memset((void *)p, v, n), on(p);

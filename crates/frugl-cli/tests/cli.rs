@@ -650,7 +650,13 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
         let args = ["--backend", "cuda", "--devices", "2", "--budget", budget];
         let out = frugl(&[&["plan", file.to_str().unwrap()][..], &args].concat());
         assert!(out.status.success(), "{out:?}");
-        [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap())
+        let [text, notes] = [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap());
+        // A slow machine also hears that the search goes on.
+        let notes = notes.split_inclusive('\n');
+        [
+            text,
+            notes.filter(|l| !l.starts_with("searching ")).collect(),
+        ]
     };
     let [text, notes] = plan(int8, "64MiB");
     assert!(
@@ -1518,17 +1524,11 @@ fn builds_in_new_folders_of_this_user() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `--devices 2` with a driver of two GPUs that computes nothing, without the
-/// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
-/// the cache cannot hold the step. A run that cannot use both GPUs says why
-/// and what to write.
+/// A folder with a fake NVIDIA driver, NVRTC and cuBLAS for two GPUs, and the
+/// variables with which `frugl` finds them.
 #[cfg(target_os = "linux")]
-#[test]
-fn two_gpus_train_or_the_run_says_why_not() {
-    if !have_cc() {
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-gpus-{}", std::process::id()));
+fn fake_gpus(name: &str) -> (std::path::PathBuf, [(&'static str, String); 3]) {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
     let (bin, site) = (dir.join("bin"), dir.join("site"));
     fake_program(&bin, "nvcc", "exit 1");
     fake_program(&bin, "python3", &format!("echo '{}'", site.display()));
@@ -1550,6 +1550,26 @@ fn two_gpus_train_or_the_run_says_why_not() {
         std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
         std::fs::copy(&driver, lib).unwrap();
     }
+    let vars = [
+        ("PATH", path_with(&bin)),
+        ("LD_LIBRARY_PATH", dir.display().to_string()),
+        ("HOME", dir.display().to_string()),
+    ];
+    (dir, vars)
+}
+
+/// `--devices 2` with a driver of two GPUs that computes nothing, without the
+/// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
+/// the cache cannot hold the step. A run that cannot use both GPUs says why
+/// and what to write.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_gpus_train_or_the_run_says_why_not() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("gpus");
+    let driver = dir.join("libcuda.so.1");
     let tiny = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
@@ -1559,9 +1579,7 @@ fn two_gpus_train_or_the_run_says_why_not() {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["train", tiny, "--steps", "4", "--backend", "cuda"])
             .args(args)
-            .env("PATH", path_with(&bin))
-            .env("LD_LIBRARY_PATH", &dir)
-            .env("HOME", &dir)
+            .envs(vars.clone())
             .env("XDG_CACHE_HOME", cache)
             .env(fake, "1")
             .output()
@@ -1653,6 +1671,75 @@ fn two_gpus_train_or_the_run_says_why_not() {
         !ran && text.contains("Leave the text out with --sample 0"),
         "{text}"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The tiny example with LoRA on its projections, whose other weights are
+/// frozen and in bf16, so that they can wait in host memory.
+#[cfg(target_os = "linux")]
+fn tiny_lora(dir: &Path) -> std::path::PathBuf {
+    let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
+    for (from, to) in [
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param down: f32[L, 4, C] = normal(0.02);\n  param up: f32[L, 3*C, 4] = zeros;\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.down[l].T) @ m.up[l].T)",
+        ),
+        ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
+    ] {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    for file in ["rhymes.txt", "rhymes_val.txt"] {
+        let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+        std::fs::copy(tiny.join(file), dir.join(file)).unwrap();
+    }
+    let path = dir.join("lora.frugl");
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+/// If only a copy with weights in host memory fits on one GPU, two GPUs run
+/// what trains more rows a second and `plan` and `train` say which.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_gpus_choose_between_host_memory_and_a_split() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("choice");
+    let file = tiny_lora(&dir);
+    let said = |command: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args([command, file.to_str().unwrap(), "--weights", "bf16"])
+            .args(["--backend", "cuda"])
+            .args(args)
+            .envs(vars.clone())
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    // The largest budget with weights in host memory.
+    let budget = (1..60).rev().map(|n| format!("{}KiB", 20 * n)).find(|b| {
+        let (fits, text) = said("plan", &["--budget", b]);
+        fits && text.contains("frozen weights in host memory")
+    });
+    let two = ["--devices", "2", "--budget", &budget.unwrap()];
+    let copies = "so each GPU trains a copy of it with weights in host memory. That trains about ";
+    let (ran, text) = said("plan", &two);
+    assert!(ran && text.contains(copies), "{text}");
+    assert!(text.contains("The two copies take "), "{text}");
+    let train = [&two[..], &["--steps", "4"]].concat();
+    let (ran, text) = said("train", &[&train[..], &["--sample", "0"]].concat());
+    assert!(ran && text.contains(copies), "{text}");
+    assert!(text.contains(" 0 calls on the wrong GPU, "), "{text}");
+    // A copy can write text and a split cannot.
+    let (ran, text) = said("train", &[&train[..], &["--sample", "9"]].concat());
+    assert!(ran && text.contains("a copy of it with weights"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

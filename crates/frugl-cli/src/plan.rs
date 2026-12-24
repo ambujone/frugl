@@ -153,7 +153,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
 }
 
 /// The plan of a step that trains on `devices` GPUs: that of the copy on each,
-/// or if it does not fit on one of two, that of each card of a split.
+/// or if two GPUs split its layers, that of each half.
 fn plan_devices(
     path: &str,
     budget: Option<Option<u64>>,
@@ -182,51 +182,163 @@ fn plan_devices(
     };
     let target = device.step_target(f16);
     let mut t = trainer(&m)?;
-    match noting_slow_plan(budget, || t.fit_for(budget, target)) {
-        Err(whole @ FitError::TooBig { budget, .. }) if devices == 2 => {
-            let mut t = trainer(&given)?;
-            let fits = split_step(&at, &whole, &mut t, target)?;
-            println!("{path}: {SPLIT}");
+    let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
+    let two = match budget.filter(|_| devices == 2) {
+        Some(room) => on_two(&at, &whole, room, (None, false), target, || trainer(&given))?,
+        None => OnTwo::Copies(String::new()),
+    };
+    match two {
+        OnTwo::Split { t, fits, why } => {
+            println!("{path}: {why}");
             for (gpu, fit) in fits.iter().enumerate() {
                 let layers = layers_on(&t, gpu);
-                print!("\nGPU {gpu}, {layers}: {}", fit.plan_text(Some(budget)));
+                print!("\nGPU {gpu}, {layers}: {}", fit.plan_text(budget));
                 println!("{}", on_cuda(fit.total_bytes(), fit.outside));
             }
         }
-        fit => {
-            let fit = fit.map_err(|e| format!("{at}: {e}"))?;
+        OnTwo::Copies(why) => {
+            let fit = whole.map_err(|e| format!("{at}: {e}"))?;
             println!("{path}: a copy of the step on each of {devices} GPUs");
             print!("{}", fit.plan_text(budget));
             println!("{}", on_cuda(fit.total_bytes(), fit.outside));
+            if !why.is_empty() {
+                println!("{why}");
+            }
         }
     }
     Ok(())
 }
 
-/// Splits the step of `t` over two GPUs, each with the budget that it does not
-/// fit in on one, as `whole` says. An error starts with `at`, the place it is
-/// about, and ends with `whole`.
-pub fn split_step(
+/// What two GPUs run of a step, and why if not all of it fits on one.
+pub enum OnTwo {
+    /// A copy on each, with weights in host memory unless the text is empty.
+    Copies(String),
+    /// The first layers on one and the others on the second. `t` trains so.
+    Split {
+        t: Box<frugl_train::Trainer>,
+        fits: Box<[Fit; 2]>,
+        why: String,
+    },
+}
+
+/// Chooses what two GPUs with a budget of `room` bytes each run of a step
+/// whose copy for one GPU is planned as `whole`. If all of the copy is on the
+/// GPU, that is what trains the most rows a second. If weights of it wait in
+/// host memory, this takes what trains more, a copy on each or a split, as
+/// long as 3/4 of the `memory` of the computer hold two copies. A run that
+/// writes `text` takes copies, as a split writes none. `given` makes the
+/// trainer of the program as it is, which a split trains. An error starts with
+/// `at`, the place it is about.
+pub fn on_two(
     at: &str,
-    whole: &FitError,
-    t: &mut frugl_train::Trainer,
+    whole: &Result<Fit, FitError>,
+    room: u64,
+    (memory, text): (Option<u64>, bool),
     target: Target,
-) -> Result<[Fit; 2], String> {
-    let FitError::TooBig { budget, .. } = *whole else {
-        return Err(format!("{at}: {whole}"));
+    given: impl FnOnce() -> Result<frugl_train::Trainer, String>,
+) -> Result<OnTwo, String> {
+    let copy = match whole {
+        Ok(fit) if fit.hosted.is_none() => return Ok(OnTwo::Copies(String::new())),
+        Ok(fit) => Some(fit),
+        Err(FitError::TooBig { .. }) => None,
+        Err(e) => return Err(format!("{at}: {e}")),
     };
+    let mut t = Box::new(given()?);
+    let split = noting_slow_plan(Some(room), || t.split_for(Some(room), target));
+    let fits = match (split, whole) {
+        (Ok(fits), _) => Box::new(fits),
+        (Err(e), Err(one)) => {
+            return Err(format!(
+                "{at}: the step does not fit on one GPU, {e}\non one GPU: {one}"
+            ));
+        }
+        (Err(_), Ok(copy)) => {
+            return Ok(OnTwo::Copies(format!("{COPIES}{}", held_twice(copy))));
+        }
+    };
+    let mut why = SPLIT.to_string();
+    if let Some(copy) = copy {
+        let (held, faster) = (host_bytes(copy), rows_of_copies(copy, &fits));
+        let fmt = frugl_plan::fmt_bytes;
+        match memory {
+            Some(m) if held > m / 4 * 3 => {
+                why += &format!(
+                    ". A copy on each with weights in host memory would take {} of the memory of \
+                     the computer, more than 3/4 of its {}",
+                    fmt(held),
+                    fmt(m)
+                );
+            }
+            _ if text => {
+                return Ok(OnTwo::Copies(format!(
+                    "{COPIES}, as a split over two writes no text{}",
+                    held_twice(copy)
+                )));
+            }
+            _ if faster >= 1.0 => {
+                let mut why = format!(
+                    "{COPIES}. That trains about {faster:.1} times as many rows a second as its \
+                     layers split over two{}",
+                    held_twice(copy)
+                );
+                if memory.is_none() {
+                    why += &format!(
+                        ". On a computer with less than {} `frugl train` splits the layers",
+                        fmt(held.div_ceil(3) * 4)
+                    );
+                }
+                return Ok(OnTwo::Copies(why));
+            }
+            _ => {
+                why += &format!(
+                    ". That trains about {:.1} times as many rows a second as a copy on each with \
+                     weights in host memory",
+                    1.0 / faster
+                );
+            }
+        }
+    }
     if t.allow.optimizer.is_some() {
         eprintln!(
             "note: a split over two GPUs keeps the optimizer state in f32, so `store int8 for \
              optimizer` is ignored"
         );
     }
-    let split = || t.split_for(Some(budget), target);
-    noting_slow_plan(Some(budget), split)
-        .map_err(|e| format!("{at}: the step does not fit on one GPU, {e}\non one GPU: {whole}"))
+    Ok(OnTwo::Split { t, fits, why })
 }
 
 const SPLIT: &str = "the step does not fit on one GPU, so its layers are split over two";
+const COPIES: &str = "the step does not fit on one GPU with all its weights, so each GPU trains a \
+                      copy of it with weights in host memory";
+
+/// The bytes that two copies of `copy` hold in the memory of the computer:
+/// all params and states of each.
+fn host_bytes(copy: &Fit) -> u64 {
+    let l = &copy.plan.layout;
+    2 * (l.persistent_bytes + l.host_bytes)
+}
+
+fn held_twice(copy: &Fit) -> String {
+    format!(
+        ". The two copies take {} of the memory of the computer",
+        frugl_plan::fmt_bytes(host_bytes(copy))
+    )
+}
+
+/// The floating-point operations of a step that a Tesla T4 runs in a second.
+/// It took 8 s for the 15 TFLOP of a LoRA step of Qwen3-30B-A3B. A model
+/// without experts runs several times as fast, but its step computes so much
+/// more for each byte of weights that the copies hardly count.
+const T4_FLOPS: f64 = 2e12;
+
+/// How many rows two GPUs that each train `copy` get through in the time in
+/// which the two halves of a split, which run one after the other, get
+/// through one.
+fn rows_of_copies(copy: &Fit, split: &[Fit; 2]) -> f64 {
+    let computes = |f: &Fit| f.flops as f64 / T4_FLOPS;
+    let copies = copy.hosted.as_ref().map_or(0.0, |h| h.seconds());
+    2.0 * (computes(&split[0]) + computes(&split[1])) / (computes(copy) + copies)
+}
 
 fn layers_on(t: &frugl_train::Trainer, gpu: usize) -> String {
     frugl_train::layers_on(gpu, t.split_at().unwrap_or(1), t.layers())
@@ -234,15 +346,12 @@ fn layers_on(t: &frugl_train::Trainer, gpu: usize) -> String {
 
 /// What each of two GPUs holds of the step of `t` that `fits` plans.
 pub fn on_two_cards(t: &frugl_train::Trainer, fits: &[Fit; 2]) -> String {
-    let mut text = SPLIT.to_string();
-    for (gpu, fit) in fits.iter().enumerate() {
+    let each = fits.iter().enumerate().map(|(gpu, fit)| {
         let cuda = on_cuda(fit.total_bytes(), fit.outside);
-        text += &format!("\nGPU {gpu}, {}: {cuda}", layers_on(t, gpu));
-        if let Some(d) = fit.describe() {
-            text += &format!("\n{d}");
-        }
-    }
-    text
+        let more = fit.describe().map_or(String::new(), |d| format!("\n{d}"));
+        format!("GPU {gpu}, {}: {cuda}{more}", layers_on(t, gpu))
+    });
+    each.collect::<Vec<_>>().join("\n")
 }
 
 /// Runs `plan`, which fits a step in `budget`. If the search is still
@@ -371,6 +480,59 @@ mod tests {
         let m = frugl_front::compile(&src).unwrap();
         let text = include_str!("../../../examples/tiny/rhymes.txt");
         frugl_train::Trainer::from_texts(&m, &[text, text]).unwrap()
+    }
+
+    /// Weights wait in host memory on both GPUs while that trains more rows a
+    /// second, or to write text, and the computer has room for two copies.
+    /// Else two GPUs split the layers.
+    #[test]
+    fn two_gpus_wait_for_weights_or_split_the_layers() {
+        let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
+        for (from, to) in [
+            ("  steps", "  freeze wte, wpe, *_w;\n  steps"),
+            ("store int8 for optimizer", "store bf16 for params"),
+        ] {
+            assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+            src = src.replacen(from, to, 1);
+        }
+        let m = frugl_front::compile(&src).unwrap();
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        let given = || frugl_train::Trainer::from_texts(&m, &[text, text]);
+        let fit = |kib: u64| given().unwrap().fit_for(Some(kib << 10), Target::Cuda);
+        let waits = |kib: &u64| fit(*kib).is_ok_and(|f| f.hosted.is_some());
+        let kib = (1..100).rev().map(|n| n * 8).find(waits).unwrap();
+        let mut copy = fit(kib);
+        let run = |copy: &Result<Fit, FitError>, memory, text| {
+            let two = on_two("a", copy, kib << 10, (memory, text), Target::Cuda, given);
+            match two.unwrap() {
+                OnTwo::Copies(why) => (false, why),
+                OnTwo::Split { fits, why, .. } => {
+                    assert!(fits.iter().all(|f| f.hosted.is_none()));
+                    (true, why)
+                }
+            }
+        };
+        let held = host_bytes(copy.as_ref().unwrap());
+        let room = held.div_ceil(3) * 4;
+        for (memory, text, splits, says) in [
+            (None, false, false, "`frugl train` splits the layers"),
+            (Some(room), false, false, "The two copies take "),
+            (Some(room - 4), false, true, "more than 3/4 of its "),
+            (Some(room - 4), true, true, "more than 3/4 of its "),
+            (Some(room), true, false, "writes no text"),
+        ] {
+            let (split, why) = run(&copy, memory, text);
+            assert_eq!(split, splits, "{memory:?}, {text}: {why}");
+            assert!(why.contains(says), "{memory:?}, {text}: {why}");
+        }
+        // Copying for an hour takes longer than the two halves.
+        let hosted = copy.as_mut().unwrap().hosted.as_mut().unwrap();
+        hosted.copied = 12_000_000_000 * 3600;
+        let (split, why) = run(&copy, None, false);
+        assert!(split && why.contains(" as a copy on each"), "{why}");
+        assert!(!run(&copy, None, true).0);
+        // All of it on each GPU needs no choice.
+        assert_eq!(run(&fit(1 << 20), Some(1), false), (false, String::new()));
     }
 
     /// With the free memory of the GPU in place of the driver's: a step
