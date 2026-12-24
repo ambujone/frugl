@@ -1744,7 +1744,7 @@ fn build_of_a_program_emits_its_training_step() {
     assert!(
         stdout.contains(&format!(
             "build: {CC} -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math \
-             -fno-builtin-powf -fno-builtin-pow tiny.c tiny_main.c -o tiny"
+             -fno-builtin-powf tiny.c tiny_main.c -o tiny"
         )),
         "{stdout}"
     );
