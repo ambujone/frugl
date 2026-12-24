@@ -34,6 +34,10 @@ impl std::error::Error for VerifyError {}
 /// - a kernel that writes over a buffer it reads loads each element before
 ///   it stores there.
 ///
+/// It takes the program as it is. An update that
+/// [`update_in_place`](crate::update_in_place) wrote over a param that a later
+/// kernel still reads looks like any other write here.
+///
 /// Returns the first problem found.
 pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
     let err = |m: String| Err(VerifyError(m));
