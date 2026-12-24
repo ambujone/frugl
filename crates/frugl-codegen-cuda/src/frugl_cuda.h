@@ -92,7 +92,7 @@ typedef long ptrdiff_t;
 
 /* A failed call, a value too large for a matmul in f16 and a step that
  * stopped since one on another GPU failed. */
-enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3, FRUGL_ERR_PEER = 4 };
+enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
 
 /* Threads per block of the kernels that run one thread per element or per
  * outer iteration. */
@@ -2075,7 +2075,7 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
         frugl_cuda_await(x, j);
     if (__atomic_load_n(&a->failed, __ATOMIC_ACQUIRE) == x->round) {
         if (m->err == FRUGL_OK && !(failed && frugl_cuda_status(m) != FRUGL_OK))
-            m->err = FRUGL_ERR_PEER;
+            m->err = FRUGL_ERR_CROSS;
         return m->err;
     }
     /* From here on adds may run. */
