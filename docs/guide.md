@@ -3118,8 +3118,7 @@ Streams, token counts, `stop`, `max_tokens`, `temperature`, `top_p`,
 Qwen3. A few things to know:
 
 - frugl answers with the model it serves and ignores the name after `openai/`.
-- frugl ignores `response_format` so a reply may not be JSON.
-- `tool_choice` must be `"auto"` or `"none"`.
+- `response_format` and `tool_choice` work as under [Serving](#serving).
 - A prompt that is too long gives LiteLLM's `BadRequestError` and not its
   `ContextWindowExceededError`.
 
