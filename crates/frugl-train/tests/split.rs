@@ -11,8 +11,8 @@ mod tools;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer,
-    Tune, Weights, hf_program,
+    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights,
+    hf_program,
 };
 use std::path::{Path, PathBuf};
 use tools::have_cc;
