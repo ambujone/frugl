@@ -682,7 +682,7 @@ impl Trainer {
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut short = Vec::new();
         for (_, g) in &self.short {
-            let (p, _, mut plan) = program(g)?;
+            let (p, _, mut plan) = prepare(g, target)?;
             share(&step, &step_plan.layout, &p, &mut plan.layout)?;
             if plan.layout.persistent_bytes != step_plan.layout.persistent_bytes {
                 return Err("internal error: the steps have other optimizer states".into());

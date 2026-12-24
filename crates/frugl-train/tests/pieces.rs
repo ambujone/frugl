@@ -318,15 +318,19 @@ fn a_cuda_budget_counts_the_logits_of_a_piece() {
     assert!(fit(Some(best.total_bytes() - 1)).is_err());
 }
 
+/// The program `src` on lines whose loss counts what follows ` > `.
+fn in_lines(src: String) -> String {
+    src.replace("B, T)", "B, T, answer_after = \" > \")")
+        .replace("tokens(\"train.bin\"", "lines(\"train.txt\"")
+        .replace("tokens(\"val.bin\"", "lines(\"val.txt\"")
+}
+
 /// A step for short rows takes no more memory outside the arena than the
 /// program's step, which the budget counted. Here the logits of 2 rows of
 /// 128 tokens are too small to cut and larger than a piece of the program's.
 #[test]
 fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
-    let src = source(MODEL, OWN, MEAN, HALVES)
-        .replace("B, T)", "B, T, answer_after = \" > \")")
-        .replace("tokens(\"train.bin\"", "lines(\"train.txt\"")
-        .replace("tokens(\"val.bin\"", "lines(\"val.txt\"");
+    let src = in_lines(source(MODEL, OWN, MEAN, HALVES));
     let rows = format!("a > {}\na > {}\n", "b".repeat(110), "b".repeat(240)).repeat(4);
     let m = compile(&src);
     let lengths = |budget| {
@@ -343,6 +347,31 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
     let (cut, some) = lengths(Some(best.total_bytes()));
     assert!(cut.pieces.is_some() && cut.outside < whole.outside);
     assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
+}
+
+/// With matmuls in f16 a step for short rows rounds their operands in the
+/// arena, as the program's step does, so it fits in what the budget counted.
+#[test]
+fn a_step_for_short_rows_rounds_as_the_programs_step() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let src = in_lines(source(MODEL, OWN, MEAN, "")).replace("const C = 16;", "const C = 128;");
+    let rows = [20, 110, 240].map(|n| format!("a > {}\n", "b".repeat(n)));
+    let rows = rows.concat().repeat(4);
+    let m = compile(&src);
+    let target = Device::CudaEmulated.step_target(true);
+    let mut t = Trainer::from_texts(&m, &[&rows, &rows]).unwrap();
+    t.f16_matmuls = true;
+    let Err(FitError::TooBig { best, .. }) = t.fit_for(Some(1), target) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let fit = t.fit_for(Some(best.total_bytes()), target).unwrap();
+    assert!(t.add_short_steps(&m, &fit, u64::MAX).unwrap().len() > 1);
+    let c = t.build_native(&COptions::default(), Device::CudaEmulated, || {});
+    let c = c.unwrap();
+    assert_eq!(c.arena_bytes, c.step_arena_bytes);
 }
 
 /// The CUDA step in pieces, compiled as C as in cuda.rs or for the GPU with
