@@ -600,6 +600,26 @@ fn unused_params_and_small_budgets_have_a_place() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Every relative link of the README is a file that release.yml packs or a
+/// link that it turns into one to GitHub.
+#[test]
+fn the_packed_readme_links_to_packed_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let release = read(".github/workflows/release.yml");
+    let turned = release.split_once(r"#]\((").unwrap().1;
+    let turned = turned.split_once(")#").unwrap().0.replace('\\', "");
+    let turned: Vec<&str> = turned.split('|').collect();
+    let packed = ["LICENSE", "NOTICE.md", "examples", "assets", "docs/img"];
+    for link in read("README.md").split("](").skip(1) {
+        let link = link.split([')', '#']).next().unwrap();
+        let ok = link.is_empty()
+            || link.contains("://")
+            || turned.iter().chain(&packed).any(|p| link.starts_with(p));
+        assert!(ok, "release.yml neither packs {link} nor links to it");
+    }
+}
+
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {
