@@ -1923,6 +1923,26 @@ fn syntax_from_python() {
     compile(&f("for i in 0..2 { } return x * 2.sqrt();")).unwrap();
 }
 
+/// A type that no tensor can have is an error where it is written, also in
+/// a program that nothing trains.
+#[test]
+fn a_type_that_is_too_large_is_named_where_it_is_declared() {
+    let big = "f32[4294967296, 4294967296]";
+    let msg = "f32[4294967296,4294967296] is too large: a tensor has at most 2^60 elements";
+    fails(
+        &format!("model M {{ param w: {big} = zeros; }}\n"),
+        big,
+        msg,
+    );
+    let of = |x: &str, y: &str, z: &str| {
+        format!("fn f(x: {x}) -> {y} {{ let z: {z} = x; return x; }}\n")
+    };
+    fails(&of(big, "f32[2]", "f32[2]"), big, msg);
+    fails(&of("f32[2]", big, "f32[2]"), big, msg);
+    fails(&of("f32[2]", "f32[2]", big), big, msg);
+    compile("model M { param w: f32[1073741824, 1073741824] = zeros; }\n").unwrap();
+}
+
 /// A model without params trains nothing, so an optimizer that names the
 /// type of a param has none to go by.
 #[test]
