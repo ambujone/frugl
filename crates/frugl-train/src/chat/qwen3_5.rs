@@ -39,22 +39,27 @@ pub(super) fn calls(content: &str, calls: &[ToolCall], json: bool) -> Result<Str
             0 => "\n\n",
             _ => "\n",
         };
-        let Ok(Json::Obj(arguments)) = Json::parse(c.arguments.as_bytes()) else {
-            return Err(format!(
-                "the arguments of the call of {} are not a JSON object, which the chat template needs",
-                c.name
-            ));
-        };
-        text += &format!("<tool_call>\n<function={}>\n", c.name);
-        for (name, value) in &arguments {
-            text += &format!(
-                "<parameter={name}>\n{}\n</parameter>\n",
-                written(value, json)
-            );
-        }
-        text += "</function>\n</tool_call>";
+        text += &call(c, json)?;
     }
     Ok(text)
+}
+
+/// The text of the tool call `c`, as [`calls`] writes each.
+pub(super) fn call(c: &ToolCall, json: bool) -> Result<String, String> {
+    let Ok(Json::Obj(arguments)) = Json::parse(c.arguments.as_bytes()) else {
+        return Err(format!(
+            "the arguments of the call of {} are not a JSON object, which the chat template needs",
+            c.name
+        ));
+    };
+    let mut text = format!("<tool_call>\n<function={}>\n", c.name);
+    for (name, value) in &arguments {
+        text += &format!(
+            "<parameter={name}>\n{}\n</parameter>\n",
+            written(value, json)
+        );
+    }
+    Ok(text + "</function>\n</tool_call>")
 }
 
 /// `v` as the template writes the value of a parameter: text as it is and

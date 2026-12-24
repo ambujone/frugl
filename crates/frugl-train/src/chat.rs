@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod muse_glimmer;
+mod nemotron3;
 mod qwen3_5;
 pub(crate) use qwen3_5::written;
 mod qwen4;
@@ -83,9 +84,10 @@ pub struct ToolCall {
 }
 
 /// Why tools are refused with a template other than those of Qwen3, Qwen 3.5,
-/// Qwen 3.6, Qwen 3.8 and Qwen 4.
+/// Qwen 3.6, Qwen 3.8, Qwen 4 and Nemotron 3.
 const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
-                        chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4. Take \
+                        chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and \
+                        Nemotron 3. Take \
                         one of those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
@@ -102,8 +104,8 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
-                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3 and LFM3 \
-                     with thinking off, the headers of Llama 3 Instruct, \
+                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3 and \
+                     Nemotron 3 with thinking off, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -173,6 +175,13 @@ pub enum Template {
     /// starts with `<think></think>`. The template drops the think block of
     /// each reply before the last user message.
     Lfm3,
+    /// Nemotron 3's ChatML with its thinking turned off. The text always
+    /// starts with a system message, empty or not, which lists the tools in
+    /// tags of their own. A reply starts with
+    /// `<|im_start|>assistant\n<think></think>`, and the block stays in every
+    /// reply: those before the last user message lose what is in it. Calls
+    /// are those of Qwen 3.5.
+    Nemotron3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -255,7 +264,8 @@ impl Template {
             | Template::Nanbeige { .. }
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
-            | Template::Qwen3_8 => &["<|im_start|>", "<|im_end|>"],
+            | Template::Qwen3_8
+            | Template::Nemotron3 => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
@@ -406,6 +416,12 @@ impl Template {
             {
                 return Ok(Template::Lfm3);
             }
+            if has("<|im_start|>")
+                && nemotron3::RULES.iter().all(|s| has(s))
+                && nemotron3::LITERALS.iter().all(|s| lit(s))
+            {
+                return Ok(Template::Nemotron3);
+            }
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
             let qwen3 = [
                 "<think>\n\n</think>\n\n",
@@ -501,7 +517,8 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
-            | Template::Qwen4 => "<|im_end|>",
+            | Template::Qwen4
+            | Template::Nemotron3 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 { .. } => "<turn|>",
@@ -520,7 +537,7 @@ impl Template {
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
-            Template::Lfm3 => "<|im_start|>assistant\n<think></think>",
+            Template::Lfm3 | Template::Nemotron3 => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 => qwen4::REPLY,
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
@@ -583,7 +600,8 @@ impl Template {
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
-            | Template::Qwen3_8 => "<|im_end|>\n",
+            | Template::Qwen3_8
+            | Template::Nemotron3 => "<|im_end|>\n",
             Template::Qwen4 => qwen4::CLOSE,
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
@@ -635,6 +653,7 @@ impl Template {
             Template::Qwen3_5 { .. } => chatml(system.map(strip)),
             Template::Qwen3_8 => chatml(system.map(strip).filter(|s| !s.is_empty())),
             Template::Qwen4 => qwen4::start(tools).text().0 + &chatml(system),
+            Template::Nemotron3 => nemotron3::system(system.unwrap_or(""), tools),
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
                  Cutting Knowledge Date: December 2023\nToday Date: {date}\n\n{}<|eot_id|>",
@@ -671,6 +690,13 @@ impl Template {
     /// message.
     fn turn(&self, m: &Message, prefix: &str) -> Vec<(String, bool)> {
         let role = m.role;
+        match (self, role) {
+            (Template::Nemotron3, Role::Assistant) => return nemotron3::reply(m, true),
+            (Template::Nemotron3, Role::Tool) => {
+                return vec![(nemotron3::tool_response(&m.content, true, true), false)];
+            }
+            _ => {}
+        }
         if let (Template::Qwen3, Role::Tool) = (self, role) {
             return vec![(tool_response(&m.content, true, true), false)];
         }
@@ -683,7 +709,7 @@ impl Template {
         }
         let spoken;
         let (head, content) = match self {
-            Template::ChatMl { .. } | Template::Qwen3Vl => {
+            Template::ChatMl { .. } | Template::Qwen3Vl | Template::Nemotron3 => {
                 (format!("<|im_start|>{}\n", role.name()), &m.content[..])
             }
             Template::Qwen3 => (
@@ -782,12 +808,10 @@ impl Template {
     /// The text of the tool calls `calls` after the content `content` of a
     /// reply. [`Template::render`] has checked those of Qwen 3.5, 3.6 and 3.8.
     fn calls(&self, content: &str, tool_calls: &[ToolCall]) -> String {
-        let json = match self {
-            Template::Qwen3_5 { json } => *json,
-            Template::Qwen3_8 => true,
-            _ => return calls(content, tool_calls),
-        };
-        qwen3_5::calls(content, tool_calls, json).unwrap_or_default()
+        match self.tags() {
+            Some(json) => qwen3_5::calls(content, tool_calls, json).unwrap_or_default(),
+            None => calls(content, tool_calls),
+        }
     }
 
     /// The text of `messages` and `tools` in pieces, as
@@ -853,6 +877,8 @@ impl Template {
             if rest.iter().any(|m| m.role == Role::System) {
                 return Err(FIRST_SYSTEM.into());
             }
+        }
+        if self.tags().is_some() {
             for m in rest {
                 qwen3_5::calls("", &m.tool_calls, false)?;
             }
@@ -869,6 +895,13 @@ impl Template {
         // message, so a conversation without messages has none.
         if !messages.is_empty() || !tools.is_empty() {
             pieces.push((self.start(system, tools), false));
+        }
+        if *self == Template::Nemotron3 {
+            pieces.extend(nemotron3::messages(rest));
+            if reply {
+                pieces.push((self.reply().to_string(), false));
+            }
+            return Ok(pieces);
         }
         let first = messages.len() - rest.len();
         for (i, m) in (first..).zip(rest) {
@@ -972,13 +1005,21 @@ impl Template {
     }
 
     /// Whether the template writes tools, tool calls and the results of
-    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4
-    /// do.
+    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and
+    /// Nemotron 3 do.
     pub fn writes_tools(&self) -> bool {
-        matches!(
-            self,
-            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8 | Template::Qwen4
-        )
+        *self == Template::Qwen3 || self.tags().is_some()
+    }
+
+    /// Whether true is `true` or Python's `True` in a tool call, for a
+    /// template that writes each argument of a call in a tag.
+    pub(crate) fn tags(&self) -> Option<bool> {
+        match self {
+            Template::Qwen3_5 { json } => Some(*json),
+            Template::Qwen3_8 | Template::Qwen4 => Some(true),
+            Template::Nemotron3 => Some(false),
+            _ => None,
+        }
     }
 
     /// `text` for a message of `role`, so that nothing in it is a special
@@ -1078,7 +1119,7 @@ impl Template {
     /// `None` for a template that writes no tool calls.
     pub fn before_calls(&self) -> Option<&'static str> {
         match self {
-            Template::Qwen3 => Some("\n"),
+            Template::Qwen3 | Template::Nemotron3 => Some("\n"),
             Template::Qwen3_5 { .. } | Template::Qwen3_8 => Some("\n\n"),
             Template::Qwen4 => Some(""),
             _ => None,
@@ -1109,11 +1150,9 @@ impl Template {
         let mut rest = &text[at..];
         while let Some((_, call)) = rest.split_once("<tool_call>") {
             let k = reply.tool_calls.len() + 1;
-            let read = |text: &str| match self {
-                Template::Qwen3_5 { .. } | Template::Qwen3_8 | Template::Qwen4 => {
-                    qwen3_5::read_call(text, tools)
-                }
-                _ => (Json::parse(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
+            let read = |text: &str| match self.tags() {
+                Some(_) => qwen3_5::read_call(text, tools),
+                None => (Json::parse(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
                     .and_then(|v| tool_call(&v)),
             };
             // An argument can hold the text of the end too, so the call
@@ -2185,9 +2224,10 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 2] = [
+    const GOLDEN: [&str; 3] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
+        include_str!("../tests/chat_golden_nemotron3.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2225,6 +2265,7 @@ mod tests {
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
+            "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16" => Template::Nemotron3,
             m => panic!("no template for {m}"),
         }
     }
@@ -2293,7 +2334,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 18);
+        assert_eq!(models.len(), 19);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2635,6 +2676,22 @@ mod tests {
         );
         assert_eq!(parse(&unsloth), Ok(Template::Qwen3_5 { json: false }));
         assert!(parse(&apart).unwrap_err().contains("<think>"));
+        let literals = ["<|im_start|>", qwen3_5::TOOLS_END];
+        let nemotron: String = (literals.iter().chain(&nemotron3::LITERALS))
+            .map(|l| format!("{{{{- {} }}}}", crate::json::quote(l)))
+            .collect();
+        let rules = nemotron3::RULES.map(|r| format!("{{%- {r} %}}"));
+        assert_eq!(
+            parse(&(nemotron.clone() + &rules.concat())),
+            Ok(Template::Nemotron3)
+        );
+        // Without any one of its rules it is not Nemotron 3's.
+        for left_out in 0..rules.len() {
+            let mut rules = rules.clone();
+            rules[left_out].clear();
+            let other = nemotron.clone() + &rules.concat();
+            assert!(parse(&other).unwrap_err().contains("<think>"));
+        }
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
         let gemma3 = "{{ bos_token }}{%- if messages[0]['role'] == 'system' -%}\
@@ -3264,6 +3321,12 @@ mod tests {
         let text = tk.encoder().encode_text("\n<think>").unwrap();
         assert_eq!(text.len(), 8);
         assert_eq!(tokens, [start, head, text, encode("<|im_end|>\n")].concat());
+    }
+
+    /// So does the template of Nemotron 3.
+    #[test]
+    fn nemotron_3_reads_only_the_new_turn() {
+        dialog_reads(&Template::Nemotron3, true);
     }
 
     /// Muse Glimmer's template writes every reply to the user the same way,

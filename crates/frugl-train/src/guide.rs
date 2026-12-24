@@ -601,6 +601,7 @@ mod tests {
             Template::Qwen3_5 { json: true },
             Template::Qwen3_8,
             Template::Qwen4,
+            Template::Nemotron3,
         ] {
             let mut names = Vec::new();
             for seed in 0..60 {

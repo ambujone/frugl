@@ -546,9 +546,9 @@ options for serve:
   It serves GET /v1/models and POST /v1/chat/completions with messages,
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
   min_p, which OpenAI's API does not have, and tools and tool calls with
-  the chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4. A
-  request that continues the conversation of the one before is read only
-  from where the two differ.
+  the chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and
+  Nemotron 3. A request that continues the conversation of the one before
+  is read only from where the two differ.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level or
