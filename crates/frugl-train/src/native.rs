@@ -3044,8 +3044,8 @@ impl Compiled {
 
 impl<'a> Replica<'a> {
     /// Device `d` of a run of `p` on `inputs` with `rows` tokens a batch,
-    /// whose library is `lib`, with its params and optimizer state unset. It is made on
-    /// the calling thread, which then runs on its GPU.
+    /// whose library is `lib`, with its params and optimizer state unset. It
+    /// is made on the calling thread, which then runs on its GPU.
     fn new(
         p: &Programs<'a>,
         inputs: &[&str],
@@ -3105,10 +3105,10 @@ impl Drop for Others<'_> {
 
 impl Native<'_> {
     /// Runs the batches of one optimizer step on all devices at once and
-    /// gives the losses of the batches, that of the update and the time. Each round
-    /// gives each device one batch, which starts its sums again. The host
-    /// adds up the sums in the order of the batches, which is the order in
-    /// which one device adds them. Every device then reads the sums of all
+    /// gives the losses of the batches, that of the update and the time. Each
+    /// round gives each device one batch, which starts its sums again. The
+    /// host adds up the sums in the order of the batches, which is the order
+    /// in which one device adds them. Every device then reads the sums of all
     /// batches and makes the update. An error comes with the number of its
     /// batch, or 0 for the update.
     fn step_rounds(
@@ -3139,9 +3139,10 @@ impl Native<'_> {
         for (r, round) in batches.chunks(n).enumerate() {
             let (first, rest) = round.split_first().expect("a round has a batch");
             let j = |i: usize| r * n + i + 1;
-            // A device reads its sums back where it runs, which for a CUDA
-            // step downloads them from its GPU.
-            let got: Vec<Result<(f64, Duration, Duration), String>> = std::thread::scope(|s| {
+            // Each device reads its sums on its own thread, since a CUDA step
+            // downloads them from the GPU that the thread selected.
+            type Ran<'a> = (f64, Vec<&'a [f32]>, [Duration; 2]);
+            let got: Vec<Result<Ran, String>> = std::thread::scope(|s| {
                 let jobs: Vec<_> = (others.0.iter_mut().zip(rest).enumerate())
                     .map(|(i, (o, b))| {
                         s.spawn(move || {
@@ -3152,16 +3153,16 @@ impl Native<'_> {
                             let loss = run_step(t, step, short, tokens, seed, k, j(i + 1), 1, b)
                                 .map_err(|e| on_device(i + 1, e))?;
                             let ran = start.elapsed();
-                            at.iter().for_each(|&p| _ = o.step.persistent(p));
-                            Ok((loss, ran, start.elapsed() - ran))
+                            let sums = o.step.read(at);
+                            Ok((loss, sums, [ran, start.elapsed() - ran]))
                         })
                     })
                     .collect();
                 let start = Instant::now();
                 let own = run_step(t, step, short, tokens, seed, k, j(0), 1, first);
                 let ran = start.elapsed();
-                at.iter().for_each(|&p| _ = step.persistent(p));
-                let own = own.map(|loss| (loss, ran, start.elapsed() - ran));
+                let new = step.read(at);
+                let own = own.map(|loss| (loss, new, [ran, start.elapsed() - ran]));
                 std::iter::once(own)
                     .chain(jobs.into_iter().map(joined))
                     .collect()
@@ -3169,27 +3170,23 @@ impl Native<'_> {
             // The round takes as long as its slowest device.
             let (mut slowest, mut round) = ([Duration::ZERO; 2], Vec::new());
             for (i, got) in got.into_iter().enumerate() {
-                let (loss, ran, copied) = got.map_err(|e| (j(i), e))?;
-                if ran + copied > slowest[0] + slowest[1] {
-                    slowest = [ran, copied];
+                let (loss, new, took) = got.map_err(|e| (j(i), e))?;
+                if took[0] + took[1] > slowest[0] + slowest[1] {
+                    slowest = took;
                 }
-                round.push(loss);
+                losses.push(loss);
+                round.push(new);
             }
             time.compute += slowest[0];
             time.copy += slowest[1];
             let added = Instant::now();
-            for (i, loss) in round.into_iter().enumerate() {
-                losses.push(loss);
-                let m = match i {
-                    0 => &mut *step,
-                    i => &mut others.0[i - 1].step,
-                };
-                for (x, &p) in at.iter().enumerate() {
-                    let new = floats(m.persistent(p));
-                    match sums.get_mut(x) {
-                        Some(sum) => (sum.iter_mut().zip(new)).for_each(|(s, v)| *s += *v),
-                        None => sums.push(new.to_vec()),
-                    }
+            for new in round {
+                if sums.is_empty() {
+                    sums = new.into_iter().map(<[f32]>::to_vec).collect();
+                    continue;
+                }
+                for (sum, new) in sums.iter_mut().zip(new) {
+                    (sum.iter_mut().zip(new)).for_each(|(s, v)| *s += *v);
                 }
             }
             time.sum += added.elapsed();
@@ -3446,6 +3443,8 @@ struct Model<'a> {
     step_v: StepFn,
     error: ErrorFn,
     data: DataFn,
+    /// For a CUDA step, `data` for a caller that only reads the tensor.
+    read: DataFn,
     output: OutputFn,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
@@ -3520,6 +3519,10 @@ impl<'a> Model<'a> {
                 step_v: lib.sym(name, "step_v")?,
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
+                read: match device {
+                    Device::Cuda | Device::CudaEmulated => lib.sym(name, "persistent_read")?,
+                    _ => lib.sym(name, "persistent_data")?,
+                },
                 output: lib.sym(name, "output")?,
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
@@ -3567,6 +3570,20 @@ impl<'a> Model<'a> {
                 self.persistent(i).fill(0);
             }
         }
+    }
+
+    /// The persistent tensors `at` for reading only. A CUDA step does not
+    /// upload them again, as it does after [`Model::persistent`].
+    fn read(&mut self, at: &[usize]) -> Vec<&[f32]> {
+        let read = |&i: &usize| {
+            // SAFETY: as in `persistent`.
+            let p = unsafe { (self.read)(self.arena.ptr.cast(), i as c_int) };
+            self.arena.check(p, self.persistent[i]);
+            // SAFETY: as in `persistent`. The check says that it is aligned,
+            // and any four bytes are an f32.
+            unsafe { std::slice::from_raw_parts(p.cast::<f32>(), self.persistent[i] / 4) }
+        };
+        at.iter().map(read).collect()
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {

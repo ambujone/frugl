@@ -142,6 +142,14 @@ void *small_persistent_data(small_model *model, int i)
                                  small_persistent[i].bytes, 1);
 }
 
+const void *small_persistent_read(small_model *model, int i)
+{
+    if (i < 0 || i >= SMALL_NUM_PERSISTENT)
+        return NULL;
+    return frugl_cuda_persistent((uint8_t *)model, persistent_offset[i],
+                                 small_persistent[i].bytes, 0);
+}
+
 int small_save(const small_model *model, const char *path)
 {
     const uint8_t *data[SMALL_NUM_PERSISTENT + 1];
