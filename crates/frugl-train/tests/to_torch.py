@@ -42,10 +42,11 @@ for path in map(pathlib.Path, sys.argv[1:]):
 
     for file in path / "want.safetensors", path / "other.safetensors":
         want = load_file(file)
-        batch = {k: v.int() if k in ("idx", "tgt") else v for k, v in want.items()}
-        # Its tokens can have any name. `image` and `at` have theirs.
-        inputs = [batch["idx"]]
-        inputs += [batch[k] for k in list(inspect.signature(model.forward).parameters)[1:]]
+        batch = {k.removeprefix("int "): v.int() if "int " in k else v for k, v in want.items()}
+        # Its tokens can have any name. The other fields have theirs.
+        names = list(inspect.signature(model.forward).parameters)
+        inputs = [batch["idx"] if "idx" in batch else batch[names[0]]]
+        inputs += [batch[k] for k in names[1:]]
         differ(f"{file.stem} logits", model(*inputs), want["logits"])
         args = [batch[k] for k in inspect.signature(loss_of).parameters]
         loss = loss_of(*args)
@@ -53,7 +54,10 @@ for path in map(pathlib.Path, sys.argv[1:]):
         model.zero_grad()
         loss.backward()
         for n, p in model.named_parameters():
-            if f"grad {n}" in want:
+            if f"grad {n}" not in want:
+                # Frozen, or it does not reach the loss.
+                assert p.grad is None or not p.grad.any(), f"{path.name}: gradient of {n}"
+            else:
                 grad = want[f"grad {n}"]
                 # The params of another batch are the start of these.
                 got = p.grad[tuple(map(slice, grad.shape))]

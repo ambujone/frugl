@@ -16,7 +16,7 @@
 use frugl_autodiff::grad;
 use frugl_front::Module;
 use frugl_interp::{Env, Rng, Tensor, eval_nodes};
-use frugl_ir::{Graph, Leaf, NodeId};
+use frugl_ir::{Graph, InputInfo, Leaf, NodeId};
 use frugl_train::safetensors::{Out, write};
 use frugl_train::{Lora, NewOptions, Tune, Weights, hf_image_program, hf_program};
 use std::borrow::Cow;
@@ -41,7 +41,8 @@ const GPT2: Sizes = &[
 ];
 
 #[rustfmt::skip]
-const EXAMPLES: [(&str, Sizes); 24] = [
+const EXAMPLES: [(&str, Sizes); 26] = [
+    ("examples/autoresearch/autoresearch.frugl", &[("B", 2), ("T", 12)]),
     ("examples/chat/chat.frugl", &[("C", 60)]),
     ("examples/cifar/cifar.frugl", &[("B", 2), ("C1", 4), ("C2", 4), ("C3", 8), ("H", 16)]),
     ("examples/cnn/cnn.frugl", &[("B", 2)]),
@@ -64,6 +65,7 @@ const EXAMPLES: [(&str, Sizes); 24] = [
     ("examples/tinystories/llama.frugl", &[("V", 60), ("Vp", 64), ("C", 32)]),
     ("examples/tinystories/stories.frugl", GPT2),
     ("examples/web/words.frugl", &[]),
+    ("examples/wine/wine.frugl", &[("B", 4)]),
     ("docs/teach/names.frugl", &[]),
     ("docs/teach/look.frugl", &[]),
 ];
@@ -114,16 +116,17 @@ fn compile(name: &str, src: &str) -> Module {
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, src)))
 }
 
-/// The value of input `name` of `g`.
-fn input(g: &Graph, name: &str, rng: &mut Rng) -> Option<Tensor<f32>> {
-    let input = g.inputs.iter().find(|i| i.name == name)?;
+/// A value for `input`.
+fn value(input: &InputInfo, rng: &mut Rng) -> Tensor<f32> {
     let shape = input.ty.shape.clone();
-    let data = (0..input.ty.elems()).map(|_| match name {
-        "idx" | "tgt" => (rng.normal().abs() * 1000.0) as usize as f32 % TOKENS as f32,
+    let data = (0..input.ty.elems()).map(|_| match &*input.name {
+        _ if input.ty.dtype.is_int() => {
+            (rng.normal().abs() * 1000.0) as usize as f32 % TOKENS as f32
+        }
         "mask" => f32::from(rng.normal() < 0.7),
         _ => rng.normal() as f32,
     });
-    Some(Tensor::new(shape, data.collect()))
+    Tensor::new(shape, data.collect())
 }
 
 /// The program with twice the rows and, unless it computes their number, half
@@ -176,9 +179,9 @@ fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
     let train = m.train.as_ref().unwrap();
     let rng = &mut Rng::new(7);
     let mut fields = |g: &Graph| -> Vec<(String, Tensor<f32>)> {
-        ["idx", "tgt", "mask", "adv", "image", "at"]
-            .into_iter()
-            .filter_map(|n| Some((n.to_string(), input(g, n, rng)?)))
+        (g.inputs.iter())
+            .filter(|i| i.ty.rank() > 0)
+            .map(|i| (i.name.clone(), value(i, rng)))
             .collect()
     };
     let batch = fields(&m.graph);
@@ -204,10 +207,7 @@ fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
     };
     let other = graphs(&other_batch(&quiet));
     let others = fields(&other.0);
-    let runs = [
-        ("want", graphs(&quiet), batch),
-        ("other", other, others),
-    ];
+    let runs = [("want", graphs(&quiet), batch), ("other", other, others)];
     let env = Env::<f32>::new(&m.graph, 3);
     let params: Vec<(String, Tensor<f32>)> = (m.graph.params.iter())
         .map(|p| {
@@ -233,7 +233,12 @@ fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
                 }
             }
             for (n, t) in batch {
-                let n = if n == "idx" { tokens } else { n };
+                let n = match n.strip_prefix("batch.") {
+                    // `forward` calls a column by the name of its parameter.
+                    Some(column) if !g.inputs.iter().any(|i| i.name == *n) => column,
+                    _ if n == "idx" => tokens,
+                    _ => n,
+                };
                 if g.inputs.iter().any(|i| i.name == n) {
                     env.set(g, n, wide(t.clone())).unwrap();
                 }
@@ -246,7 +251,16 @@ fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
             };
             of.iter().map(value).collect()
         };
-        let mut want = batch.clone();
+        let mut want: Vec<(String, Tensor<f32>)> = (loss.inputs.iter().zip(batch))
+            .map(|(input, (n, t))| {
+                assert_eq!(input.name, *n);
+                let int = if input.ty.dtype.is_int() { "int " } else { "" };
+                (
+                    format!("{int}{}", n.trim_start_matches("batch.")),
+                    t.clone(),
+                )
+            })
+            .collect();
         let mut of = vec![loss.outputs[0].node];
         of.extend(grads.iter().map(|g| g.1));
         let mut values = eval(loss, "idx", &of).into_iter();
@@ -293,9 +307,13 @@ fn check(group: &str, cases: &[(String, String)]) {
         return;
     }
     let dir = std::env::temp_dir().join(format!("frugl-to-torch-{group}-{}", std::process::id()));
-    let dirs: Vec<PathBuf> = (cases.iter())
-        .map(|(name, src)| case(&dir, name, src))
-        .collect();
+    let dirs: Vec<PathBuf> = std::thread::scope(|s| {
+        let all = cases
+            .iter()
+            .map(|(name, src)| s.spawn(|| case(&dir, name, src)));
+        let all: Vec<_> = all.collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/to_torch.py");
     let run = Command::new(&python)
         .arg(script)
