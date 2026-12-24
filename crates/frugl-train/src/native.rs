@@ -39,7 +39,7 @@ use crate::{
     RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
-use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
+use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit_library};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
@@ -2459,23 +2459,31 @@ fn sources<'a>(
     } else {
         opts.gpu_gemm
     };
-    for &(name, p, layout) in models {
+    let models = models.iter().map(|&(name, p, layout)| {
         let opts = Options {
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
             split: Some(split_bytes(device, cfg!(target_os = "linux"))),
         };
-        let src = match device {
-            Device::Cpu => emit(p, layout, &opts),
-            Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
-            Device::Cuda | Device::CudaEmulated => {
-                frugl_codegen_cuda::emit_with(p, layout, &opts, widen(name, f16_matmuls))
-            }
-        };
-        for f in src.map_err(|e| e.0)?.files {
-            if !files.contains(&f) {
-                files.push(f);
+        (p, layout, opts)
+    });
+    if device == Device::Cpu {
+        let models: Vec<_> = models.collect();
+        files = emit_library(&models).map_err(|e| e.0)?.files;
+    } else {
+        for (p, layout, opts) in models {
+            let src = match device {
+                Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
+                _ => {
+                    let widen = widen(&opts.name, f16_matmuls);
+                    frugl_codegen_cuda::emit_with(p, layout, &opts, widen)
+                }
+            };
+            for f in src.map_err(|e| e.0)?.files {
+                if !files.contains(&f) {
+                    files.push(f);
+                }
             }
         }
     }
