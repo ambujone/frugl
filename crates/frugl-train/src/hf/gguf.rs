@@ -214,6 +214,9 @@ fn model(config: &Json) -> Result<Model, String> {
     if super::gpt2::is_gpt2(config) {
         return Err(format!("the model is GPT2LMHeadModel. {supported}"));
     }
+    if super::lfm3::is_lfm3(config) {
+        return Err(format!("the model is Lfm3ForCausalLM. {supported}"));
+    }
     let c = read(config)?;
     let kind = match c.arch {
         Arch::Llama => Kind::Llama { scaling: c.llama3 },

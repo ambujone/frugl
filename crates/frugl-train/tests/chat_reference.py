@@ -29,7 +29,8 @@ Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, google/gemma-3-270m-it,
 google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
 Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct,
-google/gemma-4-12B-it and Nanbeige/Nanbeige4.3-3B, in chat_golden_2.json.
+google/gemma-4-12B-it, Nanbeige/Nanbeige4.3-3B and LiquidAI/LFM3-1.7B, in
+chat_golden_2.json.
 """
 
 import json
@@ -373,18 +374,18 @@ def render(tok, messages, reply, tools=None):
     return text + " to=user<|message|>" if to_user else text
 
 
-def qwen3_spans(text, messages):
+def qwen3_spans(text, messages, starts):
     """The text of each reply that a fine-tune trains on, in Qwen3's text:
     from the end of `<|im_start|>assistant\n` to its end token, without the
-    empty think block that the start of a reply writes with thinking off."""
-    head, empty, end = "<|im_start|>assistant\n", "<think>\n\n</think>\n\n", "<|im_end|>"
+    first of `starts` that it has, such as the empty think block that the start
+    of a reply writes with thinking off."""
+    head, end = "<|im_start|>assistant\n", "<|im_end|>"
     spans, at = [], 0
     for m in messages:
         if m["role"] != "assistant":
             continue
         start = text.index(head, at) + len(head)
-        if text.startswith(empty, start):
-            start += len(empty)
+        start += next((len(s) for s in starts if text.startswith(s, start)), 0)
         at = text.index(end, start) + len(end)
         spans.append((start, at))
     return spans
@@ -437,13 +438,14 @@ def main():
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         nanbeige = "BOSS" in tok.chat_template
-        qwen3_5 = "<function=" in tok.chat_template and not nanbeige
+        lfm3 = "<think></think>" in tok.chat_template
+        qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
-        if qwen3 and not nanbeige:
+        if qwen3 and not nanbeige and not lfm3:
             chats += TOOL_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES
@@ -499,7 +501,8 @@ def main():
                 # Qwen3 writes a reply before the last user message without
                 # its think block, so the text of the conversation up to a
                 # reply is not always the start of the whole text.
-                spans = qwen3_spans(text, messages)
+                empty = ["<think></think>", "<think>"] if lfm3 else ["<think>\n\n</think>\n\n"]
+                spans = qwen3_spans(text, messages, empty)
             if gemma4:
                 spans = gemma4_spans(tok, messages)
             if mistral:
