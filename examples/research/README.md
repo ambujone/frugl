@@ -33,7 +33,8 @@ sealed result: val_loss 2.501614 test_loss none steps 200 tokens 25600 flops 468
    command on the program the agent kept. The same backend gives the same
    bits and the same hash.
 5. At the end you score the best program and the baseline once on a text
-   that the agent never saw. The gain is real if the `test_loss` is lower.
+   that the agent never saw. The gain is real if the `test_loss` is lower
+   and the program holds no table of numbers.
 
 ```sh
 frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt --test examples/research/test.txt --backend c
@@ -63,7 +64,7 @@ through the batch of its first source, which has to be that file.
 
 ### Limits
 
-A sealed run checks one run. Four things stay with you:
+A sealed run checks one run. Five things stay with you:
 
 - Picking the best of many runs fits val a little. The `test_loss` of the
   final program shows it.
@@ -71,6 +72,8 @@ A sealed run checks one run. Four things stay with you:
   seed would. That is one more way to pick among runs.
 - Val text pasted into the program as numbers counts as constants. It lowers
   the `val_loss`. The `test_loss` shows what the program is worth on new text.
+- A table made from the train text, or weights that trained elsewhere, count
+  as constants too and lower both losses. Read the final program for them.
 - The result line is text. Check it with a rerun where the agent cannot
   write.
 
