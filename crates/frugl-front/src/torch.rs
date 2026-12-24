@@ -60,8 +60,17 @@ const MODULE: [&str; 54] = [
     "training", "type", "xpu", "zero_grad",
 ];
 
-/// The builtins without an op of their own in PyTorch, as functions.
-const HELPERS: [(&str, &str); 10] = [
+/// The builtins that PyTorch does not have or computes in another way, as
+/// functions.
+const HELPERS: [(&str, &str); 11] = [
+    (
+        "sqrt",
+        r#"def sqrt(x):
+    """The square root, with the slope 0 at 0, where that of `torch.sqrt` has no end."""
+    zero = x == 0
+    return torch.where(zero, 0.0 * x, torch.where(zero, 1.0, x).sqrt())
+"#,
+    ),
     (
         "as_int",
         r#"def as_int(x):
@@ -1833,6 +1842,10 @@ impl<'a> Writer<'a> {
             return match (name, number) {
                 ("recip", _) => (format!("1.0 / {}", self.prec(pos[0], MUL + 1)), MUL),
                 ("rsqrt", true) => (format!("1.0 / math.sqrt({})", self.expr(pos[0])), MUL),
+                ("sqrt", false) => (
+                    format!("{}({})", self.helper(name), self.expr(pos[0])),
+                    POSTFIX,
+                ),
                 ("abs", true) => (format!("abs({})", self.expr(pos[0])), POSTFIX),
                 (_, true) => (format!("math.{name}({})", self.expr(pos[0])), POSTFIX),
                 _ => (format!("torch.{name}({})", self.expr(pos[0])), POSTFIX),
