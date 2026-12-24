@@ -19,6 +19,8 @@ pub struct Report<'a> {
     /// What the states hold: optimizer state, or the KV cache of a
     /// sampling model.
     states: &'static str,
+    /// What [`crate::Fit::outside`] gives.
+    outside: u64,
 }
 
 impl<'a> Report<'a> {
@@ -39,6 +41,7 @@ impl<'a> Report<'a> {
             no_reuse_bytes: Layout::no_reuse(p).transient_bytes,
             peak: plan.liveness.peak(p),
             states: "optimizer state",
+            outside: 0,
         }
     }
 
@@ -46,6 +49,14 @@ impl<'a> Report<'a> {
     pub fn naming_states(self, name: &'static str) -> Report<'a> {
         Report {
             states: name,
+            ..self
+        }
+    }
+
+    /// This report with `bytes` that the step takes outside its plan.
+    pub(crate) fn with_outside(self, bytes: u64) -> Report<'a> {
+        Report {
+            outside: bytes,
             ..self
         }
     }
@@ -58,9 +69,9 @@ impl<'a> Report<'a> {
         self.plan.layout.transient_bytes
     }
 
-    /// Persistent plus planned transient bytes.
+    /// Persistent plus planned transient bytes and those outside the plan.
     pub fn total_bytes(&self) -> u64 {
-        self.persistent_bytes() + self.transient_bytes()
+        self.persistent_bytes() + self.transient_bytes() + self.outside
     }
 
     /// Persistent and transient bytes, the peak, and the `top` largest
@@ -83,6 +94,9 @@ impl<'a> Report<'a> {
         line(&mut s, "transient no reuse", self.no_reuse_bytes, "");
         line(&mut s, "transient planned", self.transient_bytes(), "");
         line(&mut s, "peak live", self.peak.bytes, &self.at_peak());
+        if self.outside > 0 {
+            line(&mut s, "outside the arena", self.outside, "");
+        }
         line(&mut s, "total planned", self.total_bytes(), "");
         writeln!(s, "largest live at the peak:").unwrap();
         self.items(&mut s, top);
