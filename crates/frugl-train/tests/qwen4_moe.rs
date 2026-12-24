@@ -29,7 +29,7 @@ use common::{numbers, tensors, value};
 #[allow(dead_code)]
 #[path = "common/small.rs"]
 mod small;
-use small::{dir, grads, largest_diff, lists, norm, top, with_lora};
+use small::{dir, grads, largest_diff, lists, norm, prompts_give, top, with_lora};
 
 #[path = "common/table.rs"]
 mod table;
@@ -250,6 +250,24 @@ fn logits_and_greedy_tokens_match_transformers() {
         });
         assert_eq!(compiled.unwrap(), steps, "compiled, with a cache");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The n-grams of a prompt are its own, also after another prompt.
+#[test]
+fn prompts_are_sampled_one_after_another() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-prompts");
+    let (t, params) = model(&golden, &dir);
+    let [prompts, want] = ["prompts", "greedy"].map(|name| lists(&golden, name));
+    prompts_give(&t, params, &prompts, &want, Device::Cpu);
+    // `frugl new --grpo` writes the program of such a run.
+    let grpo = NewOptions {
+        tune: Tune::Grpo,
+        context: T - 1,
+        ..options(None)
+    };
+    frugl_front::compile(&hf_program(CONFIG.as_bytes(), &grpo).unwrap()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
