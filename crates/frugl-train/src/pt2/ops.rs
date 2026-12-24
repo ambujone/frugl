@@ -10,8 +10,9 @@ const GELU: &str = "
 // GELU as `nn.GELU()` computes it, to the rounding of f32.
 fn gelu_exact[..S](x: f32[..S]) -> f32[..S] {
   let z = abs(x) * sqrt(0.5);
-  let u = recip(1.0 + 0.3275911 * z);
-  let poly = 0.254829592 + u * (-0.284496736 + u * (1.421413741 + u * (-1.453152027 + u * 1.061405429)));
+  let u = recip(1.0 + 0.34 * z);
+  let high = 1.21666871 + u * (-1.25588525 + u * (1.08993503 - u * 0.24743988));
+  let poly = 0.179990816 + u * (0.306200163 + u * (-0.289469591 + u * high));
   return max(x, 0.0) - 0.5 * abs(x) * u * poly * exp(-z * z);
 }
 ";
@@ -58,6 +59,88 @@ fn rms_norm[..N, D](x: f32[..N, D], eps: f32) -> f32[..N, D] {
   return x * rsqrt(mean(x * x, -1, keep) + eps);
 }
 ";
+const MASKED_SOFTMAX: &str = "
+// The softmax, which leaves out the places at minus infinity. A row that has no
+// others gets 0.
+fn masked_softmax[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  let any = max(x, axis = -1, keep) > log(0.0);
+  return where(any, softmax(where(any, x, 0.0), -1), 0.0);
+}
+";
+const FIRST_MAX: &str = "
+// 1 at the first of the largest numbers of each row and 0 elsewhere.
+fn first_max[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  let y = (x == max(x, axis = -1, keep)) as f32 * (D - arange(D));
+  return (y == max(y, axis = -1, keep)) as f32;
+}
+";
+const BATCH_NORM: &str = "
+// Batch norm with the mean and the variance that the model has, as after
+// `model.eval()` in PyTorch.
+fn batch_norm[N, C, H, W](
+  x: f32[N, C, H, W], w: f32[C], b: f32[C], mu: f32[C], var: f32[C], eps: f32
+) -> f32[N, C, H, W] {
+  let scale = w * rsqrt(var + eps);
+  return x * scale.reshape(C, 1, 1) + (b - mu * scale).reshape(C, 1, 1);
+}
+";
+const PAD_BEFORE: &str = "
+// `x` with `n` rows and columns of `v` before it.
+fn pad_before[N, C, H, W](x: f32[N, C, H, W], n: int, v: f32) -> f32[N, C, n + H, n + W] {
+  let rows = (0.0 * arange(N * C * n * W) + v).reshape(N, C, n, W);
+  let columns = (0.0 * arange(N * C * (n + H) * n) + v).reshape(N, C, n + H, n);
+  return concat(columns, concat(rows, x, axis = 2), axis = 3);
+}
+";
+const PAD_AFTER: &str = "
+// `x` with `n` rows and columns of `v` after it.
+fn pad_after[N, C, H, W](x: f32[N, C, H, W], n: int, v: f32) -> f32[N, C, H + n, W + n] {
+  let rows = (0.0 * arange(N * C * n * W) + v).reshape(N, C, n, W);
+  let columns = (0.0 * arange(N * C * (H + n) * n) + v).reshape(N, C, H + n, n);
+  return concat(concat(x, rows, axis = 2), columns, axis = 3);
+}
+";
+const PLACE: &str = "
+// The number at row `i` and column `j` of each window. There are `h` by `w`
+// windows, `s` apart.
+fn place[N, C, H, W](x: f32[N, C, H, W], i: int, j: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
+  return x[:, :, i:i + h * s, j:j + w * s].reshape(N, C, h, s, w, s)[:, :, :, 0, :, 0];
+}
+";
+const MAX_POOL: &str = "
+// The largest number of each window of `k` by `k`.
+fn max_pool[N, C, H, W](x: f32[N, C, H, W], k: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
+  var y = place(x, 0, 0, s, h, w);
+  for i in 0..k {
+    for j in 0..k {
+      let z = place(x, i, j, s, h, w);
+      y = where(z > y, z, y);
+    }
+  }
+  return y;
+}
+";
+const DEPTHWISE: &str = "
+// A convolution with one filter of its own for each channel.
+fn depthwise[N, C, H, W, K](
+  x: f32[N, C, H, W], filters: f32[C, 1, K, K], s: int, h: int, w: int
+) -> f32[N, C, h, w] {
+  var y = 0.0 * place(x, 0, 0, s, h, w);
+  for i in 0..K {
+    for j in 0..K {
+      y = y + place(x, i, j, s, h, w) * filters[:, 0, i, j].reshape(C, 1, 1);
+    }
+  }
+  return y;
+}
+";
+const CONV_UP: &str = "
+// The transposed convolution whose stride `S` is the size of its filters.
+fn conv_up[N, I, H, W, O, S](x: f32[N, I, H, W], w: f32[I, O, S, S]) -> f32[N, O, H * S, W * S] {
+  let y = (x.permute(0, 2, 3, 1) @ w.reshape(I, O * S * S)).reshape(N, H, W, O, S, S);
+  return y.permute(0, 3, 1, 4, 2, 5).reshape(N, O, H * S, W * S);
+}
+";
 
 /// Known values with more elements than this are let go early, and with more
 /// than this many they are not computed.
@@ -97,6 +180,8 @@ struct Writer<'j> {
     values: HashMap<&'j str, Value>,
     /// The tensor in the archive of each param.
     placed: Vec<Tensor>,
+    /// The names of the buffers in the model.
+    buffers: HashMap<&'j str, &'j str>,
     /// The shapes of the arguments that the op read so far.
     read: Vec<Vec<usize>>,
     g: Graph,
@@ -237,8 +322,9 @@ fn scalar(a: &Json) -> Option<f64> {
     ["as_float", "as_int"].iter().find_map(|k| plain(a.get(k)?))
 }
 
-fn dims(shape: &[usize]) -> String {
-    let all: Vec<_> = shape.iter().map(usize::to_string).collect();
+/// Whole numbers as a list.
+fn list(all: &[usize]) -> String {
+    let all: Vec<_> = all.iter().map(usize::to_string).collect();
     all.join(", ")
 }
 
@@ -282,7 +368,15 @@ fn join(binds: u8, form: &str, of: &[(&Expr, u8)]) -> Expr {
 }
 
 /// Ops on each element, whose arguments broadcast.
-const BROADCASTS: [&str; 33] = [
+const BROADCASTS: [&str; 44] = [
+    "__and__",
+    "__or__",
+    "bitwise_and",
+    "bitwise_not",
+    "bitwise_or",
+    "logical_and",
+    "logical_not",
+    "logical_or",
     "abs",
     "add",
     "clamp",
@@ -295,6 +389,7 @@ const BROADCASTS: [&str; 33] = [
     "ge",
     "gelu",
     "gt",
+    "hardtanh",
     "le",
     "log",
     "lt",
@@ -307,27 +402,32 @@ const BROADCASTS: [&str; 33] = [
     "pow",
     "reciprocal",
     "relu",
+    "relu6",
     "rsqrt",
     "rsub",
     "sigmoid",
     "silu",
     "sin",
     "sqrt",
+    "square",
     "sub",
     "tanh",
     "where",
 ];
 
 /// Ops that give a new tensor, never a view of the memory of another.
-const NEW: [&str; 38] = [
+const NEW: [&str; 42] = [
     "abs",
     "add",
     "addmm",
     "arange",
+    "batch_norm",
     "bmm",
     "cat",
     "clamp",
     "clone",
+    "conv2d",
+    "conv_transpose2d",
     "cos",
     "div",
     "embedding",
@@ -339,6 +439,7 @@ const NEW: [&str; 38] = [
     "log",
     "masked_fill",
     "matmul",
+    "max_pool2d",
     "mean",
     "mm",
     "mul",
@@ -374,6 +475,9 @@ fn in_place(ops: &mut [Op], out: &str) -> Result<(), String> {
         // `detach_` changes no value. A constant of the code comes with it.
         if op.name == "detach_" {
             op.name = "detach";
+        }
+        if op.name == "dropout_" && !op.flag("training") && !op.flag("train") {
+            op.name = "dropout";
         }
         // `x |= y` is `__ior__` and `sin(x, out=y)` writes to y.
         let operator = match op.name {
@@ -418,7 +522,7 @@ fn permuted(e: &Expr, p: &[usize]) -> Expr {
     }
     let form = match p == last_two {
         true => "{}.T".into(),
-        false => format!("{{}}.permute({})", dims(p)),
+        false => format!("{{}}.permute({})", list(p)),
     };
     join(ATOM, &form, &[(e, ATOM)])
 }
@@ -441,10 +545,11 @@ pub fn graph(archive: &mut Archive) -> Result<Graph, String> {
         known: HashMap::new(),
         values: HashMap::new(),
         placed: Vec::new(),
+        buffers: HashMap::new(),
         read: Vec::new(),
         g: Graph {
-            tokens: String::new(),
-            batch: [0; 2],
+            inputs: Vec::new(),
+            sizes: Sizes::default(),
             lines: Vec::new(),
             params: Vec::new(),
             out: 0,
@@ -453,22 +558,150 @@ pub fn graph(archive: &mut Archive) -> Result<Graph, String> {
         },
     };
     w.inputs(items(signature.get("input_specs")))?;
+    w.sizes();
     let ops = items(graph.get("nodes")).iter().map(Op::read);
     let mut ops: Vec<Op> = ops.collect::<Option<_>>().ok_or_else(bad)?;
-    let out = w.logits(items(signature.get("output_specs")))?;
+    let out = w.output(items(signature.get("output_specs")))?;
     in_place(&mut ops, out)?;
     w.fold(&ops)?;
     w.write(&ops, out)?;
     let last = ops.last().ok_or_else(bad)?;
     w.g.out = match w.full(last, out)?.expr.pieces[..] {
         [Piece::Line(n, _)] => n,
-        _ => return Err("its logits do not depend on its tokens".into()),
+        _ => return Err("what it gives does not depend on what it takes".into()),
     };
+    w.g.share();
     w.g.drop_unused();
+    let used = |i: &Input| (w.g.lines.iter()).any(|l| l.expr.pieces.iter().any(|p| i.is_in(p)));
+    if let Some(i) = w.g.inputs.iter().find(|i| !used(i)) {
+        return Err(format!(
+            "what it gives does not depend on its input `{}`. Export it without that input, and \
+             with a tensor of its own for each of the others",
+            i.name
+        ));
+    }
     Ok(w.g)
 }
 
+impl Sizes {
+    /// The size `n` as a program writes it.
+    pub fn text(&self, n: usize) -> String {
+        let times = |name: &str, k: usize| match k {
+            1 => name.into(),
+            k => format!("{name} * {k}"),
+        };
+        if let Some(b) = self.batch.filter(|&b| n > 0 && n.is_multiple_of(b)) {
+            return match self.context {
+                Some(t) if (n / b).is_multiple_of(t) => times("B * T", n / b / t),
+                _ => times("B", n / b),
+            };
+        }
+        if let Some(t) = self.context.filter(|&t| n > 0 && n.is_multiple_of(t)) {
+            return times("T", n / t);
+        }
+        match self.wide {
+            Some(c) if n == c => "C".into(),
+            Some(c) if (2..5).any(|k| n == k * c) => format!("{} * C", n / c),
+            _ => n.to_string(),
+        }
+    }
+
+    pub fn list(&self, shape: &[usize]) -> String {
+        let all: Vec<_> = shape.iter().map(|&n| self.text(n)).collect();
+        all.join(", ")
+    }
+}
+
 impl Graph {
+    /// A name of a program for the input `arg`.
+    fn input(&self, arg: &str) -> String {
+        let mut name: String = arg
+            .trim_matches('_')
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        while name.ends_with('_') {
+            name.pop();
+        }
+        if name.is_empty() {
+            name = "input".into();
+        }
+        // The program has a column `label` or `y` of its own.
+        let single =
+            ["m", "l", "label", "y"].contains(&&*name) || frugl_front::RESERVED.contains(&&*name);
+        if single || !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+            name.insert_str(0, "in_");
+        }
+        while self.inputs.iter().any(|i| i.name == name) {
+            name.push('2');
+        }
+        name
+    }
+
+    /// Computes a value once that several layers compute, such as the bias of
+    /// a mask, and does so before the layers.
+    fn share(&mut self) {
+        let mut first: HashMap<String, usize> = HashMap::new();
+        let mut place: Vec<usize> = (0..self.lines.len()).collect();
+        for i in 0..self.lines.len() {
+            for p in &mut self.lines[i].expr.pieces {
+                if let Piece::Line(n, _) = p {
+                    *n = place[*n];
+                }
+            }
+            place[i] = *first
+                .entry(format!("{:?}", self.lines[i].expr))
+                .or_insert(i);
+        }
+        self.out = place[self.out];
+        // Lines that need no more than masks and params, and who reads them.
+        let reads = |l: &Line| -> Vec<usize> {
+            let of = |p: &Piece| match p {
+                Piece::Line(n, _) => Some(*n),
+                _ => None,
+            };
+            l.expr.pieces.iter().filter_map(of).collect()
+        };
+        let mut early = Vec::new();
+        let mut readers = vec![HashSet::new(); self.lines.len()];
+        for (i, l) in self.lines.iter().enumerate() {
+            let looks_up = l.op == "embedding";
+            let late = |i: &Input| {
+                (looks_up || i.kind == "f32") && l.expr.pieces.iter().any(|p| i.is_in(p))
+            };
+            let from = reads(l);
+            early.push(
+                !(looks_up && !from.is_empty())
+                    && !self.inputs.iter().any(late)
+                    && from.iter().all(|&n| early[n]),
+            );
+            if place[i] == i {
+                for n in from {
+                    readers[n].insert(&l.module);
+                }
+            }
+        }
+        let mut up: Vec<bool> = (0..early.len())
+            .map(|i| early[i] && readers[i].len() > 1)
+            .collect();
+        for i in (0..up.len()).rev().filter(|&i| early[i]) {
+            if up[i] {
+                reads(&self.lines[i]).iter().for_each(|&n| up[n] = true);
+            }
+        }
+        let mut order: Vec<usize> = (0..up.len()).collect();
+        order.sort_by_key(|&i| !up[i]);
+        let mut new = vec![0; order.len()];
+        order.iter().enumerate().for_each(|(k, &i)| new[i] = k);
+        self.lines = order.iter().map(|&i| self.lines[i].clone()).collect();
+        for p in self.lines.iter_mut().flat_map(|l| &mut l.expr.pieces) {
+            if let Piece::Line(n, _) = p {
+                *n = new[*n];
+            }
+        }
+        self.out = new[self.out];
+    }
+
     /// Leaves out the lines and the params that the logits do not need.
     fn drop_unused(&mut self) {
         let mut line = vec![None; self.lines.len()];
@@ -498,7 +731,7 @@ impl Graph {
         let mut free = (0..)
             .map(|k| format!("table_{k}"))
             .filter(|n| !taken.contains(n));
-        for p in self.params.iter_mut().filter(|p| p.table.is_some()) {
+        for p in self.params.iter_mut().filter(|p| p.name.is_empty()) {
             p.name = free.next().unwrap();
         }
         self.out = line[self.out].unwrap();
@@ -567,57 +800,105 @@ impl<'j> Writer<'j> {
                 }
                 "buffer" | "tensor_constant" => {
                     let name = get("buffer_name").or(get("tensor_constant_name"));
+                    if let Some(name) =
+                        get("buffer_name").filter(|n| !n.contains(['{', '}', '"', '\\', '\n']))
+                    {
+                        self.buffers.insert(arg, name);
+                    }
                     let t = self.archive.tensor(name.unwrap_or(arg))?;
                     let (shape, data) = (t.shape.clone(), self.archive.read(t, |v| v)?);
                     self.known.insert(arg, Array { shape, data });
                 }
                 "user_input" => {
                     let (kind, shape) = self.meta(arg)?;
-                    let &[b, t] = &shape[..] else {
-                        return Err(format!("its input `{arg}` has shape {shape:?}: {TOKENS}"));
+                    let kind = match kind {
+                        "i32" | "i64" => "i32",
+                        "f32" => "f32",
+                        _ => {
+                            return Err(format!(
+                                "it takes `{arg}` as {kind}. Give it as float32 or int64 and \
+                                 convert it in the model"
+                            ));
+                        }
                     };
-                    if !matches!(kind, "i32" | "i64") || self.g.batch != [0; 2] {
-                        return Err(format!("it also takes `{arg}` ({kind}): {TOKENS}"));
-                    }
-                    self.g.batch = [b, t];
-                    self.g.tokens = arg.into();
+                    let name = self.g.input(arg);
+                    self.g.inputs.push(Input {
+                        name: name.clone(),
+                        kind,
+                        shape: shape.clone(),
+                    });
                     let v = Value {
-                        expr: text(ATOM, "idx"),
+                        expr: text(ATOM, name),
                         bare: shape.clone(),
                         shape,
-                        kind: "i32",
+                        kind,
                     };
                     self.values.insert(arg, v);
                 }
-                other => return Err(format!("it has an input of the kind `{other}`: {TOKENS}")),
+                other => return Err(format!("it has an input of the kind `{other}`")),
             }
         }
-        match self.g.batch {
-            [0, 0] => Err(format!("it takes no tokens: {TOKENS}")),
-            _ => Ok(()),
+        let rows = |i: &Input| i.shape.first().copied();
+        let first = self.g.inputs.first().and_then(rows);
+        if first.is_none() || self.g.inputs.iter().any(|i| rows(i) != first) {
+            return Err(
+                "the first axis of everything that it takes has to be the batch. Export it with \
+                 such tensors"
+                    .into(),
+            );
         }
+        Ok(())
     }
 
-    /// The name of the output with a score for each token at each place.
-    fn logits(&self, specs: &'j [Json]) -> Result<&'j str, String> {
+    /// Finds the sizes that get a name.
+    fn sizes(&mut self) {
+        let (inputs, params) = (&self.g.inputs, &self.g.params);
+        let axes = || params.iter().flat_map(|p| &p.shape).copied();
+        let free = |n: &usize| *n > 1 && axes().all(|d| !d.is_multiple_of(*n));
+        let batch = inputs[0].shape[0];
+        let inner = |i: &Input| i.shape[1..].contains(&batch);
+        let first = inputs
+            .iter()
+            .find(|i| i.kind == "i32" && i.shape.len() == 2);
+        let context = first.map(|i| i.shape[1]).filter(free);
+        // The size that most params have is that of the vectors.
+        let mut count: Vec<(usize, usize)> = Vec::new();
+        let matrices = params.iter().filter(|p| p.shape.len() == 2);
+        for d in matrices
+            .flat_map(|p| &p.shape)
+            .copied()
+            .filter(|&d| d >= 16)
+        {
+            match count.iter_mut().find(|c| c.0 == d) {
+                Some(c) => c.1 += 1,
+                None => count.push((d, 1)),
+            }
+        }
+        let wide = count.iter().max_by_key(|c| c.1).filter(|c| c.1 > 4);
+        self.g.sizes = Sizes {
+            batch: Some(batch).filter(|b| free(b) && !inputs.iter().any(inner)),
+            context: context.filter(|t| !t.is_multiple_of(batch)),
+            wide: wide.map(|c| c.0),
+        };
+    }
+
+    /// The name of the tensor that the model gives.
+    fn output(&self, specs: &'j [Json]) -> Result<&'j str, String> {
         let name = |s: &'j Json| {
             let arg = s.get("user_output")?.get("arg")?;
             arg.get("as_tensor")?.get("name")?.as_str()
         };
-        let [b, t] = self.g.batch;
-        let fits = |n: &&str| {
-            let meta = self.meta(n);
-            meta.is_ok_and(|(_, s)| s.len() == 3 && s[..2] == [b, t])
+        let all: Vec<_> = specs.iter().filter_map(name).collect();
+        let &[out] = &all[..] else {
+            return Err(format!(
+                "it gives {} tensors. Wrap it in a module that gives the one to train on, such as \
+                 the logits",
+                all.len()
+            ));
         };
-        let mut all = specs.iter().filter_map(name).filter(fits);
-        match (all.next(), all.next()) {
-            (Some(n), None) => Ok(n),
-            (None, _) => Err(format!(
-                "it gives no logits of shape [{b}, {t}, V] for its tokens [{b}, {t}]: {TOKENS}"
-            )),
-            _ => Err(format!(
-                "it gives several outputs of shape [{b}, {t}, V]: {TOKENS}"
-            )),
+        match self.meta(out)?.0.contains('f') {
+            true => Ok(out),
+            false => Err("it gives whole numbers. Export it with its logits".into()),
         }
     }
 
@@ -651,8 +932,12 @@ impl<'j> Writer<'j> {
                     "f32" | "f16" | "bf16" => a = a.map(|v| v as f32 as f64),
                     "bool" => a = a.map(|v| (v != 0.0) as u8 as f64),
                     "i64" => {
-                        a = a.map(f64::trunc);
-                        if a.data.iter().any(|v| v.abs() > 2f64.powi(53)) {
+                        // The lowest number is what PyTorch makes of infinity.
+                        let low = -2f64.powi(63);
+                        let from = ["to", "add", "min", "where"].contains(&op.name);
+                        a = a.map(|v| if v.is_finite() { v.trunc() } else { low });
+                        if (a.data.iter()).any(|&v| v.abs() > 2f64.powi(53) && !(from && v == low))
+                        {
                             return Err(wrong(op, "its whole numbers are too large for frugl"));
                         }
                     }
@@ -730,8 +1015,9 @@ impl<'j> Writer<'j> {
                     }
                 }))
             }
-            "view" | "reshape" | "_unsafe_view" | "unsqueeze" | "squeeze" | "flatten" | "clone"
-            | "alias" | "detach" | "contiguous" | "to" | "type_as" | "lift_fresh_copy" => {
+            "view" | "reshape" | "reshape_as" | "_unsafe_view" | "unsqueeze" | "squeeze"
+            | "flatten" | "clone" | "alias" | "detach" | "contiguous" | "to" | "type_as"
+            | "lift_fresh_copy" => {
                 let a = get("self").or(get("input"))?;
                 (a.data.len() == shape.iter().product()).then(|| Array {
                     shape: shape.to_vec(),
@@ -872,6 +1158,20 @@ impl<'j> Writer<'j> {
             "ge" => each(&|a, b| truth(a >= b)),
             "maximum" => each(&f64::max),
             "minimum" => each(&f64::min),
+            "max" if op.args.contains_key("other") => each(&f64::max),
+            "min" if op.args.contains_key("other") => each(&f64::min),
+            "gather" => {
+                let (a, by) = (get("self")?, get("index")?);
+                let d = op.axis("dim", 0, shape.len()).ok()?;
+                Some(Array::new(shape, |at| {
+                    let mut from = at.to_vec();
+                    from[d] = by.get(at) as usize;
+                    a.get(&from)
+                }))
+            }
+            "ceil" => Some(get("self")?.map(f64::ceil)),
+            "floor" => Some(get("self")?.map(f64::floor)),
+            "sign" => Some(get("self")?.map(|v| if v == 0.0 { 0.0 } else { v.signum() })),
             "logical_and" => each(&|a, b| truth(a != 0.0 && b != 0.0)),
             "logical_or" => each(&|a, b| truth(a != 0.0 || b != 0.0)),
             // Of masks. The values of integers are not 0 and 1.
@@ -936,7 +1236,7 @@ impl<'j> Writer<'j> {
     fn named(&self, name: &str) -> bool {
         let known = self.known.get(name);
         let bool = self.meta(name).is_ok_and(|m| m.0 == "bool");
-        known.is_some_and(|a| a.expression().is_some() || mask(a, bool).is_some())
+        known.is_some_and(|a| a.expression(&self.g.sizes).is_some() || mask(a, bool).is_some())
     }
 
     /// The value `name` for an op that broadcasts.
@@ -944,7 +1244,7 @@ impl<'j> Writer<'j> {
         let bool = self.meta(name).is_ok_and(|m| m.0 == "bool");
         if let Some(a) = self.known.get(name)
             && !bool
-            && let Some(e) = a.expression()
+            && let Some(e) = a.expression(&self.g.sizes)
         {
             let n = a.data.len();
             let binds = if e.contains(" * exp(") { PRODUCT } else { ATOM };
@@ -957,7 +1257,7 @@ impl<'j> Writer<'j> {
             match a.same() {
                 Some(_) => v.bare = Vec::new(),
                 None if a.shape != [n] => {
-                    let form = format!("{{}}.reshape({})", dims(&a.shape));
+                    let form = format!("{{}}.reshape({})", self.g.sizes.list(&a.shape));
                     v.expr = join(ATOM, &form, &[(&v.expr, ATOM)]);
                 }
                 None => {}
@@ -973,14 +1273,20 @@ impl<'j> Writer<'j> {
     /// The known value `name` as a param that does not train.
     fn table(&mut self, name: &str) -> Result<Value, String> {
         let a = self.known.get(name);
-        let a = a.ok_or_else(|| format!("`{name}` is missing in the graph"))?;
+        let all = a.ok_or_else(|| format!("`{name}` is missing in the graph"))?;
+        let own = self.buffers.get(name).copied().unwrap_or("");
+        let a = &if own.is_empty() {
+            all.once()
+        } else {
+            all.clone()
+        };
         let (kind, _) = self.meta(name)?;
-        let same = |p: &Param| p.table.as_ref() == Some(a);
+        let same = |p: &Param| p.name == own && p.table.as_ref() == Some(a);
         let n = match self.g.params.iter().position(same) {
             Some(n) => n,
             None => {
                 self.g.params.push(Param {
-                    name: String::new(), // Named once it is known which ones stay.
+                    name: own.into(), // The others are named once it is known which ones stay.
                     shape: a.shape.clone(),
                     table: Some(a.clone()),
                     trains: false,
@@ -988,7 +1294,7 @@ impl<'j> Writer<'j> {
                 self.g.params.len() - 1
             }
         };
-        let mut v = param(n, self.g.params[n].shape.clone());
+        let mut v = param(n, a.shape.clone()).with(all.shape.clone());
         if kind == "bool" {
             v.expr = join(SUM, "({} != 0.0)", &[(&v.expr, ATOM)]);
             v.expr.binds = ATOM;
@@ -1015,6 +1321,9 @@ impl<'j> Writer<'j> {
             },
             None => self.value(self.tensor(op, name)?)?,
         };
+        if v.kind == "place" && !["to", "type_as"].contains(&op.name) {
+            return Err(PLACES.into());
+        }
         self.read.push(v.bare.clone());
         Ok(v)
     }
@@ -1024,12 +1333,8 @@ impl<'j> Writer<'j> {
         let mut v = self.arg(op, name)?;
         match v.kind {
             "bool" => v.expr = join(ATOM, "({} as f32)", &[(&v.expr, ATOM)]),
-            "i32" => {
-                return Err(
-                    "it computes with whole numbers that come from the tokens. frugl only \
-                     compares them and reads tables with them"
-                        .into(),
-                );
+            "i32" | "product" | "place" => {
+                return Err(WHOLE.into());
             }
             _ => {}
         }
@@ -1044,19 +1349,28 @@ impl<'j> Writer<'j> {
     }
 
     fn full(&mut self, op: &Op<'j>, name: &str) -> Result<Value, String> {
-        let mut v = self.value(name)?;
+        let v = self.value(name)?;
+        if v.kind == "place" {
+            return Err(PLACES.into());
+        }
         if v.bare == v.shape {
             return Ok(v);
         }
-        if self.known.contains_key(name) {
-            return self.table(name);
-        }
+        let v = match self.known.contains_key(name) {
+            true => self.table(name)?,
+            false => v,
+        };
+        self.spread(op, v)
+    }
+
+    /// `v` with every element of its shape.
+    fn spread(&mut self, op: &Op<'j>, mut v: Value) -> Result<Value, String> {
         if v.bare.len() < v.shape.len() {
             let mut long = vec![1; v.shape.len() - v.bare.len()];
             long.extend(&v.bare);
             let e = join(
                 ATOM,
-                &format!("{{}}.reshape({})", dims(&long)),
+                &format!("{{}}.reshape({})", self.g.sizes.list(&long)),
                 &[(&v.expr, ATOM)],
             );
             v = self.line(op, "expand", e, &long, v.kind).with(v.shape);
@@ -1074,7 +1388,12 @@ impl<'j> Writer<'j> {
             } else if v.kind == "f32" {
                 let mut ones = vec![1; v.bare.len()];
                 ones[d] = n;
-                let form = format!("{{}} + 0.0 * arange({n}).reshape({})", dims(&ones));
+                let sizes = &self.g.sizes;
+                let form = format!(
+                    "{{}} + 0.0 * arange({}).reshape({})",
+                    sizes.text(n),
+                    sizes.list(&ones)
+                );
                 join(SUM, &form, &[(&v.expr, SUM)])
             } else {
                 return Err(format!("it repeats a {} tensor {n} times", v.kind));
@@ -1098,7 +1417,11 @@ impl<'j> Writer<'j> {
             shape: shape.to_vec(),
             op: name.trim_matches('_').into(),
             module: op.module.clone(),
-            variable: op.variable.clone(),
+            variable: match &*op.variable {
+                // What the code calls them says nothing here.
+                "_" | "x" | "self" => String::new(),
+                v => v.into(),
+            },
         });
         Value {
             expr: Expr {
@@ -1180,7 +1503,10 @@ impl<'j> Writer<'j> {
                 if op.flag("train") && op.number("p") != Some(0.0) {
                     return Err("call `model.eval()` before you export the model".into());
                 }
-                return Ok(vec![self.arg(op, "input")?]);
+                let input = ["input", "self"]
+                    .into_iter()
+                    .find(|i| op.args.contains_key(*i));
+                return Ok(vec![self.arg(op, input.unwrap_or("input"))?]);
             }
             "to" | "type_as" => {
                 let mut v = self.arg(op, "self")?;
@@ -1192,8 +1518,11 @@ impl<'j> Writer<'j> {
                     }
                     kind = if kind == "bool" { "bool" } else { "f32" };
                 }
-                if v.kind == kind {
+                if v.kind == kind || v.kind == "place" {
                     return Ok(vec![v]);
+                }
+                if v.kind == "product" && kind != "bool" {
+                    return Err(WHOLE.into());
                 }
                 v.expr = match (kind, v.kind) {
                     ("bool", "i32") => join(ATOM, "({} != 0)", &[(&v.expr, SUM)]),
@@ -1207,15 +1536,18 @@ impl<'j> Writer<'j> {
                 let v = self.arg(op, "self")?;
                 return Ok(vec![v.with(shape)]);
             }
-            "view" | "reshape" | "_unsafe_view" | "unsqueeze" | "squeeze" | "flatten"
-            | "unflatten" => {
+            "pad" if op.ints("pad").is_some_and(|of| of.iter().all(|&n| n == 0)) => {
+                return Ok(vec![self.arg(op, "self")?]);
+            }
+            "view" | "reshape" | "reshape_as" | "_unsafe_view" | "unsqueeze" | "squeeze"
+            | "flatten" | "unflatten" => {
                 let v = self.whole(op, "self")?;
                 if v.shape == shape {
                     return Ok(vec![v]);
                 }
                 join(
                     ATOM,
-                    &format!("{{}}.reshape({})", dims(&shape)),
+                    &format!("{{}}.reshape({})", self.g.sizes.list(&shape)),
                     &[(&v.expr, ATOM)],
                 )
             }
@@ -1242,7 +1574,7 @@ impl<'j> Writer<'j> {
                     two.insert(d + 1, step);
                     let form = format!(
                         "{{}}.reshape({})[{}{from}]",
-                        dims(&two),
+                        self.g.sizes.list(&two),
                         ":, ".repeat(d + 1)
                     );
                     let e = join(ATOM, &form, &[(&v.expr, ATOM)]);
@@ -1256,9 +1588,18 @@ impl<'j> Writer<'j> {
                         all.push(v.clone());
                         continue;
                     }
+                    // A place that counts from the end moves with the context.
+                    let at = |i: usize| match self.g.sizes.context {
+                        Some(t) if i == t => "T".into(),
+                        Some(t) if v.shape[d] == t && i > t / 2 => format!("T - {}", t - i),
+                        Some(t) if n == t && i > 0 && i + t == v.shape[d] => {
+                            format!("{} - T", v.shape[d])
+                        }
+                        _ => i.to_string(),
+                    };
                     let place = match shape.len() == v.shape.len() {
-                        true => format!("{from}:{}", from + n),
-                        false => from.to_string(),
+                        true => format!("{}:{}", at(from), at(from + n)),
+                        false => at(from),
                     };
                     let form = format!("{{}}[{}{place}]", ":, ".repeat(d));
                     let e = join(ATOM, &form, &[(&v.expr, ATOM)]);
@@ -1288,7 +1629,7 @@ impl<'j> Writer<'j> {
                     if op.name == "stack" {
                         let mut one = shape.clone();
                         one[d] = 1;
-                        let form = format!("{{}}.reshape({})", dims(&one));
+                        let form = format!("{{}}.reshape({})", self.g.sizes.list(&one));
                         v.expr = join(ATOM, &form, &[(&v.expr, ATOM)]);
                     }
                     parts.push(v.expr);
@@ -1316,18 +1657,27 @@ impl<'j> Writer<'j> {
                 }
                 let by = self.tensor(op, "indices")?;
                 match self.known.get(by) {
+                    Some(a) if a.same().is_some() => {
+                        let e = join(ATOM, &format!("{{}}[{}]", a.data[0]), &[(&w.expr, ATOM)]);
+                        return Ok(vec![
+                            self.line(op, op.name, e, &shape[rank - 1..], "f32")
+                                .with(shape),
+                        ]);
+                    }
                     Some(a) => {
                         // Every row has the same places.
                         let (from, n) = (a.data[0], *a.shape.last().unwrap_or(&1));
                         let places = a.data.iter().enumerate();
                         if !places.into_iter().all(|(i, &v)| v == from + (i % n) as f64) {
-                            return Err("frugl reads a table at places that follow each \
-                                        other or at tokens"
-                                .into());
+                            let by = self.table(by)?;
+                            let e =
+                                join(ATOM, "{}[{} as i32]", &[(&w.expr, ATOM), (&by.expr, ATOM)]);
+                            return Ok(vec![self.line(op, op.name, e, &shape, "f32")]);
                         }
-                        let form = match a.shape.len() {
-                            0 => format!("{{}}[{from}]"),
-                            _ => format!("{{}}[{from}:{}]", from as usize + n),
+                        let sizes = self.g.sizes;
+                        let form = match (sizes.context == Some(n), from as usize) {
+                            (true, k) if k > 0 => format!("{{}}[{k}:T + {k}]"),
+                            (_, k) => format!("{{}}[{k}:{}]", sizes.text(k + n)),
                         };
                         let e = join(ATOM, &form, &[(&w.expr, ATOM)]);
                         if a.shape.len() < 2 {
@@ -1335,14 +1685,19 @@ impl<'j> Writer<'j> {
                         } else {
                             let mut bare = vec![1; rank - 2];
                             bare.extend(&shape[rank - 2..]);
-                            let form = format!("{{}}.reshape({})", dims(&bare));
+                            let form = format!("{{}}.reshape({})", self.g.sizes.list(&bare));
                             let e = join(ATOM, &form, &[(&e, ATOM)]);
                             return Ok(vec![self.line(op, op.name, e, &bare, "f32").with(shape)]);
                         }
                     }
                     None => {
                         let by = self.full(op, by)?;
-                        join(ATOM, "{}[{}]", &[(&w.expr, ATOM), (&by.expr, SUM)])
+                        // Whole numbers that the program holds as floats.
+                        let (form, min) = match by.kind {
+                            "i32" => ("{}[{}]", SUM),
+                            _ => ("{}[{} as i32]", ATOM),
+                        };
+                        join(ATOM, form, &[(&w.expr, ATOM), (&by.expr, min)])
                     }
                 }
             }
@@ -1382,6 +1737,130 @@ impl<'j> Writer<'j> {
                 join(PRODUCT, "{} @ {}", &[(&a.expr, PRODUCT), (&b.expr, MINUS)])
             }
             "einsum" => self.einsum(op)?,
+            // Of masks that hold 0 and 1. The product is 0 where one of them is.
+            "mul" if kind == "i32" => {
+                let (a, b) = (self.arg(op, "self")?, self.arg(op, "other")?);
+                if (a.kind, b.kind) != ("i32", "i32") {
+                    return Err(WHOLE.into());
+                }
+                kind = "product";
+                join(
+                    PRODUCT,
+                    "({} as f32) * ({} as f32)",
+                    &[(&a.expr, ATOM), (&b.expr, ATOM)],
+                )
+            }
+            "__and__" | "bitwise_and" | "logical_and" | "__or__" | "bitwise_or" | "logical_or" => {
+                let and = op.name.contains("and");
+                for (x, other) in [("self", "other"), ("other", "self")] {
+                    let known = self
+                        .tensor(op, x)
+                        .ok()
+                        .and_then(|n| self.known.get(n)?.same());
+                    if known == Some(and as u8 as f64) {
+                        let v = self.arg(op, other)?;
+                        if v.kind == "bool" {
+                            return Ok(vec![v.with(shape)]);
+                        }
+                    }
+                }
+                let (a, b) = (self.arg(op, "self")?, self.arg(op, "other")?);
+                if (a.kind, b.kind) != ("bool", "bool") {
+                    return Err(
+                        "frugl takes it of masks. Call `.bool()` on the tensors first".into(),
+                    );
+                }
+                let (form, binds) = match and {
+                    true => ("(({} as f32) * ({} as f32) != 0.0)", ATOM),
+                    false => ("(({} as f32) + ({} as f32) != 0.0)", ATOM),
+                };
+                join(ATOM, form, &[(&a.expr, binds), (&b.expr, binds)])
+            }
+            "logical_not" | "bitwise_not" => {
+                let a = self.arg(op, "self")?;
+                if a.kind != "bool" {
+                    return Err(
+                        "frugl takes it of masks. Call `.bool()` on the tensor first".into(),
+                    );
+                }
+                join(ATOM, "(({} as f32) == 0.0)", &[(&a.expr, ATOM)])
+            }
+            "argmax" => {
+                let x = self.whole(op, "self")?;
+                let n = x.shape.len();
+                if op.axis("dim", 0, n)? + 1 != n
+                    || op.flag("keepdim")
+                    || !op.args.contains_key("dim")
+                {
+                    return Err("frugl takes it over the last axis, without `keepdim`".into());
+                }
+                self.call(FIRST_MAX);
+                let form = if x.kind == "f32" {
+                    "first_max({})"
+                } else {
+                    "first_max({} as f32)"
+                };
+                let e = join(
+                    ATOM,
+                    form,
+                    &[(&x.expr, if x.kind == "f32" { SUM } else { ATOM })],
+                );
+                return Ok(vec![
+                    self.line(op, op.name, e, &x.shape, "place").with(shape),
+                ]);
+            }
+            "index" => self.index(op, &shape)?,
+            "gather" => self.gather(op, &shape)?,
+            "repeat" => {
+                let v = self.whole(op, "self")?;
+                let times = op.ints("repeats").ok_or("it has no `repeats`")?;
+                let mut old = vec![1; times.len() - v.shape.len()];
+                old.extend(&v.shape);
+                // Each axis next to one of size 1 that repeats.
+                let (mut one, mut all) = (Vec::new(), Vec::new());
+                for (&d, &n) in old.iter().zip(&times) {
+                    if n != 1 {
+                        one.push(1);
+                        all.push(n as usize);
+                    }
+                    one.push(d);
+                    all.push(d);
+                }
+                let e = join(
+                    ATOM,
+                    &format!("{{}}.reshape({})", self.g.sizes.list(&one)),
+                    &[(&v.expr, ATOM)],
+                );
+                let v = self.line(op, op.name, e, &one, v.kind).with(all);
+                let v = self.spread(op, v)?;
+                join(
+                    ATOM,
+                    &format!("{{}}.reshape({})", self.g.sizes.list(&shape)),
+                    &[(&v.expr, ATOM)],
+                )
+            }
+            "linalg_vector_norm" => {
+                let x = self.whole(op, "self")?;
+                let axes = op.ints("dim").unwrap_or_default();
+                if op.number("ord").is_some_and(|n| n != 2.0) || axes.len() != 1 {
+                    return Err("frugl knows the norm of order 2 over one axis".into());
+                }
+                let d = axis(axes[0], x.shape.len())?;
+                let d = if d + 1 == x.shape.len() {
+                    "-1".into()
+                } else {
+                    d.to_string()
+                };
+                let keep = if op.flag("keepdim") { ", keep" } else { "" };
+                let form = format!("sqrt(sum({{}} * {{}}, axis = {d}{keep}))");
+                join(ATOM, &form, &[(&x.expr, PRODUCT), (&x.expr, MINUS)])
+            }
+            "conv2d"
+            | "conv_transpose2d"
+            | "max_pool2d"
+            | "adaptive_avg_pool2d"
+            | "pad"
+            | "batch_norm" => self.image(op, &shape)?,
             "add" | "sub" | "rsub" | "mul" | "div" => {
                 if op.args.contains_key("rounding_mode") {
                     return Err("frugl has no division that rounds".into());
@@ -1390,7 +1869,7 @@ impl<'j> Writer<'j> {
                 if op.name == "add" {
                     for (x, m) in [(&a, "other"), (&b, "self")] {
                         if let Some(w) = self.window(op, m, Mask::Adds)
-                            && x.bare == shape
+                            && x.bare.ends_with(&shape[rank - 2..])
                             && op.number("alpha").is_none()
                         {
                             let e = Self::hide(&x.expr, w, shape[rank - 1]);
@@ -1443,6 +1922,10 @@ impl<'j> Writer<'j> {
                     n => join(POWER, &format!("{{}} ** {}", number(n)), &[(&x.expr, ATOM)]),
                 }
             }
+            "square" => {
+                let x = self.float(op, "self")?;
+                join(PRODUCT, "{} * {}", &[(&x.expr, PRODUCT), (&x.expr, MINUS)])
+            }
             "neg" => join(MINUS, "-{}", &[(&self.float(op, "self")?.expr, ATOM)]),
             "exp" | "log" | "sqrt" | "rsqrt" | "tanh" | "abs" | "sin" | "cos" => join(
                 ATOM,
@@ -1479,14 +1962,21 @@ impl<'j> Writer<'j> {
                 };
                 join(ATOM, name, &[(&self.float(op, "self")?.expr, SUM)])
             }
-            "clamp" | "clamp_min" | "clamp_max" => {
+            "clamp" | "clamp_min" | "clamp_max" | "hardtanh" | "relu6" => {
                 let mut e = self.float(op, "self")?.expr;
-                for (f, code, limit) in [("at_least", AT_LEAST, "min"), ("at_most", AT_MOST, "max")]
-                {
-                    if op.args.contains_key(limit) {
-                        let v = op
-                            .number(limit)
-                            .ok_or("frugl clamps to numbers, not to tensors")?;
+                let limits = match op.name {
+                    "hardtanh" => [("min_val", Some(-1.0)), ("max_val", Some(1.0))],
+                    "relu6" => [("", Some(0.0)), ("", Some(6.0))],
+                    _ => [("min", None), ("max", None)],
+                };
+                let calls = [("at_least", AT_LEAST), ("at_most", AT_MOST)];
+                for ((f, code), (name, or)) in calls.into_iter().zip(limits) {
+                    let given = op.args.contains_key(name);
+                    let limit = if given { op.number(name) } else { or };
+                    if given && limit.is_none() {
+                        return Err("frugl clamps to numbers, not to tensors".into());
+                    }
+                    if let Some(v) = limit {
                         self.call(code);
                         e = join(ATOM, &format!("{f}({{}}, {})", number(v)), &[(&e, SUM)]);
                     }
@@ -1502,7 +1992,10 @@ impl<'j> Writer<'j> {
                 join(ATOM, &form, &[(&a.expr, SUM), (&b.expr, SUM)])
             }
             "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                let (a, mut b) = (self.arg(op, "self")?, self.arg(op, "other")?);
+                let (mut a, mut b) = (self.arg(op, "self")?, self.arg(op, "other")?);
+                if (a.kind, b.kind) == ("bool", "bool") {
+                    (a, b) = (self.float(op, "self")?, self.float(op, "other")?);
+                }
                 match (a.kind, b.kind, op.number("other")) {
                     ("i32", _, Some(v)) if v.fract() == 0.0 => b.expr = text(ATOM, format!("{v}")),
                     ("i32", ..) => return Err("frugl compares tokens with whole numbers".into()),
@@ -1642,11 +2135,15 @@ impl<'j> Writer<'j> {
                 let q = self.whole(op, "query")?;
                 let (k, v) = (self.whole(op, "key")?, self.whole(op, "value")?);
                 let (t, s) = (q.shape[q.shape.len() - 2], k.shape[k.shape.len() - 2]);
+                let root = (q.shape[q.shape.len() - 1] as f64).sqrt().recip();
                 let scale = match op.number("scale") {
-                    Some(s) => number(s),
-                    None => format!("(1.0 / sqrt({}.0))", q.shape[q.shape.len() - 1]),
+                    Some(s) if s as f32 != root as f32 => number(s),
+                    _ => format!("(1.0 / sqrt({}.0))", q.shape[q.shape.len() - 1]),
                 };
-                let form = format!("{{}} @ {{}}.T * {scale}");
+                let form = match &*scale {
+                    "1.0" => "{} @ {}.T".into(),
+                    _ => format!("{{}} @ {{}}.T * {scale}"),
+                };
                 let e = join(PRODUCT, &form, &[(&q.expr, PRODUCT), (&k.expr, ATOM)]);
                 let hidden = match op.args.contains_key("attn_mask") {
                     true => (self.window(op, "attn_mask", Mask::Shows))
@@ -1664,22 +2161,13 @@ impl<'j> Writer<'j> {
                     match m.kind {
                         // A row that sees nothing gets 0 and not NaN.
                         "bool" => {
+                            self.call(MASKED_SOFTMAX);
                             let e = join(
-                                ATOM,
-                                "softmax(where({}, {}, log(0.0)), -1)",
-                                &[(&m.expr, SUM), (&e, SUM)],
+                                PRODUCT,
+                                "masked_softmax(where({}, {}, log(0.0))) @ {}",
+                                &[(&m.expr, SUM), (&e, SUM), (&v.expr, MINUS)],
                             );
-                            return Ok(vec![self.line(
-                                op,
-                                op.name,
-                                join(
-                                    PRODUCT,
-                                    "where({}, {}, 0.0) @ {}",
-                                    &[(&m.expr, SUM), (&e, SUM), (&v.expr, MINUS)],
-                                ),
-                                &shape,
-                                kind,
-                            )]);
+                            return Ok(vec![self.line(op, op.name, e, &shape, kind)]);
                         }
                         _ => join(SUM, "{} + {}", &[(&e, SUM), (&m.expr, PRODUCT)]),
                     }
@@ -1700,6 +2188,287 @@ impl<'j> Writer<'j> {
             .filter(|_| broadcasts)
             .unwrap_or_else(|| shape.clone());
         Ok(vec![self.line(op, op.name, expr, &bare, kind).with(shape)])
+    }
+
+    /// Reads rows at places that are known, or the one that an `argmax` found.
+    fn index(&mut self, op: &Op<'j>, shape: &[usize]) -> Result<Expr, String> {
+        let x = self.whole(op, "self")?;
+        let by = items(op.args.get("indices").and_then(|a| a.get("as_tensors")));
+        let by: Vec<_> = by.iter().filter_map(|t| t.get("name")?.as_str()).collect();
+        // The axis of the result along which a place counts up over axis `d`.
+        let counts = |name: &str, d: usize| {
+            let a = self.known.get(name)?;
+            let skip = shape.len().checked_sub(a.shape.len())?;
+            let along = a.shape.iter().position(|&n| n > 1).unwrap_or(0);
+            let all = a.data.iter().enumerate().all(|(i, &v)| v == i as f64);
+            (all && a.data.len() == x.shape[d]).then_some(skip + along)
+        };
+        if by.len() == x.shape.len() {
+            let along: Option<Vec<_>> = by.iter().enumerate().map(|(d, n)| counts(n, d)).collect();
+            if let Some(along) = along.filter(|a| a.is_sorted_by(|a, b| a < b)) {
+                let mut size = vec![1; shape.len()];
+                along.iter().zip(&x.shape).for_each(|(&a, &n)| size[a] = n);
+                let form = format!("{{}}.reshape({})", self.g.sizes.list(&size));
+                return Ok(join(ATOM, &form, &[(&x.expr, ATOM)]));
+            }
+        }
+        if let [at] = by[..]
+            && x.shape.len() == 2
+            && self.known.contains_key(at)
+        {
+            let at = self.table(at)?;
+            return Ok(join(
+                ATOM,
+                "{}[{} as i32]",
+                &[(&x.expr, ATOM), (&at.expr, ATOM)],
+            ));
+        }
+        if let [row, at] = by[..]
+            && x.shape.len() == 3
+            && shape == [x.shape[0], x.shape[2]]
+            && counts(row, 0).is_some()
+            && let Some(at) = self.values.get(at).filter(|v| v.kind == "place")
+            && at.bare == x.shape[..2]
+        {
+            let form = format!(
+                "sum({{}} * {{}}.reshape({}, 1), axis = 1)",
+                self.g.sizes.list(&at.bare)
+            );
+            return Ok(join(ATOM, &form, &[(&x.expr, PRODUCT), (&at.expr, ATOM)]));
+        }
+        Err(PLACES.into())
+    }
+
+    /// Reads the last axis at known places that are the same for each matrix.
+    fn gather(&mut self, op: &Op<'j>, shape: &[usize]) -> Result<Expr, String> {
+        let x = self.whole(op, "self")?;
+        let by = self.tensor(op, "index")?;
+        let no = "frugl gathers along the last axis of [B, T, K] at places that do not depend on \
+                  the tokens";
+        let (&[b, t, k], &[_, _, n]) = (&x.shape[..], shape) else {
+            return Err(no.into());
+        };
+        let Some(at) = self.known.get(by) else {
+            return Err(no.into());
+        };
+        let same = at
+            .data
+            .chunks(t * n)
+            .all(|c| Some(c) == at.data.get(..t * n));
+        if op.axis("dim", 0, 3)? != 2 || at.shape != shape || shape[..2] != [b, t] || !same {
+            return Err(no.into());
+        }
+        let flat = Array::new(&[t, n], |i| (i[0] * k) as f64 + at.data[i[0] * n + i[1]]);
+        self.g.params.push(Param {
+            name: String::new(),
+            shape: vec![t, n],
+            table: Some(flat),
+            trains: false,
+        });
+        let last = self.g.params.len() - 1;
+        let same = self
+            .g
+            .params
+            .iter()
+            .position(|p| p.name.is_empty() && p.table == self.g.params[last].table);
+        let at = same.unwrap_or(last);
+        self.g.params.truncate(last.max(at + 1));
+        let form = format!(
+            "{{}}.permute(1, 2, 0).reshape({}, {})[{{}} as i32].permute(2, 0, 1)",
+            self.g.sizes.text(t * k),
+            self.g.sizes.text(b),
+        );
+        Ok(join(
+            ATOM,
+            &form,
+            &[(&x.expr, ATOM), (&param(at, vec![t, n]).expr, ATOM)],
+        ))
+    }
+
+    /// The ops on images `[N, C, H, W]`.
+    fn image(&mut self, op: &Op<'j>, shape: &[usize]) -> Result<Expr, String> {
+        let x = self.whole(
+            op,
+            if op.args.contains_key("input") {
+                "input"
+            } else {
+                "self"
+            },
+        )?;
+        let &[_, c, h, w] = &x.shape[..] else {
+            return Err("frugl knows it for images [N, C, H, W]".into());
+        };
+        // Both numbers of a pair are the same.
+        let pair = |name: &str, or: usize| match op.ints(name).as_deref() {
+            None => match op.args.contains_key(name) {
+                false => Ok(or),
+                true => Err(format!("frugl does not know it with this `{name}`")),
+            },
+            Some([]) => Ok(or),
+            Some([a]) => Ok(*a as usize),
+            Some([a, b]) if a == b => Ok(*a as usize),
+            _ => Err(format!(
+                "frugl needs the same `{name}` for the rows and the columns"
+            )),
+        };
+        let pad = |me: &mut Self, e: &Expr, before: usize, after: usize, v: f64| {
+            let mut e = e.clone();
+            for (n, f, code) in [
+                (before, "pad_before", PAD_BEFORE),
+                (after, "pad_after", PAD_AFTER),
+            ] {
+                if n > 0 {
+                    me.call(code);
+                    e = join(
+                        ATOM,
+                        &format!("{f}({{}}, {n}, {})", number(v)),
+                        &[(&e, SUM)],
+                    );
+                }
+            }
+            e
+        };
+        match op.name {
+            "pad" => {
+                let of = op.ints("pad").unwrap_or_default();
+                let mode = op.args.get("mode").and_then(|a| a.get("as_string"));
+                if mode.is_some_and(|m| m.as_str() != Some("constant")) {
+                    return Err("frugl pads with a number only".into());
+                }
+                match of[..] {
+                    [l, r, t, b] if l == t && r == b && l >= 0 && r >= 0 => {
+                        let v = op.number("value").unwrap_or(0.0);
+                        Ok(pad(self, &x.expr, l as usize, r as usize, v))
+                    }
+                    _ => Err("frugl pads the rows and the columns by the same numbers".into()),
+                }
+            }
+            "adaptive_avg_pool2d" => {
+                if shape[2..] != [1, 1] {
+                    return Err(
+                        "frugl averages over the whole image, with an output size of 1".into(),
+                    );
+                }
+                Ok(join(
+                    ATOM,
+                    "mean(mean({}, -1, keep), 2, keep)",
+                    &[(&x.expr, SUM)],
+                ))
+            }
+            "batch_norm" => {
+                if op.flag("training") {
+                    return Err("call `model.eval()` before you export the model".into());
+                }
+                let eps = number(op.number("eps").unwrap_or(1e-5));
+                let all =
+                    ["weight", "bias", "running_mean", "running_var"].map(|n| self.whole(op, n));
+                let [w, b, mean, var] = all;
+                self.call(BATCH_NORM);
+                Ok(join(
+                    ATOM,
+                    &format!("batch_norm({{}}, {{}}, {{}}, {{}}, {{}}, {eps})"),
+                    &[
+                        (&x.expr, SUM),
+                        (&w?.expr, SUM),
+                        (&b?.expr, SUM),
+                        (&mean?.expr, SUM),
+                        (&var?.expr, SUM),
+                    ],
+                ))
+            }
+            "max_pool2d" => {
+                let k = pair("kernel_size", 1)?;
+                let (s, p) = (pair("stride", k)?, pair("padding", 0)?);
+                if pair("dilation", 1)? != 1 {
+                    return Err("frugl has no dilation".into());
+                }
+                let (h2, w2) = (shape[2], shape[3]);
+                let after = (h2 * s + k).max(w2 * s + k) - 1;
+                let after = after.saturating_sub(h.min(w) + p);
+                let y = pad(self, &x.expr, p, after, f32::MIN as f64);
+                self.call(PLACE);
+                self.call(MAX_POOL);
+                Ok(join(
+                    ATOM,
+                    &format!("max_pool({{}}, {k}, {s}, {h2}, {w2})"),
+                    &[(&y, SUM)],
+                ))
+            }
+            "conv_transpose2d" => {
+                let f = self.whole(op, "weight")?;
+                let (s, k) = (pair("stride", 1)?, (f.shape[2], f.shape[3]));
+                let plain = pair("padding", 0)? == 0 && pair("output_padding", 0)? == 0;
+                if k != (s, s)
+                    || !plain
+                    || op.int("groups").unwrap_or(1) != 1
+                    || pair("dilation", 1)? != 1
+                {
+                    return Err(
+                        "frugl knows it with filters as large as the stride, without padding \
+                                and groups"
+                            .into(),
+                    );
+                }
+                self.call(CONV_UP);
+                let e = join(ATOM, "conv_up({}, {})", &[(&x.expr, SUM), (&f.expr, SUM)]);
+                self.channels(op, e, shape[1])
+            }
+            _ => {
+                let f = self.whole(op, "weight")?;
+                let (s, p) = (pair("stride", 1)?, pair("padding", 0)?);
+                if pair("dilation", 1)? != 1 {
+                    return Err("frugl has no dilation".into());
+                }
+                let mut with = String::new();
+                match op.int("groups").unwrap_or(1) as usize {
+                    1 => {}
+                    g if g == c && f.shape[0] == c && f.shape[2] == f.shape[3] => {
+                        let (h2, w2, k) = (shape[2], shape[3], f.shape[2]);
+                        let after = (h2 * s + k).max(w2 * s + k) - 1;
+                        let after = after.saturating_sub(h.min(w) + p);
+                        let y = pad(self, &x.expr, p, after, 0.0);
+                        self.call(PLACE);
+                        self.call(DEPTHWISE);
+                        let form = format!("depthwise({{}}, {{}}, {s}, {h2}, {w2})");
+                        let e = join(ATOM, &form, &[(&y, SUM), (&f.expr, SUM)]);
+                        return self.channels(op, e, shape[1]);
+                    }
+                    _ => {
+                        return Err("frugl has groups only with one filter for each channel".into());
+                    }
+                }
+                if s != 1 {
+                    with += &format!(", stride = {s}");
+                }
+                if p != 0 {
+                    with += &format!(", padding = {p}");
+                }
+                if op.args.contains_key("bias") {
+                    let b = self.whole(op, "bias")?;
+                    let form = format!("conv2d({{}}, {{}}, {{}}{with})");
+                    return Ok(join(
+                        ATOM,
+                        &form,
+                        &[(&x.expr, SUM), (&f.expr, SUM), (&b.expr, SUM)],
+                    ));
+                }
+                Ok(join(
+                    ATOM,
+                    &format!("conv2d({{}}, {{}}{with})"),
+                    &[(&x.expr, SUM), (&f.expr, SUM)],
+                ))
+            }
+        }
+    }
+
+    /// `e` plus the bias of its `n` channels, if there is one.
+    fn channels(&mut self, op: &Op<'j>, e: Expr, n: usize) -> Result<Expr, String> {
+        if !op.args.contains_key("bias") {
+            return Ok(e);
+        }
+        let b = self.whole(op, "bias")?;
+        let form = format!("{{}} + {{}}.reshape({}, 1, 1)", self.g.sizes.text(n));
+        Ok(join(SUM, &form, &[(&e, SUM), (&b.expr, ATOM)]))
     }
 
     /// `e` plus the tensor of argument `name`, if there is one.
@@ -1764,7 +2533,11 @@ impl<'j> Writer<'j> {
                 e = permuted(&e, &order);
             }
             match shape {
-                Some(s) => join(ATOM, &format!("{{}}.reshape({})", dims(&s)), &[(&e, ATOM)]),
+                Some(s) => join(
+                    ATOM,
+                    &format!("{{}}.reshape({})", self.g.sizes.list(&s)),
+                    &[(&e, ATOM)],
+                ),
                 None => e,
             }
         };
@@ -1789,7 +2562,7 @@ impl<'j> Writer<'j> {
         if left.len() != 1 || right.len() != 1 {
             e = join(
                 ATOM,
-                &format!("{{}}.reshape({})", dims(&size(&made))),
+                &format!("{{}}.reshape({})", self.g.sizes.list(&size(&made))),
                 &[(&e, ATOM)],
             );
         }
@@ -1817,14 +2590,16 @@ fn param(n: usize, shape: Vec<usize>) -> Value {
     }
 }
 
-/// What a model that `frugl new` reads looks like.
-const TOKENS: &str = "frugl reads a model that takes one tensor of tokens [B, T] and gives \
-                      logits [B, T, V]. Wrap yours in a module that does";
-
 /// The error for `op`.
 fn wrong(op: &Op, why: &str) -> String {
     format!("the op `{}`{}: {why}", op.name, op.place)
 }
+
+const PLACES: &str = "frugl reads one row of `x` for each row of a batch at the place of an \
+                      `argmax`, as in `x[torch.arange(len(x)), y.argmax(-1)]`. For the rows \
+                      at the tokens write `torch.nn.functional.embedding(tokens, x)`";
+const WHOLE: &str = "it computes with whole numbers that come from the tokens. frugl only \
+                     compares them and reads tables with them. Call `.float()` on a mask first";
 
 /// Scores below this are as good as minus infinity in a softmax.
 const LOWEST: f64 = -3e38;

@@ -21,25 +21,31 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-#[test]
-fn the_program_gives_the_logits_of_pytorch() {
-    let model = Torch::read(&here("from_torch.pt2"), "from_torch.safetensors").unwrap();
-    let stored = here("from_torch.frugl");
+fn open(path: &std::path::Path) -> std::fs::File {
+    std::fs::File::open(path).unwrap()
+}
+
+/// Compares the program of the archive `name` with PyTorch.
+fn compares(name: &str, inputs: &[(&str, &[usize])], asked: Option<(&str, [usize; 2])>) {
+    let weights_name = format!("{name}.safetensors");
+    let pt2 = format!("{name}.pt2");
+    let model = Torch::read(open(&here(&pt2)), &pt2, &weights_name, asked).unwrap();
+    let stored = here(&format!("{name}.frugl"));
     if std::env::var_os("FRUGL_BLESS").is_some() {
         std::fs::write(&stored, &model.program).unwrap();
     }
     let want = std::fs::read_to_string(&stored).unwrap();
     assert_eq!(model.program, want, "rerun with FRUGL_BLESS=1");
 
-    let dir = dir("logits");
-    let weights = dir.join("from_torch.safetensors");
+    let dir = dir(name);
+    let weights = dir.join(&weights_name);
     model.write_weights(&weights).unwrap();
     let mut file = frugl_train::safetensors::SafeTensors::open(&weights).unwrap();
 
     let f = frugl_front::compile_fn(&model.program, "forward").unwrap_or_else(|e| {
         panic!("{}", frugl_front::render_all(&e, "from_torch.frugl", &want));
     });
-    let golden = std::fs::read(here("from_torch_golden.json")).unwrap();
+    let golden = std::fs::read(here(&format!("{name}_golden.json"))).unwrap();
     let golden = Json::parse(&golden).unwrap();
     let numbers = |name: &str| -> Vec<f64> {
         let Some(Json::Arr(all)) = golden.get(name) else {
@@ -48,8 +54,10 @@ fn the_program_gives_the_logits_of_pytorch() {
         all.iter().map(|v| v.as_f64().unwrap()).collect()
     };
     let mut env = Env::<f64>::new(&f.graph, 0);
-    env.set(&f.graph, "idx", Tensor::new(vec![2, 6], numbers("idx")))
-        .unwrap();
+    for (name, shape) in inputs {
+        env.set(&f.graph, name, Tensor::new(shape.to_vec(), numbers(name)))
+            .unwrap();
+    }
     for (param, from) in &f.tensors {
         let p = f.graph.params.iter().find(|p| p.name == *param).unwrap();
         let (names, _) = frugl_front::tensor_names(from, &p.ty.shape).unwrap();
@@ -72,6 +80,57 @@ fn the_program_gives_the_logits_of_pytorch() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_program_gives_the_logits_of_pytorch() {
+    compares("from_torch", &[("idx", &[2, 6])], None);
+}
+
+/// Convolutions, pools, batch norm, masks, tables and the place of the largest
+/// token, for a model that takes images, tokens and a mask.
+#[test]
+fn a_model_of_images_and_texts_gives_what_pytorch_gives() {
+    let inputs: [(&str, &[usize]); 3] =
+        [("x", &[5, 3, 12, 12]), ("idx", &[5, 7]), ("mask", &[5, 7])];
+    compares("from_torch_image", &inputs, Some(("pairs", [5, 7])));
+}
+
+#[test]
+fn a_smaller_batch_and_context_cut_the_tables() {
+    let path = here("from_torch_image.pt2");
+    let model = Torch::read(
+        open(&path),
+        "OWNER/NAME",
+        "w.safetensors",
+        Some(("pairs", [3, 4])),
+    )
+    .unwrap();
+    assert!(model.program.contains("const B = 3;"), "{}", model.program);
+    assert!(model.program.contains("[:, 9 - T:9]"), "{}", model.program);
+    frugl_front::compile(&model.program).unwrap();
+    let dir = dir("cut");
+    let out = dir.join("w.safetensors");
+    model.write_weights(&out).unwrap();
+    let file = frugl_train::safetensors::SafeTensors::open(&out).unwrap();
+    assert_eq!(file.get("table_0").unwrap().shape, [4, 4]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_program_learns_what_the_model_gives() {
+    let all = [
+        ("dots", "batch.mask_2).T)"),
+        ("tags", "label: f32[B, B]"),
+        ("numbers", "y: f32[B, B]"),
+    ];
+    for (gives, text) in all {
+        let file = open(&here("from_torch_image.pt2"));
+        let asked = Some((gives, [5, 7]));
+        let model = Torch::read(file, "OWNER/NAME", "w.safetensors", asked).unwrap();
+        assert!(model.program.contains(text), "{}", model.program);
+        frugl_front::compile(&model.program).unwrap();
+    }
+}
+
 /// What `frugl new` says to the archive with `from` in place of `to` in its
 /// graph. Both have the same length, so the archive stays valid.
 fn changed(name: &str, from: &str, to: &str) -> String {
@@ -83,7 +142,7 @@ fn changed(name: &str, from: &str, to: &str) -> String {
     let dir = dir(name);
     let path = dir.join("model.pt2");
     std::fs::write(&path, bytes).unwrap();
-    let e = Torch::read(&path, "w.safetensors").map(|m| m.program);
+    let e = Torch::read(open(&path), "model.pt2", "w.safetensors", None).map(|m| m.program);
     std::fs::remove_dir_all(&dir).unwrap();
     e.expect_err("an error")
 }
@@ -106,7 +165,7 @@ fn a_broken_archive_is_an_error() {
     let read = |b: &[u8]| {
         std::fs::write(&path, b).unwrap();
         // A changed byte may also leave a model that reads.
-        if let Ok(m) = Torch::read(&path, "w.safetensors") {
+        if let Ok(m) = Torch::read(open(&path), "model.pt2", "w.safetensors", None) {
             let _ = m.write_weights(&dir.join(format!("{}.safetensors", b.len())));
         }
     };

@@ -7,7 +7,6 @@ use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 /// How to write a file that frugl reads.
 pub const SAVE: &str = "save the model with `torch.export.save(torch.export.export(model.eval(), \
@@ -100,9 +99,8 @@ pub fn meta(j: &Json) -> Result<(&'static str, Vec<usize>), String> {
 }
 
 impl Archive {
-    pub fn open(path: &Path) -> Result<Archive, String> {
+    pub fn open(mut file: File) -> Result<Archive, String> {
         let io = |e: std::io::Error| crate::io_message(&e);
-        let mut file = File::open(path).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
         // The directory of a zip file is at its end.
         let tail_len = len.min(1 << 17);

@@ -1,0 +1,194 @@
+// The model of `from_torch_image.pt2`, written by `frugl new` from what torch.export
+// saved: 2,544 params. Each names its tensor in the model with `from`. A name
+// with `{}` stands for one tensor per layer. The shapes are those of the
+// tensors that the model was exported with.
+//
+// To train it write the columns of its `batch` clause to train.safetensors and
+// val.safetensors. The guide shows how under "Your own columns".
+//
+// PyTorch leaves row 0 of `tokens.weight` as it is, its `padding_idx`. Here it trains.
+const B = 5;  const T = 7;
+const L = 2;  // layers
+
+model Model {
+  param stem:         f32[8, 3, 3, 3]     = zeros from "stem.weight";
+  param wide:         f32[3, 16, 8, 1, 1] = zeros from "blocks.{}.wide.weight";
+  param norm:         f32[3, 16]          = zeros from "blocks.{}.norm.weight";
+  param norm_bias:    f32[3, 16]          = zeros from "blocks.{}.norm.bias";
+  param each:         f32[3, 16, 1, 3, 3] = zeros from "blocks.{}.each.weight";
+  param each_bias:    f32[3, 16]          = zeros from "blocks.{}.each.bias";
+  param back:         f32[3, 8, 16, 1, 1] = zeros from "blocks.{}.back.weight";
+  param back_bias:    f32[3, 8]           = zeros from "blocks.{}.back.bias";
+  param up:           f32[8, 8, 2, 2]     = zeros from "up.weight";
+  param up_bias:      f32[8]              = zeros from "up.bias";
+  param tokens:       f32[12, 8]          = zeros from "tokens.weight";
+  param kinds:        f32[2, 8]           = zeros from "kinds.weight";
+  param far:          f32[4, 2]           = zeros from "far.weight";
+  param qkv:          f32[L, 24, 8]       = zeros from "layers.{}.qkv.weight";
+  param qkv_bias:     f32[L, 24]          = zeros from "layers.{}.qkv.bias";
+  param out:          f32[L, 8, 8]        = zeros from "layers.{}.out.weight";
+  param out_bias:     f32[L, 8]           = zeros from "layers.{}.out.bias";
+  param running_mean: f32[3, 16]          = zeros from "blocks.{}.norm.running_mean";
+  param running_var:  f32[3, 16]          = zeros from "blocks.{}.norm.running_var";
+  // Numbers that the model computes once, such as distances and masks.
+  param table_0:      f32[T, T]           = zeros from "table_0";
+  param late:         f32[1, 9, 1]        = zeros from "late";
+}
+
+// `x` with `n` rows and columns of `v` after it.
+fn pad_after[N, C, H, W](x: f32[N, C, H, W], n: int, v: f32) -> f32[N, C, H + n, W + n] {
+  let rows = (0.0 * arange(N * C * n * W) + v).reshape(N, C, n, W);
+  let columns = (0.0 * arange(N * C * (H + n) * n) + v).reshape(N, C, H + n, n);
+  return concat(concat(x, rows, axis = 2), columns, axis = 3);
+}
+
+fn at_least[..S](x: f32[..S], low: f32) -> f32[..S] {
+  return where(x > low, x, low);
+}
+
+fn at_most[..S](x: f32[..S], high: f32) -> f32[..S] {
+  return where(x < high, x, high);
+}
+
+// Batch norm with the mean and the variance that the model has, as after
+// `model.eval()` in PyTorch.
+fn batch_norm[N, C, H, W](
+  x: f32[N, C, H, W], w: f32[C], b: f32[C], mu: f32[C], var: f32[C], eps: f32
+) -> f32[N, C, H, W] {
+  let scale = w * rsqrt(var + eps);
+  return x * scale.reshape(C, 1, 1) + (b - mu * scale).reshape(C, 1, 1);
+}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * (0.5 + 0.5 * tanh(0.5 * x));       // x * sigmoid(x), without exp overflow
+}
+
+// `x` with `n` rows and columns of `v` before it.
+fn pad_before[N, C, H, W](x: f32[N, C, H, W], n: int, v: f32) -> f32[N, C, n + H, n + W] {
+  let rows = (0.0 * arange(N * C * n * W) + v).reshape(N, C, n, W);
+  let columns = (0.0 * arange(N * C * (n + H) * n) + v).reshape(N, C, n + H, n);
+  return concat(columns, concat(rows, x, axis = 2), axis = 3);
+}
+
+// The number at row `i` and column `j` of each window. There are `h` by `w`
+// windows, `s` apart.
+fn place[N, C, H, W](x: f32[N, C, H, W], i: int, j: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
+  return x[:, :, i:i + h * s, j:j + w * s].reshape(N, C, h, s, w, s)[:, :, :, 0, :, 0];
+}
+
+// A convolution with one filter of its own for each channel.
+fn depthwise[N, C, H, W, K](
+  x: f32[N, C, H, W], filters: f32[C, 1, K, K], s: int, h: int, w: int
+) -> f32[N, C, h, w] {
+  var y = 0.0 * place(x, 0, 0, s, h, w);
+  for i in 0..K {
+    for j in 0..K {
+      y = y + place(x, i, j, s, h, w) * filters[:, 0, i, j].reshape(C, 1, 1);
+    }
+  }
+  return y;
+}
+
+// With a slope of 0 at 0, as in PyTorch. `max` splits the slope of a tie.
+fn relu[..S](x: f32[..S]) -> f32[..S] {
+  return where(x > 0.0, x, 0.0);
+}
+
+// The largest number of each window of `k` by `k`.
+fn max_pool[N, C, H, W](x: f32[N, C, H, W], k: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
+  var y = place(x, 0, 0, s, h, w);
+  for i in 0..k {
+    for j in 0..k {
+      let z = place(x, i, j, s, h, w);
+      y = where(z > y, z, y);
+    }
+  }
+  return y;
+}
+
+// The transposed convolution whose stride `S` is the size of its filters.
+fn conv_up[N, I, H, W, O, S](x: f32[N, I, H, W], w: f32[I, O, S, S]) -> f32[N, O, H * S, W * S] {
+  let y = (x.permute(0, 2, 3, 1) @ w.reshape(I, O * S * S)).reshape(N, H, W, O, S, S);
+  return y.permute(0, 3, 1, 4, 2, 5).reshape(N, O, H * S, W * S);
+}
+
+// The softmax, which leaves out the places at minus infinity. A row that has no
+// others gets 0.
+fn masked_softmax[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  let any = max(x, axis = -1, keep) > log(0.0);
+  return where(any, softmax(where(any, x, 0.0), -1), 0.0);
+}
+
+// 1 at the first of the largest numbers of each row and 0 elsewhere.
+fn first_max[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  let y = (x == max(x, axis = -1, keep)) as f32 * (D - arange(D));
+  return (y == max(y, axis = -1, keep)) as f32;
+}
+
+fn forward(m: Model, x: f32[B, 3, 12, 12], idx: i32[B, T], mask: i32[B, T]) -> f32[B, B] {
+  let bias = m.late[:, 9 - T:9]; // [1, T, 1]
+  let near = (abs(arange(T).reshape(T, 1) - arange(T).reshape(1, T)) <= 2.0); // [T, T]
+  let seen = ((near as f32) * ((mask != 0).reshape(B, 1, 1, T) as f32) != 0.0); // [B, 1, T, T]
+  let y = sum(m.far[m.table_0 as i32] + bias * bias); // []
+  let y_2 = at_most(at_least(conv2d(pad_after(x, 1, 0.0), m.stem, stride = 2) + 1.0, 0.0), 6.0);   // [B, 8, 6, 6]
+  var x_2 = y_2;
+  for l in 0..3 {
+    let norm = batch_norm(conv2d(x_2, m.wide[l]), m.norm[l], m.norm_bias[l], m.running_mean[l], m.running_var[l], 1e-5); // [B, 16, 6, 6]
+    let each = depthwise(pad_after(pad_before(silu(norm), 1, 0.0), 1, 0.0), m.each[l], 1, 6, 6) + m.each_bias[l].reshape(16, 1, 1); // [B, 16, 6, 6]
+    let back = conv2d(relu(each), m.back[l], m.back_bias[l]); // [B, 8, 6, 6]
+    x_2 = x_2 + back;
+  }
+  let y_3 = max_pool(pad_after(pad_before(x_2, 1, -3.4028234e38), 1, -3.4028234e38), 3, 2, 3, 3); // [B, 8, 3, 3]
+  let y_4 = max_pool(pad_after(relu(conv_up(y_3, m.up) + m.up_bias.reshape(8, 1, 1)), 1, -3.4028234e38), 2, 2, 3, 3); // [B, 8, 3, 3]
+  let average = mean(mean(mean(x, axis = -1, keep), axis = 2, keep), axis = 1, keep); // [B, 1, 1, 1]
+  let image = mean(mean(y_4 + mean(mean(x_2, -1, keep), 2, keep) + average, axis = -1), axis = 2); // [B, 8]
+  let image_2 = image / at_least(sqrt(sum(image * image, axis = -1, keep)), 1e-12); // [B, 8]
+  let y_5 = m.tokens[idx] + m.kinds[0]; // [B, T, 8]
+  var x_3 = y_5;
+  for l in 0..L {
+    let turned = (x_3 @ m.qkv[l].T + m.qkv_bias[l]).reshape(B, T, 3, 2, 4).permute(2, 0, 3, 1, 4); // [3, B, 2, T, 4]
+    let y_6 = masked_softmax(where(seen, turned[0] @ turned[1].T * (1.0 / sqrt(4.0)), log(0.0))) @ (turned[2] + y); // [B, 2, T, 4]
+    let out = y_6.permute(0, 2, 1, 3).reshape(B, T, 8) @ m.out[l].T + m.out_bias[l]; // [B, T, 8]
+    x_3 = x_3 + out;
+  }
+  let text = sum(x_3 * first_max(idx as f32).reshape(B, T, 1), axis = 1); // [B, 8]
+  let product = text / at_least(sqrt(sum(text * text, axis = -1, keep)), 1e-12) @ image_2.T; // [B, B]
+  let y_6 = product * 4.0; // [B, B]
+  return y_6;
+}
+
+// Row i of one side belongs to row i of the other. The other rows of the batch are
+// wrong for it.
+fn paired(scores: f32[B, B]) -> f32 {
+  let right = arange(B) as i32;
+  return 0.5 * mean(cross_entropy(scores, right)) + 0.5 * mean(cross_entropy(scores.T, right));
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train finetune {
+  model     Model from "from_torch_image.safetensors";
+  data      train = columns("train.safetensors"),
+            val   = columns("val.safetensors");
+  batch     x: f32[B, 3, 12, 12], idx: i32[B, T], mask: i32[B, T];
+  loss      paired(forward(model, batch.x, batch.idx, batch.mask));
+  optimizer AdamW(lr = 1e-5);
+  freeze    running_mean, running_var, table_0, late;
+  store     f32 for frozen;
+  steps     200;
+  eval      every 50 on val batches 10;
+  budget    none;
+  // To fit a small budget, let the planner store activations in bf16 and
+  // the optimizer state in int8. This changes the results a little.
+  // allow     store bf16 for activations, store int8 for optimizer;
+}

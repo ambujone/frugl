@@ -132,7 +132,14 @@ fn from_torch(path: &Path, args: &[String]) -> Result<(), String> {
         ));
     }
     let at = |e| format!("{}: {e}", path.display());
-    let model = frugl_train::Torch::read(path, &name).map_err(at)?;
+    let file = std::fs::File::open(path).map_err(|e| file_error(path, &e))?;
+    let model = frugl_train::Torch::read(
+        file,
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+        &name,
+        None,
+    )
+    .map_err(at)?;
     model.write_weights(&weights)?;
     if let Err(e) = std::fs::write(out, &model.program) {
         // Weights without a program would stop the next try.

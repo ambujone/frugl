@@ -9,11 +9,14 @@ mod archive;
 mod fold;
 mod ops;
 mod rolled;
+mod task;
 
 use archive::Archive;
 use fold::Array;
 use std::borrow::Cow;
+use std::fs::File;
 use std::path::Path;
+use task::Task;
 
 /// A piece of the text of a line.
 #[derive(Clone, PartialEq, Debug)]
@@ -61,13 +64,39 @@ struct Param {
     trains: bool,
 }
 
-/// The lines of a model that reads tokens `[B, T]`.
+/// A tensor that the model takes: the first axis is the batch.
+struct Input {
+    name: String,
+    /// `f32` or `i32`.
+    kind: &'static str,
+    shape: Vec<usize>,
+}
+
+impl Input {
+    /// Whether the text `p` names it.
+    fn is_in(&self, p: &Piece) -> bool {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        matches!(p, Piece::Text(t) if t.split(|c| !word(c)).any(|w| w == self.name))
+    }
+}
+
+/// The sizes that have a name in the program, where no other size can be taken
+/// for them.
+#[derive(Copy, Clone, Default)]
+struct Sizes {
+    batch: Option<usize>,
+    context: Option<usize>,
+    /// The size of the vectors between the layers.
+    wide: Option<usize>,
+}
+
+/// The lines of a model.
 struct Graph {
-    tokens: String,
-    batch: [usize; 2],
+    inputs: Vec<Input>,
+    sizes: Sizes,
     lines: Vec<Line>,
     params: Vec<Param>,
-    /// The line with the logits.
+    /// The line with what the model gives.
     out: usize,
     /// The functions that the lines call.
     functions: Vec<&'static str>,
@@ -83,14 +112,23 @@ pub struct Torch {
 }
 
 impl Torch {
-    /// Reads the file of `torch.export.save` at `path`. The program loads its
-    /// weights from a file with the name `weights`.
-    pub fn read(path: &Path, weights: &str) -> Result<Torch, String> {
-        let mut archive = Archive::open(path)?;
+    /// Reads the file of `torch.export.save`, a model with the name `from`. The program loads its weights from a file with the name `weights`.
+    ///
+    /// `asked` says what the model gives, for where its shape does not, and the
+    /// batch and the context that the program gets where the model does not fix
+    /// them.
+    pub fn read(
+        file: File,
+        from: &str,
+        weights: &str,
+        asked: Option<(&str, [usize; 2])>,
+    ) -> Result<Torch, String> {
+        let mut archive = Archive::open(file)?;
         let graph = ops::graph(&mut archive)?;
-        let from = path.file_name().unwrap_or_default().to_string_lossy();
         let from = from.replace(char::is_control, " ");
-        let program = rolled::program(&graph, &from, weights);
+        let task = Task::of(&graph, asked.map(|a| a.0))?;
+        let sizes = (asked.map(|a| a.1)).filter(|_| graph.sizes.batch.is_some());
+        let program = rolled::program(&graph, task, &from, weights, sizes);
         let program = frugl_front::format(&program).unwrap_or(program);
         if let Err(e) = frugl_front::compile(&program) {
             let why = frugl_front::render_all(&e, "the program", &program);
@@ -99,10 +137,21 @@ impl Torch {
                  please report it with this text:\n{why}"
             ));
         }
+        let mut params = graph.params;
+        if let (Some(t), Some([_, new])) = (graph.sizes.context, sizes) {
+            // A table of the places of a context is cut to the shorter one.
+            for p in &mut params {
+                if let Some(a) = &mut p.table {
+                    let cut = |&d: &usize| if d == t { new } else { d };
+                    p.shape = a.shape.iter().map(cut).collect();
+                    *a = Array::new(&p.shape, |at| a.get(at));
+                }
+            }
+        }
         Ok(Torch {
             program,
             archive,
-            params: graph.params,
+            params,
         })
     }
 
