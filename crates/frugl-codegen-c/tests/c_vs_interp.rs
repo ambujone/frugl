@@ -2119,6 +2119,25 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A maximum over the first axis reads values that are a row apart, so it
+/// takes one running maximum and no lanes.
+#[test]
+fn maxima_over_the_first_axis_use_no_lanes() {
+    let src = "input x: f32[70,9]\n%x = input(x) : f32[70,9]\n\
+               %y = reduce_max(%x, axes=[0]) : f32[9]\noutput y = %y\n";
+    let p = schedule(&text::parse(src).unwrap()).unwrap();
+    let opts = Options {
+        name: "max_first".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "max_first.c").unwrap().1;
+    assert!(c.contains("frugl_topf("), "no maximum:\n{c}");
+    assert!(!c.contains("[FRUGL_CHUNK];"), "lanes:\n{c}");
+}
+
 /// `pow` gives the interpreter's bits when the C is compiled with the flags
 /// of a real step, which let a compiler replace a `powf` it knows: with a
 /// constant exponent of 2, 0.5, 1.5, 0.25, -0.5 and 3, with an exponent

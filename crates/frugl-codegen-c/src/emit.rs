@@ -1660,8 +1660,13 @@ fn joined(l: &LoopNest) -> LoopNest {
     l
 }
 
-/// Whether `pass` only takes maximums over its loops.
+/// Whether `pass` only takes maximums over its loops, of values that the last
+/// loop reads in order. Values that are a row apart gain nothing from it.
 fn lanes(l: &LoopNest, pass: &Pass) -> bool {
+    let apart = |a: &Access| a.strides.last().is_some_and(|s| s.abs() > 1);
+    if pass.accesses().any(apart) {
+        return false;
+    }
     let max = |r: &Reduction| r.op == ReduceOp::Max && l.regs[r.value.index()] == DType::F32;
     !pass.inner.is_empty() && !pass.reductions.is_empty() && pass.reductions.iter().all(max)
 }
