@@ -17,7 +17,9 @@
 //! has a program of its own, written by [`gemma3`], and so do
 //! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM` and
 //! `Qwen3_5MoeForCausalLM`, written by [`qwen3_5`]. [`multimodal`] takes the
-//! same text models out of `Gemma3ForConditionalGeneration`,
+//! same text models out of `Qwen2VLForConditionalGeneration`,
+//! `Qwen2_5_VLForConditionalGeneration`, `Qwen3VLForConditionalGeneration`,
+//! `Gemma3ForConditionalGeneration`,
 //! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration` and
 //! `Qwen3_5MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
 //! of the text model in `MuseGlimmerForConditionalGeneration`. Any program may
@@ -559,6 +561,8 @@ fn read(j: &Json) -> Result<Config, String> {
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
+                     Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
+                     Qwen3VLForConditionalGeneration, \
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
                      Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration \
                      and MuseGlimmerForConditionalGeneration";

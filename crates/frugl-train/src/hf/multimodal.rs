@@ -20,33 +20,61 @@ struct Wrapper {
     text_arch: Option<&'static str>,
     /// The `model_type` of its text model.
     text_type: &'static str,
+    /// The `model_type` of `text_arch` where it is another one. The text
+    /// models of Qwen2-VL, Qwen2.5-VL and Qwen3-VL are a Qwen2 and a Qwen3:
+    /// RoPE turns by a time, a height and a width, which are all the position
+    /// of a token of text.
+    alone: Option<&'static str>,
 }
 
-const WRAPPERS: [Wrapper; 5] = [
+const WRAPPERS: [Wrapper; 8] = [
+    Wrapper {
+        arch: "Qwen2VLForConditionalGeneration",
+        text_arch: Some("Qwen2ForCausalLM"),
+        text_type: "qwen2_vl_text",
+        alone: Some("qwen2"),
+    },
+    Wrapper {
+        arch: "Qwen2_5_VLForConditionalGeneration",
+        text_arch: Some("Qwen2ForCausalLM"),
+        text_type: "qwen2_5_vl_text",
+        alone: Some("qwen2"),
+    },
+    Wrapper {
+        arch: "Qwen3VLForConditionalGeneration",
+        text_arch: Some("Qwen3ForCausalLM"),
+        text_type: "qwen3_vl_text",
+        alone: Some("qwen3"),
+    },
     Wrapper {
         arch: "Gemma3ForConditionalGeneration",
         text_arch: Some("Gemma3ForCausalLM"),
         text_type: "gemma3_text",
+        alone: None,
     },
     Wrapper {
         arch: "Gemma4ForConditionalGeneration",
         text_arch: Some("Gemma4ForCausalLM"),
         text_type: "gemma4_text",
+        alone: None,
     },
     Wrapper {
         arch: "Qwen3_5ForConditionalGeneration",
         text_arch: Some("Qwen3_5ForCausalLM"),
         text_type: "qwen3_5_text",
+        alone: None,
     },
     Wrapper {
         arch: "Qwen3_5MoeForConditionalGeneration",
         text_arch: Some("Qwen3_5MoeForCausalLM"),
         text_type: "qwen3_5_moe_text",
+        alone: None,
     },
     Wrapper {
         arch: "MuseGlimmerForConditionalGeneration",
         text_arch: None,
         text_type: super::muse_glimmer::TYPE,
+        alone: None,
     },
 ];
 
@@ -85,8 +113,15 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
         return Ok(None);
     };
     not_quantized(config)?;
-    let Some(Json::Obj(mut text)) = config.get("text_config").cloned() else {
-        return Err("the config has no `text_config` object".into());
+    let mut text = match (config.get("text_config"), config) {
+        (Some(Json::Obj(text)), _) => text.clone(),
+        // The files of Qwen2-VL and Qwen2.5-VL on the Hub have the fields of
+        // the text model next to `vision_config`.
+        (None, Json::Obj(all)) if w.alone == Some("qwen2") => {
+            let own = |name: &str| name != "model_type" && !name.contains("vision");
+            all.iter().filter(|m| own(&m.0)).cloned().collect()
+        }
+        _ => return Err("the config has no `text_config` object".into()),
     };
     let mut set = |name: &str, v: Json| match text.iter_mut().find(|m| m.0 == name) {
         Some(m) => m.1 = v,
@@ -97,6 +132,14 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
         None => set("model_type", Json::Str(w.text_type.into())),
         Some(t) if t == Some(w.text_type) => {}
         Some(_) => return Err(format!("`text_config.model_type` is not {}", w.text_type)),
+    }
+    if let Some(alone) = w.alone {
+        set("model_type", Json::Str(alone.into()));
+        for field in ["rope_scaling", "rope_parameters"] {
+            if let Some(Json::Obj(rope)) = given(field).or(config.get(field)) {
+                set(field, plain_rope(rope));
+            }
+        }
     }
     if let Some(arch) = w.text_arch {
         set("architectures", Json::Arr(vec![Json::Str(arch.into())]));
@@ -122,12 +165,27 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
     Ok(Some((w.arch, Json::Obj(text))))
 }
 
+/// The RoPE that `rope`, whose `mrope_section` splits the channels of a head
+/// between the time, the height and the width of a token, is for text.
+fn plain_rope(rope: &[(String, Json)]) -> Json {
+    let kept = rope.iter().filter(|m| !m.0.starts_with("mrope_")).cloned();
+    Json::Obj(
+        kept.map(|(name, v)| match v.as_str() {
+            Some("mrope") => (name, Json::Str("default".into())),
+            _ => (name, v),
+        })
+        .collect(),
+    )
+}
+
 /// Keeps the text model's tensors of a multimodal model's file, under the
 /// names they have in the text model alone. A file without such tensors
 /// stays as it is, and so does a tensor of a part that frugl does not know.
 /// Gives whether the file is a multimodal model's.
 pub(crate) fn keep_text(tensors: &mut Vec<TensorInfo>) -> bool {
-    if !tensors.iter().any(|t| text_name(&t.name).is_some()) {
+    // The files of Qwen2-VL and Qwen2.5-VL have no prefix for the text model.
+    let part = |t: &TensorInfo| text_name(&t.name).is_some() || t.name.starts_with("visual.");
+    if !tensors.iter().any(part) {
         return false;
     }
     tensors.retain(|t| !other_part(&t.name));
