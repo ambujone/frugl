@@ -136,6 +136,22 @@ fn training_on_val_is_refused() {
     assert!(err.contains("source `train`, the val file"), "{err}");
 }
 
+/// A sealed run trains on one GPU. With `--devices` it stops before it reads
+/// any data and says what to write.
+#[test]
+fn a_run_on_several_gpus_is_refused() {
+    let d = Dir::new("devices");
+    let p = d.write("p.frugl", BASELINE);
+    d.no_data();
+    let out = d.train_on(&["--backend", "cuda"], &p, &["--devices", "2"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: a sealed run trains on one GPU, leave out --devices\n"
+    );
+    assert!(out.stdout.is_empty());
+}
+
 #[test]
 fn reading_the_test_file_is_refused() {
     let d = Dir::new("test");
