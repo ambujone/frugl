@@ -333,7 +333,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.layers,
         c.hidden,
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
+        lora.map_or(String::new(), |l| l.note(c.layers, sizes, c.vocab)),
     ));
     s += &usage(
         file,
