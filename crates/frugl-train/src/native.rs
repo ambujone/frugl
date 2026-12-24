@@ -796,7 +796,8 @@ impl Trainer {
             ));
         }
         // The same function made the program that `fit_for` sized.
-        let (step, mut step_plan) = planned(&self.step, target, &self.waiting)?;
+        let batch = self.batch_part(&self.step)?;
+        let (step, mut step_plan) = planned(&batch, target, &self.waiting)?;
         self.check_devices(device)?;
         let Models {
             fwd: (fwd, mut fwd_plan),
@@ -927,7 +928,8 @@ impl Trainer {
     /// [`Trainer::build_native`] builds, so the run asks for these bytes.
     /// Without `text` it is the plan of a run that [`Trainer::write_no_text`]
     /// was asked of. A model that samples [`Trainer::one_row`] takes only 1
-    /// for `rows`.
+    /// for `rows`. On several devices it counts the step with its update, which
+    /// takes at least as much as the part of it that runs for each batch.
     pub fn plan_run(
         &self,
         fit: &frugl_plan::Fit,
@@ -988,6 +990,15 @@ impl Trainer {
         Ok((least, run.outside))
     }
 
+    /// What runs for each batch of the step `g`. On several devices that is `g`
+    /// without the update, which runs once all sums are added up.
+    fn batch_part<'g>(&self, g: &'g Graph) -> Result<Cow<'g, Graph>, String> {
+        match self.devices {
+            1 => Ok(Cow::Borrowed(g)),
+            _ => frugl_autodiff::sums_of_batch(g).map(Cow::Owned),
+        }
+    }
+
     /// The other models of a run whose training step is `graph`, scheduled
     /// for `target` as `step` and laid out by `at`, with those for `rows`
     /// rows and, with `text`, those that write text. Each is laid out to
@@ -1041,7 +1052,8 @@ impl Trainer {
         let fwd = inside(fwd)?;
         let mut short = Vec::new();
         for (_, g) in &self.short {
-            let (p, plan) = inside(planned(g, steps, &waiting)?)?;
+            let g = self.batch_part(g)?;
+            let (p, plan) = inside(planned(&g, steps, &waiting)?)?;
             if plan.layout.persistent_bytes != at.persistent_bytes {
                 return Err("internal error: the steps have other optimizer states".into());
             }
