@@ -3154,8 +3154,8 @@ int main(void)
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
 /// beta of 0 it does not read C, and it writes nothing past a row of C. The
-/// sizes end inside a panel, a tile and a packed block. The bits are the same
-/// on a pool, with the vectors of this processor, without memory to pack in and
+/// sizes end inside a panel, a tile and a packed block. B is f32, bf16, q8 or
+/// q4. The bits are the same on a pool, with the vectors of this processor, without memory to pack in and
 /// with a malloc that has one block, as in a web page.
 #[test]
 fn portable_gemm_with_alpha_and_beta() {
@@ -3172,8 +3172,31 @@ static float block[1100 * 256];
 #undef malloc
 #undef free
 FRUGL_POOL(pool)
-enum { LD = 1070, ROWS = 90, SIZES = 11 };
-static float a[LD * LD], b[LD * LD], c[LD * ROWS], want[LD * ROWS];
+enum { LD = 1088, ROWS = 90, SIZES = 11 };
+static float a[LD * LD], b[LD * LD], wide[LD * LD], c[LD * ROWS], want[LD * ROWS];
+static uint16_t half[LD * LD], scales[LD * LD / FRUGL_QBLOCK];
+static uint8_t codes[LD * LD];
+
+/* C = al * op(A) * op(B) + be * C with B as f32, bf16, q8 or q4, on the pool
+   or without it. */
+static void product(int kind, frugl_pool *on, int ta, int tb, int m, int n, int k, float al,
+                    float be)
+{
+    if (kind == 0 && on)
+        frugl_sgemm_split(on, ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
+    else if (kind == 0)
+        frugl_sgemm(ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
+    else if (kind == 1 && on)
+        frugl_sgemm_bf16_split(on, ta, tb, m, n, k, al, a, LD, half, LD, be, c, LD);
+    else if (kind == 1)
+        frugl_sgemm_bf16(ta, tb, m, n, k, al, a, LD, half, LD, be, c, LD);
+    else if (on)
+        frugl_sgemm_q_split(on, kind == 3, ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c,
+                            LD);
+    else
+        frugl_sgemm_q(kind == 3, ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c, LD);
+}
+
 int main(void)
 {
     static const int size[SIZES][3] = {{1, 1, 1},   {7, 9, 3},    {61, 17, 300},  {13, 260, 5},
@@ -3181,39 +3204,47 @@ int main(void)
                                        {12, 32, 9}, {86, 45, 30}, {15, 1061, 11}};
     static const float alpha[3] = {1.0f, 0.3f, -1.5f}, beta[3] = {0.0f, 1.0f, 0.7f};
     uint32_t x = 1;
-    int s, t, p, i, j, l;
+    int kind, s, t, p, i, j, l;
     for (i = 0; i < LD * LD; i++) {
         x = x * 1664525u + 1013904223u;
         a[i] = (float)(int32_t)x / 1e9f;
         x = x * 1664525u + 1013904223u;
         b[i] = (float)(int32_t)x / 1e9f;
+        half[i] = frugl_bf16_store(b[i]);
+        codes[i] = (uint8_t)(x >> 24);
     }
-    for (s = 0; s < SIZES; s++)
-        for (t = 0; t < 8; t++)
-            for (p = 0; p < 9; p++) {
-                int ta = t & 1, tb = t >> 1 & 1, m = size[s][0], n = size[s][1], k = size[s][2];
-                float al = alpha[p % 3], be = beta[p / 3];
-                for (i = 0; i < LD * ROWS; i++)
-                    want[i] = c[i] = be == 0.0f ? NAN : b[i];
-                for (i = 0; i < m; i++)
-                    for (j = 0; j < n; j++) {
-                        float sum = be == 0.0f ? 0.0f : be * c[i * LD + j];
-                        for (l = 0; l < k; l++) {
-                            float v = al * (ta ? a[l * LD + i] : a[i * LD + l]);
-                            sum = sum + v * (tb ? b[j * LD + l] : b[l * LD + j]);
+    for (i = 0; i < LD * LD / FRUGL_QBLOCK; i++)
+        scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
+    for (kind = 0; kind < 4; kind++) {
+        for (i = 0; i < LD * LD; i++)
+            wide[i] = kind == 0   ? b[i]
+                      : kind == 1 ? frugl_bf16_load(half[i])
+                      : kind == 2 ? frugl_q8_at(codes, scales, i)
+                                  : frugl_q4_at(codes, scales, i);
+        for (s = 0; s < SIZES; s++)
+            for (t = 0; t < 8; t++)
+                for (p = 0; p < 9; p++) {
+                    int ta = t & 1, tb = t >> 1 & 1, m = size[s][0], n = size[s][1], k = size[s][2];
+                    float al = alpha[p % 3], be = beta[p / 3];
+                    for (i = 0; i < LD * ROWS; i++)
+                        want[i] = c[i] = be == 0.0f ? NAN : b[i];
+                    for (i = 0; i < m; i++)
+                        for (j = 0; j < n; j++) {
+                            float sum = be == 0.0f ? 0.0f : be * c[i * LD + j];
+                            for (l = 0; l < k; l++) {
+                                float v = al * (ta ? a[l * LD + i] : a[i * LD + l]);
+                                sum = sum + v * (tb ? wide[j * LD + l] : wide[l * LD + j]);
+                            }
+                            want[i * LD + j] = sum;
                         }
-                        want[i * LD + j] = sum;
+                    product(kind, t < 4 ? NULL : &pool, ta, tb, m, n, k, al, be);
+                    if (memcmp(c, want, sizeof c)) {
+                        printf("kind %d, size %d, ta %d, tb %d, alpha %g, beta %g, pool %d\n", kind, s,
+                               ta, tb, al, be, t >> 2);
+                        return 1;
                     }
-                if (t < 4)
-                    frugl_sgemm(ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
-                else
-                    frugl_sgemm_split(&pool, ta, tb, m, n, k, al, a, LD, b, LD, be, c, LD);
-                if (memcmp(c, want, sizeof c)) {
-                    printf("size %d, ta %d, tb %d, alpha %g, beta %g, pool %d\n", s, ta, tb, al,
-                           be, t >> 2);
-                    return 1;
                 }
-            }
+    }
     return 0;
 }
 "#;
