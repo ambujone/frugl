@@ -96,6 +96,8 @@ pub use sample::{
     Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
     TokenSampling, Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
 };
+use save::Keeper;
+pub use save::{Keep, Saves};
 pub use schema::{Choice, Shape};
 pub use tokenizer::{Encoder, Tokenizer};
 
@@ -693,6 +695,8 @@ pub struct RunOptions<'a> {
     /// A run also ends when a param that trains is NaN or infinite, which
     /// [`Trainer::is_broken`] tells.
     pub stop: Option<&'a AtomicBool>,
+    /// Save the run while it goes on.
+    pub keep: Option<Keep<'a>>,
 }
 
 impl RunOptions<'_> {
@@ -1238,6 +1242,7 @@ impl Trainer {
             self.check_batch(b, self.accumulate)?;
         }
         let rows = self.shape[0] * self.shape[1];
+        let mut keeper = Keeper::new(o, done);
         if o.eval_first
             && done == 0
             && let Some(e) = &self.eval
@@ -1306,7 +1311,7 @@ impl Trainer {
                 sample,
                 grpo: None,
             });
-            if o.stopped() || save::is_broken_after(engine, k - done, loss) {
+            if o.stopped() || keeper.ends(engine, k, loss) {
                 break;
             }
         }
@@ -2162,6 +2167,8 @@ trait Engine {
     }
     /// Whether a param that trains is NaN or infinite.
     fn is_broken(&mut self) -> bool;
+    /// Writes what `saves` says of the run after `step` steps to `path`.
+    fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String>;
 }
 
 /// A training run in the interpreter that advances one step at a time.
@@ -2246,6 +2253,10 @@ struct Interp<'a, F> {
 impl<F: Float> Engine for Interp<'_, F> {
     fn is_broken(&mut self) -> bool {
         self.t.is_broken(self.env)
+    }
+
+    fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
+        self.t.save_env(self.env.clone(), saves, path, step)
     }
 
     fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String> {

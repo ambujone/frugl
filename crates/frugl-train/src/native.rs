@@ -36,7 +36,7 @@ use crate::sample::{
 use crate::save::{all_finite, trained};
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run,
-    RunOptions, Sampled, Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
+    RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
@@ -3283,7 +3283,39 @@ impl Native<'_> {
     }
 }
 
+impl Native<'_> {
+    fn save_parts(&mut self, base: Option<&Base>, path: &Path, step: u64) -> Result<(), String> {
+        let Native { t, c, step: m, .. } = self;
+        let mut parts = t.checkpoint_parts()?;
+        parts.retain(|p| !(p.param && base.is_some_and(|b| b.has(&p.name))));
+        let heads: Vec<_> = (parts.iter())
+            .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
+            .collect();
+        write_parts(path, step, &t.vocab, base, &heads, |i, out| {
+            part_pieces(t, c, m, &parts[i], out)
+        })
+    }
+
+    fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
+        let Native { t, c, step: m, .. } = self;
+        let parts = t.checkpoint_parts()?;
+        t.write_learned_pieces(learned, path, |name, out| {
+            let part = parts.iter().find(|p| p.param && p.name == name);
+            let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
+            part_pieces(t, c, m, part, out)
+        })
+    }
+}
+
 impl Engine for Native<'_> {
+    fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
+        match saves {
+            Saves::All => self.save_parts(None, path, step),
+            Saves::On(base) => self.save_parts(Some(base), path, step),
+            Saves::Learned(l) => self.save_learned(l, path),
+        }
+    }
+
     fn is_broken(&mut self) -> bool {
         let g = &self.t.step;
         // A slice is in the memory of the param that it is a part of.
@@ -3403,36 +3435,23 @@ impl NativeRun<'_> {
     /// after `step` steps to `path`, as [`Trainer::checkpoint`] makes it.
     /// It reads them from the step's memory a piece at a time.
     pub fn save(&mut self, path: &Path, step: u64) -> Result<(), String> {
-        self.save_parts(None, path, step)
+        self.engine.save_parts(None, path, step)
     }
 
     /// As [`NativeRun::save`], without the params that `base` has.
     pub fn save_on(&mut self, base: &Base, path: &Path, step: u64) -> Result<(), String> {
-        self.save_parts(Some(base), path, step)
-    }
-
-    fn save_parts(&mut self, base: Option<&Base>, path: &Path, step: u64) -> Result<(), String> {
-        let Native { t, c, step: m, .. } = &mut self.engine;
-        let mut parts = t.checkpoint_parts()?;
-        parts.retain(|p| !(p.param && base.is_some_and(|b| b.has(&p.name))));
-        let heads: Vec<_> = (parts.iter())
-            .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
-            .collect();
-        write_parts(path, step, &t.vocab, base, &heads, |i, out| {
-            part_pieces(t, c, m, &parts[i], out)
-        })
+        self.engine.save_parts(Some(base), path, step)
     }
 
     /// Writes the trained params that `learned` names to the learned file
     /// `path`, as [`Trainer::write_learned`] does, a piece at a time.
     pub fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
-        let Native { t, c, step: m, .. } = &mut self.engine;
-        let parts = t.checkpoint_parts()?;
-        t.write_learned_pieces(learned, path, |name, out| {
-            let part = parts.iter().find(|p| p.param && p.name == name);
-            let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
-            part_pieces(t, c, m, part, out)
-        })
+        self.engine.save_learned(learned, path)
+    }
+
+    /// Writes what `saves` says of the run after `step` steps to `path`.
+    pub fn save_as(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
+        self.engine.write(saves, path, step)
     }
 }
 

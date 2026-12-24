@@ -11,7 +11,7 @@ use crate::program::{program_dir, warn};
 use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
-use frugl_train::Device;
+use frugl_train::{Device, Saves};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -572,37 +572,6 @@ struct Save<'a> {
     saves: Saves,
 }
 
-enum Saves {
-    /// A checkpoint with every param.
-    All,
-    /// A checkpoint without the frozen params, which are in the model's file.
-    On(frugl_train::Base),
-    /// Only the params that trained.
-    Learned(frugl_train::Learned),
-}
-
-impl Save<'_> {
-    fn native(&self, run: &mut frugl_train::NativeRun, step: u64) -> Result<(), String> {
-        match &self.saves {
-            Saves::All => run.save(self.path, step),
-            Saves::On(base) => run.save_on(base, self.path, step),
-            Saves::Learned(l) => run.save_learned(l, self.path),
-        }
-    }
-
-    fn checkpoint(
-        &self,
-        t: &frugl_train::Trainer,
-        ck: frugl_train::Checkpoint,
-    ) -> Result<(), String> {
-        match &self.saves {
-            Saves::All => ck.write(self.path),
-            Saves::On(base) => ck.write_on(base, self.path),
-            Saves::Learned(l) => t.write_learned(&ck.params, l, self.path),
-        }
-    }
-}
-
 /// A step that another thread compiles, and when it started.
 struct Built<'scope> {
     job: std::thread::ScopedJoinHandle<'scope, Result<frugl_train::Compiled, String>>,
@@ -883,7 +852,7 @@ fn train_with(
             check(run.is_broken(), run.times.len())?;
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
-                saved(save.native(&mut run, last), &run.failed)?;
+                saved(run.save_as(&save.saves, save.path, last), &run.failed)?;
                 status::saved();
             }
             let text = (sample(last) && run.failed.is_none())
@@ -896,8 +865,10 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                let ck = t.checkpoint(run.env.clone(), last)?;
-                saved(save.checkpoint(t, ck), &run.failed)?;
+                saved(
+                    t.save_env(run.env.clone(), &save.saves, save.path, last),
+                    &run.failed,
+                )?;
                 status::saved();
             }
             let text = (sample(last) && run.failed.is_none())
@@ -910,8 +881,10 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                let ck = t.checkpoint(run.env.clone(), last)?;
-                saved(save.checkpoint(t, ck), &run.failed)?;
+                saved(
+                    t.save_env(run.env.clone(), &save.saves, save.path, last),
+                    &run.failed,
+                )?;
                 status::saved();
             }
             let text = (sample(last) && run.failed.is_none())

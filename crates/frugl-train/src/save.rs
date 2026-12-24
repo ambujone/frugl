@@ -1,15 +1,103 @@
-//! What a run saves of its model and whether that is worth a file.
+//! What a run saves of its model, when while it goes on and whether that is
+//! worth a file.
 
-use crate::{Engine, Trainer};
+use crate::{Base, Engine, Learned, RunOptions, Trainer};
 use frugl_interp::{Env, Float};
 use frugl_ir::{DType, Graph, Leaf, Persistent};
+use std::fs::File;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
-/// Whether the params are broken after the `k`th step of a run, which had
-/// this loss, so that no later step can repair the model. A step computes its
-/// loss before it writes the params, so the loss alone does not tell. While it
-/// is finite the run looks only after the steps 1, 2, 4, 8 and so on.
-pub(crate) fn is_broken_after(engine: &mut impl Engine, k: u64, loss: f64) -> bool {
-    (!loss.is_finite() || k.is_power_of_two()) && engine.is_broken()
+/// What a run saves of its model.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Saves {
+    /// A checkpoint with every param.
+    All,
+    /// A checkpoint without the frozen params, which are in the model's file.
+    On(Base),
+    /// Only the params that trained.
+    Learned(Learned),
+}
+
+/// Saves a run to `path` while it goes on, so that whatever ends its process
+/// costs only the last steps. The run saves its last step itself.
+#[derive(Clone, Copy)]
+pub struct Keep<'a> {
+    pub path: &'a Path,
+    pub saves: &'a Saves,
+    /// The time between two saves. It is longer if a save takes more than a
+    /// twentieth of it, so that a slow disk does not slow the run down.
+    pub every: Duration,
+    /// Called before each save. Nothing is written after an error.
+    pub before: &'a dyn Fn() -> Result<(), String>,
+    /// Gets the step of each save and whether that worked. A run goes on
+    /// after a save that failed.
+    pub told: &'a dyn Fn(u64, Result<(), String>),
+}
+
+impl std::fmt::Debug for Keep<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Keep")
+            .field("path", &self.path)
+            .field("saves", &self.saves)
+            .field("every", &self.every)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Looks after the model of a run between its steps.
+pub(crate) struct Keeper<'a> {
+    keep: Option<Keep<'a>>,
+    /// The steps before the run and its last one.
+    done: u64,
+    end: u64,
+    last: Instant,
+    wait: Duration,
+}
+
+impl<'a> Keeper<'a> {
+    pub fn new(o: &RunOptions<'a>, done: u64) -> Keeper<'a> {
+        Keeper {
+            keep: o.keep,
+            done,
+            end: done + o.steps,
+            last: Instant::now(),
+            wait: o.keep.map_or(Duration::ZERO, |k| k.every),
+        }
+    }
+
+    /// Whether the run ends after step `step`, which had this loss, because
+    /// the params are NaN or infinite. Saves the run if it goes on and it is
+    /// time. A step computes its loss before it writes the params, so the loss
+    /// alone does not tell. While it is finite the run looks before a save and
+    /// after its steps 1, 2, 4, 8 and so on.
+    pub fn ends(&mut self, engine: &mut impl Engine, step: u64, loss: f64) -> bool {
+        let due = (self.keep).filter(|_| step < self.end && self.last.elapsed() >= self.wait);
+        let look = due.is_some() || !loss.is_finite() || (step - self.done).is_power_of_two();
+        if look && engine.is_broken() {
+            return true;
+        }
+        if let Some(k) = due {
+            let start = Instant::now();
+            let saved = (k.before)().and_then(|()| engine.write(k.saves, k.path, step));
+            if saved.is_ok() {
+                on_disk(k.path);
+            }
+            self.wait = k.every.max(start.elapsed() * 20);
+            self.last = Instant::now();
+            (k.told)(step, saved);
+        }
+        false
+    }
+}
+
+/// Waits until the new file `path` and its name are on the disk, since the
+/// run says that it can go on from there after a power cut.
+fn on_disk(path: &Path) {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    for p in [path, dir.unwrap_or(Path::new("."))] {
+        let _ = File::open(p).and_then(|f| f.sync_all());
+    }
 }
 
 /// The params that the updates of `g` write.
@@ -43,6 +131,23 @@ pub(crate) fn all_finite(bytes: &[u8], dtype: DType) -> bool {
 }
 
 impl Trainer {
+    /// Writes what `saves` says of the params and optimizer state `env`
+    /// after `step` steps to `path`.
+    pub fn save_env<F: Float>(
+        &self,
+        env: Env<F>,
+        saves: &Saves,
+        path: &Path,
+        step: u64,
+    ) -> Result<(), String> {
+        let ck = self.checkpoint(env, step)?;
+        match saves {
+            Saves::All => ck.write(path),
+            Saves::On(base) => ck.write_on(base, path),
+            Saves::Learned(l) => self.write_learned(&ck.params, l, path),
+        }
+    }
+
     /// Whether a param that trains is NaN or infinite in f32, as a file holds
     /// it. The optimizer state does not count, since an infinity there can
     /// leave the params as they should be.
