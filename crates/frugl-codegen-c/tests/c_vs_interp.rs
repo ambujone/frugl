@@ -685,6 +685,39 @@ fn slice_pad_permute_reshape() {
     });
 }
 
+/// A softmax that writes over the memory of its input gets both buffers
+/// through one pointer. With two `restrict` pointers a compiler may move a
+/// store before a load of the same memory, which no run shows for sure. A
+/// softmax that reads its input transposed has memory of its own.
+#[test]
+fn buffers_that_share_memory_are_not_restrict() {
+    for (arg, shared) in [("%h", true), ("%t", false)] {
+        let src = format!(
+            "input x: f32[64,64]\n%x = input(x) : f32[64,64]\n\
+             %h = matmul(%x, %x) : f32[64,64]\n\
+             %t = permute(%h, perm=[1,0]) : f32[64,64]\n\
+             %p = softmax({arg}) : f32[64,64]\n\
+             %y = matmul(%p, %x) : f32[64,64]\n\
+             output y = %y\n"
+        );
+        let p = schedule(&text::parse(&src).unwrap()).unwrap();
+        let layout = frugl_plan::plan(&p).layout;
+        let opts = Options {
+            name: "shared".into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split: None,
+        };
+        let files = emit(&p, &layout, &opts).unwrap().files;
+        let loops: Vec<&str> = (files.iter().flat_map(|f| f.1.lines()))
+            .filter(|l| l.starts_with("FRUGL_KERNEL void") && l.contains("_loops("))
+            .collect();
+        assert_eq!(loops.len(), 1, "{arg}");
+        assert_eq!(loops[0].contains("uint8_t *g0"), shared, "{}", loops[0]);
+        assert_eq!(loops[0].contains("restrict"), !shared, "{}", loops[0]);
+    }
+}
+
 /// The scans of `decay_mul` and `decay_solve` give the interpreter's bits.
 #[test]
 fn decay_scans() {
