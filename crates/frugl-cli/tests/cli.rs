@@ -2100,20 +2100,17 @@ fn export_keeps_the_model_that_the_program_starts_from() {
     let before = std::fs::read(&base).unwrap();
     let export = ["export", "tuned.frugl", "--load", "tuned.ck"];
     let here = Path::new(".").join("model.safetensors");
-    for (to, shown, place) in [
-        (
-            ["--torch", "."],
-            here.to_str().unwrap(),
-            "export to another place",
-        ),
-        (
-            ["-o", "model.safetensors"],
-            "model.safetensors",
-            "write to another file",
-        ),
+    let torch = format!(
+        "{} is the model that the program starts from, so export to another place",
+        here.display()
+    );
+    let replaces = "-o model.safetensors would replace a file that this command reads, so name \
+                    another file";
+    for (to, want) in [
+        (["--torch", "."], torch.as_str()),
+        (["-o", "model.safetensors"], replaces),
     ] {
-        let want =
-            format!("error: {shown} is the model that the program starts from, so {place}\n");
+        let want = format!("error: {want}\n");
         assert_eq!(run(&[&export[..], &to].concat()), (false, want));
     }
     assert_eq!(std::fs::read(&base).unwrap(), before);
@@ -5281,20 +5278,56 @@ fn export_writes_a_model_for_ollama() {
         ),
         (
             ["-o", "tiny.ck", "--modelfile", "m"],
-            "error: tiny.ck is the file to load, so write to another file\n",
+            "error: -o tiny.ck would replace a file that this command reads, so name \
+             another file\n",
         ),
         (
-            ["-o", "d.gguf", "--modelfile", "model.safetensors"],
-            "error: model.safetensors is the model that the program starts from, so write \
-             to another file\n",
+            ["-o", "train.jsonl", "--modelfile", "m"],
+            "error: train.jsonl holds the data of the program, so save to another file\n",
         ),
         (
-            ["-o", "d.gguf", "--modelfile", "x/../model.safetensors"],
-            "error: x/../model.safetensors is the model that the program starts from, so \
-             write to another file\n",
+            ["-o", "d.gguf", "--modelfile", "train.jsonl"],
+            "error: train.jsonl holds the data of the program, so save to another file\n",
+        ),
+        (
+            ["-o", "tokenizer.json", "--modelfile", "m"],
+            "error: -o tokenizer.json would replace a file that this command reads, so name \
+             another file\n",
         ),
     ] {
         let run = export(&args);
+        assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
+    }
+    let refused = |out: &str| {
+        let run = export(&["-o", "d.gguf", "--modelfile", out]);
+        let want = format!(
+            "error: --modelfile {out} would replace a file that this command reads, so name \
+             another file\n"
+        );
+        assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
+    };
+    for out in [
+        "model.safetensors",
+        "x/../model.safetensors",
+        "config.json",
+        "tokenizer.json",
+    ] {
+        refused(out);
+    }
+    #[cfg(unix)]
+    {
+        // Another name of the model is the model too. The other name of any
+        // other file keeps what it holds.
+        std::fs::hard_link(dir.join("model.safetensors"), dir.join("hard")).unwrap();
+        refused("hard");
+        std::fs::write(dir.join("notes"), "notes").unwrap();
+        std::fs::hard_link(dir.join("notes"), dir.join("other")).unwrap();
+        let run = export(&["-o", "a.gguf", "--modelfile", "other"]);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(std::fs::read(dir.join("notes")).unwrap(), b"notes");
+        std::os::unix::fs::symlink("d.gguf", dir.join("link")).unwrap();
+        let run = export(&["-o", "d.gguf", "--modelfile", "link"]);
+        let want = "error: --modelfile and -o name the same file\n";
         assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
     }
     assert_eq!(std::fs::read(dir.join("tiny.ck")).unwrap(), ck);
@@ -5308,17 +5341,8 @@ fn export_writes_a_model_for_ollama() {
     let split = program.replace("model.safetensors", "model.safetensors.index.json");
     assert_ne!(split, program);
     std::fs::write(dir.join("export.frugl"), &split).unwrap();
-    for (out, what) in [
-        ("export.frugl", "the program"),
-        (
-            "part-1.safetensors",
-            "the model that the program starts from",
-        ),
-    ] {
-        let run = export(&["-o", "d.gguf", "--modelfile", out]);
-        let want = format!("error: {out} is {what}, so write to another file\n");
-        assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
-    }
+    refused("export.frugl");
+    refused("part-1.safetensors");
     assert_eq!(
         std::fs::read(dir.join("part-1.safetensors")).unwrap(),
         b"weights"

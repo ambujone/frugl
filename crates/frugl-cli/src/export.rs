@@ -5,11 +5,11 @@ mod llama;
 
 use crate::chat::CHAT_TEMPERATURE;
 use crate::help::unknown_option;
-use crate::options::{Common, keep_data, parse_weights};
+use crate::options::{Common, check_output, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
-use frugl_train::{Saved, Trainer, safetensors::index_files, same_file};
+use frugl_train::{Saved, Trainer, same_file};
 use std::path::{Path, PathBuf};
 
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -103,28 +103,18 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             out.display()
         ));
     }
-    let base = (m.train.as_ref()).and_then(|t| t.checkpoint.as_ref());
-    let base = base.map(|b| program_dir(path).join(b));
-    for file in [Some(out), modelfile.as_deref()].into_iter().flatten() {
+    let files = [("-o", Some(out)), ("--modelfile", modelfile.as_deref())];
+    for (option, file) in files {
+        let Some(file) = file else { continue };
         // A path such as `new/../model` leads to a file once `new` is there.
         std::fs::create_dir_all(dir_of(file)).map_err(|e| file_error(dir_of(file), &e))?;
+        let reads: Vec<&Path> = [load].into_iter().chain(check.flatten()).collect();
+        check_output(option, file, (path, m), &o, &reads)?;
     }
-    for file in [Some(out), modelfile.as_deref()].into_iter().flatten() {
-        keep_data(path, m, o.data, file)?;
-        let shown = file.display();
-        if same_file(Path::new(path), file) {
-            return Err(format!("{shown} is the program, so write to another file"));
-        }
-        if base.as_ref().is_some_and(|b| holds(b, file)) {
-            return Err(format!(
-                "{shown} is the model that the program starts from, so write to another file"
-            ));
-        }
-        if holds(load, file) {
-            return Err(format!(
-                "{shown} is the file to load, so write to another file"
-            ));
-        }
+    if let Some(m) = &modelfile
+        && place(m)? == place(out)?
+    {
+        return Err("--modelfile and -o name the same file".into());
     }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
@@ -133,11 +123,6 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     // loads as that model in transformers, Ollama and `frugl chat`, or a
     // GGUF file holds them.
     let model = source_model(path, m, merge).filter(|_| !hf);
-    if (modelfile.as_ref())
-        .is_some_and(|m| m.file_name() == out.file_name() && same_file(dir_of(m), dir_of(out)))
-    {
-        return Err("--modelfile and -o name the same file".into());
-    }
     if gguf {
         let model = model.ok_or_else(|| {
             let option = if ollama { "--ollama" } else { "--gguf" };
@@ -171,7 +156,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         println!("wrote {}", out.display());
         if let Some((path, text)) = modelfile {
-            std::fs::write(path, text).map_err(|e| file_error(path, &e))?;
+            frugl_train::write_file(path, |f| {
+                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(path, &e))
+            })?;
             println!("wrote {}", path.display());
             if ollama {
                 println!(
@@ -249,14 +236,13 @@ fn write_torch(
     Ok(())
 }
 
-/// Whether `file` has weights of `model`: it is that file or one that its
-/// index names.
-fn holds(model: &Path, file: &Path) -> bool {
-    let index = model.extension() == Some("json".as_ref());
-    let shards = index.then(|| index_files(&std::fs::read(model).ok()?).ok());
-    let shards = shards.flatten().unwrap_or_default();
-    let shard = |s: &String| same_file(&dir_of(model).join(s), file);
-    same_file(model, file) || shards.iter().any(shard)
+/// The folder and the name of the file that `path` or its link names, which
+/// need not exist.
+fn place(path: &Path) -> Result<PathBuf, String> {
+    let file = frugl_train::followed(path).map_err(|e| file_error(path, &e))?;
+    let dir = dir_of(&file).canonicalize();
+    let dir = dir.map_err(|e| file_error(&file, &e))?;
+    Ok(dir.join(file.file_name().unwrap_or_default()))
 }
 
 /// The name of the GGUF file `out` without `.gguf`. Other dots stay, as in
