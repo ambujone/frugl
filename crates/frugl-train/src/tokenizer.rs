@@ -1253,6 +1253,16 @@ impl Encoder<'_> {
         Ok(out)
     }
 
+    /// As [`Encoder::encode`], but the names of added tokens are text.
+    pub fn encode_text(&self, text: &str) -> Result<Vec<u32>, char> {
+        let Some(bpe) = &self.tokens.bpe else {
+            return self.encode(text);
+        };
+        let mut out = Vec::new();
+        self.encode_piece(bpe, &bpe.normalizer.apply(text), 0, &mut out)?;
+        Ok(out)
+    }
+
     /// The tokens of the text that `pieces` join to, as
     /// [`Encoder::encode`] gives them, and for each token whether it ends
     /// in a piece marked `true`. A token can start in the piece before.

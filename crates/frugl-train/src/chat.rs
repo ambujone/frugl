@@ -13,6 +13,7 @@ use std::sync::Arc;
 mod muse_glimmer;
 mod qwen3_5;
 pub(crate) use qwen3_5::written;
+mod qwen4;
 
 /// Who wrote a message.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -52,6 +53,9 @@ pub struct Message {
     pub content: String,
     /// The tools that a reply calls, after its content.
     pub tool_calls: Vec<ToolCall>,
+    /// The ids of those calls, or that of the call that a tool's result
+    /// answers.
+    pub call_ids: Vec<String>,
     /// Whether the loss counts it if it is a reply. One with OpenAI's
     /// `weight` 0 is only context for the others.
     pub learned: bool,
@@ -64,6 +68,7 @@ impl Message {
             role,
             content: content.to_string(),
             tool_calls: Vec::new(),
+            call_ids: Vec::new(),
             learned: true,
         }
     }
@@ -78,10 +83,10 @@ pub struct ToolCall {
 }
 
 /// Why tools are refused with a template other than those of Qwen3, Qwen 3.5,
-/// Qwen 3.6 and Qwen 3.8.
+/// Qwen 3.6, Qwen 3.8 and Qwen 4.
 const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
-                        chat templates of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8. Take one of \
-                        those models or leave this conversation out";
+                        chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4. Take \
+                        one of those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
 const NO_PICTURES: &str = "frugl shows pictures only to models with the chat templates of Qwen 3.5 \
@@ -97,8 +102,8 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
-                     those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, \
-                     those of Nanbeige 4.3 and LFM3 with thinking off, the headers of Llama 3 Instruct, \
+                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3 and LFM3 \
+                     with thinking off, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -149,6 +154,14 @@ pub enum Template {
     /// tool call that are not text are JSON, as for Qwen 3.6, and an empty
     /// system message is left out.
     Qwen3_8,
+    /// Qwen 4's ChatML with its thinking turned off. The text starts with a
+    /// system message of the template, which says so and lists the tools,
+    /// and the conversation's own is a message after it. Only the content
+    /// of a reply is trimmed. Every reply starts with
+    /// `<|im_start|>assistant\n<think></think>`, its calls are those of Qwen
+    /// 3.8 with nothing between them and the result of a tool is a message
+    /// of its own.
+    Qwen4,
     /// Nanbeige 4.3's ChatML with its thinking turned off. A conversation
     /// that does not start with a system message gets `system`. Every reply
     /// keeps its think block, which is empty if the content has none and the
@@ -243,6 +256,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => &["<|im_start|>", "<|im_end|>"],
+            Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
                 "<|begin_of_text|>",
@@ -319,6 +333,15 @@ impl Template {
             return Err(format!(
                 "the chat template writes Mistral's [INST] in a way that frugl cannot write, \
                  such as that of Mistral 7B Instruct v0.1 or v0.2. {KNOWN}"
+            ));
+        }
+        if has(qwen4::MARK) {
+            if has("reasoning_effort != 'off'") && qwen4::LITERALS.iter().all(|s| lit(s)) {
+                return Ok(Template::Qwen4);
+            }
+            return Err(format!(
+                "the chat template writes a reasoning effort in a way that frugl cannot write. \
+                 {KNOWN}"
             ));
         }
         if has("<think>") {
@@ -477,7 +500,8 @@ impl Template {
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
-            | Template::Qwen3_8 => "<|im_end|>",
+            | Template::Qwen3_8
+            | Template::Qwen4 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 { .. } => "<turn|>",
@@ -497,6 +521,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 => "<|im_start|>assistant\n<think></think>",
+            Template::Qwen4 => qwen4::REPLY,
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => GEMMA4_MODEL,
@@ -559,6 +584,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>\n",
+            Template::Qwen4 => qwen4::CLOSE,
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
             Template::Gemma4 { .. } => "<turn|>\n",
@@ -608,6 +634,7 @@ impl Template {
             }
             Template::Qwen3_5 { .. } => chatml(system.map(strip)),
             Template::Qwen3_8 => chatml(system.map(strip).filter(|s| !s.is_empty())),
+            Template::Qwen4 => qwen4::start(tools).text().0 + &chatml(system),
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
                  Cutting Knowledge Date: December 2023\nToday Date: {date}\n\n{}<|eot_id|>",
@@ -650,6 +677,10 @@ impl Template {
         if let (Template::Qwen3_5 { .. } | Template::Qwen3_8, Role::Tool) = (self, role) {
             return vec![(tool_response(strip(&m.content), true, true), false)];
         }
+        if *self == Template::Qwen4 {
+            let pieces = qwen4::message(m).unwrap_or_default();
+            return pieces.iter().map(qwen4::Piece::text).collect();
+        }
         let spoken;
         let (head, content) = match self {
             Template::ChatMl { .. } | Template::Qwen3Vl => {
@@ -690,6 +721,7 @@ impl Template {
                 },
                 strip(&m.content),
             ),
+            Template::Qwen4 => unreachable!("its messages have parts"),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(&m.content),
@@ -777,6 +809,10 @@ impl Template {
         let tool = |m: &Message| m.role == Role::Tool || !m.tool_calls.is_empty();
         if !self.writes_tools() && (!tools.is_empty() || messages.iter().any(tool)) {
             return Err(NO_TOOLS.into());
+        }
+        if *self == Template::Qwen4 {
+            let pieces = qwen4::render(messages, tools, reply)?;
+            return Ok(pieces.iter().map(qwen4::Piece::text).collect());
         }
         let (system, rest) = match messages {
             [] => (None, messages),
@@ -936,20 +972,23 @@ impl Template {
     }
 
     /// Whether the template writes tools, tool calls and the results of
-    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 do.
+    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4
+    /// do.
     pub fn writes_tools(&self) -> bool {
         matches!(
             self,
-            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8
+            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8 | Template::Qwen4
         )
     }
 
     /// `text` for a message of `role`, so that nothing in it is a special
     /// token or one that this template writes. Only the template starts and
     /// ends messages and the results of tools. A reply stays as it is, since
-    /// it holds what a model wrote.
+    /// it holds what a model wrote, and so does all text for Qwen 4, whose
+    /// messages are read apart from the template.
     pub fn plain(&self, tk: &Tokenizer, role: Role, text: &str) -> String {
         match role {
+            _ if *self == Template::Qwen4 => text.to_string(),
             Role::Assistant => text.to_string(),
             Role::Tool => {
                 let result = ["<tool_response>", "</tool_response>"];
@@ -970,6 +1009,9 @@ impl Template {
         tools: &[String],
         reply: bool,
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        if *self == Template::Qwen4 {
+            return qwen4::tokens(tk, &qwen4::render(messages, tools, reply)?);
+        }
         (tk.encoder()).encode_marked(&self.pieces(tk, messages, tools, reply)?)
     }
 
@@ -984,6 +1026,9 @@ impl Template {
         messages: &[Message],
         tools: &[String],
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        if *self == Template::Qwen4 {
+            return qwen4::tokens(tk, &qwen4::render(messages, tools, false)?);
+        }
         let mut pieces = self.pieces(tk, messages, tools, false)?;
         if *self == (Template::Gemma4 { thought: true })
             && let Some(last) = pieces.iter().rposition(|p| p.1)
@@ -1035,6 +1080,7 @@ impl Template {
         match self {
             Template::Qwen3 => Some("\n"),
             Template::Qwen3_5 { .. } | Template::Qwen3_8 => Some("\n\n"),
+            Template::Qwen4 => Some(""),
             _ => None,
         }
     }
@@ -1047,7 +1093,8 @@ impl Template {
     /// calls is left out, as vLLM does: the model wrote it before it saw
     /// what the tools return. Qwen 3.5, 3.6 and 3.8 write a blank line
     /// before the calls and each argument in a tag, whose type is in the
-    /// request's `tools`. Other templates write no tool calls, so with them
+    /// request's `tools`. Qwen 4 writes the same calls right after the
+    /// content. Other templates write no tool calls, so with them
     /// the whole text is the content.
     pub fn read_reply(&self, text: &str, tools: &[String]) -> Result<Message, String> {
         let mut reply = Message::new(Role::Assistant, text);
@@ -1063,7 +1110,9 @@ impl Template {
         while let Some((_, call)) = rest.split_once("<tool_call>") {
             let k = reply.tool_calls.len() + 1;
             let read = |text: &str| match self {
-                Template::Qwen3_5 { .. } | Template::Qwen3_8 => qwen3_5::read_call(text, tools),
+                Template::Qwen3_5 { .. } | Template::Qwen3_8 | Template::Qwen4 => {
+                    qwen3_5::read_call(text, tools)
+                }
                 _ => (Json::parse(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
                     .and_then(|v| tool_call(&v)),
             };
@@ -1615,6 +1664,12 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         Some(_) => return Err("`tool_calls` is not a list".into()),
         None => Vec::new(),
     };
+    let id = |v: &Json, key: &str| v.get(key).and_then(Json::as_str).map(str::to_string);
+    let call_ids = match (role, m.get("tool_calls")) {
+        (Role::Tool, _) => id(m, "tool_call_id").into_iter().collect(),
+        (_, Some(Json::Arr(calls))) => calls.iter().filter_map(|c| id(c, "id")).collect(),
+        _ => Vec::new(),
+    };
     let learned = match m.get("weight").map(Json::as_f64) {
         None | Some(Some(1.0)) => true,
         Some(Some(0.0)) => false,
@@ -1636,6 +1691,7 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
         role,
         content,
         tool_calls,
+        call_ids,
         learned,
     })
 }
@@ -1861,13 +1917,25 @@ impl<'t> Dialog<'t> {
         })
     }
 
-    /// The text of the conversation from the system message to the end of
-    /// `messages`, then the start of a reply.
-    fn text(&self, messages: &[Message]) -> Result<String, String> {
+    /// The tokens of the conversation from the system message to the end of
+    /// `messages`, then the start of a reply, with `pictures` and where
+    /// those are.
+    fn whole(
+        &self,
+        messages: &[Message],
+        pictures: &[Arc<Picture>],
+    ) -> Result<(Vec<u32>, Vec<Placed>), String> {
         let system = (self.system.as_deref()).map(|s| Message::new(Role::System, s));
         let all: Vec<Message> = system.into_iter().chain(messages.iter().cloned()).collect();
+        if *self.template == Template::Qwen4 {
+            return Ok((
+                self.template.tokens(self.tk, &all, &[], true)?.0,
+                Vec::new(),
+            ));
+        }
         let pieces = self.template.render(&all, &[], true)?;
-        Ok(pieces.into_iter().map(|p| p.0).collect())
+        let text: String = pieces.into_iter().map(|p| p.0).collect();
+        self.encode(&text, pictures)
     }
 
     /// Starts the conversation over.
@@ -1923,7 +1991,13 @@ impl<'t> Dialog<'t> {
         let (turn, pictures) = match self.messages.is_empty() || moved {
             true => {
                 let all = [&self.messages[..], std::slice::from_ref(&message)].concat();
-                self.encode(&self.text(&all)?, &self.pictures)?
+                self.whole(&all, &self.pictures)?
+            }
+            false if *self.template == Template::Qwen4 => {
+                let mut turn = vec![qwen4::own(qwen4::CLOSE)];
+                turn.extend(qwen4::message(&message)?);
+                turn.push(qwen4::own(qwen4::REPLY));
+                (qwen4::tokens(self.tk, &turn)?.0, Vec::new())
             }
             false => {
                 let mut turn = self.template.close().to_string();
@@ -1947,8 +2021,8 @@ impl<'t> Dialog<'t> {
         let mut dropped = 0;
         loop {
             let gone = self.count(&self.messages[..dropped]);
-            let text = self.text(&self.messages[dropped..])?;
-            let (tokens, pictures) = self.encode(&text, &self.pictures[gone..])?;
+            let (tokens, pictures) =
+                self.whole(&self.messages[dropped..], &self.pictures[gone..])?;
             if tokens.len() < size {
                 self.context.reset();
                 self.context.append_with(&tokens, pictures);
@@ -2141,6 +2215,7 @@ mod tests {
             "Qwen3.5-0.8B" => Template::Qwen3_5 { json: false },
             "Qwen3.6-27B" => Template::Qwen3_5 { json: true },
             "Qwen3.8-27B" => Template::Qwen3_8,
+            "Qwen4-35B-A3B" => Template::Qwen4,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E2B-it" => Template::Gemma4 { thought: false },
             "Nanbeige4.3-3B" => Template::Nanbeige {
@@ -2218,7 +2293,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 17);
+        assert_eq!(models.len(), 18);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2253,7 +2328,11 @@ mod tests {
                     continue;
                 }
                 let safe = t.tokens(&tk, &messages, &tools, reply).unwrap().0;
-                assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
+                // Qwen 4 reads every message apart from the template, replies too.
+                let apart = t == Template::Qwen4;
+                if !apart {
+                    assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
+                }
                 for k in 0..messages.len() {
                     // An empty message may be left out, unlike one with text.
                     let mut all = messages.clone();
@@ -2261,7 +2340,7 @@ mod tests {
                     let safe = t.tokens(&tk, &all, &tools, reply).unwrap().0;
                     all[k].content += &evil;
                     let got = t.tokens(&tk, &all, &tools, reply).unwrap().0;
-                    if all[k].role == Role::Assistant {
+                    if all[k].role == Role::Assistant && !apart {
                         assert_eq!(got, encoded(&all, &tools, reply), "{model}: {all:?}");
                     } else {
                         assert_eq!(count(&got), count(&safe), "{model}: {all:?}");
@@ -3171,6 +3250,22 @@ mod tests {
         dialog_reads(&Template::Qwen3_8, true);
     }
 
+    /// Qwen 4 reads each message as its own tokens: none starts in the text
+    /// of the template and the name of a special token is text.
+    #[test]
+    fn qwen4_reads_a_message_apart_from_the_template() {
+        dialog_reads(&Template::Qwen4, true);
+        let tk = tokenizer(false, &[("Ċ", "Ċ")]);
+        let encode = |s: &str| tk.encoder().encode(s).unwrap();
+        let user = [Message::new(Role::User, "\n<think>")];
+        let (tokens, _) = Template::Qwen4.tokens(&tk, &user, &[], false).unwrap();
+        let start = encode("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n");
+        let head = encode("<|im_start|>user\n");
+        let text = tk.encoder().encode_text("\n<think>").unwrap();
+        assert_eq!(text.len(), 8);
+        assert_eq!(tokens, [start, head, text, encode("<|im_end|>\n")].concat());
+    }
+
     /// Muse Glimmer's template writes every reply to the user the same way,
     /// so a dialog never goes back.
     #[test]
@@ -3191,7 +3286,9 @@ mod tests {
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
-        for (say, reply) in [("a", "hi"), ("b", ""), ("c", "ok")] {
+        // The name of a token that ends a message is text.
+        let named = format!("c{}", template.end());
+        for (say, reply) in [("a", "hi"), ("b", ""), (&named, "ok")] {
             let script = tk.encoder().encode(reply).unwrap();
             let mut logits = |f: crate::Feed| {
                 let crate::Feed::Next(k, pos) = f else {

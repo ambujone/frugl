@@ -7,11 +7,11 @@ conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
 it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3,
-Qwen 3.5, Qwen 3.6 and Qwen 3.8 also get the conversations of QWEN3_CASES, about
+Qwen 3.5, 3.6 and 3.8 and Qwen 4 also get the conversations of QWEN3_CASES, about
 their think blocks, and those of TOOL_CASES, with tools, tool calls and their
-results. Qwen 3.5, 3.6 and 3.8 also get QWEN3_5_CASES, about the values that they
-write in a call. Their templates take the arguments of a call only as an
-object. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
+results. All of them but Qwen3 also get QWEN3_5_CASES, about the values that they
+write in a call. Qwen 4 gets those of QWEN4_CASES, about the order of results.
+Their templates take the arguments of a call only as an object. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
 Mistral those of MISTRAL_CASES, about their system messages and the order of
 roles. Muse Glimmer gets those of MUSE_GLIMMER_CASES, about its system message
 and the text that it breaks up. Its current_date is set to None, and the start
@@ -25,7 +25,9 @@ HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
 meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
-Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, google/gemma-3-270m-it,
+Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, Qwen/Qwen4-35B-A3B (the files of its
+directory tokenizer-compat, whose template has the text, and encoding_qwen4.py and
+tiktoken.model, which have the tokens), google/gemma-3-270m-it,
 google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
 Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct,
@@ -33,6 +35,7 @@ google/gemma-4-12B-it, Nanbeige/Nanbeige4.3-3B and LiquidAI/LFM3-1.7B, in
 chat_golden_2.json.
 """
 
+import importlib.util
 import json
 import os
 import sys
@@ -349,6 +352,43 @@ QWEN3_5_CASES = [
     ),
 ]
 
+# Qwen 4 writes the results of tools in a row in the order of the calls, if
+# each names a call of the last reply. It writes a tool without a type as a
+# function.
+PARIS_AND_ROME = {
+    "role": "assistant",
+    "tool_calls": [call("get_weather", {"city": "Paris"}, "a"), call("get_weather", {"city": "Rome"}, "b")],
+}
+QWEN4_CASES = [
+    (
+        [
+            {"role": "user", "content": "Paris and Rome?"},
+            PARIS_AND_ROME,
+            {"role": "tool", "tool_call_id": "b", "content": "70"},
+            {"role": "tool", "tool_call_id": "a", "content": "64"},
+            {"role": "assistant", "content": "64 and 70."},
+            {"role": "tool", "tool_call_id": "b", "content": "71"},
+            {"role": "tool", "tool_call_id": "a", "content": "65"},
+        ],
+        [WEATHER["function"], {"function": ODD["function"]}],
+        True,
+    ),
+    (
+        [
+            {"role": "user", "content": "Paris and Rome?"},
+            PARIS_AND_ROME,
+            {"role": "tool", "tool_call_id": "b", "content": "70"},
+            {"role": "tool", "tool_call_id": "c", "content": "64"},
+            {"role": "user", "content": "Again."},
+            {"role": "tool", "tool_call_id": "b", "content": "71"},
+            {"role": "tool", "tool_call_id": "a", "content": "65"},
+            {"role": "tool", "tool_call_id": "b", "content": "72"},
+        ],
+        None,
+        True,
+    ),
+]
+
 
 def with_objects(messages):
     """The messages with the arguments of each call as an object."""
@@ -389,6 +429,36 @@ def qwen3_spans(text, messages, starts):
         at = text.index(end, start) + len(end)
         spans.append((start, at))
     return spans
+
+
+class Qwen4Tokens:
+    """The tokens of a part of the text as Qwen 4's tokenizer gives them, for
+    its encoder."""
+
+    def __init__(self, d):
+        import tiktoken
+        from tiktoken.load import load_tiktoken_bpe
+
+        with open(f"{d}/tokenizer.json", encoding="utf-8") as f:
+            compat = json.load(f)
+        self.bpe = tiktoken.Encoding(
+            name="qwen4",
+            pat_str=compat["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"],
+            mergeable_ranks=load_tiktoken_bpe(f"{d}/tiktoken.model"),
+            special_tokens={t["content"]: t["id"] for t in compat["added_tokens"]},
+        )
+
+    def tokenize_segment(self, text, *, allow_special=False):
+        allowed = {"allowed_special": "all"} if allow_special else {"disallowed_special": ()}
+        return self.bpe.encode(text, **allowed)
+
+
+def qwen4_encoder(d):
+    spec = importlib.util.spec_from_file_location("encoding_qwen4", f"{d}/encoding_qwen4.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.Qwen4ChatEncoder(Qwen4Tokens(d))
 
 
 def mistral_spans(text, messages):
@@ -440,6 +510,7 @@ def main():
         nanbeige = "BOSS" in tok.chat_template
         lfm3 = "<think></think>" in tok.chat_template
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
+        qwen4 = "Reasoning effort is set to " in tok.chat_template
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
@@ -449,6 +520,8 @@ def main():
             chats += TOOL_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES
+        if qwen4:
+            chats += QWEN4_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
         if gemma4:
@@ -502,12 +575,20 @@ def main():
                 # its think block, so the text of the conversation up to a
                 # reply is not always the start of the whole text.
                 empty = ["<think></think>", "<think>"] if lfm3 else ["<think>\n\n</think>\n\n"]
+                if qwen4:
+                    empty = ["<think></think>"]
                 spans = qwen3_spans(text, messages, empty)
             if gemma4:
                 spans = gemma4_spans(tok, messages)
             if mistral:
                 spans = mistral_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
+            if qwen4:
+                options = {"add_generation_prompt": reply, "reasoning_effort": "off"}
+                encoder = qwen4_encoder(d)
+                assert encoder.render_string(messages, tools, **options) == text
+                tokens, labels = encoder.render_tokens_and_labels(messages, tools, **options)
+                mask = [k != -100 for k in labels]
             case = {"messages": given}
             if tools is not None:
                 case["tools"] = tools
