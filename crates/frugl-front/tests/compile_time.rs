@@ -573,6 +573,17 @@ fn if_errors_for_python() {
         "= 0",
         "write `==` to compare, as in `if l == 0 {`",
     );
+    let braces = "an `if` takes its statements in braces, as in `if l % 2 == 0 { ... }`";
+    fails(&l("if l == 0\n      h = h * 2.0;"), "h = h * 2.0", braces);
+    fails(&l("if (l == 0) h = h * 2.0;"), "h = h * 2.0", braces);
+    fails(&l("if l == 0 h += 2.0;"), "h += 2.0", braces);
+    fails(&l("if l == 0 if l == 1 { }"), "if l == 1", braces);
+    fails(&l("if l == 0 let k = 2.0;"), "let k", braces);
+    fails(
+        &l("if l == 0 { h = h * 2.0; } else h = h + 1.0;"),
+        "h = h + 1.0",
+        "an `else` takes its statements in braces, as in `else { ... }`",
+    );
     fails(
         &l("if l in [0, 2] { h = h * 2.0; }"),
         "in [",
