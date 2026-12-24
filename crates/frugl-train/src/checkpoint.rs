@@ -1796,7 +1796,7 @@ impl Trainer {
         bf16: bool,
     ) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
-        let updates = crate::lora::updates(&self.fwd)?;
+        let updates = self.all_updates()?;
         let dtype = if bf16 { DType::BF16 } else { DType::F32 };
         self.write_named(path, &mine, &updates, dtype)?;
         Ok(self.merged_lines(&updates))
@@ -1818,11 +1818,18 @@ impl Trainer {
     ) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
         let updates = match merge {
-            true => crate::lora::updates(&self.fwd)?,
+            true => self.all_updates()?,
             false => Vec::new(),
         };
         crate::hf::write_gguf(path, model, &self.named_tensors(&mine, &updates))?;
         Ok(self.merged_lines(&updates))
+    }
+
+    /// The program's LoRA updates. Fails if one of them cannot be merged.
+    fn all_updates(&self) -> Result<Vec<Update>, String> {
+        let updates = crate::lora::updates(&self.fwd)?;
+        crate::lora::all_merged(&self.fwd, &updates)?;
+        Ok(updates)
     }
 
     /// One line for each pair of LoRA params of `updates` and the weight
