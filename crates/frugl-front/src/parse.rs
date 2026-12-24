@@ -1639,9 +1639,9 @@ impl Parser {
             Some("sum" | "mean" | "max" | "min") => {
                 "there are no tuples, reduce one axis and then the next"
             }
-            Some("reshape" | "permute" | "view" | "concat" | "cat" | "stack") => {
-                "there are no tuples, write the values without the inner brackets"
-            }
+            Some(
+                "reshape" | "permute" | "view" | "concat" | "cat" | "stack" | "ones" | "zeros",
+            ) => "there are no tuples, write the values without the inner brackets",
             _ => "there are no tuples or lists",
         };
         Diagnostic::new(span, msg)

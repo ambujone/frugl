@@ -1727,16 +1727,22 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Iota { axis: 0 }, &[], Some(ty), span)
                     .map(Val::Tensor)
             }
+            "zeros" | "ones" if !args.is_empty() => {
+                self.arity(f, args, 1, usize::MAX, &[])?;
+                let mut shape = Vec::new();
+                for e in &pos {
+                    shape.push(self.dim(e)?);
+                }
+                let v = if name == "ones" { 1 } else { 0 };
+                let ty = TensorType::new(DType::F32, shape);
+                self.constant(Num::Int(v), ty, span).map(Val::Tensor)
+            }
             "normal" | "zeros" | "ones" => err(
                 f.span,
-                format!(
-                    "`{name}` is only allowed as an initializer{}",
-                    match name {
-                        "zeros" => ", write the number `0.0`, it broadcasts",
-                        "ones" => ", write the number `1.0`, it broadcasts",
-                        _ => "",
-                    }
-                ),
+                match name {
+                    "normal" => "`normal` is only allowed as an initializer".to_string(),
+                    _ => format!("`{name}` needs the sizes of its axes, as in `{name}(B, T)`"),
+                },
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(
