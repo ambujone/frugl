@@ -125,12 +125,9 @@ impl Analysis {
 }
 
 /// Checks a program that has the errors `syntax` in its text and lowers as
-/// much of it as has a shape. With `parts` it also notes the values in the
-/// [`crate::PARTS`].
-pub fn analyze(src: &str, program: Program, syntax: Vec<Diagnostic>, parts: bool) -> Analysis {
-    let mut watch = Watch::default();
-    watch.parts = parts;
-    let (cx, result) = lowered(src, &program, Some(watch));
+/// much of it as has a shape.
+pub fn analyze(src: &str, program: Program, syntax: Vec<Diagnostic>) -> Analysis {
+    let (cx, result) = lowered(src, &program, Some(Watch::default()));
     let values = cx.watch.map(|w| w.values.into_inner()).unwrap_or_default();
     let (errors, warnings) = match result {
         // The rest of the errors can come from the lines left out.
