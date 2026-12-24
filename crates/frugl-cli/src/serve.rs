@@ -1929,7 +1929,7 @@ pub fn serve_budget(device: Device) -> fit::Budget {
     }
 }
 
-/// The bytes of memory of this computer, if frugl can tell.
+/// The bytes of memory of this computer or container, if frugl can tell.
 pub fn memory_bytes() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -1965,7 +1965,13 @@ pub fn memory_bytes() -> Option<u64> {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
         let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
         let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
-        Some(kib * 1024)
+        // A container may get less: its cgroup, of version 2 or 1, says so.
+        let limits = ["memory.max", "memory/memory.limit_in_bytes"];
+        let limits = limits.iter().filter_map(|f| {
+            let text = std::fs::read_to_string(format!("/sys/fs/cgroup/{f}")).ok()?;
+            text.trim().parse().ok().filter(|&n| n > 0)
+        });
+        limits.chain([kib * 1024]).min()
     }
 }
 
