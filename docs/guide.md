@@ -2134,6 +2134,45 @@ longer fits, frugl leaves out the oldest exchanges and says so.
 `--temperature` is 0.2 unless set, `--tokens` caps a reply at 512 tokens
 and `--system` replaces the template's system message.
 
+### An adapter that you trained in the cloud
+
+PEFT and Unsloth save a LoRA adapter as a folder with
+`adapter_model.safetensors` and `adapter_config.json`. Give frugl the folder:
+
+```
+echo "What is the capital of France?" | frugl chat my-adapter
+frugl serve my-adapter
+```
+
+frugl reads the base model, the rank, the scale and the layers from
+`adapter_config.json`. The base model downloads the first time, as any model
+that you name by its id. If the folder has a `tokenizer.json`, frugl uses that
+tokenizer and its chat template.
+
+frugl runs LoRA and rsLoRA on the attention, the MLP and the LM head of the
+Llama, Qwen and Mistral models that `frugl new` writes. It runs an adapter
+exactly or stops with the reason, such as DoRA or a trained embedding. Merge
+such an adapter with the tool that trained it, such as PEFT's
+`merge_and_unload()`, save the model with its tokenizer and give frugl that
+folder. If the config names no base model or
+one ending in `-bnb-4bit`, the error says what to write in its place.
+
+To train the adapter further on your own conversations, write its program and
+put `train.jsonl` and `val.jsonl` [next to it](#fine-tuning-on-conversations):
+
+```
+frugl new my-adapter --chat -o my.frugl
+```
+
+It prints the command that trains, with the paths of the adapter and the
+tokenizer. Save to a folder of its own and the result is an adapter again, which
+frugl and PEFT both load:
+
+```
+frugl train my.frugl --load my-adapter/adapter_model.safetensors --tokenizer ~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct/tokenizer.json --save better/adapter_model.safetensors
+frugl chat better
+```
+
 ### Questions about a picture
 
 Qwen 3.5 models also read pictures. `--image` shows one with your first
