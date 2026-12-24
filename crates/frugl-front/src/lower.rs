@@ -2419,7 +2419,9 @@ impl<'a> Lowerer<'a> {
                 Dim::Expr(e) => shape.push(self.dim(e)?),
             }
         }
-        Ok(TensorType::new(*dtype, shape))
+        let ty = TensorType::new(*dtype, shape);
+        ty.check_size().map_err(|e| Diagnostic::new(t.span, e))?;
+        Ok(ty)
     }
 
     // ---- Statements ----
