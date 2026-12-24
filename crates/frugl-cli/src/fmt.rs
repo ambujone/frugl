@@ -56,7 +56,10 @@ fn format(path: &str, check: bool) -> Result<bool, String> {
     let src = source(path)?;
     let out = frugl_front::format(&src).map_err(|d| d.render(path, &src))?;
     if out != src && !check {
-        std::fs::write(path, &out).map_err(|e| file_error(Path::new(path), &e))?;
+        let path = Path::new(path);
+        frugl_train::write_file(path, |f| {
+            std::io::Write::write_all(f, out.as_bytes()).map_err(|e| file_error(path, &e))
+        })?;
     }
     Ok(out != src)
 }

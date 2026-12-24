@@ -16,6 +16,15 @@ pub fn encode(path: &str, args: &[String]) -> Result<(), String> {
     }
     let tokenizer = tokenizer.ok_or("encode needs --tokenizer FILE")?;
     let out = out.ok_or("encode needs -o FILE")?;
+    if [path, tokenizer]
+        .iter()
+        .any(|f| frugl_train::same_file(Path::new(f), out))
+    {
+        return Err(format!(
+            "-o {} would replace a file that this command reads, so name another file",
+            out.display()
+        ));
+    }
     let text =
         frugl_train::read_text(Path::new(path)).map_err(|e| file_error(Path::new(path), &e))?;
     let tk = frugl_train::Tokenizer::read(Path::new(tokenizer))?;
