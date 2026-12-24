@@ -152,6 +152,17 @@ impl Options {
         })
     }
 
+    /// Another folder next to the one to write, with `end` after its name.
+    fn beside(&self, end: &str) -> PathBuf {
+        match self.out.file_name() {
+            Some(name) => {
+                let name = format!("{}-{end}", name.to_string_lossy());
+                self.out.with_file_name(name)
+            }
+            None => PathBuf::from(format!("my-{}", self.job.name())),
+        }
+    }
+
     /// The command that asks for this.
     fn command(&self) -> String {
         let mut c = format!(
@@ -248,6 +259,9 @@ struct Next {
 pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     let o = Options::parse(data, args)?;
     let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
+    // The ending says how to read a file.
+    let name = Path::new(data).file_name().unwrap_or_default();
+    let utf8 = shell_arg(&format!("utf8-{}", name.to_string_lossy()));
     let text = datafile::text(&bytes).map_err(|e| match e {
         NotText::Office => format!(
             "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
@@ -255,13 +269,13 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
         ),
         NotText::Utf16 => format!(
             "{data} is in UTF-16, which Excel calls Unicode Text. Save the file as CSV UTF-8, or \
-             run this:\n  iconv -f UTF-16 -t UTF-8 {} > utf8.csv",
+             run this:\n  iconv -f UTF-16 -t UTF-8 {} > {utf8}",
             shell_arg(data)
         ),
         NotText::Line(line) => format!(
             "{data} line {line} has a character that is not UTF-8. Save the file as UTF-8 text. If \
              it is from an older Windows program this may do:\n  iconv -f WINDOWS-1252 -t UTF-8 {} \
-             > utf8.csv",
+             > {utf8}",
             shell_arg(data)
         ),
     })?;
@@ -295,7 +309,7 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
 fn empty_folder(o: &Options) -> Result<(), String> {
     let shown = o.out.display();
     let other = Options {
-        out: PathBuf::from(format!("{shown}-2")),
+        out: o.beside("2"),
         ..o.clone()
     };
     match std::fs::read_dir(&o.out).map(|mut files| files.next()) {
@@ -662,8 +676,9 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             say.push(format!("{empty} empty fields are \"\" in the answers."));
         }
     }
-    let system = found.system.take().or_else(|| task(o, &found));
-    let line = |r: &Row| match &r.chat {
+    let shared = found.system.take();
+    let system = shared.clone().or_else(|| task(o, &found));
+    let line = |system: &Option<String>, r: &Row| match &r.chat {
         Some(json) => json.clone(),
         None => chat_line(system.as_deref(), &r.question, &r.answer),
     };
@@ -704,7 +719,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         ));
         enough(o, &found.rows, FEWEST)?;
     }
-    let chats: Vec<String> = found.rows.iter().map(line).collect();
+    let chats: Vec<String> = (found.rows.iter()).map(|r| line(&system, r)).collect();
     let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())
         .map_err(|e| format!("{}{e}", o.data))?;
     let lengths = tune::lengths(&dir.join("tokenizer.json"), &chats)?;
@@ -731,7 +746,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         left = format!("Left out {} longer than {context} tokens.", rows_on(&long));
         // What was just written is in the way of the same command.
         let out = match found.rows.len() {
-            FEWEST.. => PathBuf::from(format!("{}-{need}", o.out.display())),
+            FEWEST.. => o.beside(&need.to_string()),
             _ => o.out.clone(),
         };
         let again = Options {
@@ -739,7 +754,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             out,
             ..o.clone()
         };
-        if need > context {
+        let more = lengths.iter().any(|&n| n > context + 1 && n <= need + 1);
+        if more {
             let all = if need + 1 >= longest {
                 "them whole"
             } else {
@@ -748,7 +764,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             left += &format!(" This reads {all}:\n  {}", again.command());
         }
         if need + 1 < longest {
-            left += &format!("\n{model} reads at most {need} tokens, so shorten the others.");
+            let which = if more { "the others" } else { "them" };
+            left += &format!("\n{model} reads at most {need} tokens, so shorten {which}.");
         }
         say.push(left.clone());
     }
@@ -770,9 +787,12 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             o.data
         ));
     }
+    // A label that only longer rows had is not one of the task.
+    let system = shared.or_else(|| task(o, &found));
     let part = |val: bool| {
         let mine = (found.rows.iter().enumerate()).filter(|(i, _)| kept.contains(i) == val);
-        mine.map(|(_, r)| line(r) + "\n").collect::<String>()
+        mine.map(|(_, r)| line(&system, r) + "\n")
+            .collect::<String>()
     };
     let (train, val) = (part(false), part(true));
     let learned = found.rows.len() - kept.len();

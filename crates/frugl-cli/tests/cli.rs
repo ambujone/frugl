@@ -7466,6 +7466,27 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "fields",
             &["has conversations", "--job answers -o out"],
         ),
+        // What is wrong with the lines comes before the columns.
+        (
+            "a.jsonl",
+            "{'text': 'x', 'label': 'a'}\n".into(),
+            "labels",
+            &["Line 1: this is not one whole JSON object"],
+        ),
+        // A label can have the name of its column.
+        (
+            "a.csv",
+            ("mail,dog\n".to_string() + &two_labels(10)).into(),
+            "labels",
+            &["say so:\n  frugl new a.csv --job labels --text mail --label dog -o out\n"],
+        ),
+        // The file keeps the ending that says how to read it.
+        (
+            "a.txt",
+            b"caf\xe9".to_vec(),
+            "tiny",
+            &["-t UTF-8 a.txt > utf8-a.txt"],
+        ),
     ];
     for (name, text, job, want) in cases {
         let out = new_job(&dir, name, &text, &["--job", job, "-o", "out"]);
@@ -7487,6 +7508,16 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         e.contains("a.csv has no column \"texts\". Its columns are text and label."),
         "{e}"
     );
+    // Also if no row can be read.
+    let broken = "text,label\n".to_string() + &"a,b,c\n".repeat(20);
+    let args = ["--job", "labels", "--text", "texts", "-o", "out"];
+    let out = new_job(&dir, "a.csv", broken.as_bytes(), &args);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("has no column \"texts\""), "{e}");
+    let e = err(&[
+        "--job", "fields", "--text", "words", "--label", "label", "-o", "out",
+    ]);
+    assert!(e.contains("--text text --label label -o out"), "{e}");
     // Options that are not whole, and data without a job.
     for args in [
         &["-o", "out"][..],
@@ -7508,6 +7539,10 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         e.contains("\n  frugl new a.csv --job labels -o full-2\n"),
         "{e}"
     );
+    for (out, other) in [("full/", "full-2"), (".", "my-labels")] {
+        let e = err(&["--job", "labels", "-o", out]);
+        assert!(e.contains(&format!("-o {other}\n")), "{out}: {e}");
+    }
     assert_eq!(std::fs::read(dir.join("full/mine")).unwrap(), b"x");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -7520,6 +7555,47 @@ fn untrained_model(dir: &Path) {
         "max_position_embeddings": 2048,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
     tiny_chat_model_of(dir, config);
+}
+
+/// A row that the model cannot read whole gives neither a command that does
+/// not help nor its label to the task. System messages that differ are not
+/// dropped without a word.
+#[test]
+fn new_job_labels_says_what_it_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-left-{}", std::process::id()));
+    untrained_model(&dir);
+    let args = ["--job", "labels", "--model", "model", "-o"];
+    let run = |data: &str, text: &str, out: &str| {
+        stdout(new_job(
+            &dir,
+            data,
+            text.as_bytes(),
+            &[&args[..], &[out]].concat(),
+        ))
+    };
+    let long = format!("{},rare\n", "long ".repeat(1000));
+    let text = format!("message,dog\n{}{long}", two_labels(24));
+    let said = run("a.csv", &text, "out");
+    assert!(said.contains("Left out 1 row (line 50)"), "{said}");
+    assert!(said.contains("so shorten them."), "{said}");
+    assert!(!said.contains("This reads"), "{said}");
+    let system = std::fs::read_to_string(dir.join("out/system.txt")).unwrap();
+    assert!(system.ends_with("The labels: cat, dog.\n"), "{system}");
+    let chats: String = (two_labels(24).lines().enumerate())
+        .map(|(i, l)| {
+            let (text, label) = l.split_once(',').unwrap();
+            let tone = i % 3;
+            format!(
+                r#"{{"messages": [{{"role": "system", "content": "s{tone}"}}, {{"role": "user", "content": "{text}"}}, {{"role": "assistant", "content": "{label}"}}]}}"#
+            ) + "\n"
+        })
+        .collect();
+    let said = run("b.jsonl", &chats, "chats");
+    assert!(
+        said.contains("without their system messages, which --job answers keeps"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--job labels` writes a folder that trains and answers with the commands
