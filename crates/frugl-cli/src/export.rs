@@ -117,7 +117,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Err("--modelfile and -o name the same file".into());
     }
     let t = o.trainer(path, src, m, false)?;
-    let params = t.load_from(load)?;
+    let mut params = t.load_from(load)?;
     // A file under Hugging Face's names, with only the model's tensors,
     // gets the files of the model it started from, so that the directory
     // loads as that model in transformers, Ollama and `frugl chat`, or a
@@ -159,7 +159,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let modelfile = modelfile.transpose()?;
         let check = check.map(|file| check::Check::new(file, &model, &t));
         let check = check.transpose()?;
-        for line in t.write_gguf(&params, merge, &model, out, None)?.merged {
+        let small = ollama.then(|| frugl_train::Weights::of(m));
+        let gguf = t.write_gguf(&params, merge, &model, out, small)?;
+        for line in &gguf.merged {
             println!("merged {line}");
         }
         println!("wrote {}", out.display());
@@ -176,10 +178,27 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 );
             }
         }
+        // What the small file holds, for as long as each needs it. The score
+        // and the check read the params that were trained again.
+        let held = |params, bf16| t.gguf_params(params, merge, &gguf, out, bf16);
+        let checked = match check.is_some() && ollama {
+            true => Some(held(params.clone(), false)?),
+            false => None,
+        };
+        if ollama {
+            let held = held(std::mem::take(&mut params), true)?;
+            match crate::score::exported(path, src, m, [load, out], o.data, held) {
+                Ok(text) => println!("{text}"),
+                Err(e) => eprintln!("note: the file has no score: {e}"),
+            }
+        }
         if let Some(check) = check {
-            // The check reads the params again, for a model that samples.
             drop(params);
-            check.run(&t, load, out)?;
+            let params = match checked {
+                Some(held) => held,
+                None => crate::sample::open_params(&t, load)?,
+            };
+            check.run(&t, params, out, ollama)?;
         }
         return Ok(());
     }
