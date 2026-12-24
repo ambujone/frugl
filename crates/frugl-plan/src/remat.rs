@@ -55,14 +55,17 @@ pub(crate) const INLINE: usize = 8;
 /// (see [`joined_gradients`]). Nodes that no output or update needs are
 /// dropped.
 pub fn rewrite(g: &Graph, recompute: &[bool], target: Target) -> Graph {
-    rewrite_mapped(g, recompute, target).0
+    rewrite_mapped(g, recompute, &[], target).0
 }
 
 /// As [`rewrite`], with the new node of each node of `g` that is still
-/// there.
+/// there. Of the nodes that `twice` marks, the backward pass reads a copy of
+/// its own and the recomputed values another, each made right before the first
+/// node that needs it.
 pub(crate) fn rewrite_mapped(
     g: &Graph,
     recompute: &[bool],
+    twice: &[bool],
     target: Target,
 ) -> (Graph, Vec<Option<NodeId>>) {
     let fwd = forward(g);
@@ -74,7 +77,8 @@ pub(crate) fn rewrite_mapped(
         nodes: Vec::with_capacity(g.nodes.len()),
         update: Vec::with_capacity(g.nodes.len()),
         map: vec![None; g.nodes.len()],
-        copy: vec![None; g.nodes.len()],
+        copy: vec![[None; 2]; g.nodes.len()],
+        twice,
         each: for_each_reader(g, &marked),
         marked,
     };
@@ -85,7 +89,7 @@ pub(crate) fn rewrite_mapped(
     }
     for i in (0..g.nodes.len()).filter(|&i| !fwd[i]) {
         let n = &g.nodes[i];
-        let args = n.args.iter().map(|a| b.value(a.index())).collect();
+        let args = n.args.iter().map(|a| b.value(a.index(), true)).collect();
         b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
     }
     let groups = match target {
@@ -146,8 +150,10 @@ struct Builder<'g> {
     update: Vec<bool>,
     /// The made node of each node of `g`.
     map: Vec<Option<NodeId>>,
-    /// The shared recomputed copy of each marked forward node of `g`.
-    copy: Vec<Option<NodeId>>,
+    /// The shared recomputed copy of each marked forward node of `g`, and
+    /// that of a node in `twice` for the backward pass.
+    copy: Vec<[Option<NodeId>; 2]>,
+    twice: &'g [bool],
     /// Forward nodes of `g` to recompute.
     marked: Vec<bool>,
     /// Marked nodes that are copied for each reader.
@@ -162,16 +168,25 @@ impl Builder<'_> {
     }
 
     /// The value of node `i` of `g` for a node after the forward pass: the
-    /// forward node, or a recomputed copy if `i` is marked.
-    fn value(&mut self, i: usize) -> NodeId {
+    /// forward node, or a recomputed copy if `i` is marked. `own` says that
+    /// the backward pass reads it, itself or through nodes in `twice`.
+    fn value(&mut self, i: usize, own: bool) -> NodeId {
         if !self.marked[i] {
             return self.map[i].unwrap();
         }
-        if let Some(c) = self.copy[i] {
+        let own = own && self.twice.get(i).copied().unwrap_or(false);
+        if let Some(c) = self.copy[i][own as usize] {
             return c;
         }
         let n = &self.g.nodes[i];
-        let args = n.args.iter().map(|a| self.value(a.index())).collect();
+        // A value in `twice` comes last, so that only what needs it runs while
+        // it lives.
+        let mut order: Vec<usize> = (0..n.args.len()).collect();
+        order.sort_by_key(|&k| self.twice.get(n.args[k].index()) == Some(&true));
+        let mut args = n.args.clone();
+        for k in order {
+            args[k] = self.value(n.args[k].index(), own);
+        }
         let mut copy = n.clone();
         copy.origin.phase = Phase::Recompute;
         copy.origin.scope = match n.origin.scope.strip_prefix("fwd") {
@@ -180,7 +195,7 @@ impl Builder<'_> {
         };
         let c = self.push(copy, args, false);
         if !self.each[i] {
-            self.copy[i] = Some(c);
+            self.copy[i][own as usize] = Some(c);
         }
         c
     }

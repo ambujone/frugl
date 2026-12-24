@@ -8,11 +8,11 @@ use crate::live::aligned;
 use crate::lower::lower;
 use crate::pieces::{Pieces, pieces};
 use crate::quant::{BLOCK, Int8State, quantize};
-use crate::remat::{flops, forward, node_flops, rewrite};
+use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
-use frugl_sched::{BufferId, KernelProgram, Target, gather, schedule_for, scores, split};
+use frugl_sched::{BufferId, KernelProgram, Target, gather, in_parts, schedule_for, scores, split};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -29,6 +29,11 @@ pub struct Recompute {
     pub scores: Vec<Option<u16>>,
     /// Groups that recompute every op from their inputs.
     pub all: Vec<Option<u16>>,
+    /// Those of `all` that compute the scores of their attention twice: once
+    /// for its output, which the rest of the layer needs first, and once for
+    /// its own backward pass. One copy for both would be whole while the rest
+    /// of the layer runs.
+    pub twice: Vec<Option<u16>>,
 }
 
 impl Recompute {
@@ -67,6 +72,9 @@ impl fmt::Display for Recompute {
         }
         if !self.all.is_empty() {
             parts.push(format!("every op {}", groups(&self.all)));
+        }
+        if !self.twice.is_empty() {
+            parts.push(format!("attention scores twice {}", groups(&self.twice)));
         }
         f.write_str(&parts.join(", "))
     }
@@ -538,6 +546,8 @@ struct Known {
     pieces: bool,
     recompute: Recompute,
     marks: Vec<bool>,
+    /// Those of `marks` to compute twice (see [`rewrite_mapped`]).
+    twice: Vec<bool>,
     /// The FLOPs of what it recomputes and what the pieces count for.
     extra: u64,
 }
@@ -559,14 +569,16 @@ pub struct Planner<'a> {
     /// The large scores of attention in the step and in the step in pieces,
     /// for a target that can compute them in parts.
     scores: [Vec<bool>; 2],
+    /// Those that a layer may compute twice (see [`Recompute::twice`]).
+    twice: [Vec<bool>; 2],
     /// The step in pieces (see [`pieces`]) with its `inline`, if its logits
     /// can be cut.
     cut: Option<(Graph, Pieces, Vec<bool>)>,
-    /// The recomputations of the step still to try, in order, and those of
-    /// the step in pieces.
-    cands: [std::vec::IntoIter<Recompute>; 2],
+    /// The recomputations of the step still to try, in order, those of the
+    /// step in pieces, and for each those that compute scores twice.
+    cands: [std::vec::IntoIter<Recompute>; 4],
     /// The next distinct one of each, once it was needed.
-    next: [Option<Known>; 2],
+    next: [Option<Known>; 4],
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
     /// The [`Bound`] of the step and that of the step in pieces.
@@ -618,9 +630,12 @@ impl<'a> Planner<'a> {
                 cands.push(r.clone());
             }
         }
+        let mut again = Vec::new();
         for g in layers.iter().map(|&l| Some(l)).chain([None]) {
             r.all.push(g);
             if !r.scores.is_empty() {
+                let twice = r.all.clone();
+                again.push(Recompute { twice, ..r.clone() });
                 // The scores of the other layers may not pay any more.
                 let scores = std::mem::take(&mut r.scores);
                 cands.push(r.clone());
@@ -632,20 +647,32 @@ impl<'a> Planner<'a> {
             let inline = inline(&g, target);
             (g, p, inline)
         });
-        let in_pieces = if cut.is_some() {
-            cands.clone()
-        } else {
-            Vec::new()
+        let in_pieces = |cands: &Vec<Recompute>| match cut {
+            Some(_) => cands.clone().into_iter(),
+            None => Vec::new().into_iter(),
+        };
+        let twice_of = |g: &Graph| {
+            let both = scores_of(g).into_iter().zip(in_parts(g));
+            both.map(|(score, part)| score && part).collect()
         };
         Planner {
             inline: inline(&g, target),
             scores: [large, cut.as_ref().map_or(Vec::new(), |c| scores_of(&c.0))],
+            twice: [
+                twice_of(&g),
+                cut.as_ref().map_or(Vec::new(), |c| twice_of(&c.0)),
+            ],
+            cands: [
+                cands.clone().into_iter(),
+                in_pieces(&cands),
+                again.clone().into_iter(),
+                in_pieces(&again),
+            ],
             cut,
             g,
             target,
             outside: None,
-            cands: [cands.into_iter(), in_pieces.into_iter()],
-            next: [None, None],
+            next: [None, None, None, None],
             plans: Vec::new(),
             bounds: [None, None],
             transient: HashMap::new(),
@@ -830,31 +857,29 @@ impl<'a> Planner<'a> {
         stores
     }
 
-    /// Makes the next distinct recomputation into a plan, the one with less
-    /// extra work of the two that come next. Returns `false` if none is left.
+    /// Makes the next distinct recomputation into a plan, the one with the
+    /// least extra work of those that come next. Returns `false` if none is left.
     fn reach(&mut self) -> bool {
         // A step that fits as it is needs no other plan.
-        let lists = if self.plans.is_empty() { 1 } else { 2 };
+        let lists = if self.plans.is_empty() { 1 } else { 4 };
         for i in 0..lists {
             if self.next[i].is_none() {
-                self.next[i] = self.distinct(i == 1);
+                self.next[i] = self.distinct(i);
             }
         }
-        let extra = |i: usize| self.next[i].as_ref().map(|p| p.extra);
-        let i = match (extra(0), extra(1)) {
-            (Some(whole), Some(pieces)) => (pieces < whole) as usize,
-            (whole, _) => whole.is_none() as usize,
-        };
-        let next = self.next[i].take();
+        let some = self.next.iter_mut().filter(|n| n.is_some());
+        let next = some.min_by_key(|n| n.as_ref().map(|p| p.extra));
+        let next = next.and_then(|n| n.take());
         let some = next.is_some();
         self.plans.extend(next);
         some
     }
 
-    /// The next recomputation of the step, or of the step in pieces, that
-    /// differs from the last one reached.
-    fn distinct(&mut self, pieces: bool) -> Option<Known> {
-        while let Some(c) = self.cands[pieces as usize].next() {
+    /// The next recomputation of list `list` of `cands` that differs from the
+    /// last one of it reached.
+    fn distinct(&mut self, list: usize) -> Option<Known> {
+        let (pieces, again) = (list % 2 == 1, list > 1);
+        while let Some(c) = self.cands[list].next() {
             let (g, inline) = self.step(pieces);
             let scores = &self.scores[pieces as usize];
             let mut marks = choose(g, |grp| c.tier(grp));
@@ -867,7 +892,14 @@ impl<'a> Planner<'a> {
                     Tier::All => false,
                 };
             }
-            let last = self.plans.iter().rfind(|p| p.pieces == pieces);
+            let of = |i: usize| c.twice.contains(&g.nodes[i].origin.layer);
+            let twice = self.twice[pieces as usize].iter().enumerate();
+            let twice: Vec<bool> = twice.map(|(i, &t)| t && marks[i] && of(i)).collect();
+            if again && !twice.contains(&true) {
+                continue;
+            }
+            let same = |p: &&Known| p.pieces == pieces && p.twice.contains(&true) == again;
+            let last = self.plans.iter().rfind(same);
             if last.is_some_and(|p| p.marks == marks) {
                 continue;
             }
@@ -882,15 +914,22 @@ impl<'a> Planner<'a> {
                     })
                     .collect(),
                 all: c.all.iter().copied().filter(used).collect(),
+                twice: (c.twice.iter().copied())
+                    .filter(|l| {
+                        (0..g.nodes.len()).any(|i| twice[i] && g.nodes[i].origin.layer == *l)
+                    })
+                    .collect(),
             };
-            let again = (g.nodes.iter().zip(&marks)).filter(|(_, m)| **m);
-            let extra = again.fold(self.slower(pieces), |sum, (n, _)| {
-                sum.saturating_add(node_flops(g, n))
+            let nodes = || g.nodes.iter().zip(marks.iter().zip(&twice));
+            let extra = nodes().fold(self.slower(pieces), |sum, (n, (&m, &t))| {
+                let times = m as u64 + t as u64;
+                sum.saturating_add(node_flops(g, n).saturating_mul(times))
             });
             return Some(Known {
                 pieces,
                 recompute,
                 marks,
+                twice,
                 extra,
             });
         }
@@ -925,7 +964,7 @@ impl<'a> Planner<'a> {
     /// Computes what [`Planner::work`] keeps.
     fn count(&self, k: usize, s: Store) -> u64 {
         let p = &self.plans[k];
-        let mut g = rewrite(self.step(p.pieces).0, &p.marks, self.target);
+        let mut g = rewrite_mapped(self.step(p.pieces).0, &p.marks, &p.twice, self.target).0;
         if let Some(d) = s.activations {
             g = lower(&g, d).0;
         }
@@ -945,7 +984,7 @@ impl<'a> Planner<'a> {
     fn plan(&self, k: usize, s: Store) -> Result<Fit, FitError> {
         let p = &self.plans[k];
         let g = self.step(p.pieces).0;
-        let mut fit = make(g, &p.recompute, &p.marks, s, self.target)?;
+        let mut fit = make(g, p, s, self.target)?;
         fit.pieces = (self.cut.as_ref()).filter(|_| p.pieces).map(|c| c.1);
         fit.outside = self.outside.as_ref().map_or(0, |f| f(&fit.program));
         Ok(fit)
@@ -1216,16 +1255,11 @@ fn persistent_bytes(g: &Graph) -> u64 {
         .fold(0, |sum: u64, ty| sum.saturating_add(aligned(ty.bytes())))
 }
 
-/// The planned step that recomputes what `marks` marks and stores what
-/// `s` says in lower precision.
-fn make(
-    g: &Graph,
-    recompute: &Recompute,
-    marks: &[bool],
-    s: Store,
-    target: Target,
-) -> Result<Fit, FitError> {
-    let graph = rewrite(g, marks, target);
+/// The planned step that recomputes what `known` says and stores what `s`
+/// says in lower precision.
+fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitError> {
+    let recompute = &known.recompute;
+    let graph = rewrite_mapped(g, &known.marks, &known.twice, target).0;
     let recomputed = graph
         .nodes
         .iter()
