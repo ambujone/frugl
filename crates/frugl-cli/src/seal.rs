@@ -12,7 +12,7 @@
 
 use crate::options::Common;
 use crate::program::{program_dir, training_step};
-use crate::sha256::Sha256;
+use crate::sha256::{self, Sha256};
 use frugl_front::{Eval, Module};
 use frugl_ir::{Graph, NodeId, Op, chain};
 use std::path::{Path, PathBuf};
@@ -49,10 +49,7 @@ impl File {
         let Some(want) = &self.sha256 else {
             return Ok(());
         };
-        let bytes = std::fs::read(&self.path).map_err(|e| crate::file_error(&self.path, &e))?;
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        let got = h.hex();
+        let got = sha256::file(&self.path).map_err(|e| crate::file_error(&self.path, &e))?;
         match got == *want {
             true => Ok(()),
             false => Err(refuse(
