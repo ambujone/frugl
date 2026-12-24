@@ -999,33 +999,33 @@ pub(crate) fn no_argument(f: &str, name: &str, value: &str, named: &[&str]) -> S
     format!("`{f}` has no argument named `{name}`{hint}")
 }
 
+/// The expressions directly in `e`.
+pub(crate) fn parts_of(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(_) => vec![],
+        ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
+            vec![x]
+        }
+        ExprKind::Binary(_, l, r) => vec![l, r],
+        ExprKind::Call(_, args) => args.iter().map(|a| &a.value).collect(),
+        ExprKind::Method(x, _, args) => std::iter::once(&**x)
+            .chain(args.iter().map(|a| &a.value))
+            .collect(),
+        ExprKind::Index(x, items) => std::iter::once(&**x)
+            .chain(items.iter().flat_map(|i| match i {
+                IndexItem::Expr(e) => vec![e],
+                IndexItem::Range(a, b) => a.iter().chain(b).collect(),
+            }))
+            .collect(),
+    }
+}
+
 /// Names in `e`, with their spans, in source order.
 pub(crate) fn names_in<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
-    match &e.kind {
-        ExprKind::Name(n) => out.push((n, e.span)),
-        ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
-            names_in(x, out)
-        }
-        ExprKind::Binary(_, l, r) => {
-            names_in(l, out);
-            names_in(r, out);
-        }
-        ExprKind::Call(_, args) => args.iter().for_each(|a| names_in(&a.value, out)),
-        ExprKind::Method(x, _, args) => {
-            names_in(x, out);
-            args.iter().for_each(|a| names_in(&a.value, out));
-        }
-        ExprKind::Index(x, items) => {
-            names_in(x, out);
-            for i in items {
-                match i {
-                    IndexItem::Expr(e) => names_in(e, out),
-                    IndexItem::Range(a, b) => a.iter().chain(b).for_each(|e| names_in(e, out)),
-                }
-            }
-        }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) => {}
+    if let ExprKind::Name(n) = &e.kind {
+        out.push((n, e.span));
     }
+    parts_of(e).into_iter().for_each(|x| names_in(x, out));
 }
 
 /// Checks that every name and function in a body is defined.

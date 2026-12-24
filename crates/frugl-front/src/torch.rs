@@ -12,7 +12,7 @@
 //! model takes other batches than those of the program.
 
 use crate::ast::*;
-use crate::check::{Analysis, is_whole, names_in};
+use crate::check::{Analysis, is_whole, names_in, parts_of};
 use crate::diag::{Diagnostic, Span};
 use crate::lower::Value;
 use crate::num::math_fn;
@@ -215,27 +215,6 @@ pub(crate) fn write(src: &str, a: &Analysis, file: &str) -> Result<Torch, Vec<Di
         .collect();
     renamed.sort_unstable();
     Ok(Torch { text, renamed })
-}
-
-/// The expressions directly in `e`.
-fn parts_of(e: &Expr) -> Vec<&Expr> {
-    match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(_) => vec![],
-        ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => {
-            vec![x]
-        }
-        ExprKind::Binary(_, l, r) => vec![l, r],
-        ExprKind::Call(_, args) => args.iter().map(|a| &a.value).collect(),
-        ExprKind::Method(x, _, args) => std::iter::once(&**x)
-            .chain(args.iter().map(|a| &a.value))
-            .collect(),
-        ExprKind::Index(x, items) => std::iter::once(&**x)
-            .chain(items.iter().flat_map(|i| match i {
-                IndexItem::Expr(e) => vec![e],
-                IndexItem::Range(a, b) => a.iter().chain(b).collect(),
-            }))
-            .collect(),
-    }
 }
 
 /// Calls `see` with every expression in `e`, itself first.
