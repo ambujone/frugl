@@ -1570,17 +1570,20 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     // model given by its id is refused before its weights download.
     let mut fitted = None;
     let arg = path;
-    let path = &hub::local_checked(path, hub::Need::Model, |dir| {
-        fitted = Some(fit_serving(
-            dir,
-            &o,
-            context,
-            budget,
-            image_tokens,
-            rows,
-            false,
-        )?);
-        Ok(())
+    let adapter = frugl_train::Adapter::find(Path::new(path))?;
+    let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
+        hub::local_checked(model, need, |dir| {
+            fitted = Some(fit_serving(
+                dir,
+                o,
+                context,
+                budget,
+                image_tokens,
+                rows,
+                false,
+            )?);
+            Ok(())
+        })
     })?;
     let (m, chunk, mut notes, (rows, row)) = match fitted {
         Some(f) => f,
