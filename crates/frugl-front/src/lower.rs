@@ -164,6 +164,8 @@ pub(crate) struct Lowerer<'a> {
     /// The sizes that name the axes of values in errors.
     written: Written,
     pub warnings: Vec<Diagnostic>,
+    /// See [`crate::Module::choices`].
+    pub choices: Vec<(u32, bool)>,
     /// Whether this is an elementwise `step`, lowered on one element, so
     /// that a reduction would see a single number.
     pub elementwise: bool,
@@ -205,6 +207,7 @@ impl<'a> Lowerer<'a> {
             image: None,
             written: Written::new(),
             warnings: Vec::new(),
+            choices: Vec::new(),
             elementwise: false,
         }
     }
@@ -2441,7 +2444,9 @@ impl<'a> Lowerer<'a> {
                     then,
                     otherwise,
                 } => {
-                    let chosen = match self.condition(cond, "if")? {
+                    let holds = self.condition(cond, "if")?;
+                    self.choices.push((cond.span.lo, holds));
+                    let chosen = match holds {
                         true => Some(then),
                         false => otherwise.as_ref(),
                     };

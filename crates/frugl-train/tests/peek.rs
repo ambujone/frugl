@@ -440,8 +440,108 @@ fn a_large_model_keeps_the_context_that_an_if_reads() {
     }
 }
 
-/// A name that a condition reads is followed in its own function only, so
-/// that a name of another function keeps no size.
+/// The context also reaches an `if` through a parameter, a shape variable or
+/// the result of a function. With two `data` lines it does so too.
+#[test]
+fn a_large_model_keeps_the_context_that_a_call_passes_to_an_if() {
+    let fns = "fn wide(n: int) { return n > 256; }
+fn long() { return T > 256; }
+fn half(n: int) { return n / 2; }
+fn pick(s: f32[B, H, T, T], n: int) -> f32[B, H, T, T] {
+  var p = softmax(causal_mask(s), -1);
+  if n > 256 { p = softmax(s, -1); }
+  return p;
+}
+fn pass(s: f32[B, H, T, T], n: int) -> f32[B, H, T, T] { return pick(s, n); }
+fn shape[N](s: f32[B, H, N, N]) -> f32[B, H, N, N] {
+  var p = softmax(causal_mask(s), -1);
+  if N > 256 { p = softmax(s, -1); }
+  return p;
+}
+";
+    let own = |c: &str| {
+        format!("var p = softmax(causal_mask(s), -1);\n  if {c} {{ p = softmax(s, -1); }}")
+    };
+    for p in [
+        "let p = pick(s, T);".to_string(),
+        "let p = s.pick(T);".to_string(),
+        "let p = pass(s, T);".to_string(),
+        "let n = T / 2; let p = pick(s, n + 1);".to_string(),
+        "let p = shape(s);".to_string(),
+        own("wide(T)"),
+        own("long()"),
+        own("half(T) > 128"),
+    ] {
+        let body = format!("{p}\n  let y = x + whole(p @ v);");
+        let src = format!("{fns}{}", program(&body, &format!("mean({LOSS})")));
+        assert_eq!(at(&src), None, "{p}");
+        let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 512;");
+        let train = "  data train = tokens(\"a.txt\", B, T);\n";
+        assert!(large.contains(train));
+        let two = format!("{train}  data val = tokens(\"b.txt\", B, T);\n");
+        for src in [&large, &large.replace(train, &two)] {
+            assert_eq!(at(src).as_deref(), Some("softmax(s, -1)"), "{p}");
+        }
+    }
+    let body = "var p = softmax(causal_mask(s), -1);
+  if B > 32 { p = softmax(s, -1); }
+  let y = x + whole(p @ v);";
+    let src = program(body, &format!("mean({LOSS})"));
+    let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 512;");
+    assert_eq!(at(&large).as_deref(), Some("softmax(s, -1)"));
+}
+
+/// Each call and each layer builds the blocks that it builds in the large
+/// model, also where every condition is true in one and false in another.
+#[test]
+fn a_large_model_picks_the_same_block_in_each_call_and_layer() {
+    let fns = "fn pick(s: f32[B, H, T, T], n: int) -> f32[B, H, T, T] {
+  var p = softmax(causal_mask(s), -1);
+  if n > 256 { p = softmax(s, -1); }
+  return p;
+}
+";
+    let layers = |ifs: &str| {
+        format!(
+            "var y = x;
+  for l in 0..L {{
+    var p = softmax(s + (1.0 - tril()) * -1e9, -1);
+    {ifs}
+    y = y + whole(p @ v);
+  }}"
+        )
+    };
+    let mask = "p = softmax(causal_mask(s), -1);";
+    for (body, leaks) in [
+        (
+            "let p = pick(causal_mask(s), 300) + pick(s, 100) + pick(s, T);
+  let y = x + whole(p @ v);"
+                .to_string(),
+            true,
+        ),
+        // Layer 3 of 4 leaks and the first two do not.
+        (
+            layers(&format!(
+                "if l % 3 == 0 {{ p = softmax(s, -1); }} if l % 2 == 0 {{ {mask} }}"
+            )),
+            true,
+        ),
+        // Of two layers the first would leak, of four none does.
+        (
+            layers(&format!(
+                "if l == 0 {{ p = softmax(s, -1); }} if l != L - 2 {{ {mask} }}"
+            )),
+            false,
+        ),
+    ] {
+        let src = program(&body, &format!("mean({LOSS})"));
+        let src = format!("const L = 4;\n{fns}{src}");
+        let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 512;");
+        assert_eq!(at(&large).is_some(), leaks, "{body}");
+    }
+}
+
+/// A name of another function, or another use of a name, keeps no size.
 #[test]
 fn a_large_model_follows_the_names_of_one_function() {
     let large =
