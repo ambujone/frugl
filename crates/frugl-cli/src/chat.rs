@@ -11,7 +11,8 @@ use std::path::Path;
 /// replies when they take the likely tokens.
 pub const CHAT_TEMPERATURE: f64 = 0.2;
 
-/// The context of `frugl chat` with a model directory.
+/// The context of `frugl chat` with a model directory, if the model takes as
+/// many tokens.
 const CHAT_CONTEXT: usize = 1024;
 
 /// `frugl chat`: a conversation with the model of a Hugging Face directory
@@ -192,9 +193,19 @@ impl ChatModel {
             let bytes = model_config(cmd, &config)?;
             let index = dir.join("model.safetensors.index.json");
             let sharded = index.exists() && !dir.join("model.safetensors").exists();
+            let longest = frugl_train::hf_longest(&bytes)
+                .map_err(|e| format!("{}: {e}", config.display()))?
+                .unwrap_or(usize::MAX);
+            let context = context.unwrap_or(CHAT_CONTEXT.min(longest));
+            if context > longest {
+                return Err(format!(
+                    "a context of {context} tokens is longer than the {longest} that {path} \
+                     takes. Use --context {longest} or less"
+                ));
+            }
             let new = frugl_train::NewOptions {
                 batch: 1,
-                context: context.unwrap_or(CHAT_CONTEXT),
+                context,
                 file: "chat.frugl".into(),
                 sharded,
                 lora: None,
