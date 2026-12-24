@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The kinds of models that the page can train, as their names say them.
 const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL, \
-                     Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3 and LFM3";
+                     Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3, LFM3 and Dory 2.0";
 
 /// What Hugging Face says some models are for that share a kind with chat
 /// models but do not answer in words.
@@ -271,7 +271,7 @@ mod tests {
             phi,
             "frugl cannot train this kind of model yet: Phi3. It can train Llama, Mistral, \
              Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL, Gemma 3, Gemma 4, \
-             GPT-2, Nanbeige 4.3 and LFM3 models."
+             GPT-2, Nanbeige 4.3, LFM3 and Dory 2.0 models."
         );
         assert!(!base);
         let llama = r#""architectures": ["LlamaForCausalLM"], "hidden_size": 64,

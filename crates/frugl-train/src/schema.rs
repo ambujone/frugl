@@ -541,13 +541,13 @@ impl Automaton {
         for (schema, within) in objects(schema, &within)? {
             let start = self.state();
             self.skip(from, start);
-            let at = match in_tags(template) {
+            let at = match template.tags() {
                 Some(json) => self.parameters(start, schema, &within, json)?,
                 None => self.object(start, schema, &within)?,
             };
             self.skip(at, end);
         }
-        let close = match in_tags(template) {
+        let close = match template.tags() {
             Some(_) => "</function>",
             None => "}",
         };
@@ -616,20 +616,10 @@ fn strict(f: &Json) -> bool {
     f.get("strict") == Some(&Json::Bool(true))
 }
 
-/// Whether true is `true` or Python's `True` in calls as `template` writes
-/// them, if it writes each argument in a tag.
-fn in_tags(template: &Template) -> Option<bool> {
-    match template {
-        Template::Qwen3_5 { json } => Some(*json),
-        Template::Qwen3_8 | Template::Qwen4 => Some(true),
-        _ => None,
-    }
-}
-
 /// What `template` writes between `<tool_call>` and the arguments of a call of
 /// the function `name`.
 fn opening(template: &Template, name: &str) -> String {
-    match in_tags(template) {
+    match template.tags() {
         Some(_) => format!("\n<function={name}>\n"),
         None => format!("\n{{\"name\": {}, \"arguments\": ", quote(name)),
     }
