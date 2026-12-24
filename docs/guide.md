@@ -1913,11 +1913,12 @@ frugl serve tune.frugl --load tuned.ck --tokenizer tokenizer.json --weights q4
 ```
 
 The base stays in q4 and the update is added in f32, as in the training
-step. Do not store the merged model of a q4 run in 4 bits. A LoRA update
+step. Do not round the merged model of a q4 run to 4 bits. A LoRA update
 is smaller than a step of the 4-bit grid, and the merged weights lie on
 that grid plus the update, so rounding them again removes most of what
-the run learned. llama.cpp's Q4_0 rounds by the same rule. If one merged
-4-bit file is what you need, train on bf16 weights and merge those.
+the run learned. llama.cpp's Q4_0 rounds by the same rule. If one small
+merged file is what you need, `frugl export --ollama` rounds in a way that
+[keeps the update](#how-good-the-model-is-there).
 
 Measured on SmolLM2-135M-Instruct with rank-16 LoRA after 300 steps on
 the chats of the [support](../examples/support) example, by the replies
@@ -3086,7 +3087,13 @@ frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.
 wrote pirate.gguf
 wrote pirate.Modelfile
 load it in Ollama: ollama create pirate -f pirate.Modelfile
+...
 ```
+
+Last it asks the file and the trained model up to 200 questions of the program's
+`val` file and says how many each has right. If most answers there are sentences,
+as those of the pirate, it says how many replies are the same word for word. The
+files are ready before that, so Ctrl-C keeps them.
 
 Run that command and talk to the model:
 
@@ -3097,11 +3104,38 @@ ollama run pirate "Where should I go on holiday?"
 
 The model gets the name of the file in small letters. The GGUF file holds the
 model's tensors, its config, its tokenizer and its chat template, taken from the
-folder of the program's `model ... from` file. `--gguf` in place of `--ollama`
-writes only that file.
+folder of the program's `model ... from` file.
+
+### How good the model is there
+
+The file has 5 bits per value in the matrices that LoRA changed. Matrices that q4
+holds exactly have 4. It has about the size of the Q4_K_M files that most models
+in Ollama have.
+
+frugl keeps the q4 weights as they are, halves the steps between them and rounds
+each row so that its errors cancel in what the LoRA reads. So the file keeps what
+[plain rounding to 4 bits](#qlora) would remove.
+
+Right answers to questions that training did not see, after LoRA next to q4 weights.
+The jobs are to name one of 77 topics of a bank question and to read the fields of a
+receipt. Both files have the size of Q4_K_M or less:
+
+| Model and job | Questions | `frugl score` | This file in Ollama 0.40.23 | Merged and rounded to Q4_K_M |
+|---|---|---|---|---|
+| SmolLM2-135M, topics | 800 | 78.9% | 79.2% | 70.8% |
+| SmolLM2-135M, receipts | 400 | 89.2% | 90.5% | 59.0% |
+| Qwen3-0.6B, topics | 400 | 72.2% | 71.2% | 69.8% |
+| Qwen3-0.6B, receipts | 400 | 86.2% | 86.0% | 90.0% |
+
+The last column has the first 400 questions of each job and was read in PyTorch.
+
+frugl reads the score of the file from the values in it and does not start Ollama.
+`--gguf --modelfile FILE` in place of `--ollama` writes the matrices in f16.
+
+### Which models it takes
 
 GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3
-and Gemma 3. It writes the matrices in f16 and the norms in f32, under
+and Gemma 3. With `--gguf` it writes the matrices in f16 and the norms in f32, under
 llama.cpp's names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
 byte, as Ollama's `smollm2:135m`. So does Qwen2.5-0.5B-Instruct, compared with
@@ -3122,7 +3156,7 @@ itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2
 today's date.
 
-Models without a fine-tune gave these greedy replies of up to 40 tokens, with a
+Models without a fine-tune in f16 gave these greedy replies of up to 40 tokens, with a
 context of 1024 tokens. The pirate chats are most of the prompts. In each reply
 that is missing here, two tokens are about as likely where it parts, so rounding
 decides:
@@ -3184,7 +3218,8 @@ scaling and two swapped merges.
 Things to know:
 
 - frugl computes in f32 and the file holds f16. That is where the rounding
-  comes from.
+  comes from. With `--ollama` frugl answers with the values in the small file, so
+  the check compares the two programs and the score says what the rounding costs.
 - frugl asks llama.cpp for replies without thinking and with the date in
   Llama 3's template, as `frugl chat` writes them. On its own `llama-server`
   lets Qwen3 think and gives Llama 3.2 today's date.
