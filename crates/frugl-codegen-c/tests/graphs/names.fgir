@@ -1,0 +1,29 @@
+// Names that C, C++, their headers or the generated code take, and two that
+// are the same in C.
+input NAN: f32[2]
+input NULL: f32[2]
+input int: f32[2]
+input class: f32[2]
+input in_: f32[2]
+scalar EOF
+scalar a.b
+scalar a_b
+%i0 = input(NAN) : f32[2]
+%i1 = input(NULL) : f32[2]
+%i2 = input(int) : f32[2]
+%i3 = input(class) : f32[2]
+%i4 = input(in_) : f32[2]
+%s0 = scalar(EOF) : f32[]
+%b0 = broadcast(%s0) : f32[2]
+%s1 = scalar(a.b) : f32[]
+%b1 = broadcast(%s1) : f32[2]
+%s2 = scalar(a_b) : f32[]
+%b2 = broadcast(%s2) : f32[2]
+%r0 = sub(%i0, %i1) : f32[2]
+%r1 = sub(%r0, %i2) : f32[2]
+%r2 = sub(%r1, %i3) : f32[2]
+%r3 = sub(%r2, %i4) : f32[2]
+%r4 = mul(%r3, %b0) : f32[2]
+%r5 = mul(%r4, %b1) : f32[2]
+%r6 = mul(%r5, %b2) : f32[2]
+output y = %r6

@@ -156,13 +156,6 @@ fn describe(o: &Origin) -> String {
     s
 }
 
-const C_KEYWORDS: &[&str] = &[
-    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
-    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
-    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
-    "union", "unsigned", "void", "volatile", "while", "model",
-];
-
 impl<'a> Model<'a> {
     pub fn new(
         p: &'a KernelProgram,
@@ -195,7 +188,8 @@ impl<'a> Model<'a> {
     }
 
     /// Parameter names of the typed step function, one per input then one
-    /// per scalar. Its own names end in `_`.
+    /// per scalar. The prefix keeps them apart from keywords, macros such as
+    /// `NAN` and the function's own names.
     fn arg_names(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         self.p
@@ -203,12 +197,9 @@ impl<'a> Model<'a> {
             .iter()
             .chain(&self.p.scalars)
             .map(|&b| {
-                let mut n = c_ident(&self.p.buffer(b).name);
-                while C_KEYWORDS.contains(&n.as_str())
-                    || n.ends_with('_')
-                    || !seen.insert(n.clone())
-                {
-                    n.push('1');
+                let mut n = format!("in_{}", c_ident(&self.p.buffer(b).name));
+                while !seen.insert(n.clone()) {
+                    n.push('0');
                 }
                 n
             })

@@ -584,6 +584,19 @@ fn quantized_matrix_vector_products() {
     assert_eq!(n.gemm, 10);
 }
 
+/// As values_with_names_of_c in c_vs_interp.rs.
+#[test]
+fn values_with_names_of_c() {
+    check(Case {
+        name: "c_names",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/names.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[("EOF", 0.5), ("a.b", 2.0), ("a_b", 3.0)],
+    });
+}
+
 /// Matmuls that read matrices gathered from a table as B, as a
 /// mixture-of-experts layer reads its experts, run as kernels that read
 /// the matrices their indices pick where the table holds them.
