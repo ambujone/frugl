@@ -433,7 +433,7 @@ with `wasm-ld`. Get one with `brew install zig` on macOS,
 It writes two files that belong next to each other:
 
 ```
-examples/web/words.wasm: 171989 bytes
+examples/web/words.wasm: 171634 bytes
 examples/web/words.js: 6866 bytes
 ```
 
@@ -558,10 +558,10 @@ The sizes of the `.wasm` for some programs, with both builds in it:
 
 | Program | Params | Bytes |
 | --- | --- | --- |
-| `docs/teach/count.frugl` | 20,512 | 65,895 |
-| `examples/web/words.frugl` | 78,176 | 171,989 |
-| `examples/names/names.frugl` | 108,864 | 163,545 |
-| `examples/tiny/tiny.frugl` | 27,008 | 167,049 |
+| `docs/teach/count.frugl` | 20,512 | 60,778 |
+| `examples/web/words.frugl` | 78,176 | 171,634 |
+| `examples/names/names.frugl` | 108,864 | 156,410 |
+| `examples/tiny/tiny.frugl` | 27,008 | 163,601 |
 
 They are from clang 18. The size follows the number of layers and params tables,
 not how large they are. A server that compresses files sends about a third.
@@ -3548,8 +3548,19 @@ torch.export.save(exported, "model.pt2")
 ```
 frugl new model.pt2 -o mine.frugl
 frugl plan mine.frugl --budget 4GiB
+```
+
+A model that takes only tokens learns from `train.bin` and is tested on `val.bin`, both
+next to the program. Write them from two text files with the tokenizer of your model:
+
+```
+frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin
+frugl encode my_other_text.txt --tokenizer tokenizer.json -o val.bin
 frugl train mine.frugl --save mine.ck
 ```
+
+Any other model learns from `train.safetensors` and `val.safetensors`. Its `batch` line
+names the columns and [Your own columns](#your-own-columns) shows how to write them.
 
 The model takes one or more tensors whose first axis is the batch and gives one tensor.
 The shape of that says how it learns: logits `[B, T, V]` learn the next token if the
