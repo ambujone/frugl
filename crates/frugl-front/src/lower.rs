@@ -173,6 +173,8 @@ pub(crate) struct Lowerer<'a> {
     lazy: Vec<(&'static str, NodeId)>,
     /// The channels of `batch.image`, if the batch has pictures.
     pub image: Option<usize>,
+    /// The channels of `batch.grams`, if the batch has n-gram embeddings.
+    pub grams: Option<usize>,
     /// Whether the batch has the columns of a `batch` clause and no others.
     pub columns: bool,
     /// The sizes that name the axes of values in errors.
@@ -198,7 +200,10 @@ pub(crate) struct Lowerer<'a> {
 /// A batch with pictures also has `batch.image`, for each token the vector
 /// that a picture puts in its place, and `batch.at`, the token's three
 /// positions: its time, height and width.
-const LAZY_FIELDS: [&str; 4] = ["mask", "adv", "image", "at"];
+///
+/// A batch with n-gram embeddings also has `batch.grams`, for each token the
+/// rows of the model file's table that it and the tokens before it pick.
+const LAZY_FIELDS: [&str; 5] = ["mask", "adv", "image", "at", "grams"];
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
@@ -229,6 +234,7 @@ impl<'a> Lowerer<'a> {
             dropouts: 0,
             lazy: Vec::new(),
             image: None,
+            grams: None,
             columns: false,
             written: Written::new(),
             warnings: Vec::new(),
@@ -1056,6 +1062,15 @@ impl<'a> Lowerer<'a> {
                         let mut shape = self.ty(fields[0].1).shape.clone();
                         match (field, self.image) {
                             ("mask" | "adv", _) => {}
+                            ("grams", _) => match self.grams {
+                                Some(channels) => shape.push(channels),
+                                None => {
+                                    return err(
+                                        name.span,
+                                        "`batch.grams` needs data with n-gram embeddings, as in `tokens(\"file\", B, T, grams = P, eos = TOKEN)` for P channels and the token that ends a text",
+                                    );
+                                }
+                            },
                             ("at", Some(_)) => shape.push(3),
                             (_, Some(channels)) => shape.push(channels),
                             (_, None) => {

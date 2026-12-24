@@ -707,7 +707,7 @@ This is the full list, taken from `BUILTINS` in
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros(d0, d1, ...)` `ones(d0, d1, ...)` | An `f32` tensor of that shape full of 0 or 1. Each size is a compile-time integer. To give a tensor the shape of another, multiply it by `ones(...)`, as in `sink.reshape(1, H, 1, 1) * ones(B, H, T, 1)`. |
 | `zeros` `ones` `normal(std)` | Initializers after `=` in a `param` or `state` declaration. |
-| `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. `tokens` of data with pictures also takes `image = C`. |
+| `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. `tokens` of data with pictures also takes `image = C` and `tokens` of data with n-gram embeddings takes `grams = P, eos = TOKEN`. |
 | `columns("file.safetensors")` | A data source of [named columns](#data-in-columns). Allowed only in a `data` clause. |
 
 There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
@@ -1046,6 +1046,12 @@ scope in it, here for data of tokens:
   height and its width. For text all three are the position of the token. Each
   token of a picture has the same time, and its row and column in the picture
   added to it. frugl runs such a program but does not train it yet.
+- `batch.grams` is `f32[B, T, P]`. Only data with n-gram embeddings has it:
+  `tokens("file", B, T, grams = P, eos = TOKEN)`. It holds for each token the
+  rows that the token and the two before it pick from a table in the file of
+  `model M from "file"`. The table stays in that file and frugl reads the
+  rows it needs. `eos` is the token that ends a text: no n-gram reaches
+  across it.
 
 With `tokens` and `lines` the loss must call `cross_entropy`. The trainer
 takes the vocabulary size from its `classes` and every token in the data must be below it. The loss

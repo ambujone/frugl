@@ -1065,6 +1065,45 @@ fn train_blocks() {
         "image))",
         "`batch.image` needs data with pictures, as in `tokens(\"file\", B, T, image = C)` for vectors of C channels",
     );
+    for (args, at, want) in [
+        (
+            "grams = 0, eos = 1",
+            "0, eos",
+            "`grams` must be a positive integer",
+        ),
+        (
+            "grams = 4, eos = 0.5",
+            "0.5",
+            "`eos` must be the number of a token",
+        ),
+        (
+            "grams = 4",
+            "4)",
+            "`grams` and `eos` go together at the end, as in `tokens(\"file\", B, T, grams = P, eos = TOKEN)`",
+        ),
+    ] {
+        fails(
+            &train(
+                "tokens(\"d.bin\", B, T)",
+                &format!("tokens(\"d.bin\", B, T, {args})"),
+            ),
+            at,
+            want,
+        );
+    }
+    fails(
+        &train(
+            "tokens(\"d.bin\", B, T)",
+            "tokens(\"d.bin\", B, T), e = tokens(\"e.bin\", B, T, grams = 4, eos = 0)",
+        ),
+        "tokens(\"e.bin",
+        "data sources must all have the same `grams` and `eos`",
+    );
+    fails(
+        &train("batch.tgt", "batch.grams"),
+        "grams))",
+        "`batch.grams` needs data with n-gram embeddings, as in `tokens(\"file\", B, T, grams = P, eos = TOKEN)` for P channels and the token that ends a text",
+    );
     fails(
         &train("tokens(\"d.bin\", B, T)", r#"tokens("C:\new.bin", B, T)"#),
         "\"C:",

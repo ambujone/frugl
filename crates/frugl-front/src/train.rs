@@ -50,6 +50,10 @@ pub struct Train {
     /// answer_after = " > ")`). Every line of the data is then one example
     /// and only its answer counts in the loss. `None` for `tokens(...)`.
     pub answer_after: Option<String>,
+    /// The token that ends a text in the n-grams of `batch.grams`
+    /// (`tokens("file", B, T, grams = P, eos = TOKEN)`). `None` for data
+    /// without n-gram embeddings.
+    pub eos: Option<u32>,
     /// The columns that a batch takes from the data files, with their types
     /// (`batch x: f32[B, 8], y: f32[B]`). The first axis of each is the
     /// batch and `x` is the graph's input `batch.x`. Empty for data of
@@ -437,6 +441,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         files,
         shape: bt,
         answer_after,
+        eos,
         columns,
     } = match (table, find("batch")) {
         (true, clause) => read_columns(&mut lw, &sources, clause)?,
@@ -771,6 +776,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             tensors: named_tensors(cx.models[mi].decl),
             data: files,
             answer_after,
+            eos,
             columns,
             frozen,
             clip_grad_norm,
@@ -1217,6 +1223,7 @@ struct Read {
     /// The shape of a batch of tokens, `[B, T]`, or `[B]` for columns.
     shape: Vec<usize>,
     answer_after: Option<String>,
+    eos: Option<u32>,
     columns: Vec<(String, TensorType)>,
 }
 
@@ -1230,8 +1237,9 @@ fn read_tokens(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], span: Span) -> R<R
     let mut files = Vec::new();
     let mut shape: Option<(Vec<usize>, Span)> = None;
     let mut answers: Option<(Option<String>, Span)> = None;
+    let mut seen = None;
     for (name, e) in sources {
-        let (path, s, after) = source(lw, e)?;
+        let (path, s, after, grams) = source(lw, e)?;
         if let Some((first, fspan)) = &answers
             && *first != after
         {
@@ -1254,8 +1262,16 @@ fn read_tokens(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], span: Span) -> R<R
             .with_note(Some(*fspan), "first source"));
         }
         shape.get_or_insert((s, e.span));
+        if *seen.get_or_insert(grams) != grams {
+            return err(
+                e.span,
+                "data sources must all have the same `grams` and `eos`",
+            );
+        }
         files.push((name.name.clone(), path));
     }
+    let grams = seen.flatten();
+    lw.grams = grams.map(|g| g.0);
     let answer_after = answers.unwrap().0;
     let shape = shape.unwrap().0;
     let bt = shape[..2].to_vec();
@@ -1274,6 +1290,7 @@ fn read_tokens(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], span: Span) -> R<R
         files,
         shape: bt,
         answer_after,
+        eos: grams.map(|g| g.1),
         columns: Vec::new(),
     })
 }
@@ -1368,6 +1385,7 @@ fn read_columns(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], clause: Option<&C
         files,
         shape: vec![columns[0].1.shape[0]],
         answer_after: None,
+        eos: None,
         columns,
     })
 }
@@ -1375,8 +1393,13 @@ fn read_columns(lw: &mut Lowerer, sources: &[(&Ident, &Expr)], clause: Option<&C
 /// A data source: `tokens("file.bin", B, T)` or
 /// `lines("file.txt", B, T, answer_after = " > ")`. Returns the path, the
 /// batch shape, with the channels of `image = C` after it for data with
-/// pictures, and the text that `answer_after` gives.
-fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)> {
+/// pictures, the text that `answer_after` gives and the numbers of
+/// `grams = P, eos = TOKEN`.
+#[allow(clippy::type_complexity)]
+fn source(
+    lw: &mut Lowerer,
+    e: &Expr,
+) -> R<(String, Vec<usize>, Option<String>, Option<(usize, u32)>)> {
     let bad = || {
         err(
             e.span,
@@ -1397,6 +1420,31 @@ fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)>
     };
     let [path, dims @ ..] = args else {
         return bad();
+    };
+    let is = |a: &Arg, name: &str| a.name.as_ref().is_some_and(|n| n.name == name);
+    let (dims, grams) = match dims {
+        [dims @ .., p, eos] if f.name == "tokens" && is(p, "grams") && is(eos, "eos") => {
+            let Some(p) = lw.num(&p.value)?.positive_int() else {
+                return err(p.value.span, "`grams` must be a positive integer");
+            };
+            let token = lw.num(&eos.value)?;
+            let token = match token.positive_int() {
+                Some(n) => u32::try_from(n).ok(),
+                None => (token.to_f64() == 0.0).then_some(0),
+            };
+            let Some(token) = token else {
+                return err(eos.value.span, "`eos` must be the number of a token");
+            };
+            (dims, Some((p as usize, token)))
+        }
+        [.., a] if f.name == "tokens" && (is(a, "grams") || is(a, "eos")) => {
+            return err(
+                a.value.span,
+                "`grams` and `eos` go together at the end, as in \
+                 `tokens(\"file\", B, T, grams = P, eos = TOKEN)`",
+            );
+        }
+        _ => (dims, None),
     };
     let named: Vec<_> = (dims.iter())
         .map(|a| a.name.as_ref().map(|n| n.name.as_str()))
@@ -1430,7 +1478,7 @@ fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)>
             None => return err(d.value.span, "batch dims must be positive integers"),
         }
     }
-    Ok((path.clone(), shape, after))
+    Ok((path.clone(), shape, after, grams))
 }
 
 /// The arguments of `lines(...)` before its last one, `answer_after`, and
