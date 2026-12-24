@@ -691,8 +691,9 @@ impl Trainer {
     /// once in the step's arena, on the step's params, for
     /// [`Trainer::sample_tokens_c`]. Their KV caches and transient memory
     /// go after the step's params and optimizer state, as
-    /// [`Trainer::plan_rows`] plans them. Fails for a model without a KV
-    /// cache.
+    /// [`Trainer::plan_rows`] plans them. A model that samples
+    /// [`Trainer::one_row`] uses the models of one row that every step has.
+    /// Fails for a model without a KV cache.
     pub fn build_with_rows(
         &self,
         opts: &COptions,
@@ -700,7 +701,7 @@ impl Trainer {
         rows: usize,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
-        self.build_step(opts, device, Some(rows), compiling)
+        self.build_step(opts, device, (!self.one_row()).then_some(rows), compiling)
     }
 
     fn build_step(
@@ -872,7 +873,8 @@ impl Trainer {
 
     /// Plans the memory of [`Trainer::build_with_rows`] for `rows` rows,
     /// with the step as `fit` plans it, such as [`Trainer::fit`] gives. It
-    /// compiles nothing.
+    /// compiles nothing. A model that samples [`Trainer::one_row`] takes only
+    /// 1 for `rows`.
     pub fn plan_rows(&self, fit: &frugl_plan::Fit, rows: usize) -> Result<RowsPlan, String> {
         let at = &fit.plan.layout;
         let (_, models) = self.row_programs(&fit.program, at, rows, fit.target)?;
@@ -903,7 +905,10 @@ impl Trainer {
         rows: usize,
         target: Target,
     ) -> Result<(Kv, [(KernelProgram, frugl_plan::Plan); 2]), String> {
-        let kv = self.row_graphs(rows)?;
+        let kv = match (&self.kv, rows) {
+            (Ok(kv), 1) if kv.recurrent => kv.clone(),
+            _ => self.row_graphs(rows)?,
+        };
         let program = |g| {
             let (p, _, mut plan) = frugl_plan::prepare(g, target).map_err(|e| e.to_string())?;
             share(step, at, &p, &mut plan.layout)?;
@@ -1523,7 +1528,8 @@ impl Trainer {
 impl Compiled {
     /// Generates tokens for every `TokenSampling` of `s` with the models on
     /// rows in `arena`, which holds the params, as
-    /// [`Trainer::sample_tokens_c`] does.
+    /// [`Trainer::sample_tokens_c`] does. A model that samples
+    /// [`Trainer::one_row`] generates one after another.
     fn sample_rows(
         &self,
         t: &Trainer,
@@ -1531,6 +1537,9 @@ impl Compiled {
         arena: &Rc<Arena>,
         each: &mut Each,
     ) -> Result<(), String> {
+        if t.one_row() {
+            return self.on_one(t, arena, |logits, _| t.decode_in_turn(s, logits, each));
+        }
         let Some((kv, [pre, next])) = &self.rows else {
             return Err("internal error: the step was built without models on rows".into());
         };
@@ -1544,6 +1553,17 @@ impl Compiled {
     /// Generates text with the models of [`Kv`], or with the forward model
     /// if there are none, in `arena`, which holds the params.
     fn sample(&self, t: &Trainer, s: &Sampling, arena: &Rc<Arena>) -> Result<String, String> {
+        self.on_one(t, arena, |logits, cache| t.decode(s, cache, logits))
+    }
+
+    /// Calls `f` as [`with_models`] does, with the models of [`Kv`] or the
+    /// forward model.
+    fn on_one<R>(
+        &self,
+        t: &Trainer,
+        arena: &Rc<Arena>,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         let models = match &self.kv {
             Some(kv) => kv.as_slice(),
             None => std::slice::from_ref(&self.fwd),
@@ -1552,9 +1572,7 @@ impl Compiled {
             Some(text) => text.get()?,
             None => &self.lib,
         };
-        with_models(lib, self.device, models, t, arena, |logits, cache| {
-            t.decode(s, cache, logits)
-        })
+        with_models(lib, self.device, models, t, arena, f)
     }
 }
 

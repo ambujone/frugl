@@ -3678,6 +3678,20 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
              the step's working memory\n"
         )
     );
+    // A model with Gated DeltaNet layers samples one reply after another.
+    let qwen = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frugl-train/tests/qwen3_5_config.json"
+    );
+    for budget in ["none", "1GiB"] {
+        let (ok, text) = fit(&[&[qwen, "--budget", budget][..], &grpo].concat());
+        assert!(ok, "{text}");
+        assert!(
+            text.contains("\n  samples one reply after another: "),
+            "{text}"
+        );
+        assert!(!text.contains("do not fit"), "{text}");
+    }
     let (ok, text) = fit(&[&[&config[..], "--budget", "190MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(

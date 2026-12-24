@@ -367,6 +367,9 @@ fn prompts_are_sampled_one_after_another() {
         let sampler = t.build_row_sampler(&opts, device(), Weights::F32, 4, || {});
         t.sample_tokens_from(&sampler.unwrap(), params, 0, &prompts, &mut each)
             .unwrap();
+        // As a GRPO run does, in the arena of the training step.
+        let c = t.build_with_rows(&opts, device(), 4, || {}).unwrap();
+        t.sample_tokens_c(&c, &env, &prompts, &mut each).unwrap();
     }
     for got in got.chunks(want.len()) {
         assert_eq!(got, want);

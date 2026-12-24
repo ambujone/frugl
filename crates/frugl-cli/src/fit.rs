@@ -130,27 +130,35 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                             .plan_rows(&fit, r)
                             .map_err(|e| format!("{path}: {e}"))
                     };
-                    Some(rows(&what, &budget, user.batch, plan)?)
+                    let most = match trainer.one_row() {
+                        true => 1,
+                        false => PROMPTS * user.batch,
+                    };
+                    Some((rows(&what, &budget, most, plan)?, most))
                 }
                 _ => None,
             };
             let total = rows
                 .as_ref()
-                .map_or(fit.total_bytes(), |r| r.1.total_bytes());
+                .map_or(fit.total_bytes(), |((_, p), _)| p.total_bytes());
             println!("{what} {}", budget.fits(total));
             if let Some(d) = fit.describe() {
                 println!("  {}", d.replace('\n', "\n  "));
             }
-            if let Some((n, p)) = rows {
+            if let Some(((n, p), most)) = rows {
                 let inside = match p.rows_bytes <= p.step_bytes {
                     true => ", inside the step's working memory",
                     false => "",
                 };
                 let rows_bytes = fmt_bytes(p.rows_bytes);
+                let (samples, their) = match most {
+                    1 => ("one reply after another".into(), "its cache"),
+                    _ => (format!("{n} rows at once"), "their caches"),
+                };
                 println!(
-                    "  samples {n} rows at once: {rows_bytes} for their caches and working memory{inside}"
+                    "  samples {samples}: {rows_bytes} for {their} and working memory{inside}"
                 );
-                if n < user.batch {
+                if n < user.batch.min(most) {
                     println!(
                         "  {} rows at once do not fit, and fewer give the same replies, slower",
                         user.batch
@@ -325,18 +333,17 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     Err(s)
 }
 
-/// The most rows, up to [`PROMPTS`] groups of `group`, that a GRPO run
-/// samples at once in the arena of its training step, with the plan of
-/// that arena: the most that fit in `budget`, or with no budget, all of
-/// them. `plan` plans the arena for a number of rows. Fails if even one
-/// row does not fit. `what` names the model and the task.
+/// The most rows, up to `most`, that a GRPO run samples at once in the
+/// arena of its training step, with the plan of that arena: the most that
+/// fit in `budget`, or with no budget, all of them. `plan` plans the arena
+/// for a number of rows. Fails if even one row does not fit. `what` names
+/// the model and the task.
 fn rows(
     what: &str,
     budget: &Budget,
-    group: usize,
+    most: usize,
     plan: impl Fn(usize) -> Result<RowsPlan, String>,
 ) -> Result<(usize, RowsPlan), String> {
-    let most = PROMPTS * group;
     let Some(b) = budget.limit else {
         return Ok((most, plan(most)?));
     };
@@ -833,7 +840,7 @@ mod tests {
                 rows_bytes: 10 * r as u64,
             })
         };
-        let most = |limit| rows("m", &Budget::given(limit), 8, plan).map(|r| r.0);
+        let most = |limit| rows("m", &Budget::given(limit), 4 * 8, plan).map(|r| r.0);
         assert_eq!(most(None), Ok(32));
         assert_eq!(most(Some(1000)), Ok(32));
         assert_eq!(most(Some(100 + 10 * 20)), Ok(20));
