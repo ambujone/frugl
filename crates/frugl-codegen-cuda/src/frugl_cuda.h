@@ -1896,13 +1896,15 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
     a = x->all;
     x->armed = 0;
     k = x->batches;
-    if (failed || m->err != FRUGL_OK || (x->me < k && x->sent != x->count))
+    /* A step that stopped before it sent all its sums keeps its own status. */
+    failed = failed || m->err != FRUGL_OK || (x->me < k && x->sent != x->count);
+    if (failed)
         __atomic_store_n(&a->failed, x->round, __ATOMIC_RELEASE);
     __atomic_store_n(&a->arrived[x->me], x->round, __ATOMIC_RELEASE);
     for (j = 0; j < a->devices; j++)
         frugl_cuda_await(x, j);
     if (__atomic_load_n(&a->failed, __ATOMIC_ACQUIRE) == x->round) {
-        if (m->err == FRUGL_OK)
+        if (m->err == FRUGL_OK && !(failed && frugl_cuda_status(m) != FRUGL_OK))
             m->err = FRUGL_ERR_PEER;
         return m->err;
     }

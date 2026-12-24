@@ -357,6 +357,41 @@ fn nine_cuda_devices_train_as_one() {
     as_one("9 devices", t, 9, Device::CudaEmulated, &o);
 }
 
+/// A param too large for its f16 copy stops the step on 2 emulated GPUs
+/// with the error of one, which says to train with f32 matmuls.
+#[test]
+fn an_f16_overflow_on_several_cuda_devices_says_why() {
+    if !cc() || on_gpu() {
+        return;
+    }
+    let src = edit(
+        include_str!("../../../bench/gpt_3m.frugl"),
+        &[
+            ("const L = 4; ", "const L = 1; "),
+            (
+                "f32[L, 4*C, C]  = normal(0.02)",
+                "f32[L, 4*C, C]  = normal(1000000.0)",
+            ),
+            (STEPS, "  accumulate 2;\n  steps 200;"),
+        ],
+    );
+    let m = frugl_front::compile(&src).unwrap();
+    let fail = |devices: usize| {
+        let mut t = on(
+            Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap(),
+            devices,
+        );
+        t.f16_matmuls = true;
+        let c = t
+            .build_native(&portable(), Device::CudaEmulated, || {})
+            .unwrap();
+        t.run_c(&c, RunOptions::new(1, 0), |_| {}).err().unwrap()
+    };
+    let (one, two) = (fail(1), fail(2));
+    assert!(one.contains("65504"), "{one}");
+    assert_eq!(one, two);
+}
+
 /// What a device runs for its batch has the GEMMs of the step on one
 /// device, in the same order and with the same shapes, so cuBLAS gives
 /// the same bits. Before, the key and value layers of SmolLM2 were one GEMM
