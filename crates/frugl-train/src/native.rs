@@ -413,6 +413,9 @@ pub struct Compiled {
     /// The persistent tensors of the step that sum over its batches, which
     /// devices add up.
     sums: Vec<usize>,
+    /// Whether the devices add them up themselves (see
+    /// [`frugl_codegen_cuda::emit_sending`]), and not the host.
+    exchange: bool,
     /// Bytes of the arena of each device but the first, which runs only
     /// the steps and the update. The first device's arena is
     /// `arena_bytes`.
@@ -897,7 +900,17 @@ impl Trainer {
             .chain(row_models)
             .map(|(n, p, plan)| (n, p, &plan.layout));
         let copies = self.devices - 1;
-        let (mut lib, cached, gemm) = load(opts, device, f16_matmuls, copies, models, compiling)?;
+        let sums = (persistents(&self.step).enumerate())
+            .filter(|(_, (x, ..))| {
+                matches!(x, Persistent::State(s) if frugl_autodiff::is_sum(&self.step.states[*s as usize]))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<usize>>();
+        // A CUDA step adds up the sums on the devices.
+        let exchange = copies > 0 && matches!(device, Device::Cuda | Device::CudaEmulated);
+        let sends = if exchange { sums.clone() } else { Vec::new() };
+        let (mut lib, cached, gemm) =
+            load(opts, device, f16_matmuls, copies, &sends, models, compiling)?;
         let copies = std::mem::take(&mut lib.copies);
         // SAFETY: the generated header declares this type and the function only
         // returns a constant.
@@ -927,18 +940,12 @@ impl Trainer {
                 let opts = opts.clone();
                 Later::new(move || {
                     let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
-                    load(&opts, device, f16_matmuls, 0, models, || {}).map(|(lib, ..)| lib)
+                    load(&opts, device, f16_matmuls, 0, &[], models, || {}).map(|(lib, ..)| lib)
                 })
             });
         if rows.is_some() {
             arena_bytes = arena_bytes.max(bytes(PREFILL_ROWS)?).max(bytes(NEXT_ROWS)?);
         }
-        let sums = (persistents(&self.step).enumerate())
-            .filter(|(_, (x, ..))| {
-                matches!(x, Persistent::State(s) if frugl_autodiff::is_sum(&self.step.states[*s as usize]))
-            })
-            .map(|(i, _)| i)
-            .collect::<Vec<usize>>();
         if (sums.iter()).any(|&i| step.buffer(step.persistent[i]).dtype != DType::F32) {
             return Err("internal error: a sum over the batches is not stored in f32".into());
         }
@@ -947,6 +954,7 @@ impl Trainer {
             short: short.into_iter().map(|(p, _)| p).collect(),
             update: update.map(|(p, _)| p),
             sums,
+            exchange,
             device_bytes,
             copies,
             fwd,
@@ -1122,6 +1130,7 @@ impl Trainer {
             device,
             false,
             0,
+            &[],
             programs.chain(row_models),
             compiling,
         )?;
@@ -1592,7 +1601,7 @@ impl Trainer {
         let update = (c.update.as_ref())
             .map(|p| Model::new(&c.lib, c.device, UPDATE, p, &arena, &[]))
             .transpose()?;
-        Ok(Native {
+        let mut native = Native {
             t: self,
             c,
             step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, &inputs)?,
@@ -1606,7 +1615,13 @@ impl Trainer {
             seed,
             others,
             rounds: 0,
-        })
+            sharing: None,
+            exchanged: 0,
+        };
+        if c.exchange {
+            native.share()?;
+        }
+        Ok(native)
     }
 }
 
@@ -2234,9 +2249,13 @@ fn failure(e: c_int) -> Result<(), String> {
              65504. The step stopped before it changed the model. Train with --matmul f32"
                 .into(),
         ),
+        4 => Err(PEER_FAILED.into()),
         e => Err(format!("the C step failed with error {e}")),
     }
 }
+
+/// The error of a step that stopped since one on another GPU failed.
+const PEER_FAILED: &str = "the step stopped since one on another GPU failed";
 
 /// Checks that this machine can run the kernels of `device`.
 fn check_device(device: Device) -> Result<(), String> {
@@ -2321,6 +2340,7 @@ pub(crate) fn run_once(
         device,
         false,
         0,
+        &[],
         [(ONCE, &p, &plan.layout)].into_iter(),
         compiling,
     )?;
@@ -2346,8 +2366,11 @@ pub(crate) fn run_once(
 
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the
-/// cache, with `copies` copies of it (see [`Library::open_with`]).
-/// `f16_matmuls` is [`Trainer::f16_matmuls`]. Gives the library,
+/// cache, with `copies` copies of it (see [`Library::open_with`]). The
+/// steps send the sums of their gradients, the persistent tensors `sums`, to
+/// the other devices if that is not empty (see
+/// [`frugl_codegen_cuda::emit_sending`]). `f16_matmuls` is
+/// [`Trainer::f16_matmuls`]. Gives the library,
 /// whether it came from the cache and the GEMM of its C. Calls `compiling`
 /// just before it compiles.
 fn load<'p>(
@@ -2355,6 +2378,7 @@ fn load<'p>(
     device: Device,
     f16_matmuls: bool,
     copies: usize,
+    sums: &[usize],
     models: impl Iterator<Item = (&'static str, &'p KernelProgram, &'p Layout)>,
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
@@ -2371,7 +2395,17 @@ fn load<'p>(
         .and_then(GemmLib::remembered);
     if let (Some(gemm_lib), Some(dir)) = (remembered, &opts.cache) {
         let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
-        let key = sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, None)?.key;
+        let key = sources(
+            opts,
+            device,
+            f16_matmuls,
+            &models,
+            sums,
+            &gemm_lib,
+            &flags,
+            None,
+        )?
+        .key;
         let path = kept(dir, key);
         if path.exists()
             && let Ok(mut lib) = Library::open_with(&path, copies)
@@ -2395,8 +2429,16 @@ fn load<'p>(
         Device::Cuda => cuda_tools()?,
         _ => None,
     };
-    let Sources { files, mut cc, key } =
-        sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, nvrtc)?;
+    let Sources { files, mut cc, key } = sources(
+        opts,
+        device,
+        f16_matmuls,
+        &models,
+        sums,
+        &gemm_lib,
+        &flags,
+        nvrtc,
+    )?;
     let kept = opts.cache.as_ref().map(|d| kept(d, key));
     // One that does not load compiles again: an update of cuBLAS or of a CBLAS
     // library can remove the file that it links to.
@@ -2451,12 +2493,15 @@ struct Sources<'a> {
 
 /// The files of `models` for `device` with the GEMM `gemm_lib`, whose
 /// compile and link flags are `gemm_flags`, and the compiler for them. A
-/// CUDA step compiles with `nvrtc`, or without it with `nvcc`.
+/// CUDA step compiles with `nvrtc`, or without it with `nvcc`. Its steps
+/// send the persistent tensors `sums` as [`load`] says.
+#[allow(clippy::too_many_arguments)]
 fn sources<'a>(
     opts: &COptions,
     device: Device,
     f16_matmuls: bool,
     models: &[(&'static str, &KernelProgram, &Layout)],
+    sums: &[usize],
     gemm_lib: &GemmLib,
     gemm_flags: &'a (Vec<String>, Vec<String>),
     nvrtc: Option<&'static Nvrtc>,
@@ -2478,7 +2523,12 @@ fn sources<'a>(
             Device::Cpu => emit(p, layout, &opts),
             Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
             Device::Cuda | Device::CudaEmulated => {
-                frugl_codegen_cuda::emit_with(p, layout, &opts, widen(name, f16_matmuls))
+                let widen = widen(name, f16_matmuls);
+                let sends = match name == STEP || CUTS.contains(&name) {
+                    true => sums,
+                    false => &[],
+                };
+                frugl_codegen_cuda::emit_sending(p, layout, &opts, widen, sends)
             }
         };
         for f in src.map_err(|e| e.0)?.files {
@@ -3003,6 +3053,10 @@ struct Native<'a> {
     others: Others<'a>,
     /// The steps that ran on all devices.
     rounds: u64,
+    /// How this device exchanges the sums of the gradients with the
+    /// others, if they add them up themselves, and the rounds so far.
+    sharing: Option<Sharing>,
+    exchanged: c_int,
 }
 
 /// The buffers that a model reads a batch of tokens from.
@@ -3090,6 +3144,48 @@ fn run_step<'m, 'a>(
 }
 
 type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
+type ExchangeFn = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int) -> *mut c_void;
+type RoundFn = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
+type GatherFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+/// The functions of a CUDA step through which a device exchanges the sums
+/// of the gradients with the others (see `frugl_cuda.h`).
+#[derive(Clone, Copy)]
+struct Sharing {
+    round: RoundFn,
+    gather: GatherFn,
+}
+
+impl Sharing {
+    /// The functions of the step of `lib`.
+    fn of(lib: &Library) -> Result<Sharing, String> {
+        // SAFETY: the step's .cu defines these with these types.
+        unsafe {
+            Ok(Sharing {
+                round: lib.sym(STEP, "round")?,
+                gather: lib.sym(STEP, "gather")?,
+            })
+        }
+    }
+
+    /// Arms the exchange of `m`'s arena for round `round`, in which the
+    /// first `batches` devices run a batch.
+    fn arm(&self, m: &Model, round: c_int, batches: usize) -> Result<(), String> {
+        // SAFETY: the function only sets fields of the arena's exchange.
+        match unsafe { (self.round)(m.arena.ptr.cast(), round, batches as c_int) } {
+            0 => Ok(()),
+            _ => Err("internal error: the GPU has no exchange of the gradients".into()),
+        }
+    }
+
+    /// Ends the round of `m`'s arena after its step, or in place of it:
+    /// adds the others' sums to its own and waits for that.
+    fn finish(&self, m: &Model) -> Result<(), String> {
+        // SAFETY: the function is the step's, whose arena this is, and runs
+        // on the thread of its GPU.
+        failure(unsafe { (self.gather)(m.arena.ptr.cast()) })
+    }
+}
 
 /// How a step on several devices spends its time.
 #[derive(Default)]
@@ -3104,6 +3200,9 @@ struct Exchange {
     update: Duration,
     /// The whole step.
     all: Duration,
+    /// Whether the devices added the sums themselves, while they ran the
+    /// batches.
+    on_devices: bool,
 }
 
 impl Exchange {
@@ -3122,6 +3221,15 @@ impl Exchange {
             ),
             false => String::new(),
         };
+        if self.on_devices {
+            return format!(
+                "note: a step on {n} GPUs took {:.1} ms: {:.1} running the batches and adding up \
+                 their gradients and {:.1} updating{then}",
+                ms(self.all),
+                ms(self.compute),
+                ms(self.update)
+            );
+        }
         format!(
             "note: a step on {n} GPUs took {:.1} ms: {:.1} running the batches, {:.1} \
              copying the sums of the gradients, {:.1} adding them and {:.1} updating{then}",
@@ -3149,6 +3257,8 @@ struct Replica<'a> {
     /// For a CUDA step, the function of the device's library that makes
     /// the calling thread run on it, and the number of the GPU.
     gpu: Option<(DeviceFn, c_int)>,
+    lib: &'a Library,
+    sharing: Option<Sharing>,
 }
 
 // SAFETY: the models of a replica are the only owners of its arena and they
@@ -3203,6 +3313,8 @@ impl<'a> Replica<'a> {
             update: Model::new(lib, p.device, UPDATE, p.update, &arena, &[])?,
             tokens: TokenBuffers::new(rows),
             gpu,
+            lib,
+            sharing: None,
         })
     }
 }
@@ -3251,6 +3363,9 @@ impl Native<'_> {
         k: u64,
         batches: &[Inputs],
     ) -> Result<(Vec<f64>, f64, Exchange), (usize, String)> {
+        if let Some(own) = self.sharing {
+            return self.exchange_rounds(k, batches, own);
+        }
         let start = Instant::now();
         let Native {
             t,
@@ -3388,6 +3503,158 @@ impl Native<'_> {
             let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
             part_pieces(t, c, m, part, out)
         })
+    }
+
+    /// Makes the exchange of the sums of the gradients on every device.
+    fn share(&mut self) -> Result<(), String> {
+        let n = self.devices() as c_int;
+        let cannot = |d: usize| on_device(d, "cannot make the exchange of the gradients".into());
+        // SAFETY: the step's .cu defines the function with this type. The
+        // arena is the step's and its models made its GPU memory.
+        let made = |lib: &Library, m: &Model, shared: *mut c_void, d: usize| unsafe {
+            let make = lib.sym::<ExchangeFn>(STEP, "exchange")?;
+            match make(m.arena.ptr.cast(), shared, d as c_int, n) {
+                p if p.is_null() => Err(cannot(d)),
+                p => Ok(p),
+            }
+        };
+        let shared = made(&self.c.lib, &self.step, std::ptr::null_mut(), 0)?;
+        self.sharing = Some(Sharing::of(&self.c.lib)?);
+        // What the devices share goes to the threads as an address.
+        let at = shared as usize;
+        let got: Vec<Result<(), String>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (self.others.0.iter_mut().enumerate())
+                .map(|(i, o)| {
+                    s.spawn(move || {
+                        select(o.gpu)?;
+                        made(o.lib, &o.step, at as *mut c_void, i + 1)?;
+                        o.sharing = Some(Sharing::of(o.lib)?);
+                        Ok(())
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(joined).collect()
+        });
+        got.into_iter().collect()
+    }
+
+    /// As [`Native::step_rounds`], with the devices adding up the sums of
+    /// the gradients themselves while they run the batches. In a round
+    /// after the first, the first device adds the sums of its batch to
+    /// those of the rounds before, so the sums are added in the order of
+    /// the batches. A device without a batch in a round gets the sums of
+    /// the others.
+    fn exchange_rounds(
+        &mut self,
+        k: u64,
+        batches: &[Inputs],
+        own: Sharing,
+    ) -> Result<(Vec<f64>, f64, Exchange), (usize, String)> {
+        let start = Instant::now();
+        let Native {
+            t,
+            step,
+            short,
+            update,
+            tokens,
+            seed,
+            others,
+            exchanged,
+            ..
+        } = self;
+        let (t, seed) = (*t, *seed);
+        let update = update
+            .as_mut()
+            .ok_or((0, "internal error: no update".into()))?;
+        let n = 1 + others.0.len();
+        let mut losses = Vec::with_capacity(batches.len());
+        for (r, round) in batches.chunks(n).enumerate() {
+            *exchanged += 1;
+            let id = *exchanged;
+            // Batch j(i) runs on device i, and an error of a device without
+            // a batch is the update's.
+            let j = |i: usize| if i < round.len() { r * n + i + 1 } else { 0 };
+            let micro = |i: usize| if i == 0 && r > 0 { 2 } else { 1 };
+            own.arm(step, id, round.len()).map_err(|e| (0, e))?;
+            for o in &others.0 {
+                let sharing = o.sharing.ok_or((0, "internal error: no exchange".into()))?;
+                sharing.arm(&o.step, id, round.len()).map_err(|e| (0, e))?;
+            }
+            let got: Vec<Result<Option<f64>, String>> = std::thread::scope(|s| {
+                let jobs: Vec<_> = (others.0.iter_mut().enumerate())
+                    .map(|(i, o)| {
+                        let (d, batch) = (i + 1, round.get(i + 1));
+                        s.spawn(move || {
+                            let ran = select(o.gpu).and_then(|()| {
+                                let (step, short) = (&mut o.step, &mut o.short);
+                                let tokens = &mut o.tokens;
+                                (batch
+                                    .map(|b| run_step(t, step, short, tokens, seed, k, j(d), 1, b)))
+                                .transpose()
+                            });
+                            // A device whose step failed or did not run ends
+                            // the round of every device.
+                            let ended = (o.sharing.map(|x| x.finish(&o.step))).transpose();
+                            ran.and_then(|loss| ended.map(|_| loss))
+                                .map_err(|e| on_device(d, e))
+                        })
+                    })
+                    .collect();
+                let ran = run_step(t, step, short, tokens, seed, k, j(0), micro(0), &round[0]);
+                let ended = own.finish(step);
+                let ran = ran.and_then(|loss| ended.map(|()| Some(loss)));
+                std::iter::once(ran)
+                    .chain(jobs.into_iter().map(joined))
+                    .collect()
+            });
+            // An error names the device that failed first.
+            let first = (got.iter().enumerate())
+                .filter_map(|(i, g)| Some((i, g.as_ref().err()?)))
+                .min_by_key(|(_, e)| e.ends_with(PEER_FAILED));
+            if let Some((i, e)) = first {
+                return Err((j(i), e.clone()));
+            }
+            losses.extend(got.into_iter().flatten().flatten());
+        }
+        let updated = Instant::now();
+        // The update reads the sums from the states and the number of
+        // batches from MICRO.
+        let micro = batches.len() as f32;
+        let update_on = move |u: &mut Model| {
+            u.set(&t.t, k as f32);
+            u.set(MICRO, micro);
+            u.run(&[])
+        };
+        let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (others.0.iter_mut())
+                .map(|o| {
+                    s.spawn(move || {
+                        select(o.gpu)?;
+                        update_on(&mut o.update)
+                    })
+                })
+                .collect();
+            let own = update_on(update);
+            std::iter::once(own)
+                .chain(jobs.into_iter().map(joined))
+                .collect()
+        });
+        let mut got = got.into_iter();
+        let loss = got
+            .next()
+            .expect("the first device updates")
+            .map_err(|e| (0, e))?;
+        for (i, other) in got.enumerate() {
+            other.map_err(|e| (0, on_device(i + 1, e)))?;
+        }
+        let time = Exchange {
+            compute: updated - start,
+            update: updated.elapsed(),
+            all: start.elapsed(),
+            on_devices: true,
+            ..Exchange::default()
+        };
+        Ok((losses, loss, time))
     }
 }
 
@@ -4511,6 +4778,7 @@ mod tests {
                 Device::Cuda,
                 false,
                 &models,
+                &[],
                 &GemmLib::Portable,
                 &none,
                 None,
@@ -4573,6 +4841,7 @@ mod tests {
                 Device::CudaEmulated,
                 false,
                 0,
+                &[],
                 models.into_iter(),
                 || {},
             );
@@ -4792,6 +5061,7 @@ mod tests {
                 sum: ms(sum),
                 update: ms(update),
                 all: ms(compute + copy + sum + update),
+                on_devices: false,
             };
             time.note(n, batches)
         };
