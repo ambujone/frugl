@@ -3,7 +3,7 @@ designs, for the check in crates/frugl-train/tests/families.rs.
 
     python designs_reference.py > designs_golden.json
 
-It needs no weights file: value i of a tensor is `value(name, i)` of
+The code of Nanbeige comes from its page on the Hub. No model needs a weights file: value i of a tensor is `value(name, i)` of
 qwen3_moe_reference.py. Needs torch and transformers.
 
 For each model the JSON holds its config.json, as the files on the Hub have it,
@@ -21,6 +21,7 @@ import json
 
 import torch
 import transformers
+from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 from qwen3_moe_reference import value
 
@@ -42,6 +43,8 @@ QWEN = {
     "rope_theta": 1000000.0,
     "vocab_size": V,
 }
+# The commit of Nanbeige/Nanbeige4.3-3B whose code is the reference.
+NANBEIGE = "1839e48bbb22c1991b1b7ff53122a26d981fc82d"
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
 
 # The name of a model, the class that computes it, its config.json and the
@@ -93,6 +96,33 @@ MODELS = {
             "vocab_size": V,
         },
         ["c_attn", "c_proj", "c_fc"],
+    ),
+    "nanbeige": (
+        "NanbeigeForCausalLM",
+        {
+            "architectures": ["NanbeigeForCausalLM"],
+            "attention_bias": False,
+            "attention_dropout": 0.0,
+            "head_dim": 16,
+            "hidden_act": "silu",
+            "hidden_size": 32,
+            "intermediate_size": 48,
+            "loop_loss_weights": [],
+            "max_position_embeddings": 64,
+            "model_type": "nanbeige",
+            "num_attention_heads": 4,
+            "num_hidden_layers": 2,
+            "num_key_value_heads": 2,
+            "num_loops": 2,
+            "pretraining_tp": 1,
+            "rms_norm_eps": 1e-05,
+            "rope_scaling": None,
+            "rope_theta": 120000000,
+            "skip_loop_final_norm": False,
+            "tie_word_embeddings": False,
+            "vocab_size": V,
+        },
+        LLAMA,
     ),
     "gemma4_12b": (
         "Gemma4UnifiedForConditionalGeneration",
@@ -174,7 +204,11 @@ class Lora(torch.nn.Module):
 
 
 def build(cls, config, dtype):
-    cls = getattr(transformers, cls)
+    if cls == "NanbeigeForCausalLM":
+        code = "Nanbeige/Nanbeige4.3-3B"
+        cls = get_class_from_dynamic_module(f"modeling_nanbeige.{cls}", code, revision=NANBEIGE)
+    else:
+        cls = getattr(transformers, cls)
     model = cls(cls.config_class(**copy.deepcopy(config))).to(dtype).eval()
     with torch.no_grad():
         # The scale of a layer of Gemma 4 is not a parameter.

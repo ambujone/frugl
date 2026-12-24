@@ -28,8 +28,8 @@ meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
 Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, google/gemma-3-270m-it,
 google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
-Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct and
-google/gemma-4-12B-it, in chat_golden_2.json.
+Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct,
+google/gemma-4-12B-it and Nanbeige/Nanbeige4.3-3B, in chat_golden_2.json.
 """
 
 import json
@@ -436,12 +436,14 @@ def main():
         qwen3 = "enable_thinking" in tok.chat_template and not gemma4
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
-        qwen3_5 = "<function=" in tok.chat_template
+        nanbeige = "BOSS" in tok.chat_template
+        qwen3_5 = "<function=" in tok.chat_template and not nanbeige
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
+        if qwen3 and not nanbeige:
             chats += TOOL_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES

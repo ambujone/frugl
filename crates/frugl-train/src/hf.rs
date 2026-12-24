@@ -8,7 +8,8 @@
 //! `Qwen3ForCausalLM`, which applies RMSNorm to each query and key head
 //! before RoPE, `Qwen3MoeForCausalLM`, whose layers have a mixture of
 //! experts for an MLP, and `Qwen2MoeForCausalLM`, whose mixtures also have a
-//! shared expert that every token goes through. Heads may be wider than the
+//! shared expert that every token goes through. `NanbeigeForCausalLM` runs
+//! its layers more than once with the same weights. Heads may be wider than the
 //! hidden size over the heads, as a config's `head_dim` says. RoPE may be
 //! scaled as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
@@ -284,16 +285,18 @@ enum Arch {
     Qwen3,
     Qwen3Moe,
     Qwen2Moe,
+    Nanbeige,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 6] = [
+    const ALL: [(&str, Arch); 7] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
         ("Qwen3ForCausalLM", Arch::Qwen3),
         ("Qwen3MoeForCausalLM", Arch::Qwen3Moe),
         ("Qwen2MoeForCausalLM", Arch::Qwen2Moe),
+        ("NanbeigeForCausalLM", Arch::Nanbeige),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -308,6 +311,7 @@ impl Arch {
             Arch::Qwen3 => "Qwen3",
             Arch::Qwen3Moe => "Qwen3Moe",
             Arch::Qwen2Moe => "Qwen2Moe",
+            Arch::Nanbeige => "Nanbeige",
         }
     }
 }
@@ -319,6 +323,9 @@ struct Config {
     vocab: u64,
     hidden: u64,
     layers: u64,
+    /// How many times a token goes through all layers and the last norm, with
+    /// the same weights: `num_loops` of a Nanbeige.
+    loops: u64,
     heads: u64,
     kv_heads: u64,
     /// Channels of a head: `head_dim`, or `hidden_size` over the heads.
@@ -576,7 +583,7 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     GPT2LMHeadModel, Gemma3ForCausalLM, \
+                     NanbeigeForCausalLM, GPT2LMHeadModel, Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
@@ -754,7 +761,7 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     not_quantized(j)?;
     let sliding = match arch {
-        Arch::Llama => false,
+        Arch::Llama | Arch::Nanbeige => false,
         Arch::Mistral => true,
         Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe => {
             let layer_types = match j.get("layer_types") {
@@ -775,11 +782,25 @@ fn read(j: &Json) -> Result<Config, String> {
     if eps <= 0.0 {
         return Err(refused("rms_norm_eps", "is not above 0"));
     }
+    let loops = match arch {
+        Arch::Nanbeige => {
+            // The model has one loop more than it has weights here.
+            if matches!(j.get("loop_loss_weights"), Some(w) if *w != Json::Arr(Vec::new())) {
+                return Err(refused("loop_loss_weights", "is not empty"));
+            }
+            if flag("skip_loop_final_norm")? {
+                return Err(refused("skip_loop_final_norm", "is true"));
+            }
+            count("num_loops")?
+        }
+        _ => 1,
+    };
     Ok(Config {
         arch,
         vocab,
         hidden,
         layers,
+        loops,
         heads,
         kv_heads,
         head,
@@ -937,6 +958,10 @@ fn program(c: &Config, o: &NewOptions) -> String {
             c.theta, r.factor
         ),
     };
+    let loops = match c.loops {
+        1 => String::new(),
+        n => format!(" that every token goes through {n} times"),
+    };
     let mut w = WeightFiles::new(o.sharded);
     if c.moe.is_some() {
         w.names = "A name with `{}` stands for one tensor per layer, and one \
@@ -950,7 +975,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
-         {} layers, {} channels, {heads}, RMSNorm{qk_norm}, {mlp}, {rope}, \
+         {} layers{loops}, {} channels, {heads}, RMSNorm{qk_norm}, {mlp}, {rope}, \
          {biases} and {lm_head}. {} params.{}",
         c.arch.hf_name(),
         c.layers,
@@ -987,6 +1012,12 @@ fn program(c: &Config, o: &NewOptions) -> String {
          const THETA = {:?};   // rope_theta\n",
         c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta
     );
+    if c.loops > 1 {
+        s += &format!(
+            "const LOOPS = {};   // num_loops: how many times a token goes through the layers\n",
+            c.loops
+        );
+    }
     if let Some(m) = c.moe {
         s += &m.consts();
     }
@@ -1228,6 +1259,23 @@ fn rope_freq() -> f32[R] {
     } else {
         "m.lm_head.T;"
     };
+    let layers = format!(
+        "  for l in 0..L {{
+    let h = rmsnorm(x, m.attn_norm[l]);
+{attention}
+    let h = rmsnorm(x, m.mlp_norm[l]);
+{mlp}
+  }}
+"
+    );
+    let (layers, x) = match c.loops {
+        1 => (layers, "rmsnorm(x, m.norm_w)"),
+        _ => {
+            let layers = layers.replace("\n  ", "\n    ");
+            let norm = "    x = rmsnorm(x, m.norm_w);\n  }\n";
+            (format!("  for loop in 0..LOOPS {{\n  {layers}{norm}"), "x")
+        }
+    };
     s += &format!(
         "
 fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
@@ -1235,13 +1283,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
   let ct = cos(angle);
   let st = sin(angle);
   var x = m.wte[idx];
-  for l in 0..L {{
-    let h = rmsnorm(x, m.attn_norm[l]);
-{attention}
-    let h = rmsnorm(x, m.mlp_norm[l]);
-{mlp}
-  }}
-  return rmsnorm(x, m.norm_w) @ {head}
+{layers}  return {x} @ {head}
 }}
 "
     );

@@ -211,6 +211,9 @@ fn model(config: &Json) -> Result<Model, String> {
     if super::muse_glimmer::is_muse_glimmer(config) {
         return Err(format!("the model is a Muse Glimmer. {supported}"));
     }
+    if super::gpt2::is_gpt2(config) {
+        return Err(format!("the model is GPT2LMHeadModel. {supported}"));
+    }
     let c = read(config)?;
     let kind = match c.arch {
         Arch::Llama => Kind::Llama { scaling: c.llama3 },
