@@ -1553,8 +1553,10 @@ impl Parser {
                     kind: ExprKind::Call(callee, args),
                 };
             } else if self.eat(".") {
-                // Half a line, such as `let y = x.`, ends before the next one.
-                if matches!(self.peek(), Tok::Ident(w) if RESERVED.contains(&w.as_str())) {
+                // Half a line, such as `let y = x.`, ends before the next one. A
+                // column may have the name of a word, as in `batch.state`.
+                let next = self.span().lo == self.last().hi;
+                if !next && matches!(self.peek(), Tok::Ident(w) if RESERVED.contains(&w.as_str())) {
                     return self.error("a name");
                 }
                 let name = self.ident()?;
