@@ -356,6 +356,12 @@ fn an_output_is_checked_before_a_run() {
         let run = frugl(&["train", &prog, "--sealed", &rules, option, &rules], "");
         assert!(stderr(run).contains(reads), "{option}");
     }
+    // The program names its reward script in a command.
+    let grpo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/grpo/grpo.frugl");
+    let grpo = d.write("grpo.frugl", &std::fs::read_to_string(grpo).unwrap());
+    let script = d.write("reward.py", "print()");
+    let run = frugl(&["train", &grpo, "--log", &script], "");
+    assert!(stderr(run).contains(reads));
     let dotted = d.path("./new.ck");
     let run = frugl(
         &[
