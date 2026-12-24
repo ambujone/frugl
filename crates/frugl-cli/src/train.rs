@@ -1055,6 +1055,11 @@ mod tests {
         for line in speed_lines(&[s(2), s(2)], (&[8, 8], "rows"), 1, s(9)) {
             assert!(line.ends_with(", 4 rows/s"), "{line}");
         }
+        // The warmup counts the steps that it skipped.
+        assert_eq!(
+            lines(&[o, s(2), s(4)], &[0, 100, 200], 1)[1],
+            "after 1 warmup steps: 2 steps in 6.000 s, 3000.000 ms/step, 50 tokens/s"
+        );
         assert_eq!(
             lines(&[o, o], &[0, 0], 1),
             ["2 steps in 0.00 s (9.00 s with evaluation), 2 skipped because every group tied"]
