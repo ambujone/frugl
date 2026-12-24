@@ -11,47 +11,15 @@ use frugl_train::{
 use std::path::PathBuf;
 use tools::have_cc;
 
+#[path = "common/chatml.rs"]
+mod chatml;
+use chatml::tokenizer_json;
+
 /// A fresh directory for one test.
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frugl-pairs-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-/// A byte-level `tokenizer.json` with a token for every byte and the added
-/// tokens of ChatML: 259 tokens.
-fn tokenizer_json() -> String {
-    let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
-    let mut next = 0x100;
-    let chars: Vec<char> = (0..=255u8)
-        .map(|b| match prints(b) {
-            true => b as char,
-            false => {
-                next += 1;
-                char::from_u32(next - 1).unwrap()
-            }
-        })
-        .collect();
-    let quote = |s: String| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    let vocab: Vec<String> = (chars.iter().enumerate())
-        .map(|(i, c)| format!("{}: {i}", quote(c.to_string())))
-        .collect();
-    let added: Vec<String> = (["<|endoftext|>", "<|im_start|>", "<|im_end|>"].iter())
-        .enumerate()
-        .map(|(i, t)| {
-            format!(
-                r#"{{"id": {}, "content": "{t}", "special": true}}"#,
-                256 + i
-            )
-        })
-        .collect();
-    format!(
-        r#"{{"added_tokens": [{}],
-           "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
-           "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
-        added.join(", "),
-        vocab.join(", ")
-    )
 }
 
 /// What `docs/guide.md` adds to a program of `frugl new --lora` for DPO:
@@ -135,7 +103,7 @@ fn trainer(name: &str, module: &frugl_front::Module, val: &str) -> Result<Traine
     let tr = Trainer::new(module, &dir, None);
     std::fs::remove_dir_all(&dir).unwrap();
     let mut tr = tr?;
-    tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json().as_bytes()).unwrap())?;
+    tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json(&[]).as_bytes()).unwrap())?;
     tr.set_template(&Template::ChatMl { system: None })?;
     Ok(tr)
 }
@@ -151,7 +119,7 @@ fn a_pair_takes_two_rows_in_order() {
     };
     assert!(c.paired && c.cut.is_empty() && c.dropped.is_empty());
     assert_eq!((c.conversations.len(), c.rows.len()), (6, 6));
-    let tk = Tokenizer::parse_json(tokenizer_json().as_bytes()).unwrap();
+    let tk = Tokenizer::parse_json(tokenizer_json(&[]).as_bytes()).unwrap();
     let template = Template::ChatMl { system: None };
     let text = |i: usize| {
         let (tokens, _) = template
