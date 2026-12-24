@@ -11,10 +11,11 @@ use crate::hub;
 use crate::tune::{self, BATCH_TOKENS, ROWS, bring_model, context_of, set_up};
 use frugl_train::json::Json;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The file with what a run trained, in its folder. The name makes `frugl
@@ -50,6 +51,9 @@ pub struct Run {
     pub log: Vec<Step>,
     /// What the user should know about the examples or the test.
     pub note: String,
+    /// Why the trained model is not saved yet, while the training waits
+    /// until it can be.
+    pub waits: Option<String>,
     /// What the training changed.
     pub compare: Option<Compare>,
     /// Whether the folder has a system.txt with the system message of the
@@ -181,6 +185,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         steps,
         log: Vec::new(),
         note: String::new(),
+        waits: None,
         compare: None,
         system: examples.system.is_some(),
         keep: false,
@@ -434,7 +439,6 @@ pub fn execute(
         .open(&path)
         .map_err(at)?;
     writeln!(output, "$ {name} {}", args.join(" ")).map_err(at)?;
-    let begin = output.metadata().map_err(at)?.len() as usize;
     let mut command = Command::new(program);
     // The output goes through pipes and not straight to the file: if this
     // process is killed they close, and the command ends when it prints
@@ -445,6 +449,8 @@ pub fn execute(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let text = errors.clone();
     let copies = app.run(|run| {
         if run.stop {
             return Err("stopped".to_string());
@@ -453,15 +459,17 @@ pub fn execute(
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         run.child = Some(child);
         let (mut a, mut b) = (output.try_clone().map_err(at)?, output);
-        Ok([
-            std::thread::spawn(move || std::io::copy(&mut out, &mut a)),
-            std::thread::spawn(move || std::io::copy(&mut err, &mut b)),
-        ])
+        Ok((
+            std::thread::spawn(move || copy(&mut out, &mut a, &Mutex::default())),
+            std::thread::spawn(move || copy(&mut err, &mut b, &text)),
+        ))
     })?;
     let status = loop {
         std::thread::sleep(Duration::from_millis(200));
         tick();
+        let waits = waits(&errors.lock().unwrap());
         let done = app.run(|run| {
+            run.waits = waits;
             let child = run.child.as_mut().expect("only this loop takes it");
             let done = child.try_wait().transpose();
             if done.is_some() {
@@ -474,16 +482,32 @@ pub fn execute(
             break s.map_err(|e| frugl_train::io_message(&e))?;
         }
     };
-    for c in copies {
-        let _ = c.join();
-    }
+    let _ = (copies.0.join(), copies.1.join());
+    app.run(|run| run.waits = None);
     tick();
     if status.success() {
         return Ok(());
     }
-    let text = std::fs::read(&path).map_err(at)?;
-    let text = String::from_utf8_lossy(&text[begin.min(text.len())..]);
+    let text = errors.lock().unwrap();
+    let text = String::from_utf8_lossy(&text);
     Err(error_of(&text).unwrap_or_else(|| format!("{name} {} ended early ({status})", args[0])))
+}
+
+/// Copies what a command prints to `file` and to `text`. It reads on when the
+/// disk is full, since a command ends if nobody reads its output.
+fn copy(from: &mut impl Read, file: &mut File, text: &Mutex<Vec<u8>>) {
+    let mut some = [0; 4096];
+    while let Ok(n @ 1..) = from.read(&mut some) {
+        let _ = file.write_all(&some[..n]);
+        text.lock().unwrap().extend(&some[..n]);
+    }
+}
+
+/// The line of `errors` that says why the trained model is not saved yet.
+fn waits(errors: &[u8]) -> Option<String> {
+    let errors = String::from_utf8_lossy(errors);
+    let line = (errors.lines()).find(|l| l.contains(crate::train::ONLY_IN_MEMORY))?;
+    Some(line.trim_start_matches("warning: ").to_string())
 }
 
 /// The error at the end of what a command printed.
@@ -612,6 +636,7 @@ mod tests {
             steps,
             log,
             note: String::new(),
+            waits: None,
             compare: None,
             system: false,
             keep: false,
