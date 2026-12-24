@@ -43,8 +43,9 @@ pub(crate) struct Update {
     pub scale: f64,
     /// Whether `w` is `[in, out]`: it becomes `w + scale * (b @ a).T`.
     pub turned: bool,
-    /// The `matmul` nodes of `x @ w.T`, `x @ a.T` and `(..) @ b.T`.
-    matmuls: [NodeId; 3],
+    /// The `matmul` nodes of `x @ w.T`, `x @ a.T` and `(..) @ b.T`, for each
+    /// `x` that the program updates this way.
+    matmuls: Vec<[NodeId; 3]>,
 }
 
 /// The LoRA updates of `g`, a forward graph: those of all of it, or if that
@@ -69,14 +70,23 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
     let mut uses = vec![0; g.nodes.len()];
     let args = nodes().flat_map(|(_, n)| &n.args);
     args.chain(roots).for_each(|n| uses[n.index()] += 1);
-    let mut found = Vec::new();
+    let mut found: Vec<Update> = Vec::new();
     for (_, n) in nodes() {
         if n.op != Op::Binary(BinaryOp::Add) {
             continue;
         }
         let [p, q] = [n.args[0], n.args[1]];
         if let Some(u) = update(g, &uses, p, q).or_else(|| update(g, &uses, q, p)) {
-            found.push(u);
+            // A model that runs its layers more than once has the same update
+            // for each time.
+            let same = |v: &&mut Update| {
+                let part = |u: &Update| (u.w, u.a, u.b, u.scale, u.turned);
+                part(v) == part(&u)
+            };
+            match found.iter_mut().find(same) {
+                Some(v) => v.matmuls.extend(u.matmuls),
+                None => found.push(u),
+            }
         }
     }
     if found.is_empty() {
@@ -110,7 +120,7 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
             let read = part(g, arg);
             let id = NodeId(id as u32);
             // Each matmul of an update reads its param second.
-            let own = |u: &Update, slot: usize| u.matmuls[slot] == id && k == 1;
+            let own = |u: &Update, slot: usize| k == 1 && u.matmuls.iter().any(|m| m[slot] == id);
             if adapter(p) {
                 let ok = found
                     .iter()
@@ -192,7 +202,7 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
         b: part(g, b)?,
         scale: s1 * s2,
         turned,
-        matmuls: [base, inner, outer],
+        matmuls: vec![[base, inner, outer]],
     })
 }
 
