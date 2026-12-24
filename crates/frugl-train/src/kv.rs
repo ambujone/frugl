@@ -95,6 +95,20 @@ pub struct Kv {
     pub recurrent: bool,
 }
 
+/// A state that holds a value at every position: how its bytes lie.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Cache {
+    /// The name of the state in the graphs.
+    pub name: String,
+    /// The blocks of positions that follow each other, such as one for
+    /// each head.
+    pub blocks: usize,
+    /// The positions of a block, the context.
+    pub positions: usize,
+    /// The bytes of the values at one position of a block.
+    pub bytes: usize,
+}
+
 /// The tokens that the short prefill reads at once: one tile of rows of
 /// the Metal backend's GEMM.
 pub const SHORT: usize = 64;
@@ -179,6 +193,27 @@ impl Kv {
             chunk,
             recurrent,
         })
+    }
+
+    /// The states of the graphs of one row that hold a value at every
+    /// position: those that a step writes at its position.
+    pub fn caches(&self) -> Vec<Cache> {
+        let cache = |u: &frugl_ir::Update| {
+            let (Persistent::State(s), Op::PutAlongAxis { axis }) =
+                (u.target, &self.step.node(u.value).op)
+            else {
+                return None;
+            };
+            let state = &self.step.states[s as usize];
+            let (before, after) = state.ty.shape.split_at(*axis);
+            Some(Cache {
+                name: state.name.clone(),
+                blocks: before.iter().product(),
+                positions: after[0],
+                bytes: after[1..].iter().product::<usize>() * state.ty.dtype.size(),
+            })
+        };
+        self.step.updates.iter().filter_map(cache).collect()
     }
 
     /// The calls of a prefill of `w` tokens that read the tokens from
