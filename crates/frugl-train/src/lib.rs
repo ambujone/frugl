@@ -532,7 +532,7 @@ pub fn followed(path: &Path) -> std::io::Result<PathBuf> {
 /// `torch.save` does. That takes seconds for a large model, and a crash
 /// then loses no file that was there. A device or a pipe, such as
 /// /dev/null, takes the bytes itself.
-pub(crate) fn write_file(
+pub fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
