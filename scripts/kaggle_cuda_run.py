@@ -22,6 +22,12 @@ and STAGES, the checks to run:
     8gb     the same of Qwen3-8B at 4x512 in q4, with a budget that leaves
             1 GiB of a GPU with 8 GB for CUDA itself. It prints the GPU
             memory in use.
+    host    a rank-16 LoRA of Qwen3-8B in q4 with a budget of 6.5 GiB, as for
+            a card with 8 GB: first the memory in use at 1x2048 tokens, where
+            frozen weights wait in host memory, then the tests of that and
+            the time of a step at 1x512 with all weights on the GPU and with
+            most of them in host memory. It reads no weights and ends within
+            27 minutes of the start of the kernel.
     devices `--devices 2` against one GPU with `accumulate 2`: the tests of
             frugl-train/tests/devices.rs, the checkpoints of tiny with and
             without the CUDA toolkit, and the bits and the time of a step of
@@ -155,6 +161,45 @@ def driver_only():
         env |= {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
         run = "-- --test-threads=1 --nocapture"
         stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
+
+
+def lora_times(model, batch, context, options, within=""):
+    """Times a step of a rank-16 LoRA and returns what that prints. `within`
+    goes in front of the command."""
+    name = f"{model}-{batch}x{context}"
+    program = f"/tmp/qwen3-{name}.frugl"
+    shape = f"--batch {batch} --context {context}"
+    if not os.path.exists(program):
+        sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16 {shape}")
+    # What others hold on the GPU is missing for the step.
+    sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
+    sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
+    log = f"{program}.log"
+    cmd = f"set -o pipefail; {within}{TIMES} {program} {options} 2>&1 | tee {log}"
+    stage(f"lora {name} {options}", f"bash -c '{cmd}'")
+    with open(log) as f:
+        return f.read()
+
+
+def host():
+    """Checks steps with frozen weights in host memory. Kaggle stops the
+    kernel after 30 minutes, so each command gets the time that is left."""
+
+    def left():
+        return f"timeout {max(1, int(START + 27 * 60 - time.time()))} "
+
+    out = lora_times("8B", 1, 2048, "--weights q4 --budget 6656 --steps 1 --top 5", left())
+    # A card with 8 GB has about 7.2 GiB free.
+    used = re.search(r"with (\d+) MiB of GPU memory in use", out)
+    ok = used is not None and int(used[1]) <= 7372
+    print(f"RESULT host memory: {'ok' if ok else 'FAILED'}", flush=True)
+    if not ok:
+        failed.append("host memory")
+    env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
+    test = "cargo test --release -q -p frugl-train --test cuda weights_in_host_memory"
+    stage("host test", f"{left()}{test} -- --test-threads=1 --nocapture", env)
+    for budget in ["", "--budget 3072 "]:
+        lora_times("8B", 1, 512, f"--weights q4 {budget}--steps 2 --top 20", left())
 
 
 def output(cmd, env=None, code=0):
@@ -434,29 +479,18 @@ def main():
         stage("torch 124m", "python bench/torch_gpt.py --device cuda --config gpt2-4x64 --steps 12 --warmup 2 --eval-every 10")
     if "driver" in stages:
         driver_only()
-    if "lora" in stages or "8gb" in stages:
+    if {"lora", "8gb", "host"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_times")
-        runs = []
-        if "lora" in stages:
-            runs += [
-                ("0.6B", "4", "128", "--weights f16 --steps 20"),
-                ("0.6B", "4", "128", "--weights q4 --steps 20"),
-                ("0.6B", "2", "2048", "--weights f16 --steps 4 --budget 11000"),
-                ("8B", "4", "128", "--weights q4 --steps 4"),
-            ]
-        if "8gb" in stages:
-            runs.append(("8B", "4", "512", "--weights q4 --steps 2 --budget 7168"))
-        for model, batch, context, options in runs:
-            name = f"{model}-{batch}x{context}"
-            program = f"/tmp/qwen3-{name}.frugl"
-            shape = f"--batch {batch} --context {context}"
-            if not os.path.exists(program):
-                sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16 {shape}")
-            # What others hold on the GPU is missing for the step.
-            sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
-            sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
-            stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
+    if "host" in stages:
+        host()
+    if "lora" in stages:
+        lora_times("0.6B", 4, 128, "--weights f16 --steps 20")
+        lora_times("0.6B", 4, 128, "--weights q4 --steps 20")
+        lora_times("0.6B", 2, 2048, "--weights f16 --steps 4 --budget 11000")
+        lora_times("8B", 4, 128, "--weights q4 --steps 4")
+    if "8gb" in stages:
+        lora_times("8B", 4, 512, "--weights q4 --steps 2 --budget 7168")
     if {"devices", "free", "q14b"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
     if "free" in stages:
