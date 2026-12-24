@@ -5154,7 +5154,8 @@ params and LoRA work as on one GPU. A run that goes on from a checkpoint
 with `--load` takes as many batches a step as it is given, so give it the
 same `--devices` to keep the bits of a run that never stopped. To go on with
 one GPU leave out `--devices 2` and write `accumulate 2;` in the train block,
-or twice the number that is there. The budget
+or twice the number that is there. After a run that was split over two GPUs,
+which the end of this section describes, leave the train block as it is. The budget
 and the GPU memory that `frugl train` prints hold for each GPU. A program
 with a `reward` clause trains on one GPU.
 
@@ -5164,8 +5165,8 @@ them and the update. If one GPU would take less, the line says so and
 names the `accumulate` that gives one GPU the same steps.
 
 A model that is too large for one GPU trains on two. If the step does not fit
-in the budget on one GPU, or without a budget in the memory that is free,
-`--devices 2` does one of two things:
+in the budget on one GPU, or in the memory that is free, `--devices 2` does one
+of two things:
 
 - Each GPU trains a copy of the step and
   [frozen weights wait in host memory](memory-planning.md#frozen-weights-in-host-memory).
@@ -5175,18 +5176,23 @@ in the budget on one GPU, or without a budget in the memory that is free,
 
 frugl takes the one that trains more rows a second and prints which and why
 before the run. Two copies hold the weights in the memory of the computer
-twice, so if they need more than 3/4 of it frugl splits the layers. A run with
-`--sample` or `--prompt` takes the copies, since a split writes no text.
+twice, so if they need more than 3/4 of it frugl splits the layers. It also
+splits them if the weights that can wait are too few, as in a model whose
+weights all train. A split writes no text, so leave out `--sample` and
+`--prompt`, or frugl takes the copies if they fit and stops with an error if
+they do not.
 
 The two take different steps. Each step of the copies takes two times the
 batches of the program's `accumulate` clause and a split takes those of the
 program. `frugl train` prints a command that goes on with a run that ended
-early. It names the budget, so that the run goes on with the same choice.
+early. If the memory that is free made the choice, the command names it as the
+budget, so that the run goes on with the same choice. Give the same `--budget`
+if you write the command yourself.
 
-Without `--budget` or a `budget` clause both GPUs get the same: what is
-free on the one that has less free, minus what CUDA needs for itself. What the
-other has free on top stays unused. `frugl plan` prints the same without a GPU
-if you give it a budget:
+Both GPUs get the same budget. It is at most what is free on the one that has
+less free, minus what CUDA needs for itself. What the other has free on top
+stays unused. `frugl plan` prints the same without a GPU if you give it a
+budget:
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 8 --weights q4 --batch 1 --context 1024 -o moe.frugl
@@ -5195,7 +5201,8 @@ frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0
 ```
 
 The two copies of this step take 32.19 GiB of host memory. On a computer with
-less than 42.92 GiB, such as a Kaggle notebook, frugl splits the layers:
+less than 42.92 GiB, such as a Kaggle notebook, `frugl train` splits the
+layers and `frugl plan` prints that split below the copies:
 13.71 GiB on GPU 0 with layers 0 to 24 and 13.71 GiB on GPU 1 with layers 25
 to 47, with what CUDA keeps for itself. A split trains to the bit as one GPU
 does, with the same losses and the same checkpoint, which loads on one GPU or
@@ -5206,11 +5213,12 @@ other values in fewer bits than one GPU does. A split ignores
 layers, `for l in 0..L`. Write text from the checkpoint with `frugl sample`
 after the run.
 
-Two runs on two T4 cards with 16 GB each show the memory. LoRA on Qwen3-14B with
-`--budget 9GiB` took 9,283 MiB on one card and 9,255 MiB on the other. On one
+Two splits on two T4 cards with 16 GB each show the memory. LoRA on Qwen3-14B
+with 9 GiB on each took 9,283 MiB on one card and 9,255 MiB on the other. On one
 card it took 13,937 MiB with the same losses and the same checkpoint.
-Qwen3-30B-A3B in q4 with LoRA of rank 8 on the attention and every expert, one
-row of 1,024 tokens and `--budget 13.5GiB` does not fit on one of them:
+Qwen3-30B-A3B in q4 with LoRA of rank 8 on the attention and every expert, which
+trains more weights than the program above, took this with one row of 1,024
+tokens and `--budget 13.5GiB`:
 
 | | Layers | Planned | Used |
 |---|---|---|---|
