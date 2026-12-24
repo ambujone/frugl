@@ -446,6 +446,67 @@ fn an_older_model_is_not_the_progress_of_a_run() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A run that waits for room at its end goes away with `kill`, with its
+/// terminal and with the program that reads its errors.
+#[test]
+fn a_wait_for_room_can_end() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = folder("wait");
+    let args = train(
+        "tiny.frugl",
+        "1000000",
+        &["--save", "a.ck", "--log", "a.log"],
+    );
+    let trains = |c: &mut Command| {
+        let _ = std::fs::remove_file(dir.join("a.log"));
+        let mut child = c.spawn().unwrap();
+        while std::fs::read(dir.join("a.log")).map_or(0, |l| l.len()) == 0 {
+            assert!(child.try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
+    };
+    // The end of a process that has to end soon.
+    let end = |mut child: Child| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(end) = child.try_wait().unwrap() {
+                return end;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                child.kill().unwrap();
+                panic!("the run still waits");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for sig in [SIGTERM, SIGHUP] {
+        let mut child = trains(&mut on_a_full_disk(&dir, &args));
+        let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+        send(&child, sig);
+        let line = err.find(|l| l.as_ref().unwrap().contains("only in memory now"));
+        let kill = format!(" or `kill {}` gives it up", child.id());
+        assert!(line.unwrap().unwrap().ends_with(&kill));
+        send(&child, sig);
+        assert_eq!(end(child).signal(), Some(sig));
+    }
+    // Nobody reads the errors, from before the end or from the wait on.
+    for waits in [false, true] {
+        let mut child = trains(&mut on_a_full_disk(&dir, &args));
+        let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+        if waits {
+            send(&child, SIGTERM);
+            assert!(err.any(|l| l.unwrap().contains("only in memory now")));
+        }
+        drop(err);
+        send(&child, if waits { 0 } else { SIGTERM });
+        assert_eq!(end(child).code(), Some(1));
+        let out = text(&frugl(&dir, &["status", "a.ck"]).stderr);
+        assert!(out.starts_with("error: a.ck: "), "{out}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run that saves through a symbolic link keeps the older model that the
 /// link leads to and cleans up next to that file.
 #[test]

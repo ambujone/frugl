@@ -700,7 +700,8 @@ impl Save<'_> {
 
     /// Saves the model of a run that ended, `early` or not, with `write`. This
     /// is the only copy of its last steps, so if that fails it waits until the
-    /// file can be written. `failed` is why the run ended, if it had to.
+    /// file can be written or somebody gives it up. `failed` is why the run
+    /// ended, if it had to.
     fn at_end(
         &self,
         early: bool,
@@ -718,17 +719,23 @@ impl Save<'_> {
             // Another error than one of the file does not go away and a pipe
             // that nobody reads stays so.
             let device = self.path.metadata().is_ok_and(|m| !m.is_file());
-            if device || !e.starts_with(&self.path.display().to_string()) {
+            let file = e.starts_with(&self.path.display().to_string());
+            if device || !file || interrupt::unseen() {
                 return Err(match failed {
                     Some(_) => format!("{why}The steps before are lost: {e}"),
                     None => e,
                 });
             }
             if !std::mem::replace(&mut told, true) {
+                interrupt::end_on_kill();
+                let kill = match cfg!(unix) {
+                    true => format!(" or `kill {}`", std::process::id()),
+                    false => String::new(),
+                };
                 interrupt::tell(&format!(
                     "{why}warning: {e}. The trained model is only in memory now. frugl tries to save \
                      it every 10 seconds, so make room on the disk or make the folder writable. \
-                     Ctrl-C twice gives it up"
+                     Ctrl-C twice{kill} gives it up"
                 ));
             }
             std::thread::sleep(Duration::from_secs(10));

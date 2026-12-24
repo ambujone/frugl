@@ -2,10 +2,20 @@
 //! learned: the first one ends the run after its step and a second Ctrl-C ends
 //! the process. So does the end of the program that reads the output.
 
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set for the commands of `frugl app`, which shows an error only once the
+/// command has ended.
+pub const APP: &str = "FRUGL_APP";
 
 /// Whether the run was told to end since [`catch`].
 static PRESSED: AtomicBool = AtomicBool::new(false);
+
+/// The signals, each as a bit, that the process was started to ignore.
+#[cfg(unix)]
+static IGNORED: AtomicI32 = AtomicI32::new(0);
 
 /// Prints a line to the standard error.
 pub fn tell(line: &str) {
@@ -22,8 +32,34 @@ pub fn printed(result: std::io::Result<()>) {
     }
 }
 
+/// Whether nobody can end a wait or see that there is one: `frugl app`
+/// started this process or the program that read its errors has ended.
+pub fn unseen() -> bool {
+    std::env::var_os(APP).is_some() || unread()
+}
+
+/// Whether the standard error is a pipe that nobody reads any more.
+#[cfg(unix)]
+fn unread() -> bool {
+    let mut error = sys::PollFd {
+        fd: 2,
+        // macOS says nothing of a pipe if this is 0.
+        events: sys::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `poll` is the C library's and gets one entry.
+    unsafe { sys::poll(&mut error, 1, 0) };
+    error.revents & (sys::POLLERR | sys::POLLHUP) != 0
+}
+
+#[cfg(windows)]
+fn unread() -> bool {
+    false
+}
+
 #[cfg(unix)]
 mod sys {
+    use super::{IGNORED, Ordering, PRESSED};
     pub const SIGHUP: i32 = 1;
     pub const SIGINT: i32 = 2;
     pub const SIGPIPE: i32 = 13;
@@ -32,7 +68,22 @@ mod sys {
     pub const ENDS: [i32; 3] = [SIGHUP, SIGINT, SIGTERM];
     pub const SIG_DFL: usize = 0;
     pub const SIG_IGN: usize = 1;
+    pub const POLLOUT: i16 = 4;
+    pub const POLLERR: i16 = 8;
+    pub const POLLHUP: i16 = 16;
+    #[repr(C)]
+    pub struct PollFd {
+        pub fd: i32,
+        pub events: i16,
+        pub revents: i16,
+    }
+    /// The type of the number of entries.
+    #[cfg(target_os = "linux")]
+    pub type Entries = std::ffi::c_ulong;
+    #[cfg(not(target_os = "linux"))]
+    pub type Entries = std::ffi::c_uint;
     unsafe extern "C" {
+        pub fn poll(files: *mut PollFd, n: Entries, wait: i32) -> i32;
         pub fn signal(sig: i32, handler: usize) -> usize;
         pub fn write(fd: i32, text: *const std::ffi::c_void, n: usize) -> isize;
     }
@@ -46,6 +97,10 @@ mod sys {
             unsafe {
                 if signal(sig, handler) == SIG_IGN {
                     signal(sig, SIG_IGN);
+                    // After a first one they are ignored as well.
+                    if !PRESSED.load(Ordering::Relaxed) {
+                        IGNORED.fetch_or(1 << sig, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -78,6 +133,23 @@ pub fn catch() -> &'static AtomicBool {
     unsafe { signal(SIGPIPE, SIG_IGN) };
     &PRESSED
 }
+
+/// The run is over and waits until it can save, so from now on `kill` and a
+/// closed terminal end the process. After the first one it ignored them.
+#[cfg(unix)]
+pub fn end_on_kill() {
+    use sys::*;
+    let ignored = IGNORED.load(Ordering::Relaxed);
+    for sig in [SIGHUP, SIGTERM] {
+        if ignored & 1 << sig == 0 {
+            // SAFETY: `signal` is the C library's.
+            unsafe { signal(sig, SIG_DFL) };
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn end_on_kill() {}
 
 /// The model is saved, so from now on Ctrl-C and the others end the process
 /// as they end any other program. After a first one a second may be on its way.

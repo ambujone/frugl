@@ -441,6 +441,7 @@ pub fn execute(
     // its next line.
     command
         .args(args)
+        .env(crate::interrupt::APP, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
