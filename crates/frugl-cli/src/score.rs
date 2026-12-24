@@ -298,6 +298,7 @@ struct Progress {
 
 impl Progress {
     fn new(what: &'static str, of: usize) -> Progress {
+        eprintln!("asking {what} {of} questions");
         Progress { what, done: 0, of }
     }
 
@@ -1015,7 +1016,15 @@ fn score_text(
         files.train.display()
     );
     let better = trained < pairs * (1.0 - BETTER) && untrained.is_none_or(|u| trained < u);
+    let worse = untrained.is_some_and(|u| trained > u);
     s += &match better {
+        // More steps on the same text would make it even worse.
+        false if worse => format!(
+            "It is worse than before training. That happens when it learns a short text by \
+             heart. To make it better add more text to {} or train for fewer steps with --steps \
+             and score it again.\n",
+            files.train.display()
+        ),
         true => format!(
             "It learned more than which letter follows which: its loss is {:.4} lower. Read what \
              it writes before you say how good it is.\n",
