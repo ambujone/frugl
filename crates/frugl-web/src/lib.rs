@@ -12,6 +12,7 @@ pub mod abi;
 use frugl_ir::{DType, Graph, TensorType};
 use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Target;
+use frugl_train::json::quote;
 use frugl_train::{Log, Lora, SamplePlan, Sampling, Session, Trainer, Weights};
 use std::borrow::Cow;
 
@@ -133,7 +134,7 @@ impl Plans {
         let mut j = format!(
             r#"{{"budget":{},"layers":{layers},"allow":{},"#,
             budget.map_or("null".into(), |b| b.to_string()),
-            string(&if allow == Allow::default() {
+            quote(&if allow == Allow::default() {
                 String::new()
             } else {
                 allow.line()
@@ -162,9 +163,9 @@ impl Plans {
                         };
                         Some(format!(
                             r#"{{"allow":{},"fits":{fits},"total":{},"recompute":{}}}"#,
-                            string(&add.line()),
+                            quote(&add.line()),
                             f.total_bytes(),
-                            string(&f.recompute.to_string())
+                            quote(&f.recompute.to_string())
                         ))
                     })
                     .collect();
@@ -175,7 +176,7 @@ impl Plans {
                 ));
             }
         }
-        j.push_str(&format!(r#""report":{}}}"#, string(&report)));
+        j.push_str(&format!(r#""report":{}}}"#, quote(&report)));
         Ok(j)
     }
 
@@ -270,8 +271,8 @@ impl Generation {
             persistent - r.params_bytes - r.states_bytes,
             total - persistent,
             p.context,
-            p.no_kv.as_deref().map_or("null".into(), string),
-            string(&report),
+            p.no_kv.as_deref().map_or("null".into(), quote),
+            quote(&report),
         ))
     }
 }
@@ -297,28 +298,12 @@ fn fit_json(f: &Fit) -> String {
         f.flops,
         f.base_flops,
         f.recomputed,
-        string(&f.recompute.to_string()),
+        quote(&f.recompute.to_string()),
         groups(&f.recompute.cheap),
         groups(&f.recompute.all),
         f.lowered.as_ref().map_or(0, |l| l.values),
         f.quantized.as_ref().map_or(0, |q| q.states.len()),
     )
-}
-
-/// `s` as a JSON string.
-fn string(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 impl Web {
