@@ -1565,11 +1565,14 @@ fn two_gpus_train_or_the_run_says_why_not() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
-    // Whether the run worked and all that it printed.
+    // Whether the run worked and all that it printed. A run on one GPU has
+    // little more than the smallest budget.
     let train = |devices: &str, cache: &Path, fake: &str| {
+        let budget = if devices == "1" { "640KiB" } else { "64MiB" };
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["train", tiny, "--steps", "4", "--sample", "0"])
-            .args(["--backend", "cuda", "--devices", devices])
+            .args(["--backend", "cuda", "--budget", budget])
+            .args(["--devices", devices])
             .env("PATH", path_with(&bin))
             .env("LD_LIBRARY_PATH", &dir)
             .env("HOME", &dir)
@@ -1583,6 +1586,10 @@ fn two_gpus_train_or_the_run_says_why_not() {
     let cache = dir.join("cache");
     let (one, text) = train("1", &cache, "FAKE_NEWER");
     assert!(one, "{text}");
+    // All that it took of the GPU is in its budget.
+    let took = text.split(" on the wrong GPU, ").nth(1);
+    let took = took.and_then(|t| t.split(' ').next()?.parse::<u64>().ok());
+    assert!(took.is_some_and(|n| n <= 640 << 10), "{text}");
     assert!(
         text.contains(" and 0 kernels, 0 calls on the wrong GPU"),
         "{text}"

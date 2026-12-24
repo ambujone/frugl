@@ -2,7 +2,8 @@
  * for a computer without a GPU. There are two GPUs. Kernels and GEMMs do
  * nothing. Each GPU has its own range of addresses, so a call on memory of
  * another GPU than the thread's is counted, and the end of the process
- * prints the count with the kernels that each GPU started. */
+ * prints the count with the kernels that each GPU started and the memory that
+ * was ever taken of GPU 0. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +32,9 @@ static int on(ptr p)
 __attribute__((destructor)) static void report(void)
 {
     if (started[0])
-        fprintf(stderr, "driver: %ld and %ld kernels, %ld calls on the wrong GPU\n", started[0],
-                started[1], wrong);
+        fprintf(stderr,
+                "driver: %ld and %ld kernels, %ld calls on the wrong GPU, %zu bytes on GPU 0\n",
+                started[0], started[1], wrong, taken[0]);
 }
 
 int cuInit(unsigned flags)
