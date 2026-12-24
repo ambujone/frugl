@@ -5168,21 +5168,41 @@ in the budget on one GPU, or without a budget in the memory that is free,
 `--devices 2` puts the first layers on GPU 0 and the others on GPU 1. frugl
 picks the layer where it cuts so that both fit, recomputes on each GPU only
 what that GPU needs and prints the layers and the memory of each before the
-run. `frugl plan` prints the same without a GPU:
+run. Without `--budget` or a `budget` clause both GPUs get the same: what is
+free on the one that has less free, minus what CUDA needs for itself. What the
+other has free on top stays unused. `frugl plan` prints the same without a GPU.
+It does not know what is free, so it splits only with a budget:
 
 ```
-frugl new Qwen/Qwen3-30B-A3B --lora 8 --lora-targets all --weights q4 \
-  --batch 1 --context 1024 -o moe.frugl
+frugl new Qwen/Qwen3-30B-A3B --lora 8 --weights q4 --batch 1 --context 1024 -o moe.frugl
 frugl plan moe.frugl --backend cuda --devices 2 --budget 13.5GiB
 frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0
 ```
 
-The plan is 13.94 GiB on GPU 0 with layers 0 to 23 and 13.96 GiB on GPU 1
-with layers 24 to 47, with what CUDA keeps for itself. A split takes the
+The plan is 13.71 GiB on GPU 0 with layers 0 to 24 and 13.71 GiB on GPU 1
+with layers 25 to 47, with what CUDA keeps for itself. A split takes the
 batches of the program's own `accumulate` and trains to the bit as one GPU
 does, with the same losses and the same checkpoint, which loads on one GPU or
-on two. The model needs a loop over its layers, `for l in 0..L`. Write text
-from the checkpoint with `frugl sample` after the run.
+on two. The losses can differ in their last digits with
+`allow store bf16 for activations` or `--matmul f16`, since a split may store
+other values in fewer bits than one GPU does. A split ignores
+`allow store int8 for optimizer` and says so. The model needs a loop over its
+layers, `for l in 0..L`. Write text from the checkpoint with `frugl sample`
+after the run.
+
+Two runs on two T4 cards with 16 GB each show the memory. LoRA on Qwen3-14B with
+`--budget 9GiB` took 9,283 MiB on one card and 9,255 MiB on the other. On one
+card it took 13,937 MiB with the same losses and the same checkpoint.
+Qwen3-30B-A3B in q4 with LoRA of rank 8 on the attention and every expert, one
+row of 1,024 tokens and `--budget 13.5GiB` does not fit on one of them:
+
+| | Layers | Planned | Used |
+|---|---|---|---|
+| GPU 0 | 0 to 23 | 14,275 MiB | 13,887 MiB |
+| GPU 1 | 24 to 47 | 14,295 MiB | 13,909 MiB |
+
+A step took 7.99 s, over 18 steps after 2 to warm up. That run shows the memory
+and the time and not what the model learns.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs

@@ -7,7 +7,9 @@
 //! Each card is a device with its own arena and runs on its own thread. A
 //! step calls [`Wire::pass`] where a value crosses: the thread that gives a
 //! value leaves a copy and the one that takes it waits for it. No value
-//! differs from that of one card, so neither does the run or its checkpoint.
+//! differs from that of one card, so neither does the run or its checkpoint,
+//! unless values are stored in bf16 or matmuls read f16: which values those
+//! are depends on the plan of each card.
 
 use super::*;
 use frugl_autodiff::{Cards, Held, cut, split_params};
@@ -63,7 +65,8 @@ impl Trainer {
 
     /// Splits the step by layers over two cards with `budget` bytes on each,
     /// for a run that writes no text. Call it in place of
-    /// [`Trainer::fit_for`]. The run has the bits of one card.
+    /// [`Trainer::fit_for`]. The run has the bits of one card, except as the
+    /// module says.
     pub fn split_for(&mut self, budget: Option<u64>, target: Target) -> Result<[Fit; 2], String> {
         self.write_no_text();
         let layers = self.layers();
