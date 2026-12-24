@@ -1012,6 +1012,7 @@ says so when given the other's file.
 
 Ctrl-C during a run with `--save` ends it after the step it is in and
 saves what it learned until then. Press it again to quit without saving.
+On macOS and Linux `kill` and a closed terminal do the same as Ctrl-C.
 
 A name that ends in `.safetensors` saves only the params that trained,
 without the optimizer state. [Save only what trained](#save-only-what-trained)
