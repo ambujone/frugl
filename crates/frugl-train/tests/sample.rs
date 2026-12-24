@@ -1825,10 +1825,20 @@ fn conversations_take_turns_in_c_with_the_bits_of_one_alone() {
     let sampler = t
         .build_sampler(&COptions::default(), Device::Cpu, Weights::F32, || {})
         .unwrap();
-    let draw = Draw {
+    // With the logits each token is a step of its own. Without them the
+    // model that feeds itself writes the reply.
+    let sampled = Draw {
         logits: true,
         ..Draw::new(0.8, 6)
     };
+    for draw in [sampled, Draw::new(0.0, 6), Draw::new(0.8, 6)] {
+        take_turns(&t, &sampler, &draw);
+    }
+}
+
+/// Runs two conversations in turns and alone with `draw`, as the test above
+/// says.
+fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw) {
     // The tokens that follow the first prompt of a conversation in each
     // round, and what each round got: its reply, the bits of the logits it
     // was drawn from and the tokens that the cache held.
@@ -1838,7 +1848,7 @@ fn conversations_take_turns_in_c_with_the_bits_of_one_alone() {
         [&[1, 2, 3, 4, 5][..], &[9; 100]].concat(),
     ];
     let run = |order: &[usize], room: usize| -> Vec<Vec<Round>> {
-        t.with_sampler(&sampler, loud(&t), 0, |m, _| {
+        t.with_sampler(sampler, loud(t), 0, |m, _| {
             let mut c = t.context(Device::Cpu).with_room(room);
             let mut prompts = talks.clone();
             let mut got = vec![Vec::new(); talks.len()];
@@ -1847,8 +1857,8 @@ fn conversations_take_turns_in_c_with_the_bits_of_one_alone() {
                     let cached = c.turn(m, &prompts[k], Vec::new())?;
                     let mut bits = Vec::new();
                     let mut rng = Rng(5 + k as u64);
-                    c.generate(m, true, &draw, &[], &mut rng, &mut |_, row| {
-                        bits.extend(row.unwrap().iter().map(|v| v.to_bits()));
+                    c.generate(m, true, draw, &[], &mut rng, &mut |_, row| {
+                        bits.extend(row.into_iter().flatten().map(|v| v.to_bits()));
                         true
                     })?;
                     let reply = c.tokens()[prompts[k].len()..].to_vec();
