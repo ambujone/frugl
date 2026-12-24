@@ -7203,5 +7203,18 @@ train mean {
     assert!(e.contains("the program reads `columns`"), "{e}");
     let e = fails(&["score", &prog, "--load", &ck]);
     assert!(e.contains("Its score is the `val`"), "{e}");
+
+    // The params go to another program without the table.
+    std::fs::remove_file(path("train.safetensors")).unwrap();
+    std::fs::remove_file(path("val.safetensors")).unwrap();
+    let out = frugl(&[
+        "export",
+        &prog,
+        "--load",
+        &ck,
+        "-o",
+        &path("out.safetensors"),
+    ]);
+    assert!(out.status.success(), "{out:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
