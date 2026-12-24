@@ -1,0 +1,66 @@
+// Multi-token prediction: a module joins the last hidden state with the
+// embedding of the next token and guesses the token after it, with one more
+// layer and the shared head. From the DeepSeek-V3 paper, equations 21 to 25.
+const V = 32;  const C = 32;  const H = 64;  const B = 8;  const T = 32;  const L = 2;
+const NH = 4;  const HD = C / NH;  const R = HD / 2;  const LAMBDA = 0.3;
+
+model Mtp {
+  param wte:     f32[V, C]            = normal(0.02) from "wte";
+  param ln1:     f32[L + 1, C]        = ones         from "blocks.{}.ln1";
+  param ln2:     f32[L + 1, C]        = ones         from "blocks.{}.ln2";
+  param qkv_w:   f32[L + 1, 3 * C, C] = normal(0.02) from "blocks.{}.qkv";
+  param o_w:     f32[L + 1, C, C]     = normal(0.02) from "blocks.{}.o";
+  param gate_w:  f32[L + 1, H, C]     = normal(0.02) from "blocks.{}.gate";
+  param up_w:    f32[L + 1, H, C]     = normal(0.02) from "blocks.{}.up";
+  param down_w:  f32[L + 1, C, H]     = normal(0.02) from "blocks.{}.down";
+  param h_norm:  f32[C]               = ones         from "mtp_h_norm";
+  param e_norm:  f32[C]               = ones         from "mtp_e_norm";
+  param join_w:  f32[C, 2 * C]        = normal(0.02) from "mtp_proj";
+  param norm_w:  f32[C]               = ones         from "norm";
+  param head:    f32[V, C]            = normal(0.02) from "head";
+}
+
+fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6) * w;
+}
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+fn rope(x: f32[B, NH, T, HD], ct: f32[T, R], st: f32[T, R]) -> f32[B, NH, T, HD] {
+  return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);
+}
+
+fn block(m: Mtp, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let qkv = (rms(x, m.ln1[l]) @ m.qkv_w[l].T).reshape(B, T, 3, NH, HD).permute(2, 0, 3, 1, 4);
+  let q = rope(qkv[0], cos(angle), sin(angle));
+  let k = rope(qkv[1], cos(angle), sin(angle));
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HD))), -1);
+  let x = x + (p @ qkv[2]).permute(0, 2, 1, 3).reshape(B, T, C) @ m.o_w[l].T;
+  let h = rms(x, m.ln2[l]);
+  return x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+}
+
+fn trunk(m: Mtp, idx: i32[B, T]) -> f32[B, T, C] {
+  var x = m.wte[idx];
+  for l in 0..L { x = block(m, x, l); }
+  return x;
+}
+
+fn forward(m: Mtp, idx: i32[B, T]) -> f32[B, T, V] {
+  return rms(trunk(m, idx), m.norm_w) @ m.head.T;
+}
+
+fn mtp_loss(m: Mtp, idx: i32[B, T], tgt: i32[B, T]) -> f32 {
+  let h = trunk(m, idx);
+  let main = mean(cross_entropy(rms(h, m.norm_w) @ m.head.T, tgt));
+  let x = concat(rms(h, m.h_norm), rms(m.wte[tgt], m.e_norm), axis = -1) @ m.join_w.T;
+  let ahead = rms(block(m, x, L), m.norm_w) @ m.head.T;
+  return main + LAMBDA * mean(cross_entropy(ahead[:, :T - 1], tgt[:, 1:]));
+}
+
+train t {
+  model     Mtp;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mtp_loss(model, batch.idx, batch.tgt);
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}

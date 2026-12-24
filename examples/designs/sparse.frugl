@@ -1,0 +1,92 @@
+// DeepSeek Sparse Attention: a small indexer scores the earlier tokens and each
+// query reads only the TOPK best in latent attention (MLA). As transformers'
+// DeepseekV32ForCausalLM, from the DeepSeek-V3.2 paper.
+const V = 32;  const C = 32;  const H = 64;  const B = 8;  const T = 32;  const L = 2;
+const NH = 4;  const QR = 16;  const KV = 16;  const NOPE = 8;  const ROPE = 4;  const R = ROPE / 2;
+const HQ = NOPE + ROPE;  const HV = 8;
+const IH = 4;  const ID = 8;  const TOPK = 3;
+
+model DeepSeek {
+  param wte:     f32[V, C]                    = normal(0.02) from "model.embed_tokens.weight";
+  param ln1:     f32[L, C]                    = ones         from "model.layers.{}.input_layernorm.weight";
+  param ln2:     f32[L, C]                    = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param qa_w:    f32[L, QR, C]                = normal(0.02) from "model.layers.{}.self_attn.q_a_proj.weight";
+  param qa_norm: f32[L, QR]                   = ones         from "model.layers.{}.self_attn.q_a_layernorm.weight";
+  param qb_w:    f32[L, NH * HQ, QR]          = normal(0.02) from "model.layers.{}.self_attn.q_b_proj.weight";
+  param kva_w:   f32[L, KV + ROPE, C]         = normal(0.02) from "model.layers.{}.self_attn.kv_a_proj_with_mqa.weight";
+  param kv_norm: f32[L, KV]                   = ones         from "model.layers.{}.self_attn.kv_a_layernorm.weight";
+  param kvb_w:   f32[L, NH * (NOPE + HV), KV] = normal(0.02) from "model.layers.{}.self_attn.kv_b_proj.weight";
+  param o_w:     f32[L, C, NH * HV]           = normal(0.02) from "model.layers.{}.self_attn.o_proj.weight";
+  param iq_w:    f32[L, IH * ID, QR]          = normal(0.02) from "model.layers.{}.self_attn.indexer.wq_b.weight";
+  param ik_w:    f32[L, ID, C]                = normal(0.02) from "model.layers.{}.self_attn.indexer.wk.weight";
+  param ik_norm: f32[L, ID]                   = ones         from "model.layers.{}.self_attn.indexer.k_norm.weight";
+  param ik_bias: f32[L, ID]                   = zeros        from "model.layers.{}.self_attn.indexer.k_norm.bias";
+  param iw_w:    f32[L, IH, C]                = normal(0.02) from "model.layers.{}.self_attn.indexer.weights_proj.weight";
+  param gate_w:  f32[L, H, C]                 = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
+  param up_w:    f32[L, H, C]                 = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param down_w:  f32[L, C, H]                 = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
+  param norm_w:  f32[C]                       = ones         from "model.norm.weight";
+  param head:    f32[V, C]                    = normal(0.02) from "lm_head.weight";
+}
+
+fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6) * w;
+}
+fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
+  let c = x - mean(x, -1, keep);
+  return c * rsqrt(mean(c * c, -1, keep) + 1e-6) * w + b;
+}
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+
+fn rope_pairs[N](x: f32[B, N, T, ROPE], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, ROPE] {
+  let p = x.reshape(B, N, T, R, 2);
+  return concat(p[:, :, :, :, 0] * ct - p[:, :, :, :, 1] * st, p[:, :, :, :, 1] * ct + p[:, :, :, :, 0] * st, axis = -1);
+}
+fn rope_halves[N](x: f32[B, N, T, ROPE], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, ROPE] {
+  return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);
+}
+
+fn chosen(m: DeepSeek, x: f32[B, T, C], qr: f32[B, T, QR], l: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, T] {
+  let q = (qr @ m.iq_w[l].T).reshape(B, T, IH, ID).permute(0, 2, 1, 3);
+  let q = concat(rope_halves(q[:, :, :, :ROPE], ct, st), q[:, :, :, ROPE:], axis = -1);
+  let k = layernorm(x @ m.ik_w[l].T, m.ik_norm[l], m.ik_bias[l]).reshape(B, 1, T, ID);
+  let k = concat(rope_halves(k[:, :, :, :ROPE], ct, st), k[:, :, :, ROPE:], axis = -1);
+  let w = (x @ m.iw_w[l].T * (1.0 / sqrt(IH))).permute(0, 2, 1).reshape(B, IH, T, 1);
+  let s = causal_mask(sum(w * max(q @ k.T * (1.0 / sqrt(ID)), 0.0), 1));
+  let picked = sum((topk(s, TOPK).indices.reshape(B, T, TOPK, 1) == arange(T) as i32) as f32, 2);
+  return picked * (arange(T).reshape(1, T) <= arange(T).reshape(T, 1)) as f32;
+}
+
+fn mla(m: DeepSeek, x: f32[B, T, C], l: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let qr = rms(x @ m.qa_w[l].T, m.qa_norm[l]);
+  let q = (qr @ m.qb_w[l].T).reshape(B, T, NH, HQ).permute(0, 2, 1, 3);
+  let ckv = x @ m.kva_w[l].T;
+  let kv = (rms(ckv[:, :, :KV], m.kv_norm[l]) @ m.kvb_w[l].T).reshape(B, T, NH, NOPE + HV).permute(0, 2, 1, 3);
+  let kr = rope_pairs(ckv[:, :, KV:].reshape(B, 1, T, ROPE), ct, st);
+  let q = concat(q[:, :, :, :NOPE], rope_pairs(q[:, :, :, NOPE:], ct, st), axis = -1);
+  let raw = q[:, :, :, :NOPE] @ kv[:, :, :, :NOPE].T + q[:, :, :, NOPE:] @ kr.T;
+  let s = where(chosen(m, x, qr, l, ct, st).reshape(B, 1, T, T) > 0.0, raw * (1.0 / sqrt(HQ)), -1e30);
+  let y = softmax(s, -1) @ kv[:, :, :, NOPE:];
+  return y.permute(0, 2, 1, 3).reshape(B, T, NH * HV) @ m.o_w[l].T;
+}
+
+fn forward(m: DeepSeek, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    x = x + mla(m, rms(x, m.ln1[l]), l, ct, st);
+    let h = rms(x, m.ln2[l]);
+    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+  }
+  return rms(x, m.norm_w) @ m.head.T;
+}
+
+train t {
+  model     DeepSeek;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}

@@ -1,0 +1,81 @@
+// gpt-oss: layers alternate a sliding window and the full context, each head
+// adds a learned bias to the softmax and a mixture of experts picks 2 of 4.
+// As transformers' GptOssForCausalLM, from the gpt-oss model card.
+const V = 32;  const C = 32;  const B = 8;  const T = 32;  const L = 2;
+const NH = 4;  const NKV = 2;  const G = NH / NKV;  const HD = 8;  const R = HD / 2;  const WIN = 3;
+const E = 4;  const TOPK = 2;  const H = 16;  const LIMIT = 7.0;  const ALPHA = 1.702;
+
+model Oss {
+  param wte:    f32[V, C]           = normal(0.02) from "model.embed_tokens.weight";
+  param ln1:    f32[L, C]           = ones         from "model.layers.{}.input_layernorm.weight";
+  param ln2:    f32[L, C]           = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param q_w:    f32[L, NH * HD, C]  = normal(0.02) from "model.layers.{}.self_attn.q_proj.weight";
+  param q_b:    f32[L, NH * HD]     = zeros        from "model.layers.{}.self_attn.q_proj.bias";
+  param k_w:    f32[L, NKV * HD, C] = normal(0.02) from "model.layers.{}.self_attn.k_proj.weight";
+  param k_b:    f32[L, NKV * HD]    = zeros        from "model.layers.{}.self_attn.k_proj.bias";
+  param v_w:    f32[L, NKV * HD, C] = normal(0.02) from "model.layers.{}.self_attn.v_proj.weight";
+  param v_b:    f32[L, NKV * HD]    = zeros        from "model.layers.{}.self_attn.v_proj.bias";
+  param o_w:    f32[L, C, NH * HD]  = normal(0.02) from "model.layers.{}.self_attn.o_proj.weight";
+  param o_b:    f32[L, C]           = zeros        from "model.layers.{}.self_attn.o_proj.bias";
+  param sinks:  f32[L, NH]          = zeros        from "model.layers.{}.self_attn.sinks";
+  param rt_w:   f32[L, E, C]        = normal(0.02) from "model.layers.{}.mlp.router.weight";
+  param rt_b:   f32[L, E]           = zeros        from "model.layers.{}.mlp.router.bias";
+  param gu_w:   f32[L, E, C, 2 * H] = normal(0.02) from "model.layers.{}.mlp.experts.gate_up_proj";
+  param gu_b:   f32[L, E, 2 * H]    = zeros        from "model.layers.{}.mlp.experts.gate_up_proj_bias";
+  param dn_w:   f32[L, E, H, C]     = normal(0.02) from "model.layers.{}.mlp.experts.down_proj";
+  param dn_b:   f32[L, E, C]        = zeros        from "model.layers.{}.mlp.experts.down_proj_bias";
+  param norm_w: f32[C]              = ones         from "model.norm.weight";
+  param head:   f32[V, C]           = normal(0.02) from "lm_head.weight";
+}
+
+fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(-x)); }
+
+fn rope[N](x: f32[B, N, T, HD], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, HD] {
+  return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);
+}
+
+fn attn(m: Oss, x: f32[B, T, C], l: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = rope((x @ m.q_w[l].T + m.q_b[l]).reshape(B, T, NH, HD).permute(0, 2, 1, 3), ct, st);
+  let k = rope((x @ m.k_w[l].T + m.k_b[l]).reshape(B, T, NKV, HD).permute(0, 2, 1, 3), ct, st);
+  let v = (x @ m.v_w[l].T + m.v_b[l]).reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  var s = q.reshape(B, NKV, G, T, HD) @ k.reshape(B, NKV, 1, T, HD).T * (1.0 / sqrt(HD));
+  if l % 2 == 0 { s = causal_mask(s, window = WIN); } else { s = causal_mask(s); }
+  let sink = m.sinks[l].reshape(1, NKV, G, 1, 1) * ones(B, NKV, G, T, 1);
+  let p = softmax(concat(s, sink, axis = -1), -1)[:, :, :, :, :T];
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, NH * HD) @ m.o_w[l].T + m.o_b[l];
+}
+
+fn experts(m: Oss, h: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let s = h @ m.rt_w[l].T + m.rt_b[l];
+  let idx = topk(s, TOPK).indices;
+  let w = softmax(topk(s, TOPK).values, -1);
+  let gu = (h.reshape(B, T, 1, 1, C) @ m.gu_w[l][idx] + m.gu_b[l][idx].reshape(B, T, TOPK, 1, 2 * H)).reshape(B, T, TOPK, H, 2);
+  let gate = min(gu[:, :, :, :, 0], LIMIT);
+  let up = max(min(gu[:, :, :, :, 1], LIMIT), -LIMIT);
+  let y = ((up + 1.0) * gate * sigmoid(gate * ALPHA)).reshape(B, T, TOPK, 1, H) @ m.dn_w[l][idx];
+  let y = y.reshape(B, T, TOPK, C) + m.dn_b[l][idx];
+  return sum(y * w.reshape(B, T, TOPK, 1), 2);
+}
+
+fn forward(m: Oss, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    x = x + attn(m, rms(x, m.ln1[l]), l, ct, st);
+    x = x + experts(m, rms(x, m.ln2[l]), l);
+  }
+  return rms(x, m.norm_w) @ m.head.T;
+}
+
+train t {
+  model     Oss;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}
