@@ -639,8 +639,9 @@ function fitAdd() {
 
 const shapeKey = (s) => `${s.model} ${s.batch}x${s.context}${s.lora ? ` lora ${s.lora} ${s.targets}` : ""}`;
 
-// The options of `frugl new` that add the LoRA of q, if any.
-const loraFlags = (q) => (q.lora ? ` --lora ${q.lora}${q.targets === "all" ? "" : ` --lora-targets ${q.targets}`}` : "");
+// The options of `frugl new` that add the LoRA of q, if any. They name the
+// targets, as the default for a mixture of experts is not all layers.
+const loraFlags = (q) => (q.lora ? ` --lora ${q.lora} --lora-targets ${q.targets}` : "");
 const loraOn = (q) => (q.targets === "all" ? "all linear layers" : q.targets.replace(",", " and "));
 
 function gib(n) {
