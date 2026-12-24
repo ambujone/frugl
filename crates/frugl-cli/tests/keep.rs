@@ -6,9 +6,21 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::time::Duration;
 use tools::have_cc;
+
+const SIGHUP: i32 = 1;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn signal(sig: i32, handler: usize) -> usize;
+}
 
 /// A new folder with the tiny example and its data.
 fn folder(name: &str) -> PathBuf {
@@ -34,6 +46,17 @@ fn breaks(dir: &Path, name: &str, at: u32) {
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
     c.args(args).current_dir(dir);
+    // The tests may run in the background of a script, which ignores Ctrl-C.
+    // SAFETY: `signal` may be called between fork and exec and 0 is its
+    // default handler.
+    unsafe {
+        c.pre_exec(|| {
+            for sig in [SIGHUP, SIGINT, SIGTERM] {
+                signal(sig, 0);
+            }
+            Ok(())
+        });
+    }
     c
 }
 
@@ -63,6 +86,28 @@ fn bad(dir: &Path, args: &[&str]) -> String {
     let out = frugl(dir, args);
     assert!(!out.status.success(), "{args:?}: {out:?}");
     text(&out.stderr)
+}
+
+/// Starts a run and waits until it prints a line with `sign`. The rest of
+/// what it prints comes from the reader.
+fn start(dir: &Path, args: &[&str], sign: &str) -> (Child, BufReader<ChildStdout>) {
+    let mut c = command(dir, args);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains(sign) {
+        line.clear();
+        if out.read_line(&mut line).unwrap() == 0 {
+            panic!("{:?}", child.wait_with_output());
+        }
+    }
+    (child, out)
+}
+
+fn send(child: &Child, sig: i32) {
+    // SAFETY: the child was not waited for, so its number is its own.
+    unsafe { kill(child.id() as i32, sig) };
 }
 
 /// The number after `label` in `text`.
@@ -143,5 +188,38 @@ fn a_wrong_place_is_refused_at_once() {
     good(&dir, &run("pipe"));
     assert!(reader.join().unwrap() == std::fs::read(dir.join("a.ck")).unwrap());
     assert!(!pipe.metadata().unwrap().is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `kill`, a closed terminal and the end of the program that reads the output
+/// do not lose what a run learned.
+#[test]
+fn a_run_saves_when_it_is_told_to_end() {
+    let dir = folder("told");
+    let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+    for sig in [SIGTERM, SIGHUP] {
+        let (child, mut out) = start(&dir, &args, "   1  ");
+        send(&child, sig);
+        // The shell and the system each send one when a terminal closes and
+        // `timeout` sends two.
+        std::thread::sleep(Duration::from_millis(1));
+        send(&child, sig);
+        let mut rest = String::new();
+        out.read_to_string(&mut rest).unwrap();
+        let ended = child.wait_with_output().unwrap();
+        assert!(ended.status.success(), "{sig}: {ended:?}");
+        let step = number(&rest, "saved step ").to_string();
+        good(&dir, &train("tiny.frugl", &step, &["--save", "whole.ck"]));
+        let read = |name| std::fs::read(dir.join(name)).unwrap();
+        assert!(read("a.ck") == read("whole.ck"));
+        std::fs::remove_file(dir.join("a.ck")).unwrap();
+    }
+    // The run sees that nobody reads its output at the next line it prints.
+    let args = train("tiny.frugl", "400", &["--save", "a.ck"]);
+    let (mut child, out) = start(&dir, &args, "   1  ");
+    drop(out);
+    drop(child.stderr.take());
+    assert!(child.wait().unwrap().success());
+    good(&dir, &train("tiny.frugl", "1", &["--load", "a.ck"]));
     std::fs::remove_dir_all(&dir).unwrap();
 }

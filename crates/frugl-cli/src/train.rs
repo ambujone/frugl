@@ -15,6 +15,15 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Prints a line of a training run. The run goes on if that fails, as when
+/// the disk with its output is full for a while.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        interrupt::printed(writeln!(std::io::stdout(), $($text)*));
+    }};
+}
+
 pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
@@ -343,7 +352,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         status::checked(done, done + steps);
         train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
         status::done(Some(&again));
-        println!("{again}");
+        say!("{again}");
         if let (Some(seal), Some(c)) = (&seal, &compute) {
             // A run that ended early has no score.
             let val = match report.last_val.get() {
@@ -360,7 +369,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 Some(Backend::Interp) | None => "interp-f64".to_string(),
                 Some(b) => format!("{b:?}").to_lowercase(),
             } + &seal::rounding(args);
-            println!("{}", seal.result(src, c, &backend, val)?);
+            say!("{}", seal.result(src, c, &backend, val)?);
         }
         Ok(())
     })
@@ -551,7 +560,7 @@ impl Report<'_> {
             time.as_secs_f64()
         );
         if let Err(e) = file.write_all(line.as_bytes()) {
-            eprintln!("note: --log: {}", frugl_train::io_message(&e));
+            interrupt::tell(&format!("note: --log: {}", frugl_train::io_message(&e)));
         }
     }
 }
@@ -573,15 +582,6 @@ enum Engine<'a> {
     F64,
     /// The C, Metal or CUDA backend.
     Native(&'a Common<'a>),
-}
-
-/// Prints a line of a training run. The run goes on if that fails, as when
-/// the disk with its output is full for a while.
-macro_rules! say {
-    ($($text:tt)*) => {{
-        use std::io::Write;
-        let _ = writeln!(std::io::stdout(), $($text)*);
-    }};
 }
 
 /// Trains, from the params `from` or the checkpoint `resume` if one is given,
@@ -844,6 +844,7 @@ fn train_with(
             if let Some(save) = &save {
                 saved(run.save_as(&save.saves, save.path, last), &run.failed)?;
                 status::saved();
+                interrupt::release();
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| run.sample(s))
@@ -860,6 +861,7 @@ fn train_with(
                     &run.failed,
                 )?;
                 status::saved();
+                interrupt::release();
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| t.sample(&run.env, s))
@@ -876,6 +878,7 @@ fn train_with(
                     &run.failed,
                 )?;
                 status::saved();
+                interrupt::release();
             }
             let text = (sample(last) && run.failed.is_none())
                 .then(|| t.sample(&run.env, s))
