@@ -4,6 +4,7 @@ input x: f32[4,6]
 
 %x = input(x) : f32[4,6]
 %s = slice(%x, start=[1,2], end=[3,5]) : f32[2,3]
+%ss = slice(%s, start=[1,0], end=[2,2]) : f32[1,2]
 %p = pad(%s, start=[1,1]) : f32[4,5] loc("views/pad")
 %t = permute(%x, perm=[1,0]) : f32[6,4]
 %r = reshape(%t) : f32[3,8]
@@ -27,3 +28,4 @@ output pc = %pc
 output x = %x
 output t = %t
 output s = %s
+output ss = %ss
