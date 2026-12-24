@@ -8,22 +8,25 @@
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
 use frugl_ir::text;
-use frugl_plan::{plan_for, update_in_place};
-use frugl_sched::{Target, schedule_for};
+use frugl_plan::{plan_for, prepare_waiting, update_in_place};
+use frugl_sched::{KernelProgram, Layout, Target, schedule_for};
 use std::path::Path;
 
 /// The files emitted for the graph `src`.
 fn files(name: &str, src: &str) -> Vec<(String, String)> {
     let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     update_in_place(&mut p);
-    let layout = plan_for(&p, Target::Cuda).layout;
+    emitted(name, &p, &plan_for(&p, Target::Cuda).layout)
+}
+
+fn emitted(name: &str, p: &KernelProgram, layout: &Layout) -> Vec<(String, String)> {
     let opts = Options {
         name: name.into(),
         emit_main: false,
         driver_scalars: Vec::new(),
         split: None,
     };
-    emit(&p, &layout, &opts).unwrap().files
+    emit(p, layout, &opts).unwrap().files
 }
 
 /// Checks the `.cu` file emitted for the graph `src`, from the line of its
@@ -68,6 +71,25 @@ fn short_state_source_is_unchanged() {
     golden("short_state", include_str!("graphs/short_state.fgir"));
 }
 
+/// A step that reads two layers of a frozen weight in host memory and trains
+/// another param.
+fn waiting() -> (KernelProgram, Layout) {
+    let src = "param w: bf16[2,64,64] = zeros\nparam t: f32[64] = zeros\ninput x: f32[32,64]\n\
+               %w = param(w) : bf16[2,64,64]\n%t = param(t) : f32[64]\n%x = input(x) : f32[32,64]\n\
+               %a = slice(%w, start=[0,0,0], end=[1,64,64]) : bf16[1,64,64]\n\
+               %a0 = reshape(%a) : bf16[64,64]\n%a1 = cast(%a0) : f32[64,64]\n\
+               %b = slice(%w, start=[1,0,0], end=[2,64,64]) : bf16[1,64,64]\n\
+               %b0 = reshape(%b) : bf16[64,64]\n%b1 = cast(%b0) : f32[64,64]\n\
+               %y = matmul(%x, %a1) : f32[32,64]\n%z = matmul(%y, %a1) : f32[32,64]\n\
+               %u = matmul(%z, %b1) : f32[32,64]\n%v = matmul(%u, %b1) : f32[32,64]\n\
+               %s = add(%t, %t) : f32[64]\n\
+               output v = %v\nupdate t = %s\n";
+    let g = text::parse(src).unwrap();
+    let names = ["w", "t"].map(String::from);
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names).unwrap();
+    (p, plan.layout)
+}
+
 /// `cc` compiles the host code without a file of the CUDA toolkit, and the
 /// functions that `frugl train` looks up have their names in C. Without
 /// a C++ compiler the test passes with a note, unless
@@ -92,33 +114,86 @@ fn host_code_compiles_without_the_cuda_toolkit() {
         );
         return eprintln!("skipped: `{}` compiles no C++", frugl_codegen_c::CC);
     }
-    for (file, text) in files("small", include_str!("graphs/small_kernels.fgir")) {
-        std::fs::write(dir.join(file), text).unwrap();
+    let small = files("small", include_str!("graphs/small_kernels.fgir"));
+    let (p, layout) = waiting();
+    // Only the step with weights in host memory has code about them.
+    let headers = |files: &[(String, String)]| -> String {
+        let headers = files.iter().filter(|f| f.0.ends_with(".h"));
+        headers.map(|f| &*f.1).collect()
+    };
+    let small_headers = headers(&small);
+    for word in ["frugl_cuda_pin", "host memory:", "Always:"] {
+        assert!(!small_headers.contains(word), "{word}");
     }
-    let out = std::process::Command::new(frugl_codegen_c::CC)
-        .current_dir(&dir)
-        .args(frugl_codegen_cuda::host_half("small").split(' '))
-        .output()
-        .unwrap();
-    let object = std::fs::read(dir.join("small.cu.o"));
+    assert!(headers(&emitted("host", &p, &layout)).contains("frugl_cuda_pin("));
+    let mut errors = String::new();
+    for (name, files) in [("small", small), ("host", emitted("host", &p, &layout))] {
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let out = std::process::Command::new(frugl_codegen_c::CC)
+            .current_dir(&dir)
+            .args(frugl_codegen_cuda::host_half(name).split(' '))
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            errors += &String::from_utf8_lossy(&out.stderr);
+            continue;
+        }
+        let object = std::fs::read(dir.join(format!("{name}.cu.o"))).unwrap();
+        for f in [
+            "arena_bytes",
+            "create_uninit",
+            "step_v",
+            "error",
+            "persistent_data",
+            "persistent_read",
+            "output",
+            "reserve",
+            "release",
+            "device",
+        ] {
+            let symbol = format!("\0{name}_{f}\0");
+            if !object.windows(symbol.len()).any(|w| w == symbol.as_bytes()) {
+                errors += &format!("{name}_{f} has no C name\n");
+            }
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    let object = object.unwrap();
-    for f in [
-        "arena_bytes",
-        "create_uninit",
-        "step_v",
-        "error",
-        "persistent_data",
-        "persistent_read",
-        "output",
-        "reserve",
-        "release",
-        "device",
-    ] {
-        let name = format!("\0small_{f}\0");
-        let found = object.windows(name.len()).any(|w| w == name.as_bytes());
-        assert!(found, "small_{f} has no C name");
+    assert!(errors.is_empty(), "{errors}");
+}
+
+/// A frozen weight of two layers waits in host memory. One copy brings each
+/// layer to the GPU for the two matmuls that read it, just before the first,
+/// and the GPU holds no more than the memory in front of the weight. The
+/// param that the step trains stays there.
+#[test]
+fn weights_in_host_memory_come_one_layer_at_a_time() {
+    let (p, layout) = waiting();
+    let host: Vec<&str> = p.host.iter().map(|&b| &*p.buffer(b).name).collect();
+    assert_eq!(host, ["w"]);
+    let layer = 2 * 64 * 64;
+    assert_eq!(layout.host_bytes, 2 * layer);
+    let files = emitted("host", &p, &layout);
+    let source = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    let on_gpu = frugl_codegen_c::arena_bytes(&p, &layout) - 2 * layer;
+    assert!(source.contains(&format!("frugl_cuda_begin(H_, {on_gpu}, ")));
+    assert!(source.contains(&format!("    if (bytes > {on_gpu})\n")));
+    let step = &source[source.find("frugl_cuda_begin(H_, ").unwrap()..];
+    let calls: Vec<&str> = (step.lines().map(str::trim))
+        .filter_map(|l| match l {
+            l if l.contains("frugl_cuda_upload(") && l.contains("H_ +") => Some("fetch"),
+            l if l.contains("frugl_cuda_gemm") => Some("gemm"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        ["fetch", "gemm", "gemm", "fetch", "gemm", "gemm"],
+        "{step}"
+    );
+    for at in [on_gpu, on_gpu + layer] {
+        let copy = format!("H_ + {at}, {layer});");
+        assert_eq!(step.matches(&copy).count(), 1, "{step}");
     }
 }
