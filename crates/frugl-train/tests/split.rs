@@ -11,7 +11,7 @@ mod tools;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer,
+    COptions, Checkpoint, Device, Keep, Log, Lora, NewOptions, Run, RunOptions, Saves, Trainer,
     Tune, Weights, hf_program,
 };
 use std::path::{Path, PathBuf};
@@ -351,5 +351,77 @@ fn a_split_keeps_its_weights_on_the_cards() {
             Err(e) => assert!(e.to_string().contains("does not fit"), "{e}"),
             Ok(_) => panic!("1 byte fits"),
         }
+    }
+}
+
+/// A split run that saves on its way writes the checkpoint of one card at
+/// that step, and two cards and one go on from it to the end of the whole run.
+#[test]
+fn a_split_run_saves_on_its_way() {
+    if !cc() {
+        return;
+    }
+    let dir = frugl_codegen_c::new_temp_dir("split-way").unwrap();
+    let path = dir.join("run.ckpt");
+    for device in [Device::Cpu, Device::CudaEmulated] {
+        let trainer = |cards| match cards {
+            2 => split(lora(Weights::Q4), None, device),
+            _ => lora(Weights::Q4),
+        };
+        // The whole run on `cards` and its first save.
+        let saving = |cards| {
+            let first = std::cell::OnceCell::new();
+            let keep = Keep {
+                path: &path,
+                saves: &Saves::All,
+                every: std::time::Duration::ZERO,
+                before: &|| Ok(()),
+                told: &|step, saved| {
+                    saved.unwrap();
+                    first.get_or_init(|| (step, std::fs::read(&path).unwrap()));
+                },
+            };
+            let o = RunOptions {
+                keep: Some(keep),
+                ..RunOptions::new(4, 2)
+            };
+            let run = train(&trainer(cards), device, &o);
+            (run, first.into_inner().unwrap())
+        };
+        let (one, (at, file)) = saving(1);
+        let (two, saved) = saving(2);
+        same("saves on the way", &one, &two);
+        assert_eq!(at, 1);
+        assert!(saved == (at, file), "the first saves differ");
+        std::fs::write(&path, &saved.1).unwrap();
+        for cards in [1, 2] {
+            let rest = RunOptions {
+                resume: Some(Checkpoint::read(&path).unwrap()),
+                ..RunOptions::new(3, 2)
+            };
+            let rest = train(&trainer(cards), device, &rest);
+            assert_eq!(rest.0[..], two.0[1..], "on {cards}");
+            assert_eq!(rest.1.env.params, two.1.env.params, "on {cards}");
+            assert_eq!(rest.1.env.states, two.1.env.states, "on {cards}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A split run says that its params are NaN, which are then never saved.
+#[test]
+fn a_split_run_tells_that_its_params_are_nan() {
+    if !cc() {
+        return;
+    }
+    let update = "p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);";
+    let nan = format!("{update}\n    p = p + 0.0 / (3.0 - t);");
+    let t = split(tiny(&[(update, &nan)]), None, Device::CudaEmulated);
+    let c = t
+        .build_native(&portable(), Device::CudaEmulated, || {})
+        .unwrap();
+    for (steps, broken) in [(2, false), (3, true)] {
+        let mut run = t.train_c(&c, RunOptions::new(steps, 5), |_| {}).unwrap();
+        assert_eq!(run.is_broken(), broken, "after {steps} steps");
     }
 }
