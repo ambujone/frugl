@@ -342,6 +342,7 @@ typedef struct {
 
 struct frugl_cuda_exchange;
 static int frugl_cuda_gather(frugl_cuda_model *m, int failed);
+static int frugl_cuda_settle(frugl_cuda_model *m, int host);
 static void frugl_cuda_unshare(frugl_cuda_model *m);
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
@@ -1221,6 +1222,7 @@ static inline frugl_cuda_model *frugl_cuda_arena(uint8_t *H, size_t bytes)
         FRUGL_CUDA_SLOT(H) = m;
     }
     m->err = FRUGL_OK;
+    frugl_cuda_settle(m, 0);
     if (bytes > m->bytes) {
         uint8_t *dev = frugl_cuda_alloc(bytes);
         if (dev && m->dev)
@@ -1339,6 +1341,7 @@ static inline void *frugl_cuda_persistent(uint8_t *H, size_t at, size_t bytes, i
         return H + at;
     if (frugl_cuda_find(&m->on_dev, at) >= 0) {
         m->err = FRUGL_OK;
+        frugl_cuda_settle(m, 1);
         frugl_cuda_download(m, H + at, at, bytes);
         if (m->err != FRUGL_OK)
             return NULL;
@@ -1551,6 +1554,7 @@ static inline void frugl_cuda_release(uint8_t *H)
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
     if (!m)
         return;
+    frugl_cuda_settle(m, 1);
 #if defined(FRUGL_CUDA_EMULATE)
     free(m->reports);
 #else
@@ -1584,15 +1588,18 @@ static inline void frugl_cuda_release(uint8_t *H)
  * device's pinned host memory, on a stream of its own that waits for the
  * step's kernels so far. Once every device has sent all its sums,
  * frugl_cuda_gather adds the pieces of the others to each sum on another
- * stream, which waits for each piece to be in host memory, and the step's
- * later kernels wait for the adds. The kernel that adds reads the host
- * memory directly, so the exchange takes no memory on the device.
+ * stream, which waits for each piece to be in host memory. The step ends
+ * without waiting for the adds, so the host sees when its kernels are done.
+ * The kernels of the next model on the device and the host wait for the
+ * adds (see frugl_cuda_settle). The kernel that adds reads the host memory
+ * directly, so the exchange takes no memory on the device.
  *
  * The host code of each device runs on a thread of its own. Before a
  * round the caller arms each device's exchange with frugl_cuda_round. A
  * device that runs no batch in the round, and one whose step did not run,
- * then calls frugl_cuda_gather itself. If one device fails, every device's
- * step of the round fails.
+ * then calls frugl_cuda_gather itself. After the round every device waits
+ * for its adds with frugl_cuda_settle. If one device fails, every
+ * device's step of the round fails.
  *
  * Emulated on the CPU, the copies and adds go into a queue. A device that
  * waits for its adds runs the ops of every device that can run, one at a
@@ -1621,6 +1628,8 @@ typedef struct frugl_cuda_exchange {
      * has yet to gather it, and the sums it sent in their order. */
     int round, batches, armed, sent;
     int *order;
+    /* Whether adds of the last round may still run. */
+    int owed;
 #if !defined(FRUGL_CUDA_EMULATE)
     cudaStream_t out, in;
     cudaEvent_t *final; /* for each sum: the step no longer uses it */
@@ -1839,6 +1848,17 @@ static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
             frugl_cuda_fail(m, "cannot copy the sums of the gradients", cudaGetErrorString(e));
     }
 #else
+    {
+        frugl_cuda_op op;
+        int j;
+        memset(&op, 0, sizeof op);
+        op.kind = FRUGL_OP_WAIT;
+        for (j = 0; x->sent == 0 && j < x->all->devices; j++)
+            if (j != x->me) {
+                op.event = x->all->devices * x->all->pieces + j;
+                frugl_cuda_queue_op(m, op, 1);
+            }
+    }
     x->order[x->sent++] = i;
     for (off = 0, p = x->piece[i]; off < x->floats[i]; off += n, p++) {
         frugl_cuda_op op;
@@ -1863,9 +1883,9 @@ static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
 }
 
 /* Ends the round of this device's exchange, if it is armed: waits for
- * every device to send its sums, adds the others' sums to its own on the
- * device, and makes the kernels after this wait for that. `failed` says
- * that this device's step failed. Returns FRUGL_OK or FRUGL_ERR_GPU. */
+ * every device to send its sums and adds the others' sums to its own on
+ * the device, which frugl_cuda_settle waits for. `failed` says that this
+ * device's step failed. Returns FRUGL_OK or FRUGL_ERR_GPU. */
 static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
 {
     frugl_cuda_exchange *x = m->x;
@@ -1886,6 +1906,8 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
             m->err = FRUGL_ERR_PEER;
         return m->err;
     }
+    /* From here on adds may run. */
+    x->owed = 1;
     for (s = 0; s < x->count; s++) {
         int i = x->me < k ? x->order[s] : s;
         size_t off, n;
@@ -1933,8 +1955,6 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
 #if !defined(FRUGL_CUDA_EMULATE)
     {
         cudaError_t e = cudaEventRecord(a->added[x->me], x->in);
-        if (e == cudaSuccess)
-            e = cudaStreamWaitEvent(0, a->added[x->me], 0);
         if (e != cudaSuccess)
             return frugl_cuda_fail(m, "cannot add the sums of the gradients",
                                    cudaGetErrorString(e));
@@ -1942,12 +1962,43 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
 #else
     {
         frugl_cuda_op op;
-        int done = a->devices * a->pieces + x->me, target;
         memset(&op, 0, sizeof op);
         op.kind = FRUGL_OP_RECORD;
-        op.event = done;
+        op.event = a->devices * a->pieces + x->me;
         frugl_cuda_queue_op(m, op, 2);
-        /* The kernels after this run on the host, so the host waits. */
+    }
+#endif
+    /* The params change, so the next step makes their f16 copies again. */
+    m->changed = 1;
+    return m->err;
+}
+
+/* Makes the kernels that come next on the device wait for the adds of the
+ * last round, if they may still run, and with `host` the host too. Every
+ * model calls it before it starts on the arena, and the host before it
+ * reads a tensor of the arena or frees it. Returns FRUGL_OK or
+ * FRUGL_ERR_GPU. */
+static int frugl_cuda_settle(frugl_cuda_model *m, int host)
+{
+    frugl_cuda_exchange *x = m->x;
+    if (!x || !x->owed)
+        return FRUGL_OK;
+    x->owed = 0;
+#if !defined(FRUGL_CUDA_EMULATE)
+    {
+        cudaError_t e = cudaStreamWaitEvent(0, x->all->added[x->me], 0);
+        if (e == cudaSuccess && host)
+            e = cudaEventSynchronize(x->all->added[x->me]);
+        if (e != cudaSuccess)
+            return frugl_cuda_fail(m, "cannot add the sums of the gradients",
+                                   cudaGetErrorString(e));
+    }
+#else
+    {
+        /* The kernels run on the host, so the host always waits. */
+        frugl_cuda_shared *a = x->all;
+        int done = a->devices * a->pieces + x->me, target;
+        (void)host;
         frugl_cuda_lock(a);
         target = a->issued[done];
         while (a->reached[done] < target)
@@ -1961,9 +2012,7 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
                                    "internal error");
     }
 #endif
-    /* The params change, so the next step makes their f16 copies again. */
-    m->changed = 1;
-    return m->err;
+    return FRUGL_OK;
 }
 
 /* Arms the exchange of the arena H for round `round`, in which the first
