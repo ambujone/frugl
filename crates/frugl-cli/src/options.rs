@@ -342,11 +342,6 @@ fn home_relative(path: &Path) -> String {
     }
 }
 
-/// Fails if any file that program `m`, read from `src` at `path`, needs
-/// does not exist, and names them all: the data files, with `data` in
-/// place of the first, and with `from` the checkpoint its model starts
-/// from. Without `tokens`, missing token files are fine. Each file the
-/// program names is shown in its source.
 /// Fails if `out`, a file to write, is one that the program `path` reads its
 /// data from, or `data`, which replaces the first.
 pub fn keep_data(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Result<(), String> {
@@ -363,6 +358,11 @@ pub fn keep_data(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Res
     Ok(())
 }
 
+/// Fails if any file that program `m`, read from `src` at `path`, needs
+/// does not exist, and names them all: the data files, with `data` in
+/// place of the first, and with `from` the checkpoint its model starts
+/// from. Without `tokens`, missing token files are fine. Each file the
+/// program names is shown in its source.
 fn check_files(
     path: &str,
     src: &str,
