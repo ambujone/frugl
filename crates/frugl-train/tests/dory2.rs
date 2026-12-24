@@ -27,25 +27,28 @@ use common::{numbers, tensors, value};
 #[allow(dead_code)] // These checks use a part of what the others share.
 mod small;
 use small::{
-    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, steps_give_the_forward_logits,
-    with_lora,
+    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, prompts_give,
+    steps_give_the_forward_logits, top, with_lora,
 };
 
 const CONFIG: &str = include_str!("dory2_config.json");
 const GOLDEN: &str = include_str!("dory2_golden.json");
 
-/// The program with `loops` loops for 2 rows of 12 tokens, compiled. With
-/// LoRA, AdamW's first moment after one step is the gradient.
-fn program(loops: usize, lora: Option<Lora>) -> frugl_front::Module {
-    let o = NewOptions {
+fn options(lora: Option<Lora>) -> NewOptions {
+    NewOptions {
         batch: 2,
         context: 12,
         file: "dory2.frugl".into(),
         sharded: false,
         lora,
         tune: Tune::Text,
-    };
-    let src = hf_program(CONFIG.as_bytes(), &o).unwrap();
+    }
+}
+
+/// The program with `loops` loops for 2 rows of 12 tokens, compiled. With
+/// LoRA, AdamW's first moment after one step is the gradient.
+fn program(loops: usize, lora: Option<Lora>) -> frugl_front::Module {
+    let src = hf_program(CONFIG.as_bytes(), &options(lora)).unwrap();
     assert!(src.contains("const K = 2;"));
     let src = src.replace("const K = 2;", &format!("const K = {loops};"));
     let src = src.replace("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
@@ -166,6 +169,44 @@ fn the_cache_gives_the_logits_of_the_whole_text_for_each_number_of_loops() {
         println!("{loops} loops");
         chunks_give_the_forward_logits(&m, &mut t, params, Device::Cpu);
     }
+}
+
+/// The likely tokens after a prompt are those that the logits of the whole
+/// text pick one by one.
+#[test]
+fn prompts_are_sampled_one_after_another() {
+    let dir = dir("dory2-prompts");
+    let (t, params) = model(&program(2, None), &dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let start = RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f64>(start).unwrap();
+    let prompts = [vec![3, 10, 17], vec![5, 1, 2, 60, 8]];
+    let want = prompts.clone().map(|mut text| {
+        let n = text.len();
+        while text.len() < n + 4 {
+            let mut idx: Vec<f64> = text.iter().map(|&k| k.into()).collect();
+            idx.resize(24, 0.0);
+            let batch = Batch {
+                idx,
+                tgt: vec![0.0; 24],
+                mask: None,
+                adv: None,
+            };
+            let all = t.forward(&env, &batch).unwrap().1;
+            text.push(top(all[(text.len() - 1) * 64..][..64].iter().copied()));
+        }
+        text.split_off(n)
+    });
+    prompts_give(&t, params, &prompts, &want, Device::Cpu);
+    // `frugl new --grpo` writes the program of such a run.
+    let grpo = NewOptions {
+        tune: Tune::Grpo,
+        ..options(None)
+    };
+    frugl_front::compile(&hf_program(CONFIG.as_bytes(), &grpo).unwrap()).unwrap();
 }
 
 /// Each loop applies the same update to the same weight, so merging adds it

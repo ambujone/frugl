@@ -29,8 +29,8 @@ use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampled, Sampler, Saved,
-    TokenSampling, Tokenizer, Trainer, Tune, Weights, default_cache, hf_program,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampler, Saved, Tokenizer,
+    Trainer, Tune, Weights, default_cache, hf_program,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -45,7 +45,7 @@ use common::{numbers, tensors, value};
 #[path = "common/small.rs"]
 mod small;
 use small::{
-    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm,
+    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm, prompts_give,
     steps_give_the_forward_logits,
 };
 use small::{top, with_lora};
@@ -282,47 +282,7 @@ fn prompts_are_sampled_one_after_another() {
     let dir = dir("qwen3-5-prompts");
     let (t, params) = model(&config(true), &dir);
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(t.one_row());
-    let prompts: Vec<TokenSampling> = (lists(&golden, "prompts").into_iter().zip(&want))
-        .map(|(prompt, want)| TokenSampling {
-            prompt,
-            tokens: want.len(),
-            temperature: 0.0,
-            seed: 0,
-            stops: Vec::new(),
-        })
-        .collect();
-    assert!(prompts.len() > 1);
-    // Twice, so that the first one also comes after another.
-    let prompts = [prompts.clone(), prompts].concat();
-    let want = [want.clone(), want].concat();
-    let start = RunOptions {
-        from: Some(params.clone()),
-        ..RunOptions::new(0, 0)
-    };
-    let env = t.start_env::<f32>(start).unwrap();
-    let mut got = Vec::new();
-    let mut each = |done: Vec<Sampled>| {
-        assert_eq!(done.len(), 1);
-        got.extend(done.into_iter().map(|s| s.tokens));
-        Ok(())
-    };
-    t.sample_tokens(&env, &prompts, 4, &mut each).unwrap();
-    if tools::have_cc() {
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
-        let sampler = t.build_row_sampler(&opts, device(), Weights::F32, 4, || {});
-        t.sample_tokens_from(&sampler.unwrap(), params, 0, &prompts, &mut each)
-            .unwrap();
-        // As a GRPO run does, in the arena of the training step.
-        let c = t.build_with_rows(&opts, device(), 4, || {}).unwrap();
-        t.sample_tokens_c(&c, &env, &prompts, &mut each).unwrap();
-    }
-    for got in got.chunks(want.len()) {
-        assert_eq!(got, want);
-    }
+    prompts_give(&t, params, &lists(&golden, "prompts"), &want, device());
 }
 
 /// What trains `m` on `batch`, with the frozen params in f32. Its data
