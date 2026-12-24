@@ -18,7 +18,7 @@ use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
     Batch, COptions, Device, Draw, Feed, Kv, Log, NewOptions, Rng, Run, RunOptions, Sampler,
-    Sampling, Saved, SavedData, Trainer, Weights, hf_program,
+    Sampling, Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
 };
 use tools::{have_cc, largest};
 
@@ -1013,6 +1013,161 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     assert!(e.contains("fitted to its budget for CUDA"), "{e}");
     let o = RunOptions::new(30, 1);
     same(&cuda(&base, &o), &cuda(&least, &o));
+}
+
+/// The tiny program with `edits` and LoRA in each layer. Every other param
+/// is frozen and stored as `weights`.
+fn lora(edits: &[(&str, &str)], weights: Weights) -> Trainer {
+    let mut src = tiny_lora(4);
+    for (from, to) in edits {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    Trainer::with_weights(&m, &dir, None, weights).unwrap()
+}
+
+/// Weights that are large next to the values of a step, as in a real model.
+const LARGE: [(&str, &str); 2] = [
+    ("const B = 8;", "const B = 1;"),
+    ("const C = 32;", "const C = 128;"),
+];
+
+/// Frozen weights wait in host memory only on CUDA and only in budgets
+/// that no plan with all of them on the GPU fits. No budget has more of them
+/// wait or copies more than the smallest one.
+#[test]
+fn frozen_weights_wait_only_if_nothing_else_fits() {
+    for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
+        let mut t = lora(&LARGE, weights);
+        let least = smallest(&mut t, Target::Cuda);
+        let most = t.fit_for(None, Target::Cuda).unwrap().total_bytes();
+        let mut fits = Vec::new();
+        for i in 0..=24 {
+            let budget = least + (most - least) * i / 24;
+            let f = lora(&LARGE, weights).fit_for(Some(budget), Target::Cuda);
+            let f = f.unwrap_or_else(|e| panic!("{weights:?} in {budget}: {e}"));
+            assert!(f.total_bytes() <= budget, "{weights:?} in {budget}");
+            fits.push(f);
+        }
+        let waits = |f: &frugl_plan::Fit| f.hosted.is_some();
+        assert!(waits(&fits[0]) && !waits(&fits[24]), "{weights:?}");
+        assert!(fits.is_sorted_by_key(|f| !waits(f)), "{weights:?}");
+        let all = fits[0].hosted.as_ref().unwrap();
+        for h in fits.iter().filter_map(|f| f.hosted.as_ref()) {
+            assert!(h.bytes <= all.bytes && h.copied <= all.copied);
+            assert!(h.names.iter().all(|n| n != "lora_up" && n != "lora_down"));
+        }
+        // The smallest plan without them fits a budget of its own size.
+        let first = fits.iter().find(|f| !waits(f)).unwrap().total_bytes();
+        let again = lora(&LARGE, weights).fit_for(Some(first), Target::Cuda);
+        assert!(!waits(&again.unwrap()), "{weights:?}");
+        // The CPU has one memory, so nothing waits there.
+        let least = smallest(&mut lora(&LARGE, weights), Target::Cpu);
+        let f = lora(&LARGE, weights).fit_for(Some(least), Target::Cpu);
+        assert!(!waits(&f.unwrap()), "{weights:?}");
+    }
+}
+
+/// Frozen weights wait in host memory if no plan with all of them on the
+/// GPU fits. The step then gives the bits of the same step with all of them
+/// there, with an evaluation and a text after every second step in the same
+/// arena, and takes no more of the GPU than planned. The smallest budget that
+/// an error names fits.
+fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let gpu = Target::Cuda;
+    let often = ("  eval      every 50", "  eval      every 2");
+    let [rows, wide] = LARGE;
+    let edits = &[more, &[rows, wide, often]].concat()[..];
+    let least = smallest(&mut lora(edits, weights), gpu);
+    let e = lora(edits, weights).fit_for(Some(least - 1), gpu);
+    let Err(FitError::TooBig { best, .. }) = &e else {
+        panic!("{weights:?} fits in less than its smallest plan");
+    };
+    let all = best.hosted.as_ref();
+    let all = all.unwrap_or_else(|| panic!("{weights:?}: no weights wait in {least} bytes"));
+    let text = e.as_ref().err().unwrap().to_string();
+    assert!(text.contains("of frozen weights in host memory"), "{text}");
+    // Between that and what a plan without them takes, fewer wait.
+    let mut few = 0;
+    for budget in [least, least + all.bytes / 3] {
+        let mut t = lora(edits, weights);
+        let f = t.fit_for(Some(budget), gpu).unwrap();
+        assert!(f.total_bytes() <= budget);
+        let Some(h) = &f.hosted else { continue };
+        assert!(h.bytes <= all.bytes && h.copied > 0, "{h}");
+        few += (h.names.len() < all.names.len()) as usize;
+        assert!(f.describe().unwrap().contains(&h.to_string()));
+        let s = Sampling {
+            prompt: "mary ".into(),
+            tokens: 12,
+            temperature: 0.0,
+            seed: 5,
+        };
+        let o = RunOptions {
+            sample: Some(&s),
+            ..RunOptions::new(8, 3)
+        };
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        assert_eq!(c.host_bytes as u64, h.bytes);
+        // The arena has a header and starts each part at a multiple of 64.
+        assert!(c.step_arena_bytes as u64 <= f.total_bytes() - f.outside + 3 * 64);
+        let mut on_gpu = lora(edits, weights);
+        on_gpu.step = f.graph.clone();
+        let (want, got) = (cuda(&on_gpu, &o), cuda(&t, &o));
+        assert!(want.0.iter().any(|l| l.val.is_some() && l.sample.is_some()));
+        same(&want, &got);
+        if weights != Weights::Q4 {
+            continue;
+        }
+        // Text on several rows at once reads the weights there too.
+        let s = [1, 9].map(|id| TokenSampling {
+            prompt: vec![id; 3],
+            tokens: 8,
+            temperature: 0.0,
+            seed: 0,
+            stops: Vec::new(),
+        });
+        let [want, got] = [&on_gpu, &t].map(|t| {
+            let c = t.build_with_rows(&portable(), device(), 2, || {}).unwrap();
+            let mut texts = Vec::new();
+            t.sample_tokens_c(&c, &got.1.env, &s, |mut g| {
+                texts.append(&mut g);
+                Ok(())
+            })
+            .unwrap();
+            texts
+        });
+        assert!(want.len() == 2 && want == got, "{want:?} {got:?}");
+    }
+    assert!(few > 0, "{weights:?}: every weight waits at each budget");
+}
+
+#[test]
+fn bf16_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::Bf16, &[]);
+}
+
+/// CUDA steps store frozen weights in f16 unless the user says otherwise.
+#[test]
+fn f16_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::F16, &[]);
+}
+
+#[test]
+fn q8_weights_in_host_memory_give_the_same_bits() {
+    let accumulate = ("  steps     200;", "  accumulate 2;\n  steps     200;");
+    same_bits_with_host_memory(Weights::Q8, &[&DROPOUT[..], &[accumulate]].concat());
+}
+
+#[test]
+fn q4_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::Q4, &[]);
 }
 
 /// The scores of attention over 1,100 tokens take 55 MiB in each layer. A

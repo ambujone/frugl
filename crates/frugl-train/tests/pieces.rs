@@ -7,9 +7,10 @@ mod tools;
 
 use frugl_front::Module;
 use frugl_ir::{DType, Graph, Op};
-use frugl_plan::{Allow, FitError};
+use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Target;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
+use std::borrow::Cow;
 use tools::have_cc;
 
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -325,6 +326,25 @@ fn in_lines(src: String) -> String {
         .replace("tokens(\"val.bin\"", "lines(\"val.txt\"")
 }
 
+/// The smallest plan of `t` on CUDA with every weight on the GPU.
+fn least_on_gpu(t: &Trainer) -> Fit {
+    let mut planner = Planner::new(Cow::Borrowed(&t.step), Target::Cuda)
+        .counting(t.outside(Target::Cuda).unwrap());
+    let mut on_gpu = |budget| {
+        let fit = planner.fit_as_allowed(Some(budget), t.allow).ok();
+        fit.filter(|f| f.hosted.is_none())
+    };
+    let (mut over, mut least) = (0, on_gpu(1 << 30).unwrap());
+    while least.total_bytes() - over > 1 {
+        let budget = over + (least.total_bytes() - over) / 2;
+        match on_gpu(budget) {
+            Some(fit) => least = fit,
+            None => over = budget,
+        }
+    }
+    least
+}
+
 /// A step for short rows takes no more memory outside the arena than the
 /// program's step, which the budget counted. Here the logits of 2 rows of
 /// 128 tokens are too small to cut and larger than a piece of the program's.
@@ -340,10 +360,7 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
         (fit, lengths)
     };
     let (whole, all) = lengths(None);
-    let mut t = trainer(OWN, MASKED, HALVES);
-    let Err(FitError::TooBig { best, .. }) = t.fit_for(Some(1), Target::Cuda) else {
-        panic!("a budget of 1 byte fits")
-    };
+    let best = least_on_gpu(&trainer(OWN, MASKED, HALVES));
     let (cut, some) = lengths(Some(best.total_bytes()));
     assert!(cut.pieces.is_some() && cut.outside < whole.outside);
     assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
@@ -353,6 +370,21 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
     let (roomy, _) = lengths(Some(room));
     assert!(roomy.pieces.is_some() && roomy.total_bytes() <= room);
     assert_eq!(roomy.outside, whole.outside);
+}
+
+/// Room for whole logits in steps for short rows moves no weights to host
+/// memory: a step in pieces with every weight on the GPU copies nothing.
+#[test]
+fn no_weights_wait_to_make_room_for_whole_logits() {
+    let frozen = "freeze wte, up, head;\n  store bf16 for frozen;";
+    let src = source(MODEL, LORA, MEAN, frozen).replace("const C = 16;", "const C = 1024;");
+    let m = compile(&in_lines(src));
+    let rows = format!("a > {}\na > {}\n", "b".repeat(110), "b".repeat(240)).repeat(4);
+    let mut t = Trainer::from_texts(&m, &[&rows, &rows]).unwrap();
+    t.allow = Allow::default();
+    let least = least_on_gpu(&t).total_bytes();
+    let fit = t.fit_for(Some(least), Target::Cuda).unwrap();
+    assert!(fit.pieces.is_some() && fit.hosted.is_none());
 }
 
 /// With matmuls in f16 a step for short rows rounds their operands in the

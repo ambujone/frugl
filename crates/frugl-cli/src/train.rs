@@ -886,11 +886,9 @@ fn train_with(
             // Evaluation and sampling run in the step's arena and may need
             // more memory than the step.
             let mut arena = frugl_plan::fmt_bytes(c.step_arena_bytes as u64);
-            if c.arena_bytes > c.step_arena_bytes {
-                arena += &format!(
-                    ", {} with evaluation",
-                    frugl_plan::fmt_bytes(c.arena_bytes as u64)
-                );
+            let all = c.arena_bytes - c.host_bytes;
+            if all > c.step_arena_bytes {
+                arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(all as u64));
             }
             say!(
                 "{} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",

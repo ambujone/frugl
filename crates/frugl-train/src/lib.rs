@@ -204,6 +204,8 @@ pub struct Trainer {
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
+    /// The frozen weights that wait in host memory for the budget.
+    waiting: Vec<String>,
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
     /// The tokens that end a reply: the line break of `lines` data, or
@@ -594,6 +596,11 @@ pub fn write_file(
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// The frozen weights that wait in host memory in the plan `fit`.
+fn waiting(fit: &frugl_plan::Fit) -> Vec<String> {
+    (fit.hosted.iter()).flat_map(|h| h.names.clone()).collect()
 }
 
 /// How the gradients of `train` reach its optimizer step.
@@ -1103,6 +1110,7 @@ impl Trainer {
                 .map(|(o, _)| o.clone()),
             stored: Vec::new(),
             fitted: None,
+            waiting: Vec::new(),
             grpo: train.grpo.clone(),
             stops,
             answer_after: train.answer_after.clone(),
@@ -1134,6 +1142,7 @@ impl Trainer {
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let fit = self.plan_for(&self.step, budget, target)?;
         self.fitted = Some(target);
+        self.waiting = waiting(&fit);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
             self.stored.extend(q.states.iter().cloned());
@@ -1157,12 +1166,14 @@ impl Trainer {
         // Steps for short rows run in the memory of this step. With only that
         // of a piece outside the arena, they would run in pieces too, which
         // is slower. So a step that may get them leaves room for whole
-        // logits if it fits so.
+        // logits if it fits so with every weight on the GPU, as a copy of
+        // weights in each step is slower than pieces.
         let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
         let roomy = match short {
             true => {
                 let whole = outside(&schedule_for(step, target).map_err(error)?);
-                planner(whole).fit_as_allowed(budget, self.allow).ok()
+                let fit = planner(whole).fit_as_allowed(budget, self.allow).ok();
+                fit.filter(|f| f.hosted.is_none())
             }
             false => None,
         };
@@ -1179,7 +1190,8 @@ impl Trainer {
         if fit.pieces.is_none() || self.kv.is_ok() || self.no_text {
             return Ok(None);
         }
-        let (.., plan) = frugl_plan::prepare(&self.fwd, target).map_err(|e| e.to_string())?;
+        let (.., plan) = frugl_plan::prepare_waiting(&self.fwd, target, &waiting(fit))
+            .map_err(|e| e.to_string())?;
         let layout = &fit.plan.layout;
         Ok(Some(
             layout.persistent_bytes + layout.transient_bytes.max(plan.layout.transient_bytes),

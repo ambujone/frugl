@@ -27,7 +27,7 @@ use crate::{MASK, Rows, Source, Trainer, replies, step_options};
 use frugl_autodiff::build_template_step_with;
 use frugl_front::Module;
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
-use frugl_plan::{Allow, Fit, Planner, store_params};
+use frugl_plan::{Allow, Fit, Planner, prepare_waiting, store_params};
 use frugl_sched::{KernelProgram, Target};
 use std::borrow::Cow;
 
@@ -108,15 +108,26 @@ impl Trainer {
             };
             let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
             // It runs in the arena of the program's step and in the memory
-            // that this takes outside it, so neither may be larger.
+            // that this takes outside it, so neither may be larger. What
+            // waits in host memory for that step waits for this one too.
             let more = |p: &KernelProgram| match outside(p) <= fit.outside {
                 true => 0,
                 false => u64::MAX,
             };
+            let arena = fit.total_bytes() - fit.outside;
+            let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
+            let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes);
             let fitted = Planner::new(Cow::Owned(step), fit.target)
                 .counting(more)
-                .fit_as_allowed(Some(fit.total_bytes() - fit.outside), allow);
-            Ok(fitted.ok().filter(|f| same(&f.graph)))
+                .fit_as_allowed(Some(arena + freed), allow);
+            let fits = |f: &Fit| {
+                f.hosted.is_none()
+                    && prepare_waiting(&f.graph, f.target, waiting).is_ok_and(|(.., plan)| {
+                        let l = &plan.layout;
+                        l.persistent_bytes + l.transient_bytes <= arena
+                    })
+            };
+            Ok(fitted.ok().filter(|f| same(&f.graph) && fits(f)))
         };
         let (mut lengths, mut short) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(rows, t) {

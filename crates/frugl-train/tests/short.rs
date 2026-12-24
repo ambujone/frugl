@@ -7,7 +7,7 @@ mod tools;
 use frugl_front::Module;
 use frugl_interp::Float;
 use frugl_ir::DType;
-use frugl_plan::Allow;
+use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use tools::{have_cc, have_metal, largest};
 
@@ -146,6 +146,41 @@ fn shorter_steps_run_on_gpus() {
         );
         assert_eq!(bytes, most, "{device:?}");
     }
+}
+
+/// Steps for fewer tokens leave the frozen weights in host memory that the
+/// program's step leaves there and need no more of the GPU than that step.
+#[test]
+fn shorter_steps_run_with_weights_in_host_memory() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let m = module(&[(
+        "  steps     STEPS;",
+        "  freeze    wte, qkv, up;\n  store     bf16 for frozen;\n  steps     STEPS;",
+    )]);
+    let target = Device::CudaEmulated.target();
+    let new = || Trainer::from_texts(&m, &[PAIRS]).unwrap();
+    let Err(FitError::TooBig { best, .. }) = new().fit_for(Some(1), target) else {
+        panic!("a budget of 1 byte fits");
+    };
+    let run = |short: bool| {
+        let mut t = new();
+        let fit = t.fit_for(Some(best.total_bytes()), target).unwrap();
+        assert!(fit.hosted.is_some());
+        let steps = if short { u64::MAX } else { 0 };
+        let lengths = t.add_short_steps(&m, &fit, steps).unwrap();
+        assert_eq!(lengths.len() > 1, short, "{lengths:?}");
+        let c = t.build_native(&portable(), Device::CudaEmulated, || {});
+        let c = c.unwrap();
+        let run = t.run_c(&c, RunOptions::new(12, 3), |_| {}).unwrap();
+        (run, interp::<f32>(&t, 12).1, c.arena_bytes)
+    };
+    let ((short, want, bytes), (long, _, most)) = (run(true), run(false));
+    assert!(gap(&short, &want) < 1e-4, "{:e}", gap(&short, &want));
+    assert!(gap(&short, &long) < 1e-4, "{:e}", gap(&short, &long));
+    assert_eq!(bytes, most);
 }
 
 /// A run that resumes draws the batches of one long run, also when it is
