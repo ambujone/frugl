@@ -262,3 +262,15 @@ pub fn main_c(name: &str, scalars: &[(String, DriverScalar)]) -> String {
         .replace("MODEL", name)
         .replace("DEFAULT_ROWS", &rows)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The driver gives dropout the same bits of the seed as the trainer does.
+    #[test]
+    fn the_driver_masks_the_seed_as_the_trainer() {
+        let c = main_c("m", &[("dropout.seed".into(), DriverScalar::Seed)]);
+        assert!(c.contains("(float)(seed & 0xFFFFFFull)"), "{c}");
+    }
+}
