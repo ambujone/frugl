@@ -6979,6 +6979,32 @@ fn app_stops_what_it_started() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The page shows why a trained model cannot be saved and no training waits
+/// for room, since nobody can see that it does.
+#[cfg(unix)]
+#[test]
+fn app_shows_why_a_model_is_not_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-full-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let app = AppServer::start(&dir, "100000000");
+    app.train();
+    app.wait(|s| s.get("run").unwrap().get("step").and_then(Json::as_u64) > Some(0));
+    let run = dir.join("my runs/run-1");
+    let mode = |m| std::fs::set_permissions(&run, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    assert_eq!(app.send("POST", "/api/stop", r#"{"keep":true}"#).0, 200);
+    let state = app.wait(|s| phase(s) != "train");
+    mode(0o755);
+    assert_eq!(phase(&state), "failed", "{state:?}");
+    let error = text_of(state.get("run").unwrap(), "error");
+    assert!(error.contains("learned.safetensors: "), "{error}");
+    app.end(&dir);
+}
+
 /// The answer of a page's model at `name`, as text.
 fn text_of(model: &Json, name: &str) -> String {
     (model.get(name).and_then(Json::as_str))
