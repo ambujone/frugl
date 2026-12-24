@@ -999,10 +999,8 @@ mod tests {
         let out = format!("{}/", base.display());
         let o = Options::parse("a.csv", &[args, vec![out]].concat()).unwrap();
         let e = empty_folder(&o).unwrap_err();
-        assert!(
-            e.ends_with(&format!("-o {}-2", shell_arg(&base.display().to_string()))),
-            "{e}"
-        );
+        let next = shell_arg(&format!("{}-2", base.display()));
+        assert!(e.ends_with(&format!("-o {next}")), "{e}");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
