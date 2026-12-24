@@ -33,6 +33,7 @@ use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
 };
+use crate::save::{all_finite, trained};
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run,
     RunOptions, Sampled, Sampling, TokenSampling, Trainer, replies, row_chunks, sys,
@@ -42,7 +43,7 @@ use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Init, Persistent, QBLOCK, dropout};
+use frugl_ir::{DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{
     ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
@@ -3283,6 +3284,22 @@ impl Native<'_> {
 }
 
 impl Engine for Native<'_> {
+    fn is_broken(&mut self) -> bool {
+        let g = &self.t.step;
+        // A slice is in the memory of the param that it is a part of.
+        let trains: Vec<u32> = trained(g)
+            .map(|p| match g.params[p as usize].source {
+                ParamSource::Slice { parent, .. } => parent,
+                ParamSource::Init(_) => p,
+            })
+            .collect();
+        persistents(g).enumerate().any(|(i, (x, ..))| {
+            let dtype = self.c.step.buffer(self.c.step.persistent[i]).dtype;
+            matches!(x, Persistent::Param(p) if trains.contains(&p))
+                && !all_finite(self.step.persistent(i), dtype)
+        })
+    }
+
     fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
         let (t, seed) = (self.t, self.seed);
         let (step, short) = (&mut self.step, &mut self.short);
@@ -3340,6 +3357,11 @@ pub struct NativeRun<'a> {
 }
 
 impl NativeRun<'_> {
+    /// As [`Trainer::is_broken`], for the params that the run left.
+    pub fn is_broken(&mut self) -> bool {
+        self.engine.is_broken()
+    }
+
     /// The run with the trained params and optimizer state in an
     /// environment, as [`Trainer::run_c`] gives it.
     pub fn into_run(self) -> Run<f32> {
