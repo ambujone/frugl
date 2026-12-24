@@ -26,23 +26,35 @@ fn ravel(idx: &[usize], strides: &[usize]) -> usize {
     idx.iter().zip(strides).map(|(i, s)| i * s).sum()
 }
 
-/// Calls `f(out_flat, in_index)` for every element of `out`, where the input
-/// index is computed from the output multi-index by `index`.
-fn gather_by<F: Float>(
-    x: &Tensor<F>,
-    out: &[usize],
-    index: impl Fn(&[usize], &mut [usize]),
-) -> Tensor<F> {
-    let (os, xs) = (contiguous_strides(out), contiguous_strides(&x.shape));
-    let n: usize = out.iter().product();
-    let (mut oi, mut xi) = (vec![0; out.len()], vec![0; x.shape.len()]);
-    let data = (0..n)
-        .map(|f| {
-            unravel(f, &os, &mut oi);
-            index(&oi, &mut xi);
-            x.data[ravel(&xi, &xs)]
-        })
-        .collect();
+/// Goes through the elements of a tensor of shape `shape` in order, where the
+/// first has the place `first` and a step along axis `k` goes `strides[k]`
+/// places further. Calls `f` for each run along the last axis with the place
+/// of its first element, its length and the stride within it.
+fn runs(shape: &[usize], first: usize, strides: &[usize], mut f: impl FnMut(usize, usize, usize)) {
+    // A scalar is a run of one element.
+    let (&len, outer) = shape.split_last().unwrap_or((&1, &[]));
+    let step = strides.last().map_or(0, |&s| s);
+    let (mut index, mut at) = (vec![0; outer.len()], first);
+    for _ in 0..outer.iter().product() {
+        f(at, len, step);
+        for (k, i) in index.iter_mut().enumerate().rev() {
+            (*i, at) = (*i + 1, at + strides[k]);
+            if *i < outer[k] {
+                break;
+            }
+            at -= *i * strides[k];
+            *i = 0;
+        }
+    }
+}
+
+/// A tensor of shape `out` from the elements of `x` at the places that
+/// [`runs`] gives.
+fn gather_by<F: Float>(x: &Tensor<F>, out: &[usize], first: usize, strides: &[usize]) -> Tensor<F> {
+    let mut data = Vec::with_capacity(out.iter().product());
+    runs(out, first, strides, |at, len, step| {
+        data.extend((0..len).map(|i| x.data[at + i * step]));
+    });
     Tensor::new(out.to_vec(), data)
 }
 
@@ -130,25 +142,23 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
         }
         Op::Cast => map(a[0], |x| round_to(ty.dtype, x)),
         Op::Reshape => Tensor::new(shape, a[0].data.clone()),
-        Op::Permute(perm) => gather_by(a[0], &shape, |o, x| {
-            for (k, &p) in perm.iter().enumerate() {
-                x[p] = o[k];
-            }
-        }),
-        Op::Broadcast => {
-            let (r, xr) = (shape.len(), a[0].shape.len());
-            let xshape = a[0].shape.clone();
-            gather_by(a[0], &shape, |o, x| {
-                for k in 0..xr {
-                    x[k] = if xshape[k] == 1 { 0 } else { o[r - xr + k] };
-                }
-            })
+        Op::Permute(perm) => {
+            let xs = contiguous_strides(&a[0].shape);
+            let strides: Vec<usize> = perm.iter().map(|&p| xs[p]).collect();
+            gather_by(a[0], &shape, 0, &strides)
         }
-        Op::Slice { start, .. } => gather_by(a[0], &shape, |o, x| {
-            for k in 0..o.len() {
-                x[k] = o[k] + start[k];
-            }
-        }),
+        Op::Broadcast => {
+            // New axes and those of size 1 repeat the same elements.
+            let xs = contiguous_strides(&a[0].shape);
+            let mut strides = vec![0; shape.len() - xs.len()];
+            let axes = a[0].shape.iter().zip(&xs);
+            strides.extend(axes.map(|(&n, &s)| if n == 1 { 0 } else { s }));
+            gather_by(a[0], &shape, 0, &strides)
+        }
+        Op::Slice { start, .. } => {
+            let xs = contiguous_strides(&a[0].shape);
+            gather_by(a[0], &shape, ravel(start, &xs), &xs)
+        }
         Op::Pad { start } => {
             let mut out = Tensor::full(shape.clone(), F::ZERO);
             let (os, xs) = (contiguous_strides(&shape), contiguous_strides(&a[0].shape));
@@ -192,16 +202,16 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             for (j, &k) in kept.iter().enumerate() {
                 ostride[k] = ks[j];
             }
-            let xs = contiguous_strides(&x.shape);
-            let mut xi = vec![0; xs.len()];
-            for (f, &v) in x.data.iter().enumerate() {
-                unravel(f, &xs, &mut xi);
-                let o = ravel(&xi, &ostride);
-                out.data[o] = match op {
-                    ReduceOp::Sum => out.data[o] + v,
-                    ReduceOp::Max => out.data[o].max(v),
-                };
-            }
+            let mut from = x.data.iter();
+            runs(&x.shape, 0, &ostride, |at, len, step| {
+                for (i, &v) in from.by_ref().take(len).enumerate() {
+                    let o = &mut out.data[at + i * step];
+                    *o = match op {
+                        ReduceOp::Sum => *o + v,
+                        ReduceOp::Max => o.max(v),
+                    };
+                }
+            });
             out
         }
         Op::MatMul { ta, tb } | Op::MatMulAdd { ta, tb } => {
@@ -422,12 +432,11 @@ fn conv2d(
     };
     for (n, o, c) in triples(y[0], y[1], channels) {
         for (p, q, i) in triples(kh, kw, y[2]) {
+            let x = n * xs[0] + c * xs[1] + (i * stride + p) * xs[2] + q;
+            let w = o * ws[0] + c * ws[1] + p * ws[2] + q;
+            let y0 = n * ys[0] + o * ys[1] + i * ys[2];
             for j in 0..y[3] {
-                f(
-                    ravel(&[n, c, i * stride + p, j * stride + q], &xs),
-                    ravel(&[o, c, p, q], &ws),
-                    ravel(&[n, o, i, j], &ys),
-                );
+                f(x + j * stride, w, y0 + j);
             }
         }
     }
