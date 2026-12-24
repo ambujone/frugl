@@ -17,7 +17,7 @@ use crate::{file_error, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
     Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
-    Trainer, last_learned, question_and_answer,
+    Trainer, Weights, last_learned, question_and_answer,
 };
 use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +46,25 @@ struct Files<'a> {
     test: Option<PathBuf>,
 }
 
-impl Files<'_> {
+impl<'a> Files<'a> {
+    /// Those of the program at `program` with `data` in place of its first
+    /// file and the questions of `test`, or else those that it keeps back.
+    fn new(
+        program: &'a str,
+        train: &frugl_front::Train,
+        data: Option<&Path>,
+        test: Option<&Path>,
+    ) -> Files<'a> {
+        let dir = program_dir(program);
+        let val = kept_back(train);
+        let val = (train.data.get(val)).map(|d| frugl_train::data_path(dir, data, val, &d.1));
+        Files {
+            program,
+            train: frugl_train::data_path(dir, data, 0, &train.data[0].1),
+            test: test.map(Path::to_path_buf).or(val),
+        }
+    }
+
     /// Where the questions are: in the training file if there are no others.
     fn asked(&self) -> &Path {
         self.test.as_deref().unwrap_or(&self.train)
@@ -90,6 +108,34 @@ pub fn can_score(t: &Trainer, m: &Module) -> bool {
     }
 }
 
+/// Fails for a program whose files hold no right answers.
+fn has_answers(train: &frugl_front::Train, files: &Files) -> Result<(), String> {
+    if train.grpo.is_some() {
+        return Err(
+            "a program with `reward` has no right answers to count. Its reward is its score: \
+             look at `val reward` in what `frugl train` prints"
+                .into(),
+        );
+    }
+    if !train.columns.is_empty() {
+        return Err(
+            "a program that reads `columns` writes no answers to count. Its score is the `val` \
+             that `frugl train` prints with an `eval` clause"
+                .into(),
+        );
+    }
+    if files.train.extension().is_some_and(|e| e == "jsonl")
+        && frugl_train::read_conversations(&files.train).is_ok_and(|(_, pairs)| pairs)
+    {
+        return Err(format!(
+            "{} holds preference pairs and no questions with right answers. Look at `val` in \
+             what `frugl train` prints: step 0 is the model before training",
+            files.train.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = 0.0;
@@ -108,28 +154,8 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     }
     let load = o.loaded("score")?;
     let train = m.train.as_ref().ok_or("the program has no train block")?;
-    if train.grpo.is_some() {
-        return Err(
-            "a program with `reward` has no right answers to count. Its reward is its score: \
-             look at `val reward` in what `frugl train` prints"
-                .into(),
-        );
-    }
-    if !train.columns.is_empty() {
-        return Err(
-            "a program that reads `columns` writes no answers to count. Its score is the `val` \
-             that `frugl train` prints with an `eval` clause"
-                .into(),
-        );
-    }
-    let dir = program_dir(path);
-    let val = kept_back(train);
-    let val = (train.data.get(val)).map(|d| frugl_train::data_path(dir, o.data, val, &d.1));
-    let files = Files {
-        program: path,
-        train: frugl_train::data_path(dir, o.data, 0, &train.data[0].1),
-        test: test.map(Path::to_path_buf).or(val),
-    };
+    let files = Files::new(path, train, o.data, test);
+    has_answers(train, &files)?;
     if let Some(out) = out {
         check_output("-o", out, (path, m), &o, &[load, files.asked()])?;
         check_writable(out)?;
@@ -148,15 +174,6 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     }
     let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).map(str::to_string);
     let kind = ext(&files.train);
-    if kind.as_deref() == Some("jsonl")
-        && frugl_train::read_conversations(&files.train).is_ok_and(|(_, pairs)| pairs)
-    {
-        return Err(format!(
-            "{} holds preference pairs and no questions with right answers. Look at `val` in \
-             what `frugl train` prints: step 0 is the model before training",
-            files.train.display()
-        ));
-    }
     let wants = match kind.as_deref() {
         Some("jsonl") => {
             "a .jsonl file with a conversation on each line that ends with its answer or a .csv file with a question and its answer in each row"
@@ -327,6 +344,136 @@ fn given(reply: &str, end: End, right: &str) -> String {
     shown(reply, !whole)
 }
 
+/// The questions of a file of conversations as a model reads them.
+struct Questions {
+    chats: Vec<Conversation>,
+    pairs: Vec<Pair>,
+    /// Whether each fits in the context, so that it is asked.
+    asked: Vec<bool>,
+    skipped: Vec<(usize, String)>,
+    /// The most tokens that one that is skipped needs, or 0.
+    most: usize,
+    /// Those that are asked.
+    prompts: Vec<TokenSampling>,
+}
+
+impl Questions {
+    /// Those of `chats`, the conversations of the file `path`, for the model
+    /// of `t` with the chat template `template`.
+    fn new(
+        t: &Trainer,
+        template: &Template,
+        path: &Path,
+        chats: Vec<Conversation>,
+    ) -> Result<Questions, String> {
+        let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
+        let pairs = pairs_of(&chats, path)?;
+        let context = t.shape[1];
+        let stops = template.stops(tk)?;
+        let (mut prompts, mut skipped) = (Vec::new(), Vec::new());
+        let (mut longest, mut most) = (0, 0);
+        let encoder = tk.encoder();
+        for (c, pair) in chats.iter().zip(&pairs) {
+            let at = |e: String| format!("{}:{}: {e}", path.display(), c.line);
+            let (_, messages) = last_learned(&c.messages).ok_or_else(|| at("no answer".into()))?;
+            let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
+            let encoded = encoder.encode(pair.right.trim());
+            let answer = encoded
+                .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
+                .len();
+            let needs = prompt.len() + answer;
+            if needs > context {
+                most = most.max(needs);
+                skipped.push((
+                    pair.line,
+                    format!(
+                        "the question and its answer have {needs} tokens and the model reads \
+                         {context}"
+                    ),
+                ));
+                prompts.push(None);
+                continue;
+            }
+            longest = longest.max(answer);
+            prompts.push(Some(prompt));
+        }
+        let tokens = reply_tokens(longest);
+        Ok(Questions {
+            asked: prompts.iter().map(Option::is_some).collect(),
+            prompts: (prompts.into_iter().flatten())
+                .map(|prompt| TokenSampling {
+                    prompt,
+                    tokens,
+                    temperature: 0.0,
+                    seed: 0,
+                    stops: stops.clone(),
+                })
+                .collect(),
+            chats,
+            pairs,
+            skipped,
+            most,
+        })
+    }
+
+    /// The right answers to those that are asked.
+    fn rights(&self) -> Vec<&str> {
+        let pairs = self.pairs.iter().zip(&self.asked);
+        pairs
+            .filter(|(_, asked)| **asked)
+            .map(|(p, _)| &*p.right)
+            .collect()
+    }
+
+    /// The answers of the model with `params`, stored as `weights`. `what`
+    /// it is goes into the progress.
+    fn ask(
+        &self,
+        o: &Common,
+        t: &Trainer,
+        params: Params,
+        weights: Weights,
+        what: &'static str,
+    ) -> Result<Vec<String>, String> {
+        let all = &self.prompts;
+        let mut replies = Vec::with_capacity(all.len());
+        if all.is_empty() {
+            return Ok(replies);
+        }
+        let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
+        let rights = self.rights();
+        let mut progress = Progress::new(what, all.len());
+        let rows = all.len().min(SAMPLE_ROWS);
+        reply_rows(o, t, params, weights, rows, all, |group| {
+            progress.add(group.len());
+            for r in group {
+                let prompt = &all[replies.len()].prompt;
+                let text = tk.decode_after(prompt, &r.tokens);
+                let end = match r.stop {
+                    Stop::Token(_) => End::Stop,
+                    Stop::Length if prompt.len() + r.tokens.len() == t.shape[1] => End::Context,
+                    Stop::Length => End::Length,
+                };
+                replies.push(given(&text, end, rights[replies.len()]));
+            }
+            Ok(())
+        })?;
+        Ok(replies)
+    }
+}
+
+/// The tokenizer.json that comes with the weights that program `m` in the
+/// file `program` starts from.
+fn own_tokenizer(program: &str, m: &Module) -> Option<PathBuf> {
+    let dir = program_dir(program);
+    let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let beside = match start {
+        Some(weights) => dir.join(weights).with_file_name("tokenizer.json"),
+        None => dir.join("tokenizer.json"),
+    };
+    beside.exists().then_some(beside)
+}
+
 /// Scores a model that learned conversations.
 fn score_chats(
     o: Common,
@@ -335,17 +482,9 @@ fn score_chats(
     files: &Files,
     opts: &Options,
 ) -> Result<(), String> {
-    // The tokenizer comes with the weights that the program starts from.
-    let dir = program_dir(files.program);
-    let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
-    let beside = match start {
-        Some(weights) => dir.join(weights).with_file_name("tokenizer.json"),
-        None => dir.join("tokenizer.json"),
-    };
+    let beside = own_tokenizer(files.program, m);
     let mut o = o;
-    if o.tokenizer.is_none() && beside.exists() {
-        o.tokenizer = Some(&beside);
-    }
+    o.tokenizer = o.tokenizer.or(beside.as_deref());
     let Some(tk_path) = o.tokenizer else {
         return Err("score needs --tokenizer with the tokenizer.json of the model".into());
     };
@@ -363,79 +502,16 @@ fn score_chats(
         }
         false => frugl_train::read_chats(asked)?,
     };
-    let pairs = pairs_of(&chats, asked)?;
+    let questions = Questions::new(&t, &template, asked, chats)?;
     // A file may have examples that show no answer to a question.
     let train: Vec<Pair> = (train_chats.iter())
         .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
         .collect();
-
-    let context = t.shape[1];
-    let stops = template.stops(tk)?;
-    let (mut prompts, mut skipped) = (Vec::new(), Vec::new());
-    let (mut longest, mut most) = (0, 0);
-    let encoder = tk.encoder();
-    for (c, pair) in chats.iter().zip(&pairs) {
-        let at = |e: String| format!("{}:{}: {e}", asked.display(), c.line);
-        let (_, messages) = last_learned(&c.messages).ok_or_else(|| at("no answer".into()))?;
-        let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
-        let encoded = encoder.encode(pair.right.trim());
-        let answer = encoded
-            .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
-            .len();
-        let needs = prompt.len() + answer;
-        if needs > context {
-            most = most.max(needs);
-            skipped.push((
-                pair.line,
-                format!(
-                    "the question and its answer have {needs} tokens and the model reads {context}"
-                ),
-            ));
-            prompts.push(None);
-            continue;
-        }
-        longest = longest.max(answer);
-        prompts.push(Some(prompt));
-    }
-    let tokens = reply_tokens(longest);
-    let all: Vec<TokenSampling> = (prompts.iter().flatten())
-        .map(|prompt| TokenSampling {
-            prompt: prompt.clone(),
-            tokens,
-            temperature: 0.0,
-            seed: o.seed,
-            stops: stops.clone(),
-        })
-        .collect();
-    let rights: Vec<&str> = (pairs.iter().zip(&prompts))
-        .filter_map(|(pair, prompt)| prompt.as_ref().map(|_| &*pair.right))
-        .collect();
     let weights = o.sampling_weights(m);
-    let ask = |params: Params, what| {
-        let mut replies = Vec::with_capacity(all.len());
-        if all.is_empty() {
-            return Ok(replies);
-        }
-        let mut progress = Progress::new(what, all.len());
-        let rows = all.len().min(SAMPLE_ROWS);
-        reply_rows(&o, &t, params, weights, rows, &all, |group| {
-            progress.add(group.len());
-            for r in group {
-                let prompt = &all[replies.len()].prompt;
-                let text = tk.decode_after(prompt, &r.tokens);
-                let end = match r.stop {
-                    Stop::Token(_) => End::Stop,
-                    Stop::Length if prompt.len() + r.tokens.len() == context => End::Context,
-                    Stop::Length => End::Length,
-                };
-                replies.push(given(&text, end, rights[replies.len()]));
-            }
-            Ok(())
-        })?;
-        Ok(replies)
-    };
+    let ask = |params: Params, what| questions.ask(&o, &t, params, weights, what);
     let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
 
+    let context = t.shape[1];
     let mut tips = Vec::new();
     let mut cut = Chats::new(files.train.display().to_string(), train_chats);
     if cut.tokenize(tk, &template, context, usize::MAX).is_ok() && !cut.cut.is_empty() {
@@ -452,7 +528,7 @@ fn score_chats(
          memory"
             .into(),
     );
-    let longer = (most > 0).then(|| {
+    let longer = (questions.most > 0).then(|| {
         format!(
             "Set {} and train again, or make these texts shorter.",
             change(
@@ -460,25 +536,107 @@ fn score_chats(
                 &["T"],
                 "the context",
                 context,
-                most.next_multiple_of(64)
+                questions.most.next_multiple_of(64)
             )
         )
     });
     let next = saved_command("chat", files.program, opts.load, &o)
-        + &system_option(chats.iter().map(|c| &c.messages[..]));
-    let asked = prompts.iter().map(Option::is_some).collect();
+        + &system_option(questions.chats.iter().map(|c| &c.messages[..]));
     let answers = Answered {
-        pairs,
+        pairs: questions.pairs,
         train,
-        asked,
+        asked: questions.asked,
         given,
         untrained,
-        skipped,
+        skipped: questions.skipped,
         longer,
         tips,
         next,
     };
     answers.report(files, opts)
+}
+
+/// The most questions that [`exported`] asks.
+const ASKED: usize = 200;
+
+/// Asks the trained model and the one in the file `gguf`, whose values are
+/// `held`, the questions that the program keeps back, and says how many each
+/// has right. `load` is the file of the trained model and `data` that of
+/// `--data`.
+pub fn exported(
+    path: &str,
+    src: &str,
+    m: &Module,
+    [load, gguf]: [&Path; 2],
+    data: Option<&Path>,
+    held: Params,
+) -> Result<String, String> {
+    let train = m.train.as_ref().ok_or("the program has no train block")?;
+    let files = Files::new(path, train, data, None);
+    let asked = files.asked();
+    if asked.extension().is_none_or(|e| e != "jsonl") {
+        return Err(format!("{} holds no conversations", asked.display()));
+    }
+    has_answers(train, &files)?;
+    let mut chats = frugl_train::read_chats(asked)?;
+    let beside = own_tokenizer(path, m).ok_or("the model has no tokenizer.json")?;
+    let mut o = Common::new();
+    o.data = data;
+    o.load = Some(load);
+    o.tokenizer = Some(&beside);
+    o.pick_backend(false);
+    if o.backend == Some(Backend::Interp) {
+        return Err("without a C compiler it takes too long".into());
+    }
+    let t = o.trainer(path, src, m, false)?;
+    let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
+    let template = Template::find(&beside, tk)?;
+    // One line that the score cannot use does not take it from the others.
+    let mut left = chats.len();
+    chats.retain(|c| pairs_of(std::slice::from_ref(c), asked).is_ok());
+    left -= chats.len();
+    // From all over the file, which may be sorted by its answers.
+    frugl_train::Rng(0).shuffle(&mut chats);
+    chats.truncate(ASKED);
+    let questions = Questions::new(&t, &template, asked, chats)?;
+    left += questions.skipped.len();
+    let n = questions.prompts.len();
+    if n == 0 {
+        return Err(format!(
+            "no line of {} has an answer to compare and fits in the {} tokens that the program \
+             reads",
+            asked.display(),
+            t.shape[1]
+        ));
+    }
+    eprintln!(
+        "asking the trained model and the file {n} questions of {}. The file is ready: \
+         Ctrl-C ends here and keeps it",
+        asked.display()
+    );
+    // The file first, so that only one of the two models is in memory.
+    let theirs = questions.ask(&o, &t, held, Weights::Bf16, "the file")?;
+    let ours = questions.ask(&o, &t, open_params(&t, load)?, Weights::of(m), TRAINED)?;
+    let name = |p: &Path| p.display().to_string();
+    let mut text = report::exported(
+        &questions.rights(),
+        [&ours, &theirs],
+        &name(asked),
+        &name(gguf),
+    );
+    let test = files.test.as_ref();
+    if test.is_none_or(|test| frugl_train::same_file(test, &files.train)) {
+        text += "\nThe model learned from these questions, so new ones are harder";
+    }
+    if left > 0 {
+        text += &format!(
+            "\nLeft out {left} questions of {} that have no answer to compare or do not fit in the {} \
+             tokens that the program reads",
+            asked.display(),
+            t.shape[1]
+        );
+    }
+    Ok(text)
 }
 
 /// Scores a model that learned a question and its answer on each line.

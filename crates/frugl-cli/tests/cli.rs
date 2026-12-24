@@ -5394,7 +5394,8 @@ fn export_writes_a_model_for_ollama() {
         String::from_utf8(run.stdout).unwrap(),
         format!(
             "wrote Tiny-0.1.gguf\nwrote Tiny-0.1.Modelfile\n\
-             load it in Ollama: ollama create tiny-0.1 -f {quote}Tiny-0.1.Modelfile{quote}\n"
+             load it in Ollama: ollama create tiny-0.1 -f {quote}Tiny-0.1.Modelfile{quote}\n\
+             Tiny-0.1.gguf has 2 of 2 questions of val.jsonl right, the trained model 2\n"
         )
     );
     assert!(
@@ -5419,10 +5420,42 @@ fn export_writes_a_model_for_ollama() {
     // The Modelfile goes where the user says.
     let run = export(&["-o", "a.gguf", "--modelfile", "b", "--system", "Hi."]);
     let out = String::from_utf8(run.stdout).unwrap();
-    let last = format!("load it in Ollama: ollama create a -f {quote}b{quote}\n");
-    assert!(out.ends_with(&last), "{out}");
+    let load = format!("load it in Ollama: ollama create a -f {quote}b{quote}\n");
+    assert!(out.contains(&load), "{out}");
     let text = std::fs::read_to_string(dir.join("b")).unwrap();
     assert!(text.contains("\nSYSTEM \"\"\"Hi.\"\"\"\n"), "{text}");
+    // A line that cannot be asked leaves the others.
+    let val = dir.join("val.jsonl");
+    let long = format!(
+        r#"{{"messages":[{{"role":"user","content":"{}"}},{{"role":"assistant","content":"a"}}]}}"#,
+        "a".repeat(99)
+    );
+    let empty = long
+        .replace(&"a".repeat(99), "a")
+        .replace(r#""content":"a"}]"#, r#""content":" "}]"#);
+    std::fs::write(&val, format!("{long}\n{PING_CHATS}{empty}\n")).unwrap();
+    let run = export(&["-o", "s.gguf"]);
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        out.ends_with(
+            "s.gguf has 2 of 2 questions of val.jsonl right, the trained model 2\n\
+             Left out 2 questions of val.jsonl that have no answer to compare or do not fit in \
+             the 64 tokens that the program reads\n"
+        ),
+        "{out}"
+    );
+    // Without questions the file is there and has no score.
+    std::fs::remove_file(&val).unwrap();
+    let run = export(&["-o", "t.gguf"]);
+    assert!(
+        run.status.success() && dir.join("t.gguf").exists(),
+        "{run:?}"
+    );
+    let e = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        e.contains("note: the file has no score: val.jsonl: "),
+        "{e}"
+    );
     // Its folder is made too.
     let run = export(&["-o", "a.gguf", "--modelfile", "new/b"]);
     assert!(
