@@ -52,7 +52,9 @@ pub(crate) const INLINE: usize = 8;
 /// then be used and freed as soon as it is complete, instead of staying
 /// alive until the end of the backward pass. For [`Target::Cuda`] an update
 /// also waits for the gradients that one GEMM computes together with its own
-/// (see [`joined_gradients`]). Nodes that no output or update needs are
+/// (see [`joined_gradients`]). An input that only updates read comes from
+/// another card (see [`frugl_ir::CROSS`]), so it stays after the backward
+/// pass. Nodes that no output or update needs are
 /// dropped.
 pub fn rewrite(g: &Graph, recompute: &[bool], target: Target) -> Graph {
     rewrite_mapped(g, recompute, target).0
@@ -266,6 +268,11 @@ impl Builder<'_> {
                 .map(|a| ready(a.index()))
                 .max()
                 .unwrap_or(0);
+            // A value that comes from another card waits for its pass, which
+            // may need every gradient of this one.
+            if matches!(node.op, Op::Input(_)) {
+                slot = k;
+            }
             if let Some(t) = target[i]
                 && let Some(x) = last_read.iter().find(|x| x.0 == t)
             {
