@@ -154,13 +154,15 @@ impl Gen {
         };
         let large = |v: &f64| !v.is_finite() || v.abs() > LARGE;
         // The gradient has no value where a slope is infinite. An infinite
-        // slope times a zero is NaN there, as in other frameworks.
+        // slope times a zero is NaN there, as in other frameworks. So is the
+        // slope of a power of a negative number in the exponent.
         let at = |i: usize| self.vals[args[i].index()].data.iter().copied();
         let steep = match op {
             Op::Unary(UnaryOp::Sqrt) => at(0).any(|x| x == 0.0),
-            Op::Binary(BinaryOp::Pow) => at(0)
-                .zip(at(1))
-                .any(|(x, z)| x == 0.0 && z != 0.0 && z < 1.0),
+            Op::Binary(BinaryOp::Pow) => {
+                let moves = self.slopes[args[1].index()];
+                (at(0).zip(at(1))).any(|(x, z)| x == 0.0 && z != 0.0 && z < 1.0 || x < 0.0 && moves)
+            }
             _ => false,
         };
         if steep
