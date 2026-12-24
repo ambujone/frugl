@@ -1462,6 +1462,28 @@ static inline float frugl_cuda_end(frugl_cuda_model *m, uint8_t *H, size_t loss)
     return status == FRUGL_OK ? v : NAN;
 }
 
+/* Passes value `id`, the `bytes` at offset `at` of the arena, to the step on
+ * another card or, with `takes`, takes it from there. A step that has failed
+ * passes nothing. Returns the step status. */
+static inline int frugl_cuda_cross(frugl_cuda_model *m, uint8_t *H, const frugl_cross *cross,
+                                   int id, int takes, size_t at, size_t bytes)
+{
+    int status = frugl_cuda_status(m);
+    if (status == FRUGL_OK && !takes) {
+        frugl_cuda_download(m, H + at, at, bytes);
+        status = m->err;
+    }
+    if (status != FRUGL_OK)
+        return status;
+    if (cross->pass(cross->with, id, takes, H + at, bytes)) {
+        status = FRUGL_ERR_CROSS;
+        frugl_cuda_upload(m, 0, &status, sizeof status);
+    } else if (takes) {
+        frugl_cuda_upload(m, at, H + at, bytes);
+    }
+    return m->err != FRUGL_OK ? m->err : status;
+}
+
 /* The host copy of the persistent tensor of `bytes` bytes at offset `at`
  * of the arena, made current. With `write` the caller may change it, so
  * the next step uploads it. NULL if the download failed. */

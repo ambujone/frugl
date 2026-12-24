@@ -358,7 +358,21 @@ pub fn emit_with(
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
     let mut launches_only = true;
+    let crossings = p.crossings();
+    let mut next = crossings.iter().peekable();
+    let mut cross = |body: &mut String, at: usize| {
+        while let Some(c) = next.next_if(|c| c.at <= at) {
+            let (id, takes, bytes) = (c.id, c.takes as u8, p.buffer(c.buf).bytes());
+            writeln!(
+                body,
+                "    if (frugl_cuda_cross(m_, H_, cross_, {id}, {takes}, {}, {bytes}) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);",
+                addr[c.buf.index()]
+            )
+            .unwrap();
+        }
+    };
     for (i, k) in p.kernels.iter().enumerate() {
+        cross(&mut body, i);
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
         // A kernel that checks a runtime index reports a bad one in the
         // step status. No later kernel may then write params or state.
@@ -434,10 +448,11 @@ pub fn emit_with(
         };
         writeln!(body, "    {}", run(k)).unwrap();
     }
+    cross(&mut body, p.kernels.len());
 
     // The states through which the host and a step that is queued ahead
     // talk, if the step can be.
-    let ahead = reported(p).filter(|_| launches_only);
+    let ahead = reported(p).filter(|_| launches_only && crossings.is_empty());
 
     let mut s = String::new();
     let w = &mut s;
@@ -503,7 +518,13 @@ pub fn emit_with(
     if let Some(at) = host_at {
         writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", arena - at).unwrap();
     }
+    if !crossings.is_empty() {
+        writeln!(w, "{}", frugl_codegen_c::cross_decl(p)).unwrap();
+    }
     for (i, &b) in p.inputs.iter().enumerate() {
+        if crossings.iter().any(|c| c.buf == b) {
+            continue;
+        }
         writeln!(
             w,
             "    frugl_cuda_upload(m_, {}, inputs[{i}], {});",
@@ -1022,11 +1043,36 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
 
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
 /// per element over the same loops merged into one, small kernels grouped
-/// and passes over the same elements joined.
+/// and passes over the same elements joined. No kernel of the result runs
+/// both before and after a value crosses to another card or from it.
 fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
-    let p = iota::fold(p);
-    let merged = frugl_sched::merge(&p, addr, |k| match &k.body {
-        KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
+    let mut p = iota::fold(p);
+    let mut rest = std::mem::take(&mut p.kernels);
+    let all = KernelProgram {
+        kernels: rest.clone(),
+        ..p.clone()
+    };
+    let mut parts = Vec::new();
+    for c in all.crossings().iter().rev() {
+        if c.at < rest.len() {
+            parts.push(rest.split_off(c.at));
+        }
+    }
+    parts.push(rest);
+    for kernels in parts.into_iter().rev().filter(|k| !k.is_empty()) {
+        let part = KernelProgram {
+            kernels,
+            ..p.clone()
+        };
+        p.kernels.extend(joined(&part, addr).kernels);
+    }
+    p
+}
+
+/// `p` with the kernels joined that [`prepare`] joins.
+fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+    let merged = frugl_sched::merge(p, addr, |k| match &k.body {
+        KernelBody::Loop(l) => launch(p, addr, l) == Launch::Elementwise,
         KernelBody::Gemm(_) | KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
     });
     let mut p = group::group(&rows::rows(&merged, addr), addr);
