@@ -76,6 +76,7 @@ int cuMemAlloc_v2(ptr *p, size_t bytes)
 int cuMemFree_v2(ptr p) { return on(p); }
 int cuMemAllocHost_v2(void **p, size_t bytes) { return (*p = calloc(bytes, 1)) ? 0 : 2; }
 int cuMemFreeHost(void *p) { return free(p), 0; }
+int cuMemHostAlloc(void **p, size_t bytes, unsigned flags) { return cuMemAllocHost_v2(p, bytes); }
 int cuMemsetD8Async(ptr p, unsigned char v, size_t n, void *s)
 {
     return memset((void *)p, v, n), on(p);
@@ -100,6 +101,9 @@ int cuEventCreate(void **event, unsigned flags) { return *event = current, 0; }
 int cuEventDestroy_v2(void *event) { return 0; }
 int cuEventRecord(void *event, void *stream) { return 0; }
 int cuEventSynchronize(void *event) { return 0; }
+int cuStreamCreate(void **stream, unsigned flags) { return *stream = current, !current; }
+int cuStreamDestroy_v2(void *stream) { return 0; }
+int cuStreamWaitEvent(void *stream, void *event, unsigned flags) { return 0; }
 int cuGetErrorString(int e, const char **text) { return *text = "the fake driver failed", 0; }
 int cuModuleLoadData(void **module, const void *code) { return *module = current, !current; }
 int cuModuleUnload(void *module) { return 0; }

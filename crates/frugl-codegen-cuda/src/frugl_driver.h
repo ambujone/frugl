@@ -32,7 +32,16 @@ struct alignas(16) uint4 {
 
 typedef int cudaError_t;
 typedef void *cudaEvent_t;
-enum { cudaSuccess = 0, cudaErrorSymbolNotFound = 500, cudaEventDisableTiming = 2 };
+typedef void *cudaStream_t;
+enum {
+    cudaSuccess = 0,
+    cudaErrorMemoryAllocation = 2,
+    cudaErrorSymbolNotFound = 500,
+    cudaEventDisableTiming = 2,
+    cudaStreamNonBlocking = 1,
+    cudaHostAllocPortable = 1,
+    cudaHostAllocMapped = 2
+};
 /* Only with weights in host memory: */
 enum { cudaHostRegisterDefault = 0 };
 /* Always: */
@@ -52,6 +61,7 @@ enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpy
     X(release, cuMemFree_v2, (unsigned long long p))                                         \
     X(alloc_host, cuMemAllocHost_v2, (void **p, size_t bytes))                               \
     X(release_host, cuMemFreeHost, (void *p))                                                \
+    X(alloc_mapped, cuMemHostAlloc, (void **p, size_t bytes, unsigned flags))                \
     X(fill, cuMemsetD8Async, (unsigned long long p, unsigned char v, size_t n, void *stream)) \
     X(to_device, cuMemcpyHtoD_v2, (unsigned long long to, const void *from, size_t bytes))   \
     X(to_host, cuMemcpyDtoH_v2, (void *to, unsigned long long from, size_t bytes))           \
@@ -67,6 +77,9 @@ enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpy
     X(event_free, cuEventDestroy_v2, (void *event))                                          \
     X(event_record, cuEventRecord, (void *event, void *stream))                              \
     X(event_wait, cuEventSynchronize, (void *event))                                         \
+    X(stream, cuStreamCreate, (void **stream, unsigned flags))                               \
+    X(stream_free, cuStreamDestroy_v2, (void *stream))                                       \
+    X(stream_wait, cuStreamWaitEvent, (void *stream, void *event, unsigned flags))           \
     X(text, cuGetErrorString, (int error, const char **text))
 
 static struct {
@@ -188,6 +201,27 @@ static inline int cudaHostUnregister(void *p)
 }
 
 /* Always: */
+/* The flags are those of cuMemHostAlloc. */
+static inline int cudaHostAlloc(void **p, size_t bytes, unsigned flags)
+{
+    FRUGL_DRIVER(alloc_mapped(p, bytes, flags));
+}
+
+static inline int cudaStreamCreateWithFlags(cudaStream_t *stream, unsigned flags)
+{
+    FRUGL_DRIVER(stream(stream, flags));
+}
+
+static inline int cudaStreamDestroy(cudaStream_t stream)
+{
+    FRUGL_DRIVER(stream_free(stream));
+}
+
+static inline int cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags)
+{
+    FRUGL_DRIVER(stream_wait(stream, event, flags));
+}
+
 static inline int cudaMemsetAsync(void *p, int v, size_t bytes)
 {
     FRUGL_DRIVER(fill((unsigned long long)p, (unsigned char)v, bytes, NULL));
@@ -210,7 +244,7 @@ static inline int cudaMemcpy(void *to, const void *from, size_t bytes, enum cuda
 
 /* Only from the device to the host. */
 static inline int cudaMemcpyAsync(void *to, const void *from, size_t bytes, enum cudaMemcpyKind,
-                                  void *stream)
+                                  cudaStream_t stream)
 {
     FRUGL_DRIVER(to_host_async(to, (unsigned long long)from, bytes, stream));
 }
