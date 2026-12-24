@@ -2,7 +2,7 @@
 //! reads: one tensor for each column and one row for each example.
 
 use crate::encoder::Values;
-use crate::io_message;
+use crate::learned::same_file;
 use crate::safetensors::{SafeTensors, TensorInfo, bf16_to_f32, f16_to_f32};
 use frugl_ir::{DType, Graph, NodeId, Op, TensorType, contiguous_strides};
 use std::path::Path;
@@ -454,9 +454,7 @@ fn numpy(dtype: DType) -> &'static str {
 /// Fails if `path`, the file of data source `k`, is `train`, the file of the
 /// first one, whose rows train.
 pub(crate) fn check_kept_back(train: &Path, path: &Path, k: usize) -> Result<(), String> {
-    let real =
-        |p: &Path| (p.canonicalize()).map_err(|e| format!("{}: {}", p.display(), io_message(&e)));
-    if k == 0 || real(train)? != real(path)? {
+    if k == 0 || !same_file(train, path) {
         return Ok(());
     }
     Err(format!(
