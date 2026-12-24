@@ -1743,6 +1743,86 @@ fn two_gpus_choose_between_host_memory_and_a_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A run without a budget that is split since the GPUs have little free saves
+/// on the way and when it is told to end. The command that goes on splits it
+/// again, also when the GPUs have more free by then. Two copies stay copies.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_split_run_goes_on_as_a_split() {
+    use std::io::{BufRead, BufReader, Read};
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("again");
+    // A program without a budget, and one whose budget the command leaves out.
+    let file = tiny_lora(&dir);
+    let src = std::fs::read_to_string(&file).unwrap();
+    let own = "  budget    64 MiB;\n";
+    assert!(src.contains(own), "{src}");
+    std::fs::write(dir.join("free.frugl"), src.replace(own, "")).unwrap();
+    let frugl = |args: &[&str], free: Option<u64>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(args).current_dir(&dir).envs(vars.clone());
+        c.envs(free.map(|n| ("FAKE_FREE", n.to_string())));
+        c.stdout(std::process::Stdio::piped());
+        c.stderr(std::process::Stdio::piped());
+        c
+    };
+    // What a run prints that is told to end after its first save, and the
+    // command that goes on.
+    let first = |file: &str, more: &[&str], free: Option<u64>| {
+        let args = ["train", file, "--backend", "cuda", "--devices", "2"];
+        let often = ["--steps", "9000000", "--save", "a.ck"];
+        let args = [&args[..], more, &often, &["--save-every", "0.000001"]].concat();
+        let mut child = frugl(&args, free).spawn().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut text = String::new();
+        while !text.contains("saved step ") {
+            assert!(out.read_line(&mut text).unwrap() > 0, "{text}");
+        }
+        let pid = child.id().to_string();
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+        out.read_to_string(&mut text).unwrap();
+        assert!(child.wait().unwrap().success(), "{text}");
+        let (_, on) = text.split_once("go on: frugl ").expect(&text);
+        let on = on.lines().next().unwrap().to_string();
+        (text, on)
+    };
+    // The same command for two steps, on GPUs with much free.
+    let again = |on: &str| {
+        let (on, _) = on.split_once(" --steps ").expect(on);
+        let args: Vec<_> = on.split(' ').chain(["--steps", "2"]).collect();
+        let out = frugl(&args, None).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(out.status.success(), "{on}: {text}");
+        text
+    };
+    let halves = |text: &str| {
+        let of = |l: &&str| l.starts_with("GPU ") && l.contains(", layer ");
+        text.lines()
+            .filter(of)
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let room = 660 << 10;
+    let little = Some(frugl_train::CUDA_RESERVED + room);
+    for (file, none) in [
+        ("free.frugl", &[][..]),
+        ("lora.frugl", &["--budget", "none"]),
+    ] {
+        let (text, on) = first(file, none, little);
+        assert_eq!(halves(&text).len(), 2, "{text}");
+        assert_eq!(on.matches("--budget").count(), 1, "{on}");
+        assert!(on.contains(&format!(" --budget {room} ")), "{on}");
+        assert_eq!(halves(&again(&on)), halves(&text));
+        std::fs::remove_file(dir.join("a.ck")).unwrap();
+    }
+    let (text, on) = first("free.frugl", &[], None);
+    assert!(text.contains("each of 2 GPUs: "), "{text}");
+    assert!(again(&on).contains("each of 2 GPUs: "));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A step in the cache starts without the probe for a CBLAS library, which
 /// runs `cc` several times: the cache remembers the library that the first
 /// run found. A remembered library that is not the one this machine has

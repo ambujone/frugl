@@ -204,7 +204,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let unfitted = cuda.then(|| t.step.clone());
     let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
     // Two GPUs choose with the budget, or without one with what both have
-    // free.
+    // free. The command that goes on names it, so that it chooses the same.
     let free = match budget {
         None if cuda && devices == 2 => free_on_two(),
         _ => None,
@@ -445,7 +445,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             path,
             // A sealed run is one run from its start to its end.
             on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
-                .then(|| go_on(program, &options, path)),
+                .then(|| go_on(program, &options, path, free)),
             saves,
             every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
             older: Cell::new(
@@ -500,12 +500,15 @@ fn minutes(v: Option<&String>) -> Result<f64, String> {
 /// The command that goes on with a run of program `path` with `options`, each
 /// with its values, from the checkpoint `save`, without the number of steps
 /// that are left. The log of the run stays, so the new one goes to another
-/// file.
-fn go_on(path: &str, options: &[&[String]], save: &Path) -> String {
+/// file. A run on two GPUs without a budget chose what each runs with `free`
+/// bytes, and the command gives them as its budget.
+fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match (o[0].as_str(), o.get(1)) {
             ("--steps" | "--load", _) => {}
+            // It is `none`.
+            ("--budget", _) if free.is_some() => {}
             ("--log", Some(log)) => {
                 let log = Path::new(log);
                 let ext = log.extension().unwrap_or_default().to_string_lossy();
@@ -516,6 +519,9 @@ fn go_on(path: &str, options: &[&[String]], save: &Path) -> String {
                 .iter()
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
+    }
+    if let Some(bytes) = free {
+        command += &format!(" --budget {bytes}");
     }
     format!(
         "{command} --load {}",
