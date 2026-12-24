@@ -82,6 +82,14 @@ User-visible changes in each release. A pull request that changes what users see
 - LoRA training with `--backend cuda` fits in a smaller `--budget`: Qwen3-8B with q4 weights at 4 rows of 512 tokens plans 6.98 GiB instead of 7.52 GiB. `frugl plan` counts the memory outside the arena in its total.
 - Inputs, params and optimizer values may have names that C takes, such as `NULL` or `EOF`, and a program named `model` builds with `--emit-main`.
 - `examples/cnn` and the GRPO example print other losses than in 0.5.13, because equal values in `max` share the gradient as in PyTorch and every target weighs the same with `accumulate`.
+- Your training survives a stop: `frugl train --save my.ck` now saves every 10 minutes and on Ctrl-C, `kill` or a closed terminal. `--save-every MINUTES` changes the time. `frugl status` prints the command that goes on. If the disk is full at the end the run waits for room until you end it.
+- Fine-tune larger models on a small NVIDIA GPU: with `--backend cuda` and a `--budget` frozen weights wait in the memory of the computer when nothing else fits. Qwen3-8B in q4 with a batch of 1x2048 tokens is planned at 6.91 GiB of GPU memory with `--budget 6.5GiB`. This size is planned and not measured on a GPU.
+- `frugl export --ollama` writes most weights with 5 and 4 bits in place of f16, so the file takes about a third of the space. It then asks the file your own questions for two minutes at most and shows how many it gets right. Ctrl-C skips the questions and keeps the file.
+- Work without a network: `train`, `score`, `chat` and `serve` run from the files that you already have. `HF_HUB_OFFLINE=1` stops every download and `frugl app` sends nothing before you click.
+- Train with rewards on models that have Gated DeltaNet layers such as Qwen 3.5. Before, GRPO stopped before its first step.
+- `--merge-lora` names the params that it cannot merge and writes nothing. Before, it left them out without a word.
+- `frugl chat` and `frugl serve` name the longest `--context` that the model takes when you ask for a longer one.
+- `frugl export --torch` takes programs with `topk`, `ones` and `zeros`.
 
 ## 0.5.13 (2026-12-23)
 
