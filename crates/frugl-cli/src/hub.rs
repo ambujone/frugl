@@ -8,7 +8,9 @@
 //! Each file is downloaded to a name ending in `.part` and renamed when it
 //! is whole and, for the large files that Hugging Face lists a SHA-256
 //! for, matches it. So a file with its own name is always complete, and a
-//! stopped download resumes from its `.part` file. The weights come last,
+//! stopped download resumes from its `.part` file. The file `.commit` names
+//! the commit of the first file, and all others come from it, also when the
+//! model has changed on Hugging Face since. The weights come last,
 //! so a directory that has them has every file and is used without asking
 //! Hugging Face. A frugl that downloads a model locks its directory, and
 //! another that wants the same model waits for it.
@@ -28,6 +30,22 @@ const INDEX: &str = "model.safetensors.index.json";
 
 /// How a model splits text into tokens, which can take megabytes.
 const TOKENIZER: &str = "tokenizer.json";
+
+/// The files that [`plan`] lists.
+const SMALL: [&str; 6] = [
+    "generation_config.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+    TOKENIZER,
+    INDEX,
+    "config.json",
+];
+
+/// The branch that files come from if Hugging Face names no commit.
+const MAIN: &str = "main";
+
+/// Holds the commit that the files next to it are from.
+const COMMIT: &str = ".commit";
 
 /// What a command reads of a model.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -273,14 +291,16 @@ fn fetch(
     fits: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let hub = Hub::from_env();
-    let repo = hub.repo(id)?;
-    let (files, split) = plan(id, &repo, need)?;
+    let latest = hub.repo(id)?;
+    plan(id, &latest, need)?;
     frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
     let _lock = lock(dir, id)?;
     // Another frugl may have downloaded the files while this one waited.
     if complete(dir, need) {
         return Ok(());
     }
+    let repo = &hub.same_commit(id, latest, dir, need)?;
+    let (files, split) = plan(id, repo, need)?;
     match need {
         Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
         Need::Model | Need::Text => eprintln!(
@@ -289,15 +309,15 @@ fn fetch(
         ),
     }
     for f in &files {
-        hub.download(id, &repo, f, dir)?;
+        hub.download(id, repo, f, dir)?;
     }
     if need == Need::Config {
         return Ok(());
     }
     check(id, dir, split, need)?;
     fits()?;
-    for f in &weights(id, &repo, split, dir)? {
-        hub.download(id, &repo, f, dir)?;
+    for f in &weights(id, repo, split, dir)? {
+        hub.download(id, repo, f, dir)?;
     }
     Ok(())
 }
@@ -448,7 +468,7 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
             _ => None,
         },
         id,
-        sha: sha.unwrap_or("main").to_string(),
+        sha: sha.unwrap_or(MAIN).to_string(),
         files,
     })
 }
@@ -489,12 +509,7 @@ fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), 
         if let Some(m) = missing {
             return Err(format!("{id} has no {m}"));
         }
-        let optional = [
-            "generation_config.json",
-            "tokenizer_config.json",
-            "chat_template.jinja",
-        ];
-        files.extend(optional.into_iter().filter(|f| has(f)));
+        files.extend(SMALL[..3].iter().filter(|f| has(f)));
         files.push("tokenizer.json");
     }
     if split {
@@ -627,6 +642,72 @@ impl Hub {
         }
     }
 
+    /// The files of model `id` at the commit that the files in `dir` are
+    /// from, which this keeps there. Files of an unknown commit, or of one
+    /// that is gone or has not what `need` reads, are deleted unless
+    /// `latest` has them, and the others come from `latest`.
+    fn same_commit(&self, id: &str, latest: Repo, dir: &Path, need: Need) -> Result<Repo, Miss> {
+        let path = dir.join(COMMIT);
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        // An answer without a commit does not say which one it is of.
+        if old == latest.sha && old != MAIN {
+            return Ok(latest);
+        }
+        if !old.is_empty() && old.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let (status, body) = self.ask(&format!("models/{id}/revision/{old}?blobs=true"))?;
+            match status.as_str() {
+                "200" => {
+                    let repo = parse_repo(&body)?;
+                    if plan(id, &repo, need).is_ok() {
+                        eprintln!(
+                            "{id} has changed on Hugging Face since its download began. The rest \
+                         comes from the same version. For the new one delete {}",
+                            dir.display()
+                        );
+                        return Ok(repo);
+                    }
+                }
+                "404" => {}
+                c => return Err(self.answered(c, id)),
+            }
+        }
+        let error = |p: &Path, e| crate::file_error(p, &e);
+        let weights = |f: &&str| *f == WEIGHTS || f.ends_with(".safetensors");
+        // Files in other folders are never downloaded, and a name must not
+        // lead out of `dir`.
+        let here = |f: &&str| !f.contains(['/', '\\', ':']);
+        let listed = (latest.files.iter().map(|f| f.name.as_str())).filter(weights);
+        let listed = listed.filter(here);
+        for name in SMALL.into_iter().chain([WEIGHTS]).chain(listed) {
+            let file = dir.join(name);
+            // The start of a file, without a mark of what it is part of.
+            let part = dir.join(format!("{name}.part"));
+            if part.is_file() {
+                std::fs::remove_file(&part).map_err(|e| error(&part, e))?;
+            }
+            if !file.is_file() {
+                continue;
+            }
+            let known = latest.files.iter().find(|f| f.name == name);
+            let same = match known.and_then(|f| f.sha256.as_ref()) {
+                Some(want) => crate::sha256::file(&file).map_err(|e| error(&file, e))? == *want,
+                None => false,
+            };
+            if !same {
+                std::fs::remove_file(&file).map_err(|e| error(&file, e))?;
+            }
+        }
+        std::fs::write(&path, &latest.sha).map_err(|e| error(&path, e))?;
+        Ok(latest)
+    }
+
+    fn answered(&self, status: &str, id: &str) -> Miss {
+        Miss::Other(format!(
+            "{} answered HTTP {status} for {id}. Try again later",
+            self.endpoint
+        ))
+    }
+
     /// The files of model `id` at its latest commit.
     pub fn repo(&self, id: &str) -> Result<Repo, Miss> {
         let (status, body) = self.ask(&format!("models/{id}?blobs=true"))?;
@@ -643,19 +724,18 @@ impl Hub {
                     t.from
                 ),
             })),
-            c => Err(Miss::Other(format!(
-                "{} answered HTTP {c} for {id}. Try again later",
-                self.endpoint
-            ))),
+            c => Err(self.answered(c, id)),
         }
     }
 
     /// Downloads the files of model `id` to `dir` that say what it is, all
     /// of them a few kilobytes, and gives the bytes of the whole model.
-    pub fn bring_small(&self, id: &str, repo: &Repo, dir: &Path) -> Result<u64, Miss> {
-        let (files, split) = plan(id, repo, Need::Model)?;
+    pub fn bring_small(&self, id: &str, latest: Repo, dir: &Path) -> Result<u64, Miss> {
+        plan(id, &latest, Need::Model)?;
         frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
         let _lock = lock(dir, id)?;
+        let repo = &self.same_commit(id, latest, dir, Need::Model)?;
+        let (files, split) = plan(id, repo, Need::Model)?;
         for f in files.iter().filter(|f| **f != TOKENIZER) {
             self.download(id, repo, f, dir)?;
         }

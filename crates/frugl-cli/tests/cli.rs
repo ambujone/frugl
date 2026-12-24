@@ -6607,8 +6607,9 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 format!(r#"{{"rfilename": "{f}", "blobId": "b10b", "size": {size}{lfs}}}"#)
             })
             .collect();
+        // The last name leads out of the folder of the model.
         format!(
-            r#"{{"sha": "c0ffee", "siblings": [{}]}}"#,
+            r#"{{"sha": "c0ffee", "siblings": [{}, {{"rfilename": "../../../../other.safetensors"}}]}}"#,
             siblings.join(", ")
         )
     };
@@ -6678,12 +6679,22 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                         .to_vec(),
                 ),
                 "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),
+                // An older commit with the same files, and one that is gone.
+                "/api/models/owner/tiny/revision/01d?blobs=true" => {
+                    ("200 OK", api.replace("c0ffee", "01d").into_bytes())
+                }
+                "/api/models/owner/tiny/revision/ab?blobs=true" => (
+                    "200 OK",
+                    br#"{"sha": "ab", "siblings": [{"rfilename": "config.json"}]}"#.to_vec(),
+                ),
+                p if p.starts_with("/api/models/owner/tiny/revision/") => ("404 Not Found", vec![]),
                 "/api/models/owner/gated?blobs=true" => ("200 OK", gated.clone().into_bytes()),
                 "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
-                p if p.starts_with("/owner/tiny/resolve/c0ffee/")
+                p if p.starts_with("/owner/tiny/resolve/01d/")
+                    || p.starts_with("/owner/tiny/resolve/c0ffee/")
                     || p.starts_with("/owner/bad/resolve/c0ffee/") =>
                 {
-                    let f = p.split_once("/resolve/c0ffee/").unwrap().1;
+                    let f = p.rsplit('/').next().unwrap();
                     let bytes = std::fs::read(dir.join(f)).unwrap();
                     if f == "model.safetensors" && cut {
                         cut = false;
@@ -6722,6 +6733,89 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
         }
     });
     (url, log)
+}
+
+/// All files of a model come from the commit of the first one, also when a
+/// later command brings the rest. Where that commit is unknown or gone, no
+/// file of it stays.
+#[test]
+fn a_download_goes_on_from_the_same_commit() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-commit-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let (url, log) = fake_hub(&model);
+    let config = std::fs::read(model.join("config.json")).unwrap();
+    let files = [
+        "tokenizer_config.json",
+        "tokenizer.json",
+        "config.json",
+        "model.safetensors",
+    ];
+    for (began, commit) in [
+        (Some("01d"), "01d"),
+        (Some("c0ffee"), "c0ffee"),
+        (Some("dead"), "c0ffee"),
+        // A commit from before the model had its weights.
+        (Some("ab"), "c0ffee"),
+        // What frugl 0.5.13 leaves.
+        (None, "c0ffee"),
+    ] {
+        let cache = dir.join(format!("cache-{}", began.unwrap_or("none")));
+        let kept = cache.join("frugl/hf/owner/tiny");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("mine.safetensors"), "mine").unwrap();
+        std::fs::write(cache.join("other.safetensors"), "other").unwrap();
+        let known = began == Some(commit);
+        if !known {
+            // The new commit has no such file.
+            std::fs::write(kept.join("chat_template.jinja"), "old").unwrap();
+            std::fs::write(kept.join("tokenizer.json.part"), "old").unwrap();
+        }
+        let first = if known { &config[..] } else { b"old" };
+        std::fs::write(kept.join("config.json"), first).unwrap();
+        if let Some(c) = began {
+            std::fs::write(kept.join(".commit"), c).unwrap();
+        }
+        log.lock().unwrap().clear();
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["download", "owner/tiny"])
+            .env("XDG_CACHE_HOME", &cache)
+            .env("HF_ENDPOINT", &url)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{began:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let changed = "owner/tiny has changed on Hugging Face since its download began";
+        assert_eq!(err.contains(changed), began == Some("01d"), "{err}");
+        let asked = log.lock().unwrap().clone();
+        let mut got: Vec<&str> = (asked.iter())
+            .filter(|r| !r.starts_with("/api/"))
+            .map(|r| r.split(' ').next().unwrap())
+            .collect();
+        got.dedup();
+        let want: Vec<String> = (files.iter())
+            .filter(|f| !(known && **f == "config.json"))
+            .map(|f| format!("/owner/tiny/resolve/{commit}/{f}"))
+            .collect();
+        assert_eq!(got, want, "{began:?}");
+        for f in files {
+            let (a, b) = (std::fs::read(kept.join(f)), std::fs::read(model.join(f)));
+            assert_eq!(a.unwrap(), b.unwrap(), "{began:?} {f}");
+        }
+        let now = std::fs::read_to_string(kept.join(".commit")).unwrap();
+        assert_eq!(now, commit);
+        assert!(!kept.join("chat_template.jinja").exists());
+        assert!(!kept.join("tokenizer.json.part").exists());
+        assert!(kept.join("mine.safetensors").exists());
+        assert!(cache.join("other.safetensors").exists());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `frugl chat` given a Hugging Face id downloads the model to the cache
@@ -6833,6 +6927,7 @@ fn a_hugging_face_id_downloads_the_model() {
     assert_eq!(
         left,
         [
+            ".commit",
             ".lock",
             "config.json",
             "model.safetensors",
@@ -6933,6 +7028,7 @@ fn a_hugging_face_id_downloads_the_model() {
     assert_eq!(
         left,
         [
+            ".commit",
             ".lock",
             "config.json",
             "tokenizer.json",
