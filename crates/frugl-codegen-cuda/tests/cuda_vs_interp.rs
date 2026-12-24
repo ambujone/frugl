@@ -683,6 +683,31 @@ fn rows_that_batches_share_are_not_sorted() {
     check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
 }
 
+/// One index that all batches read picks the same matrix for all of them.
+#[test]
+fn batches_that_share_an_index_multiply_one_matrix() {
+    let src = "param t: q4[4,384,352] = normal(0.02)\n\
+               input idx: i32[1]\n\
+               input x: f32[40,1,352]\n\
+               %t = param(t) : q4[4,384,352]\n\
+               %c = cast(%t) : f32[4,384,352]\n\
+               %one = input(idx) : i32[1]\n\
+               %i = broadcast(%one) : i32[40]\n\
+               %x = input(x) : f32[40,1,352]\n\
+               %g = gather(%c, %i, axis=0) : f32[40,384,352]\n\
+               %o = matmul(%x, %g, tb) : f32[40,1,384]\n\
+               output o = %o\n";
+    let case = Case {
+        name: "one_index",
+        src,
+        steps: 2,
+        seed: 7,
+        int_bounds: &[("idx", 4)],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, GEMM_TOL, Widen::F32);
+}
+
 /// In the graph of [`quantized_weights`], only the matmuls with many rows
 /// of C or with B as stored widen their weights for cuBLAS.
 #[test]
