@@ -99,7 +99,7 @@ impl Task {
     /// The loss, the optimizer and the train block. `typed` gives the type of an
     /// input.
     pub fn train(self, g: &Graph, weights: &str, typed: &dyn Fn(&Input) -> String) -> String {
-        let block = crate::hf::train_block("Model", weights, None, crate::Tune::Text, false);
+        let block = crate::hf::train_block("Model", weights, None, crate::Tune::Text, ["", ""]);
         if self == Task::Tokens {
             return block;
         }

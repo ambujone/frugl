@@ -16,13 +16,15 @@
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
 //! has a program of its own, written by [`gemma3`], and so do
-//! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM` and
-//! `Qwen3_5MoeForCausalLM`, written by [`qwen3_5`]. [`multimodal`] takes the
+//! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
+//! `Qwen3_5MoeForCausalLM` and `Qwen4MoeForCausalLM`, written by
+//! [`qwen3_5`]. [`multimodal`] takes the
 //! same text models out of `Qwen2VLForConditionalGeneration`,
 //! `Qwen2_5_VLForConditionalGeneration`, `Qwen3VLForConditionalGeneration`,
 //! `Gemma3ForConditionalGeneration`,
-//! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration` and
-//! `Qwen3_5MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
+//! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration`,
+//! `Qwen3_5MoeForConditionalGeneration` and
+//! `Qwen4MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
 //! of the text model in `MuseGlimmerForConditionalGeneration`, [`gpt2`] that
 //! of a `GPT2LMHeadModel` and [`lfm3`] that of an `Lfm3ForCausalLM`. Any program may
 //! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
@@ -183,6 +185,13 @@ impl Lora {
     /// As [`Lora::note`] for a model whose adapted layers have `sizes`
     /// inputs and outputs in all.
     fn adds(&self, sizes: u64) -> String {
+        self.trains(sizes)
+            + " `frugl export --merge-lora` adds the updates to the weights, so the tuned model \
+               loads without LoRA."
+    }
+
+    /// As [`Lora::adds`] for a model that frugl does not export.
+    fn trains(&self, sizes: u64) -> String {
         let names = match &self.targets[..] {
             [one] => one.to_string(),
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
@@ -190,8 +199,7 @@ impl Lora {
         };
         format!(
             " Rank-{} LoRA on {names} adds {} params, which train while the \
-             model's own params stay frozen. `frugl export --merge-lora` adds \
-             the updates to the weights, so the tuned model loads without LoRA.",
+             model's own params stay frozen.",
             self.rank,
             grouped(self.rank as u64 * sizes)
         )
@@ -481,7 +489,8 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// `config.json`: its `max_position_embeddings`, or the sliding window of a
 /// Llama-family model if that is shorter, since [`hf_program`] takes no
 /// longer context there. Gemma 3 and Gemma 4 mask their window. Their
-/// longest context and that of Qwen 3.5 have a default. That of Muse
+/// longest context and that of Qwen 3.5 have a default. That of Qwen 4 is
+/// the longest whose sparse attention reads every token. That of Muse
 /// Glimmer is the longest that was checked. `None` if the config gives
 /// neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
@@ -491,7 +500,7 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     } else if gemma4::is_gemma4(&j) {
         (None, Some(gemma4::POSITIONS))
     } else if qwen3_5::is_qwen3_5(&j) {
-        (None, Some(qwen3_5::POSITIONS))
+        (qwen3_5::longest(&j)?, Some(qwen3_5::POSITIONS))
     } else if muse_glimmer::is_muse_glimmer(&j) {
         (Some(muse_glimmer::LONGEST), None)
     } else if gpt2::is_gpt2(&j) {
@@ -570,13 +579,15 @@ fn count_of(name: &str, v: &Json) -> Result<u64, String> {
     let n = (v.as_u64().filter(|&n| n > 0))
         .ok_or_else(|| format!("`{name}` is not a positive whole number"))?;
     let most = match name {
-        // Neither is part of a product.
+        // None is part of a product.
         "sliding_window" | "image_token_id" => u64::MAX,
+        "indexer_budget" => 1 << 32,
         _ if name.starts_with("vocab_size") => 1 << 32,
         "n_inner" => 1 << 22,
         "n_embd" | "n_positions" => 1 << 20,
+        "num_position_embeddings" | "ple_embed_dim" => 1 << 20,
         _ if name.contains("intermediate_size") => 1 << 22,
-        _ if name.contains("_size") || name == "num_position_embeddings" => 1 << 20,
+        _ if name.contains("_size") => 1 << 20,
         _ => 1 << 10,
     };
     if n > most {
@@ -621,11 +632,13 @@ fn read(j: &Json) -> Result<Config, String> {
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, Lfm3ForCausalLM, GPT2LMHeadModel, Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
+                     Qwen4MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
                      Gemma4UnifiedForConditionalGeneration, \
-                     Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration \
+                     Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration, \
+                     Qwen4MoeForConditionalGeneration \
                      and MuseGlimmerForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
@@ -1376,7 +1389,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
         frozen.push("lm_head");
     }
     let frozen = lora.map(|l| (frozen.join(", "), l.weights));
-    s += &train_block(m, w.weights, frozen, o.tune, false);
+    s += &train_block(m, w.weights, frozen, o.tune, ["", ""]);
     s
 }
 
@@ -1666,13 +1679,15 @@ fn lora_rate(tune: Tune) -> &'static str {
 
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
-/// params and how they are stored. It trains on what `tune` says.
+/// params and how they are stored. It trains on what `tune` says. `more`
+/// has what `tokens` and `forward` take for a model that reads more than
+/// tokens.
 pub(crate) fn train_block(
     m: &str,
     weights: &str,
     frozen: Option<(String, Weights)>,
     tune: Tune,
-    pictures: bool,
+    more: [&str; 2],
 ) -> String {
     let optimizer = match frozen {
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
@@ -1696,11 +1711,8 @@ pub(crate) fn train_block(
             )
         }
     };
-    let (image, inputs) = match pictures {
-        true => (", image = C", "batch.idx, batch.image, batch.at"),
-        false => ("", "batch.idx"),
-    };
-    let losses = format!("cross_entropy(forward(model, {inputs}), batch.tgt)");
+    let [source, inputs] = more;
+    let losses = format!("cross_entropy(forward(model, batch.idx{inputs}), batch.tgt)");
     let (ext, loss) = match tune {
         Tune::Text => ("bin", format!("mean({losses})")),
         Tune::Chat => (
@@ -1736,8 +1748,8 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32
 
 train finetune {{
   model     {m} from "{weights}";
-  data      train = tokens("train.{ext}", B, T{image}),
-            val   = tokens("val.{ext}", B, T{image});
+  data      train = tokens("train.{ext}", B, T{source}),
+            val   = tokens("val.{ext}", B, T{source});
   loss      {loss};
 {optimizer}{grpo}  steps     200;
   eval      every 50 on val batches 10;
@@ -2047,6 +2059,7 @@ mod tests {
             include_str!("../tests/qwen3_5_images_config.json"),
             include_str!("../tests/qwen3_5_moe_config.json"),
             include_str!("../tests/qwen3_moe_config.json"),
+            include_str!("../tests/qwen4_moe_config.json"),
             r#"{"architectures": ["Gemma3ForCausalLM"]}"#,
             r#"{"architectures": ["LlamaForCausalLM"]}"#,
             r#"{"architectures": ["GPT2LMHeadModel"], "model_type": "gpt2"}"#,
