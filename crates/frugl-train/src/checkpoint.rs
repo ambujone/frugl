@@ -682,6 +682,15 @@ const MAGIC: &str = "frugl checkpoint 1";
 /// The start of the files that a generated C model saves, which hold its
 /// raw arena and are not checkpoints.
 const C_MAGIC: &[u8] = b"FRUGLP01";
+
+/// Whether a file that starts with the 9 bytes `head` holds a model.
+pub(crate) fn is_model(head: &[u8]) -> bool {
+    MAGIC.as_bytes().starts_with(head)
+        || head.starts_with(&C_MAGIC[..4])
+        || is_safetensors(head)
+        || head.starts_with(&LLMC_MAGIC.to_le_bytes())
+}
+
 const C_SAVE: &str = "this file was saved by a generated C program (its --save or \
                       _save) and frugl reads only checkpoints written by `frugl train --save`";
 

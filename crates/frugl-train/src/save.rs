@@ -1,10 +1,12 @@
 //! What a run saves of its model, when while it goes on and whether that is
 //! worth a file.
 
-use crate::{Base, Engine, Learned, RunOptions, Trainer};
+use crate::checkpoint::is_model;
+use crate::{Base, Engine, Learned, RunOptions, Trainer, followed, io_message, temporary};
 use frugl_interp::{Env, Float};
 use frugl_ir::{DType, Graph, Leaf, Persistent};
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -91,13 +93,52 @@ impl<'a> Keeper<'a> {
     }
 }
 
-/// Waits until the new file `path` and its name are on the disk, since the
-/// run says that it can go on from there after a power cut.
+/// Waits until the new file `path`, or the one that a link there names, and
+/// its name are on the disk, since the run says that it can go on from there
+/// after a power cut.
 fn on_disk(path: &Path) {
+    let path = &followed(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
     for p in [path, dir.unwrap_or(Path::new("."))] {
         let _ = File::open(p).and_then(|f| f.sync_all());
     }
+}
+
+/// Why no run can save to `path`, found out before a run and not after hours
+/// of it. A file that is there must be a model or empty, so that a slip never
+/// writes over what no run made.
+pub fn check_save(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
+    match path.metadata() {
+        // A device or a pipe.
+        Ok(m) if !m.is_file() => return Ok(()),
+        Ok(m) if m.len() > 0 => {
+            let mut head = Vec::new();
+            let file = File::open(path).map_err(io)?;
+            file.take(9).read_to_end(&mut head).map_err(io)?;
+            if !is_model(&head) {
+                return Err(format!(
+                    "{shown} is there already and is not a model, so frugl does not write over \
+                     it. Save to another file, such as --save {}",
+                    path.with_extension("ck").display()
+                ));
+            }
+        }
+        _ => {}
+    }
+    // The model goes to a new file first, next to the one that a link names.
+    let file = followed(path).map_err(io)?;
+    let tmp = temporary(&file);
+    (file.parent().map_or(Ok(()), std::fs::create_dir_all))
+        .and_then(|()| File::create(&tmp))
+        .and_then(|_| std::fs::remove_file(&tmp))
+        .map_err(|e| {
+            format!(
+                "cannot write to the folder of --save {shown}: {}. Name a file in another folder",
+                io_message(&e)
+            )
+        })
 }
 
 /// The params that the updates of `g` write.

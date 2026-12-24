@@ -97,7 +97,7 @@ pub use sample::{
     TokenSampling, Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
 };
 use save::Keeper;
-pub use save::{Keep, Saves};
+pub use save::{Keep, Saves, check_save};
 pub use schema::{Choice, Shape};
 pub use tokenizer::{Encoder, Tokenizer};
 
@@ -526,6 +526,13 @@ pub fn followed(path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("too many symbolic links"))
 }
 
+/// The temporary file that becomes `path`.
+fn temporary(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    PathBuf::from(tmp)
+}
+
 /// Writes the file at `path`, or the one that a link there names, with
 /// `write`. The bytes go to a temporary file next to it, which then
 /// replaces it, so a failed or interrupted write leaves the old file as it
@@ -539,18 +546,17 @@ pub fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
+    // An error names the file as the caller does, not where a link leads.
+    let shown = path.display();
+    let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
     if (path.metadata()).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         let file = File::create(path).map_err(io)?;
         let mut out = BufWriter::new(&file);
         write(&mut out)?;
         return out.flush().map_err(io);
     }
-    let path = &followed(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
+    let path = &followed(path).map_err(io)?;
+    let tmp = temporary(path);
     let replaces = path.exists();
     let written = (|| {
         let file = File::create(&tmp).map_err(io)?;
