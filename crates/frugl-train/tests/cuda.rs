@@ -1328,6 +1328,142 @@ fn attention_in_parts_gives_the_same_bits() {
     }
 }
 
+/// A model with 8 query heads over 4 key/value heads that reads one sequence
+/// of 800 tokens. The scores of a layer take 20 MiB. The optimizer is plain
+/// SGD, so a step changes each param by its gradient.
+const GROUPED: &str = "const V = 32; const C = 64; const L = 2; const NH = 8; const HS = C / NH;
+    const NKV = 4; const G = NH / NKV; const KC = NKV * HS; const B = 1; const T = 800;
+    model M {
+      param wte: f32[V, C]      = normal(0.02);
+      param q_w: f32[L, C, C]   = normal(0.2);
+      param k_w: f32[L, KC, C]  = normal(0.2);
+      param v_w: f32[L, KC, C]  = normal(0.2);
+      param o_w: f32[L, C, C]   = normal(0.2);
+      param u_w: f32[L, 2*C, C] = normal(0.2);
+      param d_w: f32[L, C, 2*C] = normal(0.2);
+    }
+    fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], idx: i32[B, T]) -> f32[B, T, C] {
+      let turn = cos(arange(T)).reshape(T, 1);
+      let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4) * turn;
+      let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4) * turn;
+      let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+      let s = q @ k.T * (1.0 / sqrt(HS));
+      let p = softmax(causal_mask(s), -1);
+      return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, C);
+    }
+    fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+      var x = m.wte[idx];
+      for l in 0..L {
+        x = x + attention(x @ m.q_w[l].T, x @ m.k_w[l].T, x @ m.v_w[l].T, idx) @ m.o_w[l].T;
+        x = x + tanh(x @ m.u_w[l].T) @ m.d_w[l].T;
+      }
+      return x @ m.wte.T;
+    }
+    optimizer Sgd(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+    train t {
+      model M;
+      data train = tokens(\"a.txt\", B, T), val = tokens(\"a.txt\", B, T);
+      loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+      optimizer Sgd(lr = 1.0);
+      steps 1;
+    }";
+
+/// Trains [`GROUPED`] with `edits` for a step in its smallest budget, which
+/// must be at most `most` bytes, and without a budget. Both give the same bits
+/// on CUDA and in the interpreter, and CUDA's gradients are close to the
+/// interpreter's.
+fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut src = GROUPED.to_string();
+    for (from, to) in edits {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let text = RHYMES.repeat(2);
+    let new = || Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+    let (mut base, mut least) = (new(), new());
+    base.fit_for(None, Target::Cuda).unwrap();
+    let budget = smallest(&mut least, Target::Cuda);
+    assert!(budget <= most, "the smallest plan takes {budget} bytes");
+    least.fit_for(Some(budget), Target::Cuda).unwrap();
+    let o = RunOptions::new(1, 0);
+    let got = cuda(&least, &o);
+    same(&cuda(&base, &o), &got);
+    let interp = |t: &Trainer| {
+        let mut logs = Vec::new();
+        let run = t.run::<f32>(o.clone(), |l| logs.push(l.clone())).unwrap();
+        (logs, run)
+    };
+    let want = interp(&base);
+    same(&want, &interp(&least));
+    close("grouped heads", &got.0, &want.0, 1e-4);
+    let start = base.start_env::<f32>(o.clone()).unwrap();
+    let params = got.1.env.params.iter().zip(&want.1.env.params);
+    for ((got, want), start) in params.zip(&start.params) {
+        // A layer of a param is part of the whole param, which holds it.
+        let [Some(got), Some(want), Some(start)] = [got, want, start].map(|p| p.as_ref()) else {
+            continue;
+        };
+        let [got, want, start] = [got, want, start].map(|p| &p.data);
+        let off = largest(got.iter().zip(want).map(|(g, w)| (g - w).abs() as f64));
+        let most = largest(want.iter().zip(start).map(|(w, s)| (w - s).abs() as f64));
+        // What the param rounds off when the step changes it.
+        let round = 1e-7 * largest(start.iter().map(|s| s.abs() as f64));
+        assert!(most > 0.0 && off <= 1e-3 * most + round, "{off} of {most}");
+    }
+}
+
+#[test]
+fn grouped_heads_of_one_sequence_run_in_parts() {
+    grouped_in_parts(&[], 23_000_000);
+}
+
+/// A token that is padding is left out of the attention and of the loss.
+#[test]
+fn a_padding_mask_runs_in_parts() {
+    let edits = [
+        (
+            "let s =",
+            "let pad = (idx == 3).reshape(B, 1, 1, 1, T); let s =",
+        ),
+        ("causal_mask(s)", "causal_mask(where(pad, -1e9, s))"),
+        (
+            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * where(batch.tgt == 3, 0.0, 1.0))
+             / sum(where(batch.tgt == 3, 0.0, 1.0))",
+        ),
+    ];
+    grouped_in_parts(&edits, 23_000_000);
+}
+
+/// Dropout after the attention and in the MLP.
+#[test]
+fn a_layer_with_dropout_runs_in_parts() {
+    let edits = [
+        ("idx) @ m.o_w[l].T;", "idx).dropout(0.2) @ m.o_w[l].T;"),
+        ("tanh(x @ m.u_w[l].T)", "dropout(tanh(x @ m.u_w[l].T), 0.2)"),
+    ];
+    grouped_in_parts(&edits, 23_000_000);
+}
+
+/// The kernel of a dropout on the scores needs to know which head it is at, so
+/// it does not run in parts. The kernels that compute them again do.
+#[test]
+fn dropout_on_scores_leaves_them_whole() {
+    let softmax = "softmax(causal_mask(s), -1)";
+    let dropout = format!("dropout({softmax}, 0.2)");
+    grouped_in_parts(&[(softmax, &dropout)], 43_000_000);
+}
+
+#[test]
+fn accumulated_steps_run_in_parts() {
+    grouped_in_parts(&[("steps 1;", "steps 1; accumulate 2;")], 23_000_000);
+}
+
 /// Values of more than 16 MiB that are no scores of attention: a sum over
 /// rows of 96 columns runs in one order, however large the budget is.
 #[test]
