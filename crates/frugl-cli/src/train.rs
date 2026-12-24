@@ -234,11 +234,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // has free.
     let unfitted = cuda.then(|| t.step.clone());
     let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
-    let room = match &unfitted {
-        Some(step) if devices == 2 => room_of_split(&t, step, &whole, budget, target),
-        _ => None,
+    let whole = match (&unfitted, whole) {
+        (Some(step), Ok(fit)) if devices == 2 && budget.is_none() => {
+            fit_in_free(&t, step, fit, target)
+        }
+        (_, whole) => whole,
     };
-    let (fit, rows) = if let Some(room) = room {
+    let (fit, rows) = if let Err(whole @ FitError::TooBig { .. }) = &whole
+        && cuda
+        && devices == 2
+    {
         if asked_text {
             return Err(format!(
                 "{at}: the step does not fit on one GPU, so it is split over two, which write no \
@@ -248,7 +253,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         (m, sample) = (given, 0);
         t = o.trainer(path, src, m, true)?;
         t.f16_matmuls = matmul == Some(true);
-        let fits = split_step(&at, room, &mut t, target)?;
+        let fits = split_step(&at, whole, &mut t, target)?;
         println!("{}", on_two_cards(&t, &fits));
         for (gpu, fit) in fits.iter().enumerate() {
             let free = match frugl_train::cuda_memory(gpu as i32) {
@@ -353,7 +358,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             done + steps
         ));
     }
-    let short = if room.is_some() { 0 } else { done + steps };
+    let short = if t.split_at().is_some() {
+        0
+    } else {
+        done + steps
+    };
     let lengths = t.add_short_steps(m, &fit, short)?;
     // Before a check only the steps up to the two that it looks at run.
     let steps = check_step.map_or(steps, |k| before(k, done) - done);
@@ -2000,27 +2009,25 @@ fn unlearned_end(
     }))
 }
 
-/// The bytes that a split gets on each of two GPUs, if the step whose plan is
-/// `whole` has to be split: it does not fit in `budget` or, without one, in
-/// what both GPUs have free. `step` is the step before any plan.
-fn room_of_split(
+/// `fit`, the plan of a run without a budget, or why no plan of `step` fits
+/// in what each of two GPUs has free. `step` is the step before any plan.
+fn fit_in_free(
     t: &frugl_train::Trainer,
     step: &frugl_ir::Graph,
-    whole: &Result<frugl_plan::Fit, FitError>,
-    budget: Option<u64>,
+    fit: frugl_plan::Fit,
     target: frugl_sched::Target,
-) -> Option<u64> {
-    let fit = match whole {
-        Err(FitError::TooBig { budget, .. }) => return Some(*budget),
-        Ok(fit) if budget.is_none() => fit,
-        _ => return None,
+) -> Result<frugl_plan::Fit, FitError> {
+    let [Ok((a, _)), Ok((b, _))] = [0, 1].map(frugl_train::cuda_memory) else {
+        return Ok(fit);
     };
-    let free = [0, 1].map(|gpu| frugl_train::cuda_memory(gpu).ok());
-    let free = free.into_iter().collect::<Option<Vec<_>>>()?;
-    let room = (free.iter().map(|f| f.0).min()?).saturating_sub(frugl_train::CUDA_RESERVED);
-    let small = || noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target));
-    let split = fit.total_bytes() > room && matches!(small(), Err(FitError::TooBig { .. }));
-    split.then_some(room)
+    let room = Some(a.min(b).saturating_sub(frugl_train::CUDA_RESERVED));
+    if Some(fit.total_bytes()) <= room {
+        return Ok(fit);
+    }
+    match noting_slow_plan(room, || t.plan_for(step, room, target)) {
+        Err(e @ FitError::TooBig { .. }) => Err(e),
+        _ => Ok(fit),
+    }
 }
 
 /// The program `m` trained with `--devices n` on a copy of it on each GPU:
