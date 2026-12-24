@@ -118,7 +118,7 @@ fn too_large(l: &LoopNest) -> CgError {
 
 /// True if `l` loads or stores at a runtime index, which it checks and
 /// reports in the step status.
-pub fn indexed(l: &LoopNest) -> bool {
+fn indexed(l: &LoopNest) -> bool {
     l.passes.iter().any(|pass| {
         pass.stores.iter().any(|s| s.access.index.is_some())
             || pass
