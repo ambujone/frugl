@@ -195,6 +195,35 @@ bits in the interpreter and in C with the portable GEMM, and that the tiny
 model trained for 200 steps ends within 1% of the f32 training and
 validation losses.
 
+## Frozen weights in host memory
+
+On an NVIDIA GPU, the frozen weights of a LoRA can wait in the memory of the
+computer. A step then copies one layer of a weight to the GPU just before
+the kernels that read it and reuses that memory for the next layer. Nothing
+is copied back, since a frozen weight never changes. The computer holds the
+weights in its own memory anyway, from the time it reads their file.
+
+The planner does this by itself when no plan with all weights on the GPU
+fits the budget. It starts with all of them in host memory and brings back
+each one that the budget has room for. The last to come back are those that
+free the most for each byte copied. What stays free goes to less
+recomputation. `frugl plan` and `frugl train` name the weights and give the
+bytes that each step copies. This is a rank-16 LoRA of Qwen3-8B
+in q4 on a card with 6 GB:
+
+```
+frugl new qwen3-8b/config.json --lora 16 --weights q4 --batch 1 --context 512 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 5GiB
+...
+frozen weights in host memory: 414.84 MiB of wte, k_w
+  493.59 MiB copied to the GPU per step, which takes 0.04 s at 12 GB/s
+on a CUDA GPU 5.49 GiB in all, with 45.09 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+Weights stored in f16, bf16, q8 or q4 can wait. Tests check that the step
+gives the bits of the same step with all weights on the GPU, for the
+losses, the trained params and the optimizer state.
+
 ## Examples with `frugl plan`
 
 `frugl plan` builds a program's training step with its optimizer, plans its
