@@ -1,0 +1,137 @@
+// Qwen3.5: Gated DeltaNet layers, whose state decays and is corrected by each
+// token, mixed with gated attention layers, here 4 and 2. As transformers'
+// Qwen3_5ForCausalLM, from the Qwen3.5 model card.
+const V = 64;
+const C = 16;  const L = 6;  const H = 24;
+const LA = 2;  const NH = 4;  const HS = 8;  const NKV = 2;  const G = NH / NKV;
+const QC = NH * HS;  const KC = NKV * HS;
+const R = 2;
+const THETA = 10000000.0;
+const LD = 4;  const NK = 2;  const HK = 4;  const NV = 4;  const HV = 6;
+const GV = NV / NK;  const K = NK * HK;  const D = 2 * K + NV * HV;
+const W = 4;
+const B = 8;  const T = 32;
+
+model Qwen3_5 {
+  param wte:        f32[V, C]           = normal(0.02) from "model.embed_tokens.weight";
+  param attn_norm:  f32[L, C]           = zeros        from "model.layers.{}.input_layernorm.weight";
+  param mlp_norm:   f32[L, C]           = zeros        from "model.layers.{}.post_attention_layernorm.weight";
+  param gate_w:     f32[L, H, C]        = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
+  param up_w:       f32[L, H, C]        = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param down_w:     f32[L, C, H]        = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
+  param qkv_w:      f32[LD, D, C]       = normal(0.02) from "model.layers.{0..3,4}.linear_attn.in_proj_qkv.weight";
+  param conv:       f32[LD, D, 1, W]    = normal(0.02) from "model.layers.{0..3,4}.linear_attn.conv1d.weight";
+  param z_w:        f32[LD, NV * HV, C] = normal(0.02) from "model.layers.{0..3,4}.linear_attn.in_proj_z.weight";
+  param beta_w:     f32[LD, NV, C]      = normal(0.02) from "model.layers.{0..3,4}.linear_attn.in_proj_b.weight";
+  param decay_w:    f32[LD, NV, C]      = normal(0.02) from "model.layers.{0..3,4}.linear_attn.in_proj_a.weight";
+  param decay_b:    f32[LD, NV]         = ones         from "model.layers.{0..3,4}.linear_attn.dt_bias";
+  param decay_log:  f32[LD, NV]         = zeros        from "model.layers.{0..3,4}.linear_attn.A_log";
+  param delta_norm: f32[LD, HV]         = ones         from "model.layers.{0..3,4}.linear_attn.norm.weight";
+  param out_w:      f32[LD, C, NV * HV] = normal(0.02) from "model.layers.{0..3,4}.linear_attn.out_proj.weight";
+  param q_w:        f32[LA, 2 * QC, C]  = normal(0.02) from "model.layers.{3,5}.self_attn.q_proj.weight";
+  param k_w:        f32[LA, KC, C]      = normal(0.02) from "model.layers.{3,5}.self_attn.k_proj.weight";
+  param v_w:        f32[LA, KC, C]      = normal(0.02) from "model.layers.{3,5}.self_attn.v_proj.weight";
+  param q_norm:     f32[LA, HS]         = zeros        from "model.layers.{3,5}.self_attn.q_norm.weight";
+  param k_norm:     f32[LA, HS]         = zeros        from "model.layers.{3,5}.self_attn.k_norm.weight";
+  param o_w:        f32[LA, C, QC]      = normal(0.02) from "model.layers.{3,5}.self_attn.o_proj.weight";
+  param norm_w:     f32[C]              = zeros        from "model.norm.weight";
+}
+
+fn unit[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6);
+}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return unit(x) * (1.0 + w);
+}
+
+fn l2norm[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
+}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 + 0.5 * tanh(0.5 * x);
+}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * sigmoid(x);
+}
+
+fn softplus[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));
+}
+
+fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {
+  return x * w[:, 0, W - 1]
+       + shift(x, 1, axis = 1) * w[:, 0, W - 1 - 1]
+       + shift(x, 2, axis = 1) * w[:, 0, W - 1 - 2]
+       + shift(x, 3, axis = 1) * w[:, 0, W - 1 - 3];
+}
+
+fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let qkv = silu(conv(x @ m.qkv_w[i].T, m.conv[i]));
+  let q = l2norm(qkv[:, :, :K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4) * (1.0 / sqrt(HK));
+  let k = l2norm(qkv[:, :, K:2 * K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4);
+  let v = qkv[:, :, 2 * K:].reshape(B, T, NK, GV, HV).permute(0, 2, 3, 1, 4);
+  let g = -exp(m.decay_log[i]) * softplus(x @ m.decay_w[i].T + m.decay_b[i]);
+  let g = g.reshape(B, T, NK, GV).permute(0, 2, 3, 1);
+  let beta = sigmoid(x @ m.beta_w[i].T).reshape(B, T, NK, GV, 1).permute(0, 2, 3, 1, 4);
+  let w = k * beta;
+  let y = decay_mul(q, w, decay_solve(k, w, v, g), g).permute(0, 3, 1, 2, 4);
+  let y = (unit(y) * m.delta_norm[i]).reshape(B, T, NV * HV);
+  let y = y * silu(x @ m.z_w[i].T);
+  return y @ m.out_w[i].T;
+}
+
+fn rope[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, HS] {
+  return concat(x[:, :, :, :, :R] * ct - x[:, :, :, :, R:2 * R] * st,
+                x[:, :, :, :, R:2 * R] * ct + x[:, :, :, :, :R] * st,
+                x[:, :, :, :, 2 * R:], axis = -1);
+}
+
+fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let qg = (x @ m.q_w[i].T).reshape(B, T, NH, 2 * HS);
+  let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
+  let k = rmsnorm((x @ m.k_w[i].T).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
+  let v = (x @ m.v_w[i].T).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let p = softmax(causal_mask(rope(q, ct, st) @ rope(k, ct, st).T * (1.0 / sqrt(HS))), -1);
+  let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
+  let y = y * sigmoid(qg[:, :, :, HS:].reshape(B, T, QC));
+  return y @ m.o_w[i].T;
+}
+
+fn mlp(m: Qwen3_5, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let h = rmsnorm(x, m.mlp_norm[l]);
+  let y = silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T);
+  let y = y @ m.down_w[l].T;
+  return x + y;
+}
+
+fn linear_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {
+  return mlp(m, x + delta_net(m, rmsnorm(x, m.attn_norm[l]), i), l);
+}
+
+fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  return mlp(m, x + attention(m, rmsnorm(x, m.attn_norm[l]), i, ct, st), l);
+}
+
+fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..3 { x = linear_layer(m, x, l, l); }
+  for l in 3..4 { x = full_layer(m, x, l, l - 3, ct, st); }
+  for l in 4..5 { x = linear_layer(m, x, l, l - 1); }
+  for l in 5..6 { x = full_layer(m, x, l, l - 4, ct, st); }
+  return rmsnorm(x, m.norm_w) @ m.wte.T;
+}
+
+train finetune {
+  model     Qwen3_5;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+  budget    none;
+}

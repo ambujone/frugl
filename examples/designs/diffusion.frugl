@@ -1,0 +1,60 @@
+// Masked diffusion: tokens are replaced by a mask token and a transformer that
+// sees the whole text guesses them, weighted by 1 / p. As LLaDA's paper, with
+// a fixed mask rate (b + 0.5) / B for row b in place of a random one.
+const V = 33;  const MASK = V - 1;  const C = 32;  const H = 64;  const B = 8;  const T = 32;  const L = 2;
+const NH = 4;  const HD = C / NH;  const R = HD / 2;
+
+model Lada {
+  param wte:     f32[V, C]        = normal(0.02) from "wte";
+  param ln1:     f32[L, C]        = ones         from "blocks.{}.ln1";
+  param ln2:     f32[L, C]        = ones         from "blocks.{}.ln2";
+  param qkv_w:   f32[L, 3 * C, C] = normal(0.02) from "blocks.{}.qkv";
+  param o_w:     f32[L, C, C]     = normal(0.02) from "blocks.{}.o";
+  param gate_w:  f32[L, H, C]     = normal(0.02) from "blocks.{}.gate";
+  param up_w:    f32[L, H, C]     = normal(0.02) from "blocks.{}.up";
+  param down_w:  f32[L, C, H]     = normal(0.02) from "blocks.{}.down";
+  param norm_w:  f32[C]           = ones         from "norm";
+  param head:    f32[V, C]        = normal(0.02) from "head";
+}
+
+fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6) * w;
+}
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+fn rope(x: f32[B, NH, T, HD], ct: f32[T, R], st: f32[T, R]) -> f32[B, NH, T, HD] {
+  return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);
+}
+
+fn block(m: Lada, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let qkv = (rms(x, m.ln1[l]) @ m.qkv_w[l].T).reshape(B, T, 3, NH, HD).permute(2, 0, 3, 1, 4);
+  let q = rope(qkv[0], cos(angle), sin(angle));
+  let k = rope(qkv[1], cos(angle), sin(angle));
+  let p = softmax(q @ k.T * (1.0 / sqrt(HD)), -1);
+  let x = x + (p @ qkv[2]).permute(0, 2, 1, 3).reshape(B, T, C) @ m.o_w[l].T;
+  let h = rms(x, m.ln2[l]);
+  return x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+}
+
+fn forward(m: Lada, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];
+  for l in 0..L { x = block(m, x, l); }
+  return rms(x, m.norm_w) @ m.head.T;
+}
+
+fn diffusion_loss(m: Lada, idx: i32[B, T]) -> f32 {
+  let row = arange(B).reshape(B, 1);
+  let one = ones(B, T);
+  var keep = one;
+  for b in 0..B { keep = where(row == b, dropout(one, (b + 0.5) / B), keep); }
+  let ce = cross_entropy(forward(m, where(keep > 0.0, idx, MASK)), idx);
+  return sum(where(keep > 0.0, 0.0, ce / ((row + 0.5) / B))) / (B * T);
+}
+
+train t {
+  model     Lada;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      diffusion_loss(model, batch.idx);
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}

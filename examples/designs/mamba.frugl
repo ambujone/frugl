@@ -1,0 +1,89 @@
+// Nemotron-H: Mamba-2 layers with few attention layers, here 2 and 1, and MLPs
+// with a squared ReLU, each a block of its own. As transformers'
+// NemotronHForCausalLM, from the Nemotron-H paper.
+const V = 32;  const C = 32;  const H = 64;  const B = 8;  const T = 32;
+const NM = 4;  const P = 8;  const I = NM * P;  const G = 2;  const HG = NM / G;  const N = 8;
+const W = 4;  const CD = I + 2 * G * N;
+const NH = 4;  const NKV = 2;  const HD = 8;  const QG = NH / NKV;
+
+model Nemotron {
+  param wte:    f32[V, C]              = normal(0.02) from "model.embeddings.weight";
+  param norm:   f32[6, C]              = ones         from "model.layers.{}.norm.weight";
+  param in_w:   f32[2, I + CD + NM, C] = normal(0.02) from "model.layers.{0,4}.mixer.in_proj.weight";
+  param conv_w: f32[2, CD, W]          = normal(0.02) from "model.layers.{0,4}.mixer.conv1d.weight";
+  param conv_b: f32[2, CD]             = zeros        from "model.layers.{0,4}.mixer.conv1d.bias";
+  param dt_b:   f32[2, NM]             = ones         from "model.layers.{0,4}.mixer.dt_bias";
+  param a_log:  f32[2, NM]             = zeros        from "model.layers.{0,4}.mixer.A_log";
+  param d:      f32[2, NM]             = ones         from "model.layers.{0,4}.mixer.D";
+  param gnorm:  f32[2, I]              = ones         from "model.layers.{0,4}.mixer.norm.weight";
+  param out_w:  f32[2, C, I]           = normal(0.02) from "model.layers.{0,4}.mixer.out_proj.weight";
+  param q_w:    f32[NH * HD, C]        = normal(0.02) from "model.layers.2.mixer.q_proj.weight";
+  param k_w:    f32[NKV * HD, C]       = normal(0.02) from "model.layers.2.mixer.k_proj.weight";
+  param v_w:    f32[NKV * HD, C]       = normal(0.02) from "model.layers.2.mixer.v_proj.weight";
+  param o_w:    f32[C, NH * HD]        = normal(0.02) from "model.layers.2.mixer.o_proj.weight";
+  param up_w:   f32[3, H, C]           = normal(0.02) from "model.layers.{1,3,5}.mixer.up_proj.weight";
+  param down_w: f32[3, C, H]           = normal(0.02) from "model.layers.{1,3,5}.mixer.down_proj.weight";
+  param norm_f: f32[C]                 = ones         from "model.norm_f.weight";
+  param head:   f32[V, C]              = normal(0.02) from "lm_head.weight";
+}
+
+fn rms[..N, E](x: f32[..N, E], w: f32[E]) -> f32[..N, E] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+fn softplus[..S](x: f32[..S]) -> f32[..S] { return log(1.0 + exp(x)); }
+
+fn mamba(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let zxbcdt = x @ m.in_w[i].T;
+  let z = zxbcdt[:, :, :I];
+  var xbc = zxbcdt[:, :, I:I + CD] * m.conv_w[i][:, W - 1] + m.conv_b[i];
+  for j in 1..W { xbc = xbc + shift(zxbcdt[:, :, I:I + CD], j, axis = 1) * m.conv_w[i][:, W - 1 - j]; }
+  let xbc = silu(xbc);
+  let xs = xbc[:, :, :I].reshape(B, T, G, HG, P).permute(0, 2, 3, 1, 4);
+  let bs = xbc[:, :, I:I + G * N].reshape(B, T, G, 1, N).permute(0, 2, 3, 1, 4);
+  let cs = xbc[:, :, I + G * N:].reshape(B, T, G, 1, N).permute(0, 2, 3, 1, 4);
+  let dt = softplus(zxbcdt[:, :, I + CD:] + m.dt_b[i]).reshape(B, T, G, HG).permute(0, 2, 3, 1);
+  let a = -exp(m.a_log[i]).reshape(G, HG, 1);
+  let y = decay_mul(cs, bs * dt.reshape(B, G, HG, T, 1), xs, dt * a)
+        + xs * m.d[i].reshape(G, HG, 1, 1);
+  let y = y.permute(0, 3, 1, 2, 4).reshape(B, T, I) * silu(z);
+  let yg = y.reshape(B, T, G, I / G);
+  let y = (yg * rsqrt(mean(yg * yg, -1, keep) + 1e-5)).reshape(B, T, I) * m.gnorm[i];
+  return y @ m.out_w[i].T;
+}
+
+fn attn(m: Nemotron, x: f32[B, T, C]) -> f32[B, T, C] {
+  let q = (x @ m.q_w.T).reshape(B, T, NKV, QG, HD).permute(0, 2, 3, 1, 4);
+  let k = (x @ m.k_w.T).reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  let v = (x @ m.v_w.T).reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HD))), -1);
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, NH * HD) @ m.o_w.T;
+}
+
+fn mlp(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let h = max(x @ m.up_w[i].T, 0.0);
+  return (h * h) @ m.down_w[i].T;
+}
+
+fn forward(m: Nemotron, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];
+  for l in 0..6 {
+    let h = rms(x, m.norm[l]);
+    if l % 2 == 1 {
+      x = x + mlp(m, h, (l - 1) / 2);
+    } else if l == 2 {
+      x = x + attn(m, h);
+    } else {
+      x = x + mamba(m, h, l / 4);
+    }
+  }
+  return rms(x, m.norm_f) @ m.head.T;
+}
+
+train t {
+  model     Nemotron;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}

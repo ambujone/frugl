@@ -1,0 +1,108 @@
+// Kimi Linear: three Kimi Delta Attention layers, whose state decays on each
+// channel alone, here by at most exp(-2) a token, to one latent attention (MLA)
+// layer. As transformers' KimiLinearForCausalLM, from the Kimi Linear paper.
+const V = 32;  const C = 32;  const H = 64;  const B = 8;  const T = 32;
+const LD = 3;  const NL = 2;  const HK = 8;  const D = NL * HK;  const W = 4;
+const NH = 4;  const NOPE = 8;  const ROPE = 4;  const HQ = NOPE + ROPE;  const HV = 8;  const KV = 16;
+
+model Kimi {
+  param wte:      f32[V, C]                 = normal(0.02) from "model.embed_tokens.weight";
+  param ln1:      f32[4, C]                 = ones         from "model.layers.{}.input_layernorm.weight";
+  param ln2:      f32[4, C]                 = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param gate_w:   f32[4, H, C]              = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
+  param up_w:     f32[4, H, C]              = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param down_w:   f32[4, C, H]              = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
+  param q_w:      f32[LD, D, C]             = normal(0.02) from "model.layers.{0..3}.self_attn.q_proj.weight";
+  param k_w:      f32[LD, D, C]             = normal(0.02) from "model.layers.{0..3}.self_attn.k_proj.weight";
+  param v_w:      f32[LD, D, C]             = normal(0.02) from "model.layers.{0..3}.self_attn.v_proj.weight";
+  param conv_w:   f32[LD, 3 * D, W]         = normal(0.02) from "model.layers.{0..3}.self_attn.conv1d.weight";
+  param fa_w:     f32[LD, HK, C]            = normal(0.02) from "model.layers.{0..3}.self_attn.forget_gate.f_a_proj.weight";
+  param fb_w:     f32[LD, D, HK]            = normal(0.02) from "model.layers.{0..3}.self_attn.forget_gate.f_b_proj.weight";
+  param dt_b:     f32[LD, D]                = zeros        from "model.layers.{0..3}.self_attn.forget_gate.dt_bias";
+  param a_log:    f32[LD, NL]               = zeros        from "model.layers.{0..3}.self_attn.forget_gate.A_log";
+  param beta_w:   f32[LD, NL, C]            = normal(0.02) from "model.layers.{0..3}.self_attn.b_proj.weight";
+  param ga_w:     f32[LD, HK, C]            = normal(0.02) from "model.layers.{0..3}.self_attn.g_a_proj.weight";
+  param gb_w:     f32[LD, D, HK]            = normal(0.02) from "model.layers.{0..3}.self_attn.g_b_proj.weight";
+  param onorm:    f32[LD, HK]               = ones         from "model.layers.{0..3}.self_attn.o_norm.weight";
+  param o_w:      f32[LD, C, D]             = normal(0.02) from "model.layers.{0..3}.self_attn.o_proj.weight";
+  param mq_w:     f32[NH * HQ, C]           = normal(0.02) from "model.layers.3.self_attn.q_proj.weight";
+  param mkv_a:    f32[KV + ROPE, C]         = normal(0.02) from "model.layers.3.self_attn.kv_a_proj_with_mqa.weight";
+  param mkv_norm: f32[KV]                   = ones         from "model.layers.3.self_attn.kv_a_layernorm.weight";
+  param mkv_b:    f32[NH * (NOPE + HV), KV] = normal(0.02) from "model.layers.3.self_attn.kv_b_proj.weight";
+  param mo_w:     f32[C, NH * HV]           = normal(0.02) from "model.layers.3.self_attn.o_proj.weight";
+  param norm_w:   f32[C]                    = ones         from "model.norm.weight";
+  param head:     f32[V, C]                 = normal(0.02) from "lm_head.weight";
+}
+
+fn rms[..N, E](x: f32[..N, E], w: f32[E], eps: f32) -> f32[..N, E] {
+  return x * rsqrt(mean(x * x, -1, keep) + eps) * w;
+}
+fn l2norm[..N, E](x: f32[..N, E]) -> f32[..N, E] {
+  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
+}
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(-x)); }
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x * sigmoid(x); }
+
+fn conv(x: f32[B, T, 3 * D], w: f32[3 * D, W]) -> f32[B, T, 3 * D] {
+  var y = x * w[:, W - 1];
+  for j in 1..W { y = y + shift(x, j, axis = 1) * w[:, W - 1 - j]; }
+  return silu(y);
+}
+
+fn heads(x: f32[B, T, D]) -> f32[B, NL, T, HK] {
+  return x.reshape(B, T, NL, HK).permute(0, 2, 1, 3);
+}
+
+fn kda(m: Kimi, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let qkv = conv(concat(x @ m.q_w[i].T, x @ m.k_w[i].T, x @ m.v_w[i].T, axis = -1), m.conv_w[i]);
+  let q = l2norm(heads(qkv[:, :, :D])) * (1.0 / sqrt(HK));
+  let k = l2norm(heads(qkv[:, :, D:2 * D]));
+  let v = heads(qkv[:, :, 2 * D:]);
+  let f = (x @ m.fa_w[i].T) @ m.fb_w[i].T + m.dt_b[i];
+  let softplus = log(1.0 + exp(f));
+  let g = max(heads(softplus) * -exp(m.a_log[i]).reshape(NL, 1, 1), -2.0);
+  let before = (arange(T).reshape(T, 1) >= arange(T).reshape(1, T)) as f32;
+  let G = before @ g;
+  let beta = sigmoid(x @ m.beta_w[i].T).permute(0, 2, 1).reshape(B, NL, T, 1);
+  let zero = zeros(B, NL, T);
+  let e = decay_solve(k * exp(G), beta * k * exp(-G), v, zero);
+  let o = decay_mul(q * exp(G), beta * k * exp(-G), e, zero).permute(0, 2, 1, 3);
+  let gate = ((x @ m.ga_w[i].T) @ m.gb_w[i].T).reshape(B, T, NL, HK);
+  let o = rms(o, m.onorm[i], 1e-5) * sigmoid(gate);
+  return o.reshape(B, T, D) @ m.o_w[i].T;
+}
+
+fn mla(m: Kimi, x: f32[B, T, C]) -> f32[B, T, C] {
+  let q = (x @ m.mq_w.T).reshape(B, T, NH, HQ).permute(0, 2, 1, 3);
+  let ckv = x @ m.mkv_a.T;
+  let kv = (rms(ckv[:, :, :KV], m.mkv_norm, 1e-6) @ m.mkv_b.T).reshape(B, T, NH, NOPE + HV).permute(0, 2, 1, 3);
+  let shared = ckv[:, :, KV:].reshape(B, 1, T, ROPE) * ones(B, NH, T, ROPE);
+  let k = concat(kv[:, :, :, :NOPE], shared, axis = -1);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HQ))), -1);
+  return (p @ kv[:, :, :, NOPE:]).permute(0, 2, 1, 3).reshape(B, T, NH * HV) @ m.mo_w.T;
+}
+
+fn mlp(m: Kimi, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let h = rms(x, m.ln2[l], 1e-5);
+  return x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+}
+
+fn forward(m: Kimi, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];
+  for l in 0..4 {
+    if l < LD {
+      x = mlp(m, x + kda(m, rms(x, m.ln1[l], 1e-5), l), l);
+    } else {
+      x = mlp(m, x + mla(m, rms(x, m.ln1[l], 1e-5)), l);
+    }
+  }
+  return rms(x, m.norm_w, 1e-5) @ m.head.T;
+}
+
+train t {
+  model     Kimi;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     300;
+}
