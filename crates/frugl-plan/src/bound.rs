@@ -4,7 +4,7 @@
 use crate::live::aligned;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, NodeId, Op, Phase};
-use frugl_sched::{REACH, Target, added_to, by_frozen, in_parts, own_buffers};
+use frugl_sched::{REACH, Target, added_to, by_frozen, in_parts, never_in_parts, own_buffers};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan.
@@ -38,8 +38,11 @@ pub(crate) struct Bound {
     half: Vec<bool>,
     /// Whether the kernels that make and read a value may run in parts, which
     /// takes only a part of its memory. A value that the backward pass reads
-    /// from the forward pass is whole.
+    /// from the forward pass is whole. So is one that lives across a kernel
+    /// of `whole`.
     parts: Vec<bool>,
+    /// How many of the first `i` nodes are kernels that surely run whole.
+    whole: Vec<usize>,
 }
 
 impl Bound {
@@ -77,6 +80,25 @@ impl Bound {
             true => in_parts(&g),
             false => vec![false; g.nodes.len()],
         };
+        if parts.contains(&true) {
+            let never = never_in_parts(&g, target);
+            parts.iter_mut().zip(never).for_each(|(p, n)| *p &= !n);
+        }
+        // A matmul by one matrix runs whole. Its batches fold into its rows,
+        // unless A is a view, and up to three batches make no parts.
+        let mut whole = vec![0];
+        for (n, own) in g.nodes.iter().zip(&own) {
+            let one = match n.op {
+                Op::MatMul { ta, .. } if *own && n.origin.phase == Phase::Backward => {
+                    let batches = n.ty.shape.iter().rev().skip(2).product::<usize>();
+                    let [a, b] = [n.args[0], n.args[1]].map(|a| g.node(a));
+                    let folds = !ta && !is_view(&a.op) && b.ty.shape.len() == 2;
+                    batches <= 3 || folds
+                }
+                _ => false,
+            };
+            whole.push(whole[whole.len() - 1] + usize::from(one));
+        }
         let added_to = added_to(&g, target);
         for (i, acc) in added_to.iter().enumerate().rev() {
             let Some(mut a) = acc.map(|a| a.index()) else {
@@ -96,18 +118,20 @@ impl Bound {
             moves: target.cuda(),
             half,
             parts,
+            whole,
             added_to,
             g,
         }
     }
 
     /// The least transient bytes of the plan that recomputes the nodes of
-    /// the step that `marks` marks and stores the forward values that the
-    /// backward pass reads as `activations`, if given.
+    /// the step that `marks` marks, those that `twice` marks once for each of
+    /// their two uses, and stores the forward values that the backward pass
+    /// reads as `activations`, if given.
     ///
     /// It is the most that the values which surely have a buffer take at
     /// once, each from the kernel that computes it to the last that reads it.
-    pub fn transient(&self, marks: &[bool], activations: Option<DType>) -> u64 {
+    pub fn transient(&self, marks: &[bool], twice: &[bool], activations: Option<DType>) -> u64 {
         let nodes = &self.g.nodes;
         let n = nodes.len();
         let marked: Vec<bool> = (0..n)
@@ -167,7 +191,12 @@ impl Bound {
                 false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
             };
             let kept = self.forward[i] && !copy && last[i] > 2 * forward_nodes;
-            if buffer && last[i] > time && (kept || !self.parts[i]) {
+            // Kernels run in parts only if all of them between those that
+            // make and read the value do. A value that is computed twice has a
+            // copy on each side of the others.
+            let twice = twice.get(self.node[i]) == Some(&true);
+            let across = || !twice && self.whole[last[i] / 2] > self.whole[time.div_ceil(2)];
+            if buffer && last[i] > time && (kept || !self.parts[i] || across()) {
                 let forward = self.forward[i] && node.ty.dtype == DType::F32;
                 let dtype = match activations {
                     Some(d) if forward && !copy => d,
@@ -216,7 +245,7 @@ impl Bound {
                 late[a] = true;
                 made[a] = made[a].min(time & !1);
                 again[a] = again[a].max(if each[i] { again[i] } else { time & !1 });
-                vague[a] |= node.origin.phase == Phase::Update || vague[i];
+                vague[a] |= node.origin.phase == Phase::Update || copy && vague[i];
             }
         }
         let (mut live, mut most) = (0, 0);
@@ -274,7 +303,7 @@ mod tests {
              output s = %s\n";
         let g = text::parse(step).unwrap();
         let none = vec![false; g.nodes.len()];
-        let bound = Bound::new(&g, Target::Cuda).transient(&none, None);
+        let bound = Bound::new(&g, Target::Cuda).transient(&none, &[], None);
         // The sum, `z` and `zv` while the last matmul runs.
         assert_eq!(bound, 3 << 20);
         let (.., plan) = crate::prepare(&g, Target::Cuda).unwrap();
@@ -304,12 +333,59 @@ mod tests {
         let g = text::parse(step).unwrap();
         let target = Target::CudaF16 { least: 0 };
         let none = vec![false; g.nodes.len()];
-        let bound = Bound::new(&g, target).transient(&none, None);
+        let bound = Bound::new(&g, target).transient(&none, &[], None);
         let (.., plan) = crate::prepare(&g, target).unwrap();
         assert!(
             bound <= plan.layout.transient_bytes,
             "{bound} {}",
             plan.layout.transient_bytes
+        );
+    }
+
+    /// The scores of attention that a layer computes again live across the
+    /// gradient of its feed-forward matrix, so they are never held in parts.
+    /// Neither are the gradients of the scores, as the kernel that transposes
+    /// the gradient of the values between them has no parts. The bound counts
+    /// both, which are most of the plan.
+    #[test]
+    fn scores_that_never_run_in_parts_count_whole() {
+        let src = "const V = 32; const C = 64; const NH = 4; const HS = C / NH; const B = 1;
+             const T = 2048;
+             model M {
+               param e: f32[V, C] = normal(0.02);
+               param q: f32[C, C] = normal(0.02);
+               param k: f32[C, C] = normal(0.02);
+               param v: f32[C, C] = normal(0.02);
+               param w: f32[C, C] = normal(0.02);
+             }
+             fn heads(x: f32[B, T, C]) -> f32[B, NH, T, HS] {
+               return x.reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+             }
+             fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+               let h = m.e[idx];
+               let s = softmax(heads(h @ m.q) @ heads(h @ m.k).T, -1);
+               let y = (s @ heads(h @ m.v)).permute(0, 2, 1, 3).reshape(B, T, C);
+               return tanh(y @ m.w) @ m.e.T;
+             }
+             optimizer Sgd(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+             train t {
+               model M;
+               data train = tokens(\"a\", B, T);
+               loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+               optimizer Sgd(lr = 0.1);
+               steps 1;
+             }";
+        let m = frugl_front::compile(src).unwrap();
+        let step = frugl_autodiff::build_template_step(&m.graph, "loss", &m.step.unwrap().graph);
+        let g = step.unwrap().graph;
+        let marks = forward(&g);
+        let bound = Bound::new(&g, Target::Cuda).transient(&marks, &[], None);
+        let again = crate::rewrite(&g, &marks, Target::Cuda);
+        let (.., plan) = crate::prepare(&again, Target::Cuda).unwrap();
+        let least = plan.layout.transient_bytes;
+        assert!(
+            bound <= least && bound > least / 10 * 9,
+            "{bound} of {least}"
         );
     }
 }

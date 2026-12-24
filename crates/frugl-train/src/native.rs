@@ -868,28 +868,25 @@ impl Trainer {
             let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
             arena_bytes = arena_bytes.max(bytes as usize);
         }
-        let text = kv
-            .as_ref()
-            .filter(|_| later)
-            .map(|[(a, pa), (b, pb)]| {
-                let models = [(PREFILL, a, pa), (NEXT, b, pb)]
-                    .map(|(n, p, plan)| (n, p.clone(), plan.layout.clone()));
-                let opts = opts.clone();
-                let load = move || {
-                    let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
-                    // Only on a CPU does the user wait for them.
-                    let compiling = || {
-                        if device == Device::Cpu {
-                            eprintln!("compiling the part of the model that writes text...");
-                        }
-                    };
-                    load(&opts, device, f16_matmuls, 0, models, compiling).map(|(lib, ..)| lib)
+        let text = kv.as_ref().filter(|_| later).map(|[(a, pa), (b, pb)]| {
+            let models = [(PREFILL, a, pa), (NEXT, b, pb)]
+                .map(|(n, p, plan)| (n, p.clone(), plan.layout.clone()));
+            let opts = opts.clone();
+            let load = move || {
+                let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
+                // Only on a CPU does the user wait for them.
+                let compiling = || {
+                    if device == Device::Cpu {
+                        eprintln!("compiling the part of the model that writes text...");
+                    }
                 };
-                Later::new(match device {
-                    Device::Cpu => Load::First(Box::new(load)),
-                    _ => Load::Thread(std::thread::spawn(load)),
-                })
-            });
+                load(&opts, device, f16_matmuls, 0, models, compiling).map(|(lib, ..)| lib)
+            };
+            Later::new(match device {
+                Device::Cpu => Load::First(Box::new(load)),
+                _ => Load::Thread(std::thread::spawn(load)),
+            })
+        });
         if rows.is_some() {
             arena_bytes = arena_bytes.max(bytes(PREFILL_ROWS)?).max(bytes(NEXT_ROWS)?);
         }

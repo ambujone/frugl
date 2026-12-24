@@ -10,8 +10,11 @@
 //!
 //! Every element is computed as before, so no bit changes.
 
-use crate::schedule::is_view;
-use crate::{Access, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest};
+use crate::near::gather;
+use crate::schedule::{is_view, schedule_for};
+use crate::{
+    Access, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Target,
+};
 use frugl_ir::{Graph, Op, Phase};
 
 /// The most bytes of a buffer between the kernels of an attention that is
@@ -32,26 +35,7 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
     if !g.nodes.iter().any(|n| n.origin.phase == Phase::Backward) {
         return false;
     }
-    let mut lives: Vec<Option<(usize, usize)>> = vec![None; p.buffers.len()];
-    for (i, k) in p.kernels.iter().enumerate() {
-        for b in k.reads().into_iter().chain(k.writes()) {
-            let live = &mut lives[b.index()];
-            *live = Some((live.map_or(i, |l| l.0), i));
-        }
-    }
-    p.outputs.iter().for_each(|(_, b)| lives[b.index()] = None);
-    // The first kernel from each one on that surely has no parts.
-    let mut stop = vec![p.kernels.len(); p.kernels.len() + 1];
-    for (i, k) in p.kernels.iter().enumerate().rev() {
-        let one = match &k.body {
-            KernelBody::Gemm(g) => g.batch == 1,
-            KernelBody::Loop(l) => !l.parallel,
-            KernelBody::Conv(_) | KernelBody::Fetch(_) => true,
-        };
-        // An update writes its param in place, which its parts would not.
-        let one = one || k.origin.phase == Phase::Update;
-        stop[i] = if one { i } else { stop[i + 1] };
-    }
+    let (lives, large) = large(p);
     let splits = |run| (2..=PARTS).any(|parts| Run::of(p, &lives, run, parts).is_some());
     let largest = |p: &KernelProgram, (first, last): (usize, usize)| {
         (0..lives.len())
@@ -60,14 +44,10 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
             .max()
             .unwrap_or(0)
     };
-    let mut all: Vec<(usize, usize)> = (lives.iter().enumerate())
-        .filter(|(b, _)| p.buffers[*b].kind == BufKind::Temp && p.buffers[*b].bytes() > PART)
-        .filter_map(|(_, live)| *live)
-        .filter(|&(first, last)| stop[first] > last)
-        .collect();
+    let all = large.into_iter().filter(|(_, parts)| *parts);
+    let mut all: Vec<(usize, usize)> = all.filter_map(|(b, _)| lives[b]).collect();
     all.sort_unstable();
     all.dedup();
-    all.retain(|&run| splits(run));
     // The runs of kernels to split, in order, without overlaps. Of two that
     // overlap and do not split together, the one with the larger buffer.
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -114,6 +94,44 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
     kernels.extend_from_slice(&p.kernels[at..]);
     p.kernels = kernels;
     at > 0
+}
+
+/// The first and the last kernel that reads or writes each buffer. `None` for
+/// an output.
+type Lives = Vec<Option<(usize, usize)>>;
+
+/// The temps of more than [`PART`] bytes and whether the kernels between
+/// which each lives can run in parts.
+fn large(p: &KernelProgram) -> (Lives, Vec<(usize, bool)>) {
+    let mut lives: Lives = vec![None; p.buffers.len()];
+    for (i, k) in p.kernels.iter().enumerate() {
+        for b in k.reads().into_iter().chain(k.writes()) {
+            let live = &mut lives[b.index()];
+            *live = Some((live.map_or(i, |l| l.0), i));
+        }
+    }
+    p.outputs.iter().for_each(|(_, b)| lives[b.index()] = None);
+    // The first kernel from each one on that surely has no parts.
+    let mut stop = vec![p.kernels.len(); p.kernels.len() + 1];
+    for (i, k) in p.kernels.iter().enumerate().rev() {
+        let one = match &k.body {
+            KernelBody::Gemm(g) => g.batch == 1,
+            KernelBody::Loop(l) => !l.parallel,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => true,
+        };
+        // An update writes its param in place, which its parts would not.
+        let one = one || k.origin.phase == Phase::Update;
+        stop[i] = if one { i } else { stop[i + 1] };
+    }
+    let parts = |(first, last): (usize, usize)| {
+        let run = |parts| Run::of(p, &lives, (first, last), parts);
+        stop[first] > last && (2..=PARTS).any(|parts| run(parts).is_some())
+    };
+    let large = (0..p.buffers.len())
+        .filter(|&b| p.buffers[b].kind == BufKind::Temp && p.buffers[b].bytes() > PART)
+        .filter_map(|b| Some((b, parts(lives[b]?))))
+        .collect();
+    (lives, large)
 }
 
 /// Kernels that can run in parts.
@@ -354,6 +372,34 @@ pub fn in_parts(g: &Graph) -> Vec<bool> {
             return inside;
         }
     }
+}
+
+/// The nodes of the backward pass whose value [`split`] never holds in parts,
+/// as a kernel between those that make and read it does not run in parts. It
+/// lies between them in every plan of the step `g`.
+pub fn never_in_parts(g: &Graph, target: Target) -> Vec<bool> {
+    let mut never = vec![false; g.nodes.len()];
+    let Ok(mut p) = schedule_for(g, target) else {
+        return never;
+    };
+    // Kernels may move together first, as in the planner.
+    for together in [false, true] {
+        if together && !gather(&mut p) {
+            break;
+        }
+        let (lives, large) = large(&p);
+        let mut may = vec![false; g.nodes.len()];
+        for (b, parts) in large {
+            let made = lives[b].map(|(first, _)| &p.kernels[first]);
+            let made = made.filter(|k| k.origin.phase == Phase::Backward);
+            if let Some(n) = made.and_then(|k| k.nodes.last()) {
+                never[n.index()] |= !parts;
+                may[n.index()] |= parts;
+            }
+        }
+        never.iter_mut().zip(may).for_each(|(n, may)| *n &= !may);
+    }
+    never
 }
 
 /// The nodes to compute again in the backward pass so that it need not keep
