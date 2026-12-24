@@ -5,7 +5,7 @@ use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, keep_data, num, parse_budget, parse_matmul, step_name,
 };
-use crate::plan::{budget_place, fit_outside, on_cuda};
+use crate::plan::{budget_place, fit_step, on_cuda};
 use crate::program::{program_dir, warn};
 use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
 use frugl_codegen_c::GemmLib;
@@ -137,37 +137,33 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
     }
     // The budget holds for the program that runs: the Metal and CUDA
-    // steps are scheduled for the GPU. On a CUDA GPU the step also takes
-    // memory outside the arena, so the arena gets the rest.
+    // steps are scheduled for the GPU.
     let target = o.device().step_target(t.f16_matmuls);
     let cuda = o.device() == Device::Cuda;
-    let outside = match cuda {
-        true => t.cuda_outside().map_err(|e| format!("{path}: {e}"))?,
-        false => 0,
-    };
-    let fit = fit_outside(&at, budget, outside, |arena| t.fit_for(arena, target))?;
-    let mut arena = fit.total_bytes();
+    let fit = fit_step(&at, budget, || t.fit_for(budget, target))?;
+    let mut total = fit.total_bytes();
     if let Some(b) = budget {
         let text = t.text_bytes(&fit, o.device().target());
         let text = text.map_err(|e| format!("{path}: {e}"))?;
+        let text = text.map(|n| n + fit.outside);
         if let Some(n) = text
-            && n + outside > b
+            && n > b
         {
             return Err(format!(
                 "{at}: the step fits, but writing text takes {}, over the \
                  budget of {}. Leave the text out with --sample 0",
-                frugl_plan::fmt_bytes(n + outside),
+                frugl_plan::fmt_bytes(n),
                 frugl_plan::fmt_bytes(b)
             ));
         }
-        let of_it = match outside {
+        let of_it = match fit.outside {
             0 => String::new(),
             n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
         };
-        let step = frugl_plan::fmt_bytes(arena + outside);
+        let step = frugl_plan::fmt_bytes(total);
         let for_text = match text {
-            Some(n) if n > arena => {
-                arena = n;
+            Some(n) if n > total => {
+                total = n;
                 format!(". Writing text takes that, the step {step}")
             }
             _ => String::new(),
@@ -175,11 +171,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         println!(
             "budget {}: planned {}{of_it}{for_text}",
             frugl_plan::fmt_bytes(b),
-            frugl_plan::fmt_bytes(arena + outside)
+            frugl_plan::fmt_bytes(total)
         );
     }
     if cuda {
-        println!("{}", on_cuda(arena, outside));
+        println!("{}", on_cuda(total, fit.outside));
     } else if budget.is_none()
         && !asked
         && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))

@@ -247,31 +247,25 @@ fn run_in(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The training step of the program and its plan, and the bytes that its
-/// GEMMs take outside the arena. A budget holds for both together.
-fn planned(a: &Args) -> Result<(Fit, u64), String> {
+/// The training step of the program and its plan. Its size, which a budget
+/// holds for, counts the bytes that its GEMMs take outside the arena.
+fn planned(a: &Args) -> Result<Fit, String> {
     let path = a.program.display();
     let src = std::fs::read_to_string(&a.program).map_err(|e| format!("{path}: {e}"))?;
     let module = frugl_front::compile(&src)
         .map_err(|errs| frugl_front::render_all(&errs, &path.to_string(), &src))?;
     let mut t = Trainer::for_plan(&module, a.weights)?;
-    let outside = t.cuda_outside()?;
-    let arena = a.budget.map(|b| b.saturating_sub(outside));
-    let fit = t.fit_for(arena, Target::Cuda).map_err(|e| match a.budget {
-        Some(b) => e.with_outside(b, outside).to_string(),
-        None => e.to_string(),
-    })?;
-    Ok((fit, outside))
+    t.fit_for(a.budget, Target::Cuda).map_err(|e| e.to_string())
 }
 
 fn run(a: &Args) -> Result<(), String> {
-    let (fit, outside) = planned(a)?;
-    let plan = (fit.total_bytes() + outside) >> 20;
+    let fit = planned(a)?;
+    let plan = fit.total_bytes() >> 20;
     println!(
         "{} with {:?} weights: planned {plan} MiB, {} MiB of it outside the arena",
         a.program.display(),
         a.weights,
-        outside >> 20
+        fit.outside >> 20
     );
     let opts = Options {
         name: "step".into(),
@@ -391,15 +385,20 @@ mod tests {
             top: 1,
             emulate: true,
         };
-        let (free, outside) = planned(&a).unwrap();
-        let budget = free.total_bytes();
-        assert!(outside > budget / 50, "{outside} bytes outside {budget}");
-        a.budget = Some(budget);
-        let (fit, outside) = planned(&a).unwrap();
-        let all = fit.total_bytes() + outside;
-        assert!(all <= budget, "{all} bytes in a budget of {budget}");
+        let free = planned(&a).unwrap();
+        let l = &free.plan.layout;
+        let arena = l.persistent_bytes + l.transient_bytes;
+        assert!(
+            free.outside > arena / 50,
+            "{} outside {arena}",
+            free.outside
+        );
+        a.budget = Some(arena);
+        let fit = planned(&a).unwrap();
+        let all = fit.total_bytes();
+        assert!(all <= arena, "{all} bytes in a budget of {arena}");
         // The error counts them too.
-        a.budget = Some(outside);
+        a.budget = Some(fit.outside);
         let e = planned(&a).err().unwrap();
         assert!(e.contains("outside"), "{e}");
         std::fs::remove_file(&a.program).unwrap();

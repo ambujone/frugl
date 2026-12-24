@@ -221,7 +221,6 @@ fn gpt_3m_trains_with_f16_matmuls() {
     let half = || {
         let mut t = trainer(GPT_3M, &[], Allow::default());
         t.f16_matmuls = true;
-        assert_eq!(t.cuda_outside().unwrap(), 0);
         t
     };
     let (t, mut least) = (half(), half());
@@ -231,8 +230,10 @@ fn gpt_3m_trains_with_f16_matmuls() {
     let worst = close("gpt_3m in f16", &got.0, &c_step(&full, &o), 1e-3);
     assert!(worst > 1e-5, "no matmul ran in f16");
     let gpu = Device::Cuda.step_target(true);
-    let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
+    let budget = smallest(&mut least, gpu);
+    let f = least.fit_for(Some(budget), gpu).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert_eq!(f.outside, 0);
     close(
         "gpt_3m in f16, recomputed",
         &cuda(&least, &o).0,
@@ -964,8 +965,8 @@ fn sampling_during_training_leaves_the_run_unchanged() {
 }
 
 /// The smallest budget any plan of `t` fits on `target`.
-fn smallest(t: &Trainer, target: Target) -> u64 {
-    match frugl_plan::fit_for(&t.step, Some(1), t.allow, target) {
+fn smallest(t: &mut Trainer, target: Target) -> u64 {
+    match t.fit_for(Some(1), target) {
         Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     }
@@ -984,7 +985,8 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     let mut base = tiny(Allow::default());
     base.fit_for(None, gpu).unwrap();
     let mut least = tiny(Allow::default());
-    let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
+    let budget = smallest(&mut least, gpu);
+    let f = least.fit_for(Some(budget), gpu).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
     let c = least.build_native(&portable(), device(), || {}).unwrap();
     // The arena holds a 64-byte header before the planned memory.
@@ -1041,7 +1043,7 @@ fn attention_in_parts_gives_the_same_bits() {
             labels.filter(|l| l.contains(", part 1 of")).count()
         };
         let budget = match b {
-            1 => smallest(&parts, Target::Cuda),
+            1 => smallest(&mut parts, Target::Cuda),
             _ => whole.total_bytes() * 6 / 10,
         };
         let f = parts.fit_for(Some(budget), Target::Cuda).unwrap();
@@ -1094,7 +1096,7 @@ fn a_budget_does_not_change_the_order_of_a_sum() {
     let new = || Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
     let (mut base, mut least) = (new(), new());
     base.fit_for(None, Target::Cuda).unwrap();
-    let budget = smallest(&least, Target::Cuda);
+    let budget = smallest(&mut least, Target::Cuda);
     least.fit_for(Some(budget), Target::Cuda).unwrap();
     let o = RunOptions::new(2, 1);
     same(&cuda(&base, &o), &cuda(&least, &o));
@@ -1120,11 +1122,11 @@ fn lower_precision_steps_are_close_to_c() {
         };
         // Each is fitted for the target it runs on.
         let mut c = tiny(allow);
-        c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
+        let budget = smallest(&mut c, Target::Cpu);
+        c.fit(Some(budget)).unwrap();
         let mut t = tiny(allow);
-        let f = t
-            .fit_for(Some(smallest(&t, Target::Cuda)), Target::Cuda)
-            .unwrap();
+        let budget = smallest(&mut t, Target::Cuda);
+        let f = t.fit_for(Some(budget), Target::Cuda).unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
         let worst = close(name, &cuda(&t, &o).0, &c_step(&c, &o), 1e-3);
         eprintln!("{name}: 20 steps, largest loss error {worst:.1e} against C");
@@ -1230,7 +1232,7 @@ fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
         };
         let (mut base, mut least) = (new(), new());
         base.fit_for(None, Target::Cuda).unwrap();
-        let budget = smallest(&least, Target::Cuda);
+        let budget = smallest(&mut least, Target::Cuda);
         let f = least.fit_for(Some(budget), Target::Cuda).unwrap();
         assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
         let o = RunOptions::new(30, 1);
@@ -1280,7 +1282,7 @@ fn joined_adapters_train_as_in_c() {
         ),
     ] {
         let mut t = trainer(TINY, edits, Allow::default());
-        let budget = budget.then(|| smallest(&t, Target::Cuda));
+        let budget = budget.then(|| smallest(&mut t, Target::Cuda));
         let o = RunOptions::new(30, 5);
         let want = c_step(&t, &o);
         t.fit_for(budget, Target::Cuda).unwrap();

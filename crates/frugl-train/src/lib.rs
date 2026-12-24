@@ -102,9 +102,10 @@ use frugl_autodiff::{
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, NodeId, Op, Output, TensorType, dropout};
-use frugl_plan::{quantizable, store_params};
+use frugl_plan::{Planner, quantizable, store_params};
 use frugl_sched::Target;
 use pictures::Shown;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -178,7 +179,7 @@ pub struct Trainer {
     /// matmuls to f16, which the tensor cores of a GPU multiply several
     /// times as fast as f32. Weights, gradients and optimizer state stay
     /// in f32, and the other models of the program round nothing more.
-    /// Set it before [`Trainer::cuda_outside`] counts the memory that the
+    /// Set it before [`Trainer::fit_for`] counts the memory that the
     /// rounded copies take.
     pub f16_matmuls: bool,
     /// The optimizer whose `step` declares its param's type, as Muon's
@@ -1051,13 +1052,17 @@ impl Trainer {
     /// As [`Trainer::fit`], with the budget checked for the step scheduled
     /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`] and
     /// [`Target::Cuda`] for a CUDA step. Only a step built for the same
-    /// target is then built.
+    /// target is then built. A CUDA step also takes GPU memory outside its
+    /// arena, which the budget counts too.
     pub fn fit_for(
         &mut self,
         budget: Option<u64>,
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
-        let fit = frugl_plan::fit_for(&self.step, budget, self.allow, target)?;
+        let outside = (self.outside(target)).map_err(|e| frugl_plan::FitError::Schedule(e.0))?;
+        let fit = Planner::new(Cow::Borrowed(&self.step), target)
+            .counting(outside)
+            .fit(budget, self.allow)?;
         self.fitted = Some(target);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
