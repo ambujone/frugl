@@ -165,6 +165,32 @@ fn what_frugl_cannot_tell_is_an_error() {
     assert!(text.contains("if T < 0 and not T % C > 1:\n"), "{text}");
 }
 
+/// frugl looks n-gram embeddings up in the model's file.
+#[test]
+fn n_gram_embeddings_are_an_error() {
+    let src = "
+const B = 2;  const T = 8;  const P = 4;
+model M { param w: f32[16, P] = normal(0.1); }
+fn forward(m: M, idx: i32[B, T], x: f32[B, T, P]) -> f32[B, T, 16] {
+  return (m.w[idx] + x) @ m.w.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", B, T, grams = P, eos = 0);
+  loss mean(cross_entropy(forward(model, batch.idx, batch.grams), batch.tgt));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let errors = frugl_front::torch(src, "grams.frugl").err().unwrap();
+    let at = &src[errors[0].span.lo as usize..];
+    assert!(at.starts_with("batch.grams)"), "{at}");
+    assert!(
+        errors[0].message.contains("cannot get `batch.grams`"),
+        "{errors:?}"
+    );
+}
+
 /// The loss gets the columns that it reads, under names that Python takes.
 #[test]
 fn a_loss_takes_the_columns_of_the_batch() {

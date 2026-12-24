@@ -212,6 +212,21 @@ pub(crate) fn write(src: &str, a: &Analysis, file: &str) -> Result<Torch, Vec<Di
     if a.values(loss.span).is_empty() {
         return Err(missing(loss.span, "the program is too large to write out"));
     }
+    let mut grams = None;
+    walk(loss, &mut |e| match &e.kind {
+        ExprKind::Field(x, f) if f.name == "grams" => match &x.kind {
+            ExprKind::Name(n) if n == "batch" => grams = Some(e.span),
+            _ => {}
+        },
+        _ => {}
+    });
+    if let Some(span) = grams {
+        return Err(missing(
+            span,
+            "PyTorch cannot get `batch.grams`, which frugl reads from a table in the model's \
+             file. Run the program itself, as in `frugl chat FILE.frugl --load run.ck`",
+        ));
+    }
     let mut w = Writer::new(src, a, train);
     let text = w.program(loss, clause, file);
     if !w.errors.is_empty() {
