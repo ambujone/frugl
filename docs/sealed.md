@@ -130,6 +130,10 @@ Choose the test text well:
 
 ## What a sealed run checks
 
+A sealed score proves that this program, with every number written in it,
+reaches this loss under your rules and that no guess reads the token it has to
+guess.
+
 | A change that… | frugl says |
 |---|---|
 | trains on the val text | `held-out data trains the model` |
