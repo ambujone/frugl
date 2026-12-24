@@ -39,6 +39,9 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl serve` reads a special token in a message as text for Llama 2 too.
 - An optimizer argument that is given twice gets a warning.
 - A program with a tensor named `wte.weight` can load the model that it saved.
+- `frugl serve` stops working on a reply when its client hangs up. A client that left while it waited is skipped.
+- The guide says how to answer in 4 bits after a q4 run and shows what each way scores.
+- The guide says which commands read the name of a special token in a message as the token.
 
 ## 0.5.13 (2026-12-23)
 
