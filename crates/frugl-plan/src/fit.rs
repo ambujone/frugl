@@ -914,6 +914,14 @@ impl<'a> Planner<'a> {
         work
     }
 
+    /// Counts the work of the first plan in each of `stores` at the same time.
+    fn count_first(&mut self, stores: &[Store]) {
+        let new = (stores.iter().copied()).filter(|&s| !self.work.contains_key(&(0, s)));
+        let new: Vec<Store> = new.collect();
+        let works = each(&new, |&s| self.count(0, s));
+        (self.work).extend(new.iter().zip(works).map(|(&s, w)| ((0, s), w)));
+    }
+
     /// Computes what [`Planner::work`] keeps.
     fn count(&self, k: usize, s: Store) -> u64 {
         let p = &self.plans[k];
@@ -1032,6 +1040,9 @@ impl<'a> Planner<'a> {
         let stores = self.stores(allow);
         let mut picks = Vec::new();
         for &s in &stores {
+            if !picks.is_empty() {
+                self.count_first(&stores);
+            }
             // A plan already found may come before every plan stored as `s`.
             let before = |&(k, t): &(usize, Store)| {
                 let work = self.work(0, s);
@@ -1154,13 +1165,15 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// How many threads [`each`] uses. The browser has one.
+/// How many threads [`each`] uses. The browser has one. Linux reads a few
+/// files for the answer, so it is asked once.
 fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
-/// `f` of each of `items`, in order, computed on [`threads`].
-fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// `f` of each of `items`, in order, computed on several threads.
+pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let n = threads().min(items.len());
     if n < 2 {
         return items.iter().map(f).collect();
