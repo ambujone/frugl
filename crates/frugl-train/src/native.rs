@@ -792,7 +792,18 @@ impl Trainer {
         let prepare = |g, target| {
             frugl_plan::prepare_waiting(g, target, &self.waiting).map_err(|e| e.to_string())
         };
-        let (step, _, mut step_plan) = prepare(&self.step, target)?;
+        // On several devices each batch runs without the update, which runs
+        // once all sums are added up.
+        let batch_part = |g| -> Result<Cow<Graph>, String> {
+            match self.devices {
+                1 => Ok(Cow::Borrowed(g)),
+                _ => frugl_autodiff::sums_of_batch(g).map(Cow::Owned),
+            }
+        };
+        let step_graph = batch_part(&self.step)?;
+        let short_graphs =
+            (self.short.iter().map(|(_, g)| batch_part(g))).collect::<Result<Vec<_>, _>>()?;
+        let (step, _, mut step_plan) = prepare(&step_graph, target)?;
         let program = |g| prepare(g, device.target());
         let (mut fwd, _, mut fwd_plan) = program(&self.fwd)?;
         // Evaluation runs in the arena of the step. If that computes the
@@ -815,7 +826,7 @@ impl Trainer {
         }
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut short = Vec::new();
-        for (_, g) in &self.short {
+        for g in &short_graphs {
             let (p, _, mut plan) = prepare(g, target)?;
             share(&step, &step_plan.layout, &p, &mut plan.layout)?;
             if plan.layout.persistent_bytes != step_plan.layout.persistent_bytes {
