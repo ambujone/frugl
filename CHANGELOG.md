@@ -31,6 +31,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written.
 - Your editor no longer shows a false error for an optimizer without arguments, such as `optimizer AdamW();`.
 - frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
+- `frugl serve` calls a tool when a request requires one, and training reads chats with unknown characters.
 
 ## 0.5.13 (2026-12-23)
 
