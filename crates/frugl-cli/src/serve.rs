@@ -1096,7 +1096,9 @@ fn answer(
         return;
     };
     let (mut call, draw, mut rng) = (p.call, p.draw, p.rng);
-    context.reuse_with(&p.prompt, p.placed);
+    if let Err(e) = context.turn(logits, &p.prompt, p.placed) {
+        return call.fail(e);
+    }
     context.keep_to(p.guide);
     let result = context.generate(
         logits,
@@ -1582,7 +1584,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         )?);
         Ok(())
     })?;
-    let (m, chunk, mut notes, (rows, row)) = match fitted {
+    let (m, chunk, mut notes, (rows, row, spare)) = match fitted {
         Some(f) => f,
         None => fit_serving(path, &o, context, budget, image_tokens, rows, true)?,
     };
@@ -1603,6 +1605,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if rows > 1 {
         let more = frugl_plan::fmt_bytes(rows as u64 * row);
         notes += &format!("\n{rows} calls at once take about {more} more. --rows N sets it");
+    }
+    // The caches of conversations that take turns get the memory that is
+    // left, or that of 4 rows without a limit.
+    let rows_take = if rows > 1 { rows as u64 * row } else { 0 };
+    let room = spare.map_or(4 * row, |s| s.saturating_sub(rows_take));
+    if room > 0 && o.device() == Device::Cpu && o.backend != Some(Backend::Interp) {
+        let room = frugl_plan::fmt_bytes(room);
+        notes += &format!("\nthe caches of conversations that take turns take up to {room} more");
     }
     eprintln!("{notes}");
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
@@ -1640,7 +1650,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         },
         eyes: m.eyes,
     };
-    let mut context = t.context(o.device());
+    let mut context = t.context(o.device()).with_room(room as usize);
     let mut run = |logits: &mut frugl_train::Logits,
                    cache: bool,
                    rows: Option<&mut frugl_train::RowModels>| {
@@ -1689,6 +1699,10 @@ fn stop_with_stdin() {
     });
 }
 
+/// The rows that run at once, the bytes that each takes besides the
+/// weights, and what the limit leaves after one row, if there is a limit.
+type Fits = (usize, u64, Option<u64>);
+
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
 /// and what to say about them. A model directory without `--context` gets
 /// the longest context of [`fit::contexts`] that fits in `budget`, or in
@@ -1703,7 +1717,7 @@ fn fit_serving(
     image_tokens: usize,
     rows: usize,
     need_weights: bool,
-) -> Result<(ChatModel, usize, String, (usize, u64)), String> {
+) -> Result<(ChatModel, usize, String, Fits), String> {
     let device = o.device();
     let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
     let limit = budget.limit;
@@ -1763,7 +1777,8 @@ fn fit_serving(
             Some(b) => rows.min((b.saturating_sub(total) / row.max(1)) as usize),
             None => rows,
         };
-        return Ok((m, chunk, notes, (rows.max(1), row)));
+        let spare = limit.map(|b| b.saturating_sub(total));
+        return Ok((m, chunk, notes, (rows.max(1), row, spare)));
     };
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),

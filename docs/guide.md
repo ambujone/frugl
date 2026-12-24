@@ -2873,6 +2873,16 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
+Several agents can take turns at one server. On the CPU frugl copies the
+KV cache of the conversation that a request pushes out and puts it back when
+that conversation goes on. Each agent then reads only its new tokens and gets
+the replies that a server of its own gives it. The copies take the memory
+that the plan leaves within the limit, and the server prints how much that
+is. The copies made longest ago go first when it is full. A request belongs
+to another conversation when it differs from the last prompt and at least 64
+tokens of the cache go. On a GPU, with `--backend interp`, with a Qwen 3.5
+model and with pictures such a conversation is read again.
+
 A Qwen 3.5 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
 before it, if they share a long start. When your requests have the same
