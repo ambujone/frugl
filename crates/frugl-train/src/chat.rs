@@ -96,7 +96,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
                           {\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
 
 /// What [`Template::parse`] says when it does not know a template.
-const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
+const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, the \
                      headers of Llama 3 Instruct, the turns of Gemma 3, those of Gemma 4 E2B and \
                      E4B with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
@@ -121,6 +121,10 @@ pub enum Template {
     /// `<|im_start|>assistant\n`. `system` is the system message that the
     /// template writes first when a conversation does not start with one.
     ChatMl { system: Option<String> },
+    /// ChatML as Qwen3-VL Instruct writes it. A conversation without a
+    /// system message gets none and one after the first message is left
+    /// out.
+    Qwen3Vl,
     /// Qwen3's ChatML with its thinking turned off, as transformers writes
     /// it with `enable_thinking=False`. A reply starts with
     /// `<|im_start|>assistant\n<think>\n\n</think>\n\n`, and the template
@@ -222,6 +226,7 @@ impl Template {
     fn special(&self) -> &'static [&'static str] {
         match self {
             Template::ChatMl { .. }
+            | Template::Qwen3Vl
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => &["<|im_start|>", "<|im_end|>"],
@@ -390,10 +395,20 @@ impl Template {
                     "the chat template writes ChatML after bos_token, which frugl cannot write. {KNOWN}"
                 ));
             }
+            // Of the models that read images only Qwen3-VL writes tools.
+            if has("<|image_pad|>") && has("<tools></tools>") {
+                return Ok(Template::Qwen3Vl);
+            }
             // The one string that is a whole system message: the default.
+            // Qwen2.5-VL's template writes it outside of the tags.
             let system = literals.iter().find_map(|l| {
                 let s = l.strip_prefix("<|im_start|>system\n")?;
                 s.strip_suffix("<|im_end|>\n").filter(|s| !s.is_empty())
+            });
+            let system = system.or_else(|| {
+                let after = text.split("%}<|im_start|>system\n").nth(1)?;
+                let s = after.split_once("<|im_end|>\n")?.0;
+                (!s.is_empty() && !s.contains(['{', '}'])).then_some(s)
             });
             return Ok(Template::ChatMl {
                 system: system.map(str::to_string),
@@ -430,6 +445,7 @@ impl Template {
     pub fn end(&self) -> &'static str {
         match self {
             Template::ChatMl { .. }
+            | Template::Qwen3Vl
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>",
@@ -446,7 +462,7 @@ impl Template {
     /// reply is for the user, which is left to the model there.
     pub fn reply(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. } => "<|im_start|>assistant\n",
+            Template::ChatMl { .. } | Template::Qwen3Vl => "<|im_start|>assistant\n",
             Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8 => {
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
             }
@@ -502,6 +518,7 @@ impl Template {
     pub fn close(&self) -> &'static str {
         match self {
             Template::ChatMl { .. }
+            | Template::Qwen3Vl
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>\n",
@@ -536,7 +553,7 @@ impl Template {
                 }
                 text + TOOLS_TAIL + "<|im_end|>\n"
             }
-            Template::Qwen3 => chatml(system),
+            Template::Qwen3 | Template::Qwen3Vl => chatml(system),
             Template::Qwen3_5 { .. } | Template::Qwen3_8 if !tools.is_empty() => {
                 let mut text = format!("<|im_start|>system\n{}", qwen3_5::TOOLS_HEAD);
                 for t in tools {
@@ -594,7 +611,9 @@ impl Template {
         }
         let spoken;
         let (head, content) = match self {
-            Template::ChatMl { .. } => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
+            Template::ChatMl { .. } | Template::Qwen3Vl => {
+                (format!("<|im_start|>{}\n", role.name()), &m.content[..])
+            }
             Template::Qwen3 => (
                 format!("<|im_start|>{}\n", role.name()),
                 match role {
@@ -760,6 +779,9 @@ impl Template {
         }
         let first = messages.len() - rest.len();
         for (i, m) in (first..).zip(rest) {
+            if *self == Template::Qwen3Vl && m.role == Role::System {
+                continue;
+            }
             if m.role == Role::Tool {
                 let before = i.checked_sub(1).map(|i| messages[i].role);
                 let (open, content) = match self {
@@ -1940,7 +1962,10 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: &str = include_str!("../tests/chat_golden.json");
+    const GOLDEN: [&str; 2] = [
+        include_str!("../tests/chat_golden.json"),
+        include_str!("../tests/chat_golden_2.json"),
+    ];
 
     /// The format of each model of the golden file.
     fn template_of(model: &str) -> Template {
@@ -1955,6 +1980,10 @@ mod tests {
                     "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.".into(),
                 ),
             },
+            "Qwen2.5-VL-3B-Instruct" => Template::ChatMl {
+                system: Some("You are a helpful assistant.".into()),
+            },
+            "Qwen3-VL-2B-Instruct" => Template::Qwen3Vl,
             "Llama-3.2-1B-Instruct" => Template::Llama3 {
                 date: Some("26 Jul 2024".into()),
             },
@@ -1983,10 +2012,10 @@ mod tests {
 
     /// Each model's name and cases.
     fn golden() -> Vec<(String, Vec<Case>)> {
-        let g = Json::parse(GOLDEN.as_bytes()).unwrap();
-        let Some(Json::Arr(models)) = g.get("models") else {
-            panic!("no models")
-        };
+        let models = GOLDEN.iter().flat_map(|g| {
+            let g = Json::parse(g.as_bytes()).unwrap();
+            list(g.get("models").unwrap()).to_vec()
+        });
         fn list(v: &Json) -> &[Json] {
             match v {
                 Json::Arr(a) => a,
@@ -1994,7 +2023,6 @@ mod tests {
             }
         }
         models
-            .iter()
             .map(|m| {
                 let cases = list(m.get("cases").unwrap()).iter().map(|c| {
                     let messages = list(c.get("messages").unwrap()).iter();
@@ -2036,7 +2064,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 12);
+        assert_eq!(models.len(), 14);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
