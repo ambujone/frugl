@@ -137,7 +137,7 @@ pub fn open_params(t: &frugl_train::Trainer, load: &Path) -> Result<frugl_train:
 
 /// The environment of the interpreter with `params`. It computes in f32 on
 /// the values that the compiled models would hold.
-fn interp_env(
+pub fn interp_env(
     o: &Common,
     t: &frugl_train::Trainer,
     params: frugl_train::Params,

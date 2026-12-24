@@ -20,7 +20,7 @@ use crate::help::unknown_option;
 use crate::http::{Foreign, HttpError, Request, accept_each, read_request, respond};
 use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
 use crate::pictures::{self, Eyes};
-use crate::train::missing_line;
+use crate::sample::{interp_env, open_params};
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
@@ -1521,10 +1521,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         format!("127.0.0.1:{port}: {}{hint}", frugl_train::io_message(&e))
     })?;
     let port = listener.local_addr().map_or(port, |a| a.port());
-    let params = t.open_from(&m.load)?;
-    if let Some(line) = missing_line(&t, &params) {
-        eprintln!("note: {line}");
-    }
+    let params = open_params(&t, &m.load)?;
     let named = Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| path.into());
@@ -1583,14 +1580,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             t.build_serving_sampler(&opts, device, weights, rows, || o.compiling(&opts))?;
         t.with_rows(&sampler, params, o.seed, run)
     } else {
-        let mut params = params.read()?;
-        t.store_weights(&mut params, weights);
-        let start = frugl_train::RunOptions {
-            from: Some(params),
-            seed: o.seed,
-            ..Default::default()
-        };
-        t.with_env(&t.start_env::<f32>(start)?, |logits, cache| {
+        t.with_env(&interp_env(&o, &t, params, weights)?, |logits, cache| {
             run(logits, cache, None)
         })
     }
