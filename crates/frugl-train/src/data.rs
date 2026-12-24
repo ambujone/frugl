@@ -752,6 +752,12 @@ impl Batch {
         }
     }
 
+    /// Whether every weight of the batch is 0, as in a group of replies that
+    /// all score the same.
+    pub(crate) fn teaches_nothing(&self) -> bool {
+        (self.adv.as_ref()).is_some_and(|a| a.iter().all(|x| *x == 0.0))
+    }
+
     /// The weights of the batch, 1 for every target if it has none.
     pub fn adv(&self) -> std::borrow::Cow<'_, [f64]> {
         match &self.adv {

@@ -25,9 +25,9 @@
 use crate::grpo::reply_budget;
 use crate::kv::reshape_axis;
 use crate::{ADV, MASK, Source, Trainer, replies, step_options};
-use frugl_autodiff::build_template_step_with;
+use frugl_autodiff::{build_template_step_with, count_of_batch};
 use frugl_front::Module;
-use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
+use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp, dropout};
 use frugl_plan::{Allow, Fit, Planner, prepare_waiting, store_params};
 use frugl_sched::{KernelProgram, Target};
 use std::borrow::Cow;
@@ -89,7 +89,11 @@ impl Trainer {
     /// The replies of GRPO have no lengths before they are drawn. So the
     /// lengths are picked as if the longest reply of a group took from a
     /// quarter to all of the most tokens of a reply. A group runs in the
-    /// shortest step that holds it.
+    /// shortest step that holds it. If the plan stores activations in bf16 or
+    /// f16, every group runs in the step of `T` tokens. A group whose
+    /// replies all score the same has no gradient, and its step only counts
+    /// its targets, unless the program has dropout, whose masks go by the
+    /// number of the batch.
     ///
     /// Nothing changes for other data. Rows of nearly the same length and
     /// a program that needs all `T` positions (see [`first`]) get no steps
@@ -219,11 +223,19 @@ impl Trainer {
                 short.push((t, f.graph));
             }
         }
+        if self.grpo.is_some()
+            && self.accumulate > 1
+            && self.ties_teach_nothing()
+            && !self.step.scalars.iter().any(|s| s.name == dropout::SEED)
+            && let Some(g) = count_of_batch(&self.step)?
+        {
+            short.push((0, g));
+        }
         lengths.sort_unstable();
         short.sort_by_key(|s| s.0);
         self.groups = lengths;
         self.short = short;
-        let short = self.short.iter().map(|s| s.0).filter(|&s| s < t);
+        let short = self.short.iter().map(|s| s.0).filter(|&s| 0 < s && s < t);
         Ok(short.chain([t]).collect())
     }
 }

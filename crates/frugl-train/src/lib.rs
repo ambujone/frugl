@@ -152,7 +152,8 @@ pub struct Trainer {
     /// Steps for batches of fewer than `T` tokens a row, as the length of
     /// their rows and the graph, the shortest first, and last a step of `T`
     /// tokens that computes only the logits that count, if there is one
-    /// (see [`Trainer::add_short_steps`]).
+    /// (see [`Trainer::add_short_steps`]). For GRPO the first one can have a
+    /// length of 0: it counts the targets of a group that teaches nothing.
     short: Vec<(usize, Graph)>,
     /// The most tokens of a row in each group of rows of about the same
     /// length, the shortest first. A batch takes rows of one group. Empty
@@ -1717,12 +1718,11 @@ impl Trainer {
         j: usize,
         batch: &Inputs,
     ) -> Result<&'g Graph, String> {
-        let tokens = match batch {
-            Inputs::Tokens(b) => self.row_tokens(b),
-            Inputs::Columns(_) => 1,
+        let cut = match batch {
+            Inputs::Tokens(b) => self.cut_of(b, j),
+            Inputs::Columns(_) => None,
         };
-        let short = self.short.iter().find(|s| s.0 == tokens);
-        let g = short.map_or(&self.step, |s| &s.1);
+        let g = cut.map_or(&self.step, |i| &self.short[i].1);
         set_scalar(g, env, &self.t, k as f64)?;
         if self.accumulate > 1 {
             set_scalar(g, env, MICRO, j as f64)?;
@@ -1969,10 +1969,22 @@ impl Trainer {
         }
     }
 
-    /// The tokens of each row of `batch`: `T`, or the length of one of the
-    /// steps for short rows.
-    fn row_tokens(&self, batch: &Batch) -> usize {
-        batch.idx.len() / self.shape[0]
+    /// The step of [`Trainer::short`] that runs `batch` as batch `j` of an
+    /// optimizer step, or `None` for the step of the program. The last batch
+    /// updates the params, so it never runs in the one that only counts.
+    fn cut_of(&self, batch: &Batch, j: usize) -> Option<usize> {
+        let mut row = batch.idx.len() / self.shape[0];
+        let counts = self.counts_ties() && j < self.accumulate && row == self.shape[1];
+        if counts && batch.teaches_nothing() {
+            row = 0;
+        }
+        self.short.iter().position(|s| s.0 == row)
+    }
+
+    /// Whether a group whose replies all score the same only has its targets
+    /// counted.
+    fn counts_ties(&self) -> bool {
+        self.short.first().is_some_and(|s| s.0 == 0)
     }
 
     /// Makes the evaluation hold for a model that [`peek_proof`] passed: no
@@ -2084,7 +2096,7 @@ impl Trainer {
     ) -> Result<(), String> {
         match batch {
             Inputs::Tokens(b) => {
-                let shape = vec![self.shape[0], self.row_tokens(b)];
+                let shape = vec![self.shape[0], b.idx.len() / self.shape[0]];
                 set_batch(g, env, shape, b, &self.batch_grams(&b.idx)?)
             }
             Inputs::Columns(values) => (self.columns.iter().zip(values))

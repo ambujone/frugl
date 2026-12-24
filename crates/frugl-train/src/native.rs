@@ -636,15 +636,17 @@ struct Models {
 }
 
 const STEP: &str = "frugl_train_step";
-/// The steps for short rows and the step of `T` tokens that computes only
-/// the logits that count (see [`Trainer::add_short_steps`]).
-const CUTS: [&str; crate::short::MOST + 1] = [
+/// The steps for short rows, the step of `T` tokens that computes only the
+/// logits that count and the one for groups that teach nothing (see
+/// [`Trainer::add_short_steps`]).
+const CUTS: [&str; crate::short::MOST + 2] = [
     "frugl_train_cut1",
     "frugl_train_cut2",
     "frugl_train_cut3",
     "frugl_train_cut4",
     "frugl_train_cut5",
     "frugl_train_cut6",
+    "frugl_train_cut7",
 ];
 const FWD: &str = "frugl_train_fwd";
 /// The step and the forward model of the second card of a [`Split`].
@@ -3910,9 +3912,8 @@ fn run_step<'m, 'a>(
     let grams = t.input_grams(inputs)?;
     let mut counted = Vec::new();
     if let Inputs::Tokens(batch) = inputs {
-        let row = t.row_tokens(batch);
         let mut g = &t.step;
-        if let Some(i) = t.short.iter().position(|s| s.0 == row) {
+        if let Some(i) = t.cut_of(batch, micro) {
             (step, g) = (&mut short[i], &t.short[i].1);
         }
         counted = replies::of_batch(g, batch)?;
