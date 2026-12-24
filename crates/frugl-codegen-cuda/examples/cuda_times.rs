@@ -8,7 +8,9 @@
 //!
 //!     --weights W    how to store frozen params: f16, bf16, q8, q4 or f32
 //!                    (default f16)
-//!     --budget MIB   plan the step for this much memory
+//!     --budget MIB   plan the step for this much GPU memory, as the budget
+//!                    of `frugl train` does: what its GEMMs take outside
+//!                    the arena is part of it
 //!     --steps N      steps to time (default 10)
 //!     --top N        rows of the table to print (default 40)
 //!     --emulate      build the step as C and run it on the CPU
@@ -20,6 +22,7 @@
 
 use frugl_codegen_c::{CSource, Options};
 use frugl_codegen_cuda::{EMULATE_FLAGS, Widen, emit_with};
+use frugl_plan::Fit;
 use frugl_sched::Target;
 use frugl_train::{Trainer, Weights};
 use std::collections::BTreeMap;
@@ -98,6 +101,14 @@ static float between(int i)
     return ms;
 }
 static void finish(void) { cudaDeviceSynchronize(); }
+/* The MiB of GPU memory in use by all programs. The first call starts
+   CUDA, which takes about 100 MiB itself. */
+static size_t in_use(void)
+{
+    size_t free_bytes = 0, all = 0;
+    cudaMemGetInfo(&free_bytes, &all);
+    return (all - free_bytes) >> 20;
+}
 #endif
 "#;
 
@@ -119,6 +130,10 @@ int main(void)
     int i, s;
     if (!m)
         return 1;
+#if !defined(FRUGL_CUDA_EMULATE)
+    size_t before = in_use();
+    printf("before %zu\n", before);
+#endif
     for (i = 0; i < STEP_NUM_INPUTS; i++)
         inputs[i] = calloc(1, step_inputs[i].bytes);
     for (i = 0; i < STEP_NUM_SCALARS; i++)
@@ -130,6 +145,10 @@ int main(void)
         finish();
         if (step_error(m)) {
             fprintf(stderr, "the step failed with error %d\n", step_error(m));
+#if !defined(FRUGL_CUDA_EMULATE)
+            fprintf(stderr, "%zu MiB of GPU memory in use, %zu MiB before the first step\n",
+                    in_use(), before);
+#endif
             return 1;
         }
         if (s >= 0 && !marking)
@@ -140,11 +159,7 @@ int main(void)
     for (i = 0; i + 1 < N_MARKS; i++)
         printf("kernel %f\n", sums[i] / STEPS);
 #if !defined(FRUGL_CUDA_EMULATE)
-    {
-        size_t free_bytes = 0, all = 0;
-        cudaMemGetInfo(&free_bytes, &all);
-        printf("memory %zu\n", (all - free_bytes) >> 20);
-    }
+    printf("memory %zu\n", in_use());
 #endif
     return 0;
 }
@@ -232,15 +247,32 @@ fn run_in(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn run(a: &Args) -> Result<(), String> {
+/// The training step of the program and its plan, and the bytes that its
+/// GEMMs take outside the arena. A budget holds for both together.
+fn planned(a: &Args) -> Result<(Fit, u64), String> {
     let path = a.program.display();
     let src = std::fs::read_to_string(&a.program).map_err(|e| format!("{path}: {e}"))?;
     let module = frugl_front::compile(&src)
         .map_err(|errs| frugl_front::render_all(&errs, &path.to_string(), &src))?;
     let mut t = Trainer::for_plan(&module, a.weights)?;
-    let fit = t
-        .fit_for(a.budget, Target::Cuda)
-        .map_err(|e| e.to_string())?;
+    let outside = t.cuda_outside()?;
+    let arena = a.budget.map(|b| b.saturating_sub(outside));
+    let fit = t.fit_for(arena, Target::Cuda).map_err(|e| match a.budget {
+        Some(b) => e.with_outside(b, outside).to_string(),
+        None => e.to_string(),
+    })?;
+    Ok((fit, outside))
+}
+
+fn run(a: &Args) -> Result<(), String> {
+    let (fit, outside) = planned(a)?;
+    let plan = (fit.total_bytes() + outside) >> 20;
+    println!(
+        "{} with {:?} weights: planned {plan} MiB, {} MiB of it outside the arena",
+        a.program.display(),
+        a.weights,
+        outside >> 20
+    );
     let opts = Options {
         name: "step".into(),
         emit_main: false,
@@ -253,13 +285,14 @@ fn run(a: &Args) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("frugl-cuda-times-{}", std::process::id()));
     let io = |e| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(&dir).map_err(io)?;
-    let timed = time(a, &step, &dir);
+    let timed = time(a, &step, plan, &dir);
     std::fs::remove_dir_all(&dir).map_err(io)?;
     timed
 }
 
-/// Builds `step` with its marks in `dir`, runs it and prints the times.
-fn time(a: &Args, step: &CSource, dir: &Path) -> Result<(), String> {
+/// Builds `step` with its marks in `dir`, runs it and prints the times and
+/// the memory in use beside the `plan` MiB planned.
+fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
     let write = |name: &str, text: &str| {
         let to = dir.join(name);
         std::fs::write(&to, text).map_err(|e| format!("{}: {e}", to.display()))
@@ -311,14 +344,16 @@ fn time(a: &Args, step: &CSource, dir: &Path) -> Result<(), String> {
     };
     let mut steps = of("step ");
     steps.sort_by(f64::total_cmp);
-    let memory = of("memory ");
+    let (memory, before) = (of("memory "), of("before "));
     println!(
-        "{}: {:.1} ms a step, the median of {}{}",
+        "{} with {:?} weights: {:.1} ms a step, the median of {}{}",
         a.program.display(),
+        a.weights,
         steps[steps.len() / 2],
         steps.len(),
         memory.first().map_or(String::new(), |m| format!(
-            ", with {m} MiB of GPU memory in use"
+            ", with {m} MiB of GPU memory in use: {plan} MiB planned and {} MiB before the first step",
+            before[0]
         ))
     );
     table(&kernels, &of("kernel "), a.top);
@@ -332,4 +367,41 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A LoRA over long texts takes much memory outside its arena: the
+    /// gradient of the logits in f16. The budget counts it.
+    #[test]
+    fn a_budget_holds_for_the_memory_outside_the_arena() {
+        let lora = include_str!("../../../examples/lora/lora.frugl");
+        let long = lora.replace("const T = 128;", "const T = 1024;");
+        assert_ne!(long, lora, "the example has no `const T = 128;`");
+        let name = format!("frugl-cuda-times-test-{}.frugl", std::process::id());
+        let program = std::env::temp_dir().join(name);
+        std::fs::write(&program, long).unwrap();
+        let mut a = Args {
+            program,
+            weights: Weights::F16,
+            budget: None,
+            steps: 1,
+            top: 1,
+            emulate: true,
+        };
+        let (free, outside) = planned(&a).unwrap();
+        let budget = free.total_bytes();
+        assert!(outside > budget / 50, "{outside} bytes outside {budget}");
+        a.budget = Some(budget);
+        let (fit, outside) = planned(&a).unwrap();
+        let all = fit.total_bytes() + outside;
+        assert!(all <= budget, "{all} bytes in a budget of {budget}");
+        // The error counts them too.
+        a.budget = Some(outside);
+        let e = planned(&a).err().unwrap();
+        assert!(e.contains("outside"), "{e}");
+        std::fs::remove_file(&a.program).unwrap();
+    }
 }
