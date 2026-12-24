@@ -184,18 +184,27 @@ fn read_places(
     read_places(g, arg.unwrap().0, next, found);
 }
 
-/// How to write the file `path` with the columns `names`.
+/// How to write the file `path` with the columns `names`, also if it is no
+/// safetensors file.
 pub(crate) fn how_to_write<'a>(names: impl Iterator<Item = &'a str>, path: &Path) -> String {
     // `save_file` writes wrong numbers for an array that is a part of another
     // one, such as `t[:, 1]`. Its copy is whole.
     let list: Vec<String> = names.map(|n| format!("\"{n}\": {n}.copy()")).collect();
+    let other = match is_safetensors(path) {
+        true => "",
+        false => "`columns` reads a .safetensors file. ",
+    };
     format!(
-        "Python writes a file from NumPy arrays:\n  \
+        "{other}Python writes a file from NumPy arrays:\n  \
          from safetensors.numpy import save_file\n  \
          save_file({{{}}}, \"{}\")",
         list.join(", "),
-        path.display()
+        path.with_extension("safetensors").display()
     )
+}
+
+fn is_safetensors(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "safetensors")
 }
 
 impl Columns {
@@ -203,12 +212,9 @@ impl Columns {
     /// that no step meets a value that it cannot use.
     pub(crate) fn read(path: &Path, columns: &[Column]) -> Result<Columns, String> {
         let file = path.display();
-        if path.extension().is_none_or(|e| e != "safetensors") {
+        if !is_safetensors(path) {
             let names = columns.iter().map(|c| c.name);
-            return Err(format!(
-                "{file}: `columns` reads a .safetensors file. {}",
-                how_to_write(names, &path.with_extension("safetensors"))
-            ));
+            return Err(format!("{file}: {}", how_to_write(names, path)));
         }
         if !path.exists() {
             return Err(format!("cannot find the data file {file}"));
