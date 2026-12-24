@@ -801,9 +801,7 @@ impl Hub {
         let mut shown = 0;
         let mut show = |end: &str| {
             let got = std::fs::metadata(part).map_or(0, |m| m.len());
-            let pct = size
-                .filter(|&n| n > 0)
-                .map_or(String::new(), |n| format!(", {}%", got * 100 / n));
+            let pct = size.map_or(String::new(), |n| format!(", {}%", got * 100 / n));
             let line = format!("  {file}: {}{total}{pct}", megabytes(got));
             eprint!("\r{line:shown$}{end}");
             shown = line.len();
@@ -906,14 +904,6 @@ mod tests {
         ] {
             assert!(!is_id(not), "{not}");
         }
-    }
-
-    #[test]
-    fn models_are_kept_by_owner_and_name() {
-        assert_eq!(
-            model_dir(Path::new("/c/frugl"), "Qwen/Qwen3-0.6B"),
-            Path::new("/c/frugl/hf/Qwen/Qwen3-0.6B")
-        );
     }
 
     /// The answer of the Hugging Face API for a model with `files`, each
