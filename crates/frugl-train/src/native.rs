@@ -2404,54 +2404,72 @@ fn load<'p>(
             return Ok((lib, true, gemm_lib));
         }
     }
-    let gemm_lib = if portable {
-        GemmLib::Portable
-    } else {
-        let found = GemmLib::from_env()?;
-        if let Some(dir) = &opts.cache {
-            found.remember(dir);
-        }
-        found
-    };
-    let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
     let nvrtc = match device {
         Device::Cuda => cuda_tools()?,
         _ => None,
     };
-    let Sources { files, mut cc, key } =
-        sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, nvrtc)?;
-    let kept = opts.cache.as_ref().map(|d| kept(d, key));
-    // One that does not load compiles again: an update of cuBLAS or of a CBLAS
-    // library can remove the file that it links to.
-    let old = (kept.as_ref().filter(|path| path.exists()))
-        .and_then(|path| Some((path, Library::open_with(path, copies).ok()?)));
-    let (mut lib, cached) = match old {
-        Some((path, lib)) => {
-            // Mark it as used, so that pruning keeps it longer.
-            sys::touch(path);
-            (lib, true)
-        }
-        None => {
-            compiling();
-            let lib = compile(&files, &cc, kept.as_deref(), copies).or_else(|e| {
-                if !matches!(cc.halves, Some(Halves::Nvcc)) || e.starts_with(NOT_LOADED) {
-                    return Err(e);
-                }
-                eprintln!(
-                    "note: the host code did not compile next to the kernels, so one nvcc \
-                     compiles both now, which takes longer. The error was: {e}"
-                );
-                cc.halves = None;
-                compile(&files, &cc, kept.as_deref(), copies)
-            })?;
-            if let Some(dir) = &opts.cache {
-                prune(dir, "step-", ".so", CACHE_KEEP);
+    // A step that has to compile does so with the CBLAS library that the
+    // search most likely finds. If it finds another, the step compiles again.
+    let mut gemm_lib = match portable {
+        true => GemmLib::Portable,
+        false => match GemmLib::likely(opts.cache.as_deref()) {
+            Some(likely) => {
+                // `found` below waits for the answer, or searches itself.
+                let search = || drop(GemmLib::from_env());
+                let _ = std::thread::Builder::new().spawn(search);
+                likely
             }
-            (lib, false)
-        }
+            None => GemmLib::from_env()?,
+        },
     };
-    lib.find_pools(&names);
-    Ok((lib, cached, gemm_lib))
+    let mut compiling = Some(compiling);
+    let mut built = loop {
+        let found = || portable || GemmLib::from_env().as_ref() == Ok(&gemm_lib);
+        let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
+        let Sources { files, mut cc, key } =
+            sources(opts, device, f16_matmuls, &models, &gemm_lib, &flags, nvrtc)?;
+        let kept = opts.cache.as_ref().map(|d| kept(d, key));
+        // One that does not load compiles again: an update of cuBLAS or of a
+        // CBLAS library can remove the file that it links to.
+        let old = (kept.as_ref().filter(|path| path.exists() && found()))
+            .and_then(|path| Some((path, Library::open_with(path, copies).ok()?)));
+        let built = match old {
+            Some((path, lib)) => {
+                // Mark it as used, so that pruning keeps it longer.
+                sys::touch(path);
+                Ok((lib, true))
+            }
+            None => {
+                if let Some(compiling) = compiling.take() {
+                    compiling();
+                }
+                let lib = compile(&files, &cc, kept.as_deref(), copies, &found).or_else(|e| {
+                    if !matches!(cc.halves, Some(Halves::Nvcc)) || e.starts_with(NOT_LOADED) {
+                        return Err(e);
+                    }
+                    eprintln!(
+                        "note: the host code did not compile next to the kernels, so one nvcc \
+                         compiles both now, which takes longer. The error was: {e}"
+                    );
+                    cc.halves = None;
+                    compile(&files, &cc, kept.as_deref(), copies, &found)
+                });
+                if let Some(dir) = &opts.cache {
+                    prune(dir, "step-", ".so", CACHE_KEEP);
+                }
+                lib.map(|lib| (lib, false))
+            }
+        };
+        if found() {
+            break built?;
+        }
+        gemm_lib = GemmLib::from_env()?;
+    };
+    if let Some(dir) = opts.cache.as_ref().filter(|_| !portable) {
+        gemm_lib.remember(dir);
+    }
+    built.0.find_pools(&names);
+    Ok((built.0, built.1, gemm_lib))
 }
 
 /// How the error of a library starts that compiled and does not load.
@@ -2694,15 +2712,17 @@ enum Compile {
 
 /// Compiles the source `files` into one shared library and loads it with
 /// `copies` copies of it. The library is kept at `keep` if that is given.
+/// Fails instead of loading it if `wanted` says that it is of no use.
 fn compile(
     files: &[(String, String)],
     cc: &Compiler,
     keep: Option<&Path>,
     copies: usize,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Library, String> {
     let dir = frugl_codegen_c::new_temp_dir("train")
         .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
-    let mut lib = compile_in(&dir, files, cc, keep, copies);
+    let mut lib = compile_in(&dir, files, cc, keep, copies, wanted);
     // A loaded library no longer needs its files, but Windows removes them
     // only once it is unloaded.
     if std::fs::remove_dir_all(&dir).is_err()
@@ -2785,6 +2805,7 @@ fn compile_in(
     compiler: &Compiler,
     keep: Option<&Path>,
     copies: usize,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Library, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     let mut sources = Vec::new();
@@ -2910,6 +2931,9 @@ fn compile_in(
             .args(&flags)
             .args(&compiler.link))?,
     };
+    if !wanted() {
+        return Err("internal error: compiled with another CBLAS library".into());
+    }
     let Some(keep) = keep else {
         return Library::open_with(&lib, copies);
     };
@@ -4597,7 +4621,9 @@ mod tests {
             file("good.c", "int good(void) { return 1; }\n"),
             file("broken.c", "int broken(void) { return missing; }\n"),
         ];
-        let e = compile(&files, &cc, Some(&keep), 0).err().unwrap();
+        let e = compile(&files, &cc, Some(&keep), 0, &|| true)
+            .err()
+            .unwrap();
         assert!(e.contains("broken.c") && e.contains("missing"), "{e}");
         assert!(!keep.parent().unwrap().exists());
     }
