@@ -3680,6 +3680,66 @@ mod tests {
         assert!(steps < most / 2, "{steps} steps for a client that left");
     }
 
+    /// A client that only closed its sending side reads the interim responses
+    /// before its reply and none inside it, and one of HTTP/1.0 gets none. The
+    /// look at the connection leaves it waiting in a write, so a client that
+    /// reads slowly gets all of a long reply.
+    #[test]
+    fn a_client_that_sent_its_end_gets_its_reply_whole() {
+        let connect = || {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            (client, listener.accept().unwrap().0)
+        };
+        let read = |mut client: TcpStream| {
+            std::thread::sleep(LOOK);
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).unwrap();
+            got
+        };
+        // More than the system keeps for a client that does not read.
+        let long = vec![b'a'; 32 << 20];
+        for begun in [false, true] {
+            let (client, conn) = connect();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let (out, parts) = mpsc::sync_channel(BEHIND);
+            if begun {
+                out.send(b"b".to_vec()).unwrap();
+            }
+            let writer = std::thread::spawn(move || write_parts(conn, parts, true));
+            std::thread::sleep(3 * LOOK);
+            out.send(long.clone()).unwrap();
+            drop(out);
+            let mut got = &read(client)[..];
+            while let Some(rest) = got.strip_prefix(b"HTTP/1.1 100 Continue\r\n\r\n") {
+                assert!(!begun);
+                got = rest;
+            }
+            let want = [&b"b"[..usize::from(begun)], &long].concat();
+            assert!(got == want, "{} bytes, begun: {begun}", got.len());
+            writer.join().unwrap();
+        }
+
+        let (mut client, conn) = connect();
+        let port = conn.local_addr().unwrap().port();
+        let body = r#"{"messages": [{"role": "user", "content": "Hi"}]}"#;
+        write!(
+            client,
+            "POST /v1/chat/completions HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let (queue, jobs) = mpsc::channel();
+        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        let job = jobs.recv().unwrap();
+        std::thread::sleep(3 * LOOK);
+        job.out.send(b"b".to_vec()).unwrap();
+        drop(job);
+        assert_eq!(read(client), b"b");
+    }
+
     /// A model that is faster than the writer of its reply still sends the
     /// reply, and a client that left while its request waited gets no step.
     #[test]
