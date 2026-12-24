@@ -65,7 +65,7 @@ const MODULE: [&str; 54] = [
 
 /// The builtins that PyTorch does not have or computes in another way, as
 /// functions.
-const HELPERS: [(&str, &str); 11] = [
+const HELPERS: [(&str, &str); 12] = [
     (
         "sqrt",
         r#"def sqrt(x):
@@ -113,6 +113,14 @@ const HELPERS: [(&str, &str); 11] = [
     """The smallest value along `axis`, or of all. It leaves out NaN."""
     axes = tuple(range(x.ndim)) if axis is None else axis
     return torch.where(x.isnan(), math.inf, x).amin(axes, keepdim=keepdim)
+"#,
+    ),
+    (
+        "topk",
+        r#"def topk(x, k, axis=-1):
+    """The `k` largest values of the last axis and their places. Of equal ones the first is first."""
+    values, places = x.sort(dim=axis, descending=True, stable=True)
+    return values[..., :k], places[..., :k].int()
 "#,
     ),
     (
@@ -655,7 +663,7 @@ impl<'a> Writer<'a> {
                         true => self.needs.get(c).copied().unwrap_or_default(),
                         false => Needs {
                             training: c == "dropout",
-                            device: c == "arange",
+                            device: matches!(c, "arange" | "zeros" | "ones"),
                             ..Needs::default()
                         },
                     };
@@ -1691,6 +1699,10 @@ impl<'a> Writer<'a> {
                     let field = self.fields.iter().find(|p| p.0 == f.name);
                     field.unwrap().1.clone()
                 }
+                _ if matches!(&*f.name, "values" | "indices") && self.model(x).is_none() => {
+                    let part = usize::from(f.name == "indices");
+                    format!("{}[{part}]", self.prec(x, POSTFIX))
+                }
                 _ => match self.model(x) {
                     None => format!("{}.mT", self.prec(x, POSTFIX)),
                     Some(m) => match &self.cuts(m, &f.name, &[])[..] {
@@ -1914,6 +1926,11 @@ impl<'a> Writer<'a> {
             "arange" => {
                 let n = self.expr(pos[0]);
                 format!("torch.arange({n}, device={}).float()", self.device)
+            }
+            "zeros" | "ones" => {
+                let sizes: Vec<String> = pos.iter().map(|e| self.expr(e)).collect();
+                let device = &self.device;
+                format!("torch.{name}({}, device={device})", sizes.join(", "))
             }
             _ => {
                 let helper = self.helper(name);
