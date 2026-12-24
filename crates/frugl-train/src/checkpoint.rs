@@ -1987,7 +1987,7 @@ fn layered(k: usize) -> bool {
 }
 
 /// The transpose of the row-major matrix `m` of `rows` rows.
-fn transpose(m: &[f32], rows: usize) -> Vec<f32> {
+pub(crate) fn transpose(m: &[f32], rows: usize) -> Vec<f32> {
     let cols = m.len() / rows;
     (0..cols)
         .flat_map(|j| (0..rows).map(move |i| m[i * cols + j]))

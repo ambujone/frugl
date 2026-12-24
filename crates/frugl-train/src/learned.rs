@@ -333,11 +333,16 @@ impl Trainer {
                 format!("[{}]", names.join(", "))
             }
         };
+        // PEFT's name for a weight that is stored as [in, out].
+        let turned = match first.turned {
+            true => "  \"fan_in_fan_out\": true,\n",
+            false => "",
+        };
         // PEFT multiplies the update by lora_alpha / r.
         Some(format!(
             "{{\n  \"peft_type\": \"LORA\",\n  \"task_type\": \"CAUSAL_LM\",\n  \
              \"base_model_name_or_path\": null,\n  \"r\": {r},\n  \"lora_alpha\": {},\n  \
-             \"lora_dropout\": 0.0,\n  \"bias\": \"none\",\n  \"inference_mode\": true,\n  \
+             \"lora_dropout\": 0.0,\n  \"bias\": \"none\",\n  \"inference_mode\": true,\n{turned}  \
              \"target_modules\": {targets}\n}}\n",
             scale * r as f64
         ))
