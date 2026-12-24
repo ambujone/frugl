@@ -334,6 +334,27 @@ fn more_compute_is_refused() {
     d.refused(&p, &[], "more compute than allowed");
 }
 
+/// Columns can have any names, so `tgt` need not be the next token of `idx`.
+#[test]
+fn columns_have_no_sealed_score() {
+    let d = Dir::new("columns");
+    d.no_data();
+    let data = format!("{TRAIN},\n            {VAL};");
+    let columns = "train = columns(\"../tiny/rhymes.txt\"), \
+                   val = columns(\"../tiny/rhymes_val.txt\");\n  \
+                   batch idx: i32[B, T], tgt: i32[B, T];";
+    let p = d.program(&data, columns);
+    let err = d.refused(&p, &[], "a changed eval");
+    assert!(err.contains("the data must be `tokens`"), "{err}");
+    // Without the rules --test has nothing to read either.
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &p, "--test", &d.rules()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("as a second source of `data`"), "{err}");
+}
+
 #[test]
 fn a_chosen_seed_is_refused() {
     let d = Dir::new("seed");

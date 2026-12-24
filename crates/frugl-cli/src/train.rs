@@ -85,6 +85,13 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             };
             Some(seal::Seal::check(path, src, m, rules, &asked)?)
         }
+        None if test.is_some() && m.train.iter().any(|t| !t.columns.is_empty()) => {
+            return Err(
+                "--test reads a text. For `columns` write the file as a second source of `data` \
+                 and score on it with `eval`"
+                    .into(),
+            );
+        }
         None if test.is_some() => {
             return Err(
                 "--test needs --sealed RULES here. `frugl score` tests a saved model with --test \
