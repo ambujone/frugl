@@ -2,8 +2,16 @@
  * for a computer without a GPU. There are two GPUs. Kernels and GEMMs do
  * nothing. Each GPU has its own range of addresses, so a call on memory of
  * another GPU than the thread's is counted, and the end of the process
- * prints the count with the kernels that each GPU started. */
+ * prints the count with the kernels that each GPU started.
+ *
+ * It also counts races: two accesses to the same bytes, one a write, that
+ * no stream, event or wait of the host puts in an order. Each stream keeps
+ * a vector clock. A kernel other than frugl_cuda_gather_k and a GEMM write
+ * all memory of their GPU except the ranges that a copy on another stream
+ * than the null stream sent to host memory and that no gather wrote since.
+ * The gather reads the host memory of each device and writes its sum. */
 #define _GNU_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +28,121 @@ static __thread char *current, *pushed;
 
 static int gpu(void) { return current ? (int)(current - contexts) : -1; }
 
+/* Streams, their clocks and the accesses that may race with later ones. */
+enum { STREAMS = 32, ACCESSES = 4096, FLIGHTS = 1024 };
+typedef struct {
+    unsigned at[STREAMS];
+} vclock;
+typedef struct {
+    int id, gpu;
+    vclock c;
+} stream;
+typedef struct {
+    int gpu;
+    vclock c;
+} event;
+typedef struct {
+    ptr lo, hi;
+    int write, id;
+    unsigned seq;
+    const char *what;
+} access;
+typedef struct {
+    char *context;
+    int gather;
+} function;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static stream streams[STREAMS], *null[GPUS];
+static int made;
+static vclock host[GPUS];
+static access accesses[ACCESSES];
+static int kept;
+static ptr flight_lo[FLIGHTS], flight_hi[FLIGHTS];
+static int flight_gpu[FLIGHTS], flights;
+static long races, checked;
+
+static void join(vclock *to, const vclock *from)
+{
+    int i;
+    for (i = 0; i < STREAMS; i++)
+        if (from->at[i] > to->at[i])
+            to->at[i] = from->at[i];
+}
+
+/* The stream of the handle s of this thread's GPU. */
+static stream *of(void *s)
+{
+    int g = gpu() < 0 ? 0 : gpu();
+    if ((char *)s >= (char *)streams && (char *)s < (char *)(streams + STREAMS))
+        return (stream *)s;
+    if (!null[g]) {
+        null[g] = streams + made;
+        null[g]->id = made++;
+        null[g]->gpu = g;
+    }
+    return null[g];
+}
+
+/* Starts an operation on stream s: it follows what the host knows of the
+ * GPU and what came before it on s. */
+static stream *start(void *s)
+{
+    stream *t = of(s);
+    join(&t->c, &host[t->gpu]);
+    t->c.at[t->id]++;
+    return t;
+}
+
+/* Counts the races of an access of t to [lo, hi) and keeps it. */
+static void touch(stream *t, ptr lo, ptr hi, int write, const char *what)
+{
+    int i, j;
+    if (lo >= hi)
+        return;
+    for (i = j = 0; i < kept; i++) {
+        access *a = accesses + i;
+        int ordered = t->c.at[a->id] >= a->seq;
+        if (a->lo < hi && lo < a->hi && (write || a->write)) {
+            checked++;
+            if (!ordered && races++ < 5)
+                fprintf(stderr, "driver: a race of %s and %s\n", a->what, what);
+        }
+        /* A later access that races with a, which this write covers,
+         * races with this write too. */
+        if (!(write && ordered && lo <= a->lo && a->hi <= hi))
+            accesses[j++] = *a;
+    }
+    kept = j;
+    if (kept == ACCESSES) {
+        fprintf(stderr, "driver: too many accesses\n");
+        abort();
+    }
+    accesses[kept++] = (access){lo, hi, write, t->id, t->c.at[t->id], what};
+}
+
+/* A kernel or GEMM that writes all memory of the GPU but what is in flight. */
+static void everything(stream *t, const char *what)
+{
+    ptr lo = (ptr)memory + t->gpu * room, hi = lo + room, at = lo;
+    for (;;) {
+        ptr next = hi, end = hi;
+        int i;
+        for (i = 0; i < flights; i++)
+            if (flight_gpu[i] == t->gpu && flight_lo[i] >= at && flight_lo[i] < next)
+                next = flight_lo[i], end = flight_hi[i];
+        touch(t, at, next, 1, what);
+        if (next == hi)
+            return;
+        at = end;
+    }
+}
+
+/* What the host knows after it waited for c. */
+static void waited(int g, const vclock *c)
+{
+    join(&host[g], c);
+}
+
 /* Counts a call on memory `p` of another GPU than this thread's. */
 static int on(ptr p)
 {
@@ -31,8 +154,8 @@ static int on(ptr p)
 __attribute__((destructor)) static void report(void)
 {
     if (started[0])
-        fprintf(stderr, "driver: %ld and %ld kernels, %ld calls on the wrong GPU\n", started[0],
-                started[1], wrong);
+        fprintf(stderr, "driver: %ld and %ld kernels, %ld calls on the wrong GPU, %ld races in %ld checks\n",
+                started[0], started[1], wrong, races, checked);
 }
 
 int cuInit(unsigned flags)
@@ -57,7 +180,18 @@ int cuCtxSetCurrent(void *context) { return current = context, 0; }
 int cuCtxGetCurrent(void **context) { return *context = current, 0; }
 int cuCtxPushCurrent_v2(void *context) { return pushed = current, current = context, 0; }
 int cuCtxPopCurrent_v2(void **context) { return *context = current, current = pushed, 0; }
-int cuCtxSynchronize(void) { return !current; }
+int cuCtxSynchronize(void)
+{
+    int i;
+    if (!current)
+        return 1;
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < made; i++)
+        if (streams[i].gpu == gpu())
+            waited(gpu(), &streams[i].c);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 /* With FAKE_FULL another program holds the memory of GPU 1. */
 int cuMemGetInfo_v2(size_t *free, size_t *total)
 {
@@ -77,47 +211,132 @@ int cuMemFree_v2(ptr p) { return on(p); }
 int cuMemAllocHost_v2(void **p, size_t bytes) { return (*p = calloc(bytes, 1)) ? 0 : 2; }
 int cuMemFreeHost(void *p) { return free(p), 0; }
 int cuMemHostAlloc(void **p, size_t bytes, unsigned flags) { return cuMemAllocHost_v2(p, bytes); }
+/* A copy on the null stream that the host waits for. */
+static void copied(ptr to, ptr from, size_t n, const char *what)
+{
+    stream *t;
+    pthread_mutex_lock(&lock);
+    t = start(NULL);
+    if (from)
+        touch(t, from, from + n, 0, what);
+    touch(t, to, to + n, 1, what);
+    waited(t->gpu, &t->c);
+    pthread_mutex_unlock(&lock);
+}
 int cuMemsetD8Async(ptr p, unsigned char v, size_t n, void *s)
 {
+    pthread_mutex_lock(&lock);
+    touch(start(s), p, p + n, 1, "a fill");
+    pthread_mutex_unlock(&lock);
     return memset((void *)p, v, n), on(p);
 }
 int cuMemcpyHtoD_v2(ptr to, const void *from, size_t n)
 {
+    copied(to, 0, n, "a copy to the GPU");
     return memcpy((void *)to, from, n), on(to);
 }
 int cuMemcpyDtoH_v2(void *to, ptr from, size_t n)
 {
+    copied((ptr)to, from, n, "a copy to the host");
     return memcpy(to, (void *)from, n), on(from);
 }
 int cuMemcpyDtoD_v2(ptr to, ptr from, size_t n)
 {
+    copied(to, from, n, "a copy on the GPU");
     return memmove((void *)to, (void *)from, n), on(to), on(from);
 }
+/* A copy on another stream than the null stream puts its range in flight. */
 int cuMemcpyDtoHAsync_v2(void *to, ptr from, size_t n, void *s)
 {
-    return cuMemcpyDtoH_v2(to, from, n);
+    stream *t;
+    pthread_mutex_lock(&lock);
+    t = start(s);
+    touch(t, from, from + n, 0, "a copy of a sum");
+    touch(t, (ptr)to, (ptr)to + n, 1, "a copy of a sum");
+    if (t != null[t->gpu]) {
+        if (flights == FLIGHTS)
+            abort();
+        flight_lo[flights] = from, flight_hi[flights] = from + n, flight_gpu[flights++] = t->gpu;
+    }
+    pthread_mutex_unlock(&lock);
+    return memcpy(to, (void *)from, n), on(from);
 }
-int cuEventCreate(void **event, unsigned flags) { return *event = current, 0; }
-int cuEventDestroy_v2(void *event) { return 0; }
-int cuEventRecord(void *event, void *stream) { return 0; }
-int cuEventSynchronize(void *event) { return 0; }
-int cuStreamCreate(void **stream, unsigned flags) { return *stream = current, !current; }
-int cuStreamDestroy_v2(void *stream) { return 0; }
-int cuStreamWaitEvent(void *stream, void *event, unsigned flags) { return 0; }
+int cuEventCreate(void **e, unsigned flags)
+{
+    event *v = calloc(1, sizeof *v);
+    v->gpu = gpu();
+    return *e = v, !v;
+}
+int cuEventDestroy_v2(void *e) { return free(e), 0; }
+int cuEventRecord(void *e, void *s)
+{
+    pthread_mutex_lock(&lock);
+    ((event *)e)->c = of(s)->c;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+int cuEventSynchronize(void *e)
+{
+    pthread_mutex_lock(&lock);
+    waited(((event *)e)->gpu, &((event *)e)->c);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+int cuStreamCreate(void **s, unsigned flags)
+{
+    pthread_mutex_lock(&lock);
+    if (!current || made == STREAMS)
+        abort();
+    streams[made].id = made;
+    streams[made].gpu = gpu();
+    *s = streams + made++;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+int cuStreamDestroy_v2(void *s) { return 0; }
+int cuStreamWaitEvent(void *s, void *e, unsigned flags)
+{
+    pthread_mutex_lock(&lock);
+    join(&of(s)->c, &((event *)e)->c);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 int cuGetErrorString(int e, const char **text) { return *text = "the fake driver failed", 0; }
 int cuModuleLoadData(void **module, const void *code) { return *module = current, !current; }
 int cuModuleUnload(void *module) { return 0; }
 int cuModuleGetFunction(void **kernel, void *module, const char *name)
 {
-    return *kernel = module, 0;
+    function *f = calloc(1, sizeof *f);
+    f->context = module;
+    f->gather = !strcmp(name, "frugl_cuda_gather_k");
+    return *kernel = f, !f;
 }
 /* With FAKE_FAILS GPU 1 fails in the middle of the second step. */
 int cuLaunchKernel(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned x, unsigned y,
-                   unsigned z, unsigned shared, void *stream, void **args, void **extra)
+                   unsigned z, unsigned shared, void *on_stream, void **args, void **extra)
 {
+    function *f = kernel;
+    stream *t;
     long n;
-    if (kernel != current)
+    if (f->context != current)
         return __sync_fetch_and_add(&wrong, 1), 400;
+    pthread_mutex_lock(&lock);
+    t = start(on_stream);
+    if (f->gather) {
+        /* (float *s, frugl_cuda_sums from, int k, int me, long n) */
+        ptr s = *(ptr *)args[0], *from = (ptr *)args[1];
+        int k = *(int *)args[2], i;
+        size_t bytes = *(long *)args[4] * sizeof(float);
+        for (i = 0; i < k; i++)
+            touch(t, from[i], from[i] + bytes, 0, "an add of the sums");
+        touch(t, s, s + bytes, 1, "an add of the sums");
+        for (i = 0; i < flights; i++)
+            if (flight_lo[i] >= s && flight_hi[i] <= s + bytes)
+                flight_lo[i] = flight_lo[--flights], flight_hi[i] = flight_hi[flights],
+                flight_gpu[i] = flight_gpu[flights], i--;
+    } else
+        everything(t, "a kernel");
+    pthread_mutex_unlock(&lock);
     n = __sync_add_and_fetch(&started[gpu()], 1);
     return gpu() == 1 && n == 150 && getenv("FAKE_FAILS") ? 719 : 0;
 }
@@ -140,6 +359,13 @@ int nvrtcDestroyProgram(void **p) { return 0; }
 int cublasCreate_v2(void **handle) { return *handle = contexts, 0; }
 const char *cublasGetStatusString(int status) { return "fake"; }
 int cublasSetPointerMode_v2(void *handle, int mode) { return 0; }
-int cublasSgemm_v2(void *handle) { return 0; }
-int cublasSgemmStridedBatched(void *handle) { return 0; }
-int cublasGemmEx(void *handle) { return 0; }
+static int gemm(void)
+{
+    pthread_mutex_lock(&lock);
+    everything(start(NULL), "a GEMM");
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+int cublasSgemm_v2(void *handle) { return gemm(); }
+int cublasSgemmStridedBatched(void *handle) { return gemm(); }
+int cublasGemmEx(void *handle) { return gemm(); }

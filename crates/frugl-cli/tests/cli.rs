@@ -1477,14 +1477,22 @@ fn two_gpus_train_or_the_run_says_why_not() {
         std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
         std::fs::copy(&driver, lib).unwrap();
     }
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    // Two rounds of batches in a step.
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let tiny = dir.join("tiny.frugl");
+    let program = std::fs::read_to_string(examples.join("tiny.frugl")).unwrap();
+    let program = program.replace("  steps     200;", "  steps 200;\n  accumulate 2;");
+    assert!(program.contains("accumulate 2"));
+    std::fs::write(&tiny, program).unwrap();
+    for data in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(examples.join(data), dir.join(data)).unwrap();
+    }
     // Whether the run worked and all that it printed.
     let train = |devices: &str, cache: &Path, fake: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", tiny, "--steps", "4", "--sample", "0"])
+            .arg("train")
+            .arg(&tiny)
+            .args(["--steps", "4", "--sample", "0"])
             .args(["--backend", "cuda", "--devices", devices])
             .env("PATH", path_with(&bin))
             .env("LD_LIBRARY_PATH", &dir)
@@ -1513,9 +1521,14 @@ fn two_gpus_train_or_the_run_says_why_not() {
             1,
             "{text}"
         );
-        let line = text.lines().find(|l| l.starts_with("driver: ")).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("driver: ") && l.contains(" kernels, "))
+            .unwrap();
         let count = |i: usize| line.split(' ').nth(i).unwrap().parse::<u32>().unwrap();
         assert!(count(1) > 0 && count(1) == count(3), "{line}");
+        assert_eq!(count(11), 0, "{line}");
+        assert!(count(14) > 0, "{line}");
         assert_eq!(count(5), 0, "{line}");
     }
     for (devices, fake, said) in [
