@@ -1151,7 +1151,10 @@ fn answer(
     };
     let (mut call, draw, mut rng) = (p.call, p.draw, p.rng);
     context.keep_to(p.guide);
-    let turned = context.turn(logits, &p.prompt, p.placed);
+    // The prompt ends with it, so it has tokens for it.
+    let block = model.tk.encoder().encode(model.template.think_block());
+    let block = block.map_or(0, |b| b.len());
+    let turned = context.turn(logits, &p.prompt, block, p.placed);
     let result = turned.and_then(|_| {
         context.generate(
             logits,
@@ -2481,6 +2484,132 @@ mod tests {
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         out
+    }
+
+    /// A model with a KV cache that holds the tokens. It writes 80 times
+    /// `y` after the start of a reply and then ends it. It counts the tokens
+    /// it reads and the copies it makes of its cache.
+    #[derive(Default)]
+    struct Held {
+        start: Vec<u32>,
+        end: u32,
+        cache: Vec<u32>,
+        parked: Vec<Vec<u32>>,
+        read: usize,
+        copies: usize,
+    }
+
+    impl Predict for Held {
+        fn logits(&mut self, feed: frugl_train::Feed) -> Result<Vec<f64>, String> {
+            let (tokens, from) = match &feed {
+                frugl_train::Feed::Next(k, pos) => (std::slice::from_ref(k), *pos),
+                frugl_train::Feed::Window(w, from) => (&w[*from..], *from),
+            };
+            self.cache.truncate(from);
+            assert_eq!(self.cache.len(), from);
+            self.cache.extend(tokens);
+            self.read += tokens.len();
+            let mut row = vec![0.0; 300];
+            let last = self.cache.len().saturating_sub(self.start.len() + 80);
+            let ends = self.cache[last..].starts_with(&self.start);
+            row[if ends { self.end } else { u32::from(b'y') } as usize] = 1.0;
+            Ok(row)
+        }
+
+        fn parks(&self) -> usize {
+            1
+        }
+
+        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+            self.parked
+                .resize(self.parked.len().max(slot + 1), Vec::new());
+            self.parked[slot].truncate(from);
+            self.parked[slot].extend(&self.cache[from..n]);
+            self.copies += 1;
+            Ok(())
+        }
+
+        fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
+            self.cache = self.parked[slot][..n].to_vec();
+            Ok(())
+        }
+
+        fn free(&mut self, slot: usize) {
+            self.parked[slot].clear();
+        }
+    }
+
+    /// Qwen3's and the larger Gemma 4 models' templates leave the empty
+    /// thought at the end of a prompt out of the next one. That is the same
+    /// conversation: one alone is never copied, and each of two in turns
+    /// keeps one copy and reads as many tokens as alone.
+    #[test]
+    fn a_prompt_without_the_last_think_block_goes_on() {
+        let tk = byte_tokenizer();
+        for template in [Template::Qwen3, Template::Gemma4 { thought: true }] {
+            let end = tk.added("<|im_end|>").unwrap();
+            let model = Model {
+                id: "m".into(),
+                tk: &tk,
+                template: &template,
+                stops: vec![end],
+                draw: Draw::new(0.0, 0),
+                seed: 0,
+                longest: usize::MAX,
+                eyes: Err(String::new()),
+            };
+            // The tokens that each conversation read in each round, the
+            // copies made and those that are kept.
+            let run = |talks: usize| {
+                let mut m = Held {
+                    start: tk.encoder().encode(template.reply()).unwrap(),
+                    end,
+                    ..Held::default()
+                };
+                let mut context =
+                    Context::new(8192, 256, tk.len(), frugl_train::Device::Cpu).with_room(1 << 20);
+                let mut kept = Kept {
+                    rng: Rng(0),
+                    seen: Vec::new(),
+                    pieces: None,
+                    guide: None,
+                };
+                let mut messages = vec![String::new(); talks];
+                let mut reads = vec![Vec::new(); talks];
+                for turn in 0..10 {
+                    for k in 0..talks {
+                        let ask = ["a", "b"][k].repeat(100);
+                        messages[k] += &format!(r#"{{"role": "user", "content": "{ask}{turn}"}}"#);
+                        let body = format!(r#"{{"messages": [{}]}}"#, messages[k]);
+                        let request = parse_chat(body.as_bytes(), model.accepts()).unwrap();
+                        let (out, parts) = mpsc::sync_channel(BEHIND);
+                        let job = Job {
+                            request,
+                            out,
+                            came: Instant::now(),
+                        };
+                        m.read = 0;
+                        answer(&model, &mut context, &mut m, true, &mut kept, 1, job);
+                        let reply = "y".repeat(80);
+                        let sent: Vec<u8> = parts.iter().flatten().collect();
+                        assert!(String::from_utf8(sent).unwrap().contains(&reply));
+                        messages[k] +=
+                            &format!(r#", {{"role": "assistant", "content": "{reply}"}}, "#);
+                        reads[k].push(m.read);
+                    }
+                }
+                let live = m.parked.iter().filter(|p| !p.is_empty()).count();
+                (reads, m.copies, live)
+            };
+            let (alone, copies, live) = run(1);
+            assert_eq!((copies, live), (0, 0), "one chat with {template:?}");
+            let (turns, copies, live) = run(2);
+            // Only the first prompt pushes nothing out.
+            assert_eq!((copies, live), (19, 2), "two chats with {template:?}");
+            for reads in &turns {
+                assert_eq!(reads[1..], alone[0][1..]);
+            }
+        }
     }
 
     /// The JSON of each event of a stream, but `[DONE]`.

@@ -158,7 +158,8 @@ pub struct Context {
     split: Option<usize>,
     /// What replies keep to.
     guide: Option<Guide>,
-    /// The tokens of the last prompt of [`Context::turn`].
+    /// The tokens of the last prompt of [`Context::turn`] that the next
+    /// prompt of the conversation holds too.
     asked: usize,
     /// The bytes that the copies of `parked` may take.
     room: usize,
@@ -177,7 +178,7 @@ struct Parked {
     slot: usize,
     /// The tokens whose positions it holds.
     tokens: Vec<u32>,
-    /// The tokens of the last prompt of its conversation.
+    /// The [`Context`]'s `asked` of its conversation.
     asked: usize,
 }
 
@@ -351,23 +352,27 @@ impl Context {
     }
 
     /// As [`Context::reuse_with`] for the model `logits`, when several
-    /// conversations take turns. A prompt belongs to another conversation
-    /// if it differs from the last prompt and that drops at least [`WORTH`]
-    /// tokens of the cache. One that differs only after the last prompt
-    /// holds the last reply in other tokens. The cache of the conversation
-    /// that is pushed out is then copied, as far as [`Context::with_room`]
-    /// has room: the copies used longest ago go first. A prompt that goes
-    /// on with a conversation that has a copy gets its cache back, so only
-    /// its new tokens are read. The cache then holds the bytes that it held
-    /// when that conversation ran last, so its replies are those of a
-    /// model that it has for itself. A conversation without a copy is read
-    /// again, as by [`Context::reuse_with`]: that of a model that cannot
-    /// copy its cache, of a recurrent one, one with pictures and one whose
-    /// copy had no room.
+    /// conversations take turns. The next prompt of a conversation leaves
+    /// out the last `block` tokens of this one, such as the empty think
+    /// block that Qwen3's template writes only before a new reply. A prompt
+    /// belongs to another conversation if it differs from the last prompt
+    /// before those and that drops at least [`WORTH`] tokens of the cache.
+    /// One that differs only after that holds the last reply in other
+    /// tokens. The cache of the conversation that is pushed out is then
+    /// copied, as far as [`Context::with_room`] has room: the copies used
+    /// longest ago go first. A prompt that goes on with a conversation that
+    /// has a copy gets its cache back, so only its new tokens are read. The
+    /// cache then holds the bytes that it held when that conversation ran
+    /// last, so its replies are those of a model that it has for itself. A
+    /// conversation without a copy is read again, as by
+    /// [`Context::reuse_with`]: that of a model that cannot copy its cache,
+    /// of a recurrent one, one with pictures and one whose copy had no
+    /// room.
     pub fn turn(
         &mut self,
         logits: &mut Logits,
         prompt: &[u32],
+        block: usize,
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
         let plain = pictures.is_empty() && self.pictures.is_empty();
@@ -392,7 +397,7 @@ impl Context {
                 self.parked.push(from);
             }
         }
-        self.asked = prompt.len();
+        self.asked = prompt.len().saturating_sub(block);
         Ok(self.reuse_with(prompt, pictures))
     }
 
@@ -983,7 +988,7 @@ mod tests {
     /// tokens, after a check that a model which read nothing else gives the
     /// same, and how many tokens of the prompt were read.
     fn turn(ctx: &mut Context, m: &mut Held, prompt: &[u32]) -> (Vec<u32>, usize) {
-        ctx.turn(m, prompt, Vec::new()).unwrap();
+        ctx.turn(m, prompt, 0, Vec::new()).unwrap();
         m.read = 0;
         let go = |ctx: &mut Context, m: &mut Held| {
             ctx.generate(m, true, &greedy(4), &[], &mut Rng(0), &mut |_, _| true)
@@ -1040,7 +1045,7 @@ mod tests {
         let mut ctx = Context::new(4096, 256, 100, Device::Cpu).with_room(1 << 20);
         let mut m = Held::default();
         let asked: Vec<u32> = (0..90).collect();
-        ctx.turn(&mut m, &asked, Vec::new()).unwrap();
+        ctx.turn(&mut m, &asked, 0, Vec::new()).unwrap();
         let draw = greedy(80);
         ctx.generate(&mut m, true, &draw, &[], &mut Rng(0), &mut |_, _| true)
             .unwrap();
@@ -1405,6 +1410,8 @@ mod turns {
     #[derive(Clone, Debug)]
     struct Ask {
         prompt: Vec<u32>,
+        /// The tokens at its end that the next prompt may leave out.
+        block: usize,
         draw: Draw,
         stops: Vec<u32>,
         seed: u64,
@@ -1416,7 +1423,7 @@ mod turns {
 
     fn ask(ctx: &mut Context, m: &mut Flaky, a: &Ask, turn: bool) -> Got {
         if turn {
-            ctx.turn(m, &a.prompt, Vec::new())?;
+            ctx.turn(m, &a.prompt, a.block, Vec::new())?;
         } else {
             ctx.reuse(&a.prompt);
         }
@@ -1543,6 +1550,7 @@ mod turns {
                 };
                 let a = Ask {
                     prompt,
+                    block: [0, 0, 4, 300][below(4)],
                     draw,
                     stops: (0..below(3)).map(|_| below(100) as u32).collect(),
                     seed: below(1000) as u64,
