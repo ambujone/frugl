@@ -384,6 +384,69 @@ mod tests {
         }
     }
 
+    /// The models that draw many replies at once multiply their activations by
+    /// q4 weights in more GPU memory outside the arena than the step does, and
+    /// the plan of the run counts it.
+    #[test]
+    fn a_run_counts_the_gpu_memory_that_its_replies_widen_in() {
+        let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let o = NewOptions {
+            batch: 2,
+            context: 16,
+            file: "grpo.frugl".into(),
+            sharded: false,
+            lora: Some(Lora {
+                rank: 2,
+                alpha: 2.0,
+                targets: vec!["q", "v"],
+                weights: crate::Weights::Q4,
+            }),
+            tune: Tune::Grpo,
+        };
+        let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+        let m = frugl_front::compile(&src).unwrap();
+        let mut t = Trainer::for_plan(&m, crate::Weights::Q4).unwrap();
+        let fit = t.fit_for(None, crate::Target::Cuda).unwrap();
+        let outside = |rows| t.plan_run(&fit, Some(rows), false).unwrap().outside;
+        assert_eq!(outside(1), fit.outside);
+        // 2 bytes for each of the 48 values that the MLP multiplies per token.
+        assert_eq!(outside(64) - outside(16), 2 * 48 * 48 * 16);
+        assert!(outside(16) > fit.outside);
+    }
+
+    /// In a deep model the KV cache of one reply takes more memory than the
+    /// smallest step. The smallest budget that a refusal names has room for it.
+    #[test]
+    fn the_smallest_budget_of_a_run_holds_the_cache_of_a_reply() {
+        let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let layers = "\"num_hidden_layers\": ";
+        let config =
+            (config.as_str().unwrap()).replace(&format!("{layers}2"), &format!("{layers}18"));
+        let o = NewOptions {
+            batch: 1,
+            context: 128,
+            file: "grpo.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: Tune::Grpo,
+        };
+        let src = hf_program(config.as_bytes(), &o).unwrap();
+        let m = frugl_front::compile(&src).unwrap();
+        for target in [crate::Target::Cpu, crate::Target::Cuda] {
+            let mut t = Trainer::for_plan(&m, crate::Weights::F32).unwrap();
+            let refusal = t.fit_for(Some(1), target).unwrap_err().to_string();
+            let named = refusal.split("the smallest budget that fits is ").nth(1);
+            let named = named.unwrap().split(['(', ' ']).nth(3).unwrap();
+            let named: u64 = named.parse().unwrap();
+            let fit = t.fit_for(Some(named), target).unwrap();
+            let run = t.plan_run(&fit, Some(1), false).unwrap();
+            assert!(run.rows_bytes > run.step_bytes, "{run:?}");
+            assert_eq!(run.total_bytes(), named);
+        }
+    }
+
     /// A step that draws its replies a few at a time trains on the same
     /// replies to the same losses and params, bit for bit, in C and on a
     /// CUDA step compiled as C. So does a run that stops after two steps and

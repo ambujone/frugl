@@ -4277,6 +4277,10 @@ fn train_with_a_reward_runs_grpo() {
     let note = said.lines().find(|l| l.starts_with(note));
     let note = note.unwrap_or_else(|| panic!("{said}"));
     assert!(plan(budget).contains(note), "{}", plan(budget));
+    // The replies are drawn in the arena of the step.
+    let printed = String::from_utf8(tight.stdout).unwrap();
+    assert!(printed.contains(", arena "), "{printed}");
+    assert!(!printed.contains("iB with evaluation"), "{printed}");
     // A run that goes on after step 1 draws the prompts of steps 2 and 3,
     // which with this seed are not those after a single draw.
     let seed = ["--backend", "c", "--portable-gemm", "--seed", "4"];
