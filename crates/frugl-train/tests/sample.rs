@@ -231,7 +231,7 @@ fn bits<F: Float>(v: &[F]) -> Vec<u64> {
 /// The prefill and step graphs give the forward graph's logits for row 0,
 /// bit for bit: prefill at every position, steps from an empty cache and
 /// steps that continue a prefill of the first 3 tokens. So does a prefill
-/// that reads 3 tokens at a time, in the calls of [`Kv::chunks`], for
+/// that reads 3 tokens at a time, in the calls of [`Kv::reads`], for
 /// prompts of every length, from position 0 or after a cache that holds
 /// the first tokens, and steps that continue one of 5 tokens.
 fn same_logits<F: Float>(t: &Trainer) {
@@ -283,7 +283,7 @@ fn same_logits<F: Float>(t: &Trainer) {
     // The calls that read the tokens from `from` to `len`, 3 at a time.
     let chunks = |kenv: &mut Env<F>, from: usize, len: usize| {
         let mut out = Vec::new();
-        for (start, p) in Kv::chunks(three.chunk, from, len) {
+        for (_, start, p) in Kv::reads(three.chunk, None, None, from, len) {
             let mut w = idx[start..len].to_vec();
             w.resize(3, 0.0);
             out = eval(kenv, &three.prefill, &w, p);
