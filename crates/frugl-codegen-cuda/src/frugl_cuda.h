@@ -1135,18 +1135,20 @@ static inline void frugl_cuda_gemm_picked(frugl_cuda_model *m, int half, int q, 
     size_t af = half ? (rows * (size_t)k + 7) / 8 * 4 : rows * (size_t)k;
     float *w = frugl_cuda_wide(m, bf + af + cf + rows + sizeof(frugl_cuda_factors) / 4);
     float *sa = w + bf, *sc = sa + af;
+    /* One index can be that of all batches. */
+    size_t held = taken > (size_t)batch ? taken : (size_t)batch;
     int32_t *at = (int32_t *)(sc + cf), *picks, *order, *ends;
     frugl_cuda_factors *f = (frugl_cuda_factors *)(at + rows);
     unsigned na = (unsigned)(rows * (size_t)k), nc = (unsigned)cf;
     int bad = 0, e, i, p;
     if (!w)
         return;
-    picks = (int32_t *)malloc((taken + rows + (size_t)bound + 1) * sizeof(int32_t));
+    picks = (int32_t *)malloc((held + rows + (size_t)bound + 1) * sizeof(int32_t));
     if (!picks) {
         frugl_cuda_fail(m, "cannot sort the rows of a matmul", "out of memory");
         return;
     }
-    order = picks + taken;
+    order = picks + held;
     ends = order + rows;
     frugl_cuda_download(m, picks, idx, taken * sizeof(int32_t));
     if (m->err != FRUGL_OK) {
