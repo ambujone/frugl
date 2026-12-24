@@ -649,7 +649,8 @@ struct Save<'a> {
     /// The command of [`go_on`], if a run can go on from the file.
     on: Option<String>,
     /// Whether the file has the model of a run that this one does not go on
-    /// from. The last step of this run replaces it and nothing before that.
+    /// from. Only the last step of this run replaces it, and only if it has
+    /// no more steps than this run.
     older: Cell<bool>,
 }
 
@@ -703,13 +704,15 @@ impl Save<'_> {
         let _ = std::fs::create_dir_all(dir_of(&file));
     }
 
-    /// Saves the model of a run that ended, `early` or not, with `write`. This
-    /// is the only copy of its last steps, so if that fails it waits until the
-    /// file can be written or somebody gives it up. `failed` is why the run
-    /// ended, if it had to.
+    /// Saves the model of a run that ended after step `last` of `end` with
+    /// `write`. A model of another run that has more steps keeps a name, since
+    /// somebody who forgets `--load` would lose it. This is the only copy of
+    /// the last steps, so if that fails it waits until the file can be written
+    /// or somebody gives it up. `failed` is why the run ended, if it had to.
     fn at_end(
         &self,
-        early: bool,
+        last: u64,
+        end: u64,
         failed: Option<&str>,
         mut write: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
@@ -717,7 +720,14 @@ impl Save<'_> {
         let why = failed.map_or(String::new(), |f| format!("{f}\n"));
         loop {
             self.make_folder();
-            let ready = if early { self.put_aside() } else { Ok(()) };
+            // A pipe is never older, and asking it for a step would hang.
+            let more = self.older.get()
+                && frugl_train::saved_step(self.path).is_some_and(|step| step > last);
+            let ready = if last < end || more {
+                self.put_aside()
+            } else {
+                Ok(())
+            };
             let Err(e) = ready.and_then(|()| write()) else {
                 return Ok(());
             };
@@ -1080,7 +1090,7 @@ fn train_with(
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
                 let failed = run.failed.clone();
-                save.at_end(last < end, failed.as_deref(), || {
+                save.at_end(last, end, failed.as_deref(), || {
                     run.save_as(&save.saves, save.path, last)
                 })?;
                 on = save.saved(last, end);
@@ -1095,7 +1105,7 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                save.at_end(last < end, run.failed.as_deref(), || {
+                save.at_end(last, end, run.failed.as_deref(), || {
                     t.save_env(run.env.clone(), &save.saves, save.path, last)
                 })?;
                 on = save.saved(last, end);
@@ -1110,7 +1120,7 @@ fn train_with(
             check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
-                save.at_end(last < end, run.failed.as_deref(), || {
+                save.at_end(last, end, run.failed.as_deref(), || {
                     t.save_env(run.env.clone(), &save.saves, save.path, last)
                 })?;
                 on = save.saved(last, end);

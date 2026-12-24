@@ -49,21 +49,28 @@ static ALLOC: frugl_train::MapLarge = frugl_train::MapLarge;
 
 /// Rust ignores SIGPIPE, so printing to a closed pipe, as in
 /// `frugl train ... | head`, would panic. With the default action the
-/// process stops quietly instead.
+/// process stops quietly instead. A file larger than `ulimit -f` allows ends
+/// a process by default. Without that the write fails as on a full disk, so
+/// a run can say so and save elsewhere.
 #[cfg(unix)]
-fn stop_on_closed_pipe() {
+fn set_signals() {
     const SIGPIPE: std::ffi::c_int = 13;
+    const SIGXFSZ: std::ffi::c_int = 25;
     const SIG_DFL: usize = 0;
+    const SIG_IGN: usize = 1;
     unsafe extern "C" {
         fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
     }
-    // SAFETY: `signal` is the C library's and SIG_DFL is a valid handler.
-    unsafe { signal(SIGPIPE, SIG_DFL) };
+    // SAFETY: `signal` is the C library's and both are valid handlers.
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGXFSZ, SIG_IGN);
+    }
 }
 
 fn main() -> ExitCode {
     #[cfg(unix)]
-    stop_on_closed_pipe();
+    set_signals();
     detach::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
