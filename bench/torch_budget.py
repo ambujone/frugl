@@ -31,12 +31,10 @@ ap.add_argument("--data", required=True)
 ap.add_argument("--region", choices=["loss", "model", "parts", "none"], default="loss")
 ap.add_argument("--budget", type=float, default=1.0)
 ap.add_argument("--checkpoint", action="store_true")
-ap.add_argument("--zero-first", action="store_true", help="drop the old grads before the forward pass")
 ap.add_argument("--per-layer", action="store_true", help="one param per layer instead of stacked [L, ...] params")
 ap.add_argument("--init",
                 help="read the weights torch_gpt.py --init-out wrote, straight into the params, so no setup memory is left over")
 ap.add_argument("--opt-in-backward", action="store_true", help="update each param as soon as its grad is complete")
-ap.add_argument("--small", action="store_true", help="tiny model, to test the script")
 ap.add_argument("--steps", type=int, default=5)
 ap.add_argument("--warmup", type=int, default=1)
 ap.add_argument("--threads", type=int, default=4)
@@ -63,8 +61,6 @@ maxrss = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / G
 torch.set_num_threads(a.threads)
 torch.manual_seed(0)
 cfg = dict(CONFIGS["gpt2-124m"])
-if a.small:
-    cfg.update(C=48, B=2, T=32)
 V, B, T = cfg["V"], cfg["B"], cfg["T"]
 with open(a.data, "rb") as f:
     f.read(1024)
@@ -123,7 +119,7 @@ else:
     opt = torch.optim.AdamW(model.parameters(), **KW)
 fc.activation_memory_budget = a.budget
 print(f"torch {torch.__version__} region={a.region} budget={fc.activation_memory_budget} "
-      f"checkpoint={a.checkpoint} zero_first={a.zero_first} per_layer={a.per_layer} opt_in_backward={a.opt_in_backward} small={a.small} threads={torch.get_num_threads()}")
+      f"checkpoint={a.checkpoint} per_layer={a.per_layer} opt_in_backward={a.opt_in_backward} threads={torch.get_num_threads()}")
 print(f"before training: footprint {usage().footprint/G:.2f}, max RSS {maxrss():.2f} GiB", flush=True)
 
 fwd = model
@@ -166,8 +162,6 @@ for k in range(1, a.steps + 1):
     idx, tgt = batch(train, T, [rng.below(len(train) - T) for _ in range(B)])
     assert libc.proc_reset_footprint_interval(os.getpid()) == 0
     s = time.perf_counter()
-    if a.zero_first and not a.opt_in_backward:
-        opt.zero_grad(set_to_none=True)
     loss = loss_of(idx, tgt)
     fw = usage().interval_max / G
     if a.opt_in_backward:
