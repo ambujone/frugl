@@ -372,7 +372,13 @@ fn fetch(
     }
     check(id, dir, split, need)?;
     fits()?;
-    for f in &weights(id, repo, split, dir)? {
+    let weights = weights(id, repo, split, dir)?;
+    let of = |f: &RepoFile| f.size.filter(|_| weights.contains(&f.name));
+    let bytes = repo.files.iter().filter_map(of).sum();
+    if bytes > 0 {
+        eprintln!("The weights are {}", frugl_plan::fmt_bytes(bytes));
+    }
+    for f in &weights {
         hub.download(id, repo, f, dir)?;
     }
     Ok(())

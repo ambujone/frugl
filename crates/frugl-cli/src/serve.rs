@@ -1548,7 +1548,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 n => context = Some(n as usize),
             },
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
-            "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--budget" => budget = Some(fit::Budget::given(parse_budget(rest.next())?)),
             "--rows" => match num("--rows", rest.next())? {
                 0 => return Err("--rows must be a positive integer".into()),
                 n => rows = n as usize,
@@ -1575,12 +1575,13 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.check_backend()?;
     // Before loading the weights, pick what fits or refuse the model. A
     // model given by its id is refused before its weights download.
+    let budget = budget.unwrap_or_else(|| serve_budget(o.device()));
     let mut fitted = None;
     let arg = path;
     let adapter = frugl_train::Adapter::find(Path::new(path))?;
     let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
         hub::local_checked(model, need, |dir| {
-            let f = fit_serving(dir, o, context, budget, image_tokens, rows, false)?;
+            let f = fit_serving(dir, o, context, &budget, image_tokens, rows, false)?;
             f.0.takes_adapter(o)?;
             fitted = Some(f);
             Ok(())
@@ -1588,7 +1589,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     })?;
     let (m, chunk, mut notes, (rows, row)) = match fitted {
         Some(f) => f,
-        None => fit_serving(path, &o, context, budget, image_tokens, rows, true)?,
+        None => fit_serving(path, &o, context, &budget, image_tokens, rows, true)?,
     };
     let weights = o.sampling_weights(&m.module);
     o.load = Some(&m.load);
@@ -1713,21 +1714,20 @@ fn stop_with_stdin() {
 
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
 /// and what to say about them. A model directory without `--context` gets
-/// the longest context of [`fit::contexts`] that fits in `budget`, or in
-/// [`serve_budget`] without one, with pictures of up to `image_tokens` tokens
-/// if the model reads them. Fails if the model does not fit. A model
-/// directory needs its weights only if `need_weights`.
-fn fit_serving(
+/// the longest context of [`fit::contexts`] that fits in `budget`, with
+/// pictures of up to `image_tokens` tokens if the model reads them. Fails if
+/// the model does not fit. A model directory needs its weights only if
+/// `need_weights`.
+pub fn fit_serving(
     path: &str,
     o: &Common,
     context: Option<usize>,
-    budget: Option<Option<u64>>,
+    budget: &fit::Budget,
     image_tokens: usize,
     rows: usize,
     need_weights: bool,
 ) -> Result<(ChatModel, usize, String, (usize, u64)), String> {
     let device = o.device();
-    let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
     let limit = budget.limit;
     let dir = Path::new(path).is_dir();
     // A program has its own context and takes none.
