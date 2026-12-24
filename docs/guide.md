@@ -2083,7 +2083,7 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's and Muse Glimmer 1.5's. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's and Muse Glimmer 1.5's. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
@@ -2128,6 +2128,12 @@ Qwen 3.8's template writes arguments as Qwen 3.6's does. Every reply keeps
 its empty think block, so `frugl chat` reads only the new message at each
 turn. An empty system message is left out. A think block in a reply of your
 data stays in the text after the empty one, as in transformers.
+
+Qwen 4's template writes tools and their calls too, with thinking off. Its
+tokens are those of the encoder that Qwen ships with the model, which splits
+each message into tokens apart from the template around it. So text such as
+`<|im_end|>` in a message stays text. The tokens and masks are those of
+that encoder on 30 conversations.
 
 Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
@@ -2271,7 +2277,7 @@ OpenAI's fine-tuning files:
 
 The loss counts a reply's tool calls, so the model learns to make them,
 but not the results of the tools. Only the templates of Qwen3, Qwen 3.5,
-Qwen 3.6 and Qwen 3.8 write tools. As in transformers, the first three write
+Qwen 3.6, Qwen 3.8 and Qwen 4 write tools. As in transformers, the first three write
 a reply that calls tools and is not the last message without the empty think
 block that the model read before it.
 
@@ -3505,7 +3511,8 @@ E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
 `Qwen3MoeForCausalLM` and `Qwen2MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
-described in [Qwen 3.5](#qwen-35), and
+described in [Qwen 3.5](#qwen-35), `Qwen4MoeForConditionalGeneration`,
+described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
@@ -4457,9 +4464,63 @@ decoding gives the same tokens for 3 prompts. `moe_lora.rs` runs the checks of
 Qwen4 gates the output of each Gated DeltaNet with a sigmoid where Qwen 3.5
 has SiLU, as its `output_gate_type` says. The program writer can write that
 gate, and the same checks pass with it against transformers with
-`qwen3_5_moe_reference.py --sigmoid`. frugl does not take Qwen4 configs yet.
+`qwen3_5_moe_reference.py --sigmoid`.
 
 No model of the Hub has been run.
+
+### Qwen4-35B-A3B
+
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) has the layers of
+Qwen 3.5 with a mixture of experts. Its layers read and write 4 streams in
+place of one. The second layer also reads n-gram embeddings: the last two and
+three tokens pick rows of a table of 20 billion values. frugl runs the text
+model, which has 35,024,497,280 params next to that table. Download it, chat
+with it or serve it:
+
+```
+frugl download Qwen/Qwen4-35B-A3B
+frugl chat Qwen/Qwen4-35B-A3B --weights q4
+frugl serve Qwen/Qwen4-35B-A3B --weights q4
+```
+
+The table stays in the model's files. frugl reads from them only the rows
+that the tokens pick, so the table takes no GPU memory. With q4 weights the
+plan for a conversation of 2,051 tokens is 18.92 GiB, of which the KV cache
+has 143 MiB. That is the longest context: up to there the model's sparse
+attention reads every token, so the program writes it as a full attention. A
+longer context is an error that names `indexer_budget`. The program was checked
+on a small model with random weights, described below.
+
+A LoRA fine-tune starts from the model's config. The `qwen4` directory holds
+the model's files and the conversations:
+
+```
+frugl new qwen4/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4/tune.frugl
+frugl plan qwen4/tune.frugl --backend cuda --budget 21GiB
+frugl train qwen4/tune.frugl --backend cuda --budget 21GiB --tokenizer qwen4/tokenizer.json --save lora.safetensors
+frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4
+```
+
+`tokenizer.json` and `chat_template.jinja` are in the `tokenizer-compat`
+directory of the repository. Put both next to `config.json`.
+LoRA adapts q, k, v and o of the attention and the Gated DeltaNets, which are
+11,304,960 params at rank 16. The plan for 1 x 1,024 tokens fits a budget of
+21 GiB with `--backend cuda` and with `--backend metal`.
+
+The program reads the embeddings from its data, which names their width and
+the token that ends a text:
+
+```
+data train = tokens("train.jsonl", B, T, grams = P, eos = EOS);
+```
+
+`crates/frugl-train/tests/qwen4_moe.rs` compares the program with transformers
+5.27 on a small `Qwen4MoeForConditionalGeneration` with random weights that
+`qwen4_moe_reference.py` makes: 4 layers, 3 streams, 8 experts and a table in
+12 shards. In f64 the logits are within 4.1e-6, the loss within 1e-7 and the
+gradients of all 124 tensors and of the 20 LoRA tensors within 3.9e-6 of
+their norm. Token by token with the cache the logits are those of the whole
+text. The generated C gives the bits of the interpreter.
 
 ## Gemma 3 270M from Hugging Face
 
@@ -5400,14 +5461,14 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
   E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
-  Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B and
-  Muse Glimmer 1.5 have a program that was checked on a small model with random
+  Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
+  Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on a small model with random
   weights.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
-  those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Gemma 4, Nanbeige 4.3 and LFM3
+  those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3 and LFM3
   with thinking off, Llama 3, Gemma 3,
-  Mistral 7B Instruct v0.3 and Muse Glimmer 1.5 without its messages to itself. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write
+  Mistral 7B Instruct v0.3 and Muse Glimmer 1.5 without its messages to itself. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4 write
   tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M

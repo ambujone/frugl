@@ -8,7 +8,7 @@ use frugl_train::{Lora, NewOptions, Template, Tune};
 use std::path::Path;
 
 /// The kinds of models that the page can train, as their names say them.
-const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen VL, \
+const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL, \
                      Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3 and LFM3";
 
 /// What Hugging Face says some models are for that share a kind with chat
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(
             phi,
             "frugl cannot train this kind of model yet: Phi3. It can train Llama, Mistral, \
-             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen VL, Gemma 3, Gemma 4, \
+             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL, Gemma 3, Gemma 4, \
              GPT-2, Nanbeige 4.3 and LFM3 models."
         );
         assert!(!base);
