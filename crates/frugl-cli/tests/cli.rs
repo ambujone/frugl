@@ -5304,6 +5304,131 @@ fn server(
     }
 }
 
+/// `frugl chat`, `serve` and `new` take the folder of an adapter that another
+/// tool trained and find its model by the name in its config. The program of
+/// `frugl new` trains it further, and what that saves is such a folder too.
+#[test]
+fn an_adapter_folder_runs_on_its_model() {
+    use frugl_train::safetensors::{Out, write};
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-adapter-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let base = Json::Str(path("model")).tojson();
+    // LoRA on the MLP of the second layer alone. `b` is the size of its update.
+    let adapter = |name: &str, config: &str, b: f32| {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join("adapter_config.json"), config).unwrap();
+        let tensor = |ab: &str, shape: [usize; 2], x: f32| Out {
+            name: format!("base_model.model.model.layers.1.mlp.up_proj.lora_{ab}.weight"),
+            shape: shape.to_vec(),
+            data: Box::new(move || {
+                (0..shape[0] * shape[1])
+                    .map(|i| x * (i % 5) as f32)
+                    .collect()
+            }),
+        };
+        let tensors = [tensor("A", [2, 32], 0.1), tensor("B", [64, 2], b)];
+        let file = dir.join(name).join("adapter_model.safetensors");
+        write(&mut std::fs::File::create(file).unwrap(), &[], &tensors).unwrap();
+        path(name)
+    };
+    let config = format!(r#"{{"base_model_name_or_path": {base}, "r": 2, "lora_alpha": 3}}"#);
+    let chat = |model: &str, extra: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["chat", model, "--backend", "interp", "--temperature", "0"])
+            .args(["--context", "64", "--tokens", "8"])
+            .args(extra)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(b"ping\n");
+        let out = child.wait_with_output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    // An update of zeros leaves the model as it is and a large one does not.
+    let none = adapter("none", &config, 0.0);
+    let (ok, out, err) = chat(&none, &[]);
+    assert!(ok && out == "pong\n", "{out}{err}");
+    let (ok, out, err) = chat(&adapter("large", &config, 50.0), &[]);
+    assert!(ok && out != "pong\n", "{out}{err}");
+
+    let (mut child, port, _log) = server(&[&none, "--context", "64"]);
+    let ping = r#"{"messages": [{"role": "user", "content": "ping"}]}"#;
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let head = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1";
+    let len = ping.len();
+    write!(conn, "{head}:{port}\r\nContent-Length: {len}\r\n\r\n{ping}").unwrap();
+    let mut out = String::new();
+    conn.read_to_string(&mut out).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(out.contains(r#""content":"pong""#), "{out}");
+
+    // The command that `frugl new` prints trains it further.
+    let run = frugl(&[
+        "new",
+        &none,
+        "--chat",
+        "-o",
+        &path("more.frugl"),
+        "--context",
+        "64",
+    ]);
+    let err = String::from_utf8(run.stderr.clone()).unwrap();
+    assert!(
+        run.status.success() && err.starts_with("train it: "),
+        "{run:?}"
+    );
+    let file = path("none/adapter_model.safetensors");
+    assert!(
+        err.contains(&format!("--load {}", file.replace('\\', "/"))) || cfg!(windows),
+        "{err}"
+    );
+    let saved = path("more/adapter_model.safetensors");
+    std::fs::create_dir_all(dir.join("more")).unwrap();
+    let run = frugl(&[
+        "train",
+        &path("more.frugl"),
+        "--load",
+        &file,
+        "--tokenizer",
+        &path("tokenizer.json"),
+        "--backend",
+        "interp",
+        "--f32",
+        "--steps",
+        "2",
+        "--save",
+        &saved,
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains(&format!("starting from {file}")), "{out}");
+    let (ok, out, err) = chat(&path("more"), &[]);
+    assert!(ok && out == "pong\n", "{out}{err}");
+
+    // What does not fit says so.
+    let (_, _, err) = chat(&none, &["--load", &saved]);
+    assert!(err.contains("Leave out --load"), "{err}");
+    let away = config.replace(&base, r#""/root/of/another/computer""#);
+    let (_, _, err) = chat(&adapter("away", &away, 0.0), &[]);
+    assert!(
+        err.contains("no folder on this computer and no model of Hugging Face"),
+        "{err}"
+    );
+    let run = frugl(&["new", &none, "--lora", "4", "-o", &path("no.frugl")]);
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("Leave out --lora")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl serve --stop-with-stdin` ends with the program that holds its
 /// stdin.
 #[test]

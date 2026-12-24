@@ -287,9 +287,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // A file that ends in .safetensors holds only what trained. This says
     // what that is, or why it cannot, before the run.
     let file = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
-    let file = file.filter(|_| o.load.is_none());
+    // An adapter of another tool has no state to resume, so a run starts from it.
+    let adapter = o.load.filter(|p| frugl_train::is_adapter(p));
+    let resumed = o.load.filter(|_| adapter.is_none());
+    let file = match adapter {
+        Some(p) => Some(p.to_path_buf()),
+        None => file
+            .filter(|_| resumed.is_none())
+            .map(|f| program_dir(path).join(f)),
+    };
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
-    let mut resume = o.load.map(|p| t.open_checkpoint(p)).transpose()?;
+    let mut resume = resumed.map(|p| t.open_checkpoint(p)).transpose()?;
     let what = |from: Option<&mut frugl_train::Params>| match (small, save, from) {
         (Some(p), _, from) => t.learned(p, from).map(Saves::Learned),
         (None, Some(p), Some(from)) => Ok(t.base(p, from)?.map_or(Saves::All, Saves::On)),
@@ -320,7 +328,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         });
         let from = match file {
             Some(file) => {
-                let file = program_dir(path).join(file);
                 let mut params = t.open_from(&file)?;
                 saves = what(Some(&mut params))?;
                 println!("starting from {}", file.display());
