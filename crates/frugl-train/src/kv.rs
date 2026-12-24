@@ -64,7 +64,7 @@
 //! [`Kv`] and sampling runs the whole forward graph instead.
 
 use crate::LOGITS;
-use crate::pictures;
+use crate::{grams, pictures};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
     UnaryOp,
@@ -239,6 +239,9 @@ impl Kv {
         if pictures::channels(&self.step).is_some() {
             return Err("it reads pictures, which take one row for now".into());
         }
+        if grams::reads(&self.step) {
+            return Err("it reads n-gram embeddings, which take one row for now".into());
+        }
         Ok(Kv {
             prefill: crate::rows::rows(&self.prefill, rows)?,
             step: crate::rows::rows(&self.step, rows)?,
@@ -304,7 +307,8 @@ fn draw(step: &Graph, t: usize, sorted: bool) -> Result<Graph, String> {
 ///   `i32[t]`, where a caller finds it even after later steps ran.
 ///
 /// The logits stay an output. Fails for logits that are not f32 or too
-/// many to number exactly in f32, and for a step that reads pictures.
+/// many to number exactly in f32 and for a step that reads pictures or
+/// n-gram embeddings, which the host fills.
 fn feeding(
     step: &Graph,
     t: usize,
@@ -318,6 +322,9 @@ fn feeding(
     }
     if pictures::channels(&g).is_some() {
         return Err("it reads pictures".into());
+    }
+    if grams::reads(&g) {
+        return Err("it reads n-gram embeddings".into());
     }
     let inputs = std::mem::take(&mut g.inputs);
     let states: Vec<u32> = (inputs.iter())
@@ -497,6 +504,12 @@ fn shifted(g: &Graph, n: NodeId) -> Option<(NodeId, usize, usize)> {
     (moved && only && *g.ty(x) == node.ty).then_some((x, axis, start[axis]))
 }
 
+/// Whether the input `name` holds values of each token, which the host
+/// fills: those of pictures or of n-grams.
+fn of_tokens(name: &str) -> bool {
+    pictures::INPUTS.contains(&name) || name == grams::INPUT
+}
+
 /// The axes of every node that `logits` depends on. Fails at the first node
 /// where a position may read a later one other than through a masked
 /// attention, and says why.
@@ -516,7 +529,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
         let mut out = match &n.op {
             Op::Input(k) => {
                 let name = g.inputs[*k as usize].name.as_str();
-                if !(name == "idx" && rank == 2 || pictures::INPUTS.contains(&name)) {
+                if !(name == "idx" && rank == 2 || of_tokens(name)) {
                     return fail("is not the token input `idx: i32[B, T]`");
                 }
                 let mut out = free;
@@ -932,9 +945,9 @@ struct Build<'a> {
     pos: NodeId,
     /// The position of the first token of the chunk of a recurrent model.
     from: Option<NodeId>,
-    /// The input of this graph for each of the [`pictures::INPUTS`] that
-    /// the forward graph reads, by its number there.
-    pictures: HashMap<u32, NodeId>,
+    /// The input of this graph for each input [`of_tokens`] that the
+    /// forward graph reads, by its number there.
+    values: HashMap<u32, NodeId>,
     /// The tokens `idx` holds, `W`: 1 for a step.
     width: usize,
     /// The forward graph's `T`.
@@ -1015,13 +1028,13 @@ fn build(
             Some(out.push(Op::Input(from), &[], None, Origin::default())?)
         }
     };
-    let mut pictures = HashMap::new();
+    let mut values = HashMap::new();
     for (k, i) in g.inputs.iter().enumerate() {
-        if pictures::INPUTS.contains(&i.name.as_str()) {
+        if of_tokens(&i.name) {
             let ty = i.ty.with_shape([&[1, width], &i.ty.shape[2..]].concat());
             let input = out.add_input(&i.name, ty);
             let node = out.push(Op::Input(input), &[], None, Origin::default())?;
-            pictures.insert(k as u32, node);
+            values.insert(k as u32, node);
         }
     }
     let scans = (0..g.nodes.len()).map(|n| NodeId(n as u32)).filter(|&n| {
@@ -1038,7 +1051,7 @@ fn build(
         idx,
         pos,
         from,
-        pictures,
+        values,
         width,
         context: t,
         cache,
@@ -1356,7 +1369,7 @@ impl Build<'_> {
         };
         Ok(match &node.op {
             Op::Input(k) => {
-                let x = *self.pictures.get(k).unwrap_or(&self.idx);
+                let x = *self.values.get(k).unwrap_or(&self.idx);
                 match (self.mode, sel[1]) {
                     (Mode::Step, Sel::Pos) | (Mode::Prefill(_), Sel::Chunk) => x,
                     (Mode::Prefill(_), Sel::Pos) => {

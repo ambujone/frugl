@@ -24,6 +24,7 @@
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
 use crate::encoder::Values;
+use crate::grams;
 use crate::kernels::Pieces;
 use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
@@ -650,13 +651,21 @@ const UPDATE: &str = "frugl_train_update";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does, and a step
 /// the positions whose loss counts only if it computes only their logits.
-const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV, replies::COUNTED];
+const BATCH: &[&str] = &[
+    "idx",
+    "tgt",
+    crate::MASK,
+    crate::ADV,
+    replies::COUNTED,
+    grams::INPUT,
+];
 const TOKENS: &[&str] = &[
     "idx",
     "pos",
     "from",
     INPUTS[0],
     INPUTS[1],
+    grams::INPUT,
     crate::rows::LAST,
 ];
 
@@ -1574,7 +1583,8 @@ impl Trainer {
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
         let (mask, adv) = (f32s(&batch.mask()), f32s(&batch.adv()));
-        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv, &[])?;
+        let grams = self.batch_grams(&batch.idx)?;
+        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv, &[], &grams)?;
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
@@ -1808,14 +1818,14 @@ impl<'a> RowModels<'a> {
                 let width = widths.of(most);
                 let k = if widths.short == Some(width) { 2 } else { 0 };
                 for (idx, pos) in row_chunks(width, w) {
-                    self.models[k].0.run_tokens(&idx, &pos, 0, None)?;
+                    self.models[k].0.run_tokens(&idx, &pos, 0, None, &[])?;
                 }
                 k
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                self.models[1].0.run_tokens(&idx, &pos, 0, None)?;
+                self.models[1].0.run_tokens(&idx, &pos, 0, None, &[])?;
                 1
             }
         };
@@ -1851,6 +1861,8 @@ struct Decoder<'a> {
     saved: Vec<Vec<Vec<u8>>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
+    /// The n-grams of the tokens, if the model reads them.
+    grams: Option<grams::Reader<'a>>,
 }
 
 impl<'a> Decoder<'a> {
@@ -1858,7 +1870,7 @@ impl<'a> Decoder<'a> {
         lib: &'a Library,
         device: Device,
         models: &[KernelProgram],
-        t: &Trainer,
+        t: &'a Trainer,
         arena: &Rc<Arena>,
     ) -> Result<Decoder<'a>, String> {
         let kv = t.kv.as_ref().map_err(Clone::clone)?;
@@ -1901,6 +1913,7 @@ impl<'a> Decoder<'a> {
                 .collect(),
             saved: Vec::new(),
             shown: Shown::of(&kv.step),
+            grams: t.grams()?.map(grams::Reader::new),
         })
     }
 }
@@ -1909,6 +1922,9 @@ impl Predict for Decoder<'_> {
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
         let (m, out) = match feed {
             Feed::Window(ctx, from) => {
+                if let Some(grams) = &mut self.grams {
+                    grams.window(ctx);
+                }
                 let chunk = self.idx.len();
                 let short = self.short.as_ref().map(|_| crate::kv::SHORT);
                 let mut last = chunk;
@@ -1924,7 +1940,14 @@ impl Predict for Decoder<'_> {
                         Some((m, _)) if width < chunk => m,
                         _ => &mut self.prefill,
                     };
-                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut())?;
+                    let grams = match &mut self.grams {
+                        Some(grams) => {
+                            grams.fill(start, width)?;
+                            &grams.values[..]
+                        }
+                        None => &[],
+                    };
+                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut(), grams)?;
                     last = width;
                 }
                 match &self.short {
@@ -1935,7 +1958,15 @@ impl Predict for Decoder<'_> {
             }
             Feed::Next(k, pos) => {
                 let shown = self.shown.as_mut();
-                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown)?;
+                let grams = match &mut self.grams {
+                    Some(grams) => {
+                        grams.next(k, pos);
+                        grams.fill(pos, 1)?;
+                        &grams.values[..]
+                    }
+                    None => &[],
+                };
+                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown, grams)?;
                 (&self.next, self.outs[1])
             }
         };
@@ -1959,12 +1990,18 @@ impl Predict for Decoder<'_> {
             to.clear();
             to.extend_from_slice(self.next.persistent(i));
         }
+        if let Some(grams) = &mut self.grams {
+            grams.save(slot);
+        }
         Ok(true)
     }
 
     fn restore(&mut self, slot: usize) -> Result<(), String> {
         for (from, &i) in self.saved[slot].iter().zip(&self.running) {
             self.next.persistent(i).copy_from_slice(from);
+        }
+        if let Some(grams) = &mut self.grams {
+            grams.restore(slot);
         }
         Ok(())
     }
@@ -3165,12 +3202,19 @@ impl TokenBuffers {
         }
     }
 
-    /// Runs `model` on `inputs` and returns its loss.
-    fn run(&mut self, model: &mut Model, inputs: &Inputs, counted: &[i32]) -> Result<f64, String> {
+    /// Runs `model` on `inputs`, whose tokens have the n-gram embeddings
+    /// `grams` and returns its loss.
+    fn run(
+        &mut self,
+        model: &mut Model,
+        inputs: &Inputs,
+        counted: &[i32],
+        grams: &[f32],
+    ) -> Result<f64, String> {
         match inputs {
             Inputs::Tokens(batch) => {
                 self.load(batch);
-                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted)
+                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted, grams)
             }
             Inputs::Columns(values) => {
                 let values: Vec<Input> = values.iter().map(Input::from).collect();
@@ -3213,6 +3257,7 @@ fn run_step<'m, 'a>(
     micro: usize,
     inputs: &Inputs,
 ) -> Result<f64, String> {
+    let grams = t.input_grams(inputs)?;
     let mut counted = Vec::new();
     if let Inputs::Tokens(batch) = inputs {
         let row = t.row_tokens(batch);
@@ -3227,7 +3272,7 @@ fn run_step<'m, 'a>(
         step.set(MICRO, micro as f32);
         step.set(dropout::SEED, Trainer::batch_seed(seed, j));
     }
-    tokens.run(step, inputs, &counted)
+    tokens.run(step, inputs, &counted, &grams)
 }
 
 type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
@@ -3594,7 +3639,8 @@ impl Engine for Native<'_> {
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
-            sum += self.tokens.run(&mut self.fwd, batch, &[])?;
+            let grams = self.t.input_grams(batch)?;
+            sum += self.tokens.run(&mut self.fwd, batch, &[], &grams)?;
         }
         Ok(sum / batches.len() as f64)
     }
@@ -4102,7 +4148,9 @@ impl<'a> Model<'a> {
             for (d, &k) in idx.iter_mut().zip(ctx) {
                 *d = k as i32;
             }
-            self.run_batch(&idx, &tgt, &ones, &ones, &[])?;
+            let tokens: Vec<f64> = idx.iter().map(|&k| k.into()).collect();
+            let grams = t.batch_grams(&tokens)?;
+            self.run_batch(&idx, &tgt, &ones, &ones, &[], &grams)?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
             Ok(logits[(ctx.len() - 1) * stride * width..][..width]
@@ -4133,6 +4181,7 @@ impl<'a> Model<'a> {
         mask: &[f32],
         adv: &[f32],
         counted: &[i32],
+        grams: &[f32],
     ) -> Result<f64, String> {
         self.run(&[
             Input::I32(idx),
@@ -4140,19 +4189,22 @@ impl<'a> Model<'a> {
             Input::F32(mask),
             Input::F32(adv),
             Input::I32(counted),
+            Input::F32(grams),
         ])
     }
 
     /// Runs a model with the inputs of [`TOKENS`], of which only the prefill
     /// of a recurrent model reads `from`, the first position, and only a
     /// model on rows the last position of all rows. A model that reads
-    /// pictures needs `shown`.
+    /// pictures needs `shown` and one that reads n-grams the `grams` of
+    /// its tokens.
     fn run_tokens(
         &mut self,
         idx: &[i32],
         pos: &[i32],
         from: usize,
         shown: Option<&mut Shown>,
+        grams: &[f32],
     ) -> Result<f64, String> {
         let first = [from as i32];
         let last = [pos.iter().copied().max().unwrap_or(0)];
@@ -4167,6 +4219,7 @@ impl<'a> Model<'a> {
             Input::I32(&first),
             Input::F32(image),
             Input::F32(at),
+            Input::F32(grams),
             Input::I32(&last),
         ])
     }
@@ -4313,7 +4366,7 @@ impl Fill<'_> {
 
 /// Runs `f` on each of `tasks` on all cores, each core taking the next
 /// task when it is done with one.
-fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
+pub(crate) fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
     let tasks: Vec<T> = tasks.collect();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = cores.min(tasks.len());
@@ -5238,7 +5291,7 @@ mod tests {
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
         let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
-        let e = d.next.run_tokens(&[], &[0], 0, None).unwrap_err();
+        let e = d.next.run_tokens(&[], &[0], 0, None, &[]).unwrap_err();
         assert!(e.contains("reads 1 x i32 from `idx`"), "{e}");
         let e = d.next.run(&[Input::F32(&[1.0]), Input::I32(&[0])]);
         assert!(e.unwrap_err().contains("from `idx`"));
