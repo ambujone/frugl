@@ -659,7 +659,6 @@ impl Save<'_> {
             self.rename()?;
         }
         self.older.set(false);
-        status::goes_on(self.on.as_deref());
         Ok(())
     }
 
@@ -739,7 +738,7 @@ impl Save<'_> {
     /// The file has the model after step `step` of `last`. Returns the command
     /// that goes on from there if the run ends there and that is not its end.
     fn saved(&self, step: u64, last: u64) -> Option<String> {
-        status::saved();
+        status::saved(self.on.as_deref());
         interrupt::release();
         self.rest(step, last)
     }
@@ -938,7 +937,7 @@ fn train_with(
         let Some(s) = &save else { return };
         match saved {
             Ok(()) => {
-                status::saved();
+                status::saved(s.on.as_deref());
                 failing.set(false);
                 if kept.replace(Some(step)).is_none() {
                     let file = s.path.display();

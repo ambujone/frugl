@@ -389,6 +389,63 @@ fn an_older_model_is_put_aside() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl` with `args`, which can write no file larger than 10 KiB.
+fn on_a_full_disk(dir: &Path, args: &[&str]) -> Command {
+    let limit = "trap '' 25; ulimit -f 20; exec \"$0\" \"$@\"";
+    let mut c = command(dir, args);
+    let program = c.get_program().to_owned();
+    let args: Vec<_> = c.get_args().map(|a| a.to_owned()).collect();
+    c = Command::new("sh");
+    c.args(["-c", limit]).arg(program).args(args);
+    c.current_dir(dir);
+    c.stdout(Stdio::null()).stderr(Stdio::piped());
+    c
+}
+
+/// The model of another run in the file is not what a run learned that could
+/// not save, so `frugl status` does not go on from it.
+#[test]
+fn an_older_model_is_not_the_progress_of_a_run() {
+    let dir = folder("progress");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
+    let old = read("a.ck");
+    assert!(old.len() > 10 << 10);
+    let own = |state: &str| {
+        let out = status(&dir, "a.ck");
+        assert!(out.starts_with(state), "{out}");
+        assert!(out.contains(" It did not save a.ck."), "{out}");
+        assert!(out.contains("run it again: frugl train "), "{out}");
+        assert!(!out.contains("go on from step"), "{out}");
+        assert!(read("a.ck") == old);
+    };
+    // The params are NaN after each save failed.
+    breaks(&dir, "late.frugl", 9);
+    let args = [&["--save", "a.ck"], &OFTEN[..]].concat();
+    let out = on_a_full_disk(&dir, &train("late.frugl", "20", &args)).output();
+    let err = text(&out.unwrap().stderr);
+    assert!(
+        err.contains("a.ck: ") && err.contains(" is not saved"),
+        "{err}"
+    );
+    assert!(
+        err.contains("a.ck still has the model from before"),
+        "{err}"
+    );
+    own("failed: ");
+    // Killed while it waits for room.
+    let mut child = on_a_full_disk(&dir, &train("tiny.frugl", "1000000", &args));
+    let mut child = child.spawn().unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(err.any(|l| l.unwrap().contains(" is not saved")));
+    send(&child, SIGTERM);
+    assert!(err.any(|l| l.unwrap().contains("only in memory now")));
+    send(&child, SIGKILL);
+    child.wait().unwrap();
+    own("died: ");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run that saves through a symbolic link keeps the older model that the
 /// link leads to and cleans up next to that file.
 #[test]

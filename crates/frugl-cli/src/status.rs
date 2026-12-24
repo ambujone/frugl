@@ -318,9 +318,9 @@ pub fn goes_on(on: Option<&str>) {
     change(|r| r.status.on = on.map(str::to_string));
 }
 
-/// The trained model is in its file.
-pub fn saved() {
-    change(|r| r.status.saved = true);
+/// The trained model is in its file, from which `on` goes on.
+pub fn saved(on: Option<&str>) {
+    change(|r| (r.status.saved, r.status.on) = (true, on.map(str::to_string)));
 }
 
 /// The run is over. `next` is what to do with the model.
