@@ -2875,10 +2875,10 @@ server prints a line for each request with these counts and times.
 
 Several agents can take turns at one server. On the CPU frugl copies the
 KV cache of the conversation that a request pushes out and puts it back when
-that conversation goes on. Each agent then reads only its new tokens and gets
-the replies that a server of its own gives it. The copies take the memory
-that the plan leaves within the limit, and the server prints how much that
-is. The copies made longest ago go first when it is full. A request belongs
+that conversation goes on. Each agent then reads only its new tokens, and
+its cache holds the bytes that it held at its last turn. The copies take the
+memory that the plan leaves within the limit, and the server prints how much
+that is. The copies used longest ago go first when it is full. A request belongs
 to another conversation when it differs from the last prompt and at least 64
 tokens of the cache go. On a GPU, with `--backend interp`, with a Qwen 3.5
 model and with pictures such a conversation is read again.

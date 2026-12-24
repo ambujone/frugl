@@ -1096,18 +1096,18 @@ fn answer(
         return;
     };
     let (mut call, draw, mut rng) = (p.call, p.draw, p.rng);
-    if let Err(e) = context.turn(logits, &p.prompt, p.placed) {
-        return call.fail(e);
-    }
     context.keep_to(p.guide);
-    let result = context.generate(
-        logits,
-        cache,
-        &draw,
-        &model.stops,
-        &mut rng,
-        &mut |k, row| call.token(k, row),
-    );
+    let turned = context.turn(logits, &p.prompt, p.placed);
+    let result = turned.and_then(|_| {
+        context.generate(
+            logits,
+            cache,
+            &draw,
+            &model.stops,
+            &mut rng,
+            &mut |k, row| call.token(k, row),
+        )
+    });
     if let Some(guide) = context.keep_to(None) {
         kept.guide = Some(guide);
     }
