@@ -402,6 +402,71 @@ fn merged_updates_load_as_the_model_without_lora() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A LoRA on the experts that cannot be merged stops the export, though the
+/// others can be merged.
+#[test]
+fn a_lora_on_experts_that_cannot_be_merged_is_an_error() {
+    let dir = data("unmerged");
+    let path = dir.join("merged.safetensors");
+    let (_, config, targets) = &configs()[3];
+    let down =
+        "g @ m.down_w[l][idx].T + expert_lora(g, m.down_lora_a[l][idx], m.down_lora_b[l][idx])";
+    let gate = "expert_lora(x, m.gate_lora_a[l][idx], m.gate_lora_b[l][idx])";
+    let up = "expert_lora(x, m.up_lora_a[l][idx], m.up_lora_b[l][idx])";
+    let all: [(&[(&str, &str)], _, _); 4] = [
+        // It reads another value than the weight.
+        (
+            &[(
+                down,
+                "g @ m.down_w[l][idx].T + expert_lora(tanh(g), m.down_lora_a[l][idx], m.down_lora_b[l][idx])",
+            )],
+            ["down_lora_a", "down_lora_b"],
+            "down_w",
+        ),
+        // Its matrices are those of another expert.
+        (
+            &[(
+                down,
+                "g @ m.down_w[l][idx].T + expert_lora(g, m.down_lora_a[l][(idx as f32 * 0.0) as i32], m.down_lora_b[l][(idx as f32 * 0.0) as i32])",
+            )],
+            ["down_lora_a", "down_lora_b"],
+            "down_w",
+        ),
+        // It adapts the weight and not the output.
+        (
+            &[(
+                down,
+                "g @ (m.down_w[l][idx] + m.down_lora_b[l][idx] @ m.down_lora_a[l][idx]).T",
+            )],
+            ["down_lora_a", "down_lora_b"],
+            "down_w",
+        ),
+        // Two layers share the matrices that one index picked.
+        (
+            &[
+                (
+                    "  let g = silu(",
+                    "  let a = m.gate_lora_a[l][idx];\n  let g = silu(",
+                ),
+                (gate, "expert_lora(x, a, m.gate_lora_b[l][idx])"),
+                (up, "expert_lora(x, a, m.up_lora_b[l][idx])"),
+            ],
+            ["gate_lora_a", "_lora_b"],
+            "_w",
+        ),
+    ];
+    for (edits, lora, weight) in all {
+        let m = program(config, targets, edits);
+        let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
+        let err = t.write_merged(&params(&m, true), &path, false).unwrap_err();
+        let names = lora.iter().all(|n| err.contains(&format!("{n}`")));
+        let into = err.contains("cannot be merged into") && err.contains(&format!("{weight}`"));
+        assert!(names && into, "{edits:?}: {err}");
+        assert!(!path.exists());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Asserts that `after` holds the frozen params of `before` bit for bit
 /// and that every LoRA param moved.
 fn only_lora_moved(before: &[Saved], after: &[Saved]) {
