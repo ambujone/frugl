@@ -109,7 +109,7 @@ jobs:
           cp -R examples assets "$NAME/"
           rm "$NAME"/assets/frugl-logo.*
           cp -R docs/img docs/favicon.svg "$NAME/docs/"
-          sed -E "s#]\((docs/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
+          sed -E "s#]\((docs/|editors/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
             README.md > "$NAME/README.md"
           $PACK "$NAME.$EXT" "$NAME"
           cp -R "$NAME" "$LATEST"
