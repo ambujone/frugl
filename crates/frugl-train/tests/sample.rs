@@ -1822,23 +1822,33 @@ fn conversations_take_turns_in_c_with_the_bits_of_one_alone() {
         QWEN2,
         &and(&SMALL_QWEN2, &[("const T = 8;", "const T = 256;")]),
     );
-    let sampler = t
-        .build_sampler(&COptions::default(), Device::Cpu, Weights::F32, || {})
-        .unwrap();
-    // With the logits each token is a step of its own. Without them the
-    // model that feeds itself writes the reply.
-    let sampled = Draw {
-        logits: true,
-        ..Draw::new(0.8, 6)
-    };
-    for draw in [sampled, Draw::new(0.0, 6), Draw::new(0.8, 6)] {
-        take_turns(&t, &sampler, &draw);
+    // With a library a prefill and a step round differently, so a
+    // conversation that is read again has other bits than one that goes
+    // on. Only the portable GEMM gives it the same.
+    for portable_gemm in [false, true] {
+        let opts = COptions {
+            portable_gemm,
+            ..COptions::default()
+        };
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        // With the logits each token is a step of its own. Without them
+        // the model that feeds itself writes the reply.
+        let sampled = Draw {
+            logits: true,
+            ..Draw::new(0.8, 6)
+        };
+        for draw in [sampled, Draw::new(0.0, 6), Draw::new(0.8, 6)] {
+            take_turns(&t, &sampler, &draw, portable_gemm);
+        }
     }
 }
 
 /// Runs two conversations in turns and alone with `draw`, as the test above
-/// says.
-fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw) {
+/// says. Without room each turn reads its conversation again, which gives
+/// the bits of the conversation alone if `reread` is set.
+fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw, reread: bool) {
     // The tokens that follow the first prompt of a conversation in each
     // round, and what each round got: its reply, the bits of the logits it
     // was drawn from and the tokens that the cache held.
@@ -1882,7 +1892,7 @@ fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw) {
                 "{k} in round {round}"
             );
             assert!(
-                same(&again[k][round], &alone[round]),
+                !reread || same(&again[k][round], &alone[round]),
                 "{k} in round {round}"
             );
             if round > 0 {
