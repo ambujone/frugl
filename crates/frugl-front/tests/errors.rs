@@ -1676,6 +1676,21 @@ fn calls_from_pytorch() {
             "`dropout` has no argument named `p`, write `dropout(x, 0.1)`",
         ),
         (
+            "topk(x, k = 2).values",
+            "k =",
+            "`topk` has no argument named `k`, write `topk(x, 2)`",
+        ),
+        (
+            "topk(x, 2, largest = False).values",
+            "largest",
+            "`topk` has no argument named `largest`, it picks the largest, write `-topk(-x, k).values` for the smallest",
+        ),
+        (
+            "topk(x, 2, sorted = True).values",
+            "sorted",
+            "`topk` has no argument named `sorted`, its values come largest first",
+        ),
+        (
             "causal_mask(x, windw = 2)",
             "windw",
             "`causal_mask` has no argument named `windw`, did you mean `window`?",
