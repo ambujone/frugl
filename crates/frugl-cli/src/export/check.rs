@@ -10,9 +10,9 @@
 
 use super::llama::{self, Answer, Server};
 use crate::options::Common;
-use crate::sample::{SAMPLE_ROWS, open_params, reply_rows};
+use crate::sample::{SAMPLE_ROWS, reply_rows};
 use frugl_train::json::{Json, quote};
-use frugl_train::{Prompt, Stop, Template, TokenSampling, Tokenizer, Trainer, Weights};
+use frugl_train::{Params, Prompt, Stop, Template, TokenSampling, Tokenizer, Trainer, Weights};
 use std::path::Path;
 
 /// The most tokens of a reply that are compared.
@@ -22,6 +22,10 @@ const TOKENS: usize = 40;
 /// that is as likely as another one, up to this difference in the logarithm
 /// of the probability, can lose to it. See [`Outcome::Tie`].
 const TIE: f64 = 0.05;
+
+/// The same for matrices in blocks of 4 and 5 bits, which llama.cpp
+/// multiplies with inputs that it rounds to 8 bits. The widest gap was 0.1.
+const SMALL_TIE: f64 = 0.25;
 
 /// The pirate chats that `frugl export --check` asks without a file. Each
 /// reply in them is one to write again.
@@ -122,18 +126,18 @@ impl Check {
         })
     }
 
-    /// Compares the replies of the program of `t` with the params of the file
-    /// `load` to those of llama.cpp with the file `gguf`. Fails if they
-    /// differ by more than rounding does.
-    pub fn run(&self, t: &Trainer, load: &Path, gguf: &Path) -> Result<(), String> {
+    /// Compares the replies of the program of `t` with `params` to those of
+    /// llama.cpp with the file `gguf`, whose matrices are in blocks if
+    /// `small`. Fails if they differ by more than rounding does.
+    pub fn run(&self, t: &Trainer, params: Params, gguf: &Path, small: bool) -> Result<(), String> {
+        let tie = if small { SMALL_TIE } else { TIE };
         let n = self.all.len();
         eprintln!("checking {n} replies of up to {TOKENS} tokens in frugl and in llama.cpp...");
         let mut o = Common::new();
         o.pick_backend(false);
         let mut replies = Vec::new();
         let rows = n.min(SAMPLE_ROWS);
-        let params = open_params(t, load)?;
-        // The file has the weights in f16, closer to f32 than to bf16.
+        // f32 holds the values of the file more closely than bf16.
         reply_rows(&o, t, params, Weights::F32, rows, &self.all, |group| {
             replies.extend(group);
             eprintln!("frugl wrote {} of {n} replies", replies.len());
@@ -161,7 +165,7 @@ impl Check {
                 top: Vec::new(),
             };
             let theirs = server.reply(&messages(p)?, date, TOKENS)?;
-            let outcome = compare(&ours, &theirs);
+            let outcome = compare(&ours, &theirs, tie);
             pairs.push(Pair {
                 line: p.line,
                 ours,
@@ -270,7 +274,7 @@ struct Pair {
 enum Outcome {
     Same,
     /// From the same prompt the replies part at a token where llama.cpp
-    /// finds both tokens as likely up to [`TIE`].
+    /// finds both tokens as likely up to [`TIE`] or [`SMALL_TIE`].
     Tie,
     /// The tokens of the prompt differ, from this one on.
     Prompt(usize),
@@ -284,7 +288,7 @@ fn parting(a: &[u32], b: &[u32]) -> Option<usize> {
     (shared < a.len().max(b.len())).then_some(shared)
 }
 
-fn compare(ours: &Answer, theirs: &Answer) -> Outcome {
+fn compare(ours: &Answer, theirs: &Answer, tie: f64) -> Outcome {
     if let Some(at) = parting(&ours.prompt, &theirs.prompt) {
         return Outcome::Prompt(at);
     }
@@ -296,7 +300,7 @@ fn compare(ours: &Answer, theirs: &Answer) -> Outcome {
         Some(theirs.top.get(at)?.iter().find(|t| t.0 == *k)?.1)
     };
     match (likely(&ours.tokens), likely(&theirs.tokens)) {
-        (Some(a), Some(b)) if (a - b).abs() <= TIE => Outcome::Tie,
+        (Some(a), Some(b)) if (a - b).abs() <= tie => Outcome::Tie,
         _ => Outcome::Reply(at),
     }
 }
@@ -417,7 +421,7 @@ mod tests {
     fn pair(ours: Answer, theirs: Answer) -> Pair {
         Pair {
             line: 3,
-            outcome: compare(&ours, &theirs),
+            outcome: compare(&ours, &theirs, TIE),
             ours,
             theirs,
         }
@@ -447,18 +451,18 @@ mod tests {
     #[test]
     fn tells_a_tie_from_a_difference() {
         let ours = answer(&[1, 2], &[7, 7, 7]);
-        let of = |tokens: &[u32]| compare(&ours, &answer(&[1, 2], tokens));
+        let of = |tokens: &[u32]| compare(&ours, &answer(&[1, 2], tokens), TIE);
         assert_eq!(of(&[7, 7, 7]), Outcome::Same);
         assert_eq!(of(&[7, 8, 9]), Outcome::Tie);
         assert_eq!(of(&[7, 9, 8]), Outcome::Reply(1));
         // The other way round llama.cpp has the likelier one.
         let unlikely = answer(&[1, 2], &[7, 9, 8]);
-        assert_eq!(compare(&unlikely, &ours), Outcome::Reply(1));
+        assert_eq!(compare(&unlikely, &ours, TIE), Outcome::Reply(1));
         // A token that is not among the likeliest and a reply that ends early.
         assert_eq!(of(&[7, 7, 5]), Outcome::Reply(2));
         assert_eq!(of(&[7, 7]), Outcome::Reply(2));
         let more = answer(&[1, 2, 3], &[7, 7, 7]);
-        assert_eq!(compare(&ours, &more), Outcome::Prompt(2));
+        assert_eq!(compare(&ours, &more, TIE), Outcome::Prompt(2));
     }
 
     #[test]

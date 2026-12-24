@@ -43,7 +43,7 @@ def program(folder, tmp):
     must(FRUGL, "new", folder / "config.json", "--chat", "--batch", 1, "--context", CONTEXT,
          "-o", prog)
     return prog, [FRUGL, "export", prog, "--load", folder / "model.safetensors",
-                  "-o", tmp / "check-gguf.gguf", "--ollama"]
+                  "-o", tmp / "check-gguf.gguf", "--gguf"]
 
 
 def chats():
@@ -100,10 +100,10 @@ def ollama(folder, tmp):
          folder / "tokenizer.json", "--prompts", write_prompts(tmp / "prompts.jsonl", prompts),
          "--weights", "f32", "--temperature", 0, "--tokens", TOKENS, "-o", tmp / "replies.jsonl")
     ours = [json.loads(line)["text"] for line in (tmp / "replies.jsonl").open(encoding="utf-8")]
-    # The command that the export prints is the one that a user runs.
-    load = must(*export).split("load it in Ollama: ")[1].splitlines()[0]
-    must(*shlex.split(load))
-    model = shlex.split(load)[2]
+    # In f16, whose replies are those of the weights in the folder.
+    model = "check-gguf"
+    must(*export, "--modelfile", tmp / "Modelfile")
+    must("ollama", "create", model, "-f", tmp / "Modelfile")
     same = ties = 0
     for number, (messages, text) in enumerate(zip(prompts, ours, strict=True), 1):
         answer = ask_ollama(model, messages)

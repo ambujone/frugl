@@ -649,11 +649,16 @@ options for export:
                                or a Gemma 3 and the file must hold only its
                                tensors, as with --merge-lora. Matrices
                                are written in f16
-  --ollama                     as --gguf, also write the Modelfile next to
-                               the GGUF file and print the command that
-                               loads the model in Ollama. With
-                               -o pirate.gguf they are pirate.Modelfile
-                               and the model pirate
+  --ollama                     as --gguf with 5 and 4 bits per value of the
+                               matrices in place of f16, rounded so that
+                               what LoRA learned stays. Also write the
+                               Modelfile next to the GGUF file, print the
+                               command that loads the model in Ollama and
+                               ask the file up to 200 questions of the
+                               program's val file, to print how many it has
+                               right next to the trained model. With
+                               -o pirate.gguf the others are
+                               pirate.Modelfile and the model pirate
   --modelfile FILE             with --gguf, also write the Modelfile for
                                ollama create. It has the chat format that
                                frugl chat uses, the tokens that end a

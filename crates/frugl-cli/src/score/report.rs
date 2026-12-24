@@ -154,6 +154,49 @@ fn is_sentence(answer: &str) -> bool {
     !is_short(answer) || answer.split_whitespace().count() > WORDS
 }
 
+/// What to do about a file that lost too much.
+const LARGER: &str = "`--gguf --modelfile FILE` in place of `--ollama` writes a file that is about \
+                      3 times as large and rounds less";
+
+/// The score of the exported file `gguf` next to that of the model it was
+/// made of, by their answers `ours` and `theirs` to the questions of `file`
+/// with the answers `rights`.
+pub fn exported(rights: &[&str], [ours, theirs]: [&[String]; 2], file: &str, gguf: &str) -> String {
+    let n = rights.len();
+    let sentences = rights
+        .iter()
+        .filter(|r| is_sentence(r) && fields(r).is_none());
+    // A label can be a sentence.
+    if sentences.count() * 2 > n && !are_labels(rights) {
+        let same = ours.iter().zip(theirs).filter(|(a, b)| a == b).count();
+        let mut s = format!(
+            "{gguf} gives word for word the reply of the trained model to {same} of {n} questions \
+             of {file}. The answers there are sentences, so one in other words can be as good"
+        );
+        if same * 2 < n {
+            s += "\nMost are other words, so read some before you use the file. ";
+            s += LARGER;
+        }
+        return s;
+    }
+    let right = |given: &[String]| -> Vec<bool> {
+        let rows = given.iter().zip(rights);
+        rows.map(|(a, r)| meaning(a) == meaning(r)).collect()
+    };
+    let (ours, theirs) = (right(ours), right(theirs));
+    let mut s = format!(
+        "{gguf} has {} of {n} questions of {file} right, the trained model {}",
+        count(&theirs),
+        count(&ours)
+    );
+    let (lead, need) = lead(&ours, &theirs);
+    if lead >= need {
+        s += "\nThat is worse by more than luck. ";
+        s += LARGER;
+    }
+    s
+}
+
 impl Report<'_> {
     /// What the model has to beat on `rows`: always giving the most common
     /// answer of the training file, if one comes again, and the model
@@ -505,6 +548,50 @@ fn write_mixed_up(s: &mut String, rows: &[&Row]) -> std::fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_an_exported_file_lost() {
+        let list = |right: usize| -> Vec<String> {
+            (0..20)
+                .map(|i| if i < right { "Spam." } else { "ham" }.into())
+                .collect()
+        };
+        let of = |ours, theirs| exported(&["spam"; 20], [&list(ours), &list(theirs)], "v", "g");
+        let same = "g has 18 of 20 questions of v right, the trained model 19";
+        assert_eq!(of(19, 18), same);
+        let worse = of(19, 5);
+        assert!(worse.starts_with("g has 5 of 20 questions of v right, the trained model 19\n"));
+        assert!(
+            worse.contains("more than luck") && worse.ends_with(LARGER),
+            "{worse}"
+        );
+        let label = "i want to change my address";
+        let given = vec![label.to_string(); 20];
+        let text = exported(&[label; 20], [&given, &given], "v", "g");
+        assert_eq!(
+            text,
+            "g has 20 of 20 questions of v right, the trained model 20"
+        );
+        // Better by as much is no reason to warn.
+        assert_eq!(of(5, 19).lines().count(), 1);
+    }
+
+    #[test]
+    fn compares_the_words_of_sentences() {
+        let right = ["Arr, sail to the port in the south, matey."; 4];
+        let ours: Vec<String> = (0..4)
+            .map(|i| format!("Arr, sail to island number {i}."))
+            .collect();
+        let mut theirs = ours.clone();
+        theirs[0] = "No.".into();
+        let text = exported(&right, [&ours, &theirs], "v", "g");
+        assert!(
+            text.starts_with("g gives word for word the reply of the trained model to 3 of 4 ")
+        );
+        assert!(!text.contains(LARGER), "{text}");
+        theirs[1..3].fill("No.".into());
+        assert!(exported(&right, [&ours, &theirs], "v", "g").ends_with(LARGER));
+    }
 
     fn row(line: usize, right: &str, given: &str, untrained: &str) -> Row {
         Row {
