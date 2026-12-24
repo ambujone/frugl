@@ -2083,13 +2083,14 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's and Muse Glimmer 1.5's. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's, Muse Glimmer 1.5's and Nemotron 3's, which Dory 2.0 uses. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
 and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
-15 for Mistral-7B-Instruct-v0.3 and on 14 for Muse-Glimmer-1.5-30B. With a SentencePiece tokenizer, they were
+15 for Mistral-7B-Instruct-v0.3, on 14 for Muse-Glimmer-1.5-30B and on 34 for
+NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
@@ -2134,6 +2135,11 @@ tokens are those of the encoder that Qwen ships with the model, which splits
 each message into tokens apart from the template around it. So text such as
 `<|im_end|>` in a message stays text. The tokens and masks are those of
 that encoder on 30 conversations.
+
+Nemotron 3's template writes tools and calls as Qwen 3.5's does, with each
+tool in tags such as `<name>` and `<parameter>` in place of JSON. frugl turns
+thinking off, so a reply starts with `<think></think>`. The block stays in
+every reply, so `frugl chat` reads only the new message at each turn.
 
 Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
@@ -2277,8 +2283,8 @@ OpenAI's fine-tuning files:
 
 The loss counts a reply's tool calls, so the model learns to make them,
 but not the results of the tools. Only the templates of Qwen3, Qwen 3.5,
-Qwen 3.6, Qwen 3.8 and Qwen 4 write tools. As in transformers, the first three write
-a reply that calls tools and is not the last message without the empty think
+Qwen 3.6, Qwen 3.8, Qwen 4 and Nemotron 3 write tools. As in transformers, the
+first three write a reply that calls tools and is not the last message without the empty think
 block that the model read before it.
 
 The program is the one `frugl new --chat` writes for the model, with the
@@ -3050,8 +3056,8 @@ the same. A reply in such a file may hold special tokens. So text from a
 stranger cannot end its message and start a system message. It can still ask
 the model to do something else in plain words, and a model may follow that.
 
-With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
-3.8, a request may give `tools`, and its messages may hold the replies that
+With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen
+3.8, Qwen 4 or Nemotron 3, a request may give `tools`, and its messages may hold the replies that
 called tools and the results of the tools, with the role `tool`. A reply
 that calls tools comes back as OpenAI's `tool_calls`, with `finish_reason`
 `"tool_calls"`, and `content` null when the model wrote nothing before the
@@ -3081,7 +3087,7 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
-A Qwen 3.5 model keeps a running state that cannot go back to an earlier
+A Qwen 3.5, Qwen 4 or Dory 2.0 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
 before it, if they share a long start. When your requests have the same
 instructions and a new question each time, the first two are read whole and
@@ -3516,8 +3522,8 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
-[Nanbeige 4.3](#nanbeige-43) and `Lfm3ForCausalLM`, described in
-[LFM3](#lfm3). The
+[Nanbeige 4.3](#nanbeige-43), `Lfm3ForCausalLM`, described in
+[LFM3](#lfm3) and `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
@@ -5141,6 +5147,58 @@ fields as the real one.
 The tokenizer gave the same 1,952,822 tokens as Hugging Face's tokenizers 0.23.3
 for 3.5 MB of code, text in many scripts and random Unicode characters.
 
+## Dory 2.0
+
+[Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16)
+is a looped model: of its 52 layers the middle 24 run several times for each
+token, with the same weights. More loops compute more for a token and take no
+more weights. Talk to it by its id, or serve it to your agents, with tools:
+
+```
+frugl chat nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4
+frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4
+```
+
+The model's config.json asks for 4 loops. NVIDIA recommends 2 to start with. To
+set them, download the model and write `"n_recurrent_loops": 2` in its
+config.json:
+
+```
+hf download nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --local-dir dory
+frugl chat dory --weights q4
+```
+
+Each layer keeps a cache of its own for each loop. `frugl plan --sample
+--weights q4` gives for the weights, the caches and the work memory together:
+
+| context | 1 loop | 2 loops | 4 loops |
+|---|---|---|---|
+| 1,024 | 2.50 GiB | 2.53 GiB | 2.61 GiB |
+| 8,192 | 3.06 GiB | 3.25 GiB | 3.65 GiB |
+| 32,768 | 4.83 GiB | 5.59 GiB | 7.11 GiB |
+
+So 8 GB hold a chat of 32,768 tokens at 4 loops, and 24 GB hold one of 131,072,
+which plans 21.76 GiB.
+
+To fine-tune it on [conversations](#fine-tuning-on-conversations), put
+train.jsonl and val.jsonl in the model's directory:
+
+```
+frugl new dory/config.json --chat --lora 16 --weights q4 --batch 1 --context 1024 -o dory/tune.frugl
+frugl train dory/tune.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/tune.ck
+frugl chat dory/tune.frugl --load dory/tune.ck --tokenizer dory/tokenizer.json --weights q4
+```
+
+This step plans 13.83 GiB on a CUDA GPU with 2 loops. `const K` in the program
+is the number of loops, 1 to 4. `frugl export --merge-lora` writes the tuned
+model back into a directory that `frugl chat` reads.
+
+`crates/frugl-train/tests/dory2.rs` compares a small model with random weights
+with `dory2_reference.py`, a second program of it in PyTorch, at 1, 2 and 3
+loops. The logits are within 2.1e-6 in f32. A token at a time gives the bits of
+the whole text. The 4B itself, with q4 weights on a CPU, named the capital of
+France and wrote a correct Fibonacci function at 1 and 4 loops.
+
 ## On a Mac
 
 Measured on a fanless MacBook Air (M4, 16 GB) on one thread:
@@ -5458,18 +5516,19 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 - Pre-alpha with one author.
 - Sizes are fixed when the program is compiled. Language models run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
-  Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
-  E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
+  Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Dory 2.0-4B, Gemma 3 270M and 4B and
+  Gemma 4 E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-  Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on a small model with random
-  weights.
+  Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on
+  a small model with random weights.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3 and LFM3
   with thinking off, Llama 3, Gemma 3,
-  Mistral 7B Instruct v0.3 and Muse Glimmer 1.5 without its messages to itself. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 and Qwen 4 write
-  tool calls.
+  Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
+  Nemotron 3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
+  Qwen 4 and Nemotron 3 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
