@@ -176,9 +176,9 @@ fn plan_devices(
     let target = device.step_target(f16);
     let mut t = trainer(&m)?;
     match noting_slow_plan(budget, || t.fit_for(budget, target)) {
-        Err(FitError::TooBig { budget, .. }) if devices == 2 => {
+        Err(whole @ FitError::TooBig { budget, .. }) if devices == 2 => {
             let mut t = trainer(&given)?;
-            let fits = split_step(&at, budget, &mut t, target)?;
+            let fits = split_step(&at, &whole, &mut t, target)?;
             println!("{path}: {SPLIT}");
             for (gpu, fit) in fits.iter().enumerate() {
                 let layers = layers_on(&t, gpu);
@@ -196,17 +196,21 @@ fn plan_devices(
     Ok(())
 }
 
-/// Splits the step of `t` over two GPUs with `budget` bytes on each. An error
-/// starts with `at`, the place it is about.
+/// Splits the step of `t` over two GPUs, each with the budget that it does not
+/// fit in on one, as `whole` says. An error starts with `at`, the place it is
+/// about, and ends with `whole`.
 pub fn split_step(
     at: &str,
-    budget: u64,
+    whole: &FitError,
     t: &mut frugl_train::Trainer,
     target: Target,
 ) -> Result<[Fit; 2], String> {
+    let FitError::TooBig { budget, .. } = *whole else {
+        return Err(format!("{at}: {whole}"));
+    };
     let split = || t.split_for(Some(budget), target);
     noting_slow_plan(Some(budget), split)
-        .map_err(|e| format!("{at}: the step does not fit on one GPU, {e}"))
+        .map_err(|e| format!("{at}: the step does not fit on one GPU, {e}\non one GPU: {whole}"))
 }
 
 const SPLIT: &str = "the step does not fit on one GPU, so its layers are split over two";

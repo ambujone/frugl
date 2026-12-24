@@ -620,6 +620,34 @@ fn the_packed_readme_links_to_packed_files() {
     }
 }
 
+/// Asserts that the error `text` says why a step fits neither on two GPUs nor on
+/// one, with the smallest plan there.
+fn both_reasons(text: &str) {
+    let (two, one) = text.split_once("\non one GPU: ").expect(text);
+    assert!(two.contains("does not fit on one GPU, "), "{text}");
+    assert!(two.contains("split over two GPUs"), "{text}");
+    let start = "training step does not fit: budget 100.00 KiB, smallest plan ";
+    assert!(one.starts_with(start), "{text}");
+    assert!(one.contains("\n  recomputing "), "{text}");
+}
+
+/// `frugl plan --devices 2` says why it has no plan.
+#[test]
+fn a_step_that_cannot_be_split_says_why() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-unsplit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let file = dir.join("one.frugl");
+    for layers in ["const L = 2;", "const L = 1;"] {
+        std::fs::write(&file, src.replacen("const L = 2;", layers, 1)).unwrap();
+        let args = ["--backend", "cuda", "--devices", "2", "--budget", "100KiB"];
+        let out = frugl(&[&["plan", file.to_str().unwrap()][..], &args].concat());
+        assert!(!out.status.success(), "{out:?}");
+        both_reasons(&String::from_utf8(out.stderr).unwrap());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {
@@ -1560,6 +1588,11 @@ fn two_gpus_train_or_the_run_says_why_not() {
     // Each of the 4 steps and each of the 4 batches of the evaluations passes
     // a value forward, and a step also passes some back.
     assert!(count(1) > 0 && count(3) > 0 && count(11) > 16, "{line}");
+    // A budget that not even a split fits in: both reasons.
+    let small = ["--devices", "2", "--budget", "100KiB", "--sample", "0"];
+    let (ran, text) = run(&small, &cache, "FAKE_NOTHING");
+    assert!(!ran, "{text}");
+    both_reasons(&text);
     let (ran, text) = run(&split, &cache, "FAKE_FAILS");
     assert!(
         !ran && text.contains("GPU 1: the C step failed on the GPU"),
