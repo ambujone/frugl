@@ -150,16 +150,18 @@ mod tests {
         let both = [one("f", arguments), one("g", "{}")];
         let mut want = Message::new(Role::Assistant, "Sure.");
         want.tool_calls = both.to_vec();
-        for (template, yes) in [
-            (Template::Qwen3_5 { json: false }, "True"),
-            (Template::Qwen3_5 { json: true }, "true"),
-            (Template::Qwen3_8, "true"),
+        for (template, gap, yes) in [
+            (Template::Qwen3_5 { json: false }, "\n\n", "True"),
+            (Template::Qwen3_5 { json: true }, "\n\n", "true"),
+            (Template::Qwen3_8, "\n\n", "true"),
+            (Template::Qwen4, "", "true"),
         ] {
-            let written = template.calls("Sure.", &both);
-            assert!(
-                written
-                    .starts_with("\n\n<tool_call>\n<function=f>\n<parameter=s>\n5\n</parameter>\n")
-            );
+            let reply = template.message(&want).swap_remove(1).0;
+            let written = reply.strip_prefix("Sure.").unwrap();
+            let written = written.strip_suffix("<|im_end|>").unwrap();
+            assert!(written.starts_with(&format!(
+                "{gap}<tool_call>\n<function=f>\n<parameter=s>\n5\n</parameter>\n"
+            )));
             assert!(written.contains(&format!("<parameter=b>\n{yes}\n</parameter>\n")));
             let read = template.read_reply(&format!("Sure.{written}"), &[TOOL.into()]);
             assert_eq!(read, Ok(want.clone()));

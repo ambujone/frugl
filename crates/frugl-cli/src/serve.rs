@@ -690,8 +690,8 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
             ));
         }
         // The members that frugl reads, with the parts of a content list
-        // as one text. Members such as `name` and `tool_call_id` do not
-        // change what the chat template writes.
+        // as one text. Members such as `name` do not change what the chat
+        // template writes.
         let mut kept = Vec::new();
         for key in ["role", "tool_calls"] {
             if let Some(v) = m.get(key) {
@@ -702,6 +702,13 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
                 };
                 kept.push((key.to_string(), v));
             }
+        }
+        // Qwen 4's template writes the results of tools in the order of the
+        // calls.
+        if let Some(id) = m.get("tool_call_id")
+            && m.get("role").and_then(Json::as_str) == Some("tool")
+        {
+            kept.push(("tool_call_id".into(), id.clone()));
         }
         match m.get("content") {
             None => {}
@@ -835,7 +842,7 @@ fn no_tools(param: &'static str) -> ApiError {
     ApiError::new(
         400,
         "this model's chat template does not write tools: frugl serve answers with tools only \
-         for a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen 3.8"
+         for a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8 or Qwen 4"
             .into(),
     )
     .param(param)
@@ -1182,23 +1189,22 @@ fn prepare<'m>(
             }
         };
     }
-    // The text around the pictures is made plain here, since what stands for
-    // a picture is made of special tokens.
-    let plain = |role: Role, t: &str| model.template.plain(model.tk, role, t);
-    let mark = model.accepts().pictures.ok();
-    for m in &mut r.messages {
-        m.content = match mark {
-            Some(mark) => {
+    let prompt = match model.accepts().pictures {
+        Ok(mark) => {
+            // The text around the pictures is made plain here, since what
+            // stands for a picture is made of special tokens.
+            let plain = |role: Role, t: &str| model.template.plain(model.tk, role, t);
+            for m in &mut r.messages {
                 let parts: Vec<String> = m.content.split(mark).map(|t| plain(m.role, t)).collect();
-                parts.join(mark)
+                m.content = parts.join(mark);
             }
-            None => plain(m.role, &m.content),
-        };
-    }
-    let tools: Vec<String> = r.tools.iter().map(|t| plain(Role::System, t)).collect();
-    let prompt = (model.template.render(&r.messages, &tools, true))
-        .and_then(|text| model.tk.encoder().encode_marked(&text))
-        .and_then(|(tokens, _)| model.template.place(model.tk, tokens, &shown));
+            let tools: Vec<String> = r.tools.iter().map(|t| plain(Role::System, t)).collect();
+            (model.template.render(&r.messages, &tools, true))
+                .and_then(|text| model.tk.encoder().encode_marked(&text))
+        }
+        Err(_) => (model.template).tokens(model.tk, &r.messages, &r.tools, true),
+    };
+    let prompt = prompt.and_then(|(tokens, _)| model.template.place(model.tk, tokens, &shown));
     let (prompt, placed) = match prompt {
         Ok(p) => p,
         Err(e) => return refuse(ApiError::new(400, e)),
@@ -2044,13 +2050,12 @@ mod tests {
         };
         let mut asked = Message::new(Role::Assistant, "");
         asked.tool_calls.push(call);
+        asked.call_ids.push("call_1".into());
+        let mut result = Message::new(Role::Tool, r#"{"temp": 20}"#);
+        result.call_ids.push("call_1".into());
         assert_eq!(
             r.messages,
-            [
-                Message::new(Role::User, "Weather in Paris?"),
-                asked,
-                Message::new(Role::Tool, r#"{"temp": 20}"#),
-            ]
+            [Message::new(Role::User, "Weather in Paris?"), asked, result,]
         );
         assert_eq!(r.shape, Shape::default());
         // `tool_choice` "none" leaves the tools out.
@@ -2859,6 +2864,7 @@ mod tests {
             (Template::Qwen3, "\n", json),
             (qwen3_5, "\n\n", tags),
             (Template::Qwen3_8, "\n\n", tags),
+            (Template::Qwen4, "", tags),
         ] {
             let model = Model {
                 id: "m".into(),

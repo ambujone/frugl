@@ -621,7 +621,7 @@ fn strict(f: &Json) -> bool {
 fn in_tags(template: &Template) -> Option<bool> {
     match template {
         Template::Qwen3_5 { json } => Some(*json),
-        Template::Qwen3_8 => Some(true),
+        Template::Qwen3_8 | Template::Qwen4 => Some(true),
         _ => None,
     }
 }
