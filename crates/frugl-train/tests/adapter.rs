@@ -274,6 +274,11 @@ fn an_adapter_that_frugl_cannot_run_gets_the_reason() {
             r#""lora_alpha": 0"#,
             "\"lora_alpha\" above 0",
         ),
+        (
+            r#""lora_alpha": 6"#,
+            r#""lora_alpha": 1e300"#,
+            "\"lora_alpha\" above 0",
+        ),
         ("owner/tiny", "", "it names no base model. Write the model"),
         (
             "owner/tiny",
@@ -289,25 +294,33 @@ fn an_adapter_that_frugl_cannot_run_gets_the_reason() {
         assert!(e.contains(why), "{e}");
     }
     case.config(|c| c);
-    let prefix = "base_model.model.model.layers.0";
-    for (from, to, why) in [
-        ("mlp.up_proj", "mlp.experts.0.up_proj", "frugl cannot run"),
-        ("mlp.up_proj", "mlp.fc1", "frugl cannot run"),
+    // Every kind of layer that frugl does not run, once.
+    for (from, to, layers) in [
         (
-            "mlp.up_proj.lora_A.weight",
-            "mlp.up_proj.lora_A.bias",
-            "frugl cannot run",
+            ".mlp.",
+            ".mlp.experts.0.",
+            "experts.gate_proj, experts.up_proj, experts.down_proj",
         ),
+        ("self_attn.q_proj", "self_attn.wq", "self_attn.wq"),
     ] {
         let mut tensors = case.tensors.clone();
         for t in &mut tensors {
-            t.0 =
-                t.0.replace(&format!("{prefix}.{from}"), &format!("{prefix}.{to}"));
+            t.0 = t.0.replace(from, to);
         }
         case.save(&tensors);
         let e = case.refused();
-        assert!(e.contains(why) && e.contains(to), "{e}");
+        let named = |l: &str| e.matches(l).count() == 1;
+        assert!(layers.split(", ").all(named), "{e}");
+        assert!(e.contains("into \"owner/tiny\" with the tool"), "{e}");
     }
+    let mut tensors = case.tensors.clone();
+    for t in &mut tensors {
+        t.0 = t.0.replace("base_model.model.", "");
+    }
+    case.save(&tensors);
+    let e = case.refused();
+    assert!(e.contains("needs `base_model.model.` before it"), "{e}");
+    let prefix = "base_model.model.model.layers.0";
     let mut tensors = case.tensors.clone();
     tensors.retain(|t| t.0 != format!("{prefix}.mlp.up_proj.lora_B.weight"));
     case.save(&tensors);
