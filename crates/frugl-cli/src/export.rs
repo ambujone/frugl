@@ -207,6 +207,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         return Ok(());
     }
+    if model.is_some() {
+        check_config(dir_of(out))?;
+    }
     if merge {
         for line in t.write_merged(&params, out, bf16 == Some(true))? {
             println!("merged {line}");
@@ -328,8 +331,25 @@ pub const MODEL_META: [&str; 6] = [
     "chat_template.jinja",
 ];
 
+/// Fails if `dst` has a `config.json` that is not one of a model, which
+/// [`copy_model_files`] would replace.
+fn check_config(dst: &Path) -> Result<(), String> {
+    let file = dst.join("config.json");
+    let of_a_model =
+        |text: &str| text.contains("\"model_type\"") || text.contains("\"architectures\"");
+    match std::fs::read(&file) {
+        Ok(text) if !of_a_model(&String::from_utf8_lossy(&text)) => Err(format!(
+            "{} is there already and is not the one of a model. The export writes its own, so \
+             name a file in another folder with -o",
+            file.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Copies those of [`MODEL_META`] that `src` has to `dst`, unless the two
-/// are the same directory, and returns their names. The weights that frugl
+/// are the same directory, and returns their names. A link in `dst` gives way
+/// to a file, so that the one it leads to stays as it is. The weights that frugl
 /// writes for a multimodal model are its text model's, so `dst` gets the
 /// `config.json` of that in place of a copy. Returns whether it did.
 pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bool), String> {
@@ -345,11 +365,17 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
     };
     let mut copied = Vec::new();
     for f in MODEL_META {
-        let from = src.join(f);
+        let (from, to) = (src.join(f), dst.join(f));
+        if from.is_file() && to.is_symlink() {
+            std::fs::remove_file(&to).map_err(|e| file_error(&to, &e))?;
+        }
         if let ("config.json", Some(text)) = (f, &text) {
-            std::fs::write(dst.join(f), text).map_err(|e| file_error(&dst.join(f), &e))?;
+            std::fs::write(&to, text).map_err(|e| file_error(&to, &e))?;
         } else if from.is_file() {
-            std::fs::copy(&from, dst.join(f)).map_err(|e| file_error(&dst.join(f), &e))?;
+            // A copy of a file to a second name of itself would empty it.
+            if !same_file(&from, &to) {
+                std::fs::copy(&from, &to).map_err(|e| file_error(&to, &e))?;
+            }
             copied.push(f);
         }
     }

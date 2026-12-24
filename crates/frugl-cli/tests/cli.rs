@@ -2819,12 +2819,22 @@ fn encode_writes_a_token_file() {
             &["encode", &text, "--tokenizer", &text, "-o", &out],
             "too short for the header of an llm.c tokenizer file",
         ),
+        (
+            &["encode", &text, "--tokenizer", &tk, "-o", &text],
+            "would replace a file that this command reads",
+        ),
+        (
+            &["encode", &text, "--tokenizer", &tk, "-o", &tk],
+            "would replace a file that this command reads",
+        ),
     ] {
         let run = frugl(args);
         assert!(!run.status.success(), "{args:?}");
         let err = String::from_utf8(run.stderr).unwrap();
         assert!(err.contains(want), "{args:?}: {err}");
     }
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), "ab d");
+    assert_eq!(std::fs::read_to_string(&tk).unwrap(), TOKENIZER_JSON);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -4610,6 +4620,53 @@ fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
     );
     assert!(out.starts_with(&wrote) && out.ends_with(&from), "{out}");
     out
+}
+
+/// An export copies the model's `config.json` and tokenizer next to its file.
+/// It keeps what another program or model has there.
+#[test]
+#[cfg(unix)]
+fn an_export_keeps_the_files_of_others() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-others-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let export = |to: &str| {
+        let (prog, ck, to) = (path("export.frugl"), path("tiny.ck"), path(to));
+        frugl(&["export", &prog, "--load", &ck, "-o", &to])
+    };
+    std::fs::create_dir(dir.join("app")).unwrap();
+    std::fs::write(path("app/config.json"), "{\"port\": 80}").unwrap();
+    let run = export("app/m.safetensors");
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains("app/config.json is there already"), "{err}");
+    assert_eq!(read("app/config.json"), "{\"port\": 80}");
+    assert!(!dir.join("app/m.safetensors").exists());
+    // Links to another model's config and to the tokenizer it copies from.
+    std::fs::create_dir(dir.join("links")).unwrap();
+    std::fs::write(path("other.json"), "{\"model_type\": \"other\"}").unwrap();
+    symlink(path("other.json"), path("links/config.json")).unwrap();
+    symlink(path("tokenizer.json"), path("links/tokenizer.json")).unwrap();
+    std::fs::hard_link(
+        path("tokenizer_config.json"),
+        path("links/tokenizer_config.json"),
+    )
+    .unwrap();
+    let before = ["tokenizer.json", "tokenizer_config.json"].map(read);
+    // Twice, because the folder of an export takes the next one.
+    for _ in 0..2 {
+        assert!(export("links/m.safetensors").status.success());
+        assert_eq!(read("other.json"), "{\"model_type\": \"other\"}");
+        assert_eq!(
+            ["tokenizer.json", "tokenizer_config.json"].map(read),
+            before
+        );
+        assert_eq!(read("links/config.json"), read("config.json"));
+        assert_eq!(read("links/tokenizer.json"), before[0]);
+        assert_eq!(read("links/tokenizer_config.json"), before[1]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The export of a multimodal model is its text model: the weights under the
