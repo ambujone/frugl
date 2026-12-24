@@ -38,7 +38,7 @@
 //! its gradient, so it asks [`joined_gradients`] what to wait for.
 
 use crate::schedule::plain;
-use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent};
+use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op};
 use std::collections::BTreeMap;
 
 /// Matmuls whose results are parts of one matrix.
@@ -174,7 +174,9 @@ impl Finder<'_> {
     }
 
     /// The rows of the matrix of `down`, a product `x @ a.T`, if `a` is
-    /// an f32 param that the step updates, or one index of a split one.
+    /// an f32 param that the step trains, or one index of a split one. A
+    /// step that only sums the gradients of a batch makes the same joins as
+    /// the step with the update, so their GEMMs give the same bits.
     fn trained(&self, down: NodeId) -> Option<usize> {
         let g = self.g;
         let node = g.node(down);
@@ -183,9 +185,8 @@ impl Finder<'_> {
         let Op::Param(p) = g.node(source(g, a)).op else {
             return None;
         };
-        let updated = (g.updates.iter()).any(|u| u.target == Persistent::Param(p));
         let f32s = [xty, aty, &node.ty].iter().all(|t| t.dtype == DType::F32);
-        let fits = self.plain[down.index()] && updated && f32s;
+        let fits = self.plain[down.index()] && g.trains(p) && f32s;
         (fits && aty.rank() == 2 && xty.rank() >= 2).then_some(aty.shape[0])
     }
 
