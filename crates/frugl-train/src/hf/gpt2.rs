@@ -271,6 +271,6 @@ fn forward(m: GPT2, idx: i32[B, T]) -> f32[B, T, V] {{
     );
     let frozen = "wte, wpe, *_w, qkv_b, o_b, up_b, down_b, ln1_b, ln2_b, ln_f_b";
     let frozen = lora.map(|l| (frozen.to_string(), l.weights));
-    s += &train_block("GPT2", w.weights, frozen, o.tune, false);
+    s += &train_block("GPT2", w.weights, frozen, o.tune, ["", ""]);
     s
 }

@@ -1,0 +1,350 @@
+//! The text model of a Qwen 4 that `frugl new` writes a program for, checked
+//! against Hugging Face transformers on a small
+//! `Qwen4MoeForConditionalGeneration`: 4 layers with 3 streams, 3 of them
+//! with a Gated DeltaNet and one with full attention, each with 8 experts and
+//! a shared one and n-gram embeddings in the second.
+//!
+//! `qwen4_moe_reference.py` writes `qwen4_moe_golden.json` with what
+//! transformers computes for the model of `qwen4_moe_config.json`. The
+//! weights come from a formula that the script and this test share. The test
+//! writes them under the names of the files on the Hub, with the table of
+//! n-gram embeddings in shards of bf16.
+
+use frugl_ir::DType;
+use frugl_train::json::Json;
+use frugl_train::{
+    Batch, COptions, Device, Feed, Logits, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
+    Weights, hf_longest, hf_program,
+};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+mod common;
+use common::{numbers, tensors, value};
+
+// This test needs only some of what the small models share.
+#[allow(dead_code)]
+#[path = "common/small.rs"]
+mod small;
+use small::{dir, grads, largest_diff, lists, norm, top, with_lora};
+
+#[path = "common/table.rs"]
+mod table;
+use table::{Raw, f32s, i64s};
+
+const CONFIG: &str = include_str!("qwen4_moe_config.json");
+const GOLDEN: &str = include_str!("qwen4_moe_golden.json");
+
+/// The rows and the tokens of a row of the batch.
+const B: usize = 2;
+const T: usize = 11;
+
+fn options(lora: Option<Lora>) -> NewOptions {
+    NewOptions {
+        batch: B,
+        context: T,
+        file: "qwen4.frugl".into(),
+        sharded: false,
+        lora,
+        tune: Tune::Text,
+    }
+}
+
+/// The program of the model. If the model's own params are not `frozen`,
+/// they train too. With b1 = 0, AdamW's first moment after one step is the
+/// gradient.
+fn program(lora: Option<Lora>, frozen: bool) -> frugl_front::Module {
+    let mut src = hf_program(CONFIG.as_bytes(), &options(lora)).unwrap();
+    src = src.replace("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
+    if !frozen {
+        src = src.replace("  freeze    ", "  // not frozen: ");
+    }
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "qwen4.frugl", &src)))
+}
+
+/// Writes the model's file to `dir` and reads its params from there. The
+/// file also has what frugl skips: tensors of other parts, those that pick
+/// tokens for the sparse attention and the table of the draft head.
+fn model(golden: &Json, dir: &Path) -> (Trainer, Vec<Saved>) {
+    let m = program(None, true);
+    let mut file: Vec<Raw> = Vec::new();
+    for (param, from) in &m.train.as_ref().unwrap().tensors {
+        let p = m.graph.params.iter().find(|p| p.name == *param).unwrap();
+        let (names, shape) = tensors(from, &p.ty.shape);
+        let n: usize = shape.iter().product();
+        for name in names {
+            let values = (0..n).map(|i| value(&name, i));
+            let name = match name.strip_prefix("model.") {
+                Some(rest) => format!("model.language_model.{rest}"),
+                None => name.clone(),
+            };
+            file.push(f32s(&name, &shape, values));
+        }
+    }
+    for other in [
+        "model.visual.merger.norm.weight",
+        "mtp.norm.weight",
+        "mtp.layers.0.ple.ple_embedding.layer_multipliers",
+        "model.language_model.layers.2.self_attn.indexer.index_qk_proj.weight",
+        "model.language_model.layers.2.self_attn.indexer.q_layernorm.weight",
+        "model.language_model.layers.2.self_attn.indexer.k_layernorm.weight",
+    ] {
+        file.push(f32s(other, &[2], [0.0; 2]));
+    }
+    let at = "model.language_model.layers.1.ple.ple_embedding";
+    let ints = |name: &str| -> Vec<i64> {
+        let Some(Json::Arr(all)) = golden.get(name) else {
+            panic!("no {name}")
+        };
+        let int = |x: &Json| x.as_str().unwrap().parse().unwrap();
+        all.iter().map(int).collect()
+    };
+    for (last, name) in [
+        ("layer_multipliers", "multipliers"),
+        ("ngram_heads_vocab_sizes", "sizes"),
+        ("ngram_heads_offsets", "offsets"),
+    ] {
+        file.push(i64s(&format!("{at}.{last}"), &ints(name)));
+    }
+    let shape = numbers(golden.get("table").unwrap());
+    let (rows, dim) = (shape[0] as usize, shape[1] as usize);
+    let name = "model.layers.1.ple.ple_embedding.ngram_embedding.weight";
+    let shard = rows.div_ceil(12);
+    for k in 0..12 {
+        let rows = k * shard..rows.min((k + 1) * shard);
+        let bytes = (rows.start * dim..rows.end * dim)
+            .flat_map(|i| frugl_interp::to_bf16(value(name, i)).to_le_bytes())
+            .collect();
+        file.push((
+            format!("{at}.ngram_embedding.shard_{k}.weight"),
+            "BF16",
+            vec![rows.len(), dim],
+            bytes,
+        ));
+    }
+    let path = dir.join("model.safetensors");
+    table::write(&path, &file);
+    let mut t = Trainer::for_model(&m, dir, None).unwrap();
+    // Chunks that a prompt does not fill.
+    t.set_kv(&m, 4, DType::F32).unwrap();
+    let params = t.load_from(&path).unwrap();
+    (t, params)
+}
+
+/// The batch whose loss the reference has.
+fn batch(golden: &Json) -> Batch {
+    Batch {
+        idx: numbers(golden.get("idx").unwrap()),
+        tgt: (0..B * T).map(|i| ((i * 5 + 1) % 64) as f64).collect(),
+        mask: None,
+        adv: None,
+    }
+}
+
+fn from(params: &[Saved]) -> RunOptions<'static> {
+    RunOptions {
+        from: Some(params.to_vec()),
+        ..RunOptions::new(0, 0)
+    }
+}
+
+const PORTABLE: fn() -> COptions = || COptions {
+    portable_gemm: true,
+    ..COptions::default()
+};
+
+fn f64s(v: &[f32]) -> Vec<f64> {
+    v.iter().map(|&x| x.into()).collect()
+}
+
+/// The logits of the batch from a model with a cache: of each token fed
+/// alone and of the last one after a prompt read in chunks, whole and after
+/// a part of it.
+fn by_token(m: &mut Logits, rows: &[Vec<u32>]) -> Result<[Vec<f64>; 2], String> {
+    let (mut each, mut last) = (Vec::new(), Vec::new());
+    for row in rows {
+        each.extend(m.logits(Feed::Window(&row[..1], 0))?);
+        for (p, &token) in row.iter().enumerate().skip(1) {
+            each.extend(m.logits(Feed::Next(token, p))?);
+        }
+        last.extend(m.logits(Feed::Window(row, 0))?);
+        m.logits(Feed::Window(&row[..6], 0))?;
+        last.extend(m.logits(Feed::Window(row, 6))?);
+    }
+    Ok([each, last])
+}
+
+fn greedy(m: &mut Logits, prompt: &[u32], new: usize) -> Result<Vec<u32>, String> {
+    let mut ids = prompt.to_vec();
+    let mut row = m.logits(Feed::Window(&ids, 0))?;
+    while ids.len() < prompt.len() + new {
+        ids.push(top(row));
+        row = m.logits(Feed::Next(ids[ids.len() - 1], ids.len() - 1))?;
+    }
+    Ok(ids.split_off(prompt.len()))
+}
+
+#[test]
+fn logits_and_greedy_tokens_match_transformers() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4");
+    let (t, params) = model(&golden, &dir);
+    let batch = batch(&golden);
+    let want = numbers(golden.get("logits").unwrap());
+    let rows: Vec<Vec<u32>> = (batch.idx.chunks(T))
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    let check = |how: &str, got: &[f64], want: &[f64], most: f64| {
+        let diff = largest_diff(got.iter().copied(), want);
+        println!("{how}: largest difference of a logit: {diff:.2e}");
+        assert!(diff < most, "{how}: {diff:e}");
+    };
+    // The last logits of each row, twice.
+    let ends = |all: &[f64]| -> Vec<f64> {
+        let rows = all.chunks(T * 64);
+        rows.flat_map(|r| [&r[(T - 1) * 64..]; 2].concat())
+            .collect()
+    };
+    let greedy = |how: &str, m: &mut Logits| -> Result<(), String> {
+        let prompts = lists(&golden, "prompts").into_iter();
+        for (prompt, want) in prompts.zip(lists(&golden, "greedy")) {
+            assert_eq!(self::greedy(m, &prompt, want.len())?, want, "{how}");
+        }
+        Ok(())
+    };
+
+    let exact = t.start_env::<f64>(from(&params)).unwrap();
+    check("f64", &t.forward(&exact, &batch).unwrap().1, &want, 1e-5);
+    let env = t.start_env::<f32>(from(&params)).unwrap();
+    let (loss, all) = t.forward(&env, &batch).unwrap();
+    let all = f64s(&all);
+    check("f32", &all, &want, 3e-5);
+    let steps = t
+        .with_env(&env, |m, cache| {
+            assert!(cache);
+            greedy("interpreter", m)?;
+            by_token(m, &rows)
+        })
+        .unwrap();
+    assert_eq!(steps[0], all, "token by token");
+    check("in chunks", &steps[1], &ends(&all), 1e-5);
+
+    if tools::have_cc() {
+        let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
+        let (c_loss, c_all) = t.forward_c(&c, &env, &batch).unwrap();
+        assert_eq!(
+            (c_loss as f32, f64s(&c_all)),
+            (loss as f32, all),
+            "compiled"
+        );
+        let sampler = t
+            .build_sampler(&PORTABLE(), Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        let compiled = t.with_sampler(&sampler, params, 0, |m, _| {
+            greedy("compiled", m)?;
+            by_token(m, &rows)
+        });
+        assert_eq!(compiled.unwrap(), steps, "compiled, with a cache");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn loss_and_gradients_match_transformers() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-grads");
+    let (_, params) = model(&golden, &dir);
+    let batch = batch(&golden);
+    let tokens: Vec<u32> = batch.idx.iter().map(|&k| k as u32).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
+    }
+    let want = golden.get("lora").unwrap();
+    let loss = want.get("loss").unwrap().as_f64().unwrap();
+    let Some(Json::Obj(want)) = want.get("grads") else {
+        panic!("no grads")
+    };
+    for frozen in [false, true] {
+        let lora = Lora::new(2, Lora::targets("q,k,v,o").unwrap());
+        let m = program(Some(lora), frozen);
+        let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
+        t.fit(None).unwrap();
+        let start = RunOptions {
+            batch: Some(&batch),
+            steps: 1,
+            ..from(&with_lora(&m, params.clone()))
+        };
+        let check = |how: &str, got_loss: f64, got: HashMap<String, Vec<f64>>, most: f64| {
+            let mut worst = (0.0, "");
+            let trained = |name: &str| !frozen || name.contains(".lora_");
+            let of_kind = want.iter().filter(|(name, _)| trained(name));
+            assert_eq!(got.len(), of_kind.clone().count());
+            for (name, g) in of_kind {
+                let (g, x) = (numbers(g), &got[name.as_str()]);
+                let some = (0..8).map(|i| x[i * x.len() / 8]);
+                let some = std::iter::once(norm(x.iter().copied())).chain(some);
+                let diff = largest_diff(some, &g) / g[0];
+                if diff > worst.0 {
+                    worst = (diff, name);
+                }
+            }
+            println!(
+                "frozen {frozen}, {how}: loss off by {:.1e}, gradients of {} tensors by up to {:.1e} of the norm, {}",
+                (got_loss - loss).abs(),
+                got.len(),
+                worst.0,
+                worst.1
+            );
+            assert!((got_loss - loss).abs() < most && worst.0 < most);
+        };
+        let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
+        check("f64", run.losses[0], grads(&m, &t, &run.env.states), 1e-4);
+        if frozen && tools::have_cc() {
+            let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
+            let run = t.run_c(&c, start.clone(), |_| {}).unwrap();
+            let same = t.run::<f32>(start, |_| {}).unwrap();
+            assert_eq!(run.losses[0] as f32, same.losses[0] as f32);
+            // The moments and the trained params.
+            assert!(!run.env.states.is_empty());
+            for (c, i) in run.env.states.iter().zip(&same.env.states) {
+                assert_eq!(c.data, i.data);
+            }
+            let trained = run.env.params.iter().zip(&same.env.params);
+            for (c, i) in trained.filter_map(|(c, i)| Some((c.as_ref()?, i.as_ref()?))) {
+                assert_eq!(c.data, i.data);
+            }
+            check(
+                "compiled",
+                run.losses[0],
+                grads(&m, &t, &run.env.states),
+                1e-2,
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The sparse attention of the model reads every token up to 11.
+#[test]
+fn a_longer_context_is_refused() {
+    assert_eq!(hf_longest(CONFIG.as_bytes()), Ok(Some(T)));
+    let longer = NewOptions {
+        context: T + 1,
+        ..options(None)
+    };
+    let e = hf_program(CONFIG.as_bytes(), &longer).unwrap_err();
+    assert!(
+        e.contains("`indexer_budget`") && e.contains("at most 11"),
+        "{e}"
+    );
+    // The program itself holds the limit too.
+    let src = hf_program(CONFIG.as_bytes(), &options(None)).unwrap();
+    let src = src.replace("const T = 11;", "const T = 12;");
+    let e = frugl_front::compile(&src).unwrap_err();
+    let e = frugl_front::render_all(&e, "qwen4.frugl", &src);
+    assert!(e.contains("arange(LONGEST)[:T]"), "{e}");
+}

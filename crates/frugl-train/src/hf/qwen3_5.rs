@@ -24,6 +24,14 @@
 //! `experts.down_proj`, which the program reads as they are. The experts
 //! and the router stay frozen, so LoRA adapts only the attention and the
 //! Gated DeltaNets.
+//!
+//! `Qwen4MoeForCausalLM` is such a mixture with three changes. Between the
+//! layers a token has [`Streams`] of `C` channels each in place of one: a
+//! layer reads a gated mean of them and adds its output to each, times a
+//! gate. One layer first adds embeddings of the n-grams that end at the
+//! token, which the host reads from a table (see [`crate::grams`]). The full
+//! attention is sparse in a long text. Up to [`Streams::dense`] tokens it
+//! reads every token and the program takes no longer context.
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
@@ -33,21 +41,22 @@ use crate::json::Json;
 
 const ARCH: &str = "Qwen3_5ForCausalLM";
 const MOE_ARCH: &str = "Qwen3_5MoeForCausalLM";
+const QWEN4_ARCH: &str = "Qwen4MoeForCausalLM";
 
 /// The `max_position_embeddings` of a config that has none.
 pub(super) const POSITIONS: u64 = 32_768;
 
 /// Whether `config` is a JSON object whose `architectures` is Qwen 3.5's,
-/// with or without a mixture of experts.
+/// with or without a mixture of experts, or Qwen 4's.
 pub(super) fn is_qwen3_5(config: &Json) -> bool {
     arch(config).is_some()
 }
 
-/// The architecture of `config` if it is Qwen 3.5's.
+/// The architecture of `config` if it is one of these.
 fn arch(config: &Json) -> Option<&'static str> {
     match config.get("architectures") {
         Some(Json::Arr(a)) => match &a[..] {
-            [name] => [ARCH, MOE_ARCH]
+            [name] => [ARCH, MOE_ARCH, QWEN4_ARCH]
                 .into_iter()
                 .find(|&n| name.as_str() == Some(n)),
             _ => None,
@@ -56,9 +65,51 @@ fn arch(config: &Json) -> Option<&'static str> {
     }
 }
 
-/// Whether `config`, a Qwen 3.5's, has a mixture of experts.
+/// Whether `config`, a Qwen 3.5's or Qwen 4's, has a mixture of experts.
 pub(super) fn has_experts(config: &Json) -> bool {
-    arch(config) == Some(MOE_ARCH)
+    arch(config) != Some(ARCH)
+}
+
+/// The longest context of `config` if it is a Qwen 4's.
+pub(super) fn longest(config: &Json) -> Result<Option<u64>, String> {
+    match arch(config) {
+        Some(QWEN4_ARCH) => Ok(Some(dense(config)?)),
+        _ => Ok(None),
+    }
+}
+
+/// The most tokens of which the sparse attention of a Qwen 4 reads every
+/// one. It reads the `indexer_budget` tokens of the blocks that it scores
+/// highest and the last ones, which do not fill a block yet.
+fn dense(j: &Json) -> Result<u64, String> {
+    let budget = count(j, "indexer_budget", 2048)?;
+    let block = count(j, "indexer_compress_ratio", 4)?;
+    if !budget.is_multiple_of(block) {
+        return Err(format!(
+            "`indexer_budget` {budget} is not a multiple of `indexer_compress_ratio` {block}"
+        ));
+    }
+    Ok(budget + block - 1)
+}
+
+/// What a Qwen 4 has that a Qwen 3.5 has not.
+#[derive(Debug)]
+struct Streams {
+    /// The streams of a token, `hc_count`.
+    count: u64,
+    /// The channels between the two matrices of a gate, `hc_lowrank`.
+    rank: u64,
+    /// The layer that adds the embeddings of the n-grams.
+    layer: usize,
+    /// The channels that a token's n-grams have, `ple_embed_dim`.
+    channels: u64,
+    /// The tokens that its convolution reads, each `ngram_size` after the
+    /// one before.
+    conv: u64,
+    /// The token that ends a text.
+    eos: u64,
+    /// The longest context (see [`dense`]).
+    dense: u64,
 }
 
 /// A linear layer with LoRA: its name, the program's number of them and its
@@ -94,6 +145,8 @@ struct Config {
     /// The function that gates its output: `silu`, or `sigmoid` where
     /// Qwen4's `output_gate_type` asks for it.
     gate: &'static str,
+    /// The streams of a Qwen 4.
+    streams: Option<Streams>,
     /// The token that stands for a token of a picture, if the program reads
     /// pictures.
     image: Option<u64>,
@@ -107,9 +160,19 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
         && let Some(t) = EXPERT.iter().find(|t| lora.adapts(t))
     {
         return Err(format!(
-            "the model is {MOE_ARCH}: LoRA on `{t}` is not supported yet, since the experts of \
+            "the model is {}: LoRA on `{t}` is not supported yet, since the experts of \
              a mixture of experts stay frozen. `--lora-targets q,k,v,o` adapts the attention \
-             and the Gated DeltaNets"
+             and the Gated DeltaNets",
+            c.arch
+        ));
+    }
+    if let Some(s) = &c.streams
+        && o.context as u64 > s.dense
+    {
+        return Err(format!(
+            "`indexer_budget` makes the attention sparse after {0} tokens, which frugl does not \
+             have yet: use a context of at most {0} and not {1}",
+            s.dense, o.context
         ));
     }
     Ok(write(&c, o))
@@ -158,7 +221,7 @@ fn check_axes(text: &Json, pairs: u64) -> Result<(), String> {
 /// config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
     let arch = arch(j).unwrap_or(ARCH);
-    let experts = arch == MOE_ARCH;
+    let (experts, qwen4) = (arch != ARCH, arch == QWEN4_ARCH);
     let layers = count(j, "num_hidden_layers", if experts { 40 } else { 32 })?;
     let (heads, kv_heads) = (
         count(j, "num_attention_heads", 16)?,
@@ -190,17 +253,20 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
         }
     }
-    // transformers does not read `output_gate_type`. It is SiLU either way.
-    for (name, names) in [
-        ("hidden_act", ["silu", "swish"]),
-        ("output_gate_type", ["silu", "swish"]),
-    ] {
-        if j.get(name)
-            .is_some_and(|v| !v.as_str().is_some_and(|v| names.contains(&v)))
-        {
-            return Err(refused(name, "is not silu"));
-        }
+    // transformers does not read the `output_gate_type` of a Qwen 3.5. It is
+    // SiLU either way.
+    let silu = |v: &Json| matches!(v.as_str(), Some("silu" | "swish"));
+    if j.get("hidden_act").is_some_and(|v| !silu(v)) {
+        return Err(refused("hidden_act", "is not silu"));
     }
+    let gate = match j.get("output_gate_type") {
+        Some(v) if qwen4 && v.as_str() == Some("sigmoid") => "sigmoid",
+        Some(v) if !silu(v) => {
+            let or = if qwen4 { " or sigmoid" } else { "" };
+            return Err(refused("output_gate_type", &format!("is not silu{or}")));
+        }
+        _ => "silu",
+    };
     if flag(j, "attention_bias", false)? {
         return Err(refused("attention_bias", "is true"));
     }
@@ -219,7 +285,19 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     not_quantized(j)?;
 
-    let full = match full_layers(j, layers, "linear_attention")? {
+    // transformers writes the kind of a sparse attention as either name.
+    let mut types = Vec::new();
+    if let (true, Some(Json::Arr(all))) = (qwen4, j.get("layer_types")) {
+        types.extend(all.iter().map(|t| match t.as_str() {
+            Some("indexed_attention") => Json::Str("full_attention".into()),
+            _ => t.clone(),
+        }));
+    }
+    let types = match types.is_empty() {
+        true => None,
+        false => Some(Json::Obj(vec![("layer_types".into(), Json::Arr(types))])),
+    };
+    let full = match full_layers(types.as_ref().unwrap_or(j), layers, "linear_attention")? {
         Some(full) => full,
         None => {
             let every = count(j, "full_attention_interval", 4)?;
@@ -231,7 +309,12 @@ fn read(j: &Json) -> Result<Config, String> {
     }
 
     let mut theta = positive(j, "", "rope_theta", 10_000.0)?;
-    let mut part = positive(j, "", "partial_rotary_factor", 0.25)?;
+    let mut part = positive(
+        j,
+        "",
+        "partial_rotary_factor",
+        if qwen4 { 1.0 } else { 0.25 },
+    )?;
     if let Some(rope) = j.get("rope_parameters") {
         // Text has the same position on each of the axes of `mrope_section`,
         // which then gives plain RoPE.
@@ -254,12 +337,12 @@ fn read(j: &Json) -> Result<Config, String> {
         ));
     }
     // The router of Qwen 3.5 always scales the probabilities of the
-    // experts a token picked to add up to 1.
+    // experts a token picked to add up to 1. That of Qwen 4 can leave them.
     let moe = match experts {
         true => {
             let (n, top) = (
-                count(j, "num_experts", 256)?,
-                count(j, "num_experts_per_tok", 8)?,
+                count(j, "num_experts", if qwen4 { 512 } else { 256 })?,
+                count(j, "num_experts_per_tok", if qwen4 { 10 } else { 8 })?,
             );
             if top > n {
                 return Err(format!(
@@ -269,7 +352,7 @@ fn read(j: &Json) -> Result<Config, String> {
             Some(Moe {
                 experts: n,
                 top,
-                norm: true,
+                norm: !qwen4 || flag(j, "norm_topk_prob", true)?,
                 shared: Some(count(j, "shared_expert_intermediate_size", 512)?),
                 joined: true,
             })
@@ -280,10 +363,15 @@ fn read(j: &Json) -> Result<Config, String> {
         Some(_) => count(j, "moe_intermediate_size", 512)?,
         None => count(j, "intermediate_size", 12_288)?,
     };
+    let hidden = count(j, "hidden_size", if experts { 2048 } else { 4096 })?;
+    let streams = match qwen4 {
+        true => Some(read_streams(j, hidden, &full)?),
+        false => None,
+    };
     Ok(Config {
         arch,
         vocab: count(j, "vocab_size", 248_320)?,
-        hidden: count(j, "hidden_size", if experts { 2048 } else { 4096 })?,
+        hidden,
         heads,
         kv_heads,
         head,
@@ -297,8 +385,40 @@ fn read(j: &Json) -> Result<Config, String> {
         key,
         value,
         conv: count(j, "linear_conv_kernel_dim", 4)?,
-        gate: "silu",
+        gate,
+        streams,
         image: None,
+    })
+}
+
+/// Reads what a Qwen 4 with `hidden` channels and these `full` attention
+/// layers has that a Qwen 3.5 has not.
+fn read_streams(j: &Json, hidden: u64, full: &[bool]) -> Result<Streams, String> {
+    let layer = match j.get("ple_layer_ids") {
+        Some(Json::Arr(a)) if a.len() == 1 => a[0].as_u64().unwrap_or(0) as usize,
+        _ => return Err(refused("ple_layer_ids", "is not a list of one layer")),
+    };
+    // The first layer is number 1.
+    if layer == 0 || full.get(layer - 1) != Some(&false) {
+        let why = "does not name a layer with a Gated DeltaNet";
+        return Err(refused("ple_layer_ids", why));
+    }
+    if count(j, "ngram_size", 3)? != 3 {
+        return Err(refused("ngram_size", "is not 3"));
+    }
+    // The table goes by the first one of a list.
+    let eos = match j.get("eos_token_id") {
+        Some(Json::Arr(a)) => a.first(),
+        other => other,
+    };
+    Ok(Streams {
+        count: count(j, "hc_count", 4)?,
+        rank: count(j, "hc_lowrank", 320)?,
+        layer: layer - 1,
+        channels: count(j, "ple_embed_dim", hidden)?,
+        conv: count(j, "ple_conv_kernel_size", 4)?,
+        eos: (eos.and_then(Json::as_u64)).ok_or("`eos_token_id` is not a token")?,
+        dense: dense(j)?,
     })
 }
 
@@ -320,8 +440,19 @@ impl Config {
             Some(m) => m.experts * (3 * self.mlp * c + c) + m.shared.map_or(0, |s| 3 * s * c + c),
             None => 3 * self.mlp * c,
         };
-        let shared = 2 * c + mlp;
-        v * c + layers * shared + full * attention + (layers - full) * delta + c + head
+        let (norms, more) = match &self.streams {
+            // Each layer has the two matrices of a mean, those of an
+            // addition and a norm twice and the end those of a mean.
+            Some(s) => {
+                let sc = s.count * c;
+                let mean = sc + 2 * s.rank * sc;
+                let grams = s.channels * (sc + c) + 3 * sc + sc * s.conv;
+                (2 * (mean + s.count * sc), mean + grams)
+            }
+            None => (2 * c, c),
+        };
+        let layers = layers * (norms + mlp) + full * attention + (layers - full) * delta;
+        v * c + layers + more + head
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
@@ -383,7 +514,121 @@ impl Config {
     }
 }
 
+/// The params of a Qwen 4 in place of the norms of a Qwen 3.5: those of its
+/// streams and of its n-grams.
+fn stream_params(s: &Streams) -> Vec<(&'static str, &'static str, &'static str, String)> {
+    let std = "normal(0.02)";
+    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
+    let grams = |w: &str| format!("\"model.layers.{}.ple.{w}\"", s.layer);
+    let end = |w: &str| format!("\"model.hyper_connection_mixer.{w}\"");
+    let (attn, mlp) = ("attn_hyper_connection", "mlp_hyper_connection");
+    let of = |part: &str, w: &str| layer(&format!("{part}.{w}"));
+    let (norm, down, up, inject) = (
+        "hc_norm.weight",
+        "input_mix_weight_down.weight",
+        "input_mix_weight_up.weight",
+        "block_inject_weight.weight",
+    );
+    vec![
+        ("attn_norm", "f32[L, S * C]", "zeros", of(attn, norm)),
+        ("attn_mix_down_w", "f32[L, SR, S * C]", std, of(attn, down)),
+        ("attn_mix_up_w", "f32[L, S * C, SR]", std, of(attn, up)),
+        ("attn_add_w", "f32[L, S, S * C]", std, of(attn, inject)),
+        ("mlp_norm", "f32[L, S * C]", "zeros", of(mlp, norm)),
+        ("mlp_mix_down_w", "f32[L, SR, S * C]", std, of(mlp, down)),
+        ("mlp_mix_up_w", "f32[L, S * C, SR]", std, of(mlp, up)),
+        ("mlp_add_w", "f32[L, S, S * C]", std, of(mlp, inject)),
+        ("gram_key_w", "f32[S * C, P]", std, grams("key_proj.weight")),
+        ("gram_value_w", "f32[C, P]", std, grams("value_proj.weight")),
+        (
+            "gram_key_norm",
+            "f32[S * C]",
+            "zeros",
+            grams("norm_key.weight"),
+        ),
+        (
+            "gram_norm",
+            "f32[S * C]",
+            "zeros",
+            grams("norm_query.weight"),
+        ),
+        (
+            "gram_conv_norm",
+            "f32[S * C]",
+            "zeros",
+            grams("norm_conv.weight"),
+        ),
+        (
+            "gram_conv",
+            "f32[S * C, 1, PW]",
+            std,
+            grams("conv1d.weight"),
+        ),
+        ("norm_w", "f32[S * C]", "zeros", end(norm)),
+        ("mix_down_w", "f32[SR, S * C]", std, end(down)),
+        ("mix_up_w", "f32[S * C, SR]", std, end(up)),
+    ]
+}
+
+/// The functions of the streams and of the n-grams of the model `m`.
+fn stream_fns(m: &str, s: &Streams) -> String {
+    let conv: Vec<String> = (0..s.conv)
+        .map(|by| match by {
+            0 => "y * w[:, :, PW - 1]".into(),
+            _ => format!("shift(y, {}, axis = 1) * w[:, :, PW - 1 - {by}]", 3 * by),
+        })
+        .collect();
+    format!(
+        r#"
+// Every stream starts as the embedding of the token.
+fn start(e: f32[B, T, C]) -> f32[B, T, S, C] {{
+  let e = e.reshape(B, T, 1, C);
+  return concat({copies}, axis = 2);
+}}
+
+// The RMSNorm of each stream alone.
+fn stream_norm(x: f32[B, T, S, C], w: f32[S * C]) -> f32[B, T, S, C] {{
+  return unit(x) * (1.0 + w.reshape(S, C));
+}}
+
+// What a layer reads: the mean of the streams, each channel times a gate.
+fn mix(h: f32[B, T, S, C], down: f32[SR, S * C], up: f32[S * C, SR]) -> f32[B, T, C] {{
+  let gate = sigmoid(silu(h.reshape(B, T, S * C) @ down.T * (1.0 / S)) @ up.T);
+  return mean(gate.reshape(B, T, S, C) * h, 2);
+}}
+
+// Adds y, what a layer gave, to each stream of x, times a gate. h is x after
+// the norm.
+fn add(x: f32[B, T, S, C], h: f32[B, T, S, C], y: f32[B, T, C], w: f32[S, S * C]) -> f32[B, T, S, C] {{
+  let gate = 2.0 * sigmoid(h.reshape(B, T, S * C) @ w.T * (1.0 / S));
+  return x + gate.reshape(B, T, S, 1) * y.reshape(B, T, 1, C);
+}}
+
+// Adds a value made of the embeddings of the n-grams that end at each token,
+// times a gate for each stream and a causal convolution of it that reads
+// every third token.
+fn add_grams(m: {m}, x: f32[B, T, S, C], grams: f32[B, T, P]) -> f32[B, T, S, C] {{
+  let key = stream_norm((grams @ m.gram_key_w.T).reshape(B, T, S, C), m.gram_key_norm);
+  let s = sum(key * stream_norm(x, m.gram_norm), -1, keep) * (1.0 / sqrt(C));
+  let root = sqrt(max(abs(s), 1e-6));                   // with the sign of s
+  let gate = sigmoid(where(s > 0.0, root, where(s < 0.0, -root, 0.0)));
+  let v = gate * (grams @ m.gram_value_w.T).reshape(B, T, 1, C);
+  let y = stream_norm(v, m.gram_conv_norm);
+  let w = m.gram_conv.reshape(S, C, PW);
+  return x + v + silu({conv});
+}}
+"#,
+        copies = vec!["e"; s.count as usize].join(", "),
+        conv = conv.join("\n              + ")
+    )
+}
+
 fn write(c: &Config, o: &NewOptions) -> String {
+    let model = if c.streams.is_some() {
+        "Qwen4"
+    } else {
+        "Qwen3_5"
+    };
     let ([k, hk], [n, hv]) = (c.key, c.value);
     let layers = c.full.len();
     let full = c.full.iter().filter(|&&f| f).count();
@@ -405,7 +650,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          {lm_head}. {} layers have a Gated DeltaNet with {n} value heads over {k} \
          key heads of {hk} channels. {full} layers have full attention with {} \
          query heads over {} key/value heads of {} channels, query and key norms, \
-         an output gate and RoPE with base {} on {} channels of each head. {} \
+         an output gate and RoPE with base {} on {} channels of each head.{} {} \
          params.{}",
         c.arch,
         c.hidden,
@@ -415,15 +660,31 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.head,
         c.theta,
         c.rotary,
+        c.streams.as_ref().map_or(String::new(), |s| format!(
+            " A token has {} streams of channels between the layers. Layer {} adds the \
+             embeddings of its n-grams, whose table stays in the model's files and is not \
+             among the params. The attention is that of the model up to {} tokens.",
+            s.count, s.layer, s.dense
+        )),
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.adds(sizes)),
+        lora.map_or(String::new(), |l| match c.streams {
+            Some(_) => l.trains(sizes),
+            None => l.adds(sizes),
+        }),
     ));
     s += "//\n";
     s += &comment(
         "Each kind of layer has params of its own. A list in the braces of a tensor \
          name, such as `{0..3,4..7}`, gives the layers of that kind.",
     );
-    s += &usage(&o.file, &w, lora.is_some(), o.tune, "");
+    let note = match c.streams {
+        Some(_) => {
+            "Take the tokenizer.json and the chat_template.jinja from the folder \
+             tokenizer-compat of that page."
+        }
+        None => "",
+    };
+    s += &usage(&o.file, &w, lora.is_some(), o.tune, note);
     s += &format!(
         "const V = {};\n\
          const C = {};  const L = {layers};  const H = {};\n\
@@ -459,6 +720,15 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if let Some(m) = c.moe {
         s += &m.consts();
     }
+    if let Some(x) = &c.streams {
+        s += &format!(
+            "const S = {};  const SR = {};   // streams and the channels inside their gates\n\
+             const P = {};  const EOS = {};   // channels of the n-grams and the token that ends a text\n\
+             const PW = {};   // tokens that the convolution of the n-grams reads\n\
+             const LONGEST = {};   // the most tokens for T: after them the model's attention is sparse\n",
+            x.count, x.rank, x.channels, x.eos, x.conv, x.dense
+        );
+    }
     if let Some(lora) = lora {
         s += &lora_consts(lora);
     }
@@ -469,26 +739,29 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let (linear, attention) = (c.layers(false), c.layers(true));
     let delta = |w: &str| format!("\"model.layers.{{{linear}}}.linear_attn.{w}\"");
     let attn = |w: &str| format!("\"model.layers.{{{attention}}}.self_attn.{w}\"");
-    let mut params: Vec<(&str, &str, &str, String)> = vec![
-        (
-            "wte",
-            "f32[V, C]",
-            std,
-            "\"model.embed_tokens.weight\"".into(),
-        ),
-        (
-            "attn_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("input_layernorm.weight"),
-        ),
-        (
-            "mlp_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("post_attention_layernorm.weight"),
-        ),
-    ];
+    let mut params: Vec<(&str, &str, &str, String)> = vec![(
+        "wte",
+        "f32[V, C]",
+        std,
+        "\"model.embed_tokens.weight\"".into(),
+    )];
+    match &c.streams {
+        Some(s) => params.extend(stream_params(s)),
+        None => params.extend([
+            (
+                "attn_norm",
+                "f32[L, C]",
+                "zeros",
+                layer("input_layernorm.weight"),
+            ),
+            (
+                "mlp_norm",
+                "f32[L, C]",
+                "zeros",
+                layer("post_attention_layernorm.weight"),
+            ),
+        ]),
+    }
     match c.moe {
         // The experts of a layer are in two tensors, the first with the
         // gate projection of each expert above its up projection.
@@ -537,13 +810,15 @@ fn write(c: &Config, o: &NewOptions) -> String {
         ("q_norm", "f32[LA, HS]", "zeros", attn("q_norm.weight")),
         ("k_norm", "f32[LA, HS]", "zeros", attn("k_norm.weight")),
         ("o_w", "f32[LA, C, QC]", std, attn("o_proj.weight")),
-        ("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()),
     ]);
+    if c.streams.is_none() {
+        params.push(("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()));
+    }
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
     }
     let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
-    s += &adapted_block("Qwen3_5", &params, &adapters);
+    s += &adapted_block(model, &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
     let linear = |t: &str, x: &str, i: &str| {
         let lora = match adapters.iter().any(|a| a.0 == t) {
@@ -556,9 +831,16 @@ fn write(c: &Config, o: &NewOptions) -> String {
         s += LORA_FN;
     }
     if let Some(moe) = c.moe {
-        s += &moe_fns("Qwen3_5", moe);
+        s += &moe_fns(model, moe);
+    }
+    if let Some(streams) = &c.streams {
+        s += &stream_fns(model, streams);
     }
     let mlp = match c.moe {
+        _ if c.streams.is_some() => "let h = stream_norm(x, m.mlp_norm[l]);\n  \
+             let y = experts(m, l, mix(h, m.mlp_mix_down_w[l], m.mlp_mix_up_w[l]));\n  \
+             return add(x, h, y, m.mlp_add_w[l]);"
+            .to_string(),
         Some(_) => "return x + experts(m, l, rmsnorm(x, m.mlp_norm[l]));".to_string(),
         None => format!(
             "let h = rmsnorm(x, m.mlp_norm[l]);\n  \
@@ -581,6 +863,15 @@ fn write(c: &Config, o: &NewOptions) -> String {
     // Text has one position for each token. With pictures each token has a
     // time, a height and a width, which turn every third pair each.
     let (by, turn, wte, forward) = match c.image {
+        None if c.streams.is_some() => (
+            "pos",
+            "f32[T, R]",
+            "start(m.wte[idx])",
+            "// `grams` holds the embeddings of the n-grams that end at each token.
+fn forward(m: Qwen4, idx: i32[B, T], grams: f32[B, T, P]) -> f32[B, T, V] {
+  let pos = arange(LONGEST)[:T];
+  let angle = pos.reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]",
+        ),
         None => (
             "pos",
             "f32[T, R]",
@@ -597,6 +888,24 @@ fn write(c: &Config, o: &NewOptions) -> String {
 fn forward(m: Qwen3_5, idx: i32[B, T], image: f32[B, T, C], at: f32[B, T, 3]) -> f32[B, T, V] {
   let angle = at.reshape(B, T, 1, 3) * exp(arange(3 * A).reshape(A, 3) * (-log(THETA) / R));
   let angle = angle.reshape(B, T, 3 * A)[:, :, :R].reshape(B, 1, 1, T, R);",
+        ),
+    };
+    let state = if c.streams.is_some() {
+        "f32[B, T, S, C]"
+    } else {
+        "f32[B, T, C]"
+    };
+    let layer = |y: &str| match c.streams {
+        Some(_) => format!(
+            "let h = stream_norm(x, m.attn_norm[l]);\n  \
+             let y = {}\n  \
+             return mlp(m, add(x, h, y, m.attn_add_w[l]), l);",
+            y.replace("X", "mix(h, m.attn_mix_down_w[l], m.attn_mix_up_w[l])")
+        ),
+        None => format!(
+            "return mlp(m, x + {}, l);",
+            y.replace("X", "rmsnorm(x, m.attn_norm[l])")
+                .trim_end_matches(';')
         ),
     };
     s += &format!(
@@ -637,7 +946,7 @@ fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
 // times the part of the value that it does not give for that key yet,
 // scaled by beta. The query then reads it. Value head h uses query and key
 // head h / GV.
-fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
+fn delta_net(m: {model}, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
   let qkv = silu(conv({qkv}, m.conv[i]));
   let q = l2norm(qkv[:, :, :K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4) * (1.0 / sqrt(HK));
   let k = l2norm(qkv[:, :, K:2 * K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4);
@@ -661,7 +970,7 @@ fn rope[M](x: f32[B, NKV, M, T, HS], ct: {turn}, st: {turn}) -> f32[B, NKV, M, T
 // Full attention. The first half of each query head is the query and the
 // second half the gate of the output. Query head h reads key/value head
 // h / G.
-fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
+fn attention(m: {model}, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
   let qg = ({q}).reshape(B, T, NH, 2 * HS);
   let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
   let k = rmsnorm(({k}).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
@@ -672,18 +981,18 @@ fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32
   return {o};
 }}
 
-fn mlp(m: Qwen3_5, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
+fn mlp(m: {model}, x: {state}, l: int) -> {state} {{
   {mlp}
 }}
 
 // Layer l, whose Gated DeltaNet is number i.
-fn linear_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
-  return mlp(m, x + delta_net(m, rmsnorm(x, m.attn_norm[l]), i), l);
+fn linear_layer(m: {model}, x: {state}, l: int, i: int) -> {state} {{
+  {linear_layer}
 }}
 
 // Layer l, whose full attention is number i.
-fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
-  return mlp(m, x + attention(m, rmsnorm(x, m.attn_norm[l]), i, ct, st), l);
+fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) -> {state} {{
+  {full_layer}
 }}
 
 {forward}
@@ -692,6 +1001,8 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
   var x = {wte};
 "#,
         eps = c.eps,
+        linear_layer = layer("delta_net(m, X, i);"),
+        full_layer = layer("attention(m, X, i, ct, st);"),
         gate = c.gate,
         qkv = linear("qkv", "x", "i"),
         out = linear("out", "y", "i"),
@@ -709,6 +1020,7 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
             }
         },
     );
+    let grams = c.streams.as_ref().map(|s| s.layer);
     for (full, a, b, others) in c.runs() {
         let i = match others {
             0 => "l".to_string(),
@@ -716,20 +1028,43 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
         };
         s += &match full {
             true => format!("  for l in {a}..{b} {{ x = full_layer(m, x, l, {i}, ct, st); }}\n"),
-            false => format!("  for l in {a}..{b} {{ x = linear_layer(m, x, l, {i}); }}\n"),
+            false => {
+                let run = |a: usize, b: usize| match a < b {
+                    true => format!("  for l in {a}..{b} {{ x = linear_layer(m, x, l, {i}); }}\n"),
+                    false => String::new(),
+                };
+                match grams.filter(|l| (a..b).contains(l)) {
+                    Some(l) => run(a, l) + "  x = add_grams(m, x, grams);\n" + &run(l, b),
+                    None => run(a, b),
+                }
+            }
         };
     }
     let head = match c.tied {
         true => "m.wte.T;               // tied LM head",
         false => "m.lm_head.T;",
     };
-    s += &format!("  return rmsnorm(x, m.norm_w) @ {head}\n}}\n");
+    let last = match c.streams {
+        Some(_) => "mix(stream_norm(x, m.norm_w), m.mix_down_w, m.mix_up_w)",
+        None => "rmsnorm(x, m.norm_w)",
+    };
+    s += &format!("  return {last} @ {head}\n}}\n");
     let frozen = lora.map(|l| {
         let names = "wte, *_norm, *_w, conv, decay_b, decay_log";
         let head = if c.tied { "" } else { ", lm_head" };
-        (format!("{names}{head}"), l.weights)
+        let grams = if c.streams.is_some() {
+            ", gram_conv"
+        } else {
+            ""
+        };
+        (format!("{names}{grams}{head}"), l.weights)
     });
-    s += &train_block("Qwen3_5", w.weights, frozen, o.tune, c.image.is_some());
+    let more = match (c.image, &c.streams) {
+        (Some(_), _) => [", image = C", ", batch.image, batch.at"],
+        (None, Some(_)) => [", grams = P, eos = EOS", ", batch.grams"],
+        (None, None) => ["", ""],
+    };
+    s += &train_block(model, w.weights, frozen, o.tune, more);
     s
 }
 
@@ -904,6 +1239,101 @@ mod tests {
         let sigmoid = write(&c, &opts());
         assert_eq!(sigmoid, silu.replace(&line("silu"), &line("sigmoid")));
         compile(&sigmoid);
+    }
+
+    /// The fields of Qwen4-35B-A3B's config.json that the program reads.
+    const QWEN4_35B_A3B: &str = r#"{"architectures": ["Qwen4MoeForConditionalGeneration"],
+        "model_type": "qwen4_moe", "tie_word_embeddings": false, "text_config": {
+        "attention_bias": false, "attention_dropout": 0.0, "eos_token_id": 248044,
+        "full_attention_interval": 4, "hc_count": 4, "hc_lowrank": 256, "head_dim": 256,
+        "heads_per_ngram": 8, "hidden_act": "silu", "hidden_size": 2048,
+        "indexer_budget": 2048, "indexer_compress_ratio": 4, "linear_conv_kernel_dim": 4,
+        "linear_key_head_dim": 128, "linear_num_key_heads": 16,
+        "linear_num_value_heads": 32, "linear_value_head_dim": 128,
+        "max_position_embeddings": 1048576, "model_type": "qwen4_moe_text",
+        "moe_intermediate_size": 512, "ngram_size": 3, "num_attention_heads": 16,
+        "num_experts": 256, "num_experts_per_tok": 8, "num_hidden_layers": 40,
+        "num_key_value_heads": 2, "output_gate_type": "sigmoid", "ple_conv_kernel_size": 4,
+        "ple_embed_dim": 2048, "ple_layer_ids": [2], "rms_norm_eps": 1e-06,
+        "shared_expert_intermediate_size": 512, "vocab_size": 248320,
+        "rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10],
+        "rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}}}"#;
+
+    /// The count is that of the tensors in the model's files that a program
+    /// of its text reads as params.
+    #[test]
+    fn qwen4_has_streams_and_n_grams() {
+        let o = NewOptions {
+            lora: Some(Lora::new(16, Lora::targets("q,k,v,o").unwrap())),
+            ..opts()
+        };
+        let src = hf_program(QWEN4_35B_A3B.as_bytes(), &o).unwrap();
+        let header = src.replace("\n// ", " ");
+        assert!(header.contains("35,024,497,280 params"), "{src}");
+        assert!(!src.contains("--merge-lora"));
+        assert!(header.contains("chat_template.jinja from the folder tokenizer-compat"));
+        assert!(src.contains("  let y = y * sigmoid(x @ m.z_w[i].T);\n"));
+        assert!(src.contains(
+            "  for l in 0..1 { x = linear_layer(m, x, l, l); }\n  \
+             x = add_grams(m, x, grams);\n  \
+             for l in 1..3 { x = linear_layer(m, x, l, l); }\n"
+        ));
+        let m = compile(&src);
+        let params = m.graph.params.iter().filter(|p| !p.name.contains("_lora_"));
+        assert_eq!(params.map(|p| p.ty.elems()).sum::<usize>(), 35_024_497_280);
+        assert_eq!(m.train.unwrap().eos, Some(248_044));
+        assert_eq!(hf_longest(QWEN4_35B_A3B.as_bytes()), Ok(Some(2051)));
+        assert_eq!(
+            hf_lora_targets(QWEN4_35B_A3B.as_bytes()),
+            ["q", "k", "v", "o"]
+        );
+        // transformers saves the layers with sparse attention by that name.
+        let named = |full: &str| {
+            let kinds: Vec<_> = (1..=40)
+                .map(|l| {
+                    if l % 4 == 0 {
+                        full
+                    } else {
+                        "\"linear_attention\""
+                    }
+                })
+                .collect();
+            let types = format!("\"layer_types\": [{}], \"hc_count\"", kinds.join(", "));
+            QWEN4_35B_A3B.replace("\"hc_count\"", &types)
+        };
+        for full in ["\"full_attention\"", "\"indexed_attention\""] {
+            assert_eq!(hf_program(named(full).as_bytes(), &o).unwrap(), src);
+        }
+
+        let from_text = |from: &str, to: &str| {
+            assert!(QWEN4_35B_A3B.contains(from), "{from}");
+            hf_program(QWEN4_35B_A3B.replace(from, to).as_bytes(), &o).unwrap_err()
+        };
+        for (from, to, want) in [
+            ("[2]", "[2, 6]", "`ple_layer_ids`"),
+            ("[2]", "[]", "`ple_layer_ids`"),
+            ("[2]", "[4]", "`ple_layer_ids`"),
+            ("[2]", "[0]", "`ple_layer_ids`"),
+            (r#""ngram_size": 3"#, r#""ngram_size": 4"#, "`ngram_size`"),
+            (r#""eos_token_id": 248044,"#, "", "`eos_token_id`"),
+            (r#""sigmoid""#, r#""tanh""#, "`output_gate_type`"),
+            (
+                r#""indexer_compress_ratio": 4"#,
+                r#""indexer_compress_ratio": 5"#,
+                "`indexer_budget` 2048 is not a multiple",
+            ),
+            (r#""silu""#, r#""gelu""#, "`hidden_act`"),
+            (
+                r#""indexer_budget": 2048"#,
+                r#""indexer_budget": 18446744073709551615"#,
+                "`indexer_budget`",
+            ),
+        ] {
+            let e = from_text(from, to);
+            assert!(e.contains(want), "{to}: {e}");
+        }
+        let e = hf_image_program(QWEN4_35B_A3B.as_bytes(), &opts()).unwrap_err();
+        assert!(e.starts_with("frugl reads pictures only"), "{e}");
     }
 
     /// With pictures the model has the same params and two more inputs.
