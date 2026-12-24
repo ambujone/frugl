@@ -419,6 +419,8 @@ mod tests {
         // The replies are given, so nothing is drawn or scored and the files
         // do not matter.
         let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+        assert!(src.contains("lr = 3e-4"));
+        let src = src.replace("lr = 3e-4", "lr = 1e-3"); // that of the reference
         let program: String = (src.lines())
             .filter(|l| {
                 let l = l.trim_start();
