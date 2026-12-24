@@ -2280,8 +2280,9 @@ impl Sched<'_> {
 
     /// Adds the rows of `x` to those of `out` that `idx` names with a matmul
     /// of a table of zeros and ones, if `out` has few rows, as the gradient
-    /// of a small token table does. `beta` is 0 for a new `out` and 1 for one
-    /// that holds what the sums start from. The matmul takes a fraction of
+    /// of a small token table does and that of a weight with a matrix for each
+    /// expert, whose rows here are whole matrices. `beta` is 0 for a new `out`
+    /// and 1 for one that holds what the sums start from. The matmul takes a fraction of
     /// the time of adding the rows one after another.
     fn sum_by_matmul(
         &mut self,
@@ -2292,7 +2293,8 @@ impl Sched<'_> {
         label: String,
     ) -> bool {
         const ROWS: usize = 256;
-        let (rows, cols, n) = (ty.shape[0], ty.shape[1], ity.elems());
+        let (rows, n) = (ty.shape[0], ity.elems());
+        let cols = ty.shape[1..].iter().product();
         let Val::View(w) = x else { return false };
         let plain = w.is_contiguous() && self.p.buffer(w.buf).dtype == DType::F32;
         if !plain || ty.dtype != DType::F32 || rows > ROWS || n < rows {
@@ -2731,7 +2733,8 @@ impl Sched<'_> {
                 };
                 if let Some(beta) = beta
                     && self.target.cuda()
-                    && (axis, suffix) == (0, 1)
+                    && axis == 0
+                    && suffix > 0
                     && self.sum_by_matmul(&x, (&idx, ity), (out, ty, beta), &src, label())
                 {
                     return ew_view(out);
