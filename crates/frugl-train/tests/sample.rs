@@ -1870,7 +1870,7 @@ fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw, reread: 
             let mut got = vec![Vec::new(); talks.len()];
             for round in 0..3 {
                 for &k in order {
-                    let cached = c.turn(m, &prompts[k], Vec::new())?;
+                    let cached = c.turn(m, &prompts[k], 0, Vec::new())?;
                     let mut bits = Vec::new();
                     let mut rng = Rng(5 + k as u64);
                     c.generate(m, true, draw, &[], &mut rng, &mut |_, row| {
