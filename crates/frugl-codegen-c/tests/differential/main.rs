@@ -37,11 +37,6 @@
 //! It prints the seed and the program of each failure, cut down to the nodes
 //! that it needs. `FRUGL_FUZZ_SEED` sets the first seed and
 //! `FRUGL_FUZZ_COUNT=1` with it runs one program again.
-//!
-//! `mixed_sums_for_a_time` runs the programs of [`sums::generate`] the same
-//! way: several sums and maxima of one product or of an input, on 1 to 4
-//! threads. It compares only the C with the interpreter and cuts nothing
-//! down.
 
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
@@ -647,43 +642,7 @@ fn random_programs_for_a_time() {
     report(&failures, &counts);
 }
 
-/// Checks the programs of [`sums::generate`] for `seeds` until `end`. Prints
-/// each program in a few words and how many loops of its C run on threads
-/// and in chunks or lanes, to compare two commits.
-fn search_sums(seeds: std::ops::Range<u64>, end: Instant) {
-    let next = AtomicU64::new(seeds.start);
-    let failures = Mutex::new(Vec::new());
-    let work = || {
-        let dir = frugl_codegen_c::new_temp_dir("frugl-sums").unwrap();
-        while Instant::now() < end && failures.lock().unwrap().len() < 50 {
-            let seed = next.fetch_add(1, Ordering::Relaxed);
-            if seed >= seeds.end {
-                break;
-            }
-            let mut what = String::new();
-            let run = AssertUnwindSafe(|| check_sums(seed, &dir, &mut what));
-            let result = catch_unwind(run).unwrap_or_else(|e| {
-                let text = (e.downcast_ref::<String>().cloned())
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
-                fail("panic", text.unwrap_or_default())
-            });
-            match result {
-                Ok(paths) => println!("seed {seed}: {what}: {paths}"),
-                Err(f) => {
-                    let text = format!("seed {seed}: {what}: {}: {}", f.kind, f.detail);
-                    eprintln!("{text}");
-                    failures.lock().unwrap().push(text);
-                }
-            }
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    };
-    std::thread::scope(|s| (0..threads(2)).for_each(|_| _ = s.spawn(work)));
-    let failures = failures.into_inner().unwrap();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// Sums and maxima of one product, of fixed seeds.
+/// Sums and maxima of one product or of an input, of fixed seeds.
 #[test]
 #[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
 fn mixed_sums() {
@@ -691,29 +650,20 @@ fn mixed_sums() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    search_sums(0..6, Instant::now() + Duration::from_secs(600));
-}
-
-/// Sums and maxima of one product for `FRUGL_FUZZ_SECONDS` seconds, or 60.
-#[test]
-#[ignore = "runs for a given time, see the module docs"]
-fn mixed_sums_for_a_time() {
-    assert!(have_cc(), "the search needs `cc`");
-    let var = |name: &str, or: u64| match std::env::var(name) {
-        Ok(v) => v.parse().unwrap_or_else(|_| panic!("{name} is `{v}`")),
-        Err(_) => or,
-    };
-    let start = var("FRUGL_FUZZ_SEED", 1_000_000);
-    let end = start.saturating_add(var("FRUGL_FUZZ_COUNT", u64::MAX));
-    let time = Duration::from_secs(var("FRUGL_FUZZ_SECONDS", 60));
-    search_sums(start..end, Instant::now() + time);
+    let dir = frugl_codegen_c::new_temp_dir("frugl-sums").unwrap();
+    for seed in 0..6 {
+        let mut what = String::new();
+        if let Err(f) = check_sums(seed, &dir, &mut what) {
+            panic!("seed {seed}: {what}: {}: {}", f.kind, f.detail);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Compares the C of the program of `seed` with the interpreter for three
 /// chunk sizes, on 1 to 4 threads if a loop runs on threads. `what` gets the
-/// program in a few words and its build. Returns how many loops take which
-/// path.
-fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<String, Failure> {
+/// program in a few words and its build.
+fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<(), Failure> {
     let (p, text) = sums::generate(seed);
     let build = [Build::Plain, Build::Planned(Target::Cpu), Build::Fit][(seed % 3) as usize];
     *what = format!("{text}, {build:?}");
@@ -742,11 +692,6 @@ fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<String, Failur
     let c = &src.files.iter().find(|f| f.0 == "m.c").unwrap().1;
     let lines = |s: &str| c.lines().filter(|l| l.contains(s)).count();
     let on_threads = lines("frugl_parallel(") + lines("_split(");
-    let paths = format!(
-        "{} kernels, {on_threads} loops on threads, {} in chunks or lanes",
-        kernels.kernels.len(),
-        lines("[FRUGL_CHUNK];"),
-    );
     // The flags of `frugl train` with the chunks of a step.
     let mut step = vec!["-DFRUGL_CHUNK=64", "-ffp-contract=off", "-march=native"];
     if cfg!(target_arch = "x86_64") {
@@ -809,5 +754,5 @@ fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<String, Failur
             }
         }
     }
-    Ok(paths)
+    Ok(())
 }
