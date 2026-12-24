@@ -52,41 +52,62 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
         let one = one || k.origin.phase == Phase::Update;
         stop[i] = if one { i } else { stop[i + 1] };
     }
-    // The runs of kernels to split, in order, without overlaps.
-    let mut runs: Vec<(usize, usize)> = (lives.iter().enumerate())
+    let splits = |run| (2..=PARTS).any(|parts| Run::of(p, &lives, run, parts).is_some());
+    let largest = |p: &KernelProgram, (first, last): (usize, usize)| {
+        (0..lives.len())
+            .filter(|&b| lives[b].is_some_and(|l| l.0 >= first && l.1 <= last))
+            .map(|b| p.buffers[b].bytes())
+            .max()
+            .unwrap_or(0)
+    };
+    let mut all: Vec<(usize, usize)> = (lives.iter().enumerate())
         .filter(|(b, _)| p.buffers[*b].kind == BufKind::Temp && p.buffers[*b].bytes() > PART)
         .filter_map(|(_, live)| *live)
         .filter(|&(first, last)| stop[first] > last)
-        .filter(|&run| (2..=PARTS).any(|parts| Run::of(p, &lives, run, parts).is_some()))
         .collect();
-    runs.sort_unstable();
-    runs.dedup_by(|next, run| {
-        let joined = next.0 <= run.1;
-        if joined {
-            run.1 = run.1.max(next.1);
+    all.sort_unstable();
+    all.dedup();
+    all.retain(|&run| splits(run));
+    // The runs of kernels to split, in order, without overlaps. Of two that
+    // overlap and do not split together, the one with the larger buffer.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for next in all {
+        match runs.last_mut().filter(|run| next.0 <= run.1) {
+            Some(run) => {
+                let both = (run.0, run.1.max(next.1));
+                if both == *run || splits(both) {
+                    *run = both;
+                } else if largest(p, next) > largest(p, *run) {
+                    *run = next;
+                }
+            }
+            None => runs.push(next),
         }
-        joined
-    });
+    }
     let mut kernels = Vec::new();
     let mut at = 0;
     for (first, last) in runs {
-        let largest = (0..p.buffers.len())
-            .filter(|&b| lives[b].is_some_and(|l| l.0 >= first && l.1 <= last))
-            .map(|b| p.buffers[b].bytes())
-            .max();
-        let least = largest.unwrap_or(0).div_ceil(PART) as usize;
+        let least = largest(p, (first, last)).div_ceil(PART) as usize;
         let ways = (2..=PARTS).filter_map(|n| Run::of(p, &lives, (first, last), n));
         let (few, enough): (Vec<Run>, Vec<Run>) = ways.partition(|r| r.parts < least);
         let Some(run) = enough.into_iter().next().or(few.into_iter().last()) else {
             continue;
         };
         kernels.extend_from_slice(&p.kernels[at..first]);
-        for part in 0..run.parts {
-            let own = p.kernels[first..=last].iter().map(|k| run.part(k, part));
-            kernels.extend(own);
-        }
         for b in &run.inner {
             p.buffers[b.index()].elems /= run.parts;
+        }
+        for part in 0..run.parts {
+            let mut own: Vec<Kernel> = (p.kernels[first..=last].iter())
+                .map(|k| run.part(k, part))
+                .collect();
+            // A buffer for all parts would be live from the first to the last.
+            for &b in run.inner.iter().filter(|_| part > 0) {
+                let new = BufferId(p.buffers.len() as u32);
+                p.buffers.push(p.buffer(b).clone());
+                own.iter_mut().for_each(|k| k.rename(b, new));
+            }
+            kernels.extend(own);
         }
         at = last + 1;
     }
@@ -105,7 +126,8 @@ struct Run {
 impl Run {
     /// Kernels `first` to `last` in `parts` parts, if the same part of all
     /// of them writes and reads the same part of each buffer that one of
-    /// them writes.
+    /// them writes. A buffer that one of them stores for later kernels only
+    /// has no such parts.
     fn of(
         p: &KernelProgram,
         lives: &[Option<(usize, usize)>],
@@ -115,7 +137,7 @@ impl Run {
         let kernels = &p.kernels[first..=last];
         let divides = |k: &Kernel| match &k.body {
             KernelBody::Gemm(g) => g.batch.is_multiple_of(parts),
-            KernelBody::Loop(l) => l.outer.iter().product::<usize>().is_multiple_of(parts),
+            KernelBody::Loop(l) => extents(l).iter().product::<usize>().is_multiple_of(parts),
             KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
         };
         if !kernels.iter().all(divides) {
@@ -124,6 +146,12 @@ impl Run {
         let mut written: Vec<BufferId> = kernels.iter().flat_map(|k| k.writes()).collect();
         written.sort_unstable();
         written.dedup();
+        let inside = |b: &BufferId| lives[b.index()].is_some_and(|l| l.0 >= first && l.1 <= last);
+        // What one kernel stores only for those after the run may lie anywhere,
+        // as its parts store the same elements in the same order.
+        let reads = |b: &BufferId| kernels.iter().any(|k| k.reads().contains(b));
+        let writers = |b: &BufferId| kernels.iter().filter(|k| k.writes().contains(b)).count();
+        written.retain(|b| inside(b) || reads(b) || writers(b) > 1);
         let apart = |b: BufferId, reach: Option<Reach>| {
             written.binary_search(&b).is_err()
                 || reach.is_some_and(|r| {
@@ -151,8 +179,8 @@ impl Run {
             }
             KernelBody::Loop(l) => loops(l, parts, 0).is_some_and(|own| {
                 l.passes.iter().all(|pass| {
-                    let dims: Vec<usize> =
-                        own.iter().map(|o| o.1).chain(pass.inner.clone()).collect();
+                    let mut dims: Vec<usize> = own.iter().map(|o| o.1).collect();
+                    dims.extend(pass.inner.iter().skip(own.len() - l.outer.len()));
                     pass.accesses()
                         .all(|a| apart(a.buf, Reach::of(l, a, &dims, parts)))
                 })
@@ -160,7 +188,6 @@ impl Run {
             KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
         });
         let temp = |b: &BufferId| p.buffer(*b).kind == BufKind::Temp;
-        let inside = |b: &BufferId| lives[b.index()].is_some_and(|l| l.0 >= first && l.1 <= last);
         whole.then(|| Run {
             parts,
             inner: written
@@ -188,7 +215,8 @@ impl Run {
             }
             KernelBody::Loop(l) => {
                 let own = loops(l, self.parts, part).expect("the loops can be split");
-                for (n, o) in l.outer.iter_mut().zip(&own) {
+                let inner = l.passes.iter_mut().flat_map(|pass| &mut pass.inner);
+                for (n, o) in l.outer.iter_mut().chain(inner).zip(&own) {
                     *n = o.1;
                 }
                 for a in l.passes.iter_mut().flat_map(|pass| pass.accesses_mut()) {
@@ -235,16 +263,30 @@ impl Reach {
     }
 }
 
-/// The first iteration and the number of iterations of each outer loop of
-/// `l` that part `part` of `parts` runs. `None` if the first loops do not
-/// divide into so many or a kernel needs to know where it is in them.
+/// The loops of `l` that its parts may divide: the outer ones, and the inner
+/// ones too if it has one pass that only computes elements. Such a kernel
+/// runs one thread per element over all of them.
+fn extents(l: &LoopNest) -> Vec<usize> {
+    match &l.passes[..] {
+        [pass] if pass.reductions.is_empty() && pass.limit.is_none() => {
+            [&l.outer[..], &pass.inner[..]].concat()
+        }
+        _ => l.outer.clone(),
+    }
+}
+
+/// The first iteration and the number of iterations of each of the
+/// [`extents`] of `l` that part `part` of `parts` runs. `None` if the first
+/// loops do not divide into so many or a kernel needs to know where it is in
+/// them.
 fn loops(l: &LoopNest, parts: usize, part: usize) -> Option<Vec<(usize, usize)>> {
     if !l.parallel || l.ordered > 0 {
         return None;
     }
-    let mut own: Vec<(usize, usize)> = l.outer.iter().map(|&n| (0, n)).collect();
+    let all = extents(l);
+    let mut own: Vec<(usize, usize)> = all.iter().map(|&n| (0, n)).collect();
     let (mut left, mut index) = (parts, part);
-    for (k, &n) in l.outer.iter().enumerate() {
+    for (k, &n) in all.iter().enumerate() {
         if left == 1 {
             break;
         }
