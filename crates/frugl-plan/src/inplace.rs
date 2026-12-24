@@ -1,8 +1,6 @@
 //! In-place updates of params and optimizer state.
 
-use frugl_sched::{
-    Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, Limit, LoopNest, Matrix,
-};
+use frugl_sched::{Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, Limit, Matrix};
 use std::fmt;
 
 /// How many updates [`update_in_place`] made in place.
@@ -327,7 +325,10 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
     for &k in users {
         match &mut p.kernels[k].body {
             KernelBody::Loop(l) => {
-                each_access(l, access);
+                l.passes
+                    .iter_mut()
+                    .flat_map(|p| p.accesses_mut())
+                    .for_each(access);
                 l.passes
                     .iter_mut()
                     .flat_map(|p| &mut p.limit)
@@ -355,19 +356,6 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
     }
 }
 
-fn each_access(l: &mut LoopNest, mut f: impl FnMut(&mut Access)) {
-    for pass in &mut l.passes {
-        for (_, inst) in &mut pass.insts {
-            if let Inst::Load(a) = inst {
-                f(a);
-            }
-        }
-        for st in &mut pass.stores {
-            f(&mut st.access);
-        }
-    }
-}
-
 /// Removes buffers that nothing accesses any more and renumbers the rest.
 fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
     if dropped.is_empty() {
@@ -390,7 +378,10 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
     for k in p.kernels.iter_mut().chain(&mut p.refresh) {
         match &mut k.body {
             KernelBody::Loop(l) => {
-                each_access(l, |a| map(&mut a.buf));
+                l.passes
+                    .iter_mut()
+                    .flat_map(|p| p.accesses_mut())
+                    .for_each(|a| map(&mut a.buf));
                 for l in l.passes.iter_mut().flat_map(|p| &mut p.limit) {
                     map(&mut l.buf);
                 }
