@@ -44,7 +44,8 @@ impl Default for StepOptions {
 pub const MICRO: &str = "accumulate.batch";
 
 /// The prefix of the states that hold sums over the batches of an optimizer
-/// step: the gradients of each param, as in `accumulate.grad.wte`,
+/// step: the gradients of each param, as in `accumulate.grad.wte` (see
+/// [`frugl_ir::grad_sum`]),
 /// [`LOSS_SUM`] and `accumulate.divisor`. They are scratch memory: the first
 /// batch of every step starts them again, so they are not part of a
 /// checkpoint.
@@ -100,10 +101,10 @@ pub(crate) fn gather(
         let n = e.konst(o.accumulate as f64, &f32s);
         let later = e.bin(BinaryOp::Gt, micro, one);
         last = Some(e.bin(BinaryOp::Ge, micro, n));
-        // Adds `x` to its sum over the batches so far.
+        // Adds `x` to its sum over the batches so far, the state `name`.
         let sum = |e: &mut Emit, name: &str, x: NodeId| -> Result<NodeId, AdError> {
             let ty = e.ty(x);
-            let acc = state(e.g, &format!("{ACCUM}{name}"), &ty, Init::Zeros, None)?;
+            let acc = state(e.g, name, &ty, Init::Zeros, None)?;
             let old = e.op(Op::State(acc), &[]);
             let zero = e.konst(0.0, &ty);
             let later = e.broadcast(later, &ty.with_dtype(DType::Bool));
@@ -122,7 +123,7 @@ pub(crate) fn gather(
             let ty = e.ty(value);
             let d = e.reshape(t.count, &TensorType::scalar(e.ty(t.count).dtype));
             let mut d = cast(&mut e, d, &f32s);
-            let mut total = sum(&mut e, "divisor", d)?;
+            let mut total = sum(&mut e, &format!("{ACCUM}divisor"), d)?;
             if t.least > 0.0 {
                 let least = e.konst(t.least, &f32s);
                 total = e.bin(BinaryOp::Max, total, least);
@@ -140,7 +141,7 @@ pub(crate) fn gather(
             let x = e.reshape(value, &TensorType::scalar(ty.dtype));
             let x = cast(&mut e, x, &f32s);
             let x = e.mul(x, d);
-            let losses = sum(&mut e, "loss", x)?;
+            let losses = sum(&mut e, LOSS_SUM, x)?;
             let mean = e.div(losses, total);
             let mean = cast(&mut e, mean, &TensorType::scalar(ty.dtype));
             e.g.outputs[out].node = e.reshape(mean, &ty);
@@ -158,7 +159,7 @@ pub(crate) fn gather(
                 let w = e.broadcast(w, &wide);
                 g = e.mul(g, w);
             }
-            let sum = sum(&mut e, &format!("grad.{name}"), g)?;
+            let sum = sum(&mut e, &frugl_ir::grad_sum(&name), g)?;
             let n = match weights {
                 Some((_, total)) => e.broadcast(total, &wide),
                 None => e.konst(o.accumulate as f64, &wide),

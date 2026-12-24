@@ -18,7 +18,7 @@ mod zero;
 pub use chain::chain;
 pub use graph::{
     BinaryOp, Graph, Init, InputInfo, Leaf, Node, NodeId, Op, Output, ParamInfo, ParamSource,
-    Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update,
+    Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update, grad_sum,
 };
 pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
 pub use validate::{IrError, infer_type, take_shape};
