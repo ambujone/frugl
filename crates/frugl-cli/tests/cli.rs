@@ -1516,6 +1516,10 @@ fn two_gpus_train_or_the_run_says_why_not() {
     for cache in [&cache, &cache, &driver] {
         let (two, text) = train("2", cache, "FAKE_NOTHING");
         assert!(two, "{text}");
+        assert!(
+            text.contains(". The GPUs add up the sums of the gradients in "),
+            "{text}"
+        );
         assert_eq!(
             text.matches("note: a step on 2 GPUs took ").count(),
             1,

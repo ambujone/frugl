@@ -720,6 +720,23 @@ impl Trainer {
         }
     }
 
+    /// The pinned host memory where CUDA devices add up the sums of the
+    /// gradients of a step: one copy of the sums for each device, none on
+    /// one device. The devices take no memory for it.
+    pub fn exchange_bytes(&self, device: Device) -> u64 {
+        match (self.devices, device) {
+            (1, _) | (_, Device::Cpu | Device::Metal) => 0,
+            (n, Device::Cuda | Device::CudaEmulated) => {
+                let sums = self
+                    .step
+                    .states
+                    .iter()
+                    .filter(|s| frugl_autodiff::is_sum(s));
+                n as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
+            }
+        }
+    }
+
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
