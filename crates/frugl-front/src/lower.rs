@@ -471,7 +471,6 @@ impl<'a> Lowerer<'a> {
         let mut values = w.values.borrow_mut();
         let seen = values.entry(span).or_default();
         let value = match v {
-            _ if seen.len() == Watch::MOST => return,
             Val::Num(n) => Value::Number(n.to_string()),
             Val::Bool(b) => Value::Number(b.to_string()),
             Val::Tensor(t) => {
@@ -488,7 +487,14 @@ impl<'a> Lowerer<'a> {
             }
             Val::Model(_) | Val::Batch(_) => return,
         };
-        if !seen.contains(&value) {
+        // A kind of value that comes late still counts: whether all are
+        // integers says how PyTorch divides them.
+        let kind = |v: &Value| match v {
+            Value::Number(n) => n.parse::<i64>().is_ok() as u8,
+            Value::Tensor { .. } => 2,
+        };
+        let room = seen.len() < Watch::MOST || seen.iter().all(|v| kind(v) != kind(&value));
+        if room && !seen.contains(&value) {
             seen.push(value);
         }
     }

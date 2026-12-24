@@ -116,21 +116,99 @@ fn a_comment_or_a_file_name_is_never_code() {
     }
 }
 
-/// A loop that never runs has no recorded values.
+/// frugl does not look into a block that it never builds, so nobody knows the
+/// types there. Such a block says so when a batch of another size gets to it.
 #[test]
-fn a_loop_that_never_runs_is_written() {
-    let text = written(&tiny_with(
-        "fn side(x: f32[B, T, C], n: int) { return x / n; }",
-        "  var y = m.wte[idx];\n  for l in 1..1 {\n    let n = C / 2 + l ** 2;\n    \
-         let s = sqrt(C) / 2;\n    y = side(y @ m.fc_w[l].T @ m.fc_w[l], n) * s + arange(n + n);\n  }",
-    ));
-    for line in [
+fn a_block_that_never_runs_raises() {
+    let src = tiny_with(
+        "",
+        "  var y = m.wte[idx];\n  for l in 1..1 {\n    y = sqrt(m);\n  }\n  \
+         if T > 2 {\n    y = y * 2.0;\n  } else if T > 1 { y = y / 3; } else { y = tokens(1); }",
+    );
+    let text = written(&src);
+    let line = |what: &str| src[..src.find(what).unwrap()].matches('\n').count() + 1;
+    let raise = |at| {
+        format!(
+            "            raise NotImplementedError(\"frugl never runs the block at line {at} of the program\")\n"
+        )
+    };
+    let lines = [
         "        for l in range(1, 1):\n",
-        "            n = C // 2 + l ** 2\n",
-        "            s = math.sqrt(C) / 2\n",
-        "side(y @ self.fc_w[l].mT @ self.fc_w[l], n) * s\n",
+        &raise(line("for l in 1..1")),
+        "        if T > 2:\n            y = y * 2.0  # [B, T, C]\n        else:\n",
+        &raise(line("} else if T > 1")),
+    ];
+    assert!(text.contains(&lines.concat()), "{text}");
+}
+
+/// The type of what frugl never read is unknown.
+#[test]
+fn what_frugl_cannot_tell_is_an_error() {
+    let unread = "frugl never reads this side of `and`, so PyTorch cannot get it, leave it out";
+    let mixed = "this is a number in one call or turn and a tensor in another, \
+                 PyTorch needs one of them";
+    for (body, at, message) in [
+        ("if T < 0 and C / T == 1 { }", "C / T == 1", unread),
+        ("if T < 0 and tokens(\"x\") { }", "tokens(\"x\")", unread),
+        (
+            "var y = 0.0; for l in 0..2 { let z = exp(y); y = y + sum(m.wte) + z; }",
+            "y); y",
+            mixed,
+        ),
+    ] {
+        let src = tiny_with("", body);
+        let errors = frugl_front::torch(&src, "tiny.frugl").err().expect(body);
+        assert_eq!(errors[0].message, message, "{body}");
+        assert!(src[errors[0].span.lo as usize..].starts_with(at), "{body}");
+    }
+    let text = written(&tiny_with("", "if T < 0 and not (T % C > 1) { }"));
+    assert!(text.contains("if T < 0 and not T % C > 1:\n"), "{text}");
+}
+
+/// The loss gets the columns that it reads, under names that Python takes.
+#[test]
+fn a_loss_takes_the_columns_of_the_batch() {
+    let src = include_str!("../../../examples/wine/wine.frugl")
+        .replace(
+            "batch     x: f32[B, F], y",
+            "batch     self: f32[B, F], unused: i32[B], y",
+        )
+        .replace("batch.x", "batch.self");
+    let text = written(&src);
+    for line in [
+        "    loss = model.loss(self_, y)\n",
+        "    def loss(self, self_, y):\n        # self_: f32[B, F], y: f32[B]\n",
+        "        B = x.shape[0]\n",
+        "        return ((self(self_) - y) ** 2).mean()\n",
     ] {
         assert!(text.contains(line), "{line}{text}");
+    }
+    assert!(!text.contains("\nB ="), "{text}");
+}
+
+/// Whether all of the first values are integers says nothing about later ones.
+#[test]
+fn a_number_that_gets_a_fraction_late_is_divided_as_one() {
+    let text = written(&tiny_with(
+        "",
+        "for l in 0..20 { let a = 4 * 2 ** (17 - l) / 2; }",
+    ));
+    assert!(text.contains("a = 4 * 2 ** (17 - l) / 2\n"), "{text}");
+}
+
+#[test]
+fn what_is_too_long_for_python_is_an_error() {
+    let deep = format!("let y = {}1.0{};", "exp(".repeat(250), ")".repeat(250));
+    let long = format!("let y = 1.0{};", " + 1.0".repeat(1500));
+    let also = format!("if 1 < 2{} {{ }}", " + 1".repeat(1500));
+    for body in [deep, long, also] {
+        let src = tiny_with("", &body);
+        let error = &frugl_front::torch(&src, "tiny.frugl").err().unwrap()[0];
+        assert_eq!(
+            error.message,
+            "this is too long for Python, split it with `let`"
+        );
+        assert!(src[error.span.lo as usize..].starts_with(&body[..5]));
     }
 }
 
@@ -177,7 +255,7 @@ fn too_many_loops_are_an_error() {
     assert!(src[errors[0].span.lo as usize..].starts_with("for l20 "));
     assert_eq!(
         errors[0].message,
-        "Python takes at most 20 loops in each other, move this one to a function"
+        "Python takes at most 20 loops in each other, move this block to a function"
     );
 }
 
@@ -205,50 +283,6 @@ fn a_constant_does_not_change_with_a_parameter_of_a_name_that_it_reads() {
     ] {
         assert!(text.contains(line), "{line}{text}");
     }
-}
-
-/// frugl checks only the names in a loop that never runs.
-#[test]
-fn a_mistake_in_a_loop_that_never_runs_names_its_place() {
-    for (wrong, message) in [
-        ("sqrt()", "`sqrt` takes 1 argument, got 0"),
-        ("max()", "`max` takes at least 1 argument, got 0"),
-        ("where(y > 0.0)", "`where` takes 3 arguments, got 1"),
-        ("reshape()", "`reshape` takes at least 1 argument, got 0"),
-        ("dropout(y)", "`dropout` takes 2 arguments, got 1"),
-        ("tokens(\"x\")", "`tokens` cannot be called in a function"),
-        ("side(y)", "`side` takes 2 arguments, got 1"),
-        ("side(y, m)", "`n` of `side` has the type `int`"),
-        ("sum(y, 1, dim = 2)", "`sum` has no argument named `dim`"),
-        ("sum(3)", "`sum` needs a tensor, got a number"),
-        ("3.T", "this needs a tensor, got a number"),
-        ("m.nosuch", "model `GPT2` has no param `nosuch`"),
-        ("y.nosuch", "a tensor has no `.nosuch`, only `.T`"),
-        ("m + 1.0", "this needs a tensor, got a model"),
-        ("\"str\"", "a string can only name a file"),
-    ] {
-        // The place is the whole call.
-        let src = tiny_with(
-            "fn side(x: f32[B, T, C], n: int) { return x / n; }",
-            &format!("  var y = m.wte[idx];\n  for l in 0..0 {{ let bad = {wrong}; }}"),
-        );
-        let errors = frugl_front::torch(&src, "tiny.frugl").err().expect(wrong);
-        let at = errors[0].span;
-        assert_eq!(errors[0].message, message, "{wrong}");
-        assert!(
-            wrong.contains(&src[at.lo as usize..at.hi as usize]),
-            "{wrong}"
-        );
-    }
-    let src = tiny_with("", "  for l in 0..0 { C = 3; }");
-    let errors = frugl_front::torch(&src, "tiny.frugl").err().unwrap();
-    assert_eq!(
-        errors[0].message,
-        "`C` is a constant, write `var C = ...;` to change it"
-    );
-    // Nor does it follow the calls there.
-    let twice = "fn again(x: f32) { for l in 0..0 { let y = again(x); } return x; }";
-    written(&tiny_with(twice, "  for l in 0..0 { let y = again(0.5); }"));
 }
 
 /// Two models of a program can have params of the same name.
