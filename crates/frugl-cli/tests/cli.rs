@@ -1791,14 +1791,27 @@ fn two_gpus_train_or_the_run_says_why_not() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
+    // Two rounds of batches in a step.
+    let rounds = dir.join("tiny.frugl");
+    let program = std::fs::read_to_string(tiny).unwrap();
+    let program = program.replace("  steps     200;", "  steps 200;\n  accumulate 2;");
+    assert!(program.contains("accumulate 2"));
+    std::fs::write(&rounds, program).unwrap();
+    for data in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(Path::new(tiny).with_file_name(data), dir.join(data)).unwrap();
+    }
     // Whether the run worked and all that it printed. A run on one GPU has
     // little more than the smallest budget, which is no whole number of pages.
     let train = |devices: &str, cache: &Path, fake: &str| {
-        let budget = if devices == "1" { "609KiB" } else { "64MiB" };
+        let given = match devices {
+            "1" => vec![tiny, "--budget", "609KiB"],
+            _ => vec![rounds.to_str().unwrap()],
+        };
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", tiny, "--steps", "4", "--sample", "0"])
-            .args(["--backend", "cuda", "--budget", budget])
-            .args(["--devices", devices])
+            .arg("train")
+            .args(given)
+            .args(["--steps", "4", "--sample", "0"])
+            .args(["--backend", "cuda", "--devices", devices])
             .env("PATH", path_with(&bin))
             .env("LD_LIBRARY_PATH", &dir)
             .env("HOME", &dir)
@@ -1814,8 +1827,8 @@ fn two_gpus_train_or_the_run_says_why_not() {
     assert!(one, "{text}");
     // All that it took of the GPU is in its budget, but for the header of the
     // arena and what aligns it.
-    let took = text.split(" on the wrong GPU, ").nth(1);
-    let took = took.and_then(|t| t.split(' ').next()?.parse::<u64>().ok());
+    let took = text.split(" bytes on GPU 0").next();
+    let took = took.and_then(|t| t.rsplit(' ').next()?.parse::<u64>().ok());
     assert!(took.is_some_and(|n| n <= (609 << 10) + 256), "{text}");
     assert!(
         text.contains(" and 0 kernels, 0 calls on the wrong GPU"),
@@ -1831,9 +1844,14 @@ fn two_gpus_train_or_the_run_says_why_not() {
             1,
             "{text}"
         );
-        let line = text.lines().find(|l| l.starts_with("driver: ")).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("driver: ") && l.contains(" kernels, "))
+            .unwrap();
         let count = |i: usize| line.split(' ').nth(i).unwrap().parse::<u32>().unwrap();
         assert!(count(1) > 0 && count(1) == count(3), "{line}");
+        assert_eq!(count(11), 0, "{line}");
+        assert!(count(14) > 0, "{line}");
         assert_eq!(count(5), 0, "{line}");
     }
     for (devices, fake, said) in [
