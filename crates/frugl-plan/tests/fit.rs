@@ -521,7 +521,8 @@ fn no_change_for_cuda_makes_a_plan_larger() {
 }
 
 /// Computing scores again in a few layers does not hide the plans that
-/// compute every op of the others again and keep the scores of the rest.
+/// compute every op of the others again and keep the scores of the rest. The
+/// scores of a single head are whole wherever they are computed.
 #[test]
 fn plans_that_keep_the_scores_of_a_layer_are_tried() {
     let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
@@ -530,13 +531,14 @@ fn plans_that_keep_the_scores_of_a_layer_are_tried() {
         ("const T = 16;", "const T = 2048;"),
         ("const maxT = 16;", "const maxT = 2048;"),
         ("const C = 32;", "const C = 256;"),
+        ("const NH = 4;", "const NH = 1;"),
         ("const L = 2; ", "const L = 4; "),
     ] {
         assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
     let g = step(&src);
-    let f = fit_for(&g, Some(366_171_072), Allow::default(), Target::Cuda).unwrap();
+    let f = fit_for(&g, Some(208_030_976), Allow::default(), Target::Cuda).unwrap();
     assert!(!f.recompute.all.is_empty());
     assert!(f.recompute.scores.is_empty(), "{}", f.recompute);
 }
