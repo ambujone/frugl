@@ -408,5 +408,56 @@ fn an_older_model_behind_a_link_is_put_aside() {
     assert!(dir.join("a.ck").is_symlink() && !dir.join("a-2.ck").exists());
     assert!(!dir.join("disk/m.ck.tmp-12").exists());
     assert!(status(&dir, "a.ck").contains("\ngo on from step "));
+
+    // The folder behind the link went away and something is in its place. The
+    // run keeps its only copy until the model can go there again.
+    let (mut child, _lines) = start(&dir, &args, "   1  ");
+    std::fs::remove_dir_all(dir.join("disk")).unwrap();
+    std::fs::write(dir.join("disk"), "").unwrap();
+    send(&child, SIGTERM);
+    let err = BufReader::new(child.stderr.take().unwrap());
+    let waits = |l: &std::io::Result<String>| l.as_ref().unwrap().contains("only in memory now");
+    assert!(err.lines().any(|l| waits(&l)));
+    std::fs::remove_file(dir.join("disk")).unwrap();
+    assert!(child.wait().unwrap().success());
+    good(&dir, &train("tiny.frugl", "1", &["--load", "a.ck"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The folder of a run went away and something else is in its place, as when
+/// a disk is full. The run keeps the model until it can be saved.
+#[test]
+fn a_model_without_a_place_waits_for_one() {
+    let dir = folder("place");
+    let out = dir.join("out");
+    let long = train("tiny.frugl", "1000000", &["--save", "out/a.ck"]);
+    let same = |step: u64| {
+        let step = step.to_string();
+        good(&dir, &train("tiny.frugl", &step, &["--save", "whole.ck"]));
+        std::fs::read(dir.join("whole.ck")).unwrap() == std::fs::read(out.join("a.ck")).unwrap()
+    };
+    for blocked in [false, true] {
+        let (mut child, mut lines) = start(&dir, &long, "   1  ");
+        std::fs::remove_dir_all(&out).unwrap();
+        if blocked {
+            std::fs::write(&out, "").unwrap();
+        }
+        send(&child, SIGTERM);
+        if blocked {
+            let mut err = BufReader::new(child.stderr.take().unwrap());
+            let mut line = String::new();
+            while !line.contains("only in memory now") {
+                line.clear();
+                assert!(err.read_line(&mut line).unwrap() > 0);
+            }
+            assert!(line.starts_with("warning: out/a.ck: "), "{line}");
+            std::fs::remove_file(&out).unwrap();
+            drop(err);
+        }
+        let mut rest = String::new();
+        lines.read_to_string(&mut rest).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(same(number(&rest, "saved step ")));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
