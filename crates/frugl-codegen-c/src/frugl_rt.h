@@ -1440,15 +1440,17 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
 }
 
 #if defined(FRUGL_F8)
-/* Eight codes of q8 as floats. */
-static inline frugl_f8 frugl_q8_floats(const int8_t *q)
+/* Eight ints in an AVX2 register, for the codes of q8 and q4. */
+typedef int32_t frugl_i8 __attribute__((vector_size(32)));
+
+/* Eight bytes as signed ints. */
+static inline frugl_i8 frugl_i8_bytes(const uint8_t *q)
 {
-    typedef int32_t ints __attribute__((vector_size(32)));
 #if defined(__clang__)
     typedef int8_t codes __attribute__((vector_size(8)));
     codes c;
     memcpy(&c, q, sizeof c);
-    return __builtin_convertvector(__builtin_convertvector(c, ints), frugl_f8);
+    return __builtin_convertvector(c, frugl_i8);
 #else
     /* GCC 13 compiles that to a shift for each code. This is one
      * instruction, which the function of immintrin.h stands for too. */
@@ -1457,8 +1459,14 @@ static inline frugl_f8 frugl_q8_floats(const int8_t *q)
     long long low;
     memcpy(&low, q, sizeof low);
     halves c = {low, 0};
-    return __builtin_convertvector((ints)__builtin_ia32_pmovsxbd256((codes)c), frugl_f8);
+    return (frugl_i8)__builtin_ia32_pmovsxbd256((codes)c);
 #endif
+}
+
+/* Eight codes of q8 as floats. */
+static inline frugl_f8 frugl_q8_floats(const int8_t *q)
+{
+    return __builtin_convertvector(frugl_i8_bytes((const uint8_t *)q), frugl_f8);
 }
 #endif
 
@@ -1480,24 +1488,27 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
     if (sa == 1 && sb == 1) {
         const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
 #if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
-        /* The blocks of q8 as below, with the partial sums in two
-         * registers: the same products and sums in the same order, so the
-         * same bits. GCC 13 kept them in memory. */
-        if (!g->q4) {
-            const int8_t *q = (const int8_t *)g->bq + b0;
-            frugl_f8 lo = frugl_f8_zero(), hi = frugl_f8_zero();
-            for (; l + 32 <= g->k; l += 32, a += 32, q += 32) {
-                float scale = frugl_bf16_load(*s++);
-                frugl_f8 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
-                frugl_f8 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
-                frugl_f8 p0 = frugl_f8_load(a) * w0 + frugl_f8_load(a + 16) * w2;
-                frugl_f8 p1 = frugl_f8_load(a + 8) * w1 + frugl_f8_load(a + 24) * w3;
-                lo = lo + p0 * scale;
-                hi = hi + p1 * scale;
+        /* The blocks as below, with the partial sums in two registers:
+         * the same products and sums in the same order, so the same bits.
+         * GCC 13 kept them in memory. */
+        const uint8_t *q = g->bq + (g->q4 ? b0 / 2 : b0);
+        frugl_f8 lo = frugl_f8_zero(), hi = frugl_f8_zero();
+        for (; l + 32 <= g->k; l += 32, a += 32, q += g->q4 ? 16 : 32) {
+            float scale = frugl_bf16_load(*s++);
+            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
+            if (g->q4) {
+                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
+                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
+            } else {
+                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
             }
-            frugl_f8_store(acc, lo);
-            frugl_f8_store(acc + 8, hi);
+            lo = lo + (frugl_f8_load(a) * __builtin_convertvector(c0, frugl_f8) +
+                       frugl_f8_load(a + 16) * __builtin_convertvector(c2, frugl_f8)) * scale;
+            hi = hi + (frugl_f8_load(a + 8) * __builtin_convertvector(c1, frugl_f8) +
+                       frugl_f8_load(a + 24) * __builtin_convertvector(c3, frugl_f8)) * scale;
         }
+        frugl_f8_store(acc, lo);
+        frugl_f8_store(acc + 8, hi);
 #endif
         for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK, a += FRUGL_QBLOCK) {
             float p[H], scale = frugl_bf16_load(*s++);
