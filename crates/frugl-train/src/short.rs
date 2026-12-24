@@ -61,7 +61,7 @@ impl Trainer {
     /// The groups depend only on the program and its data. So a run that
     /// resumes draws the batches that one long run draws. Compiling a step
     /// takes time, so a length gets one only if it saves more in a run of
-    /// `steps` steps. A batch runs in the shortest step that holds it.
+    /// `steps` steps, which count those before a resume. A batch runs in the shortest step that holds it.
     ///
     /// A step computes the logits only where the loss counts, if that is
     /// fewer (see [`replies`]): each step for short rows, and another step

@@ -268,7 +268,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if let Some(d) = fit.describe() {
         println!("{d}");
     }
-    let lengths = t.add_short_steps(m, &fit, steps)?;
+    // Those of one long run, as BLAS and a GPU round each length differently.
+    let done = o.load.and_then(frugl_train::saved_step).unwrap_or(0);
+    let lengths = t.add_short_steps(m, &fit, done + steps)?;
     if let [short @ .., t] = &lengths[..]
         && !short.is_empty()
     {

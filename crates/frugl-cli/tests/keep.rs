@@ -293,6 +293,48 @@ fn saves_on_the_way_change_nothing() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A few steps do not pay for compiling a step for short lines and more do.
+/// The end of a run is part of the whole, so it takes the same steps.
+#[test]
+fn a_run_that_goes_on_takes_the_steps_of_the_whole() {
+    if !have_cc() {
+        return;
+    }
+    let dir = folder("whole");
+    let program = "const V = 64; const B = 64; const T = 64; const C = 512;
+model M {
+  param wte:  f32[V, C] = normal(0.5);
+  param up:   f32[C, C] = normal(0.05);
+  param head: f32[V, C] = normal(0.05);
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train wide {
+  model     M;
+  data      train = lines(\"lines.txt\", B, T, answer_after = \" > \");
+  loss      mean(cross_entropy(tanh(model.wte[batch.idx] @ model.up.T) @ model.head.T, batch.tgt));
+  optimizer SGD(lr = 0.1);
+}
+";
+    std::fs::write(dir.join("wide.frugl"), program).unwrap();
+    let line = |i: usize| match i % 8 {
+        0 => format!("{} > x\n", "ab".repeat(25)),
+        n => format!("{} > y\n", "ba".repeat(n)),
+    };
+    let lines: String = (0..128).map(line).collect();
+    std::fs::write(dir.join("lines.txt"), lines).unwrap();
+    let run = |steps, save, more: &[&str]| {
+        let args = ["train", "wide.frugl", "--backend", "c", "--portable-gemm"];
+        let rest = ["--sample", "0", "--steps", steps, "--save", save];
+        good(&dir, &[&args[..], &rest, more].concat()).contains(" and is padded to ")
+    };
+    assert!(!run("4", "few.ck", &[]));
+    assert!(run("10", "whole.ck", &[]) && run("6", "a.ck", &[]));
+    assert!(run("4", "a.ck", &["--load", "a.ck"]));
+    let read = |name| std::fs::read(dir.join(name)).unwrap();
+    assert!(read("a.ck") == read("whole.ck"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `kill -9` at any time, also in the middle of a save, leaves a save that
 /// loads. The command of `frugl status` goes on from it and ends with the
 /// model of a run that nothing ended.
