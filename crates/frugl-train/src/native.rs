@@ -3639,9 +3639,10 @@ impl<'a> Model<'a> {
             {
                 arena.device_copy.set(Some(lib.sym(name, "release")?));
                 if lib.sym::<ReserveFn>(name, "reserve")?(arena.ptr.cast(), arena.bytes) != 0 {
+                    let host: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
                     return Err(format!(
                         "the GPU has no room for the {} the models take",
-                        frugl_plan::fmt_bytes(arena.bytes as u64)
+                        frugl_plan::fmt_bytes(arena.bytes as u64 - host)
                     ));
                 }
             }
