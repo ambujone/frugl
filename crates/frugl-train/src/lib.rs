@@ -21,6 +21,7 @@
 #[cfg(test)]
 extern crate self as frugl_train;
 
+mod adapter;
 mod answers;
 mod chat;
 mod checkpoint;
@@ -56,6 +57,7 @@ mod short;
 mod sys;
 mod tokenizer;
 
+pub use adapter::{Adapter, is_adapter};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,

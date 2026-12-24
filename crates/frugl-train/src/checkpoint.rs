@@ -78,6 +78,7 @@
 //! from one. A safetensors file with only the params that a run trained is
 //! described in `learned.rs`.
 
+use crate::adapter::is_peft;
 use crate::hf::{Block, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{Update, merged};
@@ -325,6 +326,9 @@ pub struct Params {
     /// for params that are not a checkpoint's to resume, which a run finds
     /// again in the file they came from.
     pub(crate) frozen: Option<Vec<Frozen>>,
+    /// The base model that the config of an adapter names, for the config of
+    /// what a run learns from there.
+    pub(crate) base_model: Option<String>,
 }
 
 enum Held {
@@ -358,6 +362,7 @@ impl From<Vec<Saved>> for Params {
             held: vec![Held::Read(params)],
             multimodal: false,
             frozen: None,
+            base_model: None,
         }
     }
 }
@@ -390,6 +395,7 @@ impl Params {
             held: vec![Held::File(st, params)],
             multimodal: false,
             frozen: None,
+            base_model: None,
         })
     }
 
@@ -1296,6 +1302,9 @@ impl Trainer {
             let st = SafeTensors::new(file, len).map_err(at)?;
             if let Some(hash) = st.meta(BASE_KEY).map(String::from) {
                 return self.open_learned(st, path, &hash);
+            }
+            if is_peft(&st) && !self.tensors.is_empty() {
+                return self.open_adapter(st, path);
             }
             return self.read_safetensors(st).map_err(at);
         }

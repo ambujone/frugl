@@ -45,9 +45,9 @@ const PLACES: usize = 16;
 const AT_PLACE: usize = 64;
 
 /// What PEFT puts before the name of the module that an update adapts.
-const PEFT_PREFIX: &str = "base_model.model.";
-const PEFT_FILE: &str = "adapter_model.safetensors";
-const PEFT_CONFIG: &str = "adapter_config.json";
+pub(crate) const PEFT_PREFIX: &str = "base_model.model.";
+pub(crate) const PEFT_FILE: &str = "adapter_model.safetensors";
+pub(crate) const PEFT_CONFIG: &str = "adapter_config.json";
 
 /// What a run saves to a learned file, as [`Trainer::learned`] finds it
 /// before the run.
@@ -138,6 +138,7 @@ impl Trainer {
         }
         let params = self.not_in(from.as_deref());
         let multimodal = from.as_ref().is_some_and(|f| f.multimodal);
+        let base_model = from.as_ref().and_then(|f| f.base_model.clone());
         let base = match from {
             Some(from) if params.len() < self.fwd.params.len() => {
                 Some(self.base_hash(from, |p| params.iter().any(|q| q == p))?)
@@ -145,7 +146,7 @@ impl Trainer {
             _ => None,
         };
         let config = match path.file_name().is_some_and(|f| f == PEFT_FILE) {
-            true => Some(self.peft_config(&params, multimodal).ok_or_else(|| {
+            true => Some(self.peft_config(&params, multimodal, base_model).ok_or_else(|| {
                 format!(
                     "{shown}: PEFT reads a file of this name as a LoRA adapter, but the program \
                      does not train only LoRA of one rank and scale on weights that `from` \
@@ -240,7 +241,7 @@ impl Trainer {
     /// that the program names with `from`, and otherwise those of
     /// [`Trainer::file_tensors`]. `multimodal` gives PEFT's names for the
     /// model that has this one as its text model.
-    fn learned_tensors(&self, multimodal: bool) -> Vec<(Vec<String>, Vec<usize>)> {
+    pub(crate) fn learned_tensors(&self, multimodal: bool) -> Vec<(Vec<String>, Vec<usize>)> {
         let updates = updates(&self.fwd).unwrap_or_default();
         (self.fwd.params.iter().enumerate())
             .map(|(k, p)| {
@@ -299,8 +300,14 @@ impl Trainer {
     }
 
     /// The `adapter_config.json` of a file that holds `params`, if they are
-    /// all LoRA params under PEFT's names and share a rank and a scale.
-    fn peft_config(&self, params: &[String], multimodal: bool) -> Option<String> {
+    /// all LoRA params under PEFT's names and share a rank and a scale. A run
+    /// that started from an adapter knows the name of its `base` model.
+    fn peft_config(
+        &self,
+        params: &[String],
+        multimodal: bool,
+        base: Option<String>,
+    ) -> Option<String> {
         let tensors = self.learned_tensors(multimodal);
         let peft = |(p, t): (&frugl_ir::ParamInfo, &(Vec<String>, Vec<usize>))| {
             !params.contains(&p.name) || t.0.iter().all(|n| n.starts_with(PEFT_PREFIX))
@@ -336,6 +343,7 @@ impl Trainer {
                 format!("[{}]", names.join(", "))
             }
         };
+        let base = base.map_or("null".into(), |b| quote(&b));
         // PEFT's name for a weight that is stored as [in, out].
         let turned = match first.turned {
             true => "  \"fan_in_fan_out\": true,\n",
@@ -344,7 +352,7 @@ impl Trainer {
         // PEFT multiplies the update by lora_alpha / r.
         Some(format!(
             "{{\n  \"peft_type\": \"LORA\",\n  \"task_type\": \"CAUSAL_LM\",\n  \
-             \"base_model_name_or_path\": null,\n  \"r\": {r},\n  \"lora_alpha\": {},\n  \
+             \"base_model_name_or_path\": {base},\n  \"r\": {r},\n  \"lora_alpha\": {},\n  \
              \"lora_dropout\": 0.0,\n  \"bias\": \"none\",\n  \"inference_mode\": true,\n{turned}  \
              \"target_modules\": {targets}\n}}\n",
             scale * r as f64
