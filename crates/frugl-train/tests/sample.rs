@@ -978,7 +978,7 @@ fn metal_short_prefill() {
     assert!(differ, "the short prefill read no prompt");
 }
 
-/// The C backend has the short prefill too, so a prompt of 17 new tokens is
+/// The C backend has the short prefill too, so a prompt of 22 new tokens is
 /// read in it and not one token at a time.
 #[test]
 fn c_short_prefill() {
@@ -1002,11 +1002,11 @@ fn c_short_prefill() {
         Ok(vec![1.0; 100])
     };
     let mut c = t.context(Device::Cpu);
-    c.append(&[1; 17]);
+    c.append(&[1; 22]);
     let draw = frugl_train::Draw::new(0.0, 1);
     c.generate(&mut logits, true, &draw, &[], &mut Rng(0), &mut |_, _| true)
         .unwrap();
-    assert_eq!(widths, [17]);
+    assert_eq!(widths, [22]);
 }
 
 /// On Metal, sampling at temperature 0 queues the step of the next token
