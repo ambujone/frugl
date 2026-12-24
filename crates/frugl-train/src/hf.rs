@@ -536,6 +536,17 @@ fn count_of(name: &str, v: &Json) -> Result<u64, String> {
     Ok(n)
 }
 
+/// Whether [`hf_program`] has a program for the architecture of `config`.
+pub fn hf_knows(config: &[u8]) -> bool {
+    let j = Json::parse(config).ok();
+    let names = j.as_ref().and_then(|j| j.get("architectures"));
+    let Some(Json::Arr(names)) = names else {
+        return false;
+    };
+    let known = |n: &Json| Arch::ALL.iter().any(|a| Some(a.0) == n.as_str());
+    names.iter().any(known)
+}
+
 fn read(j: &Json) -> Result<Config, String> {
     if !matches!(j, Json::Obj(_)) {
         return Err("a config.json holds a JSON object".into());

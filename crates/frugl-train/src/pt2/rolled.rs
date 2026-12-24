@@ -24,7 +24,32 @@ struct Stack {
     /// The name of their tensors with `{}` for the layer.
     name: String,
     shape: Vec<usize>,
-    count: usize,
+    trains: bool,
+    /// The layers that it holds, in order.
+    held: Vec<usize>,
+}
+
+impl Stack {
+    /// The name that the program gives after `from`. A list in the braces has
+    /// the layers if they do not count from 0.
+    fn from(&self) -> String {
+        if self.held.iter().enumerate().all(|(i, &k)| i == k) {
+            return self.name.clone();
+        }
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        for &k in &self.held {
+            match runs.last_mut().filter(|r| r.end == k) {
+                Some(r) => r.end += 1,
+                None => runs.push(k..k + 1),
+            }
+        }
+        let runs: Vec<_> = runs
+            .iter()
+            .map(|r| format!("{}..{}", r.start, r.end))
+            .collect();
+        self.name
+            .replacen("{}", &format!("{{{}}}", runs.join(",")), 1)
+    }
 }
 
 struct Printer<'g> {
@@ -41,6 +66,8 @@ struct Printer<'g> {
     /// Lines that are written where they are read.
     inlined: HashMap<usize, (u8, String)>,
     out: String,
+    /// How many layers the longest loop has.
+    count: Option<usize>,
 }
 
 /// The longest expression that is written where it is read.
@@ -184,41 +211,41 @@ impl Printer<'_> {
         (layers && !lost && !gone(self.g.out)).then_some(l)
     }
 
-    /// The stack that holds the params `all` of the passes of a loop: its
-    /// name, how many there are and the hole in the name.
-    fn layers(&self, all: &[usize]) -> Option<(String, usize, usize)> {
+    /// The stack that holds the params `all` of the passes of a loop. They
+    /// are the same number of places apart in it.
+    fn layers(&self, all: &[usize]) -> Option<Stack> {
         let name = |n: usize| self.g.params.get(n).map(|p| &*p.name);
         let (first, second) = (name(all[0])?, name(all[1])?);
         let mut parts = first.split('.').zip(second.split('.'));
         let hole = parts.position(|(a, b)| a != b)?;
-        let (stack, from) = holed(first, hole)?;
-        let step = holed(second, hole)?.1.checked_sub(from)?;
-        for (k, &n) in all.iter().enumerate() {
-            if holed(name(n)?, hole)? != (stack.clone(), from + k * step) {
-                return None;
-            }
-        }
-        // `{}` counts from 0 without gaps.
+        let (stack, _) = holed(first, hole)?;
         let (shape, trains) = (&self.g.params[all[0]].shape, self.g.params[all[0]].trains);
-        let mut held = HashSet::new();
+        let mut held = Vec::new();
         for (n, p) in self.g.params.iter().enumerate() {
             if let Some((s, k)) = holed(&p.name, hole)
-                && s == stack
+                && (&s, &p.shape, p.trains) == (&stack, shape, trains)
             {
                 let other = self.stacked.get(&n);
-                if &p.shape != shape
-                    || p.trains != trains
-                    || other.is_some_and(|o| self.stacks[o.0].name != stack)
-                {
+                if other.is_some_and(|o| self.stacks[o.0].name != stack) {
                     return None;
                 }
-                held.insert(k);
+                held.push(k);
             }
         }
-        let count = held.len();
-        (0..count)
-            .all(|k| held.contains(&k))
-            .then_some((stack, count, hole))
+        held.sort();
+        let place = |&n: &usize| {
+            held.binary_search(&holed(name(n)?, hole).filter(|h| h.0 == stack)?.1)
+                .ok()
+        };
+        let places: Vec<_> = all.iter().map(place).collect::<Option<_>>()?;
+        let step = places[1].checked_sub(places[0])?;
+        let even = places.windows(2).all(|w| w[1] == w[0] + step);
+        even.then(|| Stack {
+            name: stack,
+            shape: shape.clone(),
+            trains,
+            held,
+        })
     }
 
     /// Makes the stacks that the loop `l` reads.
@@ -232,19 +259,17 @@ impl Printer<'_> {
                 if a == b || self.stacked.contains_key(&a) {
                     continue;
                 }
-                let (name, count, hole) = self.layers(&[a, b]).expect("checked in `checked`");
+                let stack = self.layers(&[a, b]).expect("checked in `checked`");
+                let hole = stack.name.split('.').position(|p| p == "{}").unwrap();
                 for (n, p) in self.g.params.iter().enumerate() {
                     if let Some((s, k)) = holed(&p.name, hole)
-                        && s == name
+                        && (&s, &p.shape, p.trains) == (&stack.name, &stack.shape, stack.trains)
                     {
-                        self.stacked.insert(n, (self.stacks.len(), k));
+                        let place = stack.held.binary_search(&k).unwrap();
+                        self.stacked.insert(n, (self.stacks.len(), place));
                     }
                 }
-                self.stacks.push(Stack {
-                    name,
-                    shape: self.g.params[a].shape.clone(),
-                    count,
-                });
+                self.stacks.push(stack);
             }
         }
     }
@@ -365,13 +390,31 @@ impl Printer<'_> {
         let mut parts = line.module.split('.').rev();
         let module = parts.find(|p| p.parse::<usize>().is_err()).unwrap_or("");
         let wish = match (module, &*line.variable) {
-            (m, _) if ends && !m.is_empty() => m,
-            (_, "") => &line.op,
+            (m, _) if ends && !["", "self", "layer", "model"].contains(&m) => m,
+            (_, "") => match &*line.op {
+                "scaled_dot_product_attention" => "attended",
+                "index" => "seen",
+                "linalg_vector_norm" => "length",
+                "relu" | "gelu" | "silu" | "sigmoid" | "tanh" => "active",
+                "where" => "chosen",
+                "mean" => "average",
+                "add" | "sub" | "mul" | "div" | "sum" | "max" | "min" => "y",
+                "matmul" | "einsum" => "product",
+                "permute" | "transpose" | "view" | "reshape" => "turned",
+                op => op,
+            },
             (_, v) => v,
         };
-        let shape: Vec<_> = line.shape.iter().map(usize::to_string).collect();
+        // Its param has the longer name if several modules have this one.
+        let mut weights = text.split("m.").skip(1).map(|t| {
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            t.split(|c| !word(c)).next().unwrap_or("")
+        });
+        let ends_so = |w: &&str| w.ends_with(&format!("_{wish}")) && w.len() < 30;
+        let wish = weights.find(ends_so).unwrap_or(wish);
+        let shape = self.g.sizes.list(&line.shape);
         let name = self.fresh(wish);
-        self.out += &format!("let {name} = {text};  // [{}]\n", shape.join(", "));
+        self.out += &format!("let {name} = {text};  // [{shape}]\n");
         self.names.insert(i, name);
     }
 
@@ -417,13 +460,21 @@ impl Printer<'_> {
                     Some((_, t)) => t.clone(),
                     None => self.names[&from].clone(),
                 };
-                let first = k == 0 && at == 0;
+                // A line below may read an input `x`.
+                let free = g.inputs.iter().all(|i| i.name != "x");
+                let first = k == 0 && at == 0 && free;
                 let name = if first { "x".into() } else { self.fresh("x") };
                 self.out += &format!("var {name} = {start};\n");
                 vars.push(name);
             }
             self.vars = vars;
-            self.out += &format!("for l in 0..{} {{\n", l.count);
+            let count = if Some(l.count) == self.count {
+                "L".into()
+            } else {
+                l.count.to_string()
+            };
+            self.out += &format!("for l in 0..{count} {{\n");
+            let before = self.taken.clone();
             let end = l.start + l.size;
             match l.carried[..] {
                 // The last line can assign the only variable.
@@ -444,6 +495,7 @@ impl Printer<'_> {
                 }
             }
             self.out += "}\n";
+            self.taken = before;
             for (&(made, _), var) in l.carried.iter().zip(&self.vars) {
                 self.names
                     .insert(made + (l.count - 1) * l.size, var.clone());
@@ -464,7 +516,8 @@ fn is_taken(name: &str) -> bool {
 
 /// Names for the params: the end of the name in the model, as long as it has
 /// to be to tell them apart.
-fn param_names(names: &[&str]) -> Vec<String> {
+fn param_names(names: &[&str], columns: &[String]) -> Vec<String> {
+    let is_taken = |name: &str| is_taken(name) || columns.iter().any(|c| c == name);
     let parts = |name: &str| -> Vec<String> {
         let all = name.split('.').filter(|p| *p != "{}" && !p.is_empty());
         let mut all: Vec<_> = all.map(String::from).collect();
@@ -502,7 +555,13 @@ fn param_names(names: &[&str]) -> Vec<String> {
 
 /// The program for `g`, the graph in the file `from`, with its weights in the
 /// file `weights`.
-pub fn program(g: &Graph, from: &str, weights: &str) -> String {
+pub fn program(
+    g: &Graph,
+    task: Task,
+    from: &str,
+    weights: &str,
+    sizes: Option<[usize; 2]>,
+) -> String {
     let mut p = Printer {
         g,
         loops: Vec::new(),
@@ -511,71 +570,126 @@ pub fn program(g: &Graph, from: &str, weights: &str) -> String {
         params: Vec::new(),
         names: HashMap::new(),
         vars: Vec::new(),
-        taken: ["m", "idx", "l", "x", "Model", "B", "T", "V", "forward"]
+        taken: ["m", "l", "x", "Model", "B", "T", "C", "L", "V", "forward"]
             .map(String::from)
             .into(),
         inlined: HashMap::new(),
         out: String::new(),
+        count: None,
     };
+    p.taken.extend(g.inputs.iter().map(|i| i.name.clone()));
     p.taken.extend(frugl_front::RESERVED.map(String::from));
     p.find(0..g.lines.len(), &kinds(g));
+    p.count = p
+        .loops
+        .iter()
+        .max_by_key(|l| l.size * l.count)
+        .map(|l| l.count);
     let mut names: Vec<_> = p.stacks.iter().map(|s| &*s.name).collect();
     names.extend(g.params.iter().map(|p| &*p.name));
     // A param in a stack has no name of its own.
     for &n in p.stacked.keys() {
         names[p.stacks.len() + n] = "";
     }
-    p.params = param_names(&names);
+    // The columns of a batch are inputs of the same graph as the params.
+    let mut columns = Vec::from(["label", "y"].map(String::from));
+    for i in &g.inputs {
+        columns.extend([i.name.clone(), format!("{}_2", i.name)]);
+    }
+    p.params = param_names(&names, &columns);
     p.body();
 
-    let [b, t] = g.batch;
-    let vocab = g.lines[g.out].shape[2];
     let values: usize = (g.params.iter().filter(|p| p.table.is_none()))
         .map(|p| p.shape.iter().product::<usize>())
         .sum();
     let notes: String = (g.notes.iter().map(|n| format!("//\n// {n}\n"))).collect();
+    let shape = &g.lines[g.out].shape;
+    let first = &g.inputs[0].shape;
+    // Tokens have a batch, a context and a vocabulary.
+    let context = match first[..] {
+        [_, t] if task == Task::Tokens => Some(t),
+        _ => g.sizes.context,
+    };
+    let [b, t] = sizes.unwrap_or([first[0], context.unwrap_or(0)]);
     let mut out = format!(
         "// The model of `{from}`, written by `frugl new` from what torch.export\n\
          // saved: {} params. Each names its tensor in the model with `from`. A name\n\
          // with `{{}}` stands for one tensor per layer. The shapes are those of the\n\
-         // tokens that the model was exported with.\n\
-         //\n\
-         // To train it write tokens to train.bin and val.bin with `frugl encode`.\n{notes}\
-         const B = {b};  const T = {t};\n\
-         const V = {vocab};\n\nmodel Model {{\n",
-        crate::hf::grouped(values as u64)
+         // tensors that the model was exported with.\n\
+         //\n{}{notes}const B = {b};",
+        crate::hf::grouped(values as u64),
+        task.data()
     );
+    if context.is_some() {
+        out += &format!("  const T = {t};");
+    }
+    let vocab = (task == Task::Tokens).then(|| shape[shape.len() - 1]);
+    if let Some(v) = vocab {
+        out += &format!("\nconst V = {v};");
+    }
+    if let Some(c) = g.sizes.wide {
+        out += &format!("\nconst C = {c};  // the numbers in a vector between the layers");
+    }
+    if let Some(n) = p.count {
+        out += &format!("\nconst L = {n};  // layers");
+    }
+    out += "\n\nmodel Model {\n";
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     for (n, param) in g.params.iter().enumerate() {
         let (name, tensor, shape) = match p.stacked.get(&n) {
             Some(&(s, _)) if !seen.insert(s) => continue,
             Some(&(s, _)) => {
-                let s = (&p.params[s], &p.stacks[s]);
-                (s.0, &s.1.name, [&[s.1.count], &s.1.shape[..]].concat())
+                let (name, s) = (&p.params[s], &p.stacks[s]);
+                let count = s.held.len();
+                let count = if Some(count) == p.count {
+                    "L".into()
+                } else {
+                    count.to_string()
+                };
+                let mut shape = s.shape.iter().map(|&n| g.sizes.text(n)).collect::<Vec<_>>();
+                shape.insert(0, count);
+                (name, s.from(), shape.join(", "))
             }
             None => (
                 &p.params[p.stacks.len() + n],
-                &param.name,
-                param.shape.clone(),
+                param.name.clone(),
+                g.sizes.list(&param.shape),
             ),
         };
-        let shape: Vec<_> = shape.iter().map(usize::to_string).collect();
         rows.push([
             format!("{name}:"),
-            format!("f32[{}]", shape.join(", ")),
-            crate::json::quote(tensor),
+            if shape.is_empty() {
+                "f32".into()
+            } else {
+                format!("f32[{shape}]")
+            },
+            crate::json::quote(&tensor),
         ]);
     }
     let wide = |k: usize| rows.iter().map(|r| r[k].len()).max().unwrap_or(0);
     let (a, b) = (wide(0), wide(1));
     for [name, shape, tensor] in &rows {
+        if tensor == "\"table_0\"" {
+            out += "  // Numbers that the model computes once, such as distances and masks.\n";
+        }
         out += &format!("  param {name:a$} {shape:b$} = zeros from {tensor};\n");
     }
     out += "}\n";
     out.extend(g.functions.iter().copied());
+    let named = |i: &Input| format!("{}: {}", i.name, typed(g, i, context.is_some()));
+    let inputs: Vec<_> = g.inputs.iter().map(named).collect();
+    let mut sizes: Vec<_> = shape.iter().map(|&n| g.sizes.text(n)).collect();
+    if let (Some(_), [b, t, v]) = (vocab, &mut sizes[..]) {
+        (*b, *t, *v) = ("B".into(), "T".into(), "V".into());
+    }
+    let result = match sizes.is_empty() {
+        true => "f32".into(),
+        false => format!("f32[{}]", sizes.join(", ")),
+    };
     out += &format!(
-        "\nfn forward(m: Model, idx: i32[B, T]) -> f32[B, T, V] {{\n{}}}\n",
+        "\nfn forward(m: Model, {}) -> {result} {{\n{}}}\n",
+        inputs.join(", "),
         p.out
     );
     // Without a param that trains there is nothing to train.
@@ -593,7 +707,7 @@ pub fn program(g: &Graph, from: &str, weights: &str) -> String {
             names.push(name.clone());
         }
     }
-    let train = crate::hf::train_block("Model", weights, None, crate::Tune::Text, false);
+    let train = task.train(g, weights, &|i| typed(g, i, context.is_some()));
     let freeze = format!(
         "  freeze    {};\n  store     f32 for frozen;\n  steps ",
         names.join(", ")
@@ -603,6 +717,16 @@ pub fn program(g: &Graph, from: &str, weights: &str) -> String {
         false => train.replacen("  steps ", &freeze, 1),
     };
     out
+}
+
+/// The type of an input, whose sizes are `B` and `T` for tokens.
+fn typed(g: &Graph, i: &Input, context: bool) -> String {
+    let mut sizes: Vec<_> = i.shape.iter().map(|&n| g.sizes.text(n)).collect();
+    sizes[0] = "B".into();
+    if context && i.kind == "i32" && sizes.len() == 2 && i.shape == g.inputs[0].shape {
+        sizes[1] = "T".into();
+    }
+    format!("{}[{}]", i.kind, sizes.join(", "))
 }
 
 /// A number for each line that is the same for lines that do the same with

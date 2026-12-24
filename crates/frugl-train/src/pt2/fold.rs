@@ -2,6 +2,8 @@
 //! the params: positions, masks and tables. They are computed here, so that
 //! the program can name them.
 
+use super::Sizes;
+
 /// Row-major values.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Array {
@@ -60,6 +62,28 @@ impl Array {
         self.data.iter().all(|&x| x == v).then_some(v)
     }
 
+    /// The array without what it repeats along an axis, which gets the size 1.
+    pub fn once(&self) -> Array {
+        let mut a = self.clone();
+        for d in 0..a.shape.len() {
+            let row: usize = a.shape[d + 1..].iter().product();
+            let block = row * a.shape[d];
+            if block > row
+                && a.data
+                    .chunks(block)
+                    .all(|b| b.chunks(row).all(|r| r == &b[..row]))
+            {
+                a.data = a
+                    .data
+                    .chunks(block)
+                    .flat_map(|b| b[..row].to_vec())
+                    .collect();
+                a.shape[d] = 1;
+            }
+        }
+        a
+    }
+
     /// Whether the array shows the last axis of `[.., T, T]` its own place
     /// and the ones before it, by a test of its values. Gives the window: how
     /// many places it shows at most.
@@ -95,7 +119,7 @@ impl Array {
     /// An expression for the values if they are one number, count up from 0
     /// or are a geometric series, as the angles of rotary positions are. The
     /// expression has the shape of the values without its axes of size 1.
-    pub fn expression(&self) -> Option<String> {
+    pub fn expression(&self, sizes: &Sizes) -> Option<String> {
         if let Some(v) = self.same() {
             return Some(number(v));
         }
@@ -105,7 +129,7 @@ impl Array {
         let v = &self.data;
         let n = v.len();
         if v.iter().enumerate().all(|(i, &x)| x == i as f64) {
-            return Some(format!("arange({n})"));
+            return Some(format!("arange({})", sizes.text(n)));
         }
         // Up to the rounding of f32, in which PyTorch made them.
         let near = |f: &dyn Fn(f64) -> f64| {
@@ -217,9 +241,9 @@ mod tests {
     #[test]
     fn only_a_series_has_an_expression() {
         let series = Array::new(&[4], |i| 2f64.powi(i[0] as i32));
-        assert!(series.expression().is_some());
+        assert!(series.expression(&Sizes::default()).is_some());
         let mut hole = series.clone();
         hole.data[2] = f64::INFINITY;
-        assert_eq!(hole.expression(), None);
+        assert_eq!(hole.expression(&Sizes::default()), None);
     }
 }
