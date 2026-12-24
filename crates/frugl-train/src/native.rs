@@ -2009,6 +2009,15 @@ impl<'a> Decoder<'a> {
     }
 }
 
+/// Makes `to`, which holds the first `from` bytes of `block`, hold all of
+/// them and take no more memory.
+fn keep(to: &mut Vec<u8>, from: usize, block: &[u8]) {
+    to.truncate(from);
+    to.reserve_exact(block.len() - from);
+    to.extend_from_slice(&block[from..]);
+    to.shrink_to_fit();
+}
+
 impl Predict for Decoder<'_> {
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
         let (m, out) = match feed {
@@ -2123,8 +2132,7 @@ impl Predict for Decoder<'_> {
                         "internal error: slot {slot} does not hold {from} positions of a cache"
                     ));
                 }
-                to.truncate(from * c.bytes);
-                to.extend_from_slice(&block[from * c.bytes..n * c.bytes]);
+                keep(to, from * c.bytes, &block[..n * c.bytes]);
             }
         }
         Ok(())
@@ -4862,6 +4870,19 @@ mod tests {
         assert!(!shares_gemms(Device::Cpu, &found));
         for gpu in [Device::Metal, Device::Cuda, Device::CudaEmulated] {
             assert!(!shares_gemms(gpu, &GemmLib::Accelerate));
+        }
+    }
+
+    /// A copy of a cache takes the bytes that it holds and no more, as it
+    /// grows by a turn and when a shorter turn takes the place of a longer.
+    #[test]
+    fn a_copy_takes_only_the_bytes_that_it_holds() {
+        let block: Vec<u8> = (0..100_000).map(|i| i as u8).collect();
+        let mut copy = Vec::new();
+        for (from, n) in [(0, 60_000), (60_000, 61_000), (50_000, 90_000), (100, 200)] {
+            keep(&mut copy, from, &block[..n]);
+            assert_eq!(copy, block[..n]);
+            assert_eq!(copy.capacity(), n, "from {from}");
         }
     }
 
