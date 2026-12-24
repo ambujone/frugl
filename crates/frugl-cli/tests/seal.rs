@@ -633,6 +633,11 @@ fn the_line_names_the_options_that_change_the_rounding() {
     assert!(small.contains(named), "{small}");
     let hash = |l: &str| l.rsplit(' ').next().unwrap().to_string();
     assert_ne!(hash(&plain), hash(&small));
+    let budget = line(&["--budget", "none"]);
+    assert!(
+        budget.contains(" interp-f32 --budget none sha256 "),
+        "{budget}"
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(["train", &p, "--sealed", &d.rules()])
         .args(["--backend", "interp", "--f32", "--sample", "0"])
