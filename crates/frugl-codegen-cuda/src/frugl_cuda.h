@@ -90,8 +90,9 @@ typedef long ptrdiff_t;
 #define FRUGL_NO_THREADS
 #include "frugl_rt.h"
 
-/* A failed call, and a value too large for a matmul in f16. */
-enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
+/* A failed call, a value too large for a matmul in f16 and a step that
+ * stopped since one on another GPU failed. */
+enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3, FRUGL_ERR_PEER = 4 };
 
 /* Threads per block of the kernels that run one thread per element or per
  * outer iteration. */
@@ -171,11 +172,11 @@ static inline void atomicMax(unsigned *p, unsigned v)
     *p = v > *p ? v : *p;
 }
 
-#define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
+#define FRUGL_LAUNCH_ON(m, stream, f, grid, block, args)                                     \
     do {                                                                                     \
         static void *k_;                                                                     \
         if (k_ || frugl_cuda_kernel(m, #f, &k_))                                             \
-            frugl_cuda_launch(m, k_, (decltype(&f))0, grid, block, FRUGL_ARGS args);         \
+            frugl_cuda_launch(m, stream, k_, (decltype(&f))0, grid, block, FRUGL_ARGS args); \
     } while (0)
 
 #else
@@ -189,10 +190,13 @@ static inline void atomicMax(unsigned *p, unsigned v)
 #define FRUGL_SYNC __syncthreads()
 /* Unrolls the loop after it, so that its arrays can be registers. */
 #define FRUGL_UNROLL_ALL _Pragma("unroll")
-#define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
-    frugl_cuda_launch(m, NULL, f, grid, block, FRUGL_ARGS args)
+#define FRUGL_LAUNCH_ON(m, stream, f, grid, block, args)                                     \
+    frugl_cuda_launch(m, stream, NULL, f, grid, block, FRUGL_ARGS args)
 
 #endif
+
+/* Kernels and GEMMs run in order on the default stream. */
+#define FRUGL_LAUNCH(m, f, grid, block, phases, args) FRUGL_LAUNCH_ON(m, NULL, f, grid, block, args)
 
 #endif
 
@@ -331,7 +335,14 @@ typedef struct {
     int32_t *report;                    /* the row of the last step, on the device */
     cudaEvent_t done[FRUGL_CUDA_AHEAD]; /* reached when a step's row is copied */
 #endif
+    /* How the sums of the gradients go to the other devices of a run on
+     * several, or NULL. */
+    struct frugl_cuda_exchange *x;
 } frugl_cuda_model;
+
+struct frugl_cuda_exchange;
+static int frugl_cuda_gather(frugl_cuda_model *m, int failed);
+static void frugl_cuda_unshare(frugl_cuda_model *m);
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
 
@@ -420,20 +431,20 @@ template <typename T> struct frugl_cuda_arg {
  * equally many arguments share one instance of this function. */
 template <typename... T>
 __attribute__((noinline)) static void
-frugl_cuda_launch(frugl_cuda_model *m, void *k, void (*f)(T...), unsigned grid, unsigned block,
-                  typename frugl_cuda_arg<T>::type... args)
+frugl_cuda_launch(frugl_cuda_model *m, void *stream, void *k, void (*f)(T...), unsigned grid,
+                  unsigned block, typename frugl_cuda_arg<T>::type... args)
 {
     void *at[] = {(void *)&args...};
     if (m->err != FRUGL_OK)
         return;
 #if defined(FRUGL_CUDA_HOST)
-    int e = frugl_cuda_gpu.launch(k, grid, 1, 1, block, 1, 1, 0, NULL, at, NULL);
+    int e = frugl_cuda_gpu.launch(k, grid, 1, 1, block, 1, 1, 0, stream, at, NULL);
     (void)f;
     if (e != 0)
         frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString((cudaError_t)e));
 #else
     (void)k;
-    cudaLaunchKernel(f, dim3(grid), dim3(block), at, 0, NULL);
+    cudaLaunchKernel(f, dim3(grid), dim3(block), at, 0, (cudaStream_t)stream);
 #endif
 }
 #endif
@@ -1304,7 +1315,10 @@ static inline int frugl_cuda_refreshed(frugl_cuda_model *m)
 static inline float frugl_cuda_end(frugl_cuda_model *m, uint8_t *H, size_t loss)
 {
     float v = 0.0f;
-    int status = frugl_cuda_status(m);
+    int status;
+    if (m->x)
+        frugl_cuda_gather(m, m->err != FRUGL_OK);
+    status = frugl_cuda_status(m);
     if (status == FRUGL_OK && loss)
         frugl_cuda_download(m, &v, loss, sizeof v);
     if (m->err != FRUGL_OK)
@@ -1375,6 +1389,32 @@ FRUGL_CUDA_KERNEL void frugl_cuda_report_k(const uint8_t *A, frugl_cuda_places a
         row[0] = *(const int32_t *)A;
     else if (t <= (unsigned)n)
         row[t] = *(const int32_t *)(A + at.at[t - 1]);
+}
+#endif
+
+/* The most devices that train at once. */
+#define FRUGL_CUDA_DEVICES 8
+
+/* Where a device reads the sums of the other devices. */
+typedef struct {
+    const float *at[FRUGL_CUDA_DEVICES];
+} frugl_cuda_sums;
+
+#if !defined(FRUGL_CUDA_EMULATE)
+/* Sets each of the n values of s to the sum over the first k devices, in
+ * their order, of their values: from.at[j] for device j and s itself for
+ * device `me`. That adds the sums of the batches in the order of the
+ * batches. The other devices' values lie in host memory. */
+FRUGL_CUDA_KERNEL void frugl_cuda_gather_k(float *s, frugl_cuda_sums from, int k, int me, long n)
+{
+    long i = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    for (; i < n; i += (long)gridDim.x * blockDim.x) {
+        float v = me == 0 ? s[i] : from.at[0][i];
+        int j;
+        for (j = 1; j < k; j++)
+            v += j == me ? s[i] : from.at[j][i];
+        s[i] = v;
+    }
 }
 #endif
 
@@ -1528,12 +1568,542 @@ static inline void frugl_cuda_release(uint8_t *H)
         cudaHostUnregister(m->pinned);
     /* Always: */
 #endif
+    frugl_cuda_unshare(m);
     frugl_cuda_free(m->dev);
     frugl_cuda_free((uint8_t *)m->wide);
     free(m->on_dev.at);
     free(m->written.at);
     free(m);
     FRUGL_CUDA_SLOT(H) = NULL;
+}
+
+/* Training on several devices at once. Each device runs one batch of a
+ * round, and the sums of its gradients reach the others while its backward
+ * pass runs. The step calls frugl_cuda_send for a sum once none of its
+ * later kernels reads or writes it. That copies the sum in pieces to the
+ * device's pinned host memory, on a stream of its own that waits for the
+ * step's kernels so far. Once every device has sent all its sums,
+ * frugl_cuda_gather adds the pieces of the others to each sum on another
+ * stream, which waits for each piece to be in host memory, and the step's
+ * later kernels wait for the adds. The kernel that adds reads the host
+ * memory directly, so the exchange takes no memory on the device.
+ *
+ * The host code of each device runs on a thread of its own. Before a
+ * round the caller arms each device's exchange with frugl_cuda_round. A
+ * device that runs no batch in the round, and one whose step did not run,
+ * then calls frugl_cuda_gather itself. If one device fails, every device's
+ * step of the round fails.
+ *
+ * Emulated on the CPU, the copies and adds go into a queue. A device that
+ * waits for its adds runs the ops of every device that can run, one at a
+ * time and picked at random, in an order that their streams and events
+ * allow. The seed is FRUGL_CUDA_ORDER, 1 if it is not set. A missing event
+ * then shows as other bits. */
+
+#if !defined(FRUGL_CUDA_EMULATE)
+#include <sched.h>
+#endif
+
+/* Values of one piece of a sum: 8 MiB. */
+#define FRUGL_CUDA_PIECE ((size_t)1 << 21)
+
+typedef struct frugl_cuda_shared frugl_cuda_shared;
+
+typedef struct frugl_cuda_exchange {
+    frugl_cuda_shared *all;
+    int me;
+    /* The sums: their byte offsets in the arena, their values and the
+     * value and the piece each starts at in host memory. */
+    int count;
+    size_t *at, *floats, *first;
+    int *piece;
+    /* The round, the devices that run a batch in it, whether this device
+     * has yet to gather it, and the sums it sent in their order. */
+    int round, batches, armed, sent;
+    int *order;
+#if !defined(FRUGL_CUDA_EMULATE)
+    cudaStream_t out, in;
+    cudaEvent_t *final; /* for each sum: the step no longer uses it */
+    cudaEvent_t done;   /* the adds are done */
+#endif
+} frugl_cuda_exchange;
+
+#if defined(FRUGL_CUDA_EMULATE)
+enum { FRUGL_OP_COPY, FRUGL_OP_ADD, FRUGL_OP_RECORD, FRUGL_OP_WAIT };
+
+/* A copy, an add or an event on stream 1, which copies, or 2, which adds,
+ * of device `dev`. */
+typedef struct {
+    int kind, dev, stream, ran;
+    float *to;
+    const float *from;
+    frugl_cuda_sums sums;
+    int k, me;
+    size_t n;
+    int event, target;
+} frugl_cuda_op;
+#endif
+
+struct frugl_cuda_shared {
+    int devices, pieces, users;
+    /* The last round that each device arrived at the gather of, and the
+     * last round in which a device failed. */
+    int arrived[FRUGL_CUDA_DEVICES];
+    int failed;
+    /* The sums of each device in pinned host memory. */
+    float *slot[FRUGL_CUDA_DEVICES];
+#if defined(FRUGL_CUDA_EMULATE)
+    int lock;
+    frugl_cuda_op *ops;
+    int n_ops, cap_ops;
+    /* For each event the records made and those run: each piece of each
+     * device, then the adds of each device. */
+    int *issued, *reached;
+    unsigned long long seed;
+#else
+    /* For each device and piece: the piece is in host memory. */
+    cudaEvent_t *ready[FRUGL_CUDA_DEVICES];
+#endif
+};
+
+/* The sums of `from`, k devices' values, into the n values of s, which are
+ * those of device `me`, as frugl_cuda_gather_k adds them. */
+static inline void frugl_cuda_add(float *s, const frugl_cuda_sums *from, int k, int me, size_t n)
+{
+    size_t i;
+    int j;
+    for (i = 0; i < n; i++) {
+        float v = me == 0 ? s[i] : from->at[0][i];
+        for (j = 1; j < k; j++)
+            v += j == me ? s[i] : from->at[j][i];
+        s[i] = v;
+    }
+}
+
+#if defined(FRUGL_CUDA_EMULATE)
+
+static inline void frugl_cuda_lock(frugl_cuda_shared *a)
+{
+    while (__atomic_exchange_n(&a->lock, 1, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static inline void frugl_cuda_unlock(frugl_cuda_shared *a)
+{
+    __atomic_store_n(&a->lock, 0, __ATOMIC_RELEASE);
+}
+
+static inline unsigned frugl_cuda_random(frugl_cuda_shared *a)
+{
+    a->seed ^= a->seed << 13;
+    a->seed ^= a->seed >> 7;
+    a->seed ^= a->seed << 17;
+    return (unsigned)(a->seed >> 32);
+}
+
+/* Queues `op`, with the lock held. Returns 0 if there is no memory. */
+static inline int frugl_cuda_enqueue(frugl_cuda_shared *a, frugl_cuda_op op)
+{
+    int i, kept = 0;
+    if (a->n_ops == a->cap_ops) {
+        for (i = 0; i < a->n_ops; i++)
+            if (!a->ops[i].ran)
+                a->ops[kept++] = a->ops[i];
+        a->n_ops = kept;
+    }
+    if (a->n_ops == a->cap_ops) {
+        int cap = a->cap_ops ? 2 * a->cap_ops : 256;
+        frugl_cuda_op *ops = (frugl_cuda_op *)realloc(a->ops, cap * sizeof *ops);
+        if (!ops)
+            return 0;
+        a->ops = ops;
+        a->cap_ops = cap;
+    }
+    if (op.kind == FRUGL_OP_RECORD)
+        a->issued[op.event]++;
+    if (op.kind == FRUGL_OP_WAIT)
+        op.target = a->issued[op.event];
+    op.ran = 0;
+    a->ops[a->n_ops++] = op;
+    return 1;
+}
+
+/* Whether op i can run: it is the first of its stream not run yet and the
+ * record it waits for has run. */
+static inline int frugl_cuda_ready(const frugl_cuda_shared *a, int i)
+{
+    const frugl_cuda_op *op = &a->ops[i];
+    int j;
+    if (op->ran)
+        return 0;
+    for (j = 0; j < i; j++)
+        if (!a->ops[j].ran && a->ops[j].dev == op->dev && a->ops[j].stream == op->stream)
+            return 0;
+    return op->kind != FRUGL_OP_WAIT || a->reached[op->event] >= op->target;
+}
+
+/* Runs one op that can run, picked at random, with the lock held. Returns
+ * 0 if none can. */
+static inline int frugl_cuda_run_one(frugl_cuda_shared *a)
+{
+    int i, can = 0, pick;
+    for (i = 0; i < a->n_ops; i++)
+        can += frugl_cuda_ready(a, i);
+    if (!can)
+        return 0;
+    pick = (int)(frugl_cuda_random(a) % (unsigned)can);
+    for (i = 0; i < a->n_ops; i++)
+        if (frugl_cuda_ready(a, i) && pick-- == 0)
+            break;
+    {
+        frugl_cuda_op *op = &a->ops[i];
+        if (op->kind == FRUGL_OP_COPY)
+            memcpy(op->to, op->from, op->n * sizeof(float));
+        if (op->kind == FRUGL_OP_ADD)
+            frugl_cuda_add(op->to, &op->sums, op->k, op->me, op->n);
+        if (op->kind == FRUGL_OP_RECORD)
+            a->reached[op->event]++;
+        op->ran = 1;
+    }
+    return 1;
+}
+
+/* Queues `op` on device me's stream `stream`. */
+static inline void frugl_cuda_queue_op(frugl_cuda_model *m, frugl_cuda_op op, int stream)
+{
+    frugl_cuda_shared *a = m->x->all;
+    int ok;
+    op.dev = m->x->me;
+    op.stream = stream;
+    frugl_cuda_lock(a);
+    ok = frugl_cuda_enqueue(a, op);
+    frugl_cuda_unlock(a);
+    if (!ok)
+        frugl_cuda_fail(m, "cannot queue a copy", "out of memory");
+}
+
+#endif
+
+/* Waits until device j has arrived at the gather of the round. */
+static inline void frugl_cuda_await(frugl_cuda_exchange *x, int j)
+{
+    while (__atomic_load_n(&x->all->arrived[j], __ATOMIC_ACQUIRE) != x->round) {
+#if !defined(FRUGL_CUDA_EMULATE)
+        sched_yield();
+#endif
+    }
+}
+
+/* Copies sum i to host memory, which the step calls once no later kernel
+ * of it reads or writes the sum. */
+static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
+{
+    frugl_cuda_exchange *x = m->x;
+    size_t off, n;
+    int p;
+    if (!x || !x->armed || x->me >= x->batches || m->err != FRUGL_OK)
+        return;
+    x->order[x->sent++] = i;
+#if !defined(FRUGL_CUDA_EMULATE)
+    {
+        cudaError_t e = cudaEventRecord(x->final[i], 0);
+        if (e == cudaSuccess)
+            e = cudaStreamWaitEvent(x->out, x->final[i], 0);
+        for (off = 0, p = x->piece[i]; e == cudaSuccess && off < x->floats[i]; off += n, p++) {
+            n = x->floats[i] - off < FRUGL_CUDA_PIECE ? x->floats[i] - off : FRUGL_CUDA_PIECE;
+            e = cudaMemcpyAsync(x->all->slot[x->me] + x->first[i] + off,
+                                m->dev + x->at[i] + off * sizeof(float), n * sizeof(float),
+                                cudaMemcpyDeviceToHost, x->out);
+            if (e == cudaSuccess)
+                e = cudaEventRecord(x->all->ready[x->me][p], x->out);
+        }
+        if (e != cudaSuccess)
+            frugl_cuda_fail(m, "cannot copy the sums of the gradients", cudaGetErrorString(e));
+    }
+#else
+    for (off = 0, p = x->piece[i]; off < x->floats[i]; off += n, p++) {
+        frugl_cuda_op op;
+        memset(&op, 0, sizeof op);
+        n = x->floats[i] - off < FRUGL_CUDA_PIECE ? x->floats[i] - off : FRUGL_CUDA_PIECE;
+        op.kind = FRUGL_OP_COPY;
+        op.to = x->all->slot[x->me] + x->first[i] + off;
+        op.from = (const float *)(m->dev + x->at[i]) + off;
+        op.n = n;
+        frugl_cuda_queue_op(m, op, 1);
+        op.kind = FRUGL_OP_RECORD;
+        op.event = x->me * x->all->pieces + p;
+        frugl_cuda_queue_op(m, op, 1);
+    }
+#endif
+}
+
+/* Ends the round of this device's exchange, if it is armed: waits for
+ * every device to send its sums, adds the others' sums to its own on the
+ * device, and makes the kernels after this wait for that. `failed` says
+ * that this device's step failed. Returns FRUGL_OK or FRUGL_ERR_GPU. */
+static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
+{
+    frugl_cuda_exchange *x = m->x;
+    frugl_cuda_shared *a;
+    int s, j, p, k;
+    if (!x || !x->armed)
+        return FRUGL_OK;
+    a = x->all;
+    x->armed = 0;
+    k = x->batches;
+    if (failed || m->err != FRUGL_OK || (x->me < k && x->sent != x->count))
+        __atomic_store_n(&a->failed, x->round, __ATOMIC_RELEASE);
+    __atomic_store_n(&a->arrived[x->me], x->round, __ATOMIC_RELEASE);
+    for (j = 0; j < a->devices; j++)
+        frugl_cuda_await(x, j);
+    if (__atomic_load_n(&a->failed, __ATOMIC_ACQUIRE) == x->round) {
+        if (m->err == FRUGL_OK)
+            m->err = FRUGL_ERR_PEER;
+        return m->err;
+    }
+    for (s = 0; s < x->count; s++) {
+        int i = x->me < k ? x->order[s] : s;
+        size_t off, n;
+        if (k == 1 && x->me == 0)
+            break;
+        for (off = 0, p = x->piece[i]; off < x->floats[i]; off += n, p++) {
+            frugl_cuda_sums from;
+            n = x->floats[i] - off < FRUGL_CUDA_PIECE ? x->floats[i] - off : FRUGL_CUDA_PIECE;
+            memset(&from, 0, sizeof from);
+            for (j = 0; j < k; j++)
+                from.at[j] = a->slot[j] + x->first[i] + off;
+#if !defined(FRUGL_CUDA_EMULATE)
+            {
+                cudaError_t e = cudaSuccess;
+                for (j = 0; j < k && e == cudaSuccess; j++)
+                    e = cudaStreamWaitEvent(x->in, a->ready[j][p], 0);
+                if (e != cudaSuccess)
+                    return frugl_cuda_fail(m, "cannot add the sums of the gradients",
+                                           cudaGetErrorString(e));
+                FRUGL_LAUNCH_ON(m, x->in, frugl_cuda_gather_k,
+                                (unsigned)(n < 80 * 256 ? (n + 255) / 256 : 80), 256,
+                                ((float *)(m->dev + x->at[i]) + off, from, k,
+                                 x->me < k ? x->me : -1, (long)n));
+            }
+#else
+            {
+                frugl_cuda_op op;
+                memset(&op, 0, sizeof op);
+                op.kind = FRUGL_OP_WAIT;
+                for (j = 0; j < k; j++) {
+                    op.event = j * a->pieces + p;
+                    frugl_cuda_queue_op(m, op, 2);
+                }
+                op.kind = FRUGL_OP_ADD;
+                op.to = (float *)(m->dev + x->at[i]) + off;
+                op.sums = from;
+                op.k = k;
+                op.me = x->me < k ? x->me : -1;
+                op.n = n;
+                frugl_cuda_queue_op(m, op, 2);
+            }
+#endif
+        }
+    }
+#if !defined(FRUGL_CUDA_EMULATE)
+    {
+        cudaError_t e = cudaEventRecord(x->done, x->in);
+        if (e == cudaSuccess)
+            e = cudaStreamWaitEvent(0, x->done, 0);
+        if (e != cudaSuccess)
+            return frugl_cuda_fail(m, "cannot add the sums of the gradients",
+                                   cudaGetErrorString(e));
+    }
+#else
+    {
+        frugl_cuda_op op;
+        int done = a->devices * a->pieces + x->me, target;
+        memset(&op, 0, sizeof op);
+        op.kind = FRUGL_OP_RECORD;
+        op.event = done;
+        frugl_cuda_queue_op(m, op, 2);
+        /* The kernels after this run on the host, so the host waits. */
+        frugl_cuda_lock(a);
+        target = a->issued[done];
+        while (a->reached[done] < target)
+            if (!frugl_cuda_run_one(a)) {
+                frugl_cuda_unlock(a);
+                frugl_cuda_lock(a);
+            }
+        frugl_cuda_unlock(a);
+    }
+#endif
+    /* The params change, so the next step makes their f16 copies again. */
+    m->changed = 1;
+    return m->err;
+}
+
+/* Arms the exchange of the arena H for round `round`, in which the first
+ * `batches` devices run a batch. */
+static inline int frugl_cuda_round(uint8_t *H, int round, int batches)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    if (!m || !m->x)
+        return FRUGL_ERR_GPU;
+    m->x->round = round;
+    m->x->batches = batches;
+    m->x->armed = 1;
+    m->x->sent = 0;
+    return FRUGL_OK;
+}
+
+/* Frees what the exchange of m holds and, for the last device, what the
+ * devices share. */
+static void frugl_cuda_unshare(frugl_cuda_model *m)
+{
+    frugl_cuda_exchange *x = m->x;
+    frugl_cuda_shared *a;
+    if (!x)
+        return;
+    a = x->all;
+#if !defined(FRUGL_CUDA_EMULATE)
+    {
+        int i;
+        if (x->final)
+            for (i = 0; i < x->count; i++)
+                if (x->final[i])
+                    cudaEventDestroy(x->final[i]);
+        if (a->ready[x->me])
+            for (i = 0; i < a->pieces; i++)
+                if (a->ready[x->me][i])
+                    cudaEventDestroy(a->ready[x->me][i]);
+        free(a->ready[x->me]);
+        free(x->final);
+        if (x->done)
+            cudaEventDestroy(x->done);
+        if (x->out)
+            cudaStreamDestroy(x->out);
+        if (x->in)
+            cudaStreamDestroy(x->in);
+        if (a->slot[x->me])
+            cudaFreeHost(a->slot[x->me]);
+    }
+#else
+    free(a->slot[x->me]);
+#endif
+    free(x->at);
+    free(x->floats);
+    free(x->first);
+    free(x->piece);
+    free(x->order);
+    free(x);
+    m->x = NULL;
+    if (__atomic_sub_fetch(&a->users, 1, __ATOMIC_ACQ_REL) == 0) {
+#if defined(FRUGL_CUDA_EMULATE)
+        free(a->ops);
+        free(a->issued);
+        free(a->reached);
+#endif
+        free(a);
+    }
+}
+
+/* Makes the exchange of the arena H, `bytes` long, for device `me` of
+ * `devices`, whose sums are the `count` persistent tensors at `sends`, of
+ * those at `offset` with `info`. The first device makes what the devices
+ * share and passes NULL as `shared`. The others pass what it returned.
+ * Returns NULL after a failure. */
+static inline frugl_cuda_shared *frugl_cuda_exchange_new(uint8_t *H, size_t bytes, void *shared,
+                                                         int me, int devices, int count,
+                                                         const int *sends, const size_t *offset,
+                                                         const frugl_tensor_info *info)
+{
+    frugl_cuda_model *m = frugl_cuda_arena(H, bytes);
+    frugl_cuda_exchange *x;
+    frugl_cuda_shared *a = (frugl_cuda_shared *)shared;
+    size_t floats = 0;
+    int i, pieces = 0, ok;
+    if (!m || m->x || devices > FRUGL_CUDA_DEVICES || me >= devices)
+        return NULL;
+    x = (frugl_cuda_exchange *)calloc(1, sizeof *x);
+    if (!x)
+        return NULL;
+    x->me = me;
+    x->count = count;
+    x->at = (size_t *)calloc(count + 1, sizeof(size_t));
+    x->floats = (size_t *)calloc(count + 1, sizeof(size_t));
+    x->first = (size_t *)calloc(count + 1, sizeof(size_t));
+    x->piece = (int *)calloc(count + 1, sizeof(int));
+    x->order = (int *)calloc(count + 1, sizeof(int));
+    ok = x->at && x->floats && x->first && x->piece && x->order;
+    for (i = 0; ok && i < count; i++) {
+        x->at[i] = offset[sends[i]];
+        x->floats[i] = info[sends[i]].bytes / sizeof(float);
+        x->first[i] = floats;
+        x->piece[i] = pieces;
+        floats += x->floats[i];
+        pieces += (int)((x->floats[i] + FRUGL_CUDA_PIECE - 1) / FRUGL_CUDA_PIECE);
+    }
+    if (ok && !a) {
+        a = (frugl_cuda_shared *)calloc(1, sizeof *a);
+        ok = a != NULL;
+        if (ok) {
+            a->devices = devices;
+            a->pieces = pieces;
+#if defined(FRUGL_CUDA_EMULATE)
+            {
+                const char *seed = getenv("FRUGL_CUDA_ORDER");
+                a->seed = 2 * (unsigned long long)(seed ? atoll(seed) : 1) + 1;
+                a->issued = (int *)calloc(devices * (pieces + 1), sizeof(int));
+                a->reached = (int *)calloc(devices * (pieces + 1), sizeof(int));
+                ok = a->issued && a->reached;
+            }
+#endif
+        }
+    }
+    if (!ok || a->pieces != pieces || a->devices != devices) {
+        free(x->at);
+        free(x->floats);
+        free(x->first);
+        free(x->piece);
+        free(x->order);
+        free(x);
+        if (a && !shared)
+            free(a);
+        return NULL;
+    }
+    __atomic_add_fetch(&a->users, 1, __ATOMIC_ACQ_REL);
+    x->all = a;
+    m->x = x;
+#if defined(FRUGL_CUDA_EMULATE)
+    a->slot[me] = (float *)calloc(floats + 1, sizeof(float));
+    ok = a->slot[me] != NULL;
+#else
+    {
+        void *slot = NULL;
+        cudaError_t e = cudaHostAlloc(&slot, (floats + 1) * sizeof(float),
+                                      cudaHostAllocPortable | cudaHostAllocMapped);
+        a->slot[me] = (float *)slot;
+        x->final = (cudaEvent_t *)calloc(count + 1, sizeof(cudaEvent_t));
+        a->ready[me] = (cudaEvent_t *)calloc(pieces + 1, sizeof(cudaEvent_t));
+        if (e == cudaSuccess && (!x->final || !a->ready[me]))
+            e = cudaErrorMemoryAllocation;
+        if (e == cudaSuccess)
+            e = cudaStreamCreateWithFlags(&x->out, cudaStreamNonBlocking);
+        if (e == cudaSuccess)
+            e = cudaStreamCreateWithFlags(&x->in, cudaStreamNonBlocking);
+        if (e == cudaSuccess)
+            e = cudaEventCreateWithFlags(&x->done, cudaEventDisableTiming);
+        for (i = 0; e == cudaSuccess && i < count; i++)
+            e = cudaEventCreateWithFlags(&x->final[i], cudaEventDisableTiming);
+        for (i = 0; e == cudaSuccess && i < pieces; i++)
+            e = cudaEventCreateWithFlags(&a->ready[me][i], cudaEventDisableTiming);
+        if (e != cudaSuccess)
+            fprintf(stderr, "frugl: cannot make the exchange of the gradients: %s\n",
+                    cudaGetErrorString(e));
+        ok = e == cudaSuccess;
+    }
+#endif
+    if (!ok) {
+        frugl_cuda_unshare(m);
+        return NULL;
+    }
+    return a;
 }
 
 #endif
