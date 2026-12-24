@@ -5472,7 +5472,15 @@ fn app_trains_a_model_with_split_weights() {
     std::fs::write(dir.join("model/model.safetensors.index.json"), index).unwrap();
     std::fs::rename(&whole, dir.join("model").join(part)).unwrap();
     let app = AppServer::start(&dir, "6");
-    app.train();
+    let rows: String = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"messages": [{{"role": "system", "content": "Say pong."}}, {{"role": "user", "content": "ping {i}"}}, {{"role": "assistant", "content": "pong {i}"}}]}}"#
+            ) + "\n"
+        })
+        .collect();
+    let id = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    app.train_on(id, "/api/examples", &format!("my.jsonl\n{rows}"));
     let state = app.wait(|s| !matches!(phase(s), "prepare" | "train" | "test"));
     assert_eq!(phase(&state), "done", "{state:?}");
     let compare = state.get("run").and_then(|r| r.get("compare"));
@@ -5490,6 +5498,11 @@ fn app_trains_a_model_with_split_weights() {
     std::fs::write(&file, bytes).unwrap();
     let (status, text) = app.send("POST", "/api/chat", hello);
     assert_eq!(status, 200, "{text}");
+    // It learned with a system message, so it does not answer without it.
+    std::fs::remove_file(dir.join("my runs/run-1/system.txt")).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 500);
+    assert!(text.contains("system message in system.txt"), "{text}");
     app.end(&dir);
 }
 
