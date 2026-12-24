@@ -9,6 +9,7 @@ input bb: f32[2,4,5]
 input v: f32[4]
 input qa: f32[2,2,3,4]
 input qb: f32[2,2,5,4]
+input sq: f32[2,4,4]
 
 %a = input(a) : f32[3,4]
 %b = input(b) : f32[4,5]
@@ -19,6 +20,7 @@ input qb: f32[2,2,5,4]
 %v = input(v) : f32[4]
 %qa = input(qa) : f32[2,2,3,4]
 %qb = input(qb) : f32[2,2,5,4]
+%sq = input(sq) : f32[2,4,4]
 
 %nn = matmul(%a, %b) : f32[3,5] loc("mm/nn")
 %tn = matmul(%at, %b, ta) : f32[3,5] loc("mm/tn")
@@ -27,6 +29,7 @@ input qb: f32[2,2,5,4]
 %bab = matmul(%ba, %bb) : f32[2,3,5] loc("mm/batched")
 %bas = matmul(%ba, %b) : f32[2,3,5] loc("mm/shared_b")
 %sab = matmul(%a, %bb) : f32[2,3,5] loc("mm/shared_a")
+%sqs = matmul(%sq, %b, ta) : f32[2,4,5] loc("mm/square_ta_shared_b")
 %ap = permute(%at, perm=[1,0]) : f32[3,4]
 %pv = matmul(%ap, %b) : f32[3,5] loc("mm/permuted_a")
 %bbp = permute(%bb, perm=[0,2,1]) : f32[2,5,4]
@@ -48,6 +51,7 @@ output tt = %tt
 output bab = %bab
 output bas = %bas
 output sab = %sab
+output sqs = %sqs
 output pv = %pv
 output pb = %pb
 output bc = %bc
