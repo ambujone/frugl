@@ -19,6 +19,7 @@ use tools::largest;
 
 use frugl_interp::Env;
 use frugl_ir::Leaf;
+use frugl_sched::Target;
 use frugl_train::{
     Batch, COptions, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
     Weights, hf_program,
@@ -302,7 +303,10 @@ fn cuda_steps_count_memory_outside_the_arena() {
             ("const T = 8;", "const T = 32;"),
         ],
     );
-    let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
+    let outside = |w| {
+        let mut t = Trainer::for_plan(&m, w).unwrap();
+        t.fit_for(None, Target::Cuda).unwrap().outside
+    };
     assert_eq!(outside(Weights::F32), 0);
     let logits = 2 * rows * tokens * v;
     assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 20);
@@ -417,7 +421,10 @@ fn gpu_steps_train(model: &str, weights: &[Weights]) {
             let plan = t.fit_for(None, device.target()).unwrap();
             let c = t.build_native(&portable(), device, || {}).unwrap();
             // The arena holds a 64-byte header before the planned memory.
-            assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
+            assert_eq!(
+                c.step_arena_bytes as u64,
+                plan.total_bytes() - plan.outside + 64
+            );
             let rounds = device != Device::Metal && weights != Weights::Q8;
             let limit = if rounds { 1e-3 } else { 1e-4 };
             let run = t.run_c(&c, start(), |_| {}).unwrap();

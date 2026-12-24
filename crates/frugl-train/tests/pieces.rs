@@ -5,8 +5,10 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_front::Module;
 use frugl_ir::{DType, Graph, Op};
 use frugl_plan::{Allow, FitError};
+use frugl_sched::Target;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use tools::have_cc;
 
@@ -76,25 +78,32 @@ const MEAN: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt))";
 const MASKED: &str =
     "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)";
 
-fn trainer(head: &str, loss: &str, clauses: &str) -> Trainer {
-    trainer_of(MODEL, head, loss, clauses)
-}
-
-fn trainer_of(src: &str, head: &str, loss: &str, clauses: &str) -> Trainer {
-    let src = (src.replace("HEAD", head))
+fn source(model: &str, head: &str, loss: &str, clauses: &str) -> String {
+    let src = (model.replace("HEAD", head))
         .replace("LOSS", loss)
         .replace("CLAUSES", clauses);
     // Params that the head does not read take no gradient.
     let unused = ["head", "a", "b", "bias"]
         .into_iter()
         .filter(|p| !head.contains(&format!("m.{p}")));
-    let src = unused.fold(src, |s, p| {
+    unused.fold(src, |s, p| {
         let at = s.find(&format!("  param {p}: ")).unwrap();
         let end = at + s[at..].find('\n').unwrap() + 1;
         s[..at].to_string() + &s[end..]
-    });
-    let m = frugl_front::compile(&src)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "small.frugl", &src)));
+    })
+}
+
+fn compile(src: &str) -> Module {
+    frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "small.frugl", src)))
+}
+
+fn trainer(head: &str, loss: &str, clauses: &str) -> Trainer {
+    trainer_of(MODEL, head, loss, clauses)
+}
+
+fn trainer_of(src: &str, head: &str, loss: &str, clauses: &str) -> Trainer {
+    let m = compile(&source(src, head, loss, clauses));
     let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
     t.allow = Allow::default();
     t
@@ -285,6 +294,55 @@ fn little_recomputation_comes_before_the_pieces() {
         }
         budget = Some(fit.total_bytes() - 1);
     }
+}
+
+const HALVES: &str = "freeze wte, head; store q4 for frozen;";
+
+/// A CUDA budget counts the memory that the gradient of the logits takes
+/// outside the arena for the plan that is made, so a plan in pieces counts
+/// that of a piece.
+#[test]
+fn a_cuda_budget_counts_the_logits_of_a_piece() {
+    let fit = |budget| trainer(OWN, MASKED, HALVES).fit_for(budget, Target::Cuda);
+    let whole = fit(None).unwrap();
+    let Err(FitError::TooBig { best, .. }) = fit(Some(1)) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let how = best.pieces.unwrap();
+    // The gradient in f16 next to a slice of the head in f16.
+    let head = 2 * 8192 * 16 + 20;
+    assert_eq!(whole.outside, how.logits / 2 + head);
+    assert_eq!(best.outside, how.piece / 2 + head);
+    let least = fit(Some(best.total_bytes())).unwrap();
+    assert_eq!(least.total_bytes(), best.total_bytes());
+    assert!(fit(Some(best.total_bytes() - 1)).is_err());
+}
+
+/// A step for short rows takes no more memory outside the arena than the
+/// program's step, which the budget counted. Here the logits of 2 rows of
+/// 128 tokens are too small to cut and larger than a piece of the program's.
+#[test]
+fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
+    let src = source(MODEL, OWN, MEAN, HALVES)
+        .replace("B, T)", "B, T, answer_after = \" > \")")
+        .replace("tokens(\"train.bin\"", "lines(\"train.txt\"")
+        .replace("tokens(\"val.bin\"", "lines(\"val.txt\"");
+    let rows = format!("a > {}\na > {}\n", "b".repeat(110), "b".repeat(240)).repeat(4);
+    let m = compile(&src);
+    let lengths = |budget| {
+        let mut t = Trainer::from_texts(&m, &[&rows, &rows]).unwrap();
+        let fit = t.fit_for(budget, Target::Cuda).unwrap();
+        let lengths = t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+        (fit, lengths)
+    };
+    let (whole, all) = lengths(None);
+    let mut t = trainer(OWN, MASKED, HALVES);
+    let Err(FitError::TooBig { best, .. }) = t.fit_for(Some(1), Target::Cuda) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let (cut, some) = lengths(Some(best.total_bytes()));
+    assert!(cut.pieces.is_some() && cut.outside < whole.outside);
+    assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
 }
 
 /// The CUDA step in pieces, compiled as C as in cuda.rs or for the GPU with

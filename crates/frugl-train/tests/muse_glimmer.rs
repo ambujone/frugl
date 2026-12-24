@@ -486,7 +486,8 @@ fn gpu_steps_train_as_the_interpreter() {
         for device in [Some(cuda), metal].into_iter().flatten() {
             let plan = t.fit_for(None, device.target()).unwrap();
             let c = t.build_native(&portable(), device, || {}).unwrap();
-            assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
+            let arena = plan.total_bytes() - plan.outside + 64;
+            assert_eq!(c.step_arena_bytes as u64, arena);
             let run = t.run_c(&c, start(), |_| {}).unwrap();
             let apart = (run.losses.iter().zip(&want)).map(|(a, b)| (a - b).abs() / b.abs());
             let apart: Vec<f64> = apart.collect();

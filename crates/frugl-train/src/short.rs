@@ -27,8 +27,9 @@ use crate::{MASK, Rows, Source, Trainer, replies, step_options};
 use frugl_autodiff::build_template_step_with;
 use frugl_front::Module;
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp};
-use frugl_plan::{Allow, Fit, fit_for, store_params};
-use frugl_sched::Target;
+use frugl_plan::{Allow, Fit, Planner, store_params};
+use frugl_sched::{KernelProgram, Target};
+use std::borrow::Cow;
 
 /// The most steps that a trainer adds.
 pub(crate) const MOST: usize = 3;
@@ -88,6 +89,7 @@ impl Trainer {
         let runs = steps as f64 * self.accumulate as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
+        let outside = self.outside(fit.target).map_err(|e| e.0)?;
         let step_of = |fwd: &Graph| -> Result<Option<Fit>, String> {
             let options = step_options(train);
             let step = build_template_step_with(fwd, "loss", template, &groups, &options)
@@ -105,7 +107,15 @@ impl Trainer {
                 ..self.allow
             };
             let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
-            let fitted = fit_for(&step, Some(fit.total_bytes()), allow, fit.target);
+            // It runs in the arena of the program's step and in the memory
+            // that this takes outside it, so neither may be larger.
+            let more = |p: &KernelProgram| match outside(p) <= fit.outside {
+                true => 0,
+                false => u64::MAX,
+            };
+            let fitted = Planner::new(Cow::Owned(step), fit.target)
+                .counting(more)
+                .fit_as_allowed(Some(fit.total_bytes() - fit.outside), allow);
             Ok(fitted.ok().filter(|f| same(&f.graph)))
         };
         let (mut lengths, mut short) = (vec![t], Vec::new());

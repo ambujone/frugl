@@ -287,13 +287,14 @@ fn the_smallest_budget_without_new_allow_lines_is_reported() {
 fn the_report_counts_memory_outside_the_arena() {
     const OUTSIDE: u64 = (1 << 20) + 20;
     let g = tiny();
-    let e = fit(&g, Some(0), Allow::default()).unwrap_err();
-    let e = e.with_outside(1 << 10, OUTSIDE);
+    let mut planner = Planner::new(Cow::Borrowed(&g), Target::Cpu).counting(|_| OUTSIDE);
+    let e = planner.fit(Some(1 << 10), Allow::default()).unwrap_err();
     let FitError::TooBig { best, more, .. } = &e else {
         panic!("{e}")
     };
     let sizes = |f: &Fit| {
-        let n = f.total_bytes() + OUTSIDE;
+        let n = f.total_bytes();
+        assert_eq!(n, f.report().total_bytes() + OUTSIDE);
         (n, fmt_bytes(n), fmt_bytes(n - (1 << 10)))
     };
     let msg = e.to_string();

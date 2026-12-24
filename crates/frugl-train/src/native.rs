@@ -44,7 +44,9 @@ use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Init, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
-use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
+use frugl_sched::{
+    ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
+};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::convert::Infallible;
@@ -554,26 +556,34 @@ fn widen(name: &str, f16_matmuls: bool) -> Widen {
 }
 
 impl Trainer {
-    /// GPU memory that a CUDA step of this program takes outside its
-    /// arena: the memory that the GEMMs of the step, the forward model and
-    /// the models of the KV cache widen weights and round operands in
-    /// ([`frugl_codegen_cuda::wide_bytes`]). The models share the arena
-    /// and that memory. Models that sample several rows at once are left
-    /// out. What CUDA keeps for itself is
+    /// Gives the GPU memory that a step planned for `target` takes outside its
+    /// arena: what the GEMMs of a CUDA step widen weights and round operands
+    /// in ([`frugl_codegen_cuda::wide_bytes`]). The forward model and the
+    /// models of the KV cache share that memory. Models that sample several
+    /// rows at once are left out. What CUDA keeps for itself is
     /// [`frugl_codegen_cuda::RESERVED`].
-    pub fn cuda_outside(&self) -> Result<u64, String> {
-        let mut models = vec![(STEP, &self.step), (FWD, &self.fwd)];
-        if let Ok(Kv { prefill, step, .. }) = &self.kv {
-            models.extend([(PREFILL, prefill), (NEXT, step)]);
+    pub fn outside(
+        &self,
+        target: Target,
+    ) -> Result<impl Fn(&KernelProgram) -> u64 + Send + Sync + use<>, SchedError> {
+        let mut models = Vec::new();
+        if target.cuda() {
+            models.push((FWD, &self.fwd));
+            if let Ok(Kv { prefill, step, .. }) = &self.kv {
+                models.extend([(PREFILL, prefill), (NEXT, step)]);
+            }
         }
-        let mut wide = 0;
+        let f16_matmuls = self.f16_matmuls;
+        let mut others = 0;
         for (name, g) in models {
-            let target = Device::Cuda.step_target(self.f16_matmuls && name == STEP);
-            let p = frugl_sched::schedule_for(g, target).map_err(|e| e.0)?;
-            let widen = widen(name, self.f16_matmuls);
-            wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen));
+            let p = frugl_sched::schedule_for(g, Target::Cuda)?;
+            let wide = frugl_codegen_cuda::wide_bytes(&p, widen(name, f16_matmuls));
+            others = others.max(wide);
         }
-        Ok(wide)
+        Ok(move |p: &KernelProgram| match target.cuda() {
+            true => frugl_codegen_cuda::wide_bytes(p, widen(STEP, f16_matmuls)).max(others),
+            false => 0,
+        })
     }
 
     /// Generates the C step for this program and compiles it, or loads it

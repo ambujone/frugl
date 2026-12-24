@@ -190,6 +190,9 @@ pub struct Fit {
     /// The step scheduled for `target`, with updates in place.
     pub program: KernelProgram,
     pub plan: Plan,
+    /// Memory that the step takes outside `plan` (see
+    /// [`Planner::counting`]).
+    pub outside: u64,
     pub in_place: InPlace,
     pub target: Target,
     pub recompute: Recompute,
@@ -214,9 +217,11 @@ impl Fit {
         Report::new(&self.program, &self.plan)
     }
 
-    /// Persistent plus planned transient bytes.
+    /// What the budget counts: persistent plus planned transient bytes and
+    /// those outside the plan.
     pub fn total_bytes(&self) -> u64 {
-        self.plan.layout.persistent_bytes + self.plan.layout.transient_bytes
+        let l = &self.plan.layout;
+        (l.persistent_bytes + l.transient_bytes).saturating_add(self.outside)
     }
 
     /// The most bytes that every plan of the step has live in a kernel of the
@@ -346,11 +351,8 @@ pub enum FitError {
     /// No plan fits the budget. `best` is the smallest found. `more` gives
     /// what each `allow` line the program does not have would give: bf16
     /// activations, int8 optimizer state and, if neither fits alone, both.
-    /// The budget also holds for the `outside` bytes that the step takes
-    /// outside its arena, which the sizes of the plans leave out.
     TooBig {
         budget: u64,
-        outside: u64,
         best: Box<Fit>,
         more: Vec<(Allow, Result<Fit, FitError>)>,
     },
@@ -361,13 +363,8 @@ impl fmt::Display for FitError {
         match self {
             FitError::Schedule(m) => f.write_str(m),
             FitError::Internal(m) => write!(f, "internal error: bad memory plan: {m}"),
-            FitError::TooBig {
-                budget,
-                outside,
-                best,
-                more,
-            } => {
-                let total = best.total_bytes() + outside;
+            FitError::TooBig { budget, best, more } => {
+                let total = best.total_bytes();
                 writeln!(
                     f,
                     "training step does not fit: budget {}, smallest plan {}, over by {}",
@@ -375,11 +372,11 @@ impl fmt::Display for FitError {
                     fmt_bytes(total),
                     fmt_bytes(total - *budget)
                 )?;
-                if *outside > 0 {
+                if best.outside > 0 {
                     writeln!(
                         f,
                         "  with {} for matmuls outside the arena",
-                        fmt_bytes(*outside)
+                        fmt_bytes(best.outside)
                     )?;
                 }
                 writeln!(f, "  recomputing {}", best.recompute)?;
@@ -414,48 +411,26 @@ impl fmt::Display for FitError {
 }
 
 impl FitError {
-    /// This error for a step that takes `outside` bytes outside its arena,
-    /// where the plans were made for what `budget` leaves for the arena.
-    /// The report then gives `budget`, and its sizes count those bytes.
-    pub fn with_outside(mut self, budget: u64, outside: u64) -> FitError {
-        if let FitError::TooBig {
-            budget: b,
-            outside: o,
-            ..
-        } = &mut self
-        {
-            (*b, *o) = (budget, outside);
-        }
-        self
-    }
-
     /// What each `allow` line that the program does not have would give,
     /// such as ``with `allow store int8 for optimizer` it fits: 7.90 GiB,
     /// recomputing nothing``. Empty unless no plan fits.
     pub fn allow_lines(&self) -> Vec<String> {
-        let FitError::TooBig {
-            budget,
-            outside,
-            more,
-            ..
-        } = self
-        else {
+        let FitError::TooBig { budget, more, .. } = self else {
             return Vec::new();
         };
-        let total = |fit: &Fit| fit.total_bytes() + outside;
         more.iter()
             .filter_map(|(allow, r)| match r {
                 Ok(fit) => Some(format!(
                     "with `{}` it fits: {}, recomputing {}",
                     allow.line(),
-                    fmt_bytes(total(fit)),
+                    fmt_bytes(fit.total_bytes()),
                     fit.recompute
                 )),
                 Err(FitError::TooBig { best, .. }) => Some(format!(
                     "with `{}` the smallest plan is {}, still over by {}",
                     allow.line(),
-                    fmt_bytes(total(best)),
-                    fmt_bytes(total(best) - budget)
+                    fmt_bytes(best.total_bytes()),
+                    fmt_bytes(best.total_bytes() - budget)
                 )),
                 Err(_) => None,
             })
@@ -539,6 +514,9 @@ struct Known {
     extra: u64,
 }
 
+/// The bytes that a planned step takes outside its plan.
+type Outside<'a> = Box<dyn Fn(&KernelProgram) -> u64 + Send + Sync + 'a>;
+
 /// The budget search of [`fit`] for one step graph. It keeps the planned
 /// size and the work of each plan it makes, so that a later search of the
 /// same step, with another budget or `allow`, makes only the plans it has
@@ -546,6 +524,8 @@ struct Known {
 pub struct Planner<'a> {
     g: Cow<'a, Graph>,
     target: Target,
+    /// See [`Planner::counting`].
+    outside: Option<Outside<'a>>,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -635,6 +615,7 @@ impl<'a> Planner<'a> {
             cut,
             g,
             target,
+            outside: None,
             cands: [cands.into_iter(), in_pieces.into_iter()],
             next: [None, None],
             plans: Vec::new(),
@@ -646,6 +627,13 @@ impl<'a> Planner<'a> {
             bytes: HashMap::new(),
             made: None,
         }
+    }
+
+    /// Counts what `outside` gives for the program of each plan as part of
+    /// its size: memory that the backend takes for it outside the plan.
+    pub fn counting(mut self, outside: impl Fn(&KernelProgram) -> u64 + Send + Sync + 'a) -> Self {
+        self.outside = Some(Box::new(outside));
+        self
     }
 
     /// The step or the step in pieces, and the values that every plan of it
@@ -668,7 +656,6 @@ impl<'a> Planner<'a> {
         self.search(budget, allow)?
             .map_err(|(budget, best)| FitError::TooBig {
                 budget,
-                outside: 0,
                 best: Box::new(best),
                 more: Vec::new(),
             })
@@ -712,12 +699,7 @@ impl<'a> Planner<'a> {
                 optimizer: int8.optimizer,
             })?);
         }
-        Err(FitError::TooBig {
-            budget,
-            outside: 0,
-            best,
-            more,
-        })
+        Err(FitError::TooBig { budget, best, more })
     }
 
     /// Makes one plan that a search with `allow` may try and that no search
@@ -878,6 +860,7 @@ impl<'a> Planner<'a> {
         let g = self.step(p.pieces).0;
         let mut fit = make(g, &p.recompute, &p.marks, s, self.target)?;
         fit.pieces = (self.cut.as_ref()).filter(|_| p.pieces).map(|c| c.1);
+        fit.outside = self.outside.as_ref().map_or(0, |f| f(&fit.program));
         Ok(fit)
     }
 
@@ -1197,6 +1180,7 @@ fn make(
         graph,
         program,
         plan,
+        outside: 0,
         in_place,
         target,
         recompute: recompute.clone(),
