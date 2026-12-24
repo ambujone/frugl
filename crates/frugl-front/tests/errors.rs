@@ -2561,3 +2561,73 @@ fn python_habits() {
     // `is` still names a value.
     compile("fn f(is: f32[2]) -> f32[2] { return is * 2.0; }").unwrap();
 }
+
+/// Each message has the right place, names and advice.
+#[test]
+fn the_place_and_the_advice_are_right() {
+    for (src, place, msg) in [
+        (
+            "fn f(x: f32[2]) -> f32[2] { for l in 0..2 { return x; } return x; }",
+            (1, 45),
+            "`return` is only allowed as the last statement of a function",
+        ),
+        (
+            "optimizer S(lr: f32) { step(p, g, t) { for i in 0..2 { let p = p - lr * g; } } }",
+            (1, 60),
+            "`p` is a param, write `p = ...` to change it or pick another name",
+        ),
+        // The first of two mistakes, where the second comes from it.
+        (
+            "const H = 1 / 0;\nconst J = H * 2;",
+            (1, 11),
+            "`1 / 0` divides by zero",
+        ),
+        ("const C = C * 2;", (1, 11), "unknown name `C`"),
+        (
+            "fn f(x: f32[2]) -> f32[2] { return silu(x); }",
+            (1, 36),
+            "unknown function `silu`, write `x / (1.0 + exp(-x))`",
+        ),
+        // A part of an axis and two joined ones do not have its size.
+        (
+            "const T = 16;\nfn f(x: f32[T], y: f32[14]) -> f32[14] { return x[1:T] + y; }",
+            (2, 49),
+            "shape mismatch in `+`: f32[15] and f32[14] differ at axis 0 (15 vs 14)",
+        ),
+        (
+            "const C = 32;\nfn f(x: f32[C]) -> f32[C] { return concat(x, x, axis = 0) + x; }",
+            (2, 36),
+            "shape mismatch in `+`: f32[64] and f32[32] differ at axis 0 (64 vs C = 32)",
+        ),
+        (
+            "fn f(x: f32[4, 6]) -> f32[5, 4] { return reshape(x, 5, -1); }",
+            (1, 56),
+            "`reshape` does not infer -1",
+        ),
+        (
+            "fn f(x: f32[4, 6]) -> f32[8, 3] { return reshape(x, 8, -1); }",
+            (1, 56),
+            "`reshape` does not infer -1, write 3 here",
+        ),
+        (
+            "fn f(x: f32[1, 3, 2, 2], w: f32[8, 3, 3, 3]) -> f32 { return sum(conv2d(x, w)); }",
+            (1, 66),
+            "the filter of 3 x 3 is larger than the image of 2 x 2 with padding = 0: use a \
+             smaller filter or padding = 1",
+        ),
+        (
+            "const A = sum(\"é\\d\", 2);",
+            (1, 17),
+            "unknown escape `\\d`, write `\\\\` for a `\\`",
+        ),
+    ] {
+        let e = &compile(src).unwrap_err()[0];
+        assert_eq!(e.message, msg, "{src}");
+        assert_eq!(line_col(src, e.span.lo as usize), place, "{src}");
+    }
+    let src = "fn f(x: f32[2]) -> f32[2] {\n\treturn x + idy;\n}";
+    let out = render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    assert!(out.ends_with("| \t           ^^^\n"), "{out}");
+    // The name of a library that the program gave to a value.
+    compile("fn f(x: f32[2]) -> f32 { let F = tanh(x); return F.sum(); }").unwrap();
+}
