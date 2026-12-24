@@ -252,7 +252,8 @@ options for train:
                                bf16 or q4 always run in f16
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
-                               cores on macOS and the online CPUs elsewhere)
+                               cores on macOS and the CPUs that frugl may use
+                               elsewhere)
   --warmup N                   also report the time of the steps after the
                                first N
   --save FILE                  write the trained params and optimizer state

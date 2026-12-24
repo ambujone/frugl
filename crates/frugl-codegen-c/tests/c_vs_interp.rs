@@ -2170,6 +2170,45 @@ int main(void)
 }
 "#;
 
+/// A process that may run on one CPU, as with `taskset -c 0` or in a
+/// container, counts that CPU and not all that are online. So its thread pool
+/// has one thread, and with more its idle threads do not pause.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_pool_counts_the_cpus_that_it_may_use() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-cpus", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("cpus.c"), CPUS_C).unwrap();
+    build_model(&dir, &[], &["cpus.c"], "cpus", &GemmLib::Portable);
+    run(Command::new(dir.join("cpus")).env_remove("FRUGL_THREADS"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Keeps the first CPU that it may use and fails unless the pool counts one.
+#[cfg(target_os = "linux")]
+const CPUS_C: &str = r#"
+#include "frugl_rt.h"
+
+int main(void)
+{
+    unsigned long set[128] = {0};
+    size_t i = 0;
+    if (syscall(SYS_sched_getaffinity, 0, sizeof set, set) <= 0)
+        return 1;
+    while (set[i] == 0)
+        i++;
+    set[i] &= -set[i];
+    memset(set + i + 1, 0, sizeof set - (i + 1) * sizeof set[0]);
+    if (syscall(SYS_sched_setaffinity, 0, sizeof set, set) != 0)
+        return 2;
+    return frugl_cpus() == 1 && frugl_default_threads() == 1 ? 0 : 3;
+}
+"#;
+
 /// A softmax and a loss compute their exponentials FRUGL_CHUNK at a time
 /// and then add them up in order. Their maximum is that of FRUGL_CHUNK
 /// maximums. So a build with chunks, as for a processor whose SIMD has an
