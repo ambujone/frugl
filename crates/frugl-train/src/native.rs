@@ -278,9 +278,17 @@ fn cuda_gpus() -> Result<(c_int, Vec<c_int>), String> {
 fn same_code(gpus: &[c_int], n: usize, batches: usize, nvrtc: bool) -> Result<(), String> {
     match gpus.len() {
         1 if n > 1 => {
+            let split = match n {
+                2 => {
+                    ". To go on with a run that was split over two GPUs, leave the train block as \
+                     it is"
+                }
+                _ => "",
+            };
             return Err(format!(
                 "the NVIDIA driver finds 1 GPU, not the {n} asked for. Leave out --devices and \
-                 write `accumulate {batches};` in the train block for the same steps on one GPU"
+                 write `accumulate {batches};` in the train block for the same steps on one \
+                 GPU{split}"
             ));
         }
         found if found < n => {
