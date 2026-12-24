@@ -327,7 +327,14 @@ the library in `~/.cache/frugl` and loads it with `dlopen`
 (`crates/frugl-train/src/native.rs`). Finding OpenBLAS runs `cc` a few
 times, so the cache also remembers the library that was found. A step in
 the cache that still loads with it starts at once, and a step that has
-to compile looks for the library again. A step compiles on every
+to compile looks for the library again. On Linux it compiles at the same
+time with the library whose file `cc` finds, and once more if the search
+gives another. After a run whose search gave another, the next one searches
+first. Evaluation runs the functions of the step for all kernels that they
+have in common, on the same threads (`emit_library`). The models that write
+text are a library of their own. It compiles when a run first writes text,
+before the first step with `--sample-every-eval` or, on an NVIDIA GPU, while
+the step trains. A step compiles on every
 performance core: its functions are split into files of at least 16 KB of
 C on Linux, 64 KB on other systems or 512 KB for Metal and CUDA, and one
 `cc` per core compiles them at the same time, at most 6 (`FRUGL_JOBS`
