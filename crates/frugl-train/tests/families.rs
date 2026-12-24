@@ -80,6 +80,14 @@ impl Model {
         hf_program(self.config.as_bytes(), &o)
     }
 
+    /// The program with LoRA in which each token goes through all experts, or
+    /// `None` for a model without experts.
+    fn with_all_experts(&self) -> Option<frugl_front::Module> {
+        let src = self.source(true);
+        let all = src.replace("const TOPK = 2;", "const TOPK = E;");
+        (all != src).then(|| frugl_front::compile(&all).unwrap())
+    }
+
     /// The compiled program. The first moment of its AdamW is the gradient if
     /// `b1` is 0.
     fn program(&self, lora: bool, b1: f64) -> frugl_front::Module {
@@ -338,6 +346,7 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
         batch: Some(&batch),
         ..RunOptions::new(10, 3)
     };
+    let all_experts = model.with_all_experts();
     for weights in [Weights::Bf16, Weights::Q4] {
         let mut t = Trainer::with_weights(&m, &model.dir, None, weights).unwrap();
         t.fit(None).unwrap();
@@ -348,11 +357,20 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
         assert_eq!(native.losses, run.losses, "{} {weights:?}", model.name);
         assert_eq!(native.env.params, run.env.params, "{}", model.name);
         assert!(run.losses[9] < run.losses[0], "{:?}", run.losses);
-        // The CUDA step, compiled as C. It rounds some products to f16.
+        // The CUDA step, compiled as C. It rounds some products to f16. Where
+        // two experts are as likely but for 1e-5, that and the last bits of the
+        // C library's `expf` decide which one a token goes through, and the
+        // loss jumps. With all experts there is nothing to decide.
+        let mut losses = run.losses;
+        if let Some(all) = &all_experts {
+            t = Trainer::with_weights(all, &model.dir, None, weights).unwrap();
+            t.fit(None).unwrap();
+            losses = t.run::<f32>(from(&t), |_| {}).unwrap().losses;
+        }
         t.fit_for(None, Device::CudaEmulated.target()).unwrap();
         let c = t.build_native(&portable(), Device::CudaEmulated, || {});
         let cuda = t.run_c(&c.unwrap(), from(&t), |_| {}).unwrap().losses;
-        let off = largest((cuda.iter().zip(&run.losses)).map(|(a, b)| (a - b).abs() / b));
+        let off = largest((cuda.iter().zip(&losses)).map(|(a, b)| (a - b).abs() / b));
         println!("{} {weights:?}: CUDA losses within {off:.1e}", model.name);
         assert!(off < 5e-3, "{}: {off:e}", model.name);
     }
