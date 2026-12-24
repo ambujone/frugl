@@ -4661,8 +4661,9 @@ To fine-tune on long texts, give a `--budget`. The planner then computes the
 scores of attention again in the backward pass instead of keeping them, and
 the kernels of attention run for some of the heads at a time. For a rank-16
 LoRA on Qwen3-0.6B at batch 2x2048, `frugl plan --backend cuda --weights f16`
-shows 25.73 GiB without a budget. With `--budget 13GiB` it plans 10.61 GiB
-for 6.3% more work.
+shows 26.89 GiB without a budget. With `--budget 13GiB` it plans 11.77 GiB
+for 6.3% more work. On Qwen3-8B with q4 weights at batch 4x512, `--budget 7GiB`
+plans a step of 7.48 GiB with what CUDA itself takes, for a GPU with 8 GB.
 
 `frugl train --backend cuda` stores the frozen params in f16 unless
 `--weights` or a `store` clause for frozen params says otherwise. cuBLAS
@@ -4766,8 +4767,9 @@ arena where its matmuls widen frozen weights. When the LM head is frozen in
 bf16, f16 or q4 the step rounds the gradient of the logits to f16 there, 2
 bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
 tokens. `frugl train --backend cuda` and `frugl plan --backend cuda` count
-that memory in the plan and in `--budget`, and the arena gets the rest.
-Their last line adds 512 MiB for CUDA itself (its context, cuBLAS and the
+that memory in the plan and in `--budget`, and the arena gets the rest. A step
+that computes the logits in pieces takes it for one piece at a time.
+The last line of the plan adds 512 MiB for CUDA itself (its context, cuBLAS and the
 code of the kernels), which no budget counts. GPUs peaked 125 to 140 MiB
 above the rest on a T4, 255 to 280 MiB on an A10 and about 420 MiB on an
 L40S. A LoRA step of Qwen3-30B-A3B planned 21.43 GiB in a budget of 21.5
