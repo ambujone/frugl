@@ -1130,6 +1130,21 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
     }
 }
 
+#if defined(FRUGL_GEMM_VECTORS)
+/* Writes the n values of B from i on as floats. The loop of bf16 values has
+ * a fixed length, so compilers make vectors of it. */
+static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, float *to)
+{
+    int l = 0, r;
+    if (g->bh)
+        for (; l + 16 <= n; l += 16)
+            for (r = 0; r < 16; r++)
+                to[l + r] = frugl_bf16_load(g->bh[i + l + r]);
+    for (; l < n; l++)
+        to[l] = frugl_gemm_b(g, i + l);
+}
+#endif
+
 /* Packs columns [j0, j0 + nc) and k values [k0, k0 + kc) of op(B) in
  * panels of FRUGL_NR columns, padded with zeros. */
 static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int kc, float *bp)
@@ -1150,19 +1165,31 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
                 frugl_gemm_copy(bp + l * FRUGL_NR, g->b + at + (ptrdiff_t)l * g->ldb, nr);
         else if (g->b)
             frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
-#if !defined(FRUGL_GEMM_VECTORS)
+#if defined(FRUGL_GEMM_VECTORS)
+        else if (!g->tb)
+            for (l = 0; l < kc; l++)
+                frugl_gemm_widen(g, at + (ptrdiff_t)l * g->ldb, nr, bp + l * FRUGL_NR);
+        else
+            for (l = 0; l < kc; l += 16) {
+                float w[FRUGL_NR * 16];
+                int n = kc - l < 16 ? kc - l : 16;
+                for (jj = 0; jj < nr; jj++)
+                    frugl_gemm_widen(g, at + (ptrdiff_t)jj * g->ldb + l, n, w + jj * 16);
+                frugl_gemm_turn(w, 16, nr, n, FRUGL_NR, bp + l * FRUGL_NR);
+            }
+#else
         else if (nr == FRUGL_NR)
             /* A fixed length again, as in frugl_gemm_turn. */
             for (l = 0; l < kc; l++)
                 for (jj = 0; jj < FRUGL_NR; jj++)
                     bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, g->tb ? at + (ptrdiff_t)jj * g->ldb + l
                                                                  : at + (ptrdiff_t)l * g->ldb + jj);
-#endif
         else
             for (l = 0; l < kc; l++)
                 for (jj = 0; jj < nr; jj++)
                     bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, g->tb ? at + (ptrdiff_t)jj * g->ldb + l
                                                                  : at + (ptrdiff_t)l * g->ldb + jj);
+#endif
     }
 }
 
