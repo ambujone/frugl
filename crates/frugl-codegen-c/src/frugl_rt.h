@@ -209,7 +209,17 @@ static inline void frugl_cblas_one_thread(void)
 enum { FRUGL_F32, FRUGL_BF16, FRUGL_F16, FRUGL_I32, FRUGL_I8, FRUGL_BOOL, FRUGL_Q8, FRUGL_Q4 };
 
 /* Step errors reported by <model>_error(). */
-enum { FRUGL_OK = 0, FRUGL_ERR_INDEX = 1 };
+enum { FRUGL_OK = 0, FRUGL_ERR_INDEX = 1, FRUGL_ERR_CROSS = 4 };
+
+/* How a step that runs on one of two cards passes values to the step on the
+ * other. The entry after the last input of <model>_step_v points to one.
+ * `pass` sends the `bytes` at `data` as value `id`, or with `takes` waits for
+ * that value and writes it there. It returns 0, or 1 if the other step failed,
+ * which ends this one with FRUGL_ERR_CROSS. */
+typedef struct {
+    int (*pass)(void *with, int id, int takes, void *data, size_t bytes);
+    void *with;
+} frugl_cross;
 
 typedef struct {
     const char *name;
