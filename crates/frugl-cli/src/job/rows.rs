@@ -605,3 +605,22 @@ pub fn lines(text: &str) -> Option<Found> {
         fields: Vec::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text with the sign in some of its lines stays a text.
+    #[test]
+    fn a_few_lines_with_a_sign_are_no_pairs() {
+        let pairs = |n: usize| {
+            let line = |i| match i < n {
+                true => "a > b\n",
+                false => "It rains.\n",
+            };
+            lines(&(0..10).map(line).collect::<String>()).map(|f| f.rows.len())
+        };
+        assert_eq!([1, 5].map(pairs), [None, None]);
+        assert_eq!([6, 10].map(pairs), [Some(6), Some(10)]);
+    }
+}

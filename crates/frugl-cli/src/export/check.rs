@@ -451,6 +451,9 @@ mod tests {
         assert_eq!(of(&[7, 7, 7]), Outcome::Same);
         assert_eq!(of(&[7, 8, 9]), Outcome::Tie);
         assert_eq!(of(&[7, 9, 8]), Outcome::Reply(1));
+        // The other way round llama.cpp has the likelier one.
+        let unlikely = answer(&[1, 2], &[7, 9, 8]);
+        assert_eq!(compare(&unlikely, &ours), Outcome::Reply(1));
         // A token that is not among the likeliest and a reply that ends early.
         assert_eq!(of(&[7, 7, 5]), Outcome::Reply(2));
         assert_eq!(of(&[7, 7]), Outcome::Reply(2));

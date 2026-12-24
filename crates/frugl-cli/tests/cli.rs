@@ -2504,6 +2504,10 @@ fn lora_params_start_from_their_init_and_plan_less() {
     let run = frugl(&[&export[..], &["--load", &small]].concat());
     assert!(run.status.success(), "{run:?}");
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&merged).unwrap());
+    // The model is in f32, so --weights f32 keeps every bit.
+    let run = frugl(&[&export[..], &["--load", &small, "--weights", "f32"]].concat());
+    assert!(run.status.success(), "{run:?}");
+    assert!(std::fs::read(&again).unwrap() == std::fs::read(&merged).unwrap());
 
     // No run resumes from it. That ends before the first step and leaves the
     // file alone.
@@ -3335,6 +3339,14 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let run = frugl(&["check", &out]);
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert!(stdout.contains("(1100048384 values)"), "{stdout}");
+
+    // Without --lora it would train the whole model in 16 bits.
+    for option in [["--weights", "q4"], ["--lora-alpha", "8"]] {
+        let run = frugl(&[&["new", &config, "-o", &out][..], &option].concat());
+        assert!(!run.status.success());
+        let e = String::from_utf8(run.stderr).unwrap();
+        assert!(e.contains("--weights need --lora RANK"), "{e}");
+    }
 
     // Weights split across several files load from their index.
     std::fs::write(path("model.safetensors.index.json"), "{}").unwrap();
@@ -5143,6 +5155,10 @@ fn serve_picks_a_context_that_fits() {
     if have_cc() {
         let out = start(&["--rows", "8", "--context", "64", "--backend", "c"]);
         assert!(out.contains("\n8 calls at once take about "), "{out}");
+        // The model with one row takes 2.38 MiB and each more takes 2.33.
+        let of_8 = ["--rows", "8", "--context", "512", "--backend", "c"];
+        let out = start(&[&of_8[..], &["--budget", "8MiB"]].concat());
+        assert!(out.contains("\n2 calls at once take about "), "{out}");
     }
 
     let out = refuse(&["--budget", "4MiB", "--context", "4096"]);
@@ -5502,20 +5518,29 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     );
     let e = err(export(Some(""), &["--gguf", "--check"]));
     assert!(e.contains("cannot start its `llama-server`"), "{e}");
-    if !has_llama_cpp() {
-        std::fs::remove_dir_all(&dir).unwrap();
-        return;
-    }
     let prompts = path("prompts.jsonl");
     // A reply to the last one would not fit.
     let long = "x".repeat(60);
     let lines =
         format!("{{\"prompt\": \"ping\"}}\n{{\"prompt\": \"hi\"}}\n{{\"prompt\": \"{long}\"}}\n");
     std::fs::write(&prompts, lines).unwrap();
+    let left_out = |run: &Output| {
+        let note = String::from_utf8_lossy(&run.stderr);
+        assert!(note.contains("leaves out 1 prompts without room"), "{note}");
+    };
+    #[cfg(unix)]
+    {
+        fake_program(&dir.join("bin"), "llama-server", "exit 1");
+        let bin = path_with(&dir.join("bin"));
+        left_out(&export(Some(&bin), &["--gguf", "--check", &prompts]));
+    }
+    if !has_llama_cpp() {
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
     let run = export(None, &["--gguf", "--check", &prompts]);
     assert!(run.status.success(), "{run:?}");
-    let note = String::from_utf8_lossy(&run.stderr);
-    assert!(note.contains("leaves out 1 prompts without room"), "{note}");
+    left_out(&run);
     let out = String::from_utf8(run.stdout).unwrap();
     assert_eq!(out, format!("wrote {gguf}\n2 of 2 replies match\n"));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -6186,6 +6211,9 @@ fn app_trains_on_a_table() {
         "{program}"
     );
     assert!(program.contains("  accumulate 2;\n"), "{program}");
+    // The one that talks has room for more than the examples.
+    let program = std::fs::read_to_string(dir.join("my runs/run-1/model.frugl")).unwrap();
+    assert!(program.contains("const T = 1024;"), "{program}");
     // The two rows kept aside are asked before the training and after it.
     // Their answers are all different, so they have no score.
     let compare = run.get("compare").unwrap();
@@ -6410,6 +6438,85 @@ fn app_tests_a_recurrent_model() {
     assert!(app.save_as("x", "ollama").unwrap_err().starts_with("409 "));
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The page puts an event together that comes in two parts, also in the
+/// middle of a letter.
+#[test]
+fn the_page_reads_a_reply_in_parts() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node found");
+        return;
+    }
+    let page = include_str!("../src/app/page/app.js").replace('\r', "");
+    let from = page.find("async function readStream(").unwrap();
+    let to = from + page[from..].find("\n}\n").unwrap() + 3;
+    let test = r#"
+const event = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`;
+const bytes = new TextEncoder().encode(event("één ") + event("twee") + "data: [DONE]\n\n");
+for (const size of [1, 7, 1000]) {
+  const body = new ReadableStream({ start(c) {
+    for (let i = 0; i < bytes.length; i += size) c.enqueue(bytes.slice(i, i + size));
+    c.close();
+  } });
+  let all = "";
+  await readStream(body, (text) => { all += text; });
+  if (all !== "één twee") throw new Error(`${size}: ${all}`);
+}
+"#;
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(format!("{}{test}", &page[from..to]))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// Whoever skips the test can still save the model. Every message on the
+/// page and the copy for Ollama have the whole system message of the
+/// examples.
+#[cfg(unix)]
+#[test]
+fn app_keeps_the_system_message_without_a_test() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-skip-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let app = AppServer::start(&dir, "100000000");
+    let system = format!("Be kind.\\n{}", "Rule. ".repeat(80));
+    let rows: String = (0..40)
+        .map(|i| {
+            format!(
+                r#"{{"messages": [{{"role": "system", "content": "{system}"}}, {{"role": "user", "content": "ping {i}"}}, {{"role": "assistant", "content": "pong"}}]}}"#
+            ) + "\n"
+        })
+        .collect();
+    let id = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    app.train_on(id, "/api/examples", &format!("my.jsonl\n{rows}"));
+    app.wait(|s| s.get("run").unwrap().get("step").and_then(Json::as_u64) > Some(0));
+    assert_eq!(app.send("POST", "/api/stop", r#"{"keep":true}"#).0, 200);
+    app.wait(|s| phase(s) != "train");
+    assert_eq!(app.send("POST", "/api/stop", "").0, 200);
+    let state = app.wait(|s| phase(s) != "test");
+    assert_eq!(phase(&state), "done", "{state:?}");
+    app.save("kind").unwrap();
+    fake_program(&dir.join("bin"), "ollama", "exit 1");
+    let copy = app.save_as("kind", "ollama").unwrap();
+    let file = Path::new(&text_of(&copy, "dir")).join("Modelfile");
+    let file = std::fs::read_to_string(file).unwrap();
+    assert!(file.contains("Be kind.\nRule. Rule."), "{file}");
+    // A long message fits the model only without the system message.
+    let ask = |text: &str| {
+        let body = format!(r#"{{"messages":[{{"role":"user","content":"{text}"}}]}}"#);
+        app.send("POST", "/api/chat", &body)
+    };
+    let (status, text) = ask("ping");
+    assert_eq!(status, 200, "{text}");
+    let (status, text) = ask(&"long ".repeat(140));
+    assert_eq!(status, 400, "{text}");
+    assert!(text.contains("context_length_exceeded"), "{text}");
+    app.end(&dir);
 }
 
 /// Stop ends the training process of `frugl app`, and so does the end of
@@ -6757,16 +6864,17 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
             });
             let (status, body) = match path.as_str() {
                 _ if other.is_some() => ("200 OK", other.unwrap().into_bytes()),
-                p if p.starts_with("/api/models?search=") => (
-                    "200 OK",
-                    br#"[{"id": "owner/tiny", "gated": false, "pipeline_tag": "text-generation",
-                          "safetensors": {"parameters": {"F32": 50000}}},
-                         {"id": "owner/q4", "pipeline_tag": "text-generation",
-                          "safetensors": {"parameters": {"U32": 5}}},
-                         {"id": "owner/gated", "pipeline_tag": "any-to-any", "gated": "manual"},
-                         {"id": "owner/phi", "pipeline_tag": "text-to-image"}]"#
-                        .to_vec(),
-                ),
+                // The copies with smaller weights come first, as often.
+                p if p.starts_with("/api/models?search=") => {
+                    let q4 = r#"{"id": "owner/q4", "pipeline_tag": "text-generation",
+                                 "safetensors": {"parameters": {"U32": 5}}},"#;
+                    let others = r#"
+                        {"id": "owner/tiny", "gated": false, "pipeline_tag": "text-generation",
+                         "safetensors": {"parameters": {"F32": 50000}}},
+                        {"id": "owner/gated", "pipeline_tag": "any-to-any", "gated": "manual"},
+                        {"id": "owner/phi", "pipeline_tag": "text-to-image"}]"#;
+                    ("200 OK", format!("[{}{others}", q4.repeat(10)).into_bytes())
+                }
                 "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),
                 // An older commit with the same files, and one that is gone.
                 "/api/models/owner/tiny/revision/01d?blobs=true" => {
@@ -7670,6 +7778,16 @@ fn new_job_labels_says_what_it_leaves_out() {
     assert!(!said.contains("This reads"), "{said}");
     let system = std::fs::read_to_string(dir.join("out/system.txt")).unwrap();
     assert!(system.ends_with("The labels: cat, dog.\n"), "{system}");
+    // A label is written as most rows do and not as the first one. One with
+    // a comma does not read as two.
+    let csv = format!("text,label\nfirst,CAT\n{}", two_labels(24)).replace(",dog", ",\"dog, big\"");
+    let said = run("s.csv", &csv, "spelled");
+    assert!(
+        said.contains("The label \"CAT\" on line 2 is \"cat\" now."),
+        "{said}"
+    );
+    let system = std::fs::read_to_string(dir.join("spelled/system.txt")).unwrap();
+    assert!(system.ends_with("The labels: cat; dog, big.\n"), "{system}");
     let chats: String = (two_labels(24).lines().enumerate())
         .map(|(i, l)| {
             let (text, label) = l.split_once(',').unwrap();
@@ -7879,6 +7997,18 @@ fn new_job_fields_and_answers_write_the_rows() {
     let picked = ["--label", "paid", "--label", "total"];
     stdout(new("a.jsonl", &json, "fields", "json", &picked));
     assert_eq!(all("json")[3][1..], ["03", r#"{"paid":true,"total":3.5}"#]);
+
+    // Of two names that differ in capitals the exact one counts.
+    let csv: String = (0..20).map(|i| format!("a{i},{i:02},b{i}\n")).collect();
+    let csv = format!("Type,text,type\n{csv}");
+    stdout(new(
+        "t.csv",
+        &csv,
+        "fields",
+        "type",
+        &["--text", "text", "--label", "type"],
+    ));
+    assert_eq!(all("type")[3][1..], ["03", r#"{"type":"b3"}"#]);
 
     let csv: String = (0..20).map(|i| format!("q{i:02},a{i}\n")).collect();
     let said = stdout(new(
