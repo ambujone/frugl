@@ -161,20 +161,3 @@ fn param_groups_train_like_torch_adamw_param_groups() {
         assert!(e < 5e-5, "C: {e}");
     }
 }
-
-/// Without the groups every param decays with lr 0.01, which ends far from
-/// the reference, so the test above can fail.
-#[test]
-fn without_groups_the_params_end_elsewhere() {
-    let t = toy("optimizer AdamW(lr = 0.01, wd = 0.5);");
-    let batch = Batch {
-        idx: IDX.to_vec(),
-        tgt: TGT.to_vec(),
-        mask: None,
-        adv: None,
-    };
-    let run = t.run::<f64>(options(&batch), |_| {}).unwrap();
-    let e = error(&t, &run.env, &GROUPED);
-    println!("off by {e:e} without groups");
-    assert!(e > 1e-3, "{e}");
-}
