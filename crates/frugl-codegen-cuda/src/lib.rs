@@ -305,7 +305,8 @@ pub fn emit_with(
 /// sums of gradients are its persistent tensors `sums`. The step sends sum
 /// `i`, `sums[i]`, to the other GPUs once no later kernel reads or writes
 /// it, and adds theirs to it at its end. The model has `<name>_exchange`,
-/// `<name>_round` and `<name>_gather` for that (see `frugl_cuda.h`).
+/// `<name>_round` and `<name>_gather` for that (see `frugl_cuda.h`). Its
+/// gather waits until the adds are done, which the end of the step does not.
 pub fn emit_sending(
     p: &KernelProgram,
     layout: &Layout,
@@ -625,7 +626,7 @@ pub fn emit_sending(
         let list: String = sums.iter().map(|s| format!("{s}, ")).collect();
         writeln!(
             w,
-            "\n/* For frugl's training on several GPUs, and not part of the API of\n   {n}.h: frugl_cuda.h says how these work together. */\nstatic const int sums_[] = {{{list}}};\n\nvoid *{n}_exchange(void *arena, void *shared, int me, int devices)\n{{\n    return frugl_cuda_exchange_new((uint8_t *)arena, {device_bytes}, shared, me, devices,\n                                   {}, sums_, persistent_offset, {n}_persistent);\n}}\n\nint {n}_round(void *arena, int round, int batches)\n{{\n    return frugl_cuda_round((uint8_t *)arena, round, batches);\n}}\n\nint {n}_gather(void *arena)\n{{\n    frugl_cuda_model *m = FRUGL_CUDA_SLOT(arena);\n    if (!m)\n        return FRUGL_ERR_GPU;\n    frugl_cuda_gather(m, 0);\n    return frugl_cuda_status(m);\n}}",
+            "\n/* For frugl's training on several GPUs, and not part of the API of\n   {n}.h: frugl_cuda.h says how these work together. */\nstatic const int sums_[] = {{{list}}};\n\nvoid *{n}_exchange(void *arena, void *shared, int me, int devices)\n{{\n    return frugl_cuda_exchange_new((uint8_t *)arena, {device_bytes}, shared, me, devices,\n                                   {}, sums_, persistent_offset, {n}_persistent);\n}}\n\nint {n}_round(void *arena, int round, int batches)\n{{\n    return frugl_cuda_round((uint8_t *)arena, round, batches);\n}}\n\nint {n}_gather(void *arena)\n{{\n    frugl_cuda_model *m = FRUGL_CUDA_SLOT(arena);\n    if (!m)\n        return FRUGL_ERR_GPU;\n    frugl_cuda_gather(m, 0);\n    frugl_cuda_settle(m, 1);\n    return frugl_cuda_status(m);\n}}",
             sums.len()
         )
         .unwrap();
