@@ -6,11 +6,9 @@
 //! `README.ijg` of this crate.
 
 use crate::exif::{self, Turn};
-use crate::{CUT, Rgb, be16, check_memory, check_size};
+use crate::{BAD, CUT, Rgb, be16, check_memory, check_size};
 
 pub const SIGNATURE: &[u8] = b"\xff\xd8\xff";
-
-const BAD: &str = "is damaged";
 
 /// The place in a block of the coefficients in the order of the file.
 const ZIGZAG: [u8; 64] = [

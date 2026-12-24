@@ -1,8 +1,6 @@
 //! Reads zlib data, which holds the pixels of a PNG (RFC 1950 and 1951).
 
-use crate::CUT;
-
-const BAD: &str = "is damaged";
+use crate::{BAD, CUT};
 
 /// The codes of up to this many bits are found in one step.
 const FAST: u32 = 9;
