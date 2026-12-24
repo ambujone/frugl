@@ -5116,12 +5116,13 @@ frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
 
 Each GPU holds the whole model and takes one batch at a time. A step takes
 N times the batches of the program's `accumulate` clause, or N batches
-without one. The GPUs compute the gradients of their batches at once. Each
-GPU copies the sum of a gradient to host memory as soon as its batch no
-longer changes it, while the batch goes on. Each GPU then adds up all sums
-in the order of the batches and makes the same update. So `--devices 2`
-trains to the bit as `accumulate 2` on one GPU,
-with the same losses and the same checkpoint. `--save`, `--load`, frozen
+without one. The GPUs compute the gradients of their batches at once. While
+a batch goes on, its GPU copies the sum of each gradient to host memory as
+soon as the batch no longer changes it, and the other GPUs add it to theirs.
+They add up the sums in the order of the batches, and then every GPU makes
+the same update. So `--devices 2` trains to the bit as `accumulate 2` on one
+GPU, with the same losses and the same checkpoint. With more than 8 GPUs the
+host adds up the sums. `--save`, `--load`, frozen
 params and LoRA work as on one GPU. A run that goes on from a checkpoint
 with `--load` takes as many batches a step as it is given, so give it the
 same `--devices` to keep the bits of a run that never stopped. To go on with
@@ -5132,9 +5133,13 @@ also names the host memory for the sums: one copy of them for each GPU. A
 program with a `reward` clause trains on one GPU.
 
 After the third step `frugl train` prints one line with the time of a step
-on the GPUs: running the batches and adding up their gradients, then the
-update. If one GPU would take less, the line says so and names the
-`accumulate` that gives one GPU the same steps.
+on the GPUs: running the batches, adding up the gradients after them and the
+update. One GPU takes about as long for each batch as a round of batches and
+the update take together. So it is faster when adding up the gradients after
+the batches takes longer than a batch and the update, as for a model with
+many params and small batches. Then the line says so and names the
+`accumulate` that gives one GPU the same steps. Longer rows or more of them in
+a batch give the GPUs more to compute while they add up the sums.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
