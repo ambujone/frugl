@@ -347,6 +347,12 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
     let (cut, some) = lengths(Some(best.total_bytes()));
     assert!(cut.pieces.is_some() && cut.outside < whole.outside);
     assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
+    // Whole logits in a step for short rows are faster than pieces, so a
+    // budget that has room for them outside the arena keeps it for them.
+    let room = best.total_bytes() - best.outside + whole.outside;
+    let (roomy, _) = lengths(Some(room));
+    assert!(roomy.pieces.is_some() && roomy.total_bytes() <= room);
+    assert_eq!(roomy.outside, whole.outside);
 }
 
 /// With matmuls in f16 a step for short rows rounds their operands in the
