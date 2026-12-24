@@ -45,7 +45,7 @@ mod qwen3_5;
 mod qwen3_5_vision;
 
 pub(crate) use gemma4::unread_key;
-pub(crate) use gguf::{known_gguf, write_gguf};
+pub(crate) use gguf::{Block, Small, known_gguf, write_gguf};
 pub(crate) use gpt2::full_names;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
 pub use qwen3_5_vision::Vision;

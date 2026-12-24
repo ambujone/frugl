@@ -7,8 +7,8 @@ mod tools;
 
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
-    Batch, COptions, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, batch,
-    hf_program,
+    Batch, COptions, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Weights,
+    batch, hf_program,
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -1026,6 +1026,99 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
             diff > 0.0 && diff < 1e-5 * moved,
             "{config}: {diff} {moved}"
         );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A small GGUF file keeps a LoRA that is a small part of a step of the q4
+/// weights that it learned next to. What [`Trainer::gguf_params`] reads from
+/// the file has every tensor and row in its place.
+#[test]
+fn a_small_gguf_file_keeps_what_lora_learned() {
+    let dir = temp_dir("smallgguf");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    write_tokens(&dir.join("val.bin"), &pattern(100));
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 256,
+        "intermediate_size": 512, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "tie_word_embeddings": true,
+        "vocab_size": 30}"#;
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    let tokenizer = r#"{
+        "added_tokens": [{"id": 1, "content": "<|endoftext|>", "special": true}],
+        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+        "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}}"#;
+    std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
+    let o = NewOptions {
+        batch: 2,
+        context: 4,
+        file: "model.frugl".into(),
+        sharded: false,
+        lora: Some(Lora {
+            rank: 4,
+            alpha: 8.0,
+            targets: Lora::targets("all").unwrap(),
+            weights: Weights::Q4,
+        }),
+        tune: frugl_train::Tune::Text,
+    };
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    // An update of about a twentieth of a step.
+    let src = (src.lines())
+        .map(|l| match l.contains("_lora_b:") {
+            true => l.replace("zeros", "normal(0.002)"),
+            false => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let t = edited(&dir, &src, &[]).unwrap();
+    let mut p = params(&t, 1);
+    // As a file with only the LoRA leaves the others: not rounded to q4.
+    for s in p
+        .iter_mut()
+        .filter(|s| s.name.ends_with("_w") && s.shape.len() == 3)
+    {
+        let values = s.data.to_f32();
+        s.data = (0..values.len())
+            .map(|i| values[i] * (1.0 + 0.3 * (i as f32).sin()))
+            .collect();
+    }
+    let p = p;
+    let path = dir.join("model.gguf");
+    let gguf = t
+        .write_gguf(&p, true, &dir, &path, Some(Weights::Q4))
+        .unwrap();
+    let held = t.gguf_params(p.clone(), true, &gguf, &path, false).unwrap();
+    let held = held.read().unwrap();
+    // As a run holds them.
+    let start = RunOptions {
+        from: Some(p.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f32>(start).unwrap();
+    let base = t.checkpoint(env, 0).unwrap().params;
+    let of = |list: &[Saved], name: &str| {
+        let s = list.iter().find(|s| s.name.ends_with(name)).unwrap();
+        s.data.to_f32().into_owned()
+    };
+    for (w, inputs) in [("q", 256), ("k", 256), ("gate", 256), ("down", 512)] {
+        let part = |list: &[Saved], what: &str| of(list, &format!("{w}_{what}"));
+        let (a, b) = (part(&p, "lora_a"), part(&p, "lora_b"));
+        assert!(part(&held, "lora_b").iter().all(|&b| b == 0.0));
+        let (base, held) = (part(&base, "w"), part(&held, "w"));
+        let rows = held.len() / 2 / inputs;
+        // What LoRA computes from its own inputs, and what is missing of it.
+        let (mut learned, mut lost) = (0.0, 0.0);
+        for (r, (base, held)) in base.chunks(inputs).zip(held.chunks(inputs)).enumerate() {
+            let a = &a[r / rows * 4 * inputs..][..4 * inputs];
+            let b = &b[r * 4..][..4];
+            let update = |j: usize| (0..4).map(|k| 2.0 * b[k] * a[k * inputs + j]).sum::<f32>();
+            for a in a.chunks(inputs) {
+                let sum = |x: &dyn Fn(usize) -> f32| (0..inputs).map(|j| x(j) * a[j]).sum::<f32>();
+                learned += sum(&update).powi(2);
+                lost += sum(&|j| held[j] - base[j] - update(j)).powi(2);
+            }
+        }
+        assert!(lost < 0.4 * learned, "{w}: {lost} of {learned}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

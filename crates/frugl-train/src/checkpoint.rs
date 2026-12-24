@@ -78,13 +78,14 @@
 //! from one. A safetensors file with only the params that a run trained is
 //! described in `learned.rs`.
 
-use crate::hf::other_part;
+use crate::hf::{Block, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, places};
 use crate::lora::{Update, merged};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
-use crate::{Trainer, Vocab, io_message, write_file};
+use crate::sample::stored_dtypes;
+use crate::{Trainer, Vocab, Weights, io_message, write_file};
 use frugl_autodiff::is_sum;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
@@ -302,6 +303,14 @@ impl Start {
             params_used: 0,
         }
     }
+}
+
+/// What [`Trainer::write_gguf`] wrote.
+pub struct Gguf {
+    /// The lines of [`Trainer::write_merged`].
+    pub merged: Vec<String>,
+    /// The matrices that are not f16.
+    blocks: Vec<Block>,
 }
 
 /// The params of a model file, as [`Trainer::open_from`] gives them. Those
@@ -1825,22 +1834,102 @@ impl Trainer {
     /// template of the Hugging Face model in `model`. The params must be
     /// that model's, under its names, or with `merge` its params and LoRA
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
-    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. Returns the lines of
-    /// `write_merged`.
+    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The matrices are f16, or
+    /// with `small`, the weights that the model was trained with, in blocks of
+    /// 5 or 4 bits per value.
     pub fn write_gguf(
         &self,
         params: &[Saved],
         merge: bool,
         model: &Path,
         path: &Path,
-    ) -> Result<Vec<String>, String> {
+        small: Option<Weights>,
+    ) -> Result<Gguf, String> {
         let mine = self.own_params(params)?;
         let updates = match merge {
             true => self.all_updates()?,
             false => Vec::new(),
         };
-        crate::hf::write_gguf(path, model, &self.named_tensors(&mine, &updates))?;
-        Ok(self.merged_lines(&updates))
+        // LoRA learned next to the weights as they were stored.
+        let stored = small.map(|w| {
+            let mut stored = stored_dtypes(&self.fwd, &self.kv, w);
+            // A program with `store` says itself how some are stored.
+            for (d, p) in stored.iter_mut().zip(&self.fwd.params) {
+                if p.ty.dtype.is_quantized() {
+                    *d = p.ty.dtype;
+                }
+            }
+            stored
+        });
+        let stored = stored.as_deref();
+        let tensors = self.named_tensors(&mine, &updates, stored, true);
+        let small = small.map(|_| Small {
+            base: self.named_tensors(&mine, &updates, stored, false),
+            reads: self.named_reads(&mine, &updates),
+        });
+        let blocks = crate::hf::write_gguf(path, model, &tensors, small.as_ref())?;
+        Ok(Gguf {
+            merged: self.merged_lines(&updates),
+            blocks,
+        })
+    }
+
+    /// The params with which this program computes what llama.cpp does with
+    /// the file at `path`, which [`Trainer::write_gguf`] made of `params` as
+    /// `gguf` says: the matrices of the file, and LoRA updates of 0 where
+    /// they are merged. With `bf16` they take half the memory and are not
+    /// exact.
+    pub fn gguf_params(
+        &self,
+        mut params: Vec<Saved>,
+        merge: bool,
+        gguf: &Gguf,
+        path: &Path,
+        bf16: bool,
+    ) -> Result<Params, String> {
+        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let updates = match merge {
+            true => crate::lora::updates(&self.fwd)?,
+            false => Vec::new(),
+        };
+        let mut held = Vec::with_capacity(self.fwd.params.len());
+        for (p, info) in self.fwd.params.iter().enumerate() {
+            let (names, shape) = self.file_tensors(info);
+            let n: usize = shape.iter().product();
+            let block = |name: &String| gguf.blocks.iter().find(|b| b.name == *name);
+            let mine = self.own_params(&params)?;
+            let all = 0..mine[p].data.len();
+            // Those that are not in blocks are in the file as they are here.
+            let mut data = match updates.iter().any(|u| u.b.param == p)
+                || names.iter().all(|n| block(n).is_some())
+            {
+                true => vec![0.0; all.len()],
+                false => {
+                    let data = mine[p].data.part(all.clone());
+                    merged(&self.fwd, &mine, &updates, p, all, data).into_owned()
+                }
+            };
+            for (i, name) in names.iter().enumerate() {
+                if let Some(b) = block(name) {
+                    let values = b.read(&mut file).map_err(io)?;
+                    data[i * n..][..n].copy_from_slice(&values);
+                }
+            }
+            let data = SavedData::F32(data);
+            let data = if bf16 { data.into_bf16() } else { data };
+            held.push(Saved {
+                name: info.name.clone(),
+                shape: info.ty.shape.clone(),
+                data,
+            });
+            // The model is not in memory a second time.
+            if !updates.iter().any(|u| u.a.param == p || u.b.param == p) {
+                let done = params.iter_mut().find(|s| s.name == info.name);
+                done.into_iter().for_each(|s| s.data = SavedData::default());
+            }
+        }
+        Ok(held.into())
     }
 
     /// The program's LoRA updates. Fails if one of them cannot be merged.
@@ -1901,8 +1990,16 @@ impl Trainer {
     /// The tensors of `mine`, the root params, under the names they give with
     /// `from` or else their own, with `updates` merged and without their LoRA
     /// params. The values of each are made when they are written, so the
-    /// model is not in memory a second time.
-    fn named_tensors<'a>(&'a self, mine: &'a [&Saved], updates: &'a [Update]) -> Vec<Out<'a>> {
+    /// model is not in memory a second time. A param is first rounded to
+    /// what a quantized dtype of `stored`, one for each param, holds. Without
+    /// `learned` the updates are left out and not merged.
+    fn named_tensors<'a>(
+        &'a self,
+        mine: &'a [&Saved],
+        updates: &'a [Update],
+        stored: Option<&'a [DType]>,
+        learned: bool,
+    ) -> Vec<Out<'a>> {
         let mut tensors = Vec::new();
         for (p, info) in self.fwd.params.iter().enumerate() {
             if updates.iter().any(|u| u.a.param == p || u.b.param == p) {
@@ -1912,7 +2009,14 @@ impl Trainer {
             let n = mine[p].data.len() / names.len();
             for (i, name) in names.into_iter().enumerate() {
                 let range = i * n..(i + 1) * n;
-                let data = move || merged(&self.fwd, mine, updates, p, range.clone());
+                let merge = if learned { updates } else { &[] };
+                let data = move || {
+                    let mut data = mine[p].data.part(range.clone());
+                    if let Some(d) = stored.map(|s| s[p]).filter(|d| d.is_quantized()) {
+                        data = round_values(d, data.into_owned()).into();
+                    }
+                    merged(&self.fwd, mine, merge, p, range.clone(), data)
+                };
                 tensors.push(Out {
                     name,
                     shape: shape.clone(),
@@ -1923,6 +2027,31 @@ impl Trainer {
         tensors
     }
 
+    /// The `a` of each of `updates` under the name of the tensor that it
+    /// adapts.
+    fn named_reads<'a>(&self, mine: &'a [&Saved], updates: &'a [Update]) -> Vec<Out<'a>> {
+        let mut reads = Vec::new();
+        for (p, info) in self.fwd.params.iter().enumerate() {
+            let (names, _) = self.file_tensors(info);
+            for (i, name) in names.into_iter().enumerate() {
+                let own = |u: &&Update| u.w.param == p && u.w.index.unwrap_or(0) == i;
+                let Some(u) = updates.iter().find(own) else {
+                    continue;
+                };
+                let shape = &self.fwd.params[u.a.param].ty.shape;
+                let shape = shape[shape.len() - 2..].to_vec();
+                let n: usize = shape.iter().product();
+                let at = u.a.index.unwrap_or(0) * n;
+                reads.push(Out {
+                    name,
+                    shape,
+                    data: Box::new(move || mine[u.a.param].data.part(at..at + n)),
+                });
+            }
+        }
+        reads
+    }
+
     /// Writes [`Trainer::named_tensors`] to a safetensors file as `dtype`.
     fn write_named(
         &self,
@@ -1931,7 +2060,7 @@ impl Trainer {
         updates: &[Update],
         dtype: DType,
     ) -> Result<(), String> {
-        self.write_tensors(path, dtype, &self.named_tensors(mine, updates))
+        self.write_tensors(path, dtype, &self.named_tensors(mine, updates, None, true))
     }
 
     /// Writes `tensors` to a safetensors file with the characters of a model
