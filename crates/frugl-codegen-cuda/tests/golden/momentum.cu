@@ -74,6 +74,14 @@ void *momentum_persistent_data(momentum_model *model, int i)
                                  momentum_persistent[i].bytes, 1);
 }
 
+const void *momentum_persistent_read(momentum_model *model, int i)
+{
+    if (i < 0 || i >= MOMENTUM_NUM_PERSISTENT)
+        return NULL;
+    return frugl_cuda_persistent((uint8_t *)model, persistent_offset[i],
+                                 momentum_persistent[i].bytes, 0);
+}
+
 int momentum_save(const momentum_model *model, const char *path)
 {
     const uint8_t *data[MOMENTUM_NUM_PERSISTENT + 1];

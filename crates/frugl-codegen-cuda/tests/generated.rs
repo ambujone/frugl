@@ -68,7 +68,8 @@ fn short_state_source_is_unchanged() {
     golden("short_state", include_str!("graphs/short_state.fgir"));
 }
 
-/// `cc` compiles the host code without a file of the CUDA toolkit. Without
+/// `cc` compiles the host code without a file of the CUDA toolkit, and the
+/// functions that `frugl train` looks up have their names in C. Without
 /// a C++ compiler the test passes with a note, unless
 /// `FRUGL_REQUIRE_TOOLS=1` is set.
 #[cfg(target_os = "linux")]
@@ -99,7 +100,25 @@ fn host_code_compiles_without_the_cuda_toolkit() {
         .args(frugl_codegen_cuda::host_half("small").split(' '))
         .output()
         .unwrap();
+    let object = std::fs::read(dir.join("small.cu.o"));
     std::fs::remove_dir_all(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
+    let object = object.unwrap();
+    for f in [
+        "arena_bytes",
+        "create_uninit",
+        "step_v",
+        "error",
+        "persistent_data",
+        "persistent_read",
+        "output",
+        "reserve",
+        "release",
+        "device",
+    ] {
+        let name = format!("\0small_{f}\0");
+        let found = object.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(found, "small_{f} has no C name");
+    }
 }

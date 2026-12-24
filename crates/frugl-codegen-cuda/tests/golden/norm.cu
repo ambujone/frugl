@@ -204,6 +204,14 @@ void *norm_persistent_data(norm_model *model, int i)
                                  norm_persistent[i].bytes, 1);
 }
 
+const void *norm_persistent_read(norm_model *model, int i)
+{
+    if (i < 0 || i >= NORM_NUM_PERSISTENT)
+        return NULL;
+    return frugl_cuda_persistent((uint8_t *)model, persistent_offset[i],
+                                 norm_persistent[i].bytes, 0);
+}
+
 int norm_save(const norm_model *model, const char *path)
 {
     const uint8_t *data[NORM_NUM_PERSISTENT + 1];

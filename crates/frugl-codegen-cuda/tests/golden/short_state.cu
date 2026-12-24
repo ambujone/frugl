@@ -212,6 +212,14 @@ void *short_state_persistent_data(short_state_model *model, int i)
                                  short_state_persistent[i].bytes, 1);
 }
 
+const void *short_state_persistent_read(short_state_model *model, int i)
+{
+    if (i < 0 || i >= SHORT_STATE_NUM_PERSISTENT)
+        return NULL;
+    return frugl_cuda_persistent((uint8_t *)model, persistent_offset[i],
+                                 short_state_persistent[i].bytes, 0);
+}
+
 int short_state_save(const short_state_model *model, const char *path)
 {
     const uint8_t *data[SHORT_STATE_NUM_PERSISTENT + 1];
