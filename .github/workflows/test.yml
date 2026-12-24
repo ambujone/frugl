@@ -127,7 +127,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/openai"
           "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1
           echo "FRUGL_PYTHON=$RUNNER_TEMP/openai/bin/python" >> "$GITHUB_ENV"
-      # NVIDIA's compiler, which compiles CUDA kernels without a GPU: 90 MB.
+      # NVIDIA's compiler, which compiles CUDA kernels without a GPU.
       - name: Install NVRTC
         if: runner.os == 'Linux'
         run: |
@@ -188,7 +188,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # NVIDIA's compiler, which compiles CUDA kernels without a GPU: 90 MB.
+      # NVIDIA's compiler, which compiles CUDA kernels without a GPU.
       - name: Install NVRTC
         run: |
           python3 -m venv ~/.frugl-cuda
