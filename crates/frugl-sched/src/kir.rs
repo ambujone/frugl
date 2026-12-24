@@ -18,7 +18,7 @@
 //! scatter are expressed. Nothing here refers to C, so another backend can
 //! consume the same program.
 
-use frugl_ir::{BinaryOp, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
+use frugl_ir::{BinaryOp, CROSS, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
 use std::fmt;
 
 /// Index of a buffer in [`KernelProgram::buffers`].
@@ -583,9 +583,53 @@ pub struct KernelProgram {
     pub host: Vec<BufferId>,
 }
 
+/// A value that a step on one of two cards passes to the other, or takes from
+/// it (see [`CROSS`]).
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Crossing {
+    /// The kernel before which it happens, or the number of kernels.
+    pub at: usize,
+    pub takes: bool,
+    pub id: usize,
+    pub buf: BufferId,
+}
+
 impl KernelProgram {
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
+    }
+
+    /// The values that cross between two cards, in the order in which the
+    /// step passes them: each right after the last kernel that writes it, and
+    /// each that it takes right before the first kernel that reads it.
+    pub fn crossings(&self) -> Vec<Crossing> {
+        let id = |name: &str| name.strip_prefix(CROSS)?.parse().ok();
+        let mut all: Vec<Crossing> = Vec::new();
+        for &buf in &self.inputs {
+            if let Some(id) = id(&self.buffer(buf).name) {
+                let reads = |k: &Kernel| k.reads().contains(&buf);
+                let at = self.kernels.iter().position(reads);
+                all.push(Crossing {
+                    at: at.unwrap_or(self.kernels.len()),
+                    takes: true,
+                    id,
+                    buf,
+                });
+            }
+        }
+        for (name, buf) in &self.outputs {
+            if let Some(id) = id(name) {
+                let writes = |k: &Kernel| k.writes().contains(buf);
+                all.push(Crossing {
+                    at: self.kernels.iter().rposition(writes).map_or(0, |k| k + 1),
+                    takes: false,
+                    id,
+                    buf: *buf,
+                });
+            }
+        }
+        all.sort_unstable();
+        all
     }
 
     /// The temps that hold the state of the scan `l` and the number of

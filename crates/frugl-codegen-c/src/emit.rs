@@ -1496,7 +1496,15 @@ impl<'a> Model<'a> {
             writeln!(w, "    (void)scalars;").unwrap();
         }
         writeln!(w, "    *(int *)A_ = FRUGL_OK;").unwrap();
+        let crossings = self.p.crossings();
+        let mut next = crossings.iter().peekable();
+        if !crossings.is_empty() {
+            writeln!(w, "{}", cross_decl(self.p)).unwrap();
+        }
         for (i, &b) in self.p.inputs.iter().enumerate() {
+            if crossings.iter().any(|c| c.buf == b) {
+                continue;
+            }
             let bytes = self.p.buffer(b).bytes();
             writeln!(
                 w,
@@ -1513,8 +1521,20 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
+        let mut cross = |w: &mut String, at: usize| {
+            while let Some(c) = next.next_if(|c| c.at <= at) {
+                let (id, takes, bytes) = (c.id, c.takes as u8, self.p.buffer(c.buf).bytes());
+                writeln!(
+                    w,
+                    "    if (cross_->pass(cross_->with, {id}, {takes}, A_ + {}, {bytes})) {{\n        *(int *)A_ = FRUGL_ERR_CROSS;\n        return NAN;\n    }}",
+                    self.addr(c.buf)
+                )
+                .unwrap();
+            }
+        };
         let mut i = 0;
         while i < self.p.kernels.len() {
+            cross(w, i);
             if self.external[i] {
                 let end = (i..self.p.kernels.len())
                     .find(|&j| !self.external[j])
@@ -1535,6 +1555,7 @@ impl<'a> Model<'a> {
             }
             i += 1;
         }
+        cross(w, i);
         writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
         match self.loss() {
             Some(b) => writeln!(w, "    return *(const float *)(A_ + {});", self.addr(b)),
@@ -1600,6 +1621,14 @@ impl<'a> Model<'a> {
         )
         .unwrap();
     }
+}
+
+/// The variable through which a step passes values to another card.
+pub fn cross_decl(p: &KernelProgram) -> String {
+    format!(
+        "    const frugl_cross *cross_ = (const frugl_cross *)inputs[{}];",
+        p.inputs.len()
+    )
 }
 
 /// Splits kernels `0..count` into ranges whose functions have about the
