@@ -1862,6 +1862,22 @@ error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not
   with --weights q8 it fits: 14.90 GiB
 ```
 
+With an NVIDIA GPU, frozen weights can also wait in the memory of the
+computer while the step runs. `frugl plan` and `frugl train` do that by
+themselves when the budget needs it. A card with 8 GB has about 7.2 GiB free
+and frugl counts 512 MiB for CUDA itself, so `--budget 6.5GiB` is right for
+it. A rank-16 LoRA at batch 1x512 with q4 weights plans 6.96 GiB in all for
+Qwen3-8B with all weights on the GPU. Qwen3-14B plans 6.99 GiB, with 2.82
+GiB of weights in host memory:
+
+```
+frugl new qwen3-14b/config.json --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b/lora.frugl
+frugl plan qwen3-14b/lora.frugl --backend cuda --budget 6.5GiB
+```
+
+[Memory planning](memory-planning.md#frozen-weights-in-host-memory) says how
+the planner picks them.
+
 The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
 format: `frugl new` with `--lora 16 --chat`, then 100 steps with the C
 backend on a fanless MacBook Air (M4, 16 GB). The peak is the peak memory
