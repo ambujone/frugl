@@ -154,13 +154,6 @@ fn read_places(
         Op::Permute(perm) => Some(through(&|ks, axis| {
             ks[perm.iter().position(|&p| p == axis).unwrap()]
         })),
-        Op::Broadcast => Some(through(&|ks, axis| {
-            let (_, from) = arg.unwrap();
-            match from[axis] {
-                1 => 0,
-                _ => ks[ks.len() - from.len() + axis],
-            }
-        })),
         Op::Slice { start, .. } => Some(through(&|ks, axis| ks[axis] + start[axis])),
         Op::Concat { axis } => {
             let outer: usize = node.ty.shape[..*axis].iter().product();
