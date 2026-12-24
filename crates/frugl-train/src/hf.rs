@@ -896,6 +896,7 @@ fn nearest(config: &Json) -> String {
     } else if has(&[
         "mamba_d_conv",
         "mamba_d_state",
+        "state_size",
         "conv_L_cache",
         "linear_conv_kernel_dim",
     ]) {
@@ -2603,6 +2604,11 @@ mod tests {
                 "`architectures` is GptOssForCausalLM. Its design is a mixture of experts and \
                  weights stored as mxfp4, for which frugl has no program yet. The nearest \
                  model that works is google/gemma-4-26B-A4B-it.",
+            ),
+            (
+                r#""architectures": ["Mamba2ForCausalLM"], "state_size": 128"#,
+                "layers that have no attention, for which frugl has no program yet. The \
+                 nearest model that works is LiquidAI/LFM3-1.7B.",
             ),
             (
                 r#""architectures": ["OPTForCausalLM"], "word_embed_proj_dim": 768"#,
