@@ -1624,7 +1624,6 @@ typedef struct frugl_cuda_exchange {
 #if !defined(FRUGL_CUDA_EMULATE)
     cudaStream_t out, in;
     cudaEvent_t *final; /* for each sum: the step no longer uses it */
-    cudaEvent_t done;   /* the adds are done */
 #endif
 } frugl_cuda_exchange;
 
@@ -1661,8 +1660,10 @@ struct frugl_cuda_shared {
     int *issued, *reached;
     unsigned long long seed;
 #else
-    /* For each device and piece: the piece is in host memory. */
+    /* For each device and piece: the piece is in host memory. For each
+     * device: its adds are done, so it no longer reads host memory. */
     cudaEvent_t *ready[FRUGL_CUDA_DEVICES];
+    cudaEvent_t added[FRUGL_CUDA_DEVICES];
 #endif
 };
 
@@ -1803,10 +1804,18 @@ static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
     int p;
     if (!x || !x->armed || x->me >= x->batches || m->err != FRUGL_OK)
         return;
-    x->order[x->sent++] = i;
 #if !defined(FRUGL_CUDA_EMULATE)
     {
-        cudaError_t e = cudaEventRecord(x->final[i], 0);
+        cudaError_t e = cudaSuccess;
+        int j;
+        /* The first copy of a round waits until the other devices have
+         * added the sums of the last round, which they read from here. */
+        for (j = 0; x->sent == 0 && j < x->all->devices && e == cudaSuccess; j++)
+            if (j != x->me)
+                e = cudaStreamWaitEvent(x->out, x->all->added[j], 0);
+        x->order[x->sent++] = i;
+        if (e == cudaSuccess)
+            e = cudaEventRecord(x->final[i], 0);
         if (e == cudaSuccess)
             e = cudaStreamWaitEvent(x->out, x->final[i], 0);
         for (off = 0, p = x->piece[i]; e == cudaSuccess && off < x->floats[i]; off += n, p++) {
@@ -1821,6 +1830,7 @@ static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
             frugl_cuda_fail(m, "cannot copy the sums of the gradients", cudaGetErrorString(e));
     }
 #else
+    x->order[x->sent++] = i;
     for (off = 0, p = x->piece[i]; off < x->floats[i]; off += n, p++) {
         frugl_cuda_op op;
         memset(&op, 0, sizeof op);
@@ -1907,9 +1917,9 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
     }
 #if !defined(FRUGL_CUDA_EMULATE)
     {
-        cudaError_t e = cudaEventRecord(x->done, x->in);
+        cudaError_t e = cudaEventRecord(a->added[x->me], x->in);
         if (e == cudaSuccess)
-            e = cudaStreamWaitEvent(0, x->done, 0);
+            e = cudaStreamWaitEvent(0, a->added[x->me], 0);
         if (e != cudaSuccess)
             return frugl_cuda_fail(m, "cannot add the sums of the gradients",
                                    cudaGetErrorString(e));
@@ -1974,8 +1984,8 @@ static void frugl_cuda_unshare(frugl_cuda_model *m)
                     cudaEventDestroy(a->ready[x->me][i]);
         free(a->ready[x->me]);
         free(x->final);
-        if (x->done)
-            cudaEventDestroy(x->done);
+        if (a->added[x->me])
+            cudaEventDestroy(a->added[x->me]);
         if (x->out)
             cudaStreamDestroy(x->out);
         if (x->in)
@@ -2088,7 +2098,7 @@ static inline frugl_cuda_shared *frugl_cuda_exchange_new(uint8_t *H, size_t byte
         if (e == cudaSuccess)
             e = cudaStreamCreateWithFlags(&x->in, cudaStreamNonBlocking);
         if (e == cudaSuccess)
-            e = cudaEventCreateWithFlags(&x->done, cudaEventDisableTiming);
+            e = cudaEventCreateWithFlags(&a->added[me], cudaEventDisableTiming);
         for (i = 0; e == cudaSuccess && i < count; i++)
             e = cudaEventCreateWithFlags(&x->final[i], cudaEventDisableTiming);
         for (i = 0; e == cudaSuccess && i < pieces; i++)
