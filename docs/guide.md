@@ -822,6 +822,15 @@ frugl train examples/wine/wine.frugl --save wine.ck
 frugl export examples/wine/wine.frugl --load wine.ck -o wine.safetensors
 ```
 
+On Ubuntu and Debian run this once before `pip`. The last line is for each new
+terminal:
+
+```
+sudo apt install python3-venv
+python3 -m venv ~/.frugl-py
+. ~/.frugl-py/bin/activate
+```
+
 `wine.py` downloads the wines and writes two arrays to a file, `x` and `y`. The
 program names them in its `batch` clause:
 
@@ -962,7 +971,7 @@ For your own table change the names in the script:
 - `K` is the number of classes and a label is a whole number from 0 to `K - 1`.
 - To guess a number use `y: f32[B]` and the loss `mean((z - batch.y) ** 2)`. The
   model ends with `out_w: f32[1, H]`, `out_b: f32[1]` and
-  `reshape(linear(h, m.out_w) + m.out_b, B)`. Scale `y` like `x` and undo it on
+  `reshape(linear(h, m.out_w) + m.out_b, B)` and `forward` returns `f32[B]`. Scale `y` like `x` and undo it on
   the guess.
 - If you change `forward` in the program change it in the script too.
 
