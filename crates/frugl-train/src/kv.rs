@@ -45,7 +45,9 @@
 //! chunk of their prefill starts at the first token that was not read,
 //! `from: i32[1]`, and no token is read twice. The tokens after `pos` fill
 //! the chunk. They add 0 to the state of a scan and do not decay it. There
-//! is no greedy or draw graph, which would run ahead of the host.
+//! is no greedy or draw graph, which would run ahead of the host. A scan may
+//! take `M` steps for each token, on an axis of `T * M` steps that a reshape
+//! folds from the tokens and their steps. Then a row is `M` steps.
 //!
 //! The graphs have the forward graph's params and the same cache states,
 //! in the same order. Each value is computed by the same ops on the same
@@ -428,6 +430,9 @@ enum Ax {
     Cut,
     /// Rows and positions in one axis, as `reshape(B * T, C)` gives them.
     Folded,
+    /// Positions with the given number of steps of a scan for each, in one
+    /// axis, as `reshape(.., T * M, ..)` gives them.
+    Steps(usize),
     /// The position of a key that a query position reads.
     Key(Key),
 }
@@ -465,6 +470,19 @@ pub(crate) fn needed(g: &Graph, outs: impl IntoIterator<Item = NodeId>) -> Vec<b
 pub(crate) fn reshape_axis(from: &[usize], to: &[usize], k: usize) -> Option<usize> {
     let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
     (0..to.len()).find(|&j| to[j] == from[k] && inner(to, j) == inner(from, k))
+}
+
+/// The axis `j` of `one` that holds axes `k` and `k + 1` of `two` when a
+/// row-major tensor is reshaped from one shape to the other.
+fn folded(two: &[usize], k: usize, one: &[usize]) -> Option<usize> {
+    let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
+    let n = two.get(k + 1)? * two[k];
+    (0..one.len()).find(|&j| one[j] == n && inner(one, j) == inner(two, k + 1))
+}
+
+/// The axis `k` of `two` that is, with the one after it, axis `j` of `one`.
+fn unfolded(one: &[usize], j: usize, two: &[usize]) -> Option<usize> {
+    (0..two.len()).find(|&k| folded(two, k, one) == Some(j))
 }
 
 const NOT_ONE_ROW: &str = "gives logits that are not one row per position";
@@ -552,13 +570,6 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
             }
             Op::Reshape => {
                 let (from, to) = (&g.ty(n.args[0]).shape, &n.ty.shape);
-                let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
-                // Whether axes `k` and `k + 1` of `two` are axis `j` of `one`.
-                let folds = |two: &[usize], k: usize, one: &[usize], j: usize| {
-                    k + 1 < two.len()
-                        && two[k] * two[k + 1] == one[j]
-                        && inner(two, k + 1) == inner(one, j)
-                };
                 let mut out = free;
                 for (k, &x) in a(0).iter().enumerate() {
                     if x == Ax::Free || x == Ax::Pos && k > 0 && out.contains(&Ax::Folded) {
@@ -566,19 +577,18 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     }
                     if let Some(j) = reshape_axis(from, to, k) {
                         out[j] = x;
-                    } else if let (Ax::Row, Some(Ax::Pos), Some(j)) = (
-                        x,
-                        a(0).get(k + 1),
-                        (0..rank).find(|&j| folds(from, k, to, j)),
-                    ) {
-                        out[j] = Ax::Folded;
-                    } else if let (Ax::Folded, Some(j)) = (
-                        x,
-                        (0..rank).find(|&j| folds(to, j, from, k) && Some(to[j + 1]) == context),
-                    ) {
-                        (out[j], out[j + 1]) = (Ax::Row, Ax::Pos);
                     } else {
-                        return fail("merges or splits a row or position axis");
+                        match (x, a(0).get(k + 1), folded(from, k, to)) {
+                            (Ax::Row, Some(Ax::Pos), Some(j)) => out[j] = Ax::Folded,
+                            (Ax::Pos, Some(Ax::Free), Some(j)) => out[j] = Ax::Steps(from[k + 1]),
+                            _ => match (x, unfolded(from, k, to)) {
+                                (Ax::Folded, Some(j)) if Some(to[j + 1]) == context => {
+                                    (out[j], out[j + 1]) = (Ax::Row, Ax::Pos)
+                                }
+                                (Ax::Steps(m), Some(j)) if to[j + 1] == m => out[j] = Ax::Pos,
+                                _ => return fail("merges or splits a row or position axis"),
+                            },
+                        }
                     }
                 }
                 out
@@ -649,7 +659,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     }
                 }
                 let time = out[rank - 2];
-                if time != Ax::Pos && out.iter().any(|&x| x != Ax::Free) {
+                if !matches!(time, Ax::Pos | Ax::Steps(_)) && out.iter().any(|&x| x != Ax::Free) {
                     return fail("scans something other than positions");
                 }
                 out
@@ -762,7 +772,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 *x = Ax::Free;
             }
         }
-        let places = |x: &&Ax| matches!(x, Ax::Pos | Ax::Folded);
+        let places = |x: &&Ax| matches!(x, Ax::Pos | Ax::Folded | Ax::Steps(_));
         if out.iter().filter(places).count() > 1 {
             return fail("has two position axes");
         }
@@ -884,6 +894,9 @@ enum Sel {
     Pos,
     /// The `W` indices of the prefill's chunk.
     Chunk,
+    /// The given number of steps of a scan for each token that the graph
+    /// reads: that at `pos` in a step and the chunk's in a prefill.
+    Steps(usize),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -954,8 +967,8 @@ struct Build<'a> {
     context: usize,
     /// The dtype that the cache stores its f32 values in.
     cache: DType,
-    /// The new state of each scan of a step.
-    scans: HashMap<Scan, NodeId>,
+    /// The states of each scan of a step after each row that it reads.
+    scans: HashMap<Scan, Vec<NodeId>>,
     /// The scans of a prefill.
     chunks: HashMap<Scan, Chunk>,
     /// The rows that a step or a prefill reads of each [`shifted`] value:
@@ -1040,6 +1053,10 @@ fn build(
     let scans = (0..g.nodes.len()).map(|n| NodeId(n as u32)).filter(|&n| {
         matches!(g.node(n).op, Op::DecayMul { .. } | Op::DecaySolve { .. })
             || shifted(g, n).is_some()
+            // And so does what reads a scan of several steps.
+            || g.node(n).args.iter().any(|a| {
+                axes[a.index()].iter().any(|x| matches!(x, Ax::Steps(_)))
+            })
     });
     let mut b = Build {
         g,
@@ -1097,6 +1114,7 @@ fn restrict(ty: &TensorType, sel: &[Sel], width: usize) -> TensorType {
         .map(|(&d, s)| match s {
             Sel::All => d,
             Sel::Chunk => width,
+            Sel::Steps(m) => m * width,
             _ => 1,
         })
         .collect();
@@ -1328,6 +1346,7 @@ impl Build<'_> {
                     let at = self.lazy(Lazy::Positions)?;
                     self.push(Op::Gather { axis: k }, &[x, at], None, o)?
                 }
+                Sel::Steps(_) => return Err("a value has rows for each step of a scan".into()),
             };
         }
         Ok(x)
@@ -1400,6 +1419,7 @@ impl Build<'_> {
                     }
                 }
                 Sel::Chunk => self.chunk_positions(*axis, &ty, o)?,
+                Sel::Steps(_) => return unsupported(),
             },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let mut args = Vec::new();
@@ -1414,7 +1434,16 @@ impl Build<'_> {
                 let mut s = vec![Sel::All; from.len()];
                 for (k, &x) in sel.iter().enumerate() {
                     if x != Sel::All {
-                        match reshape_axis(&node.ty.shape, from, k) {
+                        let to = &node.ty.shape;
+                        let (j, x) = match (reshape_axis(to, from, k), x) {
+                            (Some(j), x) => (Some(j), x),
+                            (None, Sel::Steps(_)) => (unfolded(to, k, from), self.new_rows()),
+                            (None, x) if x == self.new_rows() => {
+                                (folded(to, k, from), Sel::Steps(to[k + 1]))
+                            }
+                            _ => return unsupported(),
+                        };
+                        match j {
                             Some(j) => s[j] = x,
                             None => return unsupported(),
                         }
@@ -1536,6 +1565,7 @@ impl Build<'_> {
                     Sel::All => return self.push(node.op.clone(), &[x], None, o),
                     Sel::At(i) => self.push(Op::Const(i as f64), &[], Some(ity.clone()), o)?,
                     Sel::Pos => self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?,
+                    Sel::Steps(_) => return unsupported(),
                     Sel::Chunk => {
                         if ty.shape[r - 2..] != [self.width, self.context] {
                             return Err("internal error: a chunk's scores are not W by T".into());
@@ -1601,7 +1631,9 @@ impl Build<'_> {
                 _ => return unsupported(),
             },
             Op::DecayMul { .. } | Op::DecaySolve { .. }
-                if sel[sel.len() - 2..] == [self.new_rows(), Sel::All] =>
+                if (sel[sel.len() - 2] == self.new_rows()
+                    || matches!(sel[sel.len() - 2], Sel::Steps(_)))
+                    && sel[sel.len() - 1] == Sel::All =>
             {
                 match self.mode {
                     Mode::Step => self.scan(n, sel)?,
@@ -1707,9 +1739,10 @@ impl Build<'_> {
         self.push(Op::Slice { start, end }, &[x], None, o)
     }
 
-    /// Scan `n` at position `pos`, from its `[K, V]` state. A
-    /// [`Op::DecayMul`] that adds the values a [`Op::DecaySolve`] wrote,
-    /// with the same `b` and decay, reads the state of that scan.
+    /// Scan `n` at position `pos`, from its `[K, V]` state, one row after
+    /// another if the token has several. A [`Op::DecayMul`] that adds the
+    /// values a [`Op::DecaySolve`] wrote, with the same `b` and decay, reads
+    /// the states of that scan.
     fn scan(&mut self, n: NodeId, sel: &[Sel]) -> Result<NodeId, String> {
         let g = self.g;
         let node = g.node(n);
@@ -1718,38 +1751,66 @@ impl Build<'_> {
             return Err("internal error: a scan has 4 args".into());
         };
         let solve = matches!(node.op, Op::DecaySolve { .. });
-        let a = self.emit(a, sel.to_vec())?;
-        let v = self.emit(x, sel.to_vec())?;
+        let time = sel.len() - 2;
+        let a = self.rows(a, sel, time)?;
+        let x_rows = self.rows(x, sel, time)?;
         let key = ([b, if solve { n } else { x }, d], sel.to_vec());
         let times = |s: &mut Self, x, y, ta| s.push(Op::MatMul { ta, tb: false }, &[x, y], None, o);
-        if let (false, Some(&new)) = (solve, self.scans.get(&key)) {
-            return times(self, a, new, false);
-        }
-        let b = self.emit(b, sel.to_vec())?;
-        let d = self.emit(d, sel[..sel.len() - 1].to_vec())?;
-        let r = sel.len();
-        let mut ty = self.out.ty(v).clone();
-        ty.shape[r - 2] = self.out.ty(b).shape[r - 1];
-        let (old, state) = self.recurrent(Held::Scan(key.clone()), &ty, o)?;
-        let d = self.push(Op::Unary(UnaryOp::Exp), &[d], None, o)?;
-        let column = [self.out.ty(d).shape.as_slice(), &[1]].concat();
-        let d = self.push(Op::Reshape, &[d], Some(ty.with_shape(column)), o)?;
-        let d = self.push(Op::Broadcast, &[d], Some(ty), o)?;
-        let old = self.push(Op::Binary(BinaryOp::Mul), &[old, d], None, o)?;
-        let v = match solve {
-            true => {
-                let read = times(self, a, old, false)?;
-                self.push(Op::Binary(BinaryOp::Sub), &[v, read], None, o)?
+        let mut out = Vec::with_capacity(a.len());
+        if let (false, Some(states)) = (solve, self.scans.get(&key).cloned()) {
+            for (&a, new) in a.iter().zip(states) {
+                out.push(times(self, a, new, false)?);
             }
-            false => v,
-        };
-        let add = times(self, b, v, true)?;
-        let new = self.push(Op::Binary(BinaryOp::Add), &[old, add], None, o)?;
-        self.out.add_update(state, new);
-        self.scans.insert(key, new);
-        match solve {
-            true => Ok(v),
-            false => times(self, a, new, false),
+            return self.joined(out, time, o);
+        }
+        let b = self.rows(b, sel, time)?;
+        let d = self.rows(d, &sel[..=time], time)?;
+        let mut ty = self.out.ty(x_rows[0]).clone();
+        ty.shape[time] = self.out.ty(b[0]).shape[time + 1];
+        let (mut old, state) = self.recurrent(Held::Scan(key.clone()), &ty, o)?;
+        let mut states = Vec::with_capacity(a.len());
+        for (((a, b), v), d) in a.into_iter().zip(b).zip(x_rows).zip(d) {
+            let d = self.push(Op::Unary(UnaryOp::Exp), &[d], None, o)?;
+            let column = [self.out.ty(d).shape.as_slice(), &[1]].concat();
+            let d = self.push(Op::Reshape, &[d], Some(ty.with_shape(column)), o)?;
+            let d = self.push(Op::Broadcast, &[d], Some(ty.clone()), o)?;
+            let left = self.push(Op::Binary(BinaryOp::Mul), &[old, d], None, o)?;
+            let v = match solve {
+                true => {
+                    let read = times(self, a, left, false)?;
+                    self.push(Op::Binary(BinaryOp::Sub), &[v, read], None, o)?
+                }
+                false => v,
+            };
+            let add = times(self, b, v, true)?;
+            old = self.push(Op::Binary(BinaryOp::Add), &[left, add], None, o)?;
+            states.push(old);
+            out.push(match solve {
+                true => v,
+                false => times(self, a, old, false)?,
+            });
+        }
+        self.out.add_update(state, old);
+        self.scans.insert(key, states);
+        self.joined(out, time, o)
+    }
+
+    /// The rows along `axis` that a step computes of forward value `n`: one,
+    /// or one for each step of a scan.
+    fn rows(&mut self, n: NodeId, sel: &[Sel], axis: usize) -> Result<Vec<NodeId>, String> {
+        let x = self.emit(n, sel.to_vec())?;
+        let o = &self.g.node(n).origin;
+        match self.out.ty(x).shape[axis] {
+            1 => Ok(vec![x]),
+            m => (0..m).map(|j| self.rows_of(x, axis, j, 1, o)).collect(),
+        }
+    }
+
+    /// The rows `rows` one after another along `axis`.
+    fn joined(&mut self, rows: Vec<NodeId>, axis: usize, o: &Origin) -> Result<NodeId, String> {
+        match rows[..] {
+            [x] => Ok(x),
+            _ => self.push(Op::Concat { axis }, &rows, None, o),
         }
     }
 
@@ -1825,16 +1886,17 @@ impl Build<'_> {
     /// left of the state before it and of what each row adds.
     fn after(&mut self, c: Chunk, x: NodeId, o: &Origin) -> Result<NodeId, String> {
         let time = self.out.ty(c.g).rank() - 1;
+        let rows = self.out.ty(c.g).shape[time];
         // Row `t` decays by the `g` of the rows after it. They are added from
         // the last, so that those near the end lose no digits.
         let zero = self.out.ty(c.g).clone();
         let mut shape = zero.shape.clone();
         shape[time] = 1;
         let zero = self.push(Op::Const(0.0), &[], Some(zero.with_shape(shape)), o)?;
-        let after = match self.width {
+        let after = match rows {
             1 => zero,
-            w => {
-                let after = self.rows_of(c.g, time, 1, w - 1, o)?;
+            _ => {
+                let after = self.rows_of(c.g, time, 1, rows - 1, o)?;
                 self.push(Op::Concat { axis: time }, &[after, zero], None, o)?
             }
         };
@@ -1852,7 +1914,7 @@ impl Build<'_> {
             None,
             o,
         )?;
-        let left = self.rows_of(c.left, time, self.width - 1, 1, o)?;
+        let left = self.rows_of(c.left, time, rows - 1, 1, o)?;
         let ty = self.out.ty(c.old).clone();
         let left = self.push(Op::Broadcast, &[left], Some(ty), o)?;
         let old = self.push(Op::Binary(BinaryOp::Mul), &[c.old, left], None, o)?;
@@ -1863,9 +1925,16 @@ impl Build<'_> {
     fn given(&mut self, x: NodeId, axis: usize, o: &Origin) -> Result<NodeId, String> {
         let ty = self.out.ty(x).clone();
         let mut shape = vec![1; ty.rank()];
-        shape[axis] = self.width;
+        shape[axis] = ty.shape[axis];
         let bty = ty.with_dtype(DType::Bool);
-        let given = self.lazy(Lazy::Given)?;
+        let mut given = self.lazy(Lazy::Given)?;
+        if ty.shape[axis] != self.width {
+            // Each token has several rows.
+            let each = [self.width, ty.shape[axis] / self.width];
+            let column = Some(bty.with_shape([self.width, 1]));
+            given = self.push(Op::Reshape, &[given], column, o)?;
+            given = self.push(Op::Broadcast, &[given], Some(bty.with_shape(each)), o)?;
+        }
         let given = self.push(Op::Reshape, &[given], Some(bty.with_shape(shape)), o)?;
         let given = self.push(Op::Broadcast, &[given], Some(bty), o)?;
         let zero = self.push(Op::Const(0.0), &[], Some(ty), o)?;
