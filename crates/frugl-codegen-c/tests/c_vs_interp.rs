@@ -1185,7 +1185,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
         match &mut k.body {
             KernelBody::Gemm(g) => (g.n_limit, g.k_limit) = (None, None),
             KernelBody::Loop(l) => l.passes.iter_mut().for_each(|pass| pass.limit = None),
-            KernelBody::Conv(_) => {}
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => {}
         }
     }
     same_dumps(

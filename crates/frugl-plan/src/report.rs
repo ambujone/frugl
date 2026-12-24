@@ -2,7 +2,7 @@
 
 use crate::live::Peak;
 use crate::pack::Plan;
-use frugl_sched::{BufKind, BufferId, KernelProgram, Layout};
+use frugl_sched::{Arena, BufKind, BufferId, KernelProgram, Layout};
 use std::fmt::Write;
 
 /// The memory of a planned step.
@@ -26,10 +26,9 @@ pub struct Report<'a> {
 impl<'a> Report<'a> {
     pub fn new(p: &'a KernelProgram, plan: &'a Plan) -> Report<'a> {
         let sum = |kind| {
-            p.buffers
-                .iter()
-                .filter(|b| b.kind == kind)
-                .map(|b| b.bytes())
+            (p.buffers.iter().zip(&plan.layout.place))
+                .filter(|(b, place)| b.kind == kind && place.0 != Arena::Host)
+                .map(|(b, _)| b.bytes())
                 .sum()
         };
         Report {

@@ -945,7 +945,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
                     limits += pass.limit.take().iter().count();
                 }
             }
-            KernelBody::Conv(_) => {}
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => {}
         }
     }
     assert!(limits >= 5, "{name}: {limits} limits");
@@ -1398,6 +1398,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         outputs: Vec::new(),
         persistent: Vec::new(),
         refresh: Vec::new(),
+        host: Vec::new(),
     };
     let mats: Vec<[Matrix; 3]> = cases
         .iter()
@@ -1595,6 +1596,7 @@ fn gemv_matches_an_f64_gemm() {
         outputs: Vec::new(),
         persistent: Vec::new(),
         refresh: Vec::new(),
+        host: Vec::new(),
     };
     let mats: Vec<[Matrix; 3]> = cases
         .iter()
