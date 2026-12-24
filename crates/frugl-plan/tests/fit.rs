@@ -294,7 +294,7 @@ fn the_report_counts_memory_outside_the_arena() {
     };
     let sizes = |f: &Fit| {
         let n = f.total_bytes();
-        assert_eq!(n, f.report().total_bytes() + OUTSIDE);
+        assert_eq!(n, f.report().total_bytes());
         (n, fmt_bytes(n), fmt_bytes(n - (1 << 10)))
     };
     let msg = e.to_string();
@@ -318,6 +318,17 @@ fn the_report_counts_memory_outside_the_arena() {
         );
         assert!(msg.contains(&line), "{msg}");
     }
+    // Every size of a plan that fits counts them too.
+    let f = planner.fit(Some(n), Allow::default()).unwrap();
+    let text = f.plan_text(None);
+    let total = |n: u64| format!("total planned {:>17}  ({n} bytes)\n", fmt_bytes(n));
+    assert!(
+        text.contains("outside the arena      1.00 MiB  (1048596 bytes)\n"),
+        "{text}"
+    );
+    assert!(text.contains(&total(f.total_bytes())), "{text}");
+    let whole = planner.fit(None, Allow::default()).unwrap();
+    assert_eq!(f.base_bytes, whole.report().total_bytes());
 }
 
 /// A planner that keeps the sizes of the plans it made gives the plans

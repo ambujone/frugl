@@ -214,7 +214,7 @@ pub struct Fit {
 
 impl Fit {
     pub fn report(&self) -> Report<'_> {
-        Report::new(&self.program, &self.plan)
+        Report::new(&self.program, &self.plan).with_outside(self.outside)
     }
 
     /// What the budget counts: persistent plus planned transient bytes and
