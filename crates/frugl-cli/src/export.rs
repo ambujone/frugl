@@ -61,11 +61,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if out.is_some() || hf || merge || gguf || ollama || bf16.is_some() || named {
             return Err("--torch DIR goes with --load and --data and no other option".into());
         }
+        keep_files(path, m, o.data, &dir.join("model.safetensors"))?;
         let t = o.trainer(path, src, m, false)?;
         return write_torch(path, src, &t, &t.load_from(load)?, dir);
     }
     let out = out.ok_or("export needs -o FILE, or --torch DIR for PyTorch")?;
-    keep_data(path, m, o.data, out)?;
+    keep_files(path, m, o.data, out)?;
     if ollama {
         if hf {
             return Err("--ollama does not go with --hf-gpt2".into());
@@ -173,6 +174,19 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     Ok(())
 }
 
+/// Fails if `out` is the file of `model ... from` or one with the data. A
+/// checkpoint that leaves out the frozen params needs the first one to load.
+fn keep_files(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Result<(), String> {
+    let base = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    if base.is_some_and(|b| frugl_train::same_file(&program_dir(path).join(b), out)) {
+        return Err(format!(
+            "{} is the model that the program starts from, so export to another place",
+            out.display()
+        ));
+    }
+    keep_data(path, m, data, out)
+}
+
 /// Writes the program as `model.py` and its params as `model.safetensors`
 /// to `dir`, for PyTorch.
 fn write_torch(
@@ -193,7 +207,7 @@ fn write_torch(
             file.display()
         ))
     };
-    if std::fs::read(&code).is_ok_and(|old| old != model.text.as_bytes()) {
+    if code.exists() && std::fs::read(&code).ok().as_deref() != Some(model.text.as_bytes()) {
         return other(&code, "text");
     }
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;

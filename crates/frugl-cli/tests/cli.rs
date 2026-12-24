@@ -1939,6 +1939,73 @@ fn metal_backend_trains_or_says_why_not() {
     assert!(stdout.contains("\n   3  "), "{stdout}");
 }
 
+/// A checkpoint of a run with `freeze` leaves out the frozen params, so no
+/// export writes over the model that has them.
+#[test]
+fn export_keeps_the_model_that_the_program_starts_from() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-base-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    for file in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(examples.join(file), dir.join(file)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        (out.status.success(), err)
+    };
+    let done = |args: &[&str]| assert_eq!(run(args), (true, String::new()), "{args:?}");
+    let whole = std::fs::read_to_string(examples.join("tiny.frugl")).unwrap();
+    std::fs::write(dir.join("whole.frugl"), &whole).unwrap();
+    let tuned = whole.replace(
+        "  model     GPT2;",
+        "  model     GPT2 from \"model.safetensors\";\n  freeze    wte;",
+    );
+    assert_ne!(tuned, whole);
+    std::fs::write(dir.join("tuned.frugl"), tuned).unwrap();
+    let train = |file, save| {
+        let steps = ["--steps", "1", "--sample", "0", "--backend", "interp"];
+        done(&[&["train", file, "--save", save][..], &steps].concat());
+    };
+    train("whole.frugl", "whole.ck");
+    let base = dir.join("model.safetensors");
+    done(&[
+        "export",
+        "whole.frugl",
+        "--load",
+        "whole.ck",
+        "-o",
+        "model.safetensors",
+    ]);
+    train("tuned.frugl", "tuned.ck");
+    let before = std::fs::read(&base).unwrap();
+    let export = ["export", "tuned.frugl", "--load", "tuned.ck"];
+    let here = Path::new(".").join("model.safetensors");
+    for (to, shown) in [
+        (["--torch", "."], here.to_str().unwrap()),
+        (["-o", "model.safetensors"], "model.safetensors"),
+    ] {
+        let want = format!(
+            "error: {shown} is the model that the program starts from, so export to another place\n"
+        );
+        assert_eq!(run(&[&export[..], &to].concat()), (false, want));
+    }
+    assert_eq!(std::fs::read(&base).unwrap(), before);
+    assert!(!dir.join("model.py").exists());
+    // Elsewhere both files have the frozen params too.
+    done(&[&export[..], &["-o", "all.safetensors"]].concat());
+    done(&[&export[..], &["--torch", "torch"]].concat());
+    assert_eq!(
+        std::fs::read(dir.join("torch/model.safetensors")).unwrap(),
+        std::fs::read(dir.join("all.safetensors")).unwrap()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--gemm mps` runs the Metal step's GEMMs in Metal Performance Shaders,
 /// whose losses are close to the tiled kernel's. It needs `--backend metal`.
 #[test]
