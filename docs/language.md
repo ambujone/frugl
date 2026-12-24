@@ -1246,18 +1246,18 @@ of replies, `{"task": ..., "replies": [...]}`, and answers with one line,
 the other. The task is the prompt's JSON line as it is in the file, so the
 line can carry what the command needs to score a reply, such as tests.
 
-With a `reward` clause, `frugl train` reads prompts from `.jsonl` files,
-in the format of `frugl sample --prompts`, and `G` must be the batch size
-`B`. A reply stops early where it would not fit in `T` after its prompt,
-so the loss trains on all of it. Each step draws a group of replies to
-each of `accumulate` prompts and runs the loss on each group with
-`batch.adv` set to each reply's advantage: how far its reward is above the
-group's mean, in standard deviations. A group whose replies all get the
-same reward adds nothing to the gradient, and the log counts these groups. The
+With a `reward` clause, `frugl train` reads prompts from `.jsonl` files, in the
+format of `frugl sample --prompts`, and `G` must be the batch size `B`. A reply
+stops early where it would not fit in `T` after its prompt, so the loss trains
+on all of it. Each step draws a group of replies to each of `accumulate`
+prompts, as many at once as the `budget` holds, and runs the loss on each group
+with `batch.adv` set to each reply's advantage: how far its reward is above the
+group's mean, in standard deviations. A group whose replies all get the same
+reward adds nothing to the gradient, and the log counts these groups. The
 optimizer takes its step also when every group ties, as in TRL, so AdamW still
-moves the params by its momentum. An `eval` clause reports the mean reward of a group of replies to each of its
-prompts. The command has 300 seconds to score a group, and training stops
-with its error if it fails.
+moves the params by its momentum. An `eval` clause reports the mean reward of a
+group of replies to each of its prompts. The command has 300 seconds to score a
+group, and training stops with its error if it fails.
 Before the first step a second copy of the command scores at most 16 replies that
 [show a broken reward](guide.md#find-a-broken-reward-before-the-first-step).
 
