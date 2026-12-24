@@ -1127,10 +1127,13 @@ impl<'a> Model<'a> {
                 let k = l.outer.len() + j;
                 if (chunked || lanes) && j + 1 == pass.inner.len() {
                     let pad = ind(d);
-                    let n = end.clone().unwrap_or(n.to_string());
+                    // The last chunk goes on past a limit, where the pass
+                    // changes no reduction. With the size of the loop as
+                    // its bound it runs as fast as without a limit.
+                    let hi = end.clone().unwrap_or(n.to_string());
                     writeln!(
                         w,
-                        "{pad}for (ptrdiff_t c{k} = 0; c{k} < {n}; c{k} += FRUGL_CHUNK) {{"
+                        "{pad}for (ptrdiff_t c{k} = 0; c{k} < {hi}; c{k} += FRUGL_CHUNK) {{"
                     )
                     .unwrap();
                     for red in pass.reductions.iter().filter(|_| chunked) {
