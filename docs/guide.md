@@ -3096,9 +3096,10 @@ load it in Ollama: ollama create pirate -f pirate.Modelfile
 ```
 
 Last it asks the file and the trained model up to 200 questions of the program's
-`val` file and says how many each has right. If most answers there are sentences,
-as those of the pirate, it says how many replies are the same word for word. The
-files are ready before that, so Ctrl-C keeps them.
+`val` file and says how many each has right. After about two minutes it stops and
+counts what it has. If most answers there are sentences, as those of the pirate, it
+says how many replies are the same word for word. The files are ready before that,
+so Ctrl-C keeps them and the command still ends well.
 
 Run that command and talk to the model:
 
