@@ -1640,6 +1640,8 @@ typedef struct {
     int k, me;
     size_t n;
     int event, target;
+    /* What a copy reads when it is queued. */
+    float *shadow;
 } frugl_cuda_op;
 #endif
 
@@ -1659,6 +1661,8 @@ struct frugl_cuda_shared {
      * device, then the adds of each device. */
     int *issued, *reached;
     unsigned long long seed;
+    /* A copy read other values than when it was queued. */
+    int stale;
 #else
     /* For each device and piece: the piece is in host memory. For each
      * device: its adds are done, so it no longer reads host memory. */
@@ -1758,8 +1762,13 @@ static inline int frugl_cuda_run_one(frugl_cuda_shared *a)
             break;
     {
         frugl_cuda_op *op = &a->ops[i];
-        if (op->kind == FRUGL_OP_COPY)
+        if (op->kind == FRUGL_OP_COPY) {
+            if (!op->shadow || memcmp(op->shadow, op->from, op->n * sizeof(float)))
+                a->stale = 1;
+            free(op->shadow);
+            op->shadow = NULL;
             memcpy(op->to, op->from, op->n * sizeof(float));
+        }
         if (op->kind == FRUGL_OP_ADD)
             frugl_cuda_add(op->to, &op->sums, op->k, op->me, op->n);
         if (op->kind == FRUGL_OP_RECORD)
@@ -1839,7 +1848,13 @@ static inline void frugl_cuda_send(frugl_cuda_model *m, int i)
         op.to = x->all->slot[x->me] + x->first[i] + off;
         op.from = (const float *)(m->dev + x->at[i]) + off;
         op.n = n;
+        /* A kernel that changes the sum after this shows when the copy
+         * runs. */
+        op.shadow = (float *)malloc(n * sizeof(float));
+        if (op.shadow)
+            memcpy(op.shadow, op.from, n * sizeof(float));
         frugl_cuda_queue_op(m, op, 1);
+        op.shadow = NULL;
         op.kind = FRUGL_OP_RECORD;
         op.event = x->me * x->all->pieces + p;
         frugl_cuda_queue_op(m, op, 1);
@@ -1941,6 +1956,9 @@ static int frugl_cuda_gather(frugl_cuda_model *m, int failed)
                 frugl_cuda_lock(a);
             }
         frugl_cuda_unlock(a);
+        if (__atomic_load_n(&a->stale, __ATOMIC_ACQUIRE))
+            return frugl_cuda_fail(m, "a sum of the gradients changed after it was sent",
+                                   "internal error");
     }
 #endif
     /* The params change, so the next step makes their f16 copies again. */
