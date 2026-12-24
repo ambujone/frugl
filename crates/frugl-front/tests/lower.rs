@@ -1083,3 +1083,28 @@ train run {{
     );
     assert_eq!(inputs("model.w[batch.idx] @ model.w.T").len(), 2);
 }
+
+#[test]
+fn a_batch_with_n_grams_has_their_embeddings() {
+    let src = "
+const B = 2;  const T = 3;  const P = 4;
+model M { param w: f32[5, P] = normal(0.1); }
+fn forward(m: M, idx: i32[B, T], grams: f32[B, T, P]) -> f32[B, T, 5] {
+  return (m.w[idx] + grams) @ m.w.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", B, T, grams = P, eos = 0);
+  loss mean(cross_entropy(forward(model, batch.idx, batch.grams), batch.tgt));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap();
+    let last = m.graph.inputs.last().unwrap();
+    assert_eq!(
+        (last.name.as_str(), &last.ty.shape[..]),
+        ("grams", &[2, 3, 4][..])
+    );
+    assert_eq!(m.train.unwrap().eos, Some(0));
+}
