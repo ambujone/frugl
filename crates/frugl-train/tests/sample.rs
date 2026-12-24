@@ -153,22 +153,20 @@ fn gemma4() -> Trainer {
 }
 
 fn gemma(config: &str) -> Trainer {
+    trainer(&new_program(config), &ON_RHYMES)
+}
+
+/// The program that `frugl new` writes for `config`, with 2 rows of 8 tokens.
+fn new_program(config: &str) -> String {
     let o = NewOptions {
         batch: 2,
         context: 8,
-        file: "gemma.frugl".into(),
+        file: "model.frugl".into(),
         sharded: false,
         lora: None,
         tune: frugl_train::Tune::Text,
     };
-    let src = hf_program(config.as_bytes(), &o).unwrap();
-    trainer(
-        &src,
-        &[
-            ("\"train.bin\"", "\"rhymes.txt\""),
-            ("\"val.bin\"", "\"rhymes_val.txt\""),
-        ],
-    )
+    hf_program(config.as_bytes(), &o).unwrap()
 }
 
 /// The program that `frugl new` writes for a Qwen3 mixture-of-experts
@@ -176,16 +174,7 @@ fn gemma(config: &str) -> Trainer {
 /// with 8 experts of 32 channels of which a token goes through 3, and a
 /// context of 8.
 fn qwen3_moe_src() -> String {
-    let config = include_str!("qwen3_moe_config.json");
-    let o = NewOptions {
-        batch: 2,
-        context: 8,
-        file: "moe.frugl".into(),
-        sharded: false,
-        lora: None,
-        tune: frugl_train::Tune::Text,
-    };
-    hf_program(config.as_bytes(), &o).unwrap()
+    new_program(include_str!("qwen3_moe_config.json"))
 }
 
 /// The edits that make a program of `frugl new` train on the rhymes.
