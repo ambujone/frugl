@@ -48,8 +48,6 @@ pub(crate) struct Watch {
     /// The values at each place, without repeats. A place in a function has
     /// a value for each call and one in a loop for each time around.
     pub values: RefCell<HashMap<Span, Vec<Value>>>,
-    /// Whether to note the values in the parts that come with frugl too.
-    pub parts: bool,
     /// How many more expressions to lower. A number that is half typed can
     /// make a loop far too long.
     fuel: Cell<u32>,
@@ -470,9 +468,6 @@ impl<'a> Lowerer<'a> {
         let Some(w) = self.cx.watch.as_ref().filter(|_| !self.elementwise) else {
             return;
         };
-        if span.in_part() && !w.parts {
-            return;
-        }
         let mut values = w.values.borrow_mut();
         let seen = values.entry(span).or_default();
         let value = match v {

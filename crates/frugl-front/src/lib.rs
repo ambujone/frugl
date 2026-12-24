@@ -48,7 +48,7 @@ pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
 /// value of each expression that has one.
 pub fn analyze(src: &str) -> Analysis {
     let (prog, syntax) = parse::recover(src);
-    check::analyze(src, parts::add(prog), syntax, false)
+    check::analyze(src, parts::add(prog), syntax)
 }
 
 /// Compiles a program parsed from `src`, as [`compile`] does.
@@ -61,7 +61,7 @@ pub fn compile_program(src: &str, prog: Program) -> Result<Module, Vec<Diagnosti
 /// `file` is the name of the program.
 pub fn torch(src: &str, file: &str) -> Result<Torch, Vec<Diagnostic>> {
     let prog = parts::add(parse(src).map_err(|d| vec![d])?);
-    torch::write(src, &check::analyze(src, prog, Vec::new(), true), file)
+    torch::write(src, &check::analyze(src, prog, Vec::new()), file)
 }
 
 /// Parses a program and compiles its function `name` on its own, as a graph
