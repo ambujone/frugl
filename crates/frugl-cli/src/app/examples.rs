@@ -1,7 +1,9 @@
 //! The examples that `frugl app` trains on: reading the user's file,
 //! saying in plain words what is wrong with it, and keeping some aside.
 
-use crate::datafile::{self, FEWEST, NotText, chat, chat_line, first_few, object, records};
+use crate::datafile::{
+    self, FEWEST, LABELS, NotText, TEXTS, chat, chat_line, first_few, object, records,
+};
 use frugl_train::{Message, Role, last_learned};
 use std::collections::HashSet;
 
@@ -87,11 +89,15 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
 
 /// The rows of a CSV file with two columns.
 fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
-    // Excel writes semicolons in countries where a comma is in numbers.
-    let first = |sep| records(text, sep).next().is_some_and(|r| r.1.len() == 2);
-    let sep = [',', ';', '\t'].into_iter().find(|&s| first(s));
+    // Excel writes semicolons in countries where a comma is in numbers. The
+    // separator cuts every row in two, or else the first one.
+    let two = |sep: char| records(text, sep).map(|r| r.1.len() == 2);
+    let seps = [',', ';', '\t'];
+    let every = seps.into_iter().find(|&s| two(s).all(|b| b));
+    let sep = every.or_else(|| seps.into_iter().find(|&s| two(s).next() == Some(true)));
     let sep = sep.unwrap_or(',');
     let (mut rows, mut problems) = (Vec::new(), Vec::new());
+    let mut swapped = false;
     for (i, (line, cells, open)) in records(text, sep).enumerate() {
         let say = |what: &str| format!("Line {line}: {what}.");
         if open {
@@ -110,9 +116,16 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
             }));
             continue;
         };
-        if i == 0 && is_header(question, answer) {
-            continue;
+        if i == 0 {
+            swapped = is_header(answer, question);
+            if swapped || is_header(question, answer) {
+                continue;
+            }
         }
+        let (question, answer) = match swapped {
+            true => (answer, question),
+            false => (question, answer),
+        };
         match (question.trim(), answer.trim()) {
             ("", _) => problems.push(say("the question is empty")),
             (_, "") => problems.push(say("the answer is empty")),
@@ -129,19 +142,11 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
     sorted_out(rows, problems)
 }
 
-/// Whether the first row of a table names its columns.
+/// Whether `a` and `b` name the column with the question and the one with
+/// the answer.
 fn is_header(a: &str, b: &str) -> bool {
-    const NAMES: [(&str, &str); 7] = [
-        ("question", "answer"),
-        ("prompt", "response"),
-        ("prompt", "completion"),
-        ("input", "output"),
-        ("instruction", "output"),
-        ("user", "assistant"),
-        ("text", "label"),
-    ];
-    let same = |x: &str, y: &str| x.trim().eq_ignore_ascii_case(y);
-    NAMES.iter().any(|n| same(a, n.0) && same(b, n.1))
+    let among = |x: &str, list: &[&str]| list.iter().any(|n| x.trim().eq_ignore_ascii_case(n));
+    among(a, &TEXTS) && among(b, &LABELS)
 }
 
 /// The rows if there are no problems, or else the first few problems.
@@ -279,6 +284,42 @@ mod tests {
             let e = read("f", format!("{text};x\n").replace('\n', end).as_bytes()).unwrap_err();
             assert_eq!(e, ["Line 15: the question is empty."], "{end:?}");
         }
+    }
+
+    /// The names of the columns are no example, also with the answer first.
+    /// A comma in a text does not end its cell in a file with semicolons.
+    #[test]
+    fn reads_a_table_of_any_shape() {
+        for head in ["question,response", "Question,Category", "message,label"] {
+            let e = read("f", csv(&format!("{head}\n"), 12).as_bytes()).unwrap();
+            assert_eq!(e.train.len() + e.kept.len(), 12, "{head}");
+        }
+        let e = read("f", csv("answer,question\n", 12).as_bytes()).unwrap();
+        assert_eq!(e.preview[0], ("a0".into(), "q0".into()));
+        for sep in [";", "\t"] {
+            let row = |i: usize| match i % 5 {
+                0 => format!("q{i}, please{sep}a{i}\n"),
+                _ => format!("q{i}{sep}a{i}\n"),
+            };
+            let text: String = (0..12).map(row).collect();
+            let e = read("f", text.as_bytes()).unwrap();
+            assert_eq!(e.train.len() + e.kept.len(), 12);
+            assert_eq!(e.preview[0], ("q0, please".into(), "a0".into()));
+        }
+        // Nor does a semicolon in a file with commas.
+        let row = |i| format!("Hello {i}; where is it,delivery\n");
+        let text: String = (0..12).map(row).collect();
+        let e = read("f", text.as_bytes()).unwrap();
+        let first = ("Hello 0; where is it".into(), "delivery".into());
+        assert_eq!(e.preview[0], first);
+        // Nor do the lines of a quoted answer count as rows.
+        let row = |i| format!("q{i},\"a {{\n\tb;\n\tc;\n\td;\n}}\"\n");
+        let text: String = (0..12).map(row).collect();
+        let e = read("f", text.as_bytes()).unwrap();
+        assert_eq!(
+            e.preview[0],
+            ("q0".into(), "a {\n\tb;\n\tc;\n\td;\n}".into())
+        );
     }
 
     #[test]

@@ -2,46 +2,11 @@
 //! answer, whatever its format, and noting the lines with a problem.
 
 use super::{Job, Options};
-use crate::datafile::{self, chat, object, one_line, records, shared_system};
+use crate::datafile::{self, LABELS, TEXTS, chat, object, one_line, records, shared_system};
 use crate::shell_arg;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned};
 use std::collections::HashSet;
-
-/// Names that people give to the column with the text or the question. The
-/// first is the one to have when a file has several.
-const TEXTS: [&str; 14] = [
-    "text",
-    "question",
-    "prompt",
-    "input",
-    "instruction",
-    "message",
-    "content",
-    "body",
-    "review",
-    "comment",
-    "sentence",
-    "description",
-    "query",
-    "user",
-];
-
-/// The same for the label or the answer.
-const LABELS: [&str; 12] = [
-    "label",
-    "answer",
-    "response",
-    "completion",
-    "output",
-    "category",
-    "class",
-    "tag",
-    "intent",
-    "topic",
-    "sentiment",
-    "assistant",
-];
 
 /// The most characters of a column's name.
 const NAME: usize = 60;
