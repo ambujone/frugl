@@ -6,7 +6,9 @@ use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_matmul, step_name,
 };
-use crate::plan::{budget_place, check_free, fit_run, fit_step, on_cuda};
+use crate::plan::{
+    budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two_cards, split_step,
+};
 use crate::program::{program_dir, warn};
 use crate::{
     detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg, status,
@@ -14,6 +16,7 @@ use crate::{
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
 use frugl_interp::{Env, Tensor, eval_graph};
+use frugl_plan::FitError;
 use frugl_train::{Device, Saves};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -142,10 +145,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
     let scaled;
-    let m = match devices {
+    let given = m;
+    let mut m = match devices {
         1 => m,
         n => {
-            scaled = on_devices(path, src, m, n, &o, sealed.is_some())?;
+            if sealed.is_some() && o.backend == Some(Backend::Cuda) {
+                return Err("a sealed run trains on one GPU, leave out --devices".into());
+            }
+            scaled = on_devices(path, src, m, n, o.backend == Some(Backend::Cuda))?;
             &scaled
         }
     };
@@ -189,7 +196,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
     // Text that nobody asked for is left out where it does not fit.
-    let wants_text = sample.is_some() || every_eval || o.prompt.is_some();
+    let asked_text =
+        sample.is_some_and(|n| n > 0) || o.prompt.is_some() || (every_eval && sample.is_none());
     // A model trained on conversations answers messages, not prompts.
     let mut sample = match (sample, &no_text) {
         (Some(n), _) => n,
@@ -225,79 +233,116 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // The step as it is before the fit, to plan it for the memory a GPU
     // has free.
     let unfitted = cuda.then(|| t.step.clone());
-    let fit = fit_step(&at, budget, || t.fit_for(budget, target))?;
-    let run = fit_run(&at, budget, &t, &fit, wants_text)?;
-    if let Some(note) = &run.note {
-        eprintln!("{note}");
-    }
-    if !run.text {
-        sample = 0;
-        t.write_no_text();
-    }
-    let (total, outside) = (run.plan.total_bytes(), run.plan.outside);
-    if let Some(b) = budget {
-        let of_it = match outside {
-            0 => String::new(),
-            n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
-        };
-        let p = &run.plan;
-        let step = frugl_plan::fmt_bytes(p.persistent_bytes + p.step_bytes + fit.outside);
-        let most = run.most().map_or(String::new(), |what| {
-            let (first, rest) = what.split_at(1);
-            let first = first.to_uppercase();
-            format!(". {first}{rest} takes that, the step {step}")
-        });
-        println!(
-            "budget {}: planned {}{of_it}{most}",
-            frugl_plan::fmt_bytes(b),
-            frugl_plan::fmt_bytes(total)
-        );
-    }
-    if cuda {
-        let each = match devices {
-            1 => String::new(),
-            n => format!("each of {n} GPUs: "),
-        };
-        let host = match t.exchange_bytes(o.device()) {
-            0 => String::new(),
-            n => format!(
-                ". The GPUs add up the sums of the gradients in {} of host memory",
-                frugl_plan::fmt_bytes(n)
-            ),
-        };
-        println!("{each}{}{host}", on_cuda(total, outside));
-        // The GPU with the least free memory counts.
-        let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
-            Ok((free, _)) => Ok((free, gpu)),
-            Err(e) => Err(format!("GPU {gpu}: {e}")),
-        });
-        match free.collect::<Result<Vec<_>, String>>() {
-            Ok(free) => {
-                let (free, gpu) = free.into_iter().min().expect("a run has a GPU");
-                let step = unfitted.as_ref().expect("a CUDA run keeps its step");
-                let plan = |b| {
-                    let fit = t.plan_for(step, Some(b), target)?;
-                    // Writing text may take more than the step.
-                    let run = fit_run(path, Some(b), &t, &fit, false);
-                    let run = run.map_err(frugl_plan::FitError::Schedule)?;
-                    Ok(if run.text { "" } else { " --sample 0" })
-                };
-                if let Some(note) = check_free(&at, gpu, free, total, plan)? {
-                    eprintln!("{note}");
-                }
-            }
-            Err(e) => eprintln!("note: {e}, so frugl cannot check that the step fits"),
+    let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
+    let room = match &unfitted {
+        Some(step) if devices == 2 => room_of_split(&t, step, &whole, budget, target),
+        _ => None,
+    };
+    let (fit, rows) = if let Some(room) = room {
+        if asked_text {
+            return Err(format!(
+                "{at}: the step does not fit on one GPU, so it is split over two, which write no \
+                 text. Leave the text out with --sample 0"
+            ));
         }
-    } else if budget.is_none()
-        && !asked
-        && let Some(note) = serve::memory_bytes().and_then(|m| too_large(total, m))
-    {
-        eprintln!("{note}");
-    }
-    if let Some(d) = fit.describe() {
-        println!("{d}");
-    }
-    // Those of one long run, as BLAS and a GPU round each length differently.
+        (m, sample) = (given, 0);
+        t = o.trainer(path, src, m, true)?;
+        t.f16_matmuls = matmul == Some(true);
+        let fits = split_step(&at, room, &mut t, target)?;
+        println!("{}", on_two_cards(&t, &fits));
+        for (gpu, fit) in fits.iter().enumerate() {
+            let free = match frugl_train::cuda_memory(gpu as i32) {
+                Ok((free, _)) => free,
+                Err(e) => {
+                    eprintln!("note: GPU {gpu}: {e}, so frugl cannot check that the step fits");
+                    continue;
+                }
+            };
+            let other = |_| Err(frugl_plan::FitError::Schedule(String::new()));
+            if let Some(note) = check_free(&at, gpu, free, fit.total_bytes(), other)? {
+                eprintln!("{note}");
+            }
+        }
+        let [_, last] = fits;
+        (last, None)
+    } else {
+        let fit = whole.map_err(|e| format!("{at}: {e}"))?;
+        let run = fit_run(&at, budget, &t, &fit, asked_text)?;
+        if let Some(note) = &run.note {
+            eprintln!("{note}");
+        }
+        if !run.text {
+            sample = 0;
+            t.write_no_text();
+        }
+        let (total, outside) = (run.plan.total_bytes(), run.plan.outside);
+        if let Some(b) = budget {
+            let of_it = match outside {
+                0 => String::new(),
+                n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
+            };
+            let p = &run.plan;
+            let step = frugl_plan::fmt_bytes(p.persistent_bytes + p.step_bytes + fit.outside);
+            let most = run.most().map_or(String::new(), |what| {
+                let (first, rest) = what.split_at(1);
+                let first = first.to_uppercase();
+                format!(". {first}{rest} takes that, the step {step}")
+            });
+            println!(
+                "budget {}: planned {}{of_it}{most}",
+                frugl_plan::fmt_bytes(b),
+                frugl_plan::fmt_bytes(total)
+            );
+        }
+        if cuda {
+            let each = match devices {
+                1 => String::new(),
+                n => format!("each of {n} GPUs: "),
+            };
+            let host = match t.exchange_bytes(o.device()) {
+                0 => String::new(),
+                n => format!(
+                    ". The GPUs add up the sums of the gradients in {} of host memory",
+                    frugl_plan::fmt_bytes(n)
+                ),
+            };
+            println!("{each}{}{host}", on_cuda(total, outside));
+            // The GPU with the least free memory counts.
+            let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
+                Ok((free, _)) => Ok((free, gpu)),
+                Err(e) => Err(format!("GPU {gpu}: {e}")),
+            });
+            match free.collect::<Result<Vec<_>, String>>() {
+                Ok(free) => {
+                    let (free, gpu) = free.into_iter().min().expect("a run has a GPU");
+                    let step = unfitted.as_ref().expect("a CUDA run keeps its step");
+                    let plan = |b| {
+                        let fit = t.plan_for(step, Some(b), target)?;
+                        // Writing text may take more than the step.
+                        let run = fit_run(path, Some(b), &t, &fit, false);
+                        let run = run.map_err(frugl_plan::FitError::Schedule)?;
+                        Ok(if run.text { "" } else { " --sample 0" })
+                    };
+                    if let Some(note) = check_free(&at, gpu, free, total, plan)? {
+                        eprintln!("{note}");
+                    }
+                }
+                Err(e) => eprintln!("note: {e}, so frugl cannot check that the step fits"),
+            }
+        } else if budget.is_none()
+            && !asked
+            && let Some(note) = serve::memory_bytes().and_then(|m| too_large(total, m))
+        {
+            eprintln!("{note}");
+        }
+        if let Some(d) = fit.describe() {
+            println!("{d}");
+        }
+        (fit, run.rows)
+    };
+    // The steps for short rows do not run on two cards. The batches stay
+    // those of one card. Else they are those of one long run, as BLAS and a
+    // GPU round each length differently.
     let done = o.load.and_then(frugl_train::saved_step).unwrap_or(0);
     if let Some(k) = check_step
         && !(done + 1..=done + steps).contains(&k)
@@ -308,7 +353,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             done + steps
         ));
     }
-    let lengths = t.add_short_steps(m, &fit, done + steps)?;
+    let short = if room.is_some() { 0 } else { done + steps };
+    let lengths = t.add_short_steps(m, &fit, short)?;
     // Before a check only the steps up to the two that it looks at run.
     let steps = check_step.map_or(steps, |k| before(k, done) - done);
     if let [short @ .., t] = &lengths[..]
@@ -369,7 +415,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     std::thread::scope(|scope| {
         let built = native.then(|| {
             let start = Instant::now();
-            let job = scope.spawn(|| o.build_for(&t, run.rows));
+            let job = scope.spawn(|| o.build_for(&t, rows));
             Built { job, start }
         });
         let from = match &file {
@@ -388,7 +434,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             _ => None,
         };
         let engine = if native {
-            Engine::Native(&o, run.rows)
+            Engine::Native(&o, rows)
         } else if f32 {
             Engine::F32
         } else {
@@ -1954,21 +2000,41 @@ fn unlearned_end(
     }))
 }
 
-/// The program `m` trained with `--devices n`: each step takes `n` times
-/// the batches of its `accumulate` clause, `n` at a time, one on each GPU.
-fn on_devices(
+/// The bytes that a split gets on each of two GPUs, if the step whose plan is
+/// `whole` has to be split: it does not fit in `budget` or, without one, in
+/// what both GPUs have free. `step` is the step before any plan.
+fn room_of_split(
+    t: &frugl_train::Trainer,
+    step: &frugl_ir::Graph,
+    whole: &Result<frugl_plan::Fit, FitError>,
+    budget: Option<u64>,
+    target: frugl_sched::Target,
+) -> Option<u64> {
+    let fit = match whole {
+        Err(FitError::TooBig { budget, .. }) => return Some(*budget),
+        Ok(fit) if budget.is_none() => fit,
+        _ => return None,
+    };
+    let free = [0, 1].map(|gpu| frugl_train::cuda_memory(gpu).ok());
+    let free = free.into_iter().collect::<Option<Vec<_>>>()?;
+    let room = (free.iter().map(|f| f.0).min()?).saturating_sub(frugl_train::CUDA_RESERVED);
+    let small = || noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target));
+    let split = fit.total_bytes() > room && matches!(small(), Err(FitError::TooBig { .. }));
+    split.then_some(room)
+}
+
+/// The program `m` trained with `--devices n` on a copy of it on each GPU:
+/// each step takes `n` times the batches of its `accumulate` clause, `n` at a
+/// time, one on each GPU. `cuda` says whether the backend is CUDA.
+pub fn on_devices(
     path: &str,
     src: &str,
     m: &Module,
     n: usize,
-    o: &Common,
-    sealed: bool,
+    cuda: bool,
 ) -> Result<Module, String> {
-    if o.backend != Some(Backend::Cuda) {
+    if !cuda {
         return Err("--devices needs --backend cuda".into());
-    }
-    if sealed {
-        return Err("a sealed run trains on one GPU, leave out --devices".into());
     }
     if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
         let at = clause_place(path, src, |k| {
