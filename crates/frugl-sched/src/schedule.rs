@@ -1396,6 +1396,13 @@ pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
         .collect()
 }
 
+/// For each add that a GEMM computes in the buffer of one of its operands
+/// for [`Target::Cuda`], that operand (see [`sums`]).
+pub fn added_to(g: &Graph, target: Target) -> Vec<Option<NodeId>> {
+    let sums = Gemms::of(g, target).sums;
+    sums.iter().map(|s| s.map(|s| s.acc)).collect()
+}
+
 fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
     let unsupported = |what: String, ty: &TensorType| {
         Err(SchedError(format!(

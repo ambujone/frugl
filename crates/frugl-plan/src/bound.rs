@@ -3,8 +3,8 @@
 
 use crate::live::aligned;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
-use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_sched::{REACH, Target, by_frozen, in_parts, own_buffers};
+use frugl_ir::{DType, Graph, NodeId, Op, Phase};
+use frugl_sched::{REACH, Target, added_to, by_frozen, in_parts, own_buffers};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan.
@@ -29,6 +29,9 @@ pub(crate) struct Bound {
     /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
     /// value.
     copied: Vec<bool>,
+    /// For each add that a GEMM computes in place, the operand whose buffer
+    /// then holds the sum.
+    added_to: Vec<Option<NodeId>>,
     /// Whether kernels may move forward.
     moves: bool,
     /// Whether kernels may store the f32 value of a forward node in f16.
@@ -70,6 +73,21 @@ impl Bound {
         if target.cuda() {
             by_frozen(&g).for_each(|x| half[x] = true);
         }
+        let mut parts = match target.cuda() {
+            true => in_parts(&g),
+            false => vec![false; g.nodes.len()],
+        };
+        let added_to = added_to(&g, target);
+        for (i, acc) in added_to.iter().enumerate().rev() {
+            let Some(mut a) = acc.map(|a| a.index()) else {
+                continue;
+            };
+            while is_view(&g.nodes[a].op) {
+                a = g.nodes[a].args[0].index();
+            }
+            half[a] |= half[i];
+            parts[a] |= parts[i];
+        }
         Bound {
             node,
             forward: forward(&g),
@@ -77,10 +95,8 @@ impl Bound {
             copied,
             moves: target.cuda(),
             half,
-            parts: match target.cuda() {
-                true => in_parts(&g),
-                false => vec![false; g.nodes.len()],
-            },
+            parts,
+            added_to,
             g,
         }
     }
@@ -175,12 +191,15 @@ impl Bound {
                 Phase::Update => time,
                 _ => sooner(&node.op, time),
             };
-            for a in &node.args {
-                let view = view || sum == Some(*a);
-                let x = self.g.node(*a);
-                let a = a.index();
+            for n in &node.args {
+                let view = view || sum == Some(*n);
+                let x = self.g.node(*n);
+                let a = n.index();
                 // A view of the whole value keeps it for the view's readers.
-                let until = match view && node.ty.elems() >= x.ty.elems() {
+                // So does a sum in its buffer, but with f16 matmuls only an
+                // f16 copy of one from the backward pass may live on.
+                let into = self.added_to[i] == Some(*n) && forward && !marked[a];
+                let until = match (view || into) && node.ty.elems() >= x.ty.elems() {
                     true => last[i].max(reads),
                     false if each[i] => sooner(&node.op, again[i]),
                     false => reads,
@@ -223,4 +242,74 @@ fn fuses(op: &Op) -> bool {
             | Op::SoftmaxBwd
             | Op::CausalMask { .. }
     ) || is_view(op)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frugl_ir::text;
+
+    /// A GEMM adds the small product of a LoRA layer to the large one in
+    /// place. The sum, which the backward pass reads, then keeps its buffer.
+    #[test]
+    fn a_sum_in_place_counts_until_it_is_read() {
+        let step = "param w: f32[64,64] = normal(1.0)\n\
+             param v: f32[64,64] = normal(1.0)\n\
+             param a: f32[64,2] = normal(1.0)\n\
+             param b: f32[2,64] = normal(1.0)\n\
+             input x: f32[4096,64]\n\n\
+             %x = input(x) : f32[4096,64]\n\
+             %w = param(w) : f32[64,64]\n\
+             %a = param(a) : f32[64,2]\n\
+             %b = param(b) : f32[2,64]\n\
+             %v = param(v) : f32[64,64]\n\
+             %xw = matmul(%x, %w) : f32[4096,64]\n\
+             %xa = matmul(%x, %a) : f32[4096,2]\n\
+             %xab = matmul(%xa, %b) : f32[4096,64]\n\
+             %y = add(%xw, %xab) : f32[4096,64]\n\
+             %z = tanh(%y) : f32[4096,64]\n\
+             %zv = matmul(%z, %v) : f32[4096,64]\n\
+             %d = matmul(%zv, %y, ta) : f32[64,64] loc(\"d\", phase=bwd)\n\
+             %s = reduce_sum(%d, axes=[0,1]) : f32[] loc(\"d\", phase=bwd)\n\n\
+             output s = %s\n";
+        let g = text::parse(step).unwrap();
+        let none = vec![false; g.nodes.len()];
+        let bound = Bound::new(&g, Target::Cuda).transient(&none, None);
+        // The sum, `z` and `zv` while the last matmul runs.
+        assert_eq!(bound, 3 << 20);
+        let (.., plan) = crate::prepare(&g, Target::Cuda).unwrap();
+        assert!(bound <= plan.layout.transient_bytes);
+    }
+
+    /// With f16 matmuls only an f16 copy of such a sum may live on in the
+    /// backward pass, so it does not count in full.
+    #[test]
+    fn a_backward_sum_may_live_on_in_f16() {
+        let step = "param w: f32[64,64] = normal(1.0)\n\
+             param a: f32[64,2] = normal(1.0)\n\
+             param b: f32[2,64] = normal(1.0)\n\
+             input x: f32[4096,64]\n\n\
+             %x = input(x) : f32[4096,64]\n\
+             %w = param(w) : f32[64,64]\n\
+             %a = param(a) : f32[64,2]\n\
+             %b = param(b) : f32[2,64]\n\
+             %xw = matmul(%x, %w) : f32[4096,64] loc(\"d\", phase=bwd)\n\
+             %xa = matmul(%x, %a) : f32[4096,2] loc(\"d\", phase=bwd)\n\
+             %xab = matmul(%xa, %b) : f32[4096,64] loc(\"d\", phase=bwd)\n\
+             %y = add(%xw, %xab) : f32[4096,64] loc(\"d\", phase=bwd)\n\
+             %z = matmul(%y, %w) : f32[4096,64] loc(\"d\", phase=bwd)\n\
+             %v = matmul(%z, %w) : f32[4096,64] loc(\"d\", phase=bwd)\n\
+             %d = matmul(%v, %y, ta) : f32[64,64] loc(\"d\", phase=bwd)\n\n\
+             output d = %d\n";
+        let g = text::parse(step).unwrap();
+        let target = Target::CudaF16 { least: 0 };
+        let none = vec![false; g.nodes.len()];
+        let bound = Bound::new(&g, target).transient(&none, None);
+        let (.., plan) = crate::prepare(&g, target).unwrap();
+        assert!(
+            bound <= plan.layout.transient_bytes,
+            "{bound} {}",
+            plan.layout.transient_bytes
+        );
+    }
 }
