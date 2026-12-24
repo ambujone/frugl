@@ -22,11 +22,10 @@
   /* Dark for everyone, as on the front page. */
   :root {
     --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --panel: #26262b; --line: #2e2e34; --axis: #5c5c64;
-    --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
-    --good: #5bd06a; --bad: #f06a6b; --error: #ff7b7b; --link: #8fc1f7;
-    --card: #19191d; --pick: #45454d; --shadow: 0 24px 80px rgb(0 0 0 / 35%);
+    --s1: #3f8fe8; --s2: #f47230;
+    --good: #5bd06a; --bad: #f06a6b; --link: #8fc1f7;
+    --card: #19191d; --shadow: 0 24px 80px rgb(0 0 0 / 35%);
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --move: 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
     color-scheme: dark;
   }
   *, ::before, ::after { box-sizing: border-box; }
@@ -41,7 +40,6 @@
   p { margin: 8px 0; max-width: 70ch; }
   main > section { padding: 72px 0 0; }
   .sub { font-size: 19px; color: var(--muted); margin: 0 0 24px; }
-  .muted { color: var(--muted); }
   :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
   .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px;
     font: inherit; font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid var(--axis); border-radius: 10px;
