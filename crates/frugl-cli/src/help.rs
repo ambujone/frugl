@@ -333,7 +333,8 @@ options for train:
                                several safetensors files
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
-                               files without --tokenizer). With a
+                               files without --tokenizer and where the
+                               text does not fit in the budget). With a
                                tokenizer, a sample stops at a token
                                that ends a document, such as
                                end-of-text

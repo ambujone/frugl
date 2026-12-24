@@ -313,11 +313,15 @@ impl<'a> Common<'a> {
     }
 
     /// The step that a training run of `t` needs: [`Common::build`], or
-    /// [`Common::build_rows`] for GRPO, which draws the replies to every
-    /// prompt of a step at once, in the step's arena.
-    pub fn build_for(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
-        match t.grpo {
-            Some(_) => self.build_rows(t, t.accumulate * t.shape[0]),
+    /// [`Common::build_rows`] for GRPO, which draws `rows` replies at once in
+    /// the step's arena.
+    pub fn build_for(
+        &self,
+        t: &frugl_train::Trainer,
+        rows: Option<usize>,
+    ) -> Result<frugl_train::Compiled, String> {
+        match rows {
+            Some(rows) => self.build_rows(t, rows),
             None => self.build(t),
         }
     }

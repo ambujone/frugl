@@ -102,9 +102,14 @@ bits as with whole logits. A library such as OpenBLAS picks its order by the
 size of the matrices, so there the last digits can differ.
 
 An evaluation during training runs in the memory of the step and computes
-its logits in pieces as well if they do not fit there whole. A model that
-frugl runs without a KV cache writes its text from whole logits. If they do
-not fit in the budget, `--sample 0` trains without the text.
+its logits in pieces as well if they do not fit there whole.
+
+`frugl plan` and `frugl train` count the whole run: the step, evaluation, the
+text at the end and the replies of GRPO. If one of them takes more than the
+step, `plan` prints what the run takes in all. A run keeps to its budget: it
+draws fewer replies at once, which gives the same replies, and leaves out the
+text at the end unless `--sample` asks for it. `frugl sample` writes text with
+the saved model.
 
 ## Recomputation
 

@@ -5,7 +5,7 @@ use crate::options::{MATMUL_NEEDS_CUDA, count, parse_budget, parse_matmul, parse
 use crate::program::{program_dir, step_weights, training_step};
 use crate::{kinds, program};
 use frugl_front::Module;
-use frugl_train::Device;
+use frugl_train::{Device, RunPlan, Trainer};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -98,31 +98,59 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     let f16 = matmul == Some(true);
     let target = device.step_target(f16);
-    // The trainer counts the memory that a CUDA step takes outside the
-    // arena too.
-    let mut trainer = match device {
-        Device::Cuda => {
+    // The trainer counts the memory that a run takes besides the step's arena.
+    // A program that it cannot train has only the step.
+    let trainer = match frugl {
+        true => {
             let m = program::compile(path)?;
-            let t = frugl_train::Trainer::for_plan(&m, weights(&m));
-            let mut t = t.map_err(|e| format!("{path}: {e}"))?;
-            t.f16_matmuls = f16;
-            Some(t)
+            match Trainer::for_plan(&m, weights(&m)) {
+                Ok(mut t) => {
+                    t.f16_matmuls = f16;
+                    // A model that learns to answer writes no text after a run.
+                    let data = m.train.iter().flat_map(|t| &t.data);
+                    let chats = data.into_iter().any(|d| d.1.ends_with(".jsonl"));
+                    if t.grpo.is_none() && (chats || t.check_logits().is_err()) {
+                        t.write_no_text();
+                    }
+                    Some(t)
+                }
+                Err(e) if device == Device::Cuda || rows.is_some() => {
+                    return Err(format!("{path}: {e}"));
+                }
+                Err(_) => None,
+            }
         }
-        _ => None,
+        false => None,
     };
-    let fit = fit_step(at, budget, || match &mut trainer {
-        Some(t) => t.fit_for(budget, target),
+    let fit = fit_step(at, budget, || match &trainer {
+        Some(t) => t.plan_for(&t.step, budget, target),
         None => frugl_plan::fit_for(&g, budget, allow, target),
     })?;
     print!("{}", fit.plan_text(budget));
-    if device == Device::Cuda {
-        println!("{}", on_cuda(fit.total_bytes(), fit.outside));
+    let run = match &trainer {
+        Some(t) => Some(fit_run(at, budget, t, &fit, false)?),
+        None => None,
+    };
+    let of_run = (fit.total_bytes(), fit.outside);
+    let (total, outside) =
+        (run.as_ref()).map_or(of_run, |r| (r.plan.total_bytes(), r.plan.outside));
+    if let Some(run) = &run {
+        if let Some(what) = run.most() {
+            println!(
+                "a training run takes {} in all, for {what}",
+                frugl_plan::fmt_bytes(total)
+            );
+        }
+        if let Some(note) = &run.note {
+            println!("{note}");
+        }
     }
-    if let Some(rows) = rows {
-        let m = program::compile(path)?;
-        let p = frugl_train::Trainer::for_plan(&m, weights(&m))
-            .and_then(|t| t.plan_rows(&fit, rows))
-            .map_err(|e| format!("{path}: {e}"))?;
+    if device == Device::Cuda {
+        println!("{}", on_cuda(total, outside));
+    }
+    if let (Some(rows), Some(t)) = (rows, &trainer) {
+        let p = t.plan_run(&fit, Some(rows), true);
+        let p = p.map_err(|e| format!("{path}: {e}"))?;
         let total = p.total_bytes();
         println!(
             "sampling {rows} rows at once: {} for their caches and working memory, {} in all",
@@ -162,6 +190,112 @@ pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
         drop(done);
         r
     })
+}
+
+/// A training run that fits its budget.
+pub struct Run {
+    pub plan: RunPlan,
+    /// The replies that GRPO draws at once.
+    pub rows: Option<usize>,
+    /// False if it writes no text so that it fits.
+    pub text: bool,
+    /// What it does to fit, besides what the step does.
+    pub note: Option<String>,
+}
+
+impl Run {
+    /// What takes the most memory of the run, if that is not the step.
+    pub fn most(&self) -> Option<String> {
+        let p = &self.plan;
+        let work = [
+            (p.eval_bytes, "evaluation".to_string()),
+            (p.text_bytes, "writing text".to_string()),
+            (
+                p.rows_bytes,
+                format!("sampling {} rows at once", self.rows.unwrap_or(0)),
+            ),
+        ];
+        let most = work.into_iter().max_by_key(|w| w.0)?;
+        (most.0 > p.step_bytes).then_some(most.1)
+    }
+}
+
+/// How much memory a run of `t` takes whose step `fit` planned in `budget`:
+/// that of the step, evaluation, text and the replies of GRPO. Every command
+/// that runs or plans a run asks this. To fit, the run draws fewer replies
+/// at once, which gives the same ones, and writes no text unless it was
+/// `asked` to. An error starts with `at`.
+pub fn fit_run(
+    at: &str,
+    budget: Option<u64>,
+    t: &Trainer,
+    fit: &frugl_plan::Fit,
+    asked: bool,
+) -> Result<Run, String> {
+    let fmt = frugl_plan::fmt_bytes;
+    let over = |p: &RunPlan| budget.filter(|&b| p.total_bytes() > b);
+    let plan = |rows, text| {
+        let p = t.plan_run(fit, rows, text);
+        p.map_err(|e| format!("{at}: {e}"))
+    };
+    let (mut rows, mut text, mut note) = (None, true, None);
+    let p = match &t.grpo {
+        Some(_) => {
+            let all = match t.one_row() {
+                true => 1,
+                false => t.accumulate * t.shape[0],
+            };
+            let found = crate::fit::rows(budget, all, |r| plan(Some(r), true))?;
+            let (n, p) = found.unwrap_or_else(|one| (1, one));
+            rows = Some(n);
+            if n < all {
+                note = Some(format!(
+                    "note: sampling {all} rows at once does not fit in the budget. The run \
+                     samples {n} at once, which gives the same replies, slower"
+                ));
+            }
+            p
+        }
+        None => {
+            let p = plan(None, true)?;
+            match over(&p).filter(|_| !asked && p.text_bytes > p.step_bytes) {
+                Some(b) => {
+                    text = false;
+                    note = Some(format!(
+                        "note: writing text takes {}, over the budget of {}, so the run writes \
+                         none. `frugl sample` writes text with the saved model",
+                        fmt(p.total_bytes()),
+                        fmt(b)
+                    ));
+                    plan(None, false)?
+                }
+                None => p,
+            }
+        }
+    };
+    let run = Run {
+        plan: p,
+        rows,
+        text,
+        note,
+    };
+    let Some(b) = over(&run.plan) else {
+        return Ok(run);
+    };
+    let total = run.plan.total_bytes();
+    let what = run.most().unwrap_or("the run".into());
+    let then = match what.as_str() {
+        "writing text" => "Leave the text out with --sample 0".to_string(),
+        _ => format!(
+            "The smallest budget that fits is {} ({total} bytes)",
+            fmt(total)
+        ),
+    };
+    Err(format!(
+        "{at}: the step fits, but {what} takes {}, over the budget of {}. {then}",
+        fmt(total),
+        fmt(b)
+    ))
 }
 
 /// The place of the `budget` clause of program `m` at `path`, as

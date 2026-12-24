@@ -6,7 +6,7 @@ use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_matmul, step_name,
 };
-use crate::plan::{budget_place, check_free, fit_step, on_cuda};
+use crate::plan::{budget_place, check_free, fit_run, fit_step, on_cuda};
 use crate::program::{program_dir, warn};
 use crate::{
     detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg, status,
@@ -170,8 +170,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     t.devices = devices;
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
+    // Text that nobody asked for is left out where it does not fit.
+    let wants_text = sample.is_some() || every_eval || o.prompt.is_some();
     // A model trained on conversations answers messages, not prompts.
-    let sample = match (sample, &no_text) {
+    let mut sample = match (sample, &no_text) {
         (Some(n), _) => n,
         (None, _) if !t.can_sample() || t.has_chats() => 0,
         (None, Some(e)) => {
@@ -206,35 +208,28 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // has free.
     let unfitted = cuda.then(|| t.step.clone());
     let fit = fit_step(&at, budget, || t.fit_for(budget, target))?;
-    let mut total = fit.total_bytes();
+    let run = fit_run(&at, budget, &t, &fit, wants_text)?;
+    if let Some(note) = &run.note {
+        eprintln!("{note}");
+    }
+    if !run.text {
+        sample = 0;
+        t.write_no_text();
+    }
+    let (total, outside) = (run.plan.total_bytes(), run.plan.outside);
     if let Some(b) = budget {
-        let text = t.text_bytes(&fit, o.device().target());
-        let text = text.map_err(|e| format!("{path}: {e}"))?;
-        let text = text.map(|n| n + fit.outside);
-        if let Some(n) = text
-            && n > b
-        {
-            return Err(format!(
-                "{at}: the step fits, but writing text takes {}, over the \
-                 budget of {}. Leave the text out with --sample 0",
-                frugl_plan::fmt_bytes(n),
-                frugl_plan::fmt_bytes(b)
-            ));
-        }
-        let of_it = match fit.outside {
+        let of_it = match outside {
             0 => String::new(),
             n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
         };
-        let step = frugl_plan::fmt_bytes(total);
-        let for_text = match text {
-            Some(n) if n > total => {
-                total = n;
-                format!(". Writing text takes that, the step {step}")
-            }
-            _ => String::new(),
-        };
+        let step = frugl_plan::fmt_bytes(fit.total_bytes());
+        let most = run.most().map_or(String::new(), |what| {
+            let (first, rest) = what.split_at(1);
+            let first = first.to_uppercase();
+            format!(". {first}{rest} takes that, the step {step}")
+        });
         println!(
-            "budget {}: planned {}{of_it}{for_text}",
+            "budget {}: planned {}{of_it}{most}",
             frugl_plan::fmt_bytes(b),
             frugl_plan::fmt_bytes(total)
         );
@@ -244,7 +239,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             1 => String::new(),
             n => format!("each of {n} GPUs: "),
         };
-        println!("{each}{}", on_cuda(total, fit.outside));
+        println!("{each}{}", on_cuda(total, outside));
         // The GPU with the least free memory counts.
         let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
             Ok((free, _)) => Ok((free, gpu)),
@@ -256,12 +251,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 let step = unfitted.as_ref().expect("a CUDA run keeps its step");
                 let plan = |b| {
                     let fit = t.plan_for(step, Some(b), target)?;
-                    let text = t.text_bytes(&fit, o.device().target());
                     // Writing text may take more than the step.
-                    Ok(match text.map_err(frugl_plan::FitError::Schedule)? {
-                        Some(n) if n + fit.outside > b => " --sample 0",
-                        _ => "",
-                    })
+                    let run = fit_run(path, Some(b), &t, &fit, false);
+                    let run = run.map_err(frugl_plan::FitError::Schedule)?;
+                    Ok(if run.text { "" } else { " --sample 0" })
                 };
                 if let Some(note) = check_free(&at, gpu, free, total, plan)? {
                     eprintln!("{note}");
@@ -271,7 +264,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
     } else if budget.is_none()
         && !asked
-        && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))
+        && let Some(note) = serve::memory_bytes().and_then(|m| too_large(total, m))
     {
         eprintln!("{note}");
     }
@@ -334,7 +327,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     std::thread::scope(|scope| {
         let built = native.then(|| {
             let start = Instant::now();
-            let job = scope.spawn(|| o.build_for(&t));
+            let job = scope.spawn(|| o.build_for(&t, run.rows));
             Built { job, start }
         });
         let from = match file {
@@ -353,14 +346,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             _ => None,
         };
         let engine = if native {
-            Engine::Native(&o)
+            Engine::Native(&o, run.rows)
         } else if f32 {
             Engine::F32
         } else {
             Engine::F64
         };
         // A fine-tune shows the held-out loss of the model it starts from.
-        let run = frugl_train::RunOptions {
+        let run_options = frugl_train::RunOptions {
             steps,
             seed: o.seed,
             eval_first: from.is_some(),
@@ -399,7 +392,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             say!("{note}");
         }
         status::checked(done, done + steps);
-        let on = train_with(&t, &engine, built, run, from, resume, &report, &s, save)?;
+        let on = train_with(
+            &t,
+            &engine,
+            built,
+            run_options,
+            from,
+            resume,
+            &report,
+            &s,
+            save,
+        )?;
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         status::done(Some(&again));
@@ -809,8 +812,8 @@ struct Built<'scope> {
 enum Engine<'a> {
     F32,
     F64,
-    /// The C, Metal or CUDA backend.
-    Native(&'a Common<'a>),
+    /// The C, Metal or CUDA backend, with the replies it draws at once.
+    Native(&'a Common<'a>, Option<usize>),
 }
 
 /// Trains, from the params `from` or the checkpoint `resume` if one is given,
@@ -916,13 +919,13 @@ fn train_with(
         say!("resuming after step {done}");
     }
     let compiled = match engine {
-        Engine::Native(o) => {
+        Engine::Native(o, rows) => {
             let (c, start) = match built {
                 Some(Built { job, start }) => {
                     let c = job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
                     (c?, start)
                 }
-                None => (o.build_for(t)?, Instant::now()),
+                None => (o.build_for(t, *rows)?, Instant::now()),
             };
             let how = if c.cached { "loaded" } else { "compiled" };
             // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or
@@ -963,7 +966,7 @@ fn train_with(
     // The compiled step takes the params from their file a piece at a time.
     // The interpreter takes them from memory.
     let (from, resume) = match engine {
-        Engine::Native(_) => (from, resume),
+        Engine::Native(..) => (from, resume),
         _ => {
             o.from = from.map(|p| p.read()).transpose()?;
             o.resume = resume.map(|r| r.read()).transpose()?;
@@ -1098,7 +1101,7 @@ fn train_with(
     let mut on = None;
     let mut spent = Vec::new();
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
-        (Engine::Native(_), Some(c)) => {
+        (Engine::Native(..), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
             // twice and int8 state is never all held as f32.

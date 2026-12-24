@@ -714,6 +714,9 @@ recomputed in the backward pass: cheap ops in layers 0-7
   552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
+If evaluation, the text at the end or the replies of GRPO take more memory
+than the step, `plan` also prints what the whole run takes.
+
 If no plan fits, `plan` fails with an itemised report. That search has to
 rule out every plan. If it is still running after 2 seconds, frugl says
 so on stderr. [memory-planning.md](memory-planning.md) shows the
@@ -2608,7 +2611,8 @@ with 50 steps. `--grpo` writes these lines:
 ```
 
 Each step draws a group of B = 8 replies to each of 4 prompts, up to 64
-tokens long, all at once in the memory of the training step. A reply's
+tokens long, all at once in the memory of the training step. In a tight budget
+it draws fewer at once, which gives the same replies. A reply's
 advantage is how far its reward is above its group's mean, in standard
 deviations, and [`batch.adv`](language.md#the-train-block) weights each
 of its tokens by it. A group whose replies all score the same teaches

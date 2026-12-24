@@ -16,7 +16,7 @@
 //! on the trained params, without a copy of them. Their other memory takes
 //! the step's transient memory, which holds nothing between steps.
 //! [`Trainer::build_with_rows`] adds models that sample several rows at once
-//! there, and [`Trainer::plan_rows`] plans their memory.
+//! there, and [`Trainer::plan_run`] plans their memory.
 //! [`Trainer::build_sampler`] compiles the models that sample on their own,
 //! for sampling from a checkpoint with no training step. Their arena holds
 //! the params, the KV cache and their transient memory, and no optimizer
@@ -438,7 +438,7 @@ pub struct Compiled {
     pub step_arena_bytes: usize,
     /// Bytes of the arena that every model runs in: the step's, or more if
     /// evaluation or sampling needs more memory than the step's transient
-    /// memory, as [`Trainer::plan_rows`] plans it for sampling on rows.
+    /// memory, as [`Trainer::plan_run`] plans it for sampling on rows.
     pub arena_bytes: usize,
     /// Bytes at the end of that arena that the GPU has no copy of: the
     /// frozen weights that wait in host memory.
@@ -555,73 +555,55 @@ impl Sampler {
     }
 }
 
-/// The memory of a training step with models that sample several rows at
-/// once in its arena, as [`Trainer::plan_rows`] plans it. The models run
-/// one at a time, so the arena holds the larger of the step's working
-/// memory and theirs.
+/// The memory of a training run on one device, as [`Trainer::plan_run`]
+/// plans it. The step and the other models of the run share its params and
+/// run one at a time in one arena, so the arena holds the largest of their
+/// working memories.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct RowsPlan {
-    /// Bytes of the step's params and optimizer state, which the models
-    /// that sample read and keep.
+pub struct RunPlan {
+    /// Bytes of the step's params and optimizer state, which every model
+    /// keeps.
     pub persistent_bytes: u64,
     /// Planned bytes of the step's working memory.
     pub step_bytes: u64,
-    /// Bytes of the working memory of the models that sample: the KV
-    /// caches of the rows and the larger transient memory of the prefill
-    /// and step models.
+    /// Bytes of the working memory of evaluation and of the update of
+    /// several devices.
+    pub eval_bytes: u64,
+    /// Bytes of the KV cache and the working memory of the models that write
+    /// text, or 0 if the run writes none.
+    pub text_bytes: u64,
+    /// Bytes of the working memory of the models that sample rows at once,
+    /// or 0 without them: the KV caches of the rows and the larger
+    /// transient memory of the prefill and step models.
     pub rows_bytes: u64,
+    /// GPU memory outside the arena.
+    pub outside: u64,
 }
 
-impl RowsPlan {
-    /// The bytes of the arena, as [`frugl_plan::Fit::total_bytes`] counts
-    /// them for the step alone.
+impl RunPlan {
+    /// The bytes that the run asks for, as [`frugl_plan::Fit::total_bytes`]
+    /// counts them for the step alone.
     pub fn total_bytes(&self) -> u64 {
-        self.persistent_bytes + self.step_bytes.max(self.rows_bytes)
+        let work = [self.eval_bytes, self.text_bytes, self.rows_bytes];
+        let work = work.into_iter().fold(self.step_bytes, u64::max);
+        self.persistent_bytes + work + self.outside
     }
 }
 
-/// The prefill and step models of `kv` scheduled for `target`, laid out to
-/// run in the arena of the training step `step`, which `at` lays out.
-fn text_programs(
-    kv: &Kv,
-    step: &KernelProgram,
-    at: &Layout,
-    target: Target,
-) -> Result<[(KernelProgram, frugl_plan::Plan); 2], String> {
-    let waiting: Vec<String> = (step.host.iter())
-        .map(|&b| step.buffer(b).name.clone())
-        .collect();
-    let program = |g| {
-        let (p, _, mut plan) =
-            frugl_plan::prepare_waiting(g, target, &waiting).map_err(|e| e.to_string())?;
-        share(step, at, &p, &mut plan.layout)?;
-        Ok::<_, String>((p, plan))
-    };
-    let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
-    same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
-    Ok([pre, next])
-}
+/// A scheduled model and its memory plan.
+type Planned = (KernelProgram, frugl_plan::Plan);
 
-/// The memory of a step that `at` lays out and of `models` in its arena.
-fn beside_step(
-    at: &Layout,
-    models: &[(KernelProgram, frugl_plan::Plan)],
-) -> Result<RowsPlan, String> {
-    // Each model's memory starts after the step's params and optimizer
-    // state, where its transient memory does in the arena.
-    let start = at.persistent_bytes.next_multiple_of(ALIGN);
-    let rows_bytes = (models.iter())
-        .map(|(_, p)| {
-            p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
-        })
-        .max()
-        .unwrap_or(0);
-    frugl_ir::sum_bytes([at.persistent_bytes, at.transient_bytes.max(rows_bytes)])?;
-    Ok(RowsPlan {
-        persistent_bytes: at.persistent_bytes,
-        step_bytes: at.transient_bytes,
-        rows_bytes,
-    })
+/// The models that run in the arena of a training step on its params.
+struct Models {
+    fwd: Planned,
+    /// The steps for short rows.
+    short: Vec<Planned>,
+    /// The update of a step that trains on several devices.
+    update: Option<Planned>,
+    /// The prefill and step models of [`Kv`].
+    kv: Option<[Planned; 2]>,
+    /// Those of [`Kv::rows`] and their graphs.
+    rows: Option<(Kv, [Planned; 2])>,
 }
 
 const STEP: &str = "frugl_train_step";
@@ -770,7 +752,7 @@ impl Trainer {
     /// once in the step's arena, on the step's params, for
     /// [`Trainer::sample_tokens_c`]. Their KV caches and transient memory
     /// go after the step's params and optimizer state, as
-    /// [`Trainer::plan_rows`] plans them. A model that samples
+    /// [`Trainer::plan_run`] plans them. A model that samples
     /// [`Trainer::one_row`] uses the models of one row that every step has.
     /// Fails for a model without a KV cache.
     pub fn build_with_rows(
@@ -813,77 +795,27 @@ impl Trainer {
             ));
         }
         // The same function made the program that `fit_for` sized.
-        let prepare = |g, target| {
-            frugl_plan::prepare_waiting(g, target, &self.waiting).map_err(|e| e.to_string())
-        };
-        let program = |g| prepare(g, device.target());
-        let mut graphs = vec![(&self.step, target), (&self.fwd, device.target())];
-        if let Ok(kv) = &self.kv {
-            graphs.extend([&kv.prefill, &kv.step].map(|g| (g, device.target())));
-        }
-        let mut plans = frugl_plan::each(&graphs, |&(g, t)| prepare(g, t)).into_iter();
-        let mut next = || plans.next().transpose();
-        let (step, _, mut step_plan) = next()?.expect("the step has a plan");
-        let (mut fwd, _, mut fwd_plan) = next()?.expect("the forward model has a plan");
-        // Evaluation runs in the arena of the step. If that computes the
-        // logits in pieces or never whole, whole ones may not fit. Only a
-        // sampler without a KV cache reads them from this model.
-        let cut = ((self.kv.is_ok() || self.no_text)
-            && fwd_plan.layout.transient_bytes > step_plan.layout.transient_bytes)
-            .then(|| {
-                let mut loss = self.inexact.as_ref().unwrap_or(&self.fwd).clone();
-                loss.outputs.retain(|o| o.name != LOGITS);
-                let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
-                // It also drops what only the logits needed.
-                frugl_plan::rewrite(&loss, &[], device.target())
-            });
-        let cut = match (cut, &self.inexact) {
-            (Some(g), Some(_)) => Some(crate::kv::exact(&g)?),
-            (cut, _) => cut,
-        };
-        if let Some(g) = &cut {
-            (fwd, _, fwd_plan) = program(g)?;
-        }
-        share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
-        let mut short = Vec::new();
-        for (_, g) in &self.short {
-            let (p, _, mut plan) = prepare(g, target)?;
-            share(&step, &step_plan.layout, &p, &mut plan.layout)?;
-            if plan.layout.persistent_bytes != step_plan.layout.persistent_bytes {
-                return Err("internal error: the steps have other optimizer states".into());
-            }
-            short.push((p, plan));
-        }
-        let update = match self.devices {
-            1 => None,
-            _ => {
-                self.check_devices(device)?;
-                Some(frugl_autodiff::update_of_sums(&self.step)?)
-            }
-        };
-        let mut update = (update.as_ref())
-            .map(|g| {
-                let (p, _, mut plan) = prepare(g, target)?;
-                share(&step, &step_plan.layout, &p, &mut plan.layout)?;
-                Ok::<_, String>((p, plan))
-            })
-            .transpose()?;
-        let mut kv = next()?.zip(next()?).map(|(prefill, next)| [prefill, next]);
-        if let Some([(pre, _, pre_plan), (next, _, next_plan)]) = &mut kv {
-            share(&step, &step_plan.layout, pre, &mut pre_plan.layout)?;
-            share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
-            same_cache(pre, &pre_plan.layout, next, &next_plan.layout)?;
-        }
-        let mut rows = (rows
-            .map(|r| self.row_programs(&step, &step_plan.layout, r, device.target())))
-        .transpose()?;
+        let (step, mut step_plan) = planned(&self.step, target, &self.waiting)?;
+        self.check_devices(device)?;
+        let Models {
+            fwd: (fwd, mut fwd_plan),
+            mut short,
+            mut update,
+            mut kv,
+            mut rows,
+        } = self.others(
+            (&self.step, &step, &step_plan.layout),
+            target,
+            rows,
+            !self.no_text,
+        )?;
         // Weights that wait in host memory lie after what any model has on
         // the GPU, at one place for all.
         let mut step_end = 0;
         if !step.host.is_empty() {
             let mut all = vec![(&step, &mut step_plan), (&fwd, &mut fwd_plan)];
             all.extend((short.iter_mut().chain(&mut update)).map(|(p, plan)| (&*p, plan)));
-            all.extend(kv.iter_mut().flatten().map(|(p, _, plan)| (&*p, plan)));
+            all.extend(kv.iter_mut().flatten().map(|(p, plan)| (&*p, plan)));
             all.extend((rows.iter_mut()).flat_map(|r| r.1.iter_mut().map(|(p, l)| (&*p, l))));
             let ends = all.iter().map(|(p, plan)| {
                 frugl_codegen_c::arena_bytes(p, &plan.layout) - plan.layout.host_bytes
@@ -899,7 +831,7 @@ impl Trainer {
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
             .iter()
-            .flat_map(|[(a, _, pa), (b, _, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
+            .flat_map(|[(a, pa), (b, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
         let row_models = rows
             .iter()
             .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
@@ -932,14 +864,14 @@ impl Trainer {
             device_bytes = device_bytes.max(bytes as usize);
         }
         let mut arena_bytes = device_bytes.max(bytes(FWD)?);
-        for (p, _, plan) in kv.iter().flatten() {
+        for (p, plan) in kv.iter().flatten() {
             let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
             arena_bytes = arena_bytes.max(bytes as usize);
         }
         let text = kv
             .as_ref()
             .filter(|_| later)
-            .map(|[(a, _, pa), (b, _, pb)]| {
+            .map(|[(a, pa), (b, pb)]| {
                 let models = [(PREFILL, a, pa), (NEXT, b, pb)]
                     .map(|(n, p, plan)| (n, p.clone(), plan.layout.clone()));
                 let opts = opts.clone();
@@ -991,27 +923,138 @@ impl Trainer {
         })
     }
 
-    /// Plans the memory of [`Trainer::build_with_rows`] for `rows` rows,
-    /// with the step as `fit` plans it, such as [`Trainer::fit`] gives. It
-    /// compiles nothing. A model that samples [`Trainer::one_row`] takes only
-    /// 1 for `rows`.
-    pub fn plan_rows(&self, fit: &frugl_plan::Fit, rows: usize) -> Result<RowsPlan, String> {
+    /// Plans the memory of a run whose step `fit` planned, such as
+    /// [`Trainer::fit`] gives, with models that sample `rows` rows at once
+    /// for [`Trainer::build_with_rows`]. It compiles nothing and plans what
+    /// [`Trainer::build_native`] builds, so the run asks for these bytes.
+    /// Without `text` it is the plan of a run that [`Trainer::write_no_text`]
+    /// was asked of. A model that samples [`Trainer::one_row`] takes only 1
+    /// for `rows`.
+    pub fn plan_run(
+        &self,
+        fit: &frugl_plan::Fit,
+        rows: Option<usize>,
+        text: bool,
+    ) -> Result<RunPlan, String> {
         let at = &fit.plan.layout;
-        let (_, models) = self.row_programs(&fit.program, at, rows, fit.target)?;
-        beside_step(at, &models)
+        let writes = text && !self.no_text;
+        let step = (&fit.graph, &fit.program, at);
+        let others = self.others(step, fit.target, rows, writes)?;
+        // Each model's memory starts after the step's params and optimizer
+        // state, where its transient memory does in the arena.
+        let start = at.persistent_bytes.next_multiple_of(ALIGN);
+        let most = |models: &[&Planned]| {
+            let bytes = |(_, p): &&Planned| {
+                p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
+            };
+            models.iter().map(bytes).max().unwrap_or(0)
+        };
+        let mut eval: Vec<_> = others.short.iter().chain(&others.update).collect();
+        let mut text: Vec<_> = others.kv.iter().flatten().collect();
+        // Without a KV cache the text comes from the model that evaluates.
+        match text.is_empty() && writes {
+            true => text.push(&others.fwd),
+            false => eval.push(&others.fwd),
+        }
+        let row_models: Vec<_> = others.rows.iter().flat_map(|r| &r.1).collect();
+        // The models on rows share the GPU memory outside the arena too.
+        let row_names = [PREFILL_ROWS, NEXT_ROWS];
+        let wide = (row_models.iter().zip(row_names))
+            .filter(|_| fit.target.cuda())
+            .map(|(m, name)| frugl_codegen_cuda::wide_bytes(&m.0, widen(name, false)));
+        let run = RunPlan {
+            persistent_bytes: at.persistent_bytes,
+            step_bytes: at.transient_bytes,
+            eval_bytes: most(&eval),
+            text_bytes: most(&text),
+            rows_bytes: most(&row_models),
+            outside: wide.fold(fit.outside, u64::max),
+        };
+        let work = [run.eval_bytes, run.text_bytes, run.rows_bytes];
+        let work = work.into_iter().fold(run.step_bytes, u64::max);
+        frugl_ir::sum_bytes([run.persistent_bytes, work, run.outside])?;
+        Ok(run)
     }
 
-    /// The bytes of the step that `fit` plans and of the models of `kv` that
-    /// write one text at a time in its arena, scheduled for `target`.
-    pub(crate) fn kv_bytes(
+    /// The other models of a run whose training step is `graph`, scheduled
+    /// for `target` as `step` and laid out by `at`, with those for `rows`
+    /// rows and, with `text`, those that write text. Each is laid out to
+    /// run in the step's arena.
+    fn others(
         &self,
-        kv: &Kv,
-        fit: &frugl_plan::Fit,
+        (graph, step, at): (&Graph, &KernelProgram, &Layout),
         target: Target,
-    ) -> Result<u64, String> {
-        let at = &fit.plan.layout;
-        let models = text_programs(kv, &fit.program, at, target)?;
-        Ok(beside_step(at, &models)?.total_bytes())
+        rows: Option<usize>,
+        text: bool,
+    ) -> Result<Models, String> {
+        let steps = target;
+        // Only a step rounds the operands of its matmuls to f16.
+        let target = match target.cuda() {
+            true => Target::Cuda,
+            false => target,
+        };
+        let inside = |(p, mut plan): Planned| {
+            share(step, at, &p, &mut plan.layout)?;
+            Ok::<_, String>((p, plan))
+        };
+        let waiting = waiting_in(step);
+        let kv = self.kv.as_ref().ok().filter(|_| text);
+        let mut graphs = vec![&self.fwd];
+        graphs.extend(kv.iter().flat_map(|kv| [&kv.prefill, &kv.step]));
+        let plans = frugl_plan::each(&graphs, |g| planned(g, target, &waiting));
+        let mut plans = plans.into_iter();
+        let mut next = || plans.next().transpose();
+        let mut fwd = next()?.expect("the forward model has a plan");
+        // Evaluation runs in the arena of the step. If that computes the
+        // logits in pieces or never whole, whole ones may not fit. Only a
+        // sampler without a KV cache reads them from this model.
+        let cut = ((self.kv.is_ok() || !text) && fwd.1.layout.transient_bytes > at.transient_bytes)
+            .then(|| {
+                let mut loss = self.inexact.as_ref().unwrap_or(&self.fwd).clone();
+                loss.outputs.retain(|o| o.name != LOGITS);
+                let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
+                // It also drops what only the logits needed.
+                frugl_plan::rewrite(&loss, &[], target)
+            });
+        let cut = match (cut, &self.inexact) {
+            (Some(g), Some(_)) => Some(crate::kv::exact(&g)?),
+            (cut, _) => cut,
+        };
+        if let Some(g) = &cut {
+            fwd = planned(g, target, &waiting)?;
+        }
+        let fwd = inside(fwd)?;
+        let mut short = Vec::new();
+        for (_, g) in &self.short {
+            let (p, plan) = inside(planned(g, steps, &waiting)?)?;
+            if plan.layout.persistent_bytes != at.persistent_bytes {
+                return Err("internal error: the steps have other optimizer states".into());
+            }
+            short.push((p, plan));
+        }
+        let update = match self.devices {
+            1 => None,
+            _ => {
+                let g = frugl_autodiff::update_of_sums(graph)?;
+                Some(inside(planned(&g, steps, &waiting)?)?)
+            }
+        };
+        let kv = match next()?.zip(next()?) {
+            Some((pre, next)) => {
+                let (pre, next) = (inside(pre)?, inside(next)?);
+                same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
+                Some([pre, next])
+            }
+            None => None,
+        };
+        let rows = (rows.map(|r| self.row_programs(step, at, r, target))).transpose()?;
+        Ok(Models {
+            fwd,
+            short,
+            update,
+            kv,
+            rows,
+        })
     }
 
     /// The graphs of [`Kv::rows`] for `rows` rows and their prefill and
@@ -1023,13 +1066,20 @@ impl Trainer {
         at: &Layout,
         rows: usize,
         target: Target,
-    ) -> Result<(Kv, [(KernelProgram, frugl_plan::Plan); 2]), String> {
+    ) -> Result<(Kv, [Planned; 2]), String> {
         let kv = match (&self.kv, rows) {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
-        let models = text_programs(&kv, step, at, target)?;
-        Ok((kv, models))
+        let waiting = waiting_in(step);
+        let program = |g| {
+            let (p, mut plan) = planned(g, target, &waiting)?;
+            share(step, at, &p, &mut plan.layout)?;
+            Ok::<_, String>((p, plan))
+        };
+        let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
+        same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
+        Ok((kv, [pre, next]))
     }
 
     /// Compiles the models that sample, for `device`, to run on their own
@@ -2674,6 +2724,20 @@ fn sources<'a>(
         cc,
         key: key.0,
     })
+}
+
+/// `g` scheduled for `target` and its memory plan.
+fn planned(g: &Graph, target: Target, waiting: &[String]) -> Result<Planned, String> {
+    let (p, _, plan) =
+        frugl_plan::prepare_waiting(g, target, waiting).map_err(|e| e.to_string())?;
+    Ok((p, plan))
+}
+
+/// The frozen weights that wait in host memory in the training step `step`.
+fn waiting_in(step: &KernelProgram) -> Vec<String> {
+    (step.host.iter())
+        .map(|&b| step.buffer(b).name.clone())
+        .collect()
 }
 
 /// Places the params of program `p`, which are the first persistent
