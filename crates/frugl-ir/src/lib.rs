@@ -23,3 +23,8 @@ pub use graph::{
 pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
 pub use validate::{IrError, infer_type, take_shape};
 pub use zero::zero_with;
+
+/// How the names start of the outputs that one card of a split graph gives to
+/// the other and of the inputs that take them there. The number of the value
+/// comes after it.
+pub const CROSS: &str = "cross.";

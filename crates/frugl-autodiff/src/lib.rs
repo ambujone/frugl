@@ -16,6 +16,7 @@
 //! nodes) and a scope derived from the forward node it belongs to, for
 //! example `fwd/l0/mlp` becomes `bwd/l0/mlp`.
 
+mod cards;
 mod emit;
 mod gather;
 mod optim;
@@ -24,6 +25,7 @@ mod split;
 mod sweep;
 mod template;
 
+pub use cards::{Cards, Held, cut};
 pub use gather::{ACCUM, LOSS_SUM, MICRO, StepOptions, is_sum, update_of_sums};
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
