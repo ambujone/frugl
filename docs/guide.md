@@ -2697,9 +2697,10 @@ prompt into the tokens the model expects.
 When the run ends it reads its own numbers back to you.
 
 A run whose every group tied says so in one line, with the reward the
-groups tied at. Two runs end that way and the line names both: a reward
-that gives the replies to one prompt the same number, and a model that
-already gets the reward's best number on every reply. Where the groups
+groups tied at. Three runs end that way and the line names them: a reward
+that gives the replies to one prompt the same number, a model that
+already gets the reward's best number on every reply, and a task that is too
+hard for any reply to score. Where the groups
 tied at rewards that differ, your reward does tell the prompts apart and
 only the replies to one prompt score alike, and the line says that
 instead. It reads the rewards the groups agreed on rather than the mean
@@ -2715,6 +2716,14 @@ wrong. The same number for both means that your reward never reads the
 reply. If they differ, your reward works, so score the replies it drew: all
 at the best number is a model already at the top, and all at the lowest is
 a task that is still too hard for it.
+
+When almost no reply scores, show the model the form of an answer first.
+[Train it on conversations](#fine-tuning-on-conversations) whose replies have
+the right form, right or wrong, `frugl export` the result to a safetensors file
+and name that file in the `model ... from` line of the GRPO program. A small
+model that starts from random weights needs this most: a reward that wants a
+strict form gives it nothing to go on until some replies have that form. The
+run says so at its end when at least 9 of 10 steps tied at the lowest reward.
 
 A run whose last evaluation came in below the best of the run says both
 rewards and the step the best was at, so `--steps` can stop the next run
