@@ -85,6 +85,7 @@ mod sys {
     unsafe extern "C" {
         pub fn poll(files: *mut PollFd, n: Entries, wait: i32) -> i32;
         pub fn _exit(code: i32) -> !;
+        pub fn raise(sig: i32) -> i32;
         pub fn signal(sig: i32, handler: usize) -> usize;
         pub fn write(fd: i32, text: *const std::ffi::c_void, n: usize) -> isize;
     }
@@ -135,8 +136,10 @@ pub fn catch() -> &'static AtomicBool {
     &PRESSED
 }
 
-/// Ends the process at once with success, whatever its threads do.
+/// Ends the process and its compilers at once with success, whatever its
+/// threads do.
 pub fn exit_well() -> ! {
+    frugl_train::compilers::end();
     #[cfg(unix)]
     // SAFETY: `_exit` is the C library's and ends the process.
     unsafe {
@@ -147,16 +150,25 @@ pub fn exit_well() -> ! {
 }
 
 /// From now on Ctrl-C ends the process with success, as what is left is not
-/// what the user asked for.
+/// what the user asked for. `kill` and a closed terminal end it as before.
+/// All three end its compilers too.
 #[cfg(unix)]
 pub fn end_well() {
-    extern "C" fn pressed(_: i32) {
-        exit_well()
+    use sys::*;
+    extern "C" fn pressed(sig: i32) {
+        if sig == SIGINT {
+            exit_well()
+        }
+        frugl_train::compilers::end();
+        // SAFETY: a signal handler may call both, which are the C library's.
+        unsafe {
+            signal(sig, SIG_DFL);
+            raise(sig);
+        }
     }
+    frugl_train::compilers::own();
     let handler: extern "C" fn(i32) = pressed;
-    // SAFETY: `signal` is the C library's and the handler has its type. It
-    // makes one call, which a signal handler may make.
-    unsafe { sys::signal(sys::SIGINT, handler as usize) };
+    on_end(handler as usize);
 }
 
 #[cfg(windows)]
