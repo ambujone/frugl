@@ -6763,6 +6763,12 @@ fn app_stops_what_it_started() {
         assert!(Command::new("kill").arg(pid).status().unwrap().success());
     }
     app.process.wait().unwrap();
+    // The run ends after the step it is in and saves what it learned.
+    let start = std::time::Instant::now();
+    while cfg!(unix) && !learned(3).exists() {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert!(!grows(3));
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();

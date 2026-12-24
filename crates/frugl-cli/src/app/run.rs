@@ -524,13 +524,14 @@ pub fn kill_group(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Ends a command and all that it started.
+/// Ends a command and all that it started at once. A training run would save
+/// first after another signal.
 fn end(child: &mut Child) {
     #[cfg(unix)]
     // SAFETY: `kill` is the C library's. The child is not waited for yet,
     // so its number is still its own.
     unsafe {
-        kill(-(child.id() as i32), SIGTERM);
+        kill(-(child.id() as i32), SIGKILL);
     }
     #[cfg(windows)]
     {

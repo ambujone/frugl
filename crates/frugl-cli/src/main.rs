@@ -73,7 +73,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("error: {msg}");
+            interrupt::tell(&format!("error: {msg}"));
             status::command_failed(&args, &msg);
             ExitCode::FAILURE
         }

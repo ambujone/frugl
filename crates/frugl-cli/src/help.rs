@@ -282,6 +282,8 @@ options for train:
                                that small file. Ctrl-C ends the run after
                                the step it is in and saves that. A second
                                Ctrl-C ends it at once and saves nothing.
+                               `kill` and a closed terminal do the same as
+                               Ctrl-C on macOS and Linux.
                                FILE.status says how the run is doing, for
                                frugl status FILE
   --detach                     train in a process of its own that goes on
