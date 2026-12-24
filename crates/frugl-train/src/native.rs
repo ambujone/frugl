@@ -4202,7 +4202,6 @@ impl Native<'_> {
 impl Native<'_> {
     fn save_parts(&mut self, base: Option<&Base>, path: &Path, step: u64) -> Result<(), String> {
         let t = self.t;
-        self.fetch()?;
         let mut parts = t.checkpoint_parts()?;
         parts.retain(|p| !(p.param && base.is_some_and(|b| b.has(&p.name))));
         let heads: Vec<_> = (parts.iter())
@@ -4215,7 +4214,6 @@ impl Native<'_> {
 
     fn save_learned(&mut self, learned: &Learned, path: &Path, step: u64) -> Result<(), String> {
         let t = self.t;
-        self.fetch()?;
         let parts = t.checkpoint_parts()?;
         t.write_learned_pieces(learned, path, step, |name, out| {
             let part = parts.iter().find(|p| p.param && p.name == name);

@@ -1800,18 +1800,11 @@ fn two_gpus_train_or_the_run_says_why_not() {
     for data in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(Path::new(tiny).with_file_name(data), dir.join(data)).unwrap();
     }
-    // Whether the run worked and all that it printed. A run on one GPU has
-    // little more than the smallest budget, which is no whole number of pages.
-    let train = |devices: &str, cache: &Path, fake: &str| {
-        let given = match devices {
-            "1" => vec![tiny, "--budget", "609KiB"],
-            _ => vec![rounds.to_str().unwrap()],
-        };
+    // Whether the run worked and all that it printed.
+    let run = |args: &[&str], cache: &Path, fake: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .arg("train")
-            .args(given)
-            .args(["--steps", "4", "--sample", "0"])
-            .args(["--backend", "cuda", "--devices", devices])
+            .args(["train", "--steps", "4", "--backend", "cuda"])
+            .args(args)
             .env("PATH", path_with(&bin))
             .env("LD_LIBRARY_PATH", &dir)
             .env("HOME", &dir)
@@ -1822,8 +1815,14 @@ fn two_gpus_train_or_the_run_says_why_not() {
         let text = [out.stdout, out.stderr].concat();
         (out.status.success(), String::from_utf8(text).unwrap())
     };
+    let train = |devices: &str, cache: &Path, fake: &str| {
+        let file = rounds.to_str().unwrap();
+        run(&[file, "--sample", "0", "--devices", devices], cache, fake)
+    };
     let cache = dir.join("cache");
-    let (one, text) = train("1", &cache, "FAKE_NEWER");
+    // Little more than the smallest budget, which is no whole number of pages.
+    let small = [tiny, "--sample", "0", "--budget", "609KiB"];
+    let (one, text) = run(&small, &cache, "FAKE_NEWER");
     assert!(one, "{text}");
     // All that it took of the GPU is in its budget, but for the header of the
     // arena and what aligns it.
@@ -1877,6 +1876,41 @@ fn two_gpus_train_or_the_run_says_why_not() {
         let (ran, text) = train(devices, &cache, fake);
         assert!(!ran && text.contains(said), "{fake}: {text}");
     }
+    // A step that does not fit on one GPU is split. No kernel gets an address
+    // of a value from the other GPU before that value is copied there.
+    let save = dir.join("two.ckpt");
+    let split = [tiny, "--devices", "2", "--budget", "700KiB"];
+    let saves = ["--save", save.to_str().unwrap()];
+    let (ran, text) = run(&[&split[..], &saves].concat(), &cache, "FAKE_NOTHING");
+    assert!(ran && save.exists(), "{text}");
+    for said in [
+        "the step does not fit on one GPU, so its layers are split over two\n",
+        "GPU 0, layer 0: on a CUDA GPU 51",
+        "GPU 1, layer 1: on a CUDA GPU 51",
+        " 0 calls on the wrong GPU, ",
+        " copies between kernels, 0 of them late",
+    ] {
+        assert!(text.contains(said), "no `{said}` in {text}");
+    }
+    let line = text.lines().find(|l| l.starts_with("driver: ")).unwrap();
+    let count = |i: usize| line.split(' ').nth(i).unwrap().parse::<u32>().unwrap();
+    // Each of the 4 steps and each of the 4 batches of the evaluations passes
+    // a value forward, and a step also passes some back.
+    assert!(count(1) > 0 && count(3) > 0 && count(16) > 16, "{line}");
+    let (ran, text) = run(&split, &cache, "FAKE_FAILS");
+    assert!(
+        !ran && text.contains("GPU 1: the C step failed on the GPU"),
+        "{text}"
+    );
+    let (ran, text) = run(
+        &[&split[..], &["--sample", "9"]].concat(),
+        &cache,
+        "FAKE_NOTHING",
+    );
+    assert!(
+        !ran && text.contains("Leave the text out with --sample 0"),
+        "{text}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
