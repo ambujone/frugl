@@ -197,3 +197,25 @@ fn weights_in_host_memory_come_one_layer_at_a_time() {
         assert_eq!(step.matches(&copy).count(), 1, "{step}");
     }
 }
+
+/// A step on several GPUs that sends the sum of `t` makes its exchange in
+/// the GPU's part of the arena, without the weight in host memory.
+#[test]
+fn the_exchange_holds_no_weight_in_host_memory() {
+    let (p, layout) = waiting();
+    let opts = Options {
+        name: "host".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let t = (p.persistent.iter())
+        .position(|&b| p.buffer(b).name == "t")
+        .unwrap();
+    let files = frugl_codegen_cuda::emit_sending(&p, &layout, &opts, Default::default(), &[t]);
+    let files = files.unwrap().files;
+    let source = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    let on_gpu = frugl_codegen_c::arena_bytes(&p, &layout) - layout.host_bytes;
+    let exchange = format!("frugl_cuda_exchange_new((uint8_t *)arena, {on_gpu}, ");
+    assert!(source.contains(&exchange), "{source}");
+}
