@@ -390,8 +390,8 @@ pub fn missing_files(module: &Module, dir: &Path, data: Option<&Path>, from: boo
 
 /// How to get the missing `files` of `module`, a program in `dir`: its fetch
 /// script, the Python line that writes columns,
-/// `frugl encode` for token files next to a tokenizer, or the guide for a
-/// Hugging Face model's files and llm.c's `.bin` files.
+/// `frugl encode` for token files, or the guide for a Hugging Face model's
+/// files and llm.c's `.bin` files.
 pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<String> {
     let (it, they) = match files {
         [] => return None,
@@ -408,6 +408,9 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
         let names = columns.iter().map(|c| c.0.as_str());
         return Some(columns::how_to_write(names, &f.path));
     }
+    let bins_of_a_text = files
+        .iter()
+        .all(|f| f.source.is_some() && f.path.extension().is_some_and(|e| e == "bin"));
     let files: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
     let any = |ext: &str| {
         files
@@ -445,6 +448,15 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
             "`frugl encode TEXT.txt --tokenizer {} -o {}` writes {} from a text file",
             tokenizer.display(),
             f.display(),
+            if files.len() == 1 { "it" } else { "the first" }
+        ));
+    }
+    if bins_of_a_text {
+        return Some(format!(
+            "`frugl encode TEXT.txt --tokenizer TOKENIZER.json -o {}` writes {} from a text file \
+             with the tokenizer of your model, and docs/guide.md shows how to get the files of \
+             the examples",
+            files[0].display(),
             if files.len() == 1 { "it" } else { "the first" }
         ));
     }
