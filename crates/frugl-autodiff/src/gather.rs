@@ -246,6 +246,33 @@ pub fn update_of_sums(step: &Graph) -> Result<Graph, String> {
     let outputs: Vec<&Output> = (step.outputs.iter())
         .filter(|o| !batch[o.node.index()])
         .collect();
+    kept(step, nodes, false, &updates, &outputs)
+}
+
+/// The part of `step`, a step that accumulates gradients, that runs for
+/// each batch before [`update_of_sums`]: the sums and the outputs, without
+/// the update of any param or optimizer state. Run with [`MICRO`] at 1 it
+/// starts each sum again. It makes the same sums as `step` does, with the
+/// same bits, and on a GPU it reads and writes each sum no more after
+/// that sum is final.
+pub fn sums_of_batch(step: &Graph) -> Result<Graph, String> {
+    let updates: Vec<&Update> = (step.updates.iter())
+        .filter(|u| matches!(u.target, Persistent::State(s) if is_sum(&step.states[s as usize])))
+        .collect();
+    let outputs: Vec<&Output> = step.outputs.iter().collect();
+    kept(step, step.nodes.clone(), true, &updates, &outputs)
+}
+
+/// The graph of the params, states and scalars of `step`, and with
+/// `inputs` its inputs, with `nodes`, its nodes or ones in their place,
+/// that makes `updates` and `outputs` and keeps only the nodes they need.
+fn kept(
+    step: &Graph,
+    nodes: Vec<Node>,
+    inputs: bool,
+    updates: &[&Update],
+    outputs: &[&Output],
+) -> Result<Graph, String> {
     let mut live = vec![false; nodes.len()];
     let mut todo: Vec<NodeId> = (updates.iter().map(|u| u.value))
         .chain(outputs.iter().map(|o| o.node))
@@ -259,6 +286,11 @@ pub fn update_of_sums(step: &Graph) -> Result<Graph, String> {
         params: step.params.clone(),
         states: step.states.clone(),
         scalars: step.scalars.clone(),
+        inputs: if inputs {
+            step.inputs.clone()
+        } else {
+            Vec::new()
+        },
         ..Graph::default()
     };
     let mut new = vec![NodeId(0); nodes.len()];
