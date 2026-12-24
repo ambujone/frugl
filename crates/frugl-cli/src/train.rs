@@ -940,6 +940,9 @@ fn train_with(
         }
         _ => None,
     };
+    if let Some(c) = &compiled {
+        c.load_text(t, &o)?;
+    }
     // The compiled step takes the params from their file a piece at a time.
     // The interpreter takes them from memory.
     let (from, resume) = match engine {
@@ -1096,9 +1099,7 @@ fn train_with(
                 })?;
                 on = save.saved(last, end);
             }
-            let text = (sample(last) && run.failed.is_none())
-                .then(|| run.sample(s))
-                .transpose()?;
+            let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
             (run.times, run.wall, text, last, run.failed)
         }
         (Engine::F32, _) => {
@@ -1111,9 +1112,7 @@ fn train_with(
                 })?;
                 on = save.saved(last, end);
             }
-            let text = (sample(last) && run.failed.is_none())
-                .then(|| t.sample(&run.env, s))
-                .transpose()?;
+            let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
             (run.times, wall, text, last, run.failed)
         }
         _ => {
@@ -1126,9 +1125,7 @@ fn train_with(
                 })?;
                 on = save.saved(last, end);
             }
-            let text = (sample(last) && run.failed.is_none())
-                .then(|| t.sample(&run.env, s))
-                .transpose()?;
+            let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
             (run.times, wall, text, last, run.failed)
         }
     };
@@ -1142,7 +1139,7 @@ fn train_with(
     if let Some(line) = fell_line(&vals.take(), done, high - low, val_replies(t)) {
         say!("{line}");
     }
-    if let Some(text) = sampled {
+    if let Some(Ok(text)) = &sampled {
         say!("sample at temperature {}:", s.temperature);
         say!("{}{text}", s.prompt);
     }
@@ -1163,6 +1160,10 @@ fn train_with(
                 say!("saved {what} to {path}. No run can resume from this file");
             }
         }
+    }
+    // The run is saved without its last text.
+    if let Some(Err(e)) = sampled {
+        return Err(e);
     }
     match failed {
         Some(e) => Err(match file {
