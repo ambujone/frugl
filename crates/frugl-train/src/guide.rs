@@ -24,7 +24,8 @@ pub struct Pieces {
     /// The tokens, each with how many of its bytes the one before starts
     /// with too.
     order: Vec<(u32, usize)>,
-    /// The special tokens, in the same way. Only free text may have them.
+    /// The special tokens but those around a call, in the same way. Only free
+    /// text may have them.
     special: Vec<(u32, usize)>,
 }
 
@@ -32,8 +33,13 @@ impl Pieces {
     pub fn new(tk: &Tokenizer) -> Pieces {
         let bytes = tk.tokens.clone();
         let sorted = |special: bool| {
+            let is_special = |k: u32| {
+                let text = &bytes[k as usize][..];
+                let call = [&b"<tool_call>"[..], b"</tool_call>"].contains(&text);
+                text.is_empty() || tk.is_special(k) && !call
+            };
             let mut ids: Vec<u32> = (0..bytes.len() as u32)
-                .filter(|&k| (bytes[k as usize].is_empty() || tk.is_special(k)) == special)
+                .filter(|&k| is_special(k) == special)
                 .collect();
             ids.sort_unstable_by(|&a, &b| bytes[a as usize].cmp(&bytes[b as usize]));
             let mut before: &[u8] = &[];
@@ -594,6 +600,7 @@ mod tests {
             Template::Qwen3_5 { json: false },
             Template::Qwen3_5 { json: true },
             Template::Qwen3_8,
+            Template::Qwen4,
         ] {
             let mut names = Vec::new();
             for seed in 0..60 {
