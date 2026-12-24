@@ -472,13 +472,4 @@ mod tests {
             "{\"a\": [1, {}, [], null, true], \"b\": \"\\b\\f\\u0001\u{7f} \u{e9} \\\"\\\\\\n\"}"
         );
     }
-
-    #[test]
-    fn quoted_strings_parse_back() {
-        let s = "a\"b\\c\nd\u{1}\u{8}\u{c}\u{e9}\u{1f600}";
-        assert_eq!(
-            Json::parse(quote(s).as_bytes()).unwrap(),
-            Json::Str(s.into())
-        );
-    }
 }

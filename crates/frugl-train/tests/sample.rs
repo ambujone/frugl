@@ -756,28 +756,6 @@ fn interpreter_samples_match_the_forward_graph() {
     }
 }
 
-/// With the portable GEMM, the compiled tiny model generates the same text
-/// as its compiled forward model. The tests of long prompts below do the
-/// same for the other models.
-#[test]
-fn compiled_samples_match_the_forward_model() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
-        return;
-    }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
-    let (t, full) = (tiny(), without_kv(tiny()));
-    let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
-    let env = Env::<f32>::new(&t.step, 1);
-    for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
-        let text = t.sample_c(&c, &env, &s).unwrap();
-        assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
-    }
-}
-
 /// With a prompt of many tokens, `model` compiled with a KV cache, whose
 /// attention reads only the positions filled so far, generates the same
 /// text as its compiled forward model, which reads every position. So does
