@@ -347,6 +347,22 @@ fn home_relative(path: &Path) -> String {
 /// place of the first, and with `from` the checkpoint its model starts
 /// from. Without `tokens`, missing token files are fine. Each file the
 /// program names is shown in its source.
+/// Fails if `out`, a file to write, is one that the program `path` reads its
+/// data from, or `data`, which replaces the first.
+pub fn keep_data(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Result<(), String> {
+    let files = m.train.iter().flat_map(|t| t.data.iter().enumerate());
+    for (k, (_, file)) in files {
+        let read = frugl_train::data_path(program_dir(path), data, k, file);
+        if frugl_train::same_file(&read, out) {
+            return Err(format!(
+                "{} holds the data of the program, so save to another file",
+                out.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_files(
     path: &str,
     src: &str,

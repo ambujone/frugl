@@ -2,7 +2,7 @@
 
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, MATMUL_NEEDS_CUDA, num, parse_budget, parse_matmul, step_name,
+    Backend, Common, MATMUL_NEEDS_CUDA, keep_data, num, parse_budget, parse_matmul, step_name,
 };
 use crate::plan::{budget_place, fit_outside, on_cuda};
 use crate::program::{program_dir, warn};
@@ -46,6 +46,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             }
             _ => return Err(unknown_option("train", a)),
         }
+    }
+    if let Some(save) = save {
+        keep_data(path, m, o.data, save)?;
     }
     if detach && !status::begun() {
         let save = save.ok_or("--detach needs --save FILE, or the trained model is lost")?;
