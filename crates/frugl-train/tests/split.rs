@@ -1,0 +1,316 @@
+//! A training step split by layers over two cards gives the losses, params,
+//! optimizer state and saved checkpoint of one card bit for bit.
+//!
+//! Here the cards are two arenas on one CPU, for the C step and for the CUDA
+//! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
+//! CUDA part runs on both.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_plan::{Allow, Fit, FitError};
+use frugl_sched::Target;
+use frugl_train::{
+    COptions, Checkpoint, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights,
+    hf_program,
+};
+use std::path::{Path, PathBuf};
+use tools::have_cc;
+
+const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));";
+const WEIGHED: &str = "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) * batch.mask) / sum(batch.mask);";
+
+fn examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+}
+
+fn compile(name: &str, src: &str) -> frugl_front::Module {
+    frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, src)))
+}
+
+/// The example `name` after `edits`, with its frozen params stored as
+/// `weights`.
+fn example(name: &str, edits: &[(&str, &str)], weights: Weights) -> Trainer {
+    let path = examples().join(name);
+    let mut src = std::fs::read_to_string(&path).unwrap();
+    for &(from, to) in edits {
+        assert!(src.contains(from), "{name} no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = compile(name, &src);
+    Trainer::with_weights(&m, path.parent().unwrap(), None, weights).unwrap()
+}
+
+/// The tiny example with 5 layers, whose head is its embedding, and `edits`.
+fn tiny(edits: &[(&str, &str)]) -> Trainer {
+    let layers = [("const L = 2; ", "const L = 5; ")];
+    let edits: Vec<_> = layers.iter().chain(edits).copied().collect();
+    example("tiny/tiny.frugl", &edits, Weights::F32)
+}
+
+/// Batches that a step adds up, a clipped gradient, a loss weighed by its
+/// targets and dropout before the layers and in the last one.
+const ALL: [(&str, &str); 5] = [
+    ("  steps ", "  accumulate 3; clip_grad_norm 1.0;\n  steps "),
+    (LOSS, WEIGHED),
+    (
+        "var x = m.wte[idx] + m.wpe[0:T];",
+        "var x = dropout(m.wte[idx] + m.wpe[0:T], 0.1);",
+    ),
+    ("x = x + linear(gelu(", "x = x + dropout(linear(gelu("),
+    (
+        "m.proj_w[l], m.proj_b[l]);",
+        "m.proj_w[l], m.proj_b[l]), 0.2);",
+    ),
+];
+
+/// The tiny example with LoRA on three projections of each layer and the
+/// other params frozen as `weights`.
+fn lora(weights: Weights) -> Trainer {
+    let edits = [
+        ("const L = 2; ", "const L = 4; "),
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, 4] = zeros;\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T)",
+        ),
+        (
+            "  steps",
+            "  freeze wte, wpe, *_w, *_b;\n  accumulate 2;\n  steps",
+        ),
+    ];
+    example("tiny/tiny.frugl", &edits, weights)
+}
+
+/// A mixture of experts as `frugl new` writes it, with 4 layers, LoRA on the
+/// attention and on each expert and the other weights in q4.
+fn mixture() -> Trainer {
+    let config = include_str!("qwen3_moe_config.json");
+    let config = config.replace("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 4");
+    let o = NewOptions {
+        batch: 2,
+        context: 8,
+        file: "moe.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(2, Lora::targets("all").unwrap())),
+        tune: Tune::Text,
+    };
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let dir = frugl_codegen_c::new_temp_dir("split-moe").unwrap();
+    let tokens: Vec<u32> = (0..640).map(|i| i * i % 31).collect();
+    for file in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(file), &tokens, 32).unwrap();
+    }
+    let t = Trainer::with_weights(&compile("moe.frugl", &src), &dir, None, Weights::Q4).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    t
+}
+
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
+fn cc() -> bool {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+    }
+    have_cc()
+}
+
+fn target(device: Device) -> Target {
+    match device {
+        Device::Cpu => Target::Cpu,
+        _ => Target::Cuda,
+    }
+}
+
+/// `t` split over two cards with `budget` bytes on each.
+fn split(mut t: Trainer, budget: Option<u64>, device: Device) -> Trainer {
+    let fits = t.split_for(budget, target(device)).unwrap();
+    assert!((1..t.layers()).contains(&t.split_at().unwrap()));
+    for f in fits {
+        assert!(budget.is_none_or(|b| f.total_bytes() <= b));
+    }
+    t
+}
+
+/// The logs and the run of `t` on `device`.
+fn train(t: &Trainer, device: Device, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
+    let c = t.build_native(&portable(), device, || {}).unwrap();
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, o.clone(), |l| logs.push(l.clone())).unwrap();
+    (logs, run)
+}
+
+/// Asserts that two runs have the same losses, params and state bit for bit.
+fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
+    let bits = |l: &[Log]| {
+        let bits = l
+            .iter()
+            .map(|l| (l.loss.to_bits(), l.val.map(f64::to_bits)));
+        bits.collect::<Vec<_>>()
+    };
+    assert_eq!(bits(&a.0), bits(&b.0), "{what}: losses");
+    assert_eq!(a.1.env.params, b.1.env.params, "{what}: params");
+    assert_eq!(a.1.env.states, b.1.env.states, "{what}: states");
+}
+
+/// Asserts that the trainer `t` makes trains on two cards as on one, and
+/// that the model changes.
+fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) {
+    let o = RunOptions {
+        eval_first: true,
+        ..RunOptions::new(3, 2)
+    };
+    let one = train(&t(), device, &o);
+    let two = split(t(), None, device);
+    let at = two.split_at().unwrap();
+    same(what, &one, &train(&two, device, &o));
+    let bits = |i: usize| one.0[i].loss.to_bits();
+    assert!(bits(1) != bits(2), "{what}: the loss stays the same");
+    println!("{what}: cut before layer {at} of {}", two.layers());
+}
+
+/// The models that every device trains.
+fn on_two_cards(device: Device) {
+    as_one("tied embedding", || tiny(&[]), device);
+    as_one("accumulate, clip, dropout", || tiny(&ALL), device);
+    as_one("LoRA on bf16", || lora(Weights::Bf16), device);
+    as_one("LoRA on q4", || lora(Weights::Q4), device);
+    as_one("LoRA on experts", mixture, device);
+}
+
+#[test]
+fn the_c_step_trains_on_two_cards_as_on_one() {
+    if cc() {
+        on_two_cards(Device::Cpu);
+    }
+}
+
+#[test]
+fn the_cuda_step_trains_on_two_cards_as_on_one() {
+    if cc() {
+        on_two_cards(match std::env::var_os("FRUGL_CUDA_NVCC") {
+            Some(v) if v == "1" => Device::Cuda,
+            _ => Device::CudaEmulated,
+        });
+    }
+}
+
+/// Layers of two kinds, experts, recurrent layers, sparse attention, a
+/// second head, another optimizer and rows of different length.
+#[test]
+fn other_models_train_on_two_cards_as_on_one() {
+    if !cc() {
+        return;
+    }
+    for name in [
+        "designs/deltanet.frugl",
+        "designs/moe.frugl",
+        "designs/mamba.frugl",
+        "designs/sparse.frugl",
+        "designs/mtp.frugl",
+        "muon/muon.frugl",
+        "questions/questions.frugl",
+        "names/names.frugl",
+    ] {
+        as_one(name, || example(name, &[], Weights::F32), Device::Cpu);
+    }
+}
+
+/// A split run saves the checkpoint of a run on one card, byte for byte. A
+/// run on one card goes on from it and a split run from that of one card,
+/// with the losses, params and state of one long run.
+#[test]
+fn checkpoints_of_two_cards_are_those_of_one() {
+    if !cc() {
+        return;
+    }
+    let dir = frugl_codegen_c::new_temp_dir("split").unwrap();
+    for (what, t) in [
+        ("all", (|| tiny(&ALL)) as fn() -> Trainer),
+        ("lora", || lora(Weights::Q4)),
+    ] {
+        let two = || split(t(), None, Device::Cpu);
+        let save = |t: &Trainer, name: &str| {
+            let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+            let mut run = t.train_c(&c, RunOptions::new(2, 5), |_| {}).unwrap();
+            let path = dir.join(name);
+            run.save(&path, 2).unwrap();
+            std::fs::read(&path).unwrap()
+        };
+        let one = save(&t(), "one.ckpt");
+        assert_eq!(
+            one,
+            save(&two(), "two.ckpt"),
+            "{what}: the checkpoints differ"
+        );
+        let whole = train(&t(), Device::Cpu, &RunOptions::new(4, 5));
+        for (t, from) in [(t(), "two.ckpt"), (two(), "one.ckpt")] {
+            let o = RunOptions {
+                resume: Some(Checkpoint::read(&dir.join(from)).unwrap()),
+                ..RunOptions::new(2, 5)
+            };
+            let rest = train(&t, Device::Cpu, &o);
+            assert_eq!(rest.0[..], whole.0[2..], "{what}: from {from}");
+            assert_eq!(rest.1.env.params, whole.1.env.params, "{what}: from {from}");
+            assert_eq!(rest.1.env.states, whole.1.env.states, "{what}: from {from}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A model that does not fit in a budget on one card trains split over two
+/// with that budget on each, and with the same bits. The arenas are as large
+/// as the plans say.
+#[test]
+fn a_model_too_large_for_one_card_fits_on_two() {
+    if !cc() {
+        return;
+    }
+    let t = || {
+        let mut t = tiny(&[("  steps ", "  accumulate 2;\n  steps ")]);
+        t.allow = Allow::default();
+        t
+    };
+    let least = |r: Result<Fit, FitError>| match r {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        r => panic!("1 byte is enough: {:?}", r.map(|f| f.total_bytes())),
+    };
+    let whole = least(t().fit_for(Some(1), Target::Cpu));
+    let budget = whole * 3 / 4;
+    assert!(t().fit_for(Some(budget), Target::Cpu).is_err());
+    let mut two = t();
+    let fits = two.split_for(Some(budget), Target::Cpu).unwrap();
+    assert!(fits.iter().all(|f| f.total_bytes() <= budget));
+    let c = two.build_native(&portable(), Device::Cpu, || {}).unwrap();
+    // An arena holds a 64-byte header before the planned memory.
+    assert_eq!(c.step_arena_bytes as u64, fits[0].total_bytes() + 64);
+    assert!(c.device_bytes as u64 >= fits[1].total_bytes() + 64);
+    let o = RunOptions::new(3, 2);
+    let one = train(&t(), Device::Cpu, &o);
+    same("budget", &one, &train(&two, Device::Cpu, &o));
+
+    let e = t().split_for(Some(1), Target::Cpu).err().unwrap();
+    assert!(e.contains("split over two GPUs with layer"), "{e}");
+    assert!(e.contains("smallest plan"), "{e}");
+}
+
+/// A program without two layers says what a split needs.
+#[test]
+fn one_layer_does_not_split() {
+    let mut t = example(
+        "tiny/tiny.frugl",
+        &[("const L = 2; ", "const L = 1; ")],
+        Weights::F32,
+    );
+    let e = t.split_for(None, Target::Cpu).err().unwrap();
+    assert!(e.contains("`for l in 0..L`"), "{e}");
+}

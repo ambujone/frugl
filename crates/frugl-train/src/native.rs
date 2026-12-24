@@ -43,7 +43,7 @@ use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
+use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{
     ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
@@ -57,9 +57,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+mod cards;
+
+pub(crate) use cards::Split;
+pub use cards::layers_on;
+use cards::{Second, Wire};
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -419,6 +425,9 @@ pub struct Compiled {
     pub device_bytes: usize,
     /// A copy of `lib` for each device but the first.
     copies: Vec<Library>,
+    /// What the second card of a split runs. `step` and `fwd` are then those
+    /// of the first card.
+    second: Option<Second>,
     fwd: KernelProgram,
     /// The prefill and step models of [`Kv`].
     kv: Option<[KernelProgram; 2]>,
@@ -618,6 +627,9 @@ const CUTS: [&str; crate::short::MOST + 1] = [
     "frugl_train_cut4",
 ];
 const FWD: &str = "frugl_train_fwd";
+/// The step and the forward model of the second card of a [`Split`].
+const STEP_ON_SECOND: &str = "frugl_train_step2";
+const FWD_ON_SECOND: &str = "frugl_train_fwd2";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
@@ -655,7 +667,7 @@ fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
         PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS => Widen::F16,
         // The update multiplies as the step it is part of does.
-        n if n != STEP && n != UPDATE && !CUTS.contains(&n) => Widen::F32,
+        n if ![STEP, STEP_ON_SECOND, UPDATE].contains(&n) && !CUTS.contains(&n) => Widen::F32,
         _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
         _ => Widen::F16Step,
     }
@@ -695,7 +707,10 @@ impl Trainer {
     /// Fails unless the step can train on [`Trainer::devices`] devices of
     /// `device` at once.
     pub fn check_devices(&self, device: Device) -> Result<(), String> {
-        let n = self.devices;
+        let n = match self.split {
+            Some(_) => 2,
+            None => self.devices,
+        };
         if n == 1 {
             return Ok(());
         }
@@ -787,6 +802,9 @@ impl Trainer {
                 name(fitted),
                 name(target)
             ));
+        }
+        if let Some(split) = &self.split {
+            return self.build_split(split, opts, device, compiling);
         }
         // The same function made the program that `fit_for` sized.
         let prepare = |g, target| {
@@ -938,6 +956,7 @@ impl Trainer {
             sums,
             device_bytes,
             copies,
+            second: None,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             text,
@@ -1457,15 +1476,15 @@ impl Trainer {
         // arena and the values it starts from.
         let mut engine = self.native(c, o.seed)?;
         if start.is_none() {
-            engine.step.draw(&c.step, &self.step, o.seed)?;
+            engine.draw(o.seed)?;
         }
         if let Some(mut start) = start {
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
                 // A param from a bf16 file goes into a bf16 param as it is,
                 // with no f32 copy.
                 if let Persistent::Param(k) = p {
-                    let mut f = engine.step.fill(&c.step, i, ty.elems())?;
-                    self.start_param(&mut start, k, ty, init, f.dtype, |x| f.put(x))?;
+                    let mut f = engine.fill(i, ty.elems())?;
+                    self.start_param(&mut start, k, ty, init, f.dtype(), |x| f.put(x))?;
                     f.finish();
                     continue;
                 }
@@ -1474,7 +1493,7 @@ impl Trainer {
                     continue;
                 }
                 let t = self.start_value::<f32>(&mut start, p, ty, init)?;
-                engine.step.write(&c.step, i, &t.data)?;
+                engine.write(i, &t.data)?;
             }
             self.finish_start(&start)?;
         }
@@ -1487,14 +1506,14 @@ impl Trainer {
             others,
             ..
         } = &mut engine;
-        for o in &mut others.0 {
+        for o in others.0.iter_mut().filter(|_| c.second.is_none()) {
             for i in 0..c.step.persistent.len() {
                 o.step.persistent(i).copy_from_slice(step.persistent(i));
             }
         }
         let others = others.0.iter_mut().flat_map(|o| {
             let steps = std::iter::once(&mut o.step).chain(&mut o.short);
-            steps.chain(std::iter::once(&mut o.update))
+            steps.chain(&mut o.update)
         });
         let steps = (std::iter::once(step).chain(short).chain(update)).chain(others);
         for (name, v) in steps.flat_map(|m| m.scalar_names.iter().zip(&mut m.scalars)) {
@@ -1560,7 +1579,7 @@ impl Trainer {
         // Each device's memory is made on a thread that runs on it.
         let mut others = Others(Vec::new());
         if !c.copies.is_empty() {
-            let (p, rows) = (&c.programs()?, self.shape[0] * self.shape[1]);
+            let (p, rows) = (&c.programs(), self.shape[0] * self.shape[1]);
             let inputs = &inputs[..];
             let made: Vec<_> = std::thread::scope(|s| {
                 let jobs: Vec<_> = (c.copies.iter().enumerate())
@@ -1581,7 +1600,7 @@ impl Trainer {
         let update = (c.update.as_ref())
             .map(|p| Model::new(&c.lib, c.device, UPDATE, p, &arena, &[]))
             .transpose()?;
-        Ok(Native {
+        let mut engine = Native {
             t: self,
             c,
             step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, &inputs)?,
@@ -1595,7 +1614,11 @@ impl Trainer {
             seed,
             others,
             rounds: 0,
-        })
+        };
+        if c.second.is_some() {
+            engine.connect();
+        }
+        Ok(engine)
     }
 }
 
@@ -2223,6 +2246,7 @@ fn failure(e: c_int) -> Result<(), String> {
              65504. The step stopped before it changed the model. Train with --matmul f32"
                 .into(),
         ),
+        4 => Err("the step on the other GPU ended first".into()),
         e => Err(format!("the C step failed with error {e}")),
     }
 }
@@ -3133,7 +3157,10 @@ fn on_device(d: usize, e: String) -> String {
 struct Replica<'a> {
     step: Model<'a>,
     short: Vec<Model<'a>>,
-    update: Model<'a>,
+    /// The update of a copy of the step.
+    update: Option<Model<'a>>,
+    /// The forward model of the second card of a split.
+    fwd: Option<Model<'a>>,
     tokens: TokenBuffers,
     /// For a CUDA step, the function of the device's library that makes
     /// the calling thread run on it, and the number of the GPU.
@@ -3148,21 +3175,26 @@ unsafe impl Send for Replica<'_> {}
 /// [`Compiled`] that it runs and the bytes of its arena.
 struct Programs<'a> {
     device: Device,
-    step: &'a KernelProgram,
+    step: (&'static str, &'a KernelProgram),
     short: &'a [KernelProgram],
-    update: &'a KernelProgram,
+    update: Option<&'a KernelProgram>,
+    fwd: Option<&'a KernelProgram>,
     bytes: usize,
 }
 
 impl Compiled {
-    fn programs(&self) -> Result<Programs<'_>, String> {
-        Ok(Programs {
+    fn programs(&self) -> Programs<'_> {
+        Programs {
             device: self.device,
-            step: &self.step,
+            step: match &self.second {
+                Some(s) => (STEP_ON_SECOND, &s.step),
+                None => (STEP, &self.step),
+            },
             short: &self.short,
-            update: self.update.as_ref().ok_or("internal error: no update")?,
+            update: self.update.as_ref(),
+            fwd: self.second.as_ref().map(|s| &s.fwd),
             bytes: self.device_bytes,
-        })
+        }
     }
 }
 
@@ -3185,11 +3217,16 @@ impl<'a> Replica<'a> {
         select(gpu)?;
         let arena = Rc::new(Arena::new(p.bytes)?);
         Ok(Replica {
-            step: Model::new(lib, p.device, STEP, p.step, &arena, inputs)?,
+            step: Model::new(lib, p.device, p.step.0, p.step.1, &arena, inputs)?,
             short: (CUTS.iter().zip(p.short))
                 .map(|(name, s)| Model::new(lib, p.device, name, s, &arena, inputs))
                 .collect::<Result<_, _>>()?,
-            update: Model::new(lib, p.device, UPDATE, p.update, &arena, &[])?,
+            update: (p.update)
+                .map(|u| Model::new(lib, p.device, UPDATE, u, &arena, &[]))
+                .transpose()?,
+            fwd: (p.fwd)
+                .map(|f| Model::new(lib, p.device, FWD_ON_SECOND, f, &arena, inputs))
+                .transpose()?,
             tokens: TokenBuffers::new(rows),
             gpu,
         })
@@ -3228,6 +3265,37 @@ impl Drop for Others<'_> {
 }
 
 impl Native<'_> {
+    /// Sets the params and states of the step to their initial values, with
+    /// those that `<model>_create` draws from `seed`, on all cores. The arena must be new.
+    fn draw(&mut self, seed: u64) -> Result<(), String> {
+        let mut rng = frugl_interp::Rng::new(seed);
+        let mut x = Vec::new();
+        for (i, (_, ty, init)) in persistents(&self.t.step).enumerate() {
+            let n = ty.elems();
+            match init {
+                // The arena holds zeros.
+                Init::Zeros if !ty.dtype.is_quantized() => {}
+                Init::Normal { std } => {
+                    let mut f = self.fill(i, n)?;
+                    while f.at < n {
+                        x.resize(DRAWN_AT_ONCE.min(n - f.at), 0.0);
+                        let parts = x.chunks_mut(Fill::TASK).enumerate();
+                        in_parallel(parts, |(k, part)| {
+                            let mut rng = rng.clone();
+                            rng.skip(k * Fill::TASK);
+                            part.fill_with(|| (rng.normal() * std) as f32);
+                        });
+                        rng.skip(x.len());
+                        f.put(Piece::F32(&x));
+                    }
+                    f.finish();
+                }
+                _ => self.write(i, &rng.tensor::<f32>(ty, init).data)?,
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the batches of one optimizer step on all devices at once and
     /// gives the losses of the batches, that of the update and the time. Each
     /// round gives each device one batch, which starts its sums again. The
@@ -3253,9 +3321,6 @@ impl Native<'_> {
             ..
         } = self;
         let (t, seed, at) = (*t, *seed, &c.sums[..]);
-        let update = update
-            .as_mut()
-            .ok_or((0, "internal error: no update".into()))?;
         let n = 1 + others.0.len();
         let mut sums: Vec<Vec<f32>> = Vec::new();
         let mut losses = Vec::with_capacity(batches.len());
@@ -3318,7 +3383,8 @@ impl Native<'_> {
         // The update reads the sums from the states and the number of
         // batches from MICRO.
         let (sums, micro) = (&sums[..], batches.len() as f32);
-        let update_on = move |m: &mut Model, u: &mut Model| {
+        let update_on = move |m: &mut Model, u: &mut Option<Model>| {
+            let u = u.as_mut().ok_or("internal error: no update")?;
             // On a GPU the sums are uploaded before the update, which also
             // makes the next step make the f16 copies of the params again.
             for (&p, sum) in at.iter().zip(sums) {
@@ -3358,24 +3424,26 @@ impl Native<'_> {
 
 impl Native<'_> {
     fn save_parts(&mut self, base: Option<&Base>, path: &Path, step: u64) -> Result<(), String> {
-        let Native { t, c, step: m, .. } = self;
+        let t = self.t;
+        self.fetch()?;
         let mut parts = t.checkpoint_parts()?;
         parts.retain(|p| !(p.param && base.is_some_and(|b| b.has(&p.name))));
         let heads: Vec<_> = (parts.iter())
             .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
             .collect();
         write_parts(path, step, &t.vocab, base, &heads, |i, out| {
-            part_pieces(t, c, m, &parts[i], out)
+            part_pieces(self, &parts[i], out)
         })
     }
 
     fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
-        let Native { t, c, step: m, .. } = self;
+        let t = self.t;
+        self.fetch()?;
         let parts = t.checkpoint_parts()?;
         t.write_learned_pieces(learned, path, |name, out| {
             let part = parts.iter().find(|p| p.param && p.name == name);
             let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
-            part_pieces(t, c, m, part, out)
+            part_pieces(self, part, out)
         })
     }
 }
@@ -3398,21 +3466,32 @@ impl Engine for Native<'_> {
                 ParamSource::Init(_) => p,
             })
             .collect();
-        persistents(g).enumerate().any(|(i, (x, ..))| {
-            let dtype = self.c.step.buffer(self.c.step.persistent[i]).dtype;
-            matches!(x, Persistent::Param(p) if trains.contains(&p))
-                && !all_finite(self.step.bytes(i), dtype)
-        })
+        let trains = persistents(g)
+            .enumerate()
+            .filter(|(_, (x, ..))| matches!(x, Persistent::Param(p) if trains.contains(p)))
+            .map(|(i, _)| i);
+        match &self.c.second {
+            Some(second) => second.is_broken(self, trains),
+            None => trains
+                .into_iter()
+                .any(|i| !self.step.is_finite(&self.c.step, i)),
+        }
     }
 
     fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
         let (t, seed) = (self.t, self.seed);
+        if self.c.second.is_some() {
+            return self.step_split(k, j, inputs);
+        }
         let (step, short) = (&mut self.step, &mut self.short);
         run_step(t, step, short, &mut self.tokens, seed, k, j, j, inputs)
     }
 
     fn devices(&self) -> usize {
-        1 + self.others.0.len()
+        match self.c.second {
+            Some(_) => 1,
+            None => 1 + self.others.0.len(),
+        }
     }
 
     fn step_all(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, (usize, String)> {
@@ -3432,12 +3511,20 @@ impl Engine for Native<'_> {
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
-            sum += self.tokens.run(&mut self.fwd, batch, &[])?;
+            sum += match self.c.second {
+                Some(_) => self.eval_split(batch)?,
+                None => self.tokens.run(&mut self.fwd, batch, &[])?,
+            };
         }
         Ok(sum / batches.len() as f64)
     }
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
+        if self.c.second.is_some() {
+            return Err(
+                "a model that is split over two GPUs writes no text while it trains".into(),
+            );
+        }
         self.c.sample(self.t, s, &self.arena)
     }
 
@@ -3477,16 +3564,8 @@ impl NativeRun<'_> {
             engine,
             ..
         } = self;
-        let Native {
-            t,
-            c,
-            step,
-            short,
-            fwd,
-            ..
-        } = engine;
-        drop((short, fwd));
-        let mut values = step.into_values(&c.step).into_iter();
+        let t = engine.t;
+        let mut values = engine.into_values().into_iter();
         let Ok(env) = Env::try_from_fn(&t.step, |_, ty, _| {
             Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
         });
@@ -3524,19 +3603,17 @@ impl NativeRun<'_> {
 
     /// Writes what `saves` says of the run after `step` steps to `path`.
     pub fn save_as(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
-        self.engine.write(saves, path, step)
+        Engine::write(&mut self.engine, saves, path, step)
     }
 }
 
-/// Passes the values of `part` in the memory of the step model `m` to `out`
-/// as f32, a piece at a time.
-fn part_pieces(
-    t: &Trainer,
-    c: &Compiled,
-    m: &mut Model,
-    part: &Part,
-    out: &mut PieceOut,
-) -> Result<(), String> {
+/// Passes the values of `part` in the memory of the step of `engine` to
+/// `out` as f32, a piece at a time.
+fn part_pieces(engine: &mut Native, part: &Part, out: &mut PieceOut) -> Result<(), String> {
+    if let (Some(s), Source::Tensor(i)) = (&engine.c.second, &part.source) {
+        return s.pieces(engine, *i, out);
+    }
+    let Native { t, c, step: m, .. } = engine;
     let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
     match part.source {
         Source::Tensor(i) => value_pieces(m.persistent(i), dtype(i), out),
@@ -3594,8 +3671,9 @@ impl Input<'_> {
 
 /// An input that a generated model reads.
 struct Reads {
-    /// Its position among those that [`Model::run`] takes.
-    at: usize,
+    /// Its position among those that [`Model::run`] takes, or `None` for a
+    /// value that comes from another card.
+    at: Option<usize>,
     name: String,
     dtype: DType,
     elems: usize,
@@ -3621,6 +3699,10 @@ struct Model<'a> {
     inputs: Vec<Reads>,
     scalar_names: Vec<String>,
     scalars: Vec<f32>,
+    /// Whether the model passes values to a model on another card.
+    crosses: bool,
+    /// How it does, once [`Native::connect`] has set it.
+    wire: Option<Arc<Wire>>,
     _lib: PhantomData<&'a Library>,
 }
 
@@ -3640,12 +3722,13 @@ impl<'a> Model<'a> {
     ) -> Result<Model<'a>, String> {
         let reads = p.inputs.iter().map(|&b| {
             let b = p.buffer(b);
-            let at = (inputs.iter().position(|&n| n == b.name)).ok_or_else(|| {
-                format!(
+            let at = inputs.iter().position(|&n| n == b.name);
+            if at.is_none() && !b.name.starts_with(CROSS) {
+                return Err(format!(
                     "internal error: the C step has an input `{}`, not one of {inputs:?}",
                     b.name
-                )
-            })?;
+                ));
+            }
             Ok::<_, String>(Reads {
                 at,
                 name: b.name.clone(),
@@ -3714,6 +3797,8 @@ impl<'a> Model<'a> {
                     .map(|&b| p.buffer(b).name.clone())
                     .collect(),
                 scalars: vec![0.0; p.scalars.len()],
+                crosses: !p.crossings().is_empty(),
+                wire: None,
                 _lib: PhantomData,
             })
         }
@@ -3757,6 +3842,12 @@ impl<'a> Model<'a> {
         self.arena.check(p, self.persistent[i]);
         // SAFETY: as in `persistent`.
         unsafe { std::slice::from_raw_parts(p.cast(), self.persistent[i]) }
+    }
+
+    /// Whether the persistent tensor `i` of its program `p` has only finite
+    /// values.
+    fn is_finite(&self, p: &KernelProgram, i: usize) -> bool {
+        all_finite(self.bytes(i), p.buffer(p.persistent[i]).dtype)
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
@@ -3817,38 +3908,6 @@ impl<'a> Model<'a> {
         let params = env.params.iter().flatten();
         for (i, t) in params.take(p.persistent.len()).enumerate() {
             self.write(p, i, &t.data)?;
-        }
-        Ok(())
-    }
-
-    /// Sets the params and states of program `p` of graph `g` to their
-    /// initial values, with those that `<model>_create` draws from `seed`,
-    /// on all cores. The arena must be new.
-    fn draw(&mut self, p: &KernelProgram, g: &Graph, seed: u64) -> Result<(), String> {
-        let mut rng = frugl_interp::Rng::new(seed);
-        let mut x = Vec::new();
-        for (i, (_, ty, init)) in persistents(g).enumerate() {
-            let n = ty.elems();
-            match init {
-                // The arena holds zeros.
-                Init::Zeros if !ty.dtype.is_quantized() => {}
-                Init::Normal { std } => {
-                    let mut f = self.fill(p, i, n)?;
-                    while f.at < n {
-                        x.resize(DRAWN_AT_ONCE.min(n - f.at), 0.0);
-                        let parts = x.chunks_mut(Fill::TASK).enumerate();
-                        in_parallel(parts, |(k, part)| {
-                            let mut rng = rng.clone();
-                            rng.skip(k * Fill::TASK);
-                            part.fill_with(|| (rng.normal() * std) as f32);
-                        });
-                        rng.skip(x.len());
-                        f.put(Piece::F32(&x));
-                    }
-                    f.finish();
-                }
-                _ => self.write(p, i, &rng.tensor::<f32>(ty, init).data)?,
-            }
         }
         Ok(())
     }
@@ -3988,7 +4047,10 @@ impl<'a> Model<'a> {
     /// the step reads.
     fn run(&mut self, data: &[Input]) -> Result<f64, String> {
         let starts = self.inputs.iter().map(|r| {
-            let start = data.get(r.at).and_then(|d| d.start(r.dtype, r.elems));
+            let Some(at) = r.at else {
+                return Ok(std::ptr::null());
+            };
+            let start = data.get(at).and_then(|d| d.start(r.dtype, r.elems));
             start.ok_or_else(|| {
                 format!(
                     "internal error: the C step reads {} x {} from `{}`, not what it was given",
@@ -3996,9 +4058,16 @@ impl<'a> Model<'a> {
                 )
             })
         });
-        let inputs = starts.collect::<Result<Vec<_>, _>>()?;
+        let mut inputs = starts.collect::<Result<Vec<_>, String>>()?;
+        let cross = self.wire.as_deref().map(Wire::cross);
+        match &cross {
+            Some(cross) => inputs.push(std::ptr::from_ref(cross).cast()),
+            None if self.crosses => return Err("internal error: half a model runs alone".into()),
+            None => {}
+        }
         // SAFETY: the functions are the model's, whose arena this is. Each
-        // input has the values that the step reads. `scalars` has one value
+        // input has the values that the step reads, and after them comes how
+        // a step passes values to another card. `scalars` has one value
         // for each scalar of the program.
         unsafe {
             let m = self.arena.ptr.cast();
@@ -4819,8 +4888,8 @@ mod tests {
         for t in [&t, &wide] {
             let c = t.build_c(&COptions::default()).unwrap();
             let mut engine = t.native(&c, 7).unwrap();
-            engine.step.draw(&c.step, &t.step, 7).unwrap();
-            let got = engine.step.into_values(&c.step);
+            engine.draw(7).unwrap();
+            let got = engine.into_values();
             let env = Env::<f32>::new(&t.step, 7);
             let want = env.params.iter().flatten().chain(&env.states);
             assert_eq!(got.len(), want.clone().count());

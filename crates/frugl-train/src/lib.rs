@@ -87,7 +87,8 @@ pub use learned::{Base, Learned, same_file};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,
-    check_cuda, check_metal, cuda_compiler, cuda_memory, default_cache, metal_max_buffer,
+    check_cuda, check_metal, cuda_compiler, cuda_memory, default_cache, layers_on,
+    metal_max_buffer,
 };
 pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
@@ -197,6 +198,9 @@ pub struct Trainer {
     /// bits of one device. Every device then makes the same update. Set it
     /// before [`Trainer::build_native`].
     pub devices: usize,
+    /// How the step is split over two devices, if [`Trainer::split_for`] did
+    /// that. [`Trainer::devices`] is then 1.
+    split: Option<native::Split>,
     /// The optimizer whose `step` declares its param's type, as Muon's
     /// does, if one does. The Metal backend does not run such a step yet.
     typed: Option<String>,
@@ -1104,6 +1108,7 @@ impl Trainer {
             no_text: false,
             inexact: None,
             devices: 1,
+            split: None,
             typed: std::iter::once((&opt.optimizer, &opt.at))
                 .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
                 .find(|(_, at)| !at.is_empty())
