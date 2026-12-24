@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
+- Start from text and image models of Hugging Face such as BERT, T5, CLIP and ResNet: `frugl new OWNER/NAME -o my.frugl` writes a program and its weights. `frugl new model.pt2 -o my.frugl` does the same for a model that you exported from PyTorch. No code from the repository of the model runs. The [guide](docs/guide.md) shows both.
+- `frugl train` fills the last batch of a pass with other rows. Before, a leftover row could count twice in a step. Runs with a leftover row give other losses than before.
 - Start from seven designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
 - Pick the largest values of an axis with `topk` and make tensors with `ones(B, T)` and `zeros(B, T)`.
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
