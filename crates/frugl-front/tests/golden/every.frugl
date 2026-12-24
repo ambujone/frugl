@@ -79,7 +79,7 @@ fn chosen(x: f32[B, T, C], idx: i32[B, T]) -> f32[B, T, C] {
   let whole = ((x * 200.0) as i8) as f32;
   let nan = log(-1.0 - 0.0 * x);             // max and min leave it out
   let kept = max(nan, x) + min(x, nan) + max(concat(nan, x, 1)) * 0.1 + min(concat(x, nan, 1), axis = 1, keep);
-  return whole * 0.001 + kept + z + odd + reshape(global, B, T, 1) + ((x as bf16) as f32) + ((x * 2 as i32) as f32) + ((x as f16) * 2.0) as f32;
+  return whole * 0.001 + kept + z + odd + reshape(global, B, T, 1) + ((x as bf16) as f32) + ((x * 2 as i32) as f32) + ((nan as i32) as f32) + (((x * 1e12) as i32) as f32) * 1e-9 + ((x as f16) * 2.0) as f32;
 }
 
 fn moved(m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {

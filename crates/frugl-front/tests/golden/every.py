@@ -30,6 +30,13 @@ LAST = -1
 maximum_ = 1.0
 
 
+def as_int(x):
+    """`x` without its fraction. NaN gives 0 and what is too large for an i32 its largest."""
+    x = x.float()
+    whole = x.nan_to_num(0.0).clamp(-(2**31), 2**31 - 128).int()
+    return torch.where(x >= 2**31, 2**31 - 1, whole)
+
+
 def maximum(x, y):
     """The larger one, or the one that is not NaN. Equal ones share the gradient."""
     x, y = torch.as_tensor(x), torch.as_tensor(y)
@@ -222,6 +229,8 @@ def chosen(x, idx):
         + global_.reshape(B, T, 1)
         + x.bfloat16().float()
         + (x * 2).float()
+        + as_int(nan).float()
+        + as_int(x * 1000000000000.0).float() * 1e-9
         + (x.half() * 2.0).float()
     )
 

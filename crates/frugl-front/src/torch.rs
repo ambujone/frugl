@@ -61,7 +61,16 @@ const MODULE: [&str; 54] = [
 ];
 
 /// The builtins without an op of their own in PyTorch, as functions.
-const HELPERS: [(&str, &str); 9] = [
+const HELPERS: [(&str, &str); 10] = [
+    (
+        "as_int",
+        r#"def as_int(x):
+    """`x` without its fraction. NaN gives 0 and what is too large for an i32 its largest."""
+    x = x.float()
+    whole = x.nan_to_num(0.0).clamp(-(2**31), 2**31 - 128).int()
+    return torch.where(x >= 2**31, 2**31 - 1, whole)
+"#,
+    ),
     (
         "maximum",
         r#"def maximum(x, y):
@@ -334,6 +343,10 @@ enum Kind<'a> {
 impl<'a> Kind<'a> {
     fn is_number(self) -> bool {
         matches!(self, Kind::Whole | Kind::Fraction)
+    }
+
+    fn is_float(self) -> bool {
+        matches!(self, Kind::Tensor(d) if d.is_float())
     }
 
     /// The kind of a parameter or a result of type `t`.
@@ -1708,6 +1721,9 @@ impl<'a> Writer<'a> {
             // PyTorch keeps the low bits of what does not fit.
             ExprKind::Cast(x, DType::I8) if self.kind(x) != Kind::Tensor(DType::Bool) => {
                 format!("{}.clamp(-128, 127).char()", self.prec(x, POSTFIX))
+            }
+            ExprKind::Cast(x, DType::I32) if self.kind(x).is_float() => {
+                format!("{}({})", self.helper("as_int"), self.expr(x))
             }
             ExprKind::Cast(x, d) => format!("{}.{}()", self.prec(x, POSTFIX), cast(*d)),
             ExprKind::Call(f, args) => {
