@@ -152,7 +152,7 @@ fn several_devices_train_as_one() {
 }
 
 /// A run on 2 devices saves the checkpoint of a run on one, byte for
-/// byte, and resuming it on 2 devices continues the run of one.
+/// byte, and resuming it on 1, 2 or 3 devices continues the run of one.
 #[test]
 fn checkpoints_of_several_devices_are_those_of_one() {
     if !cc() {
@@ -175,10 +175,12 @@ fn checkpoints_of_several_devices_are_those_of_one() {
         resume: Some(Checkpoint::read(&dir.join("two.ckpt")).unwrap()),
         ..RunOptions::new(3, 5)
     };
-    let rest = train(&on(t(), 2), Device::Cpu, &o);
-    assert_eq!(rest.0[..], whole.0[4..]);
-    assert_eq!(rest.1.env.params, whole.1.env.params);
-    assert_eq!(rest.1.env.states, whole.1.env.states);
+    for n in [1, 2, 3] {
+        let rest = train(&on(t(), n), Device::Cpu, &o);
+        assert_eq!(rest.0[..], whole.0[4..], "{n} devices");
+        assert_eq!(rest.1.env.params, whole.1.env.params, "{n} devices");
+        assert_eq!(rest.1.env.states, whole.1.env.states, "{n} devices");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
