@@ -8010,6 +8010,59 @@ fn new_job_labels_says_what_it_leaves_out() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A model whose end of a reply has the row of another token in its frozen
+/// head can never learn to end one, and `frugl train` says so.
+#[test]
+fn train_notes_a_model_that_cannot_end_a_reply() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-end-{}", std::process::id()));
+    untrained_model(&dir);
+    let path = |name: &str| dir.join("model").join(name).to_str().unwrap().to_string();
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::write(path(file), PING_CHATS).unwrap();
+    }
+    let train = |lora: &[&str]| {
+        let (config, program) = (path("config.json"), path("chat.frugl"));
+        let new = ["new", &config, "-o", &program, "--context", "64", "--chat"];
+        stdout(frugl(&[&new[..], lora].concat()));
+        let tk = path("tokenizer.json");
+        let step = ["--steps", "1", "--backend", "interp", "--f32"];
+        let run = frugl(&[&["train", &program, "--tokenizer", &tk][..], &step].concat());
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    let lora = ["--lora", "2"];
+    assert!(!train(&lora).contains("end a reply"));
+
+    // <|im_start|> gets the row of <|im_end|>.
+    let file = path("model.safetensors");
+    let mut bytes = std::fs::read(&file).unwrap();
+    let data = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let head = Json::parse(&bytes[8..data]).unwrap();
+    let embedding = head.get("model.embed_tokens.weight").unwrap();
+    let Some(Json::Arr(at)) = embedding.get("data_offsets") else {
+        panic!("no offsets")
+    };
+    let at: Vec<usize> = at
+        .iter()
+        .map(|x| data + x.as_f64().unwrap() as usize)
+        .collect();
+    let row = (at[1] - at[0]) / 259;
+    let end = at[0] + 258 * row;
+    bytes.copy_within(end..end + row, end - row);
+    std::fs::write(&file, bytes).unwrap();
+    let said = train(&lora);
+    assert!(
+        said.contains(
+            "note: this model cannot learn to end a reply. <|im_end|> has the same output \
+             weights as 1 other token and they are frozen, so its loss stays above 0.69."
+        ),
+        "{said}"
+    );
+    // A full fine-tune also trains the head.
+    assert!(!train(&[]).contains("end a reply"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--job labels` writes a folder that trains and answers with the commands
 /// that it prints. The rows kept back are not in the training.
 #[test]

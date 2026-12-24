@@ -1547,6 +1547,41 @@ impl Trainer {
             .collect()
     }
 
+    /// How many other tokens have the same row as `token` in the frozen
+    /// matrix that gives the logits of a Hugging Face model, `lm_head` or
+    /// the embedding it is tied to. Such tokens get the same logits whatever
+    /// else trains. It is 0 for params that are not in a safetensors file.
+    pub fn same_logits(&self, params: &mut Params, token: u32) -> Result<usize, String> {
+        let head = ["lm_head.weight", "embed_tokens.weight"]
+            .iter()
+            .find_map(|end| self.tensors.iter().find(|(_, from)| from.ends_with(end)));
+        let Some((name, _)) = head.filter(|(name, _)| self.frozen.contains(name)) else {
+            return Ok(0);
+        };
+        for held in &mut params.held {
+            let Held::File(st, file) = held else { continue };
+            let Some(p) = file.iter().find(|p| p.name == *name) else {
+                continue;
+            };
+            let ([rows, n], [t]) = (&p.shape[..], &p.tensors[..]) else {
+                continue;
+            };
+            let (n, token) = (*n, token as usize);
+            let mut row = |k: usize, n_read: usize| st.read_range(t, k * n..k * n + n_read);
+            let mine = row(token, n)?;
+            let mut same = 0;
+            for k in (0..*rows).filter(|&k| k != token) {
+                // The first values tell most rows apart.
+                let few = n.min(16);
+                if row(k, few)? == mine[..few] && row(k, n)? == mine {
+                    same += 1;
+                }
+            }
+            return Ok(same);
+        }
+        Ok(0)
+    }
+
     /// The names and shape of the tensors that hold root param `p` in a
     /// model file, in the order of the param's values: the name its `from`
     /// gives (see [`frugl_front::tensor_names`]), or else the param's own
