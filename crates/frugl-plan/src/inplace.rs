@@ -242,11 +242,7 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
         KernelBody::Loop(l) => {
             for pass in &l.passes {
                 let extents = [&l.outer[..], &pass.inner[..]].concat();
-                let loads = pass.insts.iter().filter_map(|(_, i)| match i {
-                    Inst::Load(a) => Some(a),
-                    _ => None,
-                });
-                for a in loads.chain(pass.stores.iter().map(|s| &s.access)) {
+                for a in pass.accesses() {
                     v.push((a.buf, span(a, &extents, p.buffer(a.buf).elems)));
                 }
                 v.extend(pass.limit.iter().map(limit_span));
