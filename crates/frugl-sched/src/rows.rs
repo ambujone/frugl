@@ -248,3 +248,51 @@ fn apart(
         ok
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kernel that stores rows joins one that reads rows after it only if
+    /// each row reads the bytes of its own row. A step that joined others
+    /// would give wrong numbers on a GPU.
+    #[test]
+    fn rows_join_only_if_they_stay_apart() {
+        let g = frugl_ir::text::parse(
+            "input x: f32[4,64]\ninput z: f32[4,64]\n%x = input(x) : f32[4,64]\n\
+             %z = input(z) : f32[4,64]\n%y = neg(%x) : f32[4,64]\n\
+             %s = reduce_sum(%z, axes=[1]) : f32[4]\noutput y = %y\noutput s = %s\n",
+        )
+        .unwrap();
+        let p = crate::schedule_for(&g, crate::Target::Cuda).unwrap();
+        assert_eq!(p.kernels.len(), 2);
+        let at = |k: usize, store: bool| {
+            let KernelBody::Loop(l) = &p.kernels[k].body else {
+                panic!("not a loop")
+            };
+            let mut accesses = l.passes[0].accesses();
+            let a = if store {
+                accesses.last()
+            } else {
+                accesses.next()
+            };
+            a.unwrap().buf.index()
+        };
+        let (y, z) = (at(0, true), at(1, false));
+        let kernels = |shift: u64| {
+            let mut addr: Vec<u64> = (1..=p.buffers.len() as u64).map(|i| i << 20).collect();
+            addr[y] = addr[z] + shift;
+            let launch = |k: &Kernel| match &k.body {
+                KernelBody::Loop(l) if l.passes.iter().any(|p| !p.reductions.is_empty()) => {
+                    RowLaunch::Rows { threads: 32 }
+                }
+                _ => RowLaunch::Elementwise,
+            };
+            rows(&p, &addr, launch).kernels.len()
+        };
+        // The same bytes and bytes far away, then those of a value, of half a
+        // row and of a whole row further.
+        assert_eq!([0, 1 << 16].map(kernels), [1, 1]);
+        assert_eq!([4, 128, 256].map(kernels), [2, 2, 2]);
+    }
+}
