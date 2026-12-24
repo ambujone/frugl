@@ -212,15 +212,30 @@ fn run() -> MutexGuard<'static, Option<Run>> {
 
 impl Run {
     /// Writes the status file through a temporary one, so that no reader
-    /// sees half of it. A run goes on when that fails.
+    /// sees half of it. A full disk still takes the bytes in the place of the
+    /// old ones. If that fails too the file goes, because it can be that of
+    /// an older run. The run goes on.
     fn write(&mut self) {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         self.status.updated = now.unwrap_or_default().as_secs_f64();
         self.written = Some(Instant::now());
         let path = status_file(&self.save);
         let part = beside(&path, "", ".part");
-        let _ =
-            std::fs::write(&part, self.status.json()).and_then(|()| std::fs::rename(&part, &path));
+        let json = self.status.json();
+        let in_place = || {
+            let mut file = File::options().write(true).open(&path)?;
+            std::io::Write::write_all(&mut file, json.as_bytes())?;
+            file.set_len(json.len() as u64)
+        };
+        if std::fs::write(&part, &json)
+            .and_then(|()| std::fs::rename(&part, &path))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&part);
+            if in_place().is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
