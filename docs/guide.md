@@ -5120,7 +5120,9 @@ update. So `--devices 2` trains to the bit as `accumulate 2` on one GPU,
 with the same losses and the same checkpoint. `--save`, `--load`, frozen
 params and LoRA work as on one GPU. A run that goes on from a checkpoint
 with `--load` takes as many batches a step as it is given, so give it the
-same `--devices` to keep the bits of a run that never stopped. The budget
+same `--devices` to keep the bits of a run that never stopped. To go on with
+one GPU leave out `--devices 2` and write `accumulate 2;` in the train block,
+or twice the number that is there. The budget
 and the GPU memory that `frugl train` prints hold for each GPU. A program
 with a `reward` clause trains on one GPU.
 
