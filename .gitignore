@@ -8,5 +8,7 @@ __pycache__
 /examples/cnn/*.txt
 /examples/cifar/*.txt
 /examples/wine/*.safetensors
+/examples/adapters/*.safetensors
+/examples/adapters/*.bin
 /examples/cifar/one.frugl
 *.vsix

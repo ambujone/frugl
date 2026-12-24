@@ -55,6 +55,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Train on an NVIDIA GPU without the CUDA toolkit: `--backend cuda` needs only the driver, a C++ compiler and NVIDIA's Python package `nvidia-cublas-cu12`. The [README](README.md) has the commands.
 - Train on your own columns of numbers from a safetensors file. Write `columns("train.safetensors")` as the data and `batch x: f32[B, 8], y: f32[B];` and the loss can use `batch.x` and `batch.y`. The [guide](docs/guide.md#your-own-columns) lists the columns and the loss of ten common tasks.
 - `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written. `frugl export` also keeps the model that your program starts from.
+- Train several LoRA adapters in one step, such as one for each customer. The [guide](docs/guide.md#several-adapters-in-one-step) shows how with four adapters of SmolLM2-135M.
 - Your editor no longer shows a false error for an optimizer without arguments, such as `optimizer AdamW();`.
 - frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
 - `frugl serve` calls a tool when a request requires one.
