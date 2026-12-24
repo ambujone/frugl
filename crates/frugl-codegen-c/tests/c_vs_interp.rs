@@ -135,8 +135,7 @@ fn run_and_dump(
 }
 
 /// Builds the graph with one GEMM and returns the largest errors. With
-/// the portable GEMM each element is within `portable` of the
-/// interpreter's, relative to it.
+/// the portable GEMM each element is the interpreter's.
 fn run_c(
     dir: &Path,
     p: &KernelProgram,
@@ -144,7 +143,7 @@ fn run_c(
     feed: &Path,
     expect: &[(String, Vec<f64>)],
     gemm: GemmImpl,
-    (portable, library): (f64, f64),
+    library: f64,
 ) -> Errors {
     let n = case.name;
     let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
@@ -154,7 +153,7 @@ fn run_c(
     // error relative to the tensor's magnitude.
     errors(&got, expect, |what, i, cv, rv, e| {
         let (bound, tol) = match gemm {
-            GemmImpl::Portable => (e.elem, portable),
+            GemmImpl::Portable => (e.elem, 0.0),
             GemmImpl::Accelerate | GemmImpl::Cblas => (e.norm, library),
         };
         assert!(
@@ -167,18 +166,12 @@ fn run_c(
 }
 
 fn check(case: Case) {
-    check_within(case, TOL)
+    check_library(case, TOL)
 }
 
-/// [`check`] with each element within `portable` of the interpreter's with
-/// the portable GEMM: 0 for the same bits.
-fn check_within(case: Case, portable: f64) {
-    check_bounds(case, portable, TOL)
-}
-
-/// [`check_within`] with the error of a GEMM library within `library` of
-/// the tensor's max.
-fn check_bounds(case: Case, portable: f64, library: f64) {
+/// [`check`] with the error of a GEMM library within `library` of the
+/// tensor's max.
+fn check_library(case: Case, library: f64) {
     if !have_cc() {
         eprintln!("{}: skipped, no `cc` found", case.name);
         return;
@@ -223,7 +216,7 @@ fn check_bounds(case: Case, portable: f64, library: f64) {
     for gemm in gemms {
         let err = {
             let _slot = slot();
-            run_c(&dir, &p, &case, &feed, &expect, gemm, (portable, library))
+            run_c(&dir, &p, &case, &feed, &expect, gemm, library)
         };
         eprintln!(
             "{}: {} kernels, {} steps, {gemm:?} GEMM: max relative error {:.1e} per element, {:.1e} to tensor max",
@@ -275,7 +268,7 @@ fn muon_trains_like_the_interpreter() {
     // Newton-Schulz scales the small singular values of the update up by
     // about 3.4 in each of its 5 iterations, so a library that sums in
     // another order moves the update more than it moves a gradient.
-    check_bounds(
+    check_library(
         Case {
             name: "muon",
             src: Box::leak(text::print(&step).into_boxed_str()),
@@ -284,7 +277,6 @@ fn muon_trains_like_the_interpreter() {
             int_bounds: &[("idx", 30), ("tgt", 30)],
             scalars: &[("lr", 3e-3), ("lr.1", 0.02), ("t", 1.0)],
         },
-        0.0,
         5e-3,
     );
 }
@@ -362,7 +354,7 @@ fn matmul_add_goes_on_with_the_sums() {
         int_bounds: &[],
         scalars: &[],
     };
-    check_within(case, 0.0);
+    check(case);
 }
 
 #[test]
@@ -472,17 +464,14 @@ fn softmax_xent_long_rows() {
 /// gather, an elementwise op and an output of their values.
 #[test]
 fn quantized_weights() {
-    check_within(
-        Case {
-            name: "quant",
-            src: include_str!("graphs/quant.fgir"),
-            steps: 2,
-            seed: 3,
-            int_bounds: &[("idx", 7)],
-            scalars: &[],
-        },
-        0.0,
-    );
+    check(Case {
+        name: "quant",
+        src: include_str!("graphs/quant.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    });
 }
 
 /// With a CBLAS library the dot products of q8 and of f32 weights use
@@ -538,17 +527,14 @@ fn dot_products_have_the_same_bits_with_avx2() {
 /// of their values.
 #[test]
 fn f16_weights() {
-    check_within(
-        Case {
-            name: "f16_weights",
-            src: include_str!("graphs/f16_weights.fgir"),
-            steps: 2,
-            seed: 3,
-            int_bounds: &[("idx", 7)],
-            scalars: &[],
-        },
-        0.0,
-    );
+    check(Case {
+        name: "f16_weights",
+        src: include_str!("graphs/f16_weights.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    });
 }
 
 /// A param of f16 with its values in the graph: the C has the bits of each
@@ -607,20 +593,17 @@ fn pad_of_a_scalar() {
 /// still checked.
 #[test]
 fn matmuls_pick_their_b_from_a_table_of_one() {
-    check_within(
-        Case {
-            name: "picked_one",
-            src: "param t: f32[1,4,2] = normal(1.0)\ninput x: f32[3,1,2]\ninput idx: i32[3]\n\
+    check(Case {
+        name: "picked_one",
+        src: "param t: f32[1,4,2] = normal(1.0)\ninput x: f32[3,1,2]\ninput idx: i32[3]\n\
                 %t = param(t) : f32[1,4,2]\n%idx = input(idx) : i32[3]\n\
                 %g = gather(%t, %idx, axis=0) : f32[3,4,2]\n%x = input(x) : f32[3,1,2]\n\
                 %y = matmul(%x, %g, tb) : f32[3,1,4]\noutput y = %y\n",
-            steps: 2,
-            seed: 9,
-            int_bounds: &[("idx", 1)],
-            scalars: &[],
-        },
-        0.0,
-    );
+        steps: 2,
+        seed: 9,
+        int_bounds: &[("idx", 1)],
+        scalars: &[],
+    });
 }
 
 /// Matmuls that read matrices gathered from a table as B give the
@@ -631,17 +614,14 @@ fn matmuls_pick_their_b_from_a_table() {
     let src = include_str!("graphs/picked.fgir");
     let p = schedule(&text::parse(src).unwrap()).unwrap();
     assert!(p.kernels.iter().all(|k| !k.label.starts_with("gather")));
-    check_within(
-        Case {
-            name: "picked",
-            src,
-            steps: 2,
-            seed: 9,
-            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
-            scalars: &[],
-        },
-        0.0,
-    );
+    check(Case {
+        name: "picked",
+        src,
+        steps: 2,
+        seed: 9,
+        int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
+        scalars: &[],
+    });
 }
 
 #[test]
@@ -849,7 +829,7 @@ fn cnn_example_trains_like_the_interpreter() {
         int_bounds: &[("idx", 29), ("tgt", 29)],
         scalars: &[("lr", 0.01)],
     };
-    check_within(case, 0.0);
+    check(case);
 }
 
 /// tanh is frugl's own function in the C runtime and in the interpreter:
@@ -921,7 +901,7 @@ fn a_pass_reads_what_the_pass_before_it_read() {
         int_bounds: &[],
         scalars: &[],
     };
-    check_within(case, 0.0);
+    check(case);
 }
 
 /// A training step whose gradients add pads gives the interpreter's bits.
@@ -1131,7 +1111,7 @@ fn other_masks_read_all_scores() {
         int_bounds: &[("id", 6), ("pos", 6), ("end", 6)],
         scalars: &[],
     };
-    check_within(case, 0.0);
+    check(case);
 }
 
 /// The GEMMs of attention over a KV cache, as the model that generates the
