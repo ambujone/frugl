@@ -7,11 +7,11 @@
 # gpt3m, gpt2, torch, driver, lora, 8gb, host, devices, overlap, free and
 # q14b. Without arguments the first six run: driver downloads more than 1 GB,
 # host takes up to 27 minutes and the kernel has 30. The last four need two
-# GPUs, which NvidiaTeslaT4 gives. Each of them stops 25 minutes after the
+# GPUs, which NvidiaTeslaT4 gives. All they run stops 25 minutes after the
 # start:
 #
 #   scripts/kaggle-cuda.sh devices free q14b
-#   scripts/kaggle-cuda.sh overlap
+#   scripts/kaggle-cuda.sh overlap devices
 #
 # The script runs the commit HEAD (so commit first) in a private Kaggle
 # kernel with a GPU for at most 30 minutes, waits for it and prints its log.
