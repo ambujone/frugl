@@ -172,6 +172,13 @@ fn a_program_keeps_its_own_topk() {
                fn f(x: f32[2, 2]) -> f32[2, 2] { return topk(x, 2).T + x.topk(1).T; }";
     let own = graph(src);
     assert!(!own.contains("lt("), "{own}");
+    // Its errors too.
+    fails(
+        "fn topk(x: f32[4], largest: f32[4]) -> f32[4] { return x * largest; }\n\
+         fn f(x: f32[4]) -> f32[4] { return topk(x, largest = x); }",
+        "largest =",
+        "`topk` takes no named arguments, write `topk(x, largest)`",
+    );
 }
 
 const PRELUDE: &str = "const B = 2;  const E = 5;\nfn f(s: f32[B, E]) -> f32[B, 2] {\n";

@@ -990,9 +990,13 @@ pub(crate) fn no_argument(f: &str, name: &str, value: &str, named: &[&str]) -> S
             ", write `keep` as the last argument".into()
         }
         (_, "dim" | "dims") if named.contains(&"axis") => format!(", write `axis = {value}`"),
-        ("softmax", "dim" | "axis") | ("dropout", "p") => {
+        ("softmax", "dim" | "axis") | ("dropout", "p") | ("topk", "k") => {
             format!(", write `{f}(x, {value})`")
         }
+        ("topk", "largest") => {
+            ", it picks the largest, write `-topk(-x, k).values` for the smallest".into()
+        }
+        ("topk", "sorted") => ", its values come largest first".into(),
         _ => did_you_mean(name, named.iter().copied()),
     };
     format!("`{f}` has no argument named `{name}`{hint}")
@@ -1285,8 +1289,12 @@ impl<'c, 'a> Resolver<'c, 'a> {
         for (i, a) in args.iter().enumerate() {
             // Its value is `True`, which would be an unknown name.
             if let Some(n) = &a.name
-                && reduce
-                && matches!(n.name.as_str(), "keepdim" | "keepdims" | "keep")
+                && match f.name.as_str() {
+                    "topk" if !self.cx.fns.contains_key("topk") => {
+                        matches!(n.name.as_str(), "largest" | "sorted")
+                    }
+                    _ => reduce && matches!(n.name.as_str(), "keepdim" | "keepdims" | "keep"),
+                }
             {
                 errs.push(Diagnostic::new(
                     n.span,
