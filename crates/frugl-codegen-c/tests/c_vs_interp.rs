@@ -897,7 +897,10 @@ fn powers_have_the_interpreters_bits() {
     src += &format!("%loss = reduce_sum({sum}, axes=[0]) : f32[]\noutput loss = %loss\n");
     let fwd = text::parse(&src).unwrap();
     let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
-    same_bits_each_step("powers", &g, 1, &[("lr", 1e-2)]);
+    // Without these flags Clang on macOS makes a square root of an exponent
+    // of 0.5, so `frugl train` and `frugl build` give them.
+    let flags = frugl_codegen_c::LOOP_FLAGS.to_vec();
+    same_bits_in(&[flags], "powers", &g, 1, &[("lr", 1e-2)]);
 }
 
 /// A training step through concats, forward and backward, gives the
