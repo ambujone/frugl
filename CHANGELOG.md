@@ -7,6 +7,8 @@ User-visible changes in each release. A pull request that changes what users see
 - Training a model with `conv2d`, such as one that learns from photos, takes less time a step on a Linux CPU.
 - Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
+- The test of `frugl app` never asks a question that the training data has in other letters or spacing.
+- A model with a param that is a single number can be planned with q8 or q4 weights.
 
 ## 0.5.13 (2026-12-23)
 
