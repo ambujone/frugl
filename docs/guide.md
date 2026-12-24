@@ -5120,12 +5120,14 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
   E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
-  Gemma 3 4B and Gemma 4 read only text in frugl. Muse Glimmer 1.5 has a program
-  and was checked on a small model with random weights. Its own weights have not
-  been run.
-- Training data is text, conversations or columns of numbers. Chat knows ten formats
-  (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.6,
-  Qwen 3.8 and Gemma 4 (E2B and E4B) with thinking off, Llama 3, Gemma 3,
+  Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
+  Qwen2.5-VL and Qwen3-VL. These three, Gemma 4 12B and 26B-A4B, Nanbeige 4.3,
+  LFM3 and Muse Glimmer 1.5 have a program that was checked on a small model with
+  random weights.
+- Training data is text, conversations or columns of numbers. Chat knows these
+  formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
+  those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Gemma 4, Nanbeige 4.3 and LFM3
+  with thinking off, Llama 3, Gemma 3,
   Mistral 7B Instruct v0.3 and Muse Glimmer 1.5 without its messages to itself. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write
   tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load

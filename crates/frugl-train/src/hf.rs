@@ -594,6 +594,7 @@ fn read(j: &Json) -> Result<Config, String> {
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
+                     Gemma4UnifiedForConditionalGeneration, \
                      Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration \
                      and MuseGlimmerForConditionalGeneration";
     let arch = match names[..] {
@@ -602,7 +603,7 @@ fn read(j: &Json) -> Result<Config, String> {
             .iter()
             .find(|a| a.0 == name)
             .map(|a| a.1)
-            .ok_or_else(|| format!("`architectures` is {name}. {supported}"))?,
+            .ok_or_else(|| format!("`architectures` is {name}. {} {supported}", nearest(j)))?,
         _ => {
             return Err(format!(
                 "`architectures` names {}, not one model. {supported}",
@@ -867,6 +868,42 @@ fn not_quantized(j: &Json) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What sets the design of `config` apart and the nearest model that has a
+/// program. The fields tell, since `config` is of a class that has none.
+fn nearest(config: &Json) -> String {
+    let text = config.get("text_config").unwrap_or(config);
+    let has = |names: &[&str]| {
+        let set = |n: &&str| text.get(n).is_some_and(|v| *v != Json::Null);
+        names.iter().any(set)
+    };
+    let (design, model) = if has(&["num_experts", "num_local_experts", "n_routed_experts"]) {
+        ("a mixture of experts", "google/gemma-4-26B-A4B-it")
+    } else if has(&[
+        "mamba_d_conv",
+        "mamba_d_state",
+        "conv_L_cache",
+        "linear_conv_kernel_dim",
+    ]) {
+        ("layers that have no attention", "LiquidAI/LFM3-1.7B")
+    } else if has(&["n_positions", "word_embed_proj_dim"]) {
+        ("an embedding for each position", "openai-community/gpt2")
+    } else if config.get("vision_config").is_some() {
+        (
+            "a text model that also reads images",
+            "Qwen/Qwen3-VL-8B-Instruct",
+        )
+    } else {
+        ("attention and an MLP in every layer", "Qwen/Qwen3-4B")
+    };
+    let stored = (config.get("quantization_config"))
+        .and_then(|q| q.get("quant_method")?.as_str())
+        .map_or(String::new(), |m| format!(" and weights stored as {m}"));
+    format!(
+        "Its design is {design}{stored}, for which frugl has no program yet. The nearest model \
+         that works is {model}."
+    )
 }
 
 /// The error for a config whose `field` asks for what the program cannot
@@ -2508,5 +2545,33 @@ mod tests {
         let bias = QWEN3_0_6B.replace(r#""attention_bias": false"#, r#""attention_bias": true"#);
         let e = hf_program(bias.as_bytes(), &opts()).unwrap_err();
         assert!(e.contains("`attention_bias` is true"), "{e}");
+    }
+
+    /// A class without a program gets the design that its config shows and a
+    /// model near it, after the words that the app and the site read.
+    #[test]
+    fn an_unknown_class_names_its_design_and_the_nearest_model() {
+        for (config, want) in [
+            (
+                r#""architectures": ["GptOssForCausalLM"], "num_local_experts": 32,
+                "quantization_config": {"quant_method": "mxfp4"}"#,
+                "`architectures` is GptOssForCausalLM. Its design is a mixture of experts and \
+                 weights stored as mxfp4, for which frugl has no program yet. The nearest \
+                 model that works is google/gemma-4-26B-A4B-it.",
+            ),
+            (
+                r#""architectures": ["OPTForCausalLM"], "word_embed_proj_dim": 768"#,
+                "an embedding for each position, for which frugl has no program yet. The \
+                 nearest model that works is openai-community/gpt2.",
+            ),
+            (
+                r#""architectures": ["Phi3ForCausalLM"], "num_experts": null"#,
+                "attention and an MLP in every layer, for which frugl has no program yet. The \
+                 nearest model that works is Qwen/Qwen3-4B.",
+            ),
+        ] {
+            let e = hf_program(format!("{{{config}}}").as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }
