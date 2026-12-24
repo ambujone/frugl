@@ -40,6 +40,7 @@ pub use near::{REACH, gather};
 pub use parts::{PART, in_parts, scores, split};
 pub use rows::{RowLaunch, rows};
 pub use schedule::{
-    SchedError, Target, compute_dtype, fusing_readers, is_view, own_buffers, schedule, schedule_for,
+    SchedError, Target, added_to, compute_dtype, fusing_readers, is_view, own_buffers, schedule,
+    schedule_for,
 };
 pub use shared::by_frozen;
