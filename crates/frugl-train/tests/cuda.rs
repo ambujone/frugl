@@ -1279,7 +1279,7 @@ fn attention_in_parts_gives_the_same_bits() {
         ("attention", softmax, 3),
         ("dropout on the scores", &dropout, 3),
         ("scores of the head before", &shift, 3),
-        // The heads of one sequence can not run apart from each other.
+        // The kernel that reads the head before is whole in one sequence.
         ("scores of the head before in one sequence", &shift, 1),
     ] {
         let mut src = TINY.to_string();
@@ -1311,7 +1311,11 @@ fn attention_in_parts_gives_the_same_bits() {
         };
         let f = parts.fit_for(Some(budget), Target::Cuda).unwrap();
         match b {
-            1 => assert_eq!(count(&f), 0, "{what}"),
+            1 => {
+                let mut labels = f.program.kernels.iter().map(|k| &k.label);
+                let split = labels.any(|l| l.starts_with("pad ") && l.contains(", part"));
+                assert!(!split, "{what}");
+            }
             _ => assert!(count(&f) > count(&whole), "{what}"),
         }
         if scores == softmax {

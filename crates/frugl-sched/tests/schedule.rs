@@ -1346,3 +1346,52 @@ fn kernels_that_read_the_same_values_are_neighbors_on_cuda() {
     let apart = [true, false, true, false, true];
     assert_eq!(gemms("mul(%y, %am)", false), apart);
 }
+
+/// The heads of one sequence run in parts too. The kernel that computes the
+/// values between the matmuls has its loop over the heads inside the one over
+/// the sequences. Each part has buffers of its own, so that they do not live
+/// through all parts.
+#[test]
+fn the_heads_of_one_sequence_are_split_on_cuda() {
+    let src = "input q: f32[1,4,2048,8]\n\
+               input v: f32[1,4,2048,8]\n\
+               %q = input(q) : f32[1,4,2048,8]\n\
+               %v = input(v) : f32[1,4,2048,8]\n\
+               %s = matmul(%q, %q, tb) : f32[1,4,2048,2048] loc(\"\", phase=bwd)\n\
+               %t = tanh(%v) : f32[1,4,2048,8] loc(\"\", phase=bwd)\n\
+               %y = matmul(%s, %t) : f32[1,4,2048,8] loc(\"\", phase=bwd)\n\
+               output y = %y\n";
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
+    assert!(split(&mut p, &g));
+    let scores = p.buffers.iter().filter(|b| b.elems == 2 * 2048 * 2048);
+    assert_eq!(scores.count(), 2);
+    assert!(p.buffers.iter().all(|b| b.elems <= 2 * 2048 * 2048));
+}
+
+/// Two runs of kernels that overlap may each split but not together: here `w`
+/// is stored in the order of the tokens in one and read by head in the other.
+/// One of them then runs in parts.
+#[test]
+fn one_of_two_runs_that_do_not_split_together_is_split_on_cuda() {
+    let src = "input q: f32[4,2048,8]\n\
+               input r: f32[4,2048,8]\n\
+               %q = input(q) : f32[4,2048,8]\n\
+               %r = input(r) : f32[4,2048,8]\n\
+               %s = matmul(%q, %q, tb) : f32[4,2048,2048] loc(\"\", phase=bwd)\n\
+               %y = matmul(%s, %q) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %w = tanh(%y) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %wp = permute(%w, perm=[1,0,2]) : f32[2048,4,8] loc(\"\", phase=bwd)\n\
+               %wr = reshape(%wp) : f32[2048,32] loc(\"\", phase=bwd)\n\
+               %s2 = matmul(%r, %r, tb) : f32[4,2048,2048] loc(\"\", phase=bwd)\n\
+               %y1 = matmul(%s, %r) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %wb = reshape(%wr) : f32[2048,4,8] loc(\"\", phase=bwd)\n\
+               %wh = permute(%wb, perm=[1,0,2]) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %z = mul(%wh, %y1) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %y2 = matmul(%s2, %z) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               output y1 = %y1\n\
+               output y2 = %y2\n";
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
+    assert!(split(&mut p, &g));
+}
