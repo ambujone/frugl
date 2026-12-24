@@ -1170,10 +1170,10 @@ fn train_with(
     if !spent.is_empty() {
         say!("{}", profile::table(report.src, &spent));
     }
-    if let Some(line) = tied_line(&ties.take(), t.accumulate) {
+    let (low, high) = range.take();
+    if let Some(line) = tied_line(&ties.take(), t.accumulate, low) {
         say!("{line}");
     }
-    let (low, high) = range.take();
     if let Some(line) = fell_line(&vals.take(), done, high - low, val_replies(t)) {
         say!("{line}");
     }
@@ -1236,33 +1236,51 @@ const SAME_REWARD: f64 = 1e-9;
 
 /// The line that says every group of the run tied, so that no step had
 /// anything to train on. `steps` holds the reward each tied group of a
-/// step agreed on, a step a row, and `groups` is how many groups a step
-/// has.
+/// step agreed on, a step a row, `groups` is how many groups a step has
+/// and `least` the lowest reward of any reply of the run.
 ///
-/// Two very different runs end this way and the count of tied groups does
-/// not tell them apart: a reward that gives every reply to one prompt the
-/// same number, and a model that already gets the reward's best number on
-/// every reply. The line names both and says how to look. Where the
-/// groups tied at rewards that differ, the reward does tell the prompts
-/// apart and only the replies to one prompt score alike, which is a third
-/// thing to say and not the mean of the first two.
-pub fn tied_line(steps: &[Vec<f64>], groups: usize) -> Option<String> {
-    if steps.is_empty() || steps.iter().any(|tied| tied.len() != groups) {
+/// Different runs end this way and the count of tied groups does not tell
+/// them apart: a reward that gives every reply to one prompt the same
+/// number, a task that is too hard for any reply to score, and a model that
+/// already gets the reward's best number on every reply. The line names
+/// them and says how to look. Where the groups tied at rewards that differ,
+/// the reward does tell the prompts apart and only the replies to one
+/// prompt score alike, which is another thing to say.
+///
+/// A few replies that score do not save a run whose other steps, at least 9
+/// of 10, all tied at the lowest reward. There the cause is known: the task
+/// is too hard.
+pub fn tied_line(steps: &[Vec<f64>], groups: usize, least: f64) -> Option<String> {
+    let tied: Vec<_> = steps.iter().filter(|t| t.len() == groups).collect();
+    let rewards = tied.iter().copied().flatten().copied();
+    let low = rewards.clone().fold(f64::INFINITY, f64::min);
+    let high = rewards.fold(f64::NEG_INFINITY, f64::max);
+    let (n, all) = (tied.len(), steps.len());
+    let (draw, easier) = (
+        "`frugl sample MODEL --prompts FILE` draws replies",
+        "train on a few hundred example answers first or let the reward give a part for a \
+         part of the answer",
+    );
+    if n == 0 {
         return None;
     }
-    let all = steps.iter().flatten().copied();
-    let low = all.clone().fold(f64::INFINITY, f64::min);
-    let high = all.fold(f64::NEG_INFINITY, f64::max);
-    let (n, draw) = (
-        steps.len(),
-        "`frugl sample MODEL --prompts FILE` draws replies",
-    );
+    if n < all {
+        let hard = n * 10 >= all * 9 && high - least <= SAME_REWARD;
+        return hard.then(|| {
+            format!(
+                "every group of {n} of {all} steps tied at the lowest reward, {least:.4}, so the \
+                 run had almost nothing to learn from: the task is too hard for this model as \
+                 it is, {easier}"
+            )
+        });
+    }
     Some(match high - low <= SAME_REWARD {
         true => format!(
             "every group of all {n} steps tied, with every reply scoring {low:.4}: either \
              the reward gives the replies to one prompt the same number, or the model \
-             already gets its best number on every reply. {draw} to score by hand and tell \
-             the two apart"
+             already gets its best number on every reply, or the task is too hard for any \
+             reply to score. {draw} to score by hand and tell these apart. If it is too \
+             hard, {easier}"
         ),
         false => format!(
             "every group of all {n} steps tied, at rewards from {low:.4} to {high:.4}: the \
@@ -1469,16 +1487,16 @@ mod tests {
     /// differently, so the line reads the rewards the groups tied at.
     #[test]
     fn a_run_whose_groups_all_tied_reads_the_rewards_they_tied_at() {
-        assert_eq!(tied_line(&[], 2), None);
+        assert_eq!(tied_line(&[], 2, 0.0), None);
         // A step with a group that was trained on.
         assert_eq!(
-            tied_line(&[vec![0.0, 1.0], vec![0.5], vec![0.0, 0.0]], 2),
+            tied_line(&[vec![0.0, 1.0], vec![0.5], vec![0.0, 0.0]], 2, 0.0),
             None
         );
-        assert_eq!(tied_line(&[vec![]], 2), None);
+        assert_eq!(tied_line(&[vec![]], 2, 0.0), None);
         // Every reply of every group got one reward, so the model may be
         // getting it right every time or never: the line says both.
-        let line = tied_line(&[vec![1.0, 1.0], vec![1.0, 1.0]], 2).unwrap();
+        let line = tied_line(&[vec![1.0, 1.0], vec![1.0, 1.0]], 2, 0.0).unwrap();
         assert!(
             line.contains("all 2 steps tied, with every reply scoring 1.0000"),
             "{line}"
@@ -1489,13 +1507,36 @@ mod tests {
         );
         // Groups that tied at 1 and at 0 have a mean of 0.5, which no
         // reply scored, so the line reads the rewards and not the mean.
-        let line = tied_line(&[vec![1.0, 0.0], vec![0.0, 1.0]], 2).unwrap();
+        let line = tied_line(&[vec![1.0, 0.0], vec![0.0, 1.0]], 2, 0.0).unwrap();
         assert!(line.contains("at rewards from 0.0000 to 1.0000"), "{line}");
         assert!(line.contains("never the replies to one of them"), "{line}");
         assert!(!line.contains("0.5000"), "{line}");
         // One reward summed in a different order is still one reward.
-        let line = tied_line(&[vec![0.3], vec![0.1 + 0.2]], 1).unwrap();
+        let line = tied_line(&[vec![0.3], vec![0.1 + 0.2]], 1, 0.0).unwrap();
         assert!(line.contains("every reply scoring 0.3000"), "{line}");
+        assert!(line.contains("too hard for any reply to score"), "{line}");
+    }
+
+    /// The run of 200 steps that had something to train on in 2 of them
+    /// ended without a word on why it learned nothing.
+    #[test]
+    fn a_run_whose_replies_almost_never_score_says_that_the_task_is_too_hard() {
+        let run = |tied: usize, at: f64, all: usize| {
+            let mut steps = vec![vec![at; 4]; tied];
+            steps.resize(all, vec![at; 3]);
+            steps
+        };
+        let line = tied_line(&run(198, -0.1, 200), 4, -0.1).unwrap();
+        assert!(
+            line.starts_with("every group of 198 of 200 steps tied at the lowest reward, -0.1000,"),
+            "{line}"
+        );
+        assert!(line.contains("train on a few hundred example answers first"));
+        assert!(tied_line(&run(180, 0.0, 200), 4, 0.0).is_some());
+        assert_eq!(tied_line(&run(179, 0.0, 200), 4, 0.0), None);
+        // A model that has learned the task ties too, at the best reward.
+        assert_eq!(tied_line(&run(198, 1.0, 200), 4, 0.0), None);
+        assert_eq!(tied_line(&[vec![], vec![]], 4, 0.0), None);
     }
 
     /// A run that ends at its best has nothing to say, and what counts as
