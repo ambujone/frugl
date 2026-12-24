@@ -302,7 +302,8 @@ options for train:
                                error that names the cheat.
                                After the last step the run scores on the val
                                file and prints a `sealed result` line with a
-                               hash. See docs/sealed.md
+                               hash. More about it is in
+                               https://github.com/ambujone/frugl/blob/main/docs/sealed.md
   --test FILE                  with --sealed, score on this text in the
                                place of the val file. Give one that the
                                writer of the program never saw: a program
