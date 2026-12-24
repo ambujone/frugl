@@ -4076,9 +4076,10 @@ Not checked yet: the logits of Qwen3-30B-A3B and a context longer than
 attention of a mixture-of-experts model. The experts and the router stay
 frozen. [LoRA on the experts](#lora-on-the-experts) adapts them too. The
 gradient of an update goes back through the experts that each token picked
-in the later layers and through the shares that the routers gave them. Which experts a token picks has no gradient,
-as in transformers. The step reads the picked experts where the params
-hold them, in bf16, q8 or q4, forward and backward.
+in the later layers and through the shares that the routers gave them. Which
+experts a token picks has no gradient, as in transformers. The step reads the
+picked experts where the params hold them, in bf16, q8 or q4, forward and
+backward.
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
@@ -4118,27 +4119,20 @@ a full fine-tune of a mixture.
 
 ### LoRA on the experts
 
-`--lora-targets all` also gives each expert a LoRA of its own on its `gate`,
-`up` and `down` weights. `--lora-targets gate,up,down` adapts only the
-experts. The router and the shared expert of a Qwen2Moe model stay frozen.
-
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 4 --lora-targets all --weights q4 --batch 1 --context 1024 -o experts.frugl
 frugl plan experts.frugl --backend cuda --budget 21.5GiB
 ```
 
-For Qwen3-30B-A3B a rank-4 update of every layer adds 210,960,384 params.
-With q4 weights, one row of 1,024 tokens and that budget `frugl plan` gives
-21.09 GiB and 21.89 GiB with what CUDA takes besides.
+`--lora-targets all` gives each expert of a Qwen3Moe or Qwen2Moe model a LoRA
+of its own, next to the one on the attention. `--lora-targets gate,up,down`
+adapts only the experts. `frugl plan` says whether a step fits your GPU before
+you download the model.
 
-`frugl export --merge-lora` adds the update of each expert to its weights, so
+`frugl export --merge-lora` adds the LoRA of each expert to its weights, so
 the tuned model loads as the plain model. `frugl sample`, `frugl chat` and
-`frugl serve` also read the file that `--save` writes. It is not a PEFT
-adapter, so give it another name than `adapter_model.safetensors`.
-
-`crates/frugl-train/tests/moe_lora.rs` checks these programs as it checks LoRA
-on the attention: their gradients against central differences, their steps
-against the interpreter and the CUDA step compiled as C.
+`frugl serve` also read the file that `--save` writes. Give it a name such as
+`experts.safetensors`.
 
 ### Training the experts
 
