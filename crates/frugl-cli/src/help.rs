@@ -286,6 +286,8 @@ options for train:
                                Ctrl-C on macOS and Linux.
                                FILE.status says how the run is doing, for
                                frugl status FILE
+  --save-every MINUTES         with --save, how often the run saves while it
+                               goes on (default: 10)
   --detach                     train in a process of its own that goes on
                                when this shell ends or is killed and return
                                at once. Needs --save FILE and prints how

@@ -37,11 +37,15 @@ pub fn output_file(save: &Path) -> PathBuf {
     beside(save, "", ".out")
 }
 
+/// The file that a run writes to if `save` is a link.
+fn followed(save: &Path) -> PathBuf {
+    frugl_train::followed(save).unwrap_or_else(|_| save.to_path_buf())
+}
+
 /// Next to the file that a link names, so that two runs cannot save to it
 /// through different links.
 fn lock_file(save: &Path) -> PathBuf {
-    let file = frugl_train::followed(save).unwrap_or_else(|_| save.to_path_buf());
-    beside(&file, ".", ".lock")
+    beside(&followed(save), ".", ".lock")
 }
 
 /// What the status file says.
@@ -61,6 +65,10 @@ pub struct Status {
     /// The file that the run saves to and whether it has.
     pub file: String,
     pub saved: bool,
+    /// The command that goes on from the checkpoint in that file, without the
+    /// number of steps that are left. It is there once whatever the file has
+    /// is of this run or of the one that it goes on with.
+    pub on: Option<String>,
     pub error: Option<String>,
     /// What to run after training, with a word on what it does.
     pub next: Option<String>,
@@ -91,6 +99,7 @@ impl Status {
             ("pid", self.pid.to_string()),
             ("file", quote(&self.file)),
             ("saved", self.saved.to_string()),
+            ("on", text(&self.on)),
             ("error", text(&self.error)),
             ("next", text(&self.next)),
             ("command", quote(&self.command)),
@@ -118,6 +127,7 @@ impl Status {
             pid: count("pid")? as u32,
             file: text("file")?,
             saved: matches!(j.get("saved"), Some(Json::Bool(true))),
+            on: text("on"),
             error: text("error"),
             next: text("next"),
             command: text("command")?,
@@ -189,9 +199,25 @@ fn open_lock(save: &Path) -> Result<File, String> {
         .map_err(|e| crate::file_error(&path, &e))
 }
 
+/// Removes what is there of a model that a run was writing to `save` when
+/// something killed it. No other run writes there while this one has the lock.
+fn remove_halves(save: &Path) {
+    let save = followed(save);
+    let start = beside(&save, "", ".tmp-");
+    let start = start.file_name().unwrap_or_default().to_string_lossy();
+    let files = std::fs::read_dir(crate::dir_of(&save));
+    for file in files.into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let pid = name.to_str().and_then(|n| n.strip_prefix(&*start));
+        if pid.is_some_and(|p| p.parse::<u32>().is_ok()) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 /// Takes the lock of the run that saves to `save`. Fails if another run has
-/// it. `None` if the file system has no locks. The status of the last run is
-/// removed.
+/// it. `None` if the file system has no locks. The status of the last run
+/// stays until [`begin`] replaces it, so that a kill in between leaves one.
 pub fn claim(save: &Path) -> Result<Option<File>, String> {
     let lock = open_lock(save)?;
     // `frugl status` has the lock for a moment when it looks at it.
@@ -199,7 +225,7 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
         std::thread::sleep(Duration::from_millis(wait));
         match try_lock(&lock, false) {
             Some(true) => {
-                let _ = std::fs::remove_file(status_file(save));
+                remove_halves(save);
                 return Ok(Some(lock));
             }
             Some(false) => {}
@@ -284,6 +310,12 @@ pub fn step(step: u64, loss: f64) {
     if step == first || step == last || r.written.is_none_or(|w| now - w >= EVERY) {
         r.write();
     }
+}
+
+/// From now on the file has nothing or a checkpoint that `on` goes on from,
+/// as [`Status::on`] says.
+pub fn goes_on(on: Option<&str>) {
+    change(|r| r.status.on = on.map(str::to_string));
 }
 
 /// The trained model is in its file.
@@ -423,6 +455,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The words before the command in the error of a run that can go on.
+pub const GO_ON: &str = "To go on from there: ";
+
 /// Prints what became of a run and the next command. Returns whether it is
 /// running or done.
 fn show(save: &Path, found: &Found) -> bool {
@@ -440,9 +475,12 @@ fn show(save: &Path, found: &Found) -> bool {
         });
         lines.collect::<Vec<_>>().join("\n")
     };
-    let file = |s: &Status| match s.saved {
-        true => format!("It had saved {} before that.", save.display()),
-        false => format!("It did not save {}.", save.display()),
+    // The step comes from the file, since a run can end right after a save.
+    let step = |s: &Status| s.on.as_ref().and_then(|_| frugl_train::saved_step(save));
+    let file = |s: &Status| match (step(s), s.saved) {
+        (Some(k), _) => format!("{} has step {k}.", save.display()),
+        (None, true) => format!("It had saved {} before that.", save.display()),
+        (None, false) => format!("It did not save {}.", save.display()),
     };
     let output = |s: &Status| {
         if let Some(o) = &s.output {
@@ -453,7 +491,16 @@ fn show(save: &Path, found: &Found) -> bool {
             println!("all that it printed: {}", path.display());
         }
     };
-    let again = |s: &Status, what: &str| println!("{what}: {}", there(s, &s.command));
+    let again = |s: &Status, first: &str| match (step(s), s.steps, &s.on) {
+        (Some(k), Some(n), _) if k >= n => {
+            println!("that was its last step, so the model is trained")
+        }
+        (Some(k), Some(n), Some(on)) => {
+            let on = there(s, &format!("{on} --steps {}", n - k));
+            println!("{first}go on from step {k}: {on}")
+        }
+        _ => println!("{first}run it again: {}", there(s, &s.command)),
+    };
     match found {
         Found::Running(s) => {
             let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
@@ -498,9 +545,8 @@ fn show(save: &Path, found: &Found) -> bool {
             output(s);
             let error = s.error.as_deref().unwrap_or("unknown");
             eprintln!("error: {}", from_here(s, error));
-            // Running it again would write over the steps that it saved.
-            if !s.saved {
-                again(s, "after a fix run it again");
+            if !error.contains(GO_ON) {
+                again(s, "after a fix ");
             }
             false
         }
@@ -515,9 +561,7 @@ fn show(save: &Path, found: &Found) -> bool {
                 "Somebody stopped it, the memory ran out, frugl crashed or the computer restarted."
             );
             output(s);
-            if !s.saved {
-                again(s, "run it again");
-            }
+            again(s, "");
             false
         }
     }
@@ -592,8 +636,12 @@ mod tests {
         assert_eq!(look(&save), Ok(Found::Died(status("running"))));
         std::fs::write(status_file(&save), status("done").json()).unwrap();
         assert_eq!(look(&save), Ok(Found::Ended(status("done"))));
+        // A new run that is killed before it has a status leaves the last one,
+        // which says how to go on.
+        drop(claim(&save).unwrap());
+        assert_eq!(look(&save), Ok(Found::Ended(status("done"))));
         // A new run does not show the state of the last one.
-        let _lock = claim(&save).unwrap().unwrap();
+        begin(&save, claim(&save).unwrap().unwrap(), None);
         assert!(matches!(look(&save), Ok(Found::Running(s)) if s.step == 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }

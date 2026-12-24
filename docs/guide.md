@@ -1010,9 +1010,26 @@ values as little-endian f32. It is documented in
 --emit-main` saves and loads its own raw format instead. Each side
 says so when given the other's file.
 
+A run with `--save` saves to that file every 10 minutes while it trains and
+once more at its end. `--save-every 2` saves every 2 minutes. The saves do not
+change what the run learns. When something ends the run, such as a crash or a
+power cut, `frugl status FILE` shows the command that goes on from the last
+save:
+
+```
+died: process 28377 ended at step 5920 of 9000, loss 0.7256 and did not say why. tiny.ck has step 5690.
+Somebody stopped it, the memory ran out, frugl crashed or the computer restarted.
+go on from step 5690: frugl train tiny.frugl --save tiny.ck --load tiny.ck --steps 3310
+```
+
+There is always a whole model in the file, also in the middle of a save. If the
+file has the model of another run, that model gets another name such as
+`tiny-2.ck` before a run that is not done writes to it.
+
 Ctrl-C during a run with `--save` ends it after the step it is in and
 saves what it learned until then. Press it again to quit without saving.
 On macOS and Linux `kill` and a closed terminal do the same as Ctrl-C.
+The run prints the command that goes on from there.
 
 A name that ends in `.safetensors` saves only the params that trained,
 without the optimizer state. [Save only what trained](#save-only-what-trained)

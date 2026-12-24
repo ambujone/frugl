@@ -63,7 +63,9 @@ pub use chat::{
     read_chats, read_conversations, read_prompts, template_text, tools_of,
 };
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Params, Piece, Resume, Saved, SavedData, reads_tokens};
+pub use checkpoint::{
+    Checkpoint, Params, Piece, Resume, Saved, SavedData, reads_tokens, saved_step,
+};
 pub use columns::Columns;
 pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,

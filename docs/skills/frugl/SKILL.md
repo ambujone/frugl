@@ -74,7 +74,10 @@ seconds and its first word says how the run is doing:
 | `running` | Run the same command again. It shows the step, the loss and the time left |
 | `done` | Go on with the score |
 | `failed` | Read the error that it prints, fix that and train again |
-| `died` | Something stopped the run. Free some memory if it is short and train again |
+| `died` | Something stopped the run. Free some memory if it is short. Then run the command after `go on from step` or train again if there is none |
+
+If the file after `--save` ends in `.ck`, such as `tickets/learned.ck`, a run that
+stopped goes on from its last save.
 
 `--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows the
 printed command has no `--detach`. Run it there in the background of your shell tool
