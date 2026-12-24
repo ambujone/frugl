@@ -38,7 +38,7 @@ pub use kir::{
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;
 pub use near::{REACH, gather};
-pub use parts::{PART, in_parts, scores, split};
+pub use parts::{PART, in_parts, never_in_parts, scores, split};
 pub use rows::{RowLaunch, rows};
 pub use schedule::{
     SchedError, Target, added_to, compute_dtype, fusing_readers, is_view, own_buffers, schedule,

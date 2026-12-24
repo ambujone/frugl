@@ -1050,7 +1050,7 @@ impl<'a> Planner<'a> {
                 self.bounds[pieces as usize] = Some(bound);
             }
             let bound = self.bounds[pieces as usize].as_ref().unwrap();
-            let least = bound.transient(&self.plans[k].marks, activations);
+            let least = bound.transient(&self.plans[k].marks, &self.plans[k].twice, activations);
             self.transient.insert((k, activations), least);
         }
         self.transient[&(k, activations)]
