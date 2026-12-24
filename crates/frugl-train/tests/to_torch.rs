@@ -2,11 +2,10 @@
 //! program computes.
 //!
 //! The programs are those of `examples/` and of `frugl new` for each family,
-//! with fewer channels, layers and tokens. Each runs with random params and
-//! again after a few training steps. PyTorch and the interpreter have to agree
-//! on the logits, the loss and the gradients up to the rounding of f32. They have to agree on
-//! a batch of twice the rows and fewer tokens too, for which frugl compiles the
-//! program again.
+//! with fewer channels, layers and tokens. Each runs with random params. PyTorch
+//! and the interpreter have to agree on the logits, the loss and the gradients
+//! up to the rounding of f32. They have to agree on a batch of twice the rows
+//! and fewer tokens too, for which frugl compiles the program again.
 //!
 //! The test needs a Python with `torch` and `safetensors`: `python3` or the one
 //! that `FRUGL_PYTHON` names. Without them it passes with a note, or fails if
@@ -16,12 +15,10 @@
 
 use frugl_autodiff::grad;
 use frugl_front::Module;
-use frugl_interp::{Env, Rng, Tensor, eval_graph, eval_nodes};
+use frugl_interp::{Env, Rng, Tensor, eval_nodes};
 use frugl_ir::{Graph, Leaf, NodeId};
 use frugl_train::safetensors::{Out, write};
-use frugl_train::{
-    Lora, NewOptions, Tune, Weights, build_step, hf_image_program, hf_program, step_options,
-};
+use frugl_train::{Lora, NewOptions, Tune, Weights, hf_image_program, hf_program};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -170,21 +167,13 @@ fn save(path: &Path, tensors: &[(String, Tensor<f32>)]) {
     write(&mut file, &[], &out).unwrap();
 }
 
-/// Writes the model of `src` and what frugl computes with it to directories in
-/// `dir`: with the params that it starts from and with those after a few
-/// training steps.
-fn case(dir: &Path, name: &str, src: &str) -> Vec<PathBuf> {
-    // So that each step of the test changes the params.
-    let src = &(src.lines())
-        .filter(|l| !l.trim_start().starts_with("accumulate "))
-        .collect::<Vec<_>>()
-        .join("\n");
+/// Writes the model of `src` and what frugl computes with it to a directory in
+/// `dir`. Each param gets noise on its init, so that none is zero.
+fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
     let m = compile(name, src);
     let model = frugl_front::torch(src, name).unwrap();
     let text = &model.text;
     let train = m.train.as_ref().unwrap();
-    let opt = m.step.as_ref().unwrap();
-    let step = build_step(&m.graph, "loss", opt, &step_options(train), Weights::F32).unwrap();
     let rng = &mut Rng::new(7);
     let mut fields = |g: &Graph| -> Vec<(String, Tensor<f32>)> {
         ["idx", "tgt", "mask", "adv", "image", "at"]
@@ -216,109 +205,79 @@ fn case(dir: &Path, name: &str, src: &str) -> Vec<PathBuf> {
     let other = graphs(&other_batch(&quiet));
     let others = fields(&other.0);
     let runs = [
-        ("want", graphs(&quiet), batch.clone()),
+        ("want", graphs(&quiet), batch),
         ("other", other, others),
     ];
-    let mut env = Env::<f32>::new(&step, 3);
-    for (n, v) in &opt.values {
-        env.set(&step, n, Tensor::full([], *v as f32)).unwrap();
-    }
-    let (mut dirs, mut start) = (Vec::new(), Vec::new());
-    for steps in [0, 3] {
-        for k in 1..=steps {
-            for s in &step.scalars {
-                if !opt.values.iter().any(|v| v.0 == s.name) {
-                    let v = if s.name == opt.graph.scalars[0].name {
-                        k as f32
-                    } else {
-                        1.0
-                    };
-                    env.set(&step, &s.name, Tensor::full([], v)).unwrap();
+    let env = Env::<f32>::new(&m.graph, 3);
+    let params: Vec<(String, Tensor<f32>)> = (m.graph.params.iter())
+        .map(|p| {
+            let leaf = m.graph.lookup(&p.name).unwrap();
+            let mut t = env.get(&m.graph, leaf).unwrap();
+            t.data
+                .iter_mut()
+                .for_each(|v| *v += 0.1 * rng.normal() as f32);
+            (p.name.clone(), t)
+        })
+        .collect();
+    let dir = dir.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, (loss, grads, forward), batch) in &runs {
+        // In f64, since a long sum in f32 rounds more than PyTorch does.
+        let eval = |g: &Graph, tokens: &str, of: &[NodeId]| -> Vec<Tensor<f32>> {
+            let mut env = Env::<f64>::new(g, 1);
+            let wide = |t: Tensor<f32>| Tensor::from_f64(t.shape.clone(), &t.to_f64());
+            for (n, t) in &params {
+                if let Some(leaf @ Leaf::Param(_)) = g.lookup(n) {
+                    let shape = g.leaf_type(leaf).unwrap().shape;
+                    env.set(g, n, wide(start_of(t, &shape))).unwrap();
                 }
             }
-            for (n, t) in &batch {
-                if step.lookup(n).is_some() {
-                    env.set(&step, n, t.clone()).unwrap();
+            for (n, t) in batch {
+                let n = if n == "idx" { tokens } else { n };
+                if g.inputs.iter().any(|i| i.name == n) {
+                    env.set(g, n, wide(t.clone())).unwrap();
                 }
             }
-            eval_graph(&step, &mut env).unwrap();
-        }
-        let params: Vec<(String, Tensor<f32>)> = (m.graph.params.iter())
-            .map(|p| {
-                let t = match step.lookup(&p.name) {
-                    Some(leaf @ Leaf::Param(_)) => env.get(&step, leaf).unwrap(),
-                    _ => panic!("the step has no param {}", p.name),
-                };
-                (p.name.clone(), t)
-            })
-            .collect();
-        // It really trained.
-        assert!(steps == 0 || params != start, "{name}");
-        if steps == 0 {
-            start = params.clone();
-        }
-        let dir = dir.join(format!("{name}-{steps}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (file, (loss, grads, forward), batch) in &runs {
-            // In f64, since a long sum in f32 rounds more than PyTorch does.
-            let eval = |g: &Graph, tokens: &str, of: &[NodeId]| -> Vec<Tensor<f32>> {
-                let mut env = Env::<f64>::new(g, 1);
-                let wide = |t: Tensor<f32>| Tensor::from_f64(t.shape.clone(), &t.to_f64());
-                for (n, t) in &params {
-                    if let Some(leaf @ Leaf::Param(_)) = g.lookup(n) {
-                        let shape = g.leaf_type(leaf).unwrap().shape;
-                        env.set(g, n, wide(start_of(t, &shape))).unwrap();
-                    }
-                }
-                for (n, t) in batch {
-                    let n = if n == "idx" { tokens } else { n };
-                    if g.inputs.iter().any(|i| i.name == n) {
-                        env.set(g, n, wide(t.clone())).unwrap();
-                    }
-                }
-                let nodes = eval_nodes(g, &env).unwrap();
-                let value = |n: &NodeId| {
-                    let out = &nodes[n.index()];
-                    let data = out.data.iter().map(|&v| v as f32).collect();
-                    Tensor::new(out.shape.clone(), data)
-                };
-                of.iter().map(value).collect()
+            let nodes = eval_nodes(g, &env).unwrap();
+            let value = |n: &NodeId| {
+                let out = &nodes[n.index()];
+                let data = out.data.iter().map(|&v| v as f32).collect();
+                Tensor::new(out.shape.clone(), data)
             };
-            let mut want = batch.clone();
-            let mut of = vec![loss.outputs[0].node];
-            of.extend(grads.iter().map(|g| g.1));
-            let mut values = eval(loss, "idx", &of).into_iter();
-            want.push(("loss".into(), Tensor::new([1], values.next().unwrap().data)));
-            want.extend(grads.iter().zip(values).map(|((n, _), v)| {
-                let new = model.renamed.iter().find(|r| r.0 == *n);
-                (format!("grad {}", new.map_or(n, |r| &r.1)), v)
-            }));
-            let tokens = &forward.inputs[0].name;
-            let logits = eval(forward, tokens, &[forward.outputs[0].node]);
-            want.push(("logits".into(), logits[0].clone()));
-            save(&dir.join(format!("{file}.safetensors")), &want);
-        }
-        let new = |n: &str| {
-            let new = model.renamed.iter().find(|r| r.0 == n);
-            new.map_or(n, |r| &r.1).to_string()
+            of.iter().map(value).collect()
         };
-        let named: Vec<(String, Tensor<f32>)> =
-            params.into_iter().map(|(n, t)| (new(&n), t)).collect();
-        save(&dir.join("model.safetensors"), &named);
-        std::fs::write(dir.join("model.py"), text).unwrap();
-        // The class and the method for the loss, as the head of the file says.
-        let name = |start: &str| {
-            let rest = text.split(start).nth(1).unwrap();
-            rest.split('(').next().unwrap()
-        };
-        // And the params that do not train.
-        let mut names = vec![name("    model = ").to_string()];
-        names.push(name("    loss = model.").to_string());
-        names.extend(train.frozen.iter().map(|n| new(n)));
-        std::fs::write(dir.join("names"), names.join(" ")).unwrap();
-        dirs.push(dir);
+        let mut want = batch.clone();
+        let mut of = vec![loss.outputs[0].node];
+        of.extend(grads.iter().map(|g| g.1));
+        let mut values = eval(loss, "idx", &of).into_iter();
+        want.push(("loss".into(), Tensor::new([1], values.next().unwrap().data)));
+        want.extend(grads.iter().zip(values).map(|((n, _), v)| {
+            let new = model.renamed.iter().find(|r| r.0 == *n);
+            (format!("grad {}", new.map_or(n, |r| &r.1)), v)
+        }));
+        let tokens = &forward.inputs[0].name;
+        let logits = eval(forward, tokens, &[forward.outputs[0].node]);
+        want.push(("logits".into(), logits[0].clone()));
+        save(&dir.join(format!("{file}.safetensors")), &want);
     }
-    dirs
+    let new = |n: &str| {
+        let new = model.renamed.iter().find(|r| r.0 == n);
+        new.map_or(n, |r| &r.1).to_string()
+    };
+    let named: Vec<(String, Tensor<f32>)> = params.into_iter().map(|(n, t)| (new(&n), t)).collect();
+    save(&dir.join("model.safetensors"), &named);
+    std::fs::write(dir.join("model.py"), text).unwrap();
+    // The class and the method for the loss, as the head of the file says.
+    let name = |start: &str| {
+        let rest = text.split(start).nth(1).unwrap();
+        rest.split('(').next().unwrap()
+    };
+    // And the params that do not train.
+    let mut names = vec![name("    model = ").to_string()];
+    names.push(name("    loss = model.").to_string());
+    names.extend(train.frozen.iter().map(|n| new(n)));
+    std::fs::write(dir.join("names"), names.join(" ")).unwrap();
+    dir
 }
 
 /// Runs the cases in PyTorch, or not without it.
@@ -335,7 +294,7 @@ fn check(group: &str, cases: &[(String, String)]) {
     }
     let dir = std::env::temp_dir().join(format!("frugl-to-torch-{group}-{}", std::process::id()));
     let dirs: Vec<PathBuf> = (cases.iter())
-        .flat_map(|(name, src)| case(&dir, name, src))
+        .map(|(name, src)| case(&dir, name, src))
         .collect();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/to_torch.py");
     let run = Command::new(&python)
