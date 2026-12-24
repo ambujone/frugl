@@ -34,8 +34,9 @@ const ROWS: usize = 16;
 /// it has no such loss or `n` saves nothing. A loss qualifies if its
 /// logits are a matmul of `[B, T, C]` activations, maybe followed by
 /// elementwise ops with constants such as a soft cap, which nothing else
-/// reads, and every reader of the loss multiplies it by the mask.
-pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
+/// reads, and every reader of the loss multiplies it by the mask or by another
+/// of the inputs `zero`, which are 0 wherever the mask is.
+pub(crate) fn counted(g: &Graph, n: usize, zero: &[&str]) -> Option<Graph> {
     let mask = g.inputs.iter().find(|i| i.name == MASK)?;
     let (b, t) = (*mask.ty.shape.first()?, *mask.ty.shape.get(1)?);
     if n >= b * t || !n.is_multiple_of(ROWS) || g.lookup(COUNTED).is_some() {
@@ -51,8 +52,8 @@ pub(crate) fn counted(g: &Graph, n: usize) -> Option<Graph> {
     let output = |i: usize| g.outputs.iter().any(|o| o.node.index() == i);
     let masked = |i: usize| {
         let node = &g.nodes[i];
-        let zero = |&a: &NodeId| zero_where_masked(g, a);
-        matches!(node.op, Op::Binary(BinaryOp::Mul)) && node.args.iter().any(zero)
+        let is_zero = |&a: &NodeId| zero_where_masked(g, a, zero);
+        matches!(node.op, Op::Binary(BinaryOp::Mul)) && node.args.iter().any(is_zero)
     };
     // The losses to cut, each with its logits: the matmul and the ops on
     // its result up to the loss.
@@ -192,12 +193,12 @@ fn head(g: &Graph, uses: &[usize], mut x: NodeId) -> Option<Vec<usize>> {
     Some(logits)
 }
 
-/// Whether node `x` is 0 wherever the mask is.
-fn zero_where_masked(g: &Graph, x: NodeId) -> bool {
+/// Whether node `x` is 0 wherever the mask is, as the inputs `zero` are.
+fn zero_where_masked(g: &Graph, x: NodeId, zero: &[&str]) -> bool {
     let n = g.node(x);
     match n.op {
-        Op::Input(i) => g.inputs[i as usize].name == MASK,
-        Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| zero_where_masked(g, a)),
+        Op::Input(i) => zero.contains(&&g.inputs[i as usize].name[..]),
+        Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| zero_where_masked(g, a, zero)),
         _ => false,
     }
 }
@@ -249,6 +250,12 @@ pub(crate) fn most(rows: &Rows, b: usize, s: usize) -> usize {
         })
         .max()
         .unwrap_or(0);
+    positions_of(b, one)
+}
+
+/// The positions of a step for batches of `b` rows in which the loss counts
+/// at most `one` times each, as a multiple of [`ROWS`].
+pub(crate) fn positions_of(b: usize, one: usize) -> usize {
     (b * one).max(1).next_multiple_of(ROWS)
 }
 
@@ -307,7 +314,7 @@ mod tests {
         let [b, s] = t.shape;
         let n = most(rows, b, s);
         assert!(n < b * s / 4);
-        let cut = counted(&m.graph, n).unwrap();
+        let cut = counted(&m.graph, n, &[MASK]).unwrap();
         let (old, new) = (step(m, &m.graph), step(m, &cut));
         let mut at = t.batches(3, 0);
         let (mut x, mut y) = (Env::<f32>::new(&old, 3), Env::<f32>::new(&new, 3));
@@ -336,17 +343,17 @@ mod tests {
     #[test]
     fn only_logits_that_only_the_counted_loss_reads_are_cut() {
         let g = module(None).graph;
-        assert!(counted(&g, 64).is_some());
+        assert!(counted(&g, 64, &[MASK]).is_some());
         let [b, t] = g.inputs[0].ty.shape[..] else {
             panic!()
         };
-        assert!(counted(&g, b * t).is_none());
-        assert!(counted(&g, 40).is_none());
+        assert!(counted(&g, b * t, &[MASK]).is_none());
+        assert!(counted(&g, 40, &[MASK]).is_none());
         let all = "sum(cross_entropy(forward(model, batch.idx), batch.tgt)) / sum(batch.mask)";
-        assert!(counted(&module(Some((LOSS, all))).graph, 64).is_none());
+        assert!(counted(&module(Some((LOSS, all))).graph, 64, &[MASK]).is_none());
         // Logits that are not a matmul and constants of their own.
         let added = (HEAD, "return norm(x, m.n3) @ m.head.T + x @ m.head.T;");
-        assert!(counted(&module(Some(added)).graph, 64).is_none());
+        assert!(counted(&module(Some(added)).graph, 64, &[MASK]).is_none());
         // The forward graph of evaluation gives all logits.
         let mut g = g;
         let logits = g
@@ -355,7 +362,7 @@ mod tests {
             .find(|n| matches!(n.op, Op::SoftmaxXent { .. }));
         let logits = logits.unwrap().args[0];
         g.add_output("logits", logits);
-        assert!(counted(&g, 64).is_none());
+        assert!(counted(&g, 64, &[MASK]).is_none());
     }
 
     /// A long run gets a step of `T` tokens that computes only the logits
@@ -422,7 +429,7 @@ mod tests {
         for src in programs.chain([pictures]) {
             let m = frugl_front::compile(&src)
                 .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "", &src)));
-            assert!(counted(&m.graph, 16).is_some(), "{}", &src[..200]);
+            assert!(counted(&m.graph, 16, &[MASK]).is_some(), "{}", &src[..200]);
         }
     }
 
