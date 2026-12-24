@@ -1993,9 +1993,9 @@ static inline void frugl_bf16_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, 
  * it: without tb it adds that many terms to all of C, and with tb it is
  * that many columns of C, for which the library reads all of A. */
 #define FRUGL_NARROW_THIN 64
-/* With fewer rows of C than this, the blocks of rows that 4 threads got
- * were too thin and LoRA steps of 32 and 64 tokens took longer. */
-#define FRUGL_NARROW_ROWS 128
+/* With fewer rows of C than this for each of several threads, the blocks
+ * of rows are so thin that blocks of columns take less time. */
+#define FRUGL_NARROW_ROWS 64
 
 /* Rows [lo, hi) of a run of rows of B, widened into the buffer g->b. The
  * run starts at row g->tiles_m of B. */
@@ -2024,18 +2024,22 @@ static inline void frugl_narrow_widen(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi,
  * Blocks of columns for each thread would make the library pack all of A
  * for each block.
  *
- * Returns 0 and does nothing where the blocks do the work: for fewer rows
- * of C than FRUGL_NARROW_ROWS, for runs of under FRUGL_NARROW_THIN rows of
- * B that are not all of B, for a GEMM without elements and without memory
- * for the buffer. The last bits can change with the number of threads, as
- * those of a GEMM of f32 weights do with a library. */
+ * Returns 0 and does nothing where the blocks or the dot products do the
+ * work: for fewer rows of C than FRUGL_NARROW_ROWS for each of several
+ * threads or FRUGL_CBLAS_MIN_ROWS for one, for runs of under
+ * FRUGL_NARROW_THIN rows of B that are not all of B, for a GEMM without
+ * elements and without memory for the buffer. The last bits can change with
+ * the number of threads, as those of a GEMM of f32 weights do with a
+ * library. */
 static inline int frugl_narrow_runs(frugl_pool *pool, const frugl_gemm *g)
 {
     ptrdiff_t rows = g->tb ? g->n : g->k, len = g->tb ? g->k : g->n;
     ptrdiff_t run = len > 0 ? FRUGL_NARROW_RUN / len : 0, r0;
+    ptrdiff_t threads = frugl_pool_threads(pool);
     frugl_gemm w = *g;
     float *buf;
-    if (rows < 1 || len < 1 || g->m < FRUGL_NARROW_ROWS)
+    if (rows < 1 || len < 1 ||
+        g->m < (threads > 1 ? FRUGL_NARROW_ROWS * threads : FRUGL_CBLAS_MIN_ROWS))
         return 0;
     run = run < 1 ? 1 : run > rows ? rows : run;
     if (run < rows && run < FRUGL_NARROW_THIN)
