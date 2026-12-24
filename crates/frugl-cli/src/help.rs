@@ -267,9 +267,11 @@ options for train:
                                a time, and trains to the bit as on one GPU
                                with `accumulate` N times as large. The
                                budget holds on each GPU. If the step does
-                               not fit on one GPU, --devices 2 splits its
-                               layers over two, with the batches of the
-                               program's own `accumulate`
+                               not fit on one GPU, --devices 2 lets frozen
+                               weights wait in host memory or splits the
+                               layers over the two, whichever trains more
+                               rows a second, and says which. A split takes
+                               the batches of the program's own `accumulate`
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the CPUs that frugl may use
