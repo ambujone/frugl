@@ -40,7 +40,8 @@ and STAGES, the checks to run:
             tokens a second and the host memory on one GPU and on two. It
             downloads 30 GB.
     moe     scripts/moe_lora_run.py small: LoRA on the experts of a small
-            mixture against LoRA on its attention, in a run of its own
+            mixture against LoRA on its attention, in a run of its own of at
+            most 25 minutes
 
 devices, free and q14b need two GPUs, print one RESULT line each with what
 they measured and stop 25 minutes after the start.
@@ -453,7 +454,8 @@ def main():
         os.environ["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"]
     # With OpenBLAS the C step runs its default GEMM on Linux.
     sh("apt-get install -y -q libopenblas-dev > /dev/null 2>&1", check=False)
-    sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
+    if stages != ["moe"]:
+        sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
     if "test" in stages:
         env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
         run = "-- --test-threads=1 --nocapture"
