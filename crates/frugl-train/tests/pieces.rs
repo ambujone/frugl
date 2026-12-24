@@ -326,3 +326,43 @@ fn other_losses_keep_whole_logits() {
     // The gradient of the logits has a part of their own.
     none(OWN, "small_logits(forward(model, batch.idx), batch.tgt)");
 }
+
+/// The updates of Muon take the most memory here, and in them one value
+/// takes over the memory of another. The planner counts that memory once.
+#[test]
+fn a_budget_for_the_largest_update_fits() {
+    let src = "const N = 64;
+model Net { param w: f32[N, N] = normal(0.1); }
+optimizer Muon(lr: f32) {
+  state m = zeros;
+  step[M, N](p: f32[M, N], g, t) {
+    m = 0.95 * m + 0.05 * g;
+    var x = m / (sqrt(sum(m * m)) + 1e-7);
+    for i in 0..3 {
+      let a = x @ x.T;
+      x = 3.4445 * x + (-4.7750 * a + 2.0315 * (a @ a)) @ x;
+    }
+    p = p - lr * x;
+  }
+}
+fn logits(m: Net, i: i32[1, 2]) -> f32[1, 2, N] { return m.w[i]; }
+train net {
+  model Net;
+  data train = tokens(\"x.bin\", 1, 2);
+  loss mean(cross_entropy(logits(model, batch.idx), batch.tgt));
+  optimizer Muon(lr = 0.1);
+  steps 1;
+}";
+    let m = frugl_front::compile(src).unwrap();
+    let g = Trainer::from_texts(&m, &[RHYMES]).unwrap().step;
+    let Err(FitError::TooBig { best, .. }) = frugl_plan::fit(&g, Some(1), Allow::default()) else {
+        panic!("one byte is enough");
+    };
+    let least = best.total_bytes();
+    assert_eq!(
+        frugl_plan::fit(&g, Some(least), Allow::default())
+            .unwrap()
+            .total_bytes(),
+        least
+    );
+}
