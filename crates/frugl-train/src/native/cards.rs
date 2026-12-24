@@ -13,8 +13,7 @@ use super::*;
 use frugl_autodiff::{Cards, Held, cut, split_params};
 use frugl_ir::{NodeId, Op};
 use frugl_plan::{Allow, Fit, FitError, Planner};
-use frugl_sched::Kernel;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Condvar, MutexGuard};
 
@@ -533,28 +532,6 @@ impl<'a> Native<'a> {
         )
     }
 
-    /// Copies what the second card of a split trained to its host memory, on
-    /// a thread that runs on that card. Then any thread can read it. The next
-    /// step uploads it again, so this leaves out what no step writes.
-    pub(super) fn fetch(&mut self) -> Result<(), String> {
-        let Some(second) = &self.c.second else {
-            return Ok(());
-        };
-        let p = &second.step;
-        let other = &mut self.others.0[0];
-        let fetch = move || {
-            select(other.gpu)?;
-            let writes: HashSet<_> = p.kernels.iter().flat_map(Kernel::writes).collect();
-            for (i, b) in p.persistent.iter().enumerate() {
-                if writes.contains(b) {
-                    other.step.persistent(i);
-                }
-            }
-            Ok(())
-        };
-        std::thread::scope(|s| joined(s.spawn(fetch)))
-    }
-
     /// The values of the persistent tensors of the step, as
     /// [`Model::into_values`] gives them.
     pub(super) fn into_values(self) -> Vec<Vec<f32>> {
@@ -590,6 +567,14 @@ impl<'a> Native<'a> {
 }
 
 impl Replica<'_> {
+    /// Copies persistent tensor `i` of its step to the host memory. It runs
+    /// on a thread of its own.
+    fn fetch(&mut self, i: usize) -> Result<(), String> {
+        select(self.gpu)?;
+        self.step.persistent(i);
+        Ok(())
+    }
+
     /// The persistent tensors of its step `p`, on a thread of its own.
     fn into_values(self, p: &KernelProgram) -> Vec<Vec<f32>> {
         let _ = select(self.gpu);
@@ -631,7 +616,13 @@ impl Second {
             given = s.elems.end;
             let (m, p) = match s.card {
                 0 => (&mut engine.step, &engine.c.step),
-                _ => (&mut engine.others.0[0].step, &self.step),
+                _ => {
+                    // The first read copies it to the host memory, on a
+                    // thread that runs on the second card.
+                    let other = &mut engine.others.0[0];
+                    std::thread::scope(|t| joined(t.spawn(|| other.fetch(s.i))))?;
+                    (&mut other.step, &self.step)
+                }
             };
             value_pieces(m.persistent(s.i), dtype_of(p, s.i), &mut *out)?;
         }
