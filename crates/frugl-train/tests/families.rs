@@ -62,16 +62,22 @@ impl Model {
 
     /// The program, with LoRA of rank 2 on all that it adapts if `lora`.
     fn source(&self, lora: bool) -> String {
-        let config = self.config.as_bytes();
+        let targets = lora.then(|| hf_lora_targets(self.config.as_bytes()));
+        self.program_of(targets)
+            .unwrap_or_else(|e| panic!("{}: {e}", self.name))
+    }
+
+    /// The program with LoRA on `targets`.
+    fn program_of(&self, targets: Option<Vec<&'static str>>) -> Result<String, String> {
         let o = NewOptions {
             batch: ROWS,
             context: CONTEXT,
             file: "model.frugl".into(),
             sharded: false,
-            lora: lora.then(|| Lora::new(2, hf_lora_targets(config))),
+            lora: targets.map(|t| Lora::new(2, t)),
             tune: Tune::Text,
         };
-        hf_program(config, &o).unwrap_or_else(|e| panic!("{}: {e}", self.name))
+        hf_program(self.config.as_bytes(), &o)
     }
 
     /// The compiled program. The first moment of its AdamW is the gradient if
@@ -335,13 +341,20 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
     for weights in [Weights::Bf16, Weights::Q4] {
         let mut t = Trainer::with_weights(&m, &model.dir, None, weights).unwrap();
         t.fit(None).unwrap();
-        let from = || start(t.load_from(&path).unwrap(), 10, &batch);
-        let run = t.run::<f32>(from(), |_| {}).unwrap();
+        let from = |t: &Trainer| start(t.load_from(&path).unwrap(), 10, &batch);
+        let run = t.run::<f32>(from(&t), |_| {}).unwrap();
         let c = t.build_c(&portable()).unwrap();
-        let native = t.run_c(&c, from(), |_| {}).unwrap();
+        let native = t.run_c(&c, from(&t), |_| {}).unwrap();
         assert_eq!(native.losses, run.losses, "{} {weights:?}", model.name);
         assert_eq!(native.env.params, run.env.params, "{}", model.name);
         assert!(run.losses[9] < run.losses[0], "{:?}", run.losses);
+        // The CUDA step, compiled as C. It rounds some products to f16.
+        t.fit_for(None, Device::CudaEmulated.target()).unwrap();
+        let c = t.build_native(&portable(), Device::CudaEmulated, || {});
+        let cuda = t.run_c(&c.unwrap(), from(&t), |_| {}).unwrap().losses;
+        let off = largest((cuda.iter().zip(&run.losses)).map(|(a, b)| (a - b).abs() / b));
+        println!("{} {weights:?}: CUDA losses within {off:.1e}", model.name);
+        assert!(off < 5e-3, "{}: {off:e}", model.name);
     }
 
     let t = model.trainer(&m);
@@ -411,4 +424,22 @@ fn qwen3_vl_text() {
         None => n.into(),
     };
     files(&m, whole, &["model.visual.pos_embed.weight"]);
+}
+
+/// The file of openai-community/gpt2 has no `transformer.` before its names
+/// and holds the causal masks.
+#[test]
+fn gpt2() {
+    let m = Model::new("gpt2");
+    logits(&m);
+    gradients(&m);
+    let short = |n: &str| n.strip_prefix("transformer.").unwrap().into();
+    files(&m, short, &["h.0.attn.bias", "h.1.attn.masked_bias"]);
+    files(&m, |n| n.into(), &["transformer.h.0.attn.bias"]);
+    // One matrix computes q, k and v.
+    let adapted = |list| m.program_of(Some(Lora::targets(list).unwrap()));
+    assert_eq!(adapted("all"), Ok(m.source(true)));
+    let ends = |list, end| assert!(adapted(list).unwrap_err().ends_with(end));
+    ends("o,q,v", "Write `--lora-targets q,k,v`");
+    ends("gate", "Write `--lora-targets up,down`");
 }

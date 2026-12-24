@@ -22,7 +22,8 @@
 //! `Gemma3ForConditionalGeneration`,
 //! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration` and
 //! `Qwen3_5MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
-//! of the text model in `MuseGlimmerForConditionalGeneration`. Any program may
+//! of the text model in `MuseGlimmerForConditionalGeneration` and [`gpt2`] that
+//! of a `GPT2LMHeadModel`. Any program may
 //! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
 //! those are the layers of the attention: the experts and the router stay
 //! frozen.
@@ -35,6 +36,7 @@ use crate::json::Json;
 mod gemma3;
 mod gemma4;
 mod gguf;
+mod gpt2;
 mod multimodal;
 mod muse_glimmer;
 mod qwen3_5;
@@ -42,6 +44,7 @@ mod qwen3_5_vision;
 
 pub(crate) use gemma4::unread_key;
 pub(crate) use gguf::{known_gguf, write_gguf};
+pub(crate) use gpt2::full_names;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
 pub use qwen3_5_vision::Vision;
 
@@ -427,6 +430,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if muse_glimmer::is_muse_glimmer(config) {
         return muse_glimmer::program(config, o);
     }
+    if gpt2::is_gpt2(config) {
+        return gpt2::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     // The experts stay frozen: the gradient goes through the ones a token
@@ -460,10 +466,16 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(qwen3_5::POSITIONS))
     } else if muse_glimmer::is_muse_glimmer(&j) {
         (Some(muse_glimmer::LONGEST), None)
+    } else if gpt2::is_gpt2(&j) {
+        (None, Some(gpt2::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
-    let positions = match j.get("max_position_embeddings") {
+    let field = match gpt2::is_gpt2(&j) {
+        true => "n_positions",
+        false => "max_position_embeddings",
+    };
+    let positions = match j.get(field) {
         None => default,
         Some(n) => n.as_u64().filter(|&n| n > 0),
     };
@@ -478,6 +490,9 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
 /// of a `config.json`, when none are named: all of them, or those of the
 /// attention in a mixture of experts, whose experts stay frozen.
 pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
+    if text_config(config).is_ok_and(|j| gpt2::is_gpt2(&j)) {
+        return gpt2::TARGETS.to_vec();
+    }
     let own =
         |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || muse_glimmer::is_muse_glimmer(j);
     let moe = text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
@@ -528,6 +543,8 @@ fn count_of(name: &str, v: &Json) -> Result<u64, String> {
         // Neither is part of a product.
         "sliding_window" | "image_token_id" => u64::MAX,
         _ if name.starts_with("vocab_size") => 1 << 32,
+        "n_inner" => 1 << 22,
+        "n_embd" | "n_positions" => 1 << 20,
         _ if name.contains("intermediate_size") => 1 << 22,
         _ if name.contains("_size") || name == "num_position_embeddings" => 1 << 20,
         _ => 1 << 10,
@@ -559,7 +576,7 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     Gemma3ForCausalLM, \
+                     GPT2LMHeadModel, Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
