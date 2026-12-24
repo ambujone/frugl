@@ -111,6 +111,16 @@ impl Ptrs {
     }
 }
 
+/// What the models of one library share, so that the C compiler has less to
+/// compile and the library starts one set of threads.
+#[derive(Default)]
+pub struct Shared {
+    /// The thread pool, which the first model that needs one defines.
+    pool: Option<String>,
+    /// The name of the function of each kernel text so far.
+    functions: HashMap<String, String>,
+}
+
 /// `FRUGL_F32_DOT_ROWS` of `frugl_rt.h`.
 const FEW_ROWS: usize = 8;
 
@@ -414,14 +424,31 @@ impl<'a> Model<'a> {
     /// the files of the parts after the first: `<name>_1.c`, `<name>_2.c`
     /// and so on, with `<name>_parts.h`, which declares what the files
     /// share. Kernels with the same text share one function, which each
-    /// calls with its own offsets from the table `at_`.
-    pub fn sources(&self, split: Option<usize>) -> Vec<(String, String)> {
+    /// calls with its own offsets from the table `at_`. With `shared`, so do
+    /// those of the models of a library that were emitted before, and the
+    /// functions that its user does not call are left out.
+    pub fn sources(
+        &self,
+        split: Option<usize>,
+        mut shared: Option<&mut Shared>,
+    ) -> Vec<(String, String)> {
         let n = self.name;
         let up = n.to_ascii_uppercase();
+        let needs_pool = (self.p.kernels.iter().zip(self.external)).any(|(k, external)| {
+            !external
+                && (self.parallel_rows(k).is_some()
+                    || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
+                    || matches!(&k.body, KernelBody::Conv(c) if c.work() >= PARALLEL_MIN_FLOPS))
+        });
+        let own_pool = format!("{n}_pool");
+        let pool = match &mut shared {
+            Some(s) if needs_pool => s.pool.get_or_insert(own_pool.clone()).clone(),
+            _ => own_pool.clone(),
+        };
         let kernels: Vec<(usize, String, Vec<u64>)> = (0..self.p.kernels.len())
             .filter(|&i| !self.external[i])
             .map(|i| {
-                let (c, at) = self.kernel(&self.p.kernels[i]);
+                let (c, at) = self.kernel(&self.p.kernels[i], &pool);
                 (i, c, at)
             })
             .collect();
@@ -429,10 +456,22 @@ impl<'a> Model<'a> {
         // the other kernels that it runs.
         let mut functions: Vec<(usize, &str, Vec<usize>)> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        // For each kernel its function and where its offsets start in `at_`.
-        let mut calls = vec![(0, 0); self.p.kernels.len()];
+        // The functions of models before this one that it calls.
+        let mut others: Vec<String> = Vec::new();
+        // For each kernel the one that names its function, or the function
+        // of a model before this one, and where its offsets start in `at_`.
+        let mut calls = vec![(Ok(0), 0); self.p.kernels.len()];
         let mut offsets = 0;
         for (i, c, at) in &kernels {
+            let start = offsets;
+            offsets += at.len();
+            if let Some(name) = shared.as_ref().and_then(|s| s.functions.get(c)) {
+                if !others.contains(name) {
+                    others.push(name.clone());
+                }
+                calls[*i] = (Err(name.clone()), start);
+                continue;
+            }
             let f = *seen.entry(c).or_insert_with(|| {
                 functions.push((*i, c, Vec::new()));
                 functions.len() - 1
@@ -440,23 +479,26 @@ impl<'a> Model<'a> {
             if functions[f].0 != *i {
                 functions[f].2.push(*i);
             }
-            calls[*i] = (functions[f].0, offsets);
-            offsets += at.len();
+            calls[*i] = (Ok(functions[f].0), start);
         }
         let sizes: Vec<(usize, usize)> = functions.iter().map(|f| (f.0, f.1.len())).collect();
         let parts = parts(&sizes, self.p.kernels.len(), split);
         // A function that another file calls has the model's name in its
         // own and is not static.
-        let (kind, prefix) = match parts.len() {
-            1 => ("FRUGL_KERNEL", String::new()),
-            _ => ("FRUGL_SHARED_KERNEL", format!("{n}_")),
+        let (kind, prefix) = match parts.len() == 1 && shared.is_none() {
+            true => ("FRUGL_KERNEL", String::new()),
+            false => ("FRUGL_SHARED_KERNEL", format!("{n}_")),
         };
-        let pool = kernels.iter().any(|&(i, ..)| {
-            let k = &self.p.kernels[i];
-            self.parallel_rows(k).is_some()
-                || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
-                || matches!(&k.body, KernelBody::Conv(c) if c.work() >= PARALLEL_MIN_FLOPS)
-        });
+        let named = |(f, at)| match f {
+            Ok(k) => (format!("{prefix}k{k}"), at),
+            Err(name) => (name, at),
+        };
+        let calls: Vec<(String, usize)> = calls.into_iter().map(named).collect();
+        if let Some(shared) = &mut shared {
+            for (i, c, _) in &functions {
+                (shared.functions).insert(c.to_string(), format!("{prefix}k{i}"));
+            }
+        }
         let define = |w: &mut String, r: &Range<usize>| {
             for (i, c, also) in functions.iter().filter(|f| r.contains(&f.0)) {
                 self.kernel_comment(w, [*i].into_iter().chain(also.iter().copied()));
@@ -492,9 +534,13 @@ impl<'a> Model<'a> {
         }
         .unwrap();
         self.buffer_map(w);
-        self.init_tables(w);
-        if pool {
-            writeln!(w, "FRUGL_POOL({n}_pool)\n").unwrap();
+        if shared.is_none() {
+            self.init_tables(w);
+        }
+        if needs_pool && pool == own_pool {
+            writeln!(w, "FRUGL_POOL({pool})\n").unwrap();
+        } else if needs_pool && parts.len() == 1 {
+            writeln!(w, "extern FRUGL_HIDDEN frugl_pool {pool};\n").unwrap();
         }
         define(w, &parts[0]);
         if !kernels.is_empty() {
@@ -515,10 +561,22 @@ impl<'a> Model<'a> {
             "size_t {n}_arena_bytes(void)\n{{\n    return {up}_ARENA_BYTES;\n}}\n"
         )
         .unwrap();
-        self.create(w);
-        self.step_v(w, &calls, &prefix, parts.len() > 1);
-        self.step_typed(w);
+        match shared {
+            None => self.create(w),
+            Some(_) => self.create_uninit(w),
+        }
+        for name in &others {
+            writeln!(w, "{kind} void {name}(uint8_t *A_, const ptrdiff_t *o_);").unwrap();
+        }
+        let table = shared.is_some() && !calls.is_empty();
+        self.step_v(w, &calls, parts.len() > 1, table);
+        if shared.is_none() {
+            self.step_typed(w);
+        }
         self.accessors(w);
+        if shared.is_none() {
+            self.files(w);
+        }
         let mut files = vec![(format!("{n}.c"), s)];
         if parts.len() == 1 {
             return files;
@@ -533,8 +591,8 @@ impl<'a> Model<'a> {
         .unwrap();
         writeln!(w, "#ifndef {up}_PARTS_H\n#define {up}_PARTS_H\n").unwrap();
         writeln!(w, "#include \"{n}.h\"\n").unwrap();
-        if pool {
-            writeln!(w, "extern FRUGL_HIDDEN frugl_pool {n}_pool;\n").unwrap();
+        if needs_pool {
+            writeln!(w, "extern FRUGL_HIDDEN frugl_pool {pool};\n").unwrap();
         }
         if self.external.contains(&true) {
             self.external_decl(w);
@@ -669,7 +727,8 @@ impl<'a> Model<'a> {
     /// the buffers as `restrict` parameters. Compilers then know that the
     /// buffers are apart, as they do for constant offsets in one arena, and
     /// vectorize the loops without checks.
-    fn kernel(&self, k: &Kernel) -> (String, Vec<u64>) {
+    /// Its loops run on the threads of `pool`.
+    fn kernel(&self, k: &Kernel, pool: &str) -> (String, Vec<u64>) {
         let (mut c, mut at) = (String::new(), Offsets::default());
         let w = &mut c;
         let rows = self.parallel_rows(k);
@@ -721,12 +780,12 @@ impl<'a> Model<'a> {
                     ),
                 }
                 .unwrap();
-                self.gemm(w, &mut at, g, rows.is_some());
+                self.gemm(w, &mut at, g, rows.is_some(), pool);
                 writeln!(w, "}}\n").unwrap();
             }
             KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
             KernelBody::Conv(c) => {
-                let call = self.conv(&mut at, c);
+                let call = self.conv(&mut at, c, pool);
                 writeln!(
                     w,
                     "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n    {call}\n}}\n"
@@ -737,8 +796,7 @@ impl<'a> Model<'a> {
         if let Some(rows) = rows {
             writeln!(
                 w,
-                "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n    frugl_rows_job j_ = {{FRUGL_OK, A_, o_}};\n    frugl_parallel(&{}_pool, {NAME}_rows, (uint8_t *)&j_, {rows});\n    if (j_.status != FRUGL_OK)\n        *(int *)A_ = j_.status;\n}}\n",
-                self.name
+                "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{\n    frugl_rows_job j_ = {{FRUGL_OK, A_, o_}};\n    frugl_parallel(&{pool}, {NAME}_rows, (uint8_t *)&j_, {rows});\n    if (j_.status != FRUGL_OK)\n        *(int *)A_ = j_.status;\n}}\n"
             )
             .unwrap();
         }
@@ -748,7 +806,7 @@ impl<'a> Model<'a> {
     /// The body of a GEMM kernel. With `rows`, the body of its rows
     /// function, which runs batches `lo` to `hi`. A single large GEMM
     /// splits its tiles over the thread pool instead.
-    fn gemm(&self, w: &mut String, at: &mut Offsets, g: &Gemm, rows: bool) {
+    fn gemm(&self, w: &mut String, at: &mut Offsets, g: &Gemm, rows: bool, pool: &str) {
         let ptr =
             |w: &mut String, at: &mut Offsets, name: &str, c: bool, m: &frugl_sched::Matrix| {
                 let q = if c { "const " } else { "" };
@@ -794,7 +852,7 @@ impl<'a> Model<'a> {
         let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
         // A bf16, q8 or q4 B has a GEMM of its own.
         let split = parallel_tiles(g);
-        let pool = format!("&{}_pool, ", self.name);
+        let pool = format!("&{pool}, ");
         let callee = match q {
             DType::BF16 if split => format!("frugl_sgemm_bf16_split({pool}"),
             DType::BF16 => "frugl_sgemm_bf16(".into(),
@@ -881,7 +939,7 @@ impl<'a> Model<'a> {
     }
 
     /// The call that runs `c`, on the thread pool if it has enough work.
-    fn conv(&self, at: &mut Offsets, c: &Conv) -> String {
+    fn conv(&self, at: &mut Offsets, c: &Conv, pool: &str) -> String {
         let mut ptr = |b, i: usize| at.addr(self.addr(b) + 4 * i as u64);
         let [a, b] = c
             .args
@@ -894,7 +952,7 @@ impl<'a> Model<'a> {
             ConvOf::Weight => "frugl_conv2d_weight",
         };
         let pool = match c.work() >= PARALLEL_MIN_FLOPS {
-            true => format!("&{}_pool", self.name),
+            true => format!("&{pool}"),
             false => "NULL".into(),
         };
         let ([n, _, h, w], [o, ch, kh, kw]) = (c.x, c.w);
@@ -1354,6 +1412,17 @@ impl<'a> Model<'a> {
         w.push('\n');
     }
 
+    /// `<name>_create_uninit`, for a caller that fills the arena.
+    fn create_uninit(&self, w: &mut String) {
+        let n = self.name;
+        writeln!(
+            w,
+            "{n}_model *{n}_create_uninit(void *arena)\n{{\n    *(int *)arena = 0;\n    return ({n}_model *)arena;\n}}\n"
+        )
+        .unwrap();
+    }
+
+    /// `<name>_create_uninit` and `<name>_create`.
     fn create(&self, w: &mut String) {
         let n = self.name;
         let mut body = String::new();
@@ -1445,11 +1514,7 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
-        writeln!(
-            w,
-            "{n}_model *{n}_create_uninit(void *arena)\n{{\n    *(int *)arena = 0;\n    return ({n}_model *)arena;\n}}\n"
-        )
-        .unwrap();
+        self.create_uninit(w);
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed)\n{{").unwrap();
         writeln!(w, "    uint8_t *A_ = (uint8_t *)arena;").unwrap();
         if body.contains("for (i") {
@@ -1475,11 +1540,19 @@ impl<'a> Model<'a> {
     }
 
     /// `<name>_step_v`, which runs the kernels in order. `calls` has the
-    /// function of each kernel, whose name starts with `prefix`, and where
-    /// its offsets start in `at_`. With `parts`, the kernels are split over
-    /// several files.
-    fn step_v(&self, w: &mut String, calls: &[(usize, usize)], prefix: &str, parts: bool) {
+    /// function of each kernel and where its offsets start in `at_`. With
+    /// `parts`, the kernels are split over several files. With `table`, a
+    /// loop runs them from a table, which compiles much faster than
+    /// thousands of calls, and no kernel is external.
+    fn step_v(&self, w: &mut String, calls: &[(String, usize)], parts: bool, table: bool) {
         let n = self.name;
+        if table {
+            writeln!(w, "static const struct {{\n    void (*run)(uint8_t *A_, const ptrdiff_t *o_);\n    int at;\n}} step_[] = {{").unwrap();
+            for (f, at) in calls {
+                writeln!(w, "    {{{f}, {at}}},").unwrap();
+            }
+            writeln!(w, "}};\n").unwrap();
+        }
         if self.external.contains(&true) && !parts {
             self.external_decl(w);
         }
@@ -1514,6 +1587,11 @@ impl<'a> Model<'a> {
             .unwrap();
         }
         let mut i = 0;
+        if table {
+            // This stops where the calls below do, or before.
+            i = calls.len();
+            writeln!(w, "    for (int i = 0; i < {i}; i++) {{\n        step_[i].run(A_, at_ + step_[i].at);\n        if (*(int *)A_ != FRUGL_OK)\n            return NAN;\n    }}").unwrap();
+        }
         while i < self.p.kernels.len() {
             if self.external[i] {
                 let end = (i..self.p.kernels.len())
@@ -1523,10 +1601,10 @@ impl<'a> Model<'a> {
                 i = end;
                 continue;
             }
-            let (f, at) = calls[i];
-            match f == i {
-                true => writeln!(w, "    {prefix}k{f}(A_, at_ + {at});"),
-                false => writeln!(w, "    {prefix}k{f}(A_, at_ + {at}); /* k{i} */"),
+            let (f, at) = &calls[i];
+            match f.ends_with(&format!("k{i}")) {
+                true => writeln!(w, "    {f}(A_, at_ + {at});"),
+                false => writeln!(w, "    {f}(A_, at_ + {at}); /* k{i} */"),
             }
             .unwrap();
             // Stop before any later kernel writes params or state.
@@ -1589,6 +1667,12 @@ impl<'a> Model<'a> {
             "void *{n}_persistent_data({n}_model *model, int i)\n{{\n    if (i < 0 || i >= {up}_NUM_PERSISTENT)\n        return NULL;\n    return (uint8_t *)model + persistent_offset[i];\n}}\n"
         )
         .unwrap();
+    }
+
+    /// `<name>_save` and `<name>_load`.
+    fn files(&self, w: &mut String) {
+        let n = self.name;
+        let up = n.to_ascii_uppercase();
         writeln!(
             w,
             "int {n}_save(const {n}_model *model, const char *path)\n{{\n    const uint8_t *data[{up}_NUM_PERSISTENT + 1];\n    int i;\n    for (i = 0; i < {up}_NUM_PERSISTENT; i++)\n        data[i] = (const uint8_t *)model + persistent_offset[i];\n    return frugl_save(path, {n}_persistent, {up}_NUM_PERSISTENT, data);\n}}\n"

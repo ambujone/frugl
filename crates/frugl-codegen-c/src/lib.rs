@@ -144,6 +144,29 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
     emit_external(p, layout, opts, &vec![false; p.kernels.len()])
 }
 
+/// Emits C like [`emit`] for the models of one library, each with a name of
+/// its own. Kernels of any of them that run the same loops on other buffers
+/// share one function and all run on one thread pool. So the evaluation of
+/// a model adds few functions to its training step.
+///
+/// The library is for a program that loads it, fills the arena itself and
+/// passes the inputs as arrays. It has no `<name>_create`, `<name>_step`,
+/// `<name>_save` and `<name>_load`, which would only take time to compile.
+pub fn emit_library(models: &[(&KernelProgram, &Layout, Options)]) -> Result<CSource, CgError> {
+    let mut shared = emit::Shared::default();
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (p, layout, opts) in models {
+        let external = vec![false; p.kernels.len()];
+        for f in emit_model(p, layout, opts, &external, Some(&mut shared))?.files {
+            // Every model has the runtime header.
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+    }
+    Ok(CSource { files })
+}
+
 /// Emits C like [`emit`], but without the kernels `i` where `external[i]`
 /// is true. The step runs each sequence of such kernels, `first` to
 /// `end - 1`, by calling `void <name>_external(uint8_t *arena, int first,
@@ -155,6 +178,18 @@ pub fn emit_external(
     opts: &Options,
     external: &[bool],
 ) -> Result<CSource, CgError> {
+    emit_model(p, layout, opts, external, None)
+}
+
+/// Emits C like [`emit_external`], for a library of several models if it has
+/// what they share.
+fn emit_model(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    external: &[bool],
+    shared: Option<&mut emit::Shared>,
+) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
     let in_f16 = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
     if p.kernels.iter().any(in_f16) || !p.refresh.is_empty() {
@@ -164,7 +199,7 @@ pub fn emit_external(
     }
     let model = emit::Model::new(p, layout, &opts.name, external);
     let mut files = host_files(&model, opts)?;
-    files.splice(2..2, model.sources(opts.split));
+    files.splice(2..2, model.sources(opts.split, shared));
     Ok(CSource { files })
 }
 

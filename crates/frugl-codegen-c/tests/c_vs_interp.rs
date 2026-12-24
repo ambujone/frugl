@@ -11,7 +11,7 @@ use frugl_autodiff::{
     Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
     hvp, split_params, vjp,
 };
-use frugl_codegen_c::{GemmLib, LibThreads, Options, emit, emit_external};
+use frugl_codegen_c::{GemmLib, LibThreads, Options, emit, emit_external, emit_library};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
     DType, Graph, Leaf, Op, ParamInfo, ParamSource, Persistent, Phase, TensorType, Update, text,
@@ -2353,6 +2353,101 @@ fn split_step_matches_one_file() {
     assert!(dumps[0] == dumps[1], "the split step gives other results");
     assert!(dumps[0] == dumps[2], "shared GEMMs give other results");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Runs the models `one`, `first` and `next` side by side from the same
+/// params on the feed of `wide_tiny` and fails if they differ.
+const LIBRARY_MAIN: &str = r#"
+#include "first.h"
+#include "next.h"
+#include "one.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    static float in[1 << 16];
+    void *a = calloc(1, one_arena_bytes());
+    void *models[2] = {calloc(1, first_arena_bytes()), calloc(1, next_arena_bytes())};
+    FILE *f = fopen("feed.bin", "rb");
+    one_create(a, 7);
+    first_create_uninit(models[0]);
+    next_create_uninit(models[1]);
+    for (int i = 0; i < ONE_NUM_PERSISTENT; i++) {
+        size_t n = one_persistent[i].bytes;
+        memcpy(first_persistent_data(models[0], i), one_persistent_data(a, i), n);
+        memcpy(next_persistent_data(models[1], i), one_persistent_data(a, i), n);
+    }
+    for (int s = 0; s < STEPS; s++) {
+        const void *inputs[ONE_NUM_INPUTS];
+        char *at = (char *)in;
+        for (int i = 0; i < ONE_NUM_INPUTS; i++) {
+            inputs[i] = at;
+            if (fread(at, 1, one_inputs[i].bytes, f) != one_inputs[i].bytes)
+                return 2;
+            at += one_inputs[i].bytes;
+        }
+        float *scalars = (float *)at;
+        if (fread(scalars, sizeof(float), ONE_NUM_SCALARS, f) != ONE_NUM_SCALARS)
+            return 2;
+        float loss = one_step_v(a, inputs, scalars);
+        float losses[2] = {first_step_v(models[0], inputs, scalars),
+                           next_step_v(models[1], inputs, scalars)};
+        for (int m = 0; m < 2; m++)
+            if (loss != losses[m])
+                return 3;
+    }
+    for (int i = 0; i < ONE_NUM_PERSISTENT; i++) {
+        size_t n = one_persistent[i].bytes;
+        if (memcmp(first_persistent_data(models[0], i), one_persistent_data(a, i), n) ||
+            memcmp(next_persistent_data(models[1], i), one_persistent_data(a, i), n))
+            return 4;
+    }
+    return 0;
+}
+"#;
+
+/// The models of a library share the functions of their kernels and one
+/// thread pool, and each gives the same bytes as the model on its own.
+#[test]
+fn models_of_a_library_share_functions() {
+    if !have_cc() {
+        eprintln!("library: skipped, no `cc` found");
+        return;
+    }
+    let (p, layout, feed) = wide_tiny(3);
+    for split in [None, Some(8 << 10)] {
+        let opts = |name: &str| Options {
+            name: name.into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split,
+        };
+        let models = ["first", "next"].map(|n| (&p, &layout, opts(n)));
+        let mut files = emit_library(&models).unwrap().files;
+        let next = &files.iter().find(|f| f.0 == "next.c").unwrap().1;
+        assert!(!next.contains("restrict"), "{next}");
+        assert!(!files.iter().any(|f| f.0 == "next_1.c"));
+        let pools = files.iter().filter(|f| f.1.contains("\nFRUGL_POOL("));
+        assert_eq!(pools.count(), 1);
+        files.extend(emit(&p, &layout, &opts("one")).unwrap().files);
+        files.push(("main.c".into(), LIBRARY_MAIN.into()));
+
+        let dir = std::env::temp_dir().join(format!("frugl-c-{}-library", std::process::id()));
+        let _slot = slot();
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in &files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+        let sources = files.iter().map(|f| f.0.as_str());
+        let sources: Vec<&str> = sources.filter(|f| f.ends_with(".c")).collect();
+        let flags = [&STRICT[..], &["-DSTEPS=3"]].concat();
+        build_model(&dir, &flags, &sources, "library", &GemmLib::Portable);
+        run(Command::new(dir.join("library")).current_dir(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
