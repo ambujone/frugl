@@ -24,6 +24,9 @@ pub struct Module {
     pub warnings: Vec<Diagnostic>,
     /// Where the `budget` clause is, if there is one.
     pub budget_at: Option<Span>,
+    /// What each condition of an `if` in `graph` was, with the place where it
+    /// starts, in the order of the calls and the turns of the loops.
+    pub choices: Vec<(u32, bool)>,
 }
 
 /// Settings of the `train` block that are not part of the graph.
@@ -772,6 +775,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     Ok(Module {
         warnings,
         budget_at: find("budget").map(|c| c.span),
+        choices: lw.choices,
         graph: valid(lw.g, t.name.span)?,
         train: Some(Train {
             name: t.name.name.clone(),
