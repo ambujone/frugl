@@ -9,7 +9,7 @@
 
 use crate::data::Prompts;
 use crate::reward::Reward;
-use crate::save::is_broken_after;
+use crate::save::Keeper;
 use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
 };
@@ -65,6 +65,7 @@ impl Trainer {
             rng.next_u64();
         }
         let (mut losses, mut times) = (Vec::new(), Vec::new());
+        let mut keeper = Keeper::new(o, done);
         if let Some(e) = self.eval.as_ref().filter(|_| o.eval_first && done == 0) {
             log(&Log {
                 step: 0,
@@ -118,7 +119,7 @@ impl Trainer {
                 sample: None,
                 grpo: Some(grpo),
             });
-            if failed.is_some() || o.stopped() || is_broken_after(engine, k - done, loss) {
+            if failed.is_some() || o.stopped() || keeper.ends(engine, k, loss) {
                 break;
             }
         }
