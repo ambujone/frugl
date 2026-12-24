@@ -195,12 +195,12 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
                     .into(),
             );
         }
-        let (driver, gpu, _) = cuda_gpu()?;
+        let (driver, gpus) = cuda_gpus()?;
         let nvcc = Command::new("nvcc").arg("--version").output();
         if nvcc.is_ok_and(|o| o.status.success()) {
             return Ok(None);
         }
-        Nvrtc::find(driver, gpu).map(Some)
+        Nvrtc::find(driver, gpus[0]).map(Some)
     };
     match TOOLS.get_or_init(find) {
         Ok(tools) => Ok(tools.as_ref()),
@@ -208,10 +208,10 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
     }
 }
 
-/// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, the
-/// compute capability of the first GPU, such as 75 for 7.5, and how many
-/// GPUs there are, at least 1.
-fn cuda_gpu() -> Result<(c_int, c_int, usize), String> {
+/// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, and
+/// the compute capability of each GPU, such as 75 for 7.5. There is at least
+/// one.
+fn cuda_gpus() -> Result<(c_int, Vec<c_int>), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
     let h = unsafe { sys::open(Path::new("libcuda.so.1")) }.map_err(|e| {
@@ -232,31 +232,64 @@ fn cuda_gpu() -> Result<(c_int, c_int, usize), String> {
     // The numbers of the two attributes in cuda.h.
     const MAJOR: c_int = 75;
     const MINOR: c_int = 76;
-    let (mut gpus, mut version, mut dev, mut major, mut minor) = (0, 0, 0, 0, 0);
+    let (mut count, mut version, mut gpus) = (0, 0, Vec::new());
     // SAFETY: the types are those that cuda.h declares for these names, where
     // a CUdevice is an int. The flags of cuInit must be 0. Each call gets
     // pointers to live locals and runs only after those before it succeeded.
     let e = unsafe {
         let init: Init = std::mem::transmute(sym(c"cuInit")?);
-        let count: Get = std::mem::transmute(sym(c"cuDeviceGetCount")?);
+        let gpu_count: Get = std::mem::transmute(sym(c"cuDeviceGetCount")?);
         let driver: Get = std::mem::transmute(sym(c"cuDriverGetVersion")?);
         let device: Device = std::mem::transmute(sym(c"cuDeviceGet")?);
         let attribute: Attribute = std::mem::transmute(sym(c"cuDeviceGetAttribute")?);
         let or = |e: c_int, next: &mut dyn FnMut() -> c_int| if e == 0 { next() } else { e };
-        let e = or(init(0), &mut || count(&mut gpus));
-        if e == 0 && gpus == 0 {
+        let e = or(init(0), &mut || gpu_count(&mut count));
+        if e == 0 && count == 0 {
             return Err("the NVIDIA driver finds no CUDA GPU".into());
         }
-        let e = or(e, &mut || driver(&mut version));
-        let e = or(e, &mut || device(&mut dev, 0));
-        let e = or(e, &mut || attribute(&mut major, MAJOR, dev));
-        or(e, &mut || attribute(&mut minor, MINOR, dev))
+        let mut e = or(e, &mut || driver(&mut version));
+        for i in 0..count {
+            let (mut dev, mut major, mut minor) = (0, 0, 0);
+            e = or(e, &mut || device(&mut dev, i));
+            e = or(e, &mut || attribute(&mut major, MAJOR, dev));
+            e = or(e, &mut || attribute(&mut minor, MINOR, dev));
+            gpus.push(major * 10 + minor);
+        }
+        e
     };
     match e {
-        0 => Ok((version, major * 10 + minor, gpus as usize)),
+        0 => Ok((version, gpus)),
         _ => Err(format!(
             "the NVIDIA driver finds no CUDA GPU (CUDA error {e})"
         )),
+    }
+}
+
+/// Fails unless the first `n` of `gpus`, their compute capabilities, are
+/// there and can run the kernels, which with `nvrtc` are compiled for the
+/// first one.
+fn same_code(gpus: &[c_int], n: usize, nvrtc: bool) -> Result<(), String> {
+    if gpus.len() < n {
+        return Err(format!(
+            "the NVIDIA driver finds {} GPU{}, not the {n} asked for. Give --devices {} or less",
+            gpus.len(),
+            if gpus.len() == 1 { "" } else { "s" },
+            gpus.len()
+        ));
+    }
+    // Machine code runs on its own major version from its minor version on.
+    let runs = |gpu: c_int| gpu / 10 == gpus[0] / 10 && gpu >= gpus[0];
+    match (0..n).find(|&i| nvrtc && !runs(gpus[i])) {
+        Some(i) => Err(format!(
+            "GPU {i} cannot run the code compiled for GPU 0: their compute capabilities are \
+             {}.{} and {}.{}. Set CUDA_VISIBLE_DEVICES to GPUs of one model or train without \
+             --devices",
+            gpus[i] / 10,
+            gpus[i] % 10,
+            gpus[0] / 10,
+            gpus[0] % 10
+        )),
+        None => Ok(()),
     }
 }
 
@@ -619,14 +652,12 @@ impl Trainer {
         }
         match device {
             Device::Metal => Err("Metal trains on one GPU".into()),
-            Device::Cuda => match cuda_gpu()?.2 {
-                found if found < n => Err(format!(
-                    "the NVIDIA driver finds {found} GPU{}, not the {n} asked for. Give \
-                     --devices {found} or less",
-                    if found == 1 { "" } else { "s" }
-                )),
-                _ => Ok(()),
-            },
+            Device::Cuda => {
+                let gpus = cuda_gpus()?.1;
+                // `nvcc` makes code that the driver compiles for any GPU.
+                // NVRTC compiles for the first one.
+                same_code(&gpus, n, cuda_tools()?.is_some())
+            }
             Device::Cpu | Device::CudaEmulated => Ok(()),
         }
     }
@@ -3000,9 +3031,9 @@ impl Exchange {
     }
 }
 
-/// Error `e` of device `d`, counted from 0.
+/// Error `e` of GPU `d`, counted from 0.
 fn on_device(d: usize, e: String) -> String {
-    format!("device {d}: {e}")
+    format!("GPU {d}: {e}")
 }
 
 /// A device after the first, with the models that train on it in an arena
@@ -4547,6 +4578,32 @@ mod tests {
                 .count();
             assert_eq!(same, c.step.persistent.len(), "after {steps} steps");
         }
+    }
+
+    /// `--matmul f16` rounds what the step multiplies. The held-out loss is
+    /// computed in f32, in pieces too, which are of the same model.
+    #[test]
+    fn the_held_out_loss_multiplies_in_f32() {
+        assert_eq!(widen(STEP, true), Widen::F16From(F16_PRODUCTS));
+        assert_eq!(widen(UPDATE, true), Widen::F16From(F16_PRODUCTS));
+        assert_eq!(widen(FWD, true), Widen::F32);
+    }
+
+    /// `nvcc` makes code for every GPU. NVRTC makes it for the first one,
+    /// which runs on the same major version from its minor version on.
+    #[test]
+    fn a_gpu_that_cannot_run_the_code_of_the_first_is_an_error() {
+        for (gpus, runs) in [([75, 75], true), ([86, 89], true), ([89, 86], false)] {
+            assert_eq!(same_code(&gpus, 2, true).is_ok(), runs, "{gpus:?}");
+            assert_eq!(same_code(&gpus, 2, false), Ok(()));
+        }
+        assert!(same_code(&[75, 90], 2, true).is_err());
+        assert_eq!(same_code(&[75, 75, 90], 2, true), Ok(()));
+        assert!(
+            same_code(&[75], 2, false)
+                .unwrap_err()
+                .contains("finds 1 GPU,")
+        );
     }
 
     /// The line after the third step says what to write when one device
