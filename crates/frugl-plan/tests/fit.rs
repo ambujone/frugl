@@ -370,6 +370,55 @@ fn a_reused_planner_plans_as_a_fresh_search() {
     check(&mut warm, &budgets);
 }
 
+/// A planner that is told to leave room outside its plans gives those of a
+/// planner that counts the room, and none where nothing fits. The plans that
+/// it made keep their size once no room is left.
+#[test]
+fn a_planner_that_leaves_room_plans_as_one_that_counts_it() {
+    const ROOM: u64 = 300 << 10;
+    let g = tiny();
+    let new = || Planner::new(Cow::Borrowed(&g), Target::Cpu);
+    let text = |f: Option<Fit>, budget| f.map(|f| format!("{} {}", f.plan_text(budget), f.flops));
+    let mut planner = new();
+    for room in [ROOM, 0] {
+        planner.leave(room);
+        let mut fits = 0;
+        for kib in (600..1400).step_by(100) {
+            let budget = Some(kib << 10);
+            let first = planner.first(budget, Allow::default()).unwrap();
+            fits += usize::from(first.is_some());
+            let counted = new().counting(move |_| room).fit(budget, Allow::default());
+            assert_eq!(text(first, budget), text(counted.ok(), budget), "{kib} KiB");
+        }
+        assert!((1..8).contains(&fits), "{fits}");
+    }
+}
+
+/// What a plan takes outside its arena can fall as it computes more again. The
+/// search then still gives the plans of a planner that made every plan.
+#[test]
+fn a_plan_that_takes_less_outside_the_arena_is_found() {
+    let g = tiny();
+    let outside = |p: &KernelProgram| {
+        let again = p.kernels.iter();
+        let again = again.filter(|k| k.origin.phase == Phase::Recompute).count() as u64;
+        (1u64 << 20).saturating_sub(again << 17)
+    };
+    let new = || Planner::new(Cow::Borrowed(&g), Target::Cpu).counting(outside);
+    let mut every = new();
+    while every.warm(Allow::default()).unwrap() {}
+    for kib in (600..2200).step_by(200) {
+        let text = |r: Result<Fit, FitError>| match r {
+            Ok(f) => f.plan_text(None),
+            Err(e) => e.to_string(),
+        };
+        let budget = Some(kib << 10);
+        let found = new().fit(budget, Allow::default());
+        let all = every.fit(budget, Allow::default());
+        assert_eq!(text(found), text(all), "{kib} KiB");
+    }
+}
+
 /// SmolLM2 scaled down to 4 layers of 64 channels: a Llama-shaped step
 /// that plans in a moment.
 fn small_llama() -> Graph {
