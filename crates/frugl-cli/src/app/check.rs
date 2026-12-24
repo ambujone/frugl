@@ -68,8 +68,8 @@ fn room(id: &mut String, bytes: &mut u64, limit: Option<u64>) -> Result<Room, Re
                 return Err(say(Miss::Locked(String::new()), id));
             }
             let dir = hub::cache_dir(id).map_err(Refusal::new)?;
-            *bytes = (hub.bring_small(id, &repo, &dir)).map_err(|m| say(m, id))?;
-            base = repo.base;
+            base = repo.base.clone();
+            *bytes = (hub.bring_small(id, repo, &dir)).map_err(|m| say(m, id))?;
             dir
         }
     };
