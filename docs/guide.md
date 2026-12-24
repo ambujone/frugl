@@ -3265,7 +3265,8 @@ described in [Qwen 3.5](#qwen-35), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15). The
 larger Gemma 3 models also read images. frugl runs
-[their text model](#gemma-3-4b-from-hugging-face).
+[their text model](#gemma-3-4b-from-hugging-face). It does so for
+[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
@@ -4601,6 +4602,25 @@ within 4.1e-4.
 
 A step of 1x1024 tokens plans 20.24 GiB, or 13.99 GiB with `--budget 14GiB`.
 That step and `frugl export` of E4B have not been run.
+
+## Qwen VL
+
+The text models of Qwen2-VL, Qwen2.5-VL and Qwen3-VL are a Qwen2 and a
+Qwen3. frugl chats with them and fine-tunes them on text:
+
+```
+frugl chat Qwen/Qwen3-VL-2B-Instruct
+frugl new Qwen/Qwen3-VL-2B-Instruct --chat --lora 16 --context 512 -o vl.frugl
+frugl plan vl.frugl --budget 12GiB
+```
+
+The [adapter](#lora) goes on the whole model on Hugging Face, which still
+reads images with it. `frugl export` writes the text model alone, as a
+`Qwen2ForCausalLM` or a `Qwen3ForCausalLM`.
+
+`crates/frugl-train/tests/families.rs` checks a small Qwen2.5-VL and a small
+Qwen3-VL with random weights against transformers 5.27: logits within 7.6e-6,
+the same greedy tokens and LoRA gradients within 5.9e-7 of their norm.
 
 ## Muse Glimmer 1.5
 

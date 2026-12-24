@@ -1,0 +1,154 @@
+"""Writes what Hugging Face transformers computes for small models of several
+designs, for the check in crates/frugl-train/tests/families.rs.
+
+    python designs_reference.py > designs_golden.json
+
+It needs no weights file: value i of a tensor is `value(name, i)` of
+qwen3_moe_reference.py. Needs torch and transformers.
+
+For each model the JSON holds its config.json, as the files on the Hub have it,
+the `logits` of the tokens (i * 7 + 3) % V in 2 rows of 12, row by row and the
+6 tokens that greedy decoding adds to each of `prompts`, in `greedy`. `loss` is
+that of the batch with a LoRA update of rank 2 on every linear layer that
+`frugl new --lora` adapts, whose targets are the tokens (i * 5 + 1) % V. `grads`
+holds the gradient in float64 of each LoRA tensor: its norm and 3 of its values,
+evenly spaced from the first. The LoRA matrices of the layer `x.weight` are
+`x.lora_a` and `x.lora_b` and have the values of the formula too.
+"""
+
+import copy
+import json
+
+import torch
+import transformers
+
+from qwen3_moe_reference import value
+
+V, B, T, NEW = 32, 2, 12, 6
+PROMPTS = [[3, 10, 17], [5], list(range(9, 17))]
+LLAMA = "q_proj k_proj v_proj o_proj gate_proj up_proj down_proj".split()
+
+VISION = {"depth": 1, "hidden_size": 16, "intermediate_size": 16, "num_heads": 2, "out_hidden_size": 32}
+QWEN = {
+    "attention_dropout": 0.0,
+    "hidden_act": "silu",
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "max_position_embeddings": 64,
+    "num_attention_heads": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-06,
+    "rope_theta": 1000000.0,
+    "vocab_size": V,
+}
+MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
+
+# The name of a model, the class that computes it, its config.json and the
+# linear layers that LoRA adapts.
+MODELS = {
+    "qwen2_5_vl": (
+        "Qwen2_5_VLForConditionalGeneration",
+        {
+            **QWEN,
+            "architectures": ["Qwen2_5_VLForConditionalGeneration"],
+            "model_type": "qwen2_5_vl",
+            "max_window_layers": 2,
+            "rope_scaling": MROPE,
+            "sliding_window": 64,
+            "tie_word_embeddings": True,
+            "use_sliding_window": False,
+            "vision_config": VISION,
+        },
+        LLAMA,
+    ),
+    "qwen3_vl": (
+        "Qwen3VLForConditionalGeneration",
+        {
+            "architectures": ["Qwen3VLForConditionalGeneration"],
+            "model_type": "qwen3_vl",
+            "text_config": {
+                **QWEN,
+                "attention_bias": False,
+                "head_dim": 16,
+                "model_type": "qwen3_vl_text",
+                "rope_scaling": {"mrope_interleaved": True, "mrope_section": [3, 3, 2], "rope_type": "default"},
+            },
+            "tie_word_embeddings": False,
+            "vision_config": {**VISION, "deepstack_visual_indexes": [0]},
+        },
+        LLAMA,
+    ),
+}
+
+
+def own_name(name):
+    """The name that a tensor of a multimodal model has in its text model."""
+    return name.replace("language_model.", "")
+
+
+def filled(name, shape, dtype):
+    n = torch.Size(shape).numel()
+    return torch.tensor([value(name, i) for i in range(n)], dtype=torch.float64).float().to(dtype).view(shape)
+
+
+class Lora(torch.nn.Module):
+    """A linear layer with a LoRA update, scaled by 2 as `frugl new` does."""
+
+    def __init__(self, name, base, rank=2):
+        super().__init__()
+        self.base = base
+        # GPT-2 keeps a weight as [in, out].
+        turned = type(base).__name__ == "Conv1D"
+        o, i = base.weight.shape[::-1] if turned else base.weight.shape
+        self.lora_a = torch.nn.Parameter(filled(f"{name}.lora_a", (rank, i), base.weight.dtype))
+        self.lora_b = torch.nn.Parameter(filled(f"{name}.lora_b", (o, rank), base.weight.dtype))
+
+    def forward(self, x):
+        return self.base(x) + (x @ self.lora_a.T) @ self.lora_b.T * 2.0
+
+
+def build(cls, config, dtype):
+    cls = getattr(transformers, cls)
+    model = cls(cls.config_class(**copy.deepcopy(config))).to(dtype).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "visual" not in name:
+                p.copy_(filled(own_name(name), p.shape, dtype))
+    return model
+
+
+def digits(x):
+    return [float(f"{v:.7g}") for v in x]
+
+
+def check(cls, config, adapted):
+    model = build(cls, config, torch.float32)
+    run = lambda ids: model(torch.tensor(ids), use_cache=False).logits
+    idx = [[(i * 7 + 3) % V for i in range(b * T, (b + 1) * T)] for b in range(B)]
+    with torch.no_grad():
+        out = {"config": config, "logits": digits(run(idx).flatten().tolist()), "greedy": []}
+        for prompt in PROMPTS:
+            ids = list(prompt)
+            for _ in range(NEW):
+                ids.append(int(run([ids])[0, -1].argmax()))
+            out["greedy"].append(ids[len(prompt) :])
+
+    model = build(cls, config, torch.float64).requires_grad_(False)
+    for name, m in list(model.named_modules()):
+        if "visual" not in name and name.rsplit(".", 1)[-1] in adapted:
+            at, last = name.rsplit(".", 1)
+            setattr(model.get_submodule(at), last, Lora(own_name(name), m))
+    tgt = torch.tensor([(i * 5 + 1) % V for i in range(B * T)])
+    loss = torch.nn.functional.cross_entropy(run(idx).flatten(0, 1), tgt)
+    loss.backward()
+    some = lambda g: [g.norm().item(), *(g.flatten()[i * g.numel() // 3].item() for i in range(3))]
+    grads = {own_name(n): digits(some(p.grad)) for n, p in model.named_parameters() if p.requires_grad}
+    return {**out, "loss": loss.item(), "grads": grads}
+
+
+if __name__ == "__main__":
+    models = {name: check(*model) for name, model in MODELS.items()}
+    # Each case has lines of its own, so a diff that adds one shows no other.
+    cases = ({"prompts": PROMPTS} | models).items()
+    print("{" + "\n,\n".join(f"{json.dumps(k)}:\n{json.dumps(v)}" for k, v in cases) + "\n}")
