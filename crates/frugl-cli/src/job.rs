@@ -952,6 +952,43 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A folder that got a file of someone else while a run read its rows
+    /// keeps it.
+    #[test]
+    fn a_file_that_came_meanwhile_stays() {
+        let base = frugl_codegen_c::new_temp_dir("job-mine").unwrap();
+        std::fs::write(base.join("mine"), "x").unwrap();
+        let args = ["--job", "labels", "-o", base.to_str().unwrap()].map(String::from);
+        let o = Options::parse("a.csv", &args).unwrap();
+        fill(&o, || unreachable!()).unwrap_err();
+        assert_eq!(std::fs::read(base.join("mine")).unwrap(), b"x");
+        assert!(!base.join("job.frugl").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Runs that start at the same moment both find the folder empty. Only
+    /// one of them fills it.
+    #[test]
+    fn one_of_many_runs_fills_a_folder() {
+        let base = frugl_codegen_c::new_temp_dir("job-race").unwrap();
+        for round in 0..200 {
+            let out = base.join(round.to_string());
+            let args = ["--job", "labels", "-o", out.to_str().unwrap()].map(String::from);
+            let o = Options::parse("a.csv", &args).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let run = || {
+                start.wait();
+                fill(&o, || Ok(())).is_ok()
+            };
+            let filled = std::thread::scope(|s| {
+                let runs = [(); 4].map(|()| s.spawn(run));
+                runs.map(|r| r.join().unwrap())
+            });
+            assert_eq!(filled.iter().filter(|ok| **ok).count(), 1, "{round}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// The command that an error shows writes next to a full folder and not
     /// into it, also when a slash ends its name.
     #[test]
