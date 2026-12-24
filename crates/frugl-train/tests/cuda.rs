@@ -17,7 +17,7 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Draw, Feed, Kv, Log, NewOptions, Rng, Run, RunOptions, Sampler,
+    Batch, COptions, Device, Draw, Feed, Kv, Log, Lora, NewOptions, Rng, Run, RunOptions, Sampler,
     Sampling, Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
 };
 use tools::{have_cc, largest};
@@ -1146,6 +1146,54 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
         assert!(want.len() == 2 && want == got, "{want:?} {got:?}");
     }
     assert!(few > 0, "{weights:?}: every weight waits at each budget");
+}
+
+/// The same bits for a LoRA of a model that has a mixture of experts and
+/// recurrent layers, in training and in a text.
+#[test]
+fn experts_and_recurrent_layers_read_host_memory() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let o = NewOptions {
+        batch: 1,
+        context: 16,
+        file: "m.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())),
+        tune: frugl_train::Tune::Text,
+    };
+    let src = hf_program(include_bytes!("qwen3_5_moe_config.json"), &o).unwrap();
+    let src = src.replace("train.bin", "rhymes.txt");
+    let m = frugl_front::compile(&src.replace("val.bin", "rhymes_val.txt")).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let new = || Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap();
+    let least = smallest(&mut new(), Target::Cuda);
+    let (mut t, mut on_gpu) = (new(), new());
+    let f = t.fit_for(Some(least), Target::Cuda).unwrap();
+    assert!(f.hosted.is_some() && t.one_row());
+    on_gpu.step = f.graph.clone();
+    let run = |t: &Trainer| {
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        let mut logs = Vec::new();
+        let run = t.run_c(&c, RunOptions::new(3, 3), |l| logs.push(l.clone()));
+        let env = run.unwrap().env;
+        let s = Sampling {
+            prompt: "mary ".into(),
+            tokens: 8,
+            temperature: 0.0,
+            seed: 5,
+        };
+        let text = t.sample_c(&c, &env, &s).unwrap();
+        (logs, env.params, env.states, text)
+    };
+    let (want, got) = std::thread::scope(|s| {
+        let want = s.spawn(|| run(&on_gpu));
+        let got = run(&t);
+        (want.join().unwrap(), got)
+    });
+    assert!(want == got, "{:?} {:?}", want.0, got.0);
 }
 
 /// The caches of a text can need more than a step with weights in host
