@@ -289,8 +289,8 @@ passes in this order:
 6. `live.rs` gives each buffer a live interval. `pack.rs` packs buffers
    from largest to smallest, each into the smallest gap that fits.
    `verify.rs` shares no code with them. It replays the step on the final
-   plan and fails if a kernel reads bytes that another value was written
-   over.
+   plan and fails if a kernel reads transient bytes that another value was
+   written over.
 
 Under a budget the search tries plans in order of extra work and keeps the
 earliest one that fits. `frugl fit MODEL` runs the same planner on the
