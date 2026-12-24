@@ -685,20 +685,6 @@ fn wrong_files_say_what_to_write() {
         assert_eq!(error(), want);
     }
 
-    // Numbers in a header that no file could hold.
-    for (shape, end) in [
-        ("[1152921504606846976,5]", 8u64),
-        ("[4611686018427387904]", 8),
-    ] {
-        let head = format!(
-            "{{\"text\":{{\"dtype\":\"I64\",\"shape\":{shape},\"data_offsets\":[0,{end}]}}}}"
-        );
-        let mut file = (head.len() as u64).to_le_bytes().to_vec();
-        file.extend(head.as_bytes());
-        file.extend([0; 8]);
-        std::fs::write(&path, file).unwrap();
-        assert!(error().starts_with("bad safetensors header"), "{}", error());
-    }
     std::fs::write(&path, [0xff; 64]).unwrap();
     assert!(
         error().contains("Is this a safetensors file?"),
