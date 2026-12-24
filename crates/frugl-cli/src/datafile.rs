@@ -8,6 +8,41 @@ use frugl_train::{
 };
 use std::collections::HashMap;
 
+/// Names that people give to the column with the text or the question. The
+/// first is the one to have when a file has several.
+pub const TEXTS: [&str; 14] = [
+    "text",
+    "question",
+    "prompt",
+    "input",
+    "instruction",
+    "message",
+    "content",
+    "body",
+    "review",
+    "comment",
+    "sentence",
+    "description",
+    "query",
+    "user",
+];
+
+/// The same for the label or the answer.
+pub const LABELS: [&str; 12] = [
+    "label",
+    "answer",
+    "response",
+    "completion",
+    "output",
+    "category",
+    "class",
+    "tag",
+    "intent",
+    "topic",
+    "sentiment",
+    "assistant",
+];
+
 /// The fewest examples to teach an open model.
 pub const FEWEST: usize = 10;
 
