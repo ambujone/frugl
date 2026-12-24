@@ -1,5 +1,6 @@
 //! The options that several commands take and what they choose.
 
+use crate::hub::{self, Need};
 use crate::program::{program_dir, step_weights};
 use crate::{file_error, kinds, shell_arg};
 use frugl_codegen_c::{CC, GemmLib};
@@ -24,6 +25,21 @@ pub struct Common<'a> {
     /// `--weights`, how the params that a model only reads are stored:
     /// those of sampling, and the frozen params of training.
     weights: Option<frugl_train::Weights>,
+    /// The LoRA of the adapter that [`Common::adapt`] took.
+    pub lora: Option<&'a frugl_train::Lora>,
+}
+
+/// The base model of the adapter `a` in the folder `path`.
+pub fn base_model<'a>(path: &str, a: &'a frugl_train::Adapter) -> Result<&'a str, String> {
+    if hub::is_id(&a.base) || Path::new(&a.base).is_dir() {
+        return Ok(&a.base);
+    }
+    Err(format!(
+        "{path}/adapter_config.json: \"base_model_name_or_path\" is {:?}, which is no folder on \
+         this computer and no model of Hugging Face. Write the folder or the id of the model, \
+         such as \"Qwen/Qwen3-8B\"",
+        a.base
+    ))
 }
 
 impl<'a> Common<'a> {
@@ -40,7 +56,36 @@ impl<'a> Common<'a> {
             tokenizer: None,
             temperature: 0.8,
             weights: None,
+            lora: None,
         }
+    }
+
+    /// The folder of the model at `path`, an id or a folder, downloaded with
+    /// `get` if it is not here. For a folder with an `adapter` that is its
+    /// base model, and the options then load the adapter.
+    pub fn adapt<T>(
+        &mut self,
+        path: &'a str,
+        adapter: Option<&'a frugl_train::Adapter>,
+        get: impl FnOnce(&Self, &str, Need) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(a) = adapter else {
+            return get(self, path, Need::Model);
+        };
+        if self.load.is_some() {
+            return Err(format!(
+                "{path} has an adapter, which frugl loads itself. Leave out --load"
+            ));
+        }
+        self.load = Some(&a.file);
+        self.lora = Some(&a.lora);
+        self.tokenizer = self.tokenizer.or(a.tokenizer.as_deref());
+        // The adapter's own tokenizer brings its chat template.
+        let need = match self.tokenizer {
+            Some(_) => Need::Text,
+            None => Need::Model,
+        };
+        get(self, base_model(path, a)?, need)
     }
 
     /// The weights that a training step of `m` stores its frozen params in.

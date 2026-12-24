@@ -52,7 +52,14 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );
     }
-    let path = &hub::local(path, hub::Need::Model)?;
+    let adapter = frugl_train::Adapter::find(Path::new(path))?;
+    let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
+        // Refuses an adapter before the weights of its model download.
+        hub::local_checked(model, need, |dir| match o.lora {
+            Some(_) => ChatModel::find("chat", dir, o, context, 0, false).map(drop),
+            None => Ok(()),
+        })
+    })?;
     o.pick_backend(false);
     let shows = !images.is_empty();
     if shows && Path::new(path).is_dir() {
@@ -216,7 +223,7 @@ impl ChatModel {
                 context,
                 file: "chat.frugl".into(),
                 sharded,
-                lora: None,
+                lora: o.lora.cloned(),
                 tune: frugl_train::Tune::Text,
             };
             let weights = if sharded {
