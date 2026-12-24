@@ -12,6 +12,9 @@ put your own rows in. Your data stays on your computer and you pay nothing for a
   assistant or work out numbers from company reports. **It got 2 of 187 receipts right
   before and 154 after.** With the best prompt it got 87. One command runs a job from
   the download to the score.
+- [how-many](how-many): how many examples do you need? SmolLM2-135M learns three jobs
+  from 50 to 3,000 examples. **About 300 are enough to sort messages or read receipts.**
+  Each result stands next to the best simple rule.
 - [requests](requests): 254 requests to a home assistant and the kind of each.
   It is the first example on the page of `frugl app`.
 - [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
