@@ -995,6 +995,14 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             "--backend plans the training step, so it does not go with --sample".into(),
         ),
         (
+            &[mlp, "--devices", "2"],
+            format!("--devices needs a .frugl program, got `{mlp}`"),
+        ),
+        (
+            &[tiny, "--devices", "2", "--sample"],
+            "--devices plans the training step, so it does not go with --sample".into(),
+        ),
+        (
             &[tiny, "--backend", "cuda", "--rows", "2"],
             "--rows does not go with --backend cuda yet".into(),
         ),

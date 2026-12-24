@@ -15,7 +15,7 @@ use std::time::Duration;
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let frugl = path.ends_with(".frugl");
     let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
-    let (mut device, mut matmul, mut devices) = (None, None, 1);
+    let (mut device, mut matmul, mut devices) = (None, None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -24,7 +24,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--sample" => sample = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--rows" => rows = Some(count(a, rest.next())?),
-            "--devices" => devices = count(a, rest.next())?,
+            "--devices" => devices = Some(count(a, rest.next())?),
             "--backend" => {
                 device = match rest.next().map(String::as_str) {
                     Some("c") => Some(Device::Cpu),
@@ -40,6 +40,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         ("--weights", weights.is_some()),
         ("--rows", rows.is_some()),
         ("--backend", device.is_some()),
+        ("--devices", devices.is_some()),
     ];
     for (flag, given) in given {
         if given && !frugl {
@@ -53,6 +54,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     if sample && device.is_some() {
         return Err("--backend plans the training step, so it does not go with --sample".into());
+    }
+    if sample && devices.is_some() {
+        return Err("--devices plans the training step, so it does not go with --sample".into());
     }
     let device = device.unwrap_or(Device::Cpu);
     if matmul.is_some() && device != Device::Cuda {
@@ -76,7 +80,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         print!("{path}: {text}");
         return Ok(());
     }
-    if devices > 1 {
+    if let Some(devices) = devices.filter(|n| *n > 1) {
         return plan_devices(path, budget, matmul == Some(true), weights, device, devices);
     }
     let weights = |m: &Module| step_weights(weights, m, device);
