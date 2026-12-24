@@ -133,12 +133,19 @@ struct CallArg<'e> {
 
 type R<T> = Result<T, Diagnostic>;
 
+/// The most levels that [`Lowerer::expr`] and [`Lowerer::block`] go down,
+/// which [`crate::STACK`] holds.
+const MAX_DEPTH: usize = 40_000;
+
 pub(crate) struct Lowerer<'a> {
     cx: &'a Ctx<'a>,
     pub g: Graph,
     locals: Vec<Local>,
     /// Functions being inlined, innermost last, to reject recursion.
     calls: Vec<String>,
+    /// How many expressions and blocks the one being lowered is in, also
+    /// through the functions being inlined.
+    depth: usize,
     /// Scope path below the root: function names and loop iterations.
     scope: Vec<String>,
     root: String,
@@ -201,6 +208,7 @@ impl<'a> Lowerer<'a> {
             g: Graph::default(),
             locals: Vec::new(),
             calls: Vec::new(),
+            depth: 0,
             scope: Vec::new(),
             root: root.into(),
             phase,
@@ -452,9 +460,26 @@ impl<'a> Lowerer<'a> {
 
     pub fn expr(&mut self, e: &Expr) -> R<Val> {
         self.burn(e.span)?;
-        let v = self.eval(e)?;
+        self.deeper(e.span)?;
+        let v = self.eval(e);
+        self.depth -= 1;
+        let v = v?;
         self.note(e.span, &v);
         Ok(v)
+    }
+
+    /// Goes a level deeper, unless the stack may not hold it. The parser
+    /// bounds the depth of a function but not that of its calls.
+    fn deeper(&mut self, span: Span) -> R<()> {
+        if self.depth == MAX_DEPTH {
+            return err(
+                span,
+                "this is too deep together with the functions that it calls, compute a \
+                 part with `let` before",
+            );
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// Counts a step of the work on a program that is open in an editor.
@@ -2429,7 +2454,11 @@ impl<'a> Lowerer<'a> {
     /// Lowers statements in a new scope. Returns the value of a `return`.
     pub fn block(&mut self, stmts: &[Stmt]) -> R<Option<(Val, Span)>> {
         let mark = self.locals.len();
+        if let Some(s) = stmts.first() {
+            self.deeper(s.span)?;
+        }
         let r = self.stmts(stmts);
+        self.depth -= usize::from(!stmts.is_empty());
         self.locals.truncate(mark);
         r
     }

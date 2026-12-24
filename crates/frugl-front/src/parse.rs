@@ -266,15 +266,20 @@ pub(crate) fn recover(src: &str) -> (Program, Vec<Diagnostic>) {
 /// The most errors that [`recover`] gives.
 const MAX_ERRORS: usize = 50;
 
-/// The most operands of a statement and the most blocks in each other for
-/// a bounded parser. They bound how deep the tree is and so the stack that
-/// it takes.
-const MAX_PARTS: usize = 10_000;
-const MAX_BLOCKS: usize = 200;
+/// The most operands in a row, counted twice, and the most levels of
+/// brackets, signs and blocks in each other. They bound how deep the tree is
+/// and so the stack that it takes.
+const MAX_PARTS: usize = 62_000;
+const MAX_NEST: usize = 21_000;
 
-/// A stack that holds the work of [`crate::analyze`] and [`crate::format()`]
-/// on any text.
-pub const STACK: usize = 256 << 20;
+/// The most operands and blocks for a bounded parser. The work of the editor
+/// and the formatter grows with the square of them.
+const BOUNDED_PARTS: usize = 10_000;
+const BOUNDED_BLOCKS: usize = 200;
+
+/// A stack that holds the work of this crate on any text. A build without
+/// optimizations takes about four times as much.
+pub const STACK: usize = if cfg!(debug_assertions) { 2048 } else { 512 } << 20;
 
 struct Parser {
     toks: Vec<Token>,
@@ -286,12 +291,13 @@ struct Parser {
     glued: HashSet<usize>,
     /// The errors so far, for a parser that goes on after one.
     errors: Option<Vec<Diagnostic>>,
-    /// Whether [`MAX_PARTS`] and [`MAX_BLOCKS`] hold.
+    /// Whether [`BOUNDED_PARTS`] and [`BOUNDED_BLOCKS`] hold.
     bounded: bool,
     parts: usize,
     blocks: usize,
     /// Whether the program has a `fn not`, once it is asked.
     declares_not: Option<bool>,
+    nest: usize,
 }
 
 fn describe(t: &Tok) -> String {
@@ -317,6 +323,7 @@ impl Parser {
             parts: 0,
             blocks: 0,
             declares_not: None,
+            nest: 0,
         }
     }
 
@@ -593,7 +600,12 @@ impl Parser {
         self.expect(open)?;
         let mut v = Vec::new();
         while !self.is(close) {
+            let parts = self.parts;
             v.push(item(self)?);
+            if !self.bounded {
+                // The next item is as deep as this one.
+                self.parts = parts;
+            }
             if !self.eat(",") {
                 break;
             }
@@ -1014,7 +1026,7 @@ impl Parser {
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
         let lo = self.expect("{")?;
-        if self.bounded && self.blocks == MAX_BLOCKS {
+        if self.bounded && self.blocks == BOUNDED_BLOCKS {
             return Err(Diagnostic::new(lo, "too many blocks in each other"));
         }
         self.blocks += 1;
@@ -1022,7 +1034,7 @@ impl Parser {
         while !self.unclosed() && !self.eat("}") {
             let from = self.pos;
             self.parts = 0;
-            let stmt = self.stmt();
+            let stmt = self.nested(Parser::stmt);
             stmts.extend(self.or_skip(from, stmt)?);
         }
         self.blocks -= 1;
@@ -1248,11 +1260,11 @@ impl Parser {
             if self.is_kw("if") {
                 let at = self.bump().span;
                 // A chain of `else if` nests as deep as blocks do.
-                if self.bounded && self.blocks == MAX_BLOCKS {
+                if self.bounded && self.blocks == BOUNDED_BLOCKS {
                     return Err(Diagnostic::new(at, "too many `else if` in a row"));
                 }
                 self.blocks += 1;
-                let kind = self.if_rest()?;
+                let kind = self.nested(Parser::if_rest)?;
                 self.blocks -= 1;
                 let span = at.to(self.last());
                 Some(Block {
@@ -1404,7 +1416,7 @@ impl Parser {
         }
         self.part()?;
         let lo = self.bump().span;
-        let e = self.negation()?;
+        let e = self.nested(Parser::negation)?;
         Ok(Expr {
             span: lo.to(e.span),
             kind: ExprKind::Not(Box::new(e)),
@@ -1510,7 +1522,12 @@ impl Parser {
     /// Counts a part of a statement.
     fn part(&mut self) -> Result<(), Diagnostic> {
         self.parts += 1;
-        match self.bounded && self.parts > MAX_PARTS {
+        let most = if self.bounded {
+            BOUNDED_PARTS
+        } else {
+            MAX_PARTS
+        };
+        match self.parts > most {
             true => Err(Diagnostic::new(
                 self.span(),
                 "this is too long, split it into shorter lines with `let`",
@@ -1519,8 +1536,33 @@ impl Parser {
         }
     }
 
+    /// Reads what is one level further in.
+    fn nested<T>(
+        &mut self,
+        read: impl FnOnce(&mut Parser) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        // The limits of a bounded parser are lower.
+        if self.nest == MAX_NEST && !self.bounded {
+            return Err(Diagnostic::new(
+                self.span(),
+                format!(
+                    "this is more than {MAX_NEST} levels deep, give the inner part a name \
+                     with `let` or `const`"
+                ),
+            ));
+        }
+        self.nest += 1;
+        let r = read(self);
+        self.nest -= 1;
+        r
+    }
+
     fn unary(&mut self) -> Result<Expr, Diagnostic> {
         self.part()?;
+        self.nested(Parser::power)
+    }
+
+    fn power(&mut self) -> Result<Expr, Diagnostic> {
         if self.is("-") {
             let lo = self.bump().span;
             self.glued.insert(self.pos);
@@ -1630,10 +1672,8 @@ impl Parser {
                 } else {
                     None
                 };
-            Ok(Arg {
-                name,
-                value: p.expr()?,
-            })
+            let value = p.expr()?;
+            Ok(Arg { name, value })
         });
         self.callee = outer;
         args
