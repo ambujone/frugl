@@ -108,6 +108,16 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
         }
         _ => cells(o, text, &mut bad)?,
     };
+    if table.names.is_empty() && !bad.is_empty() {
+        // Without a row of JSON there are no columns to name, only lines to repair.
+        return Ok(Found {
+            rows: Vec::new(),
+            bad,
+            from: "no row without a problem".into(),
+            system: None,
+            fields: Vec::new(),
+        });
+    }
     pairs(o, table, bad)
 }
 
@@ -159,11 +169,17 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
         rows.push(row);
         all.push(messages);
     }
+    let system = shared_system(all.iter().map(|m| &m[..]));
+    let some = (all.iter().flatten()).any(|m| m.role == Role::System);
+    let lost = some && (o.job == Job::Tiny || o.job == Job::Labels && system.is_none());
     Ok(Found {
         rows,
         bad,
-        from: "conversations".into(),
-        system: shared_system(all.iter().map(|m| &m[..])),
+        from: match lost {
+            true => "conversations without their system messages, which --job answers keeps".into(),
+            false => "conversations".into(),
+        },
+        system,
         fields: Vec::new(),
     })
 }
@@ -494,7 +510,10 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
     let again = Options {
         text: name(text),
         label: match o.job {
-            Job::Fields => Vec::new(),
+            Job::Fields => {
+                let found = o.label.iter().filter_map(find);
+                found.filter_map(|c| name(Some(c))).collect()
+            }
             _ => name(label).into_iter().collect(),
         },
         ..o.clone()
@@ -519,7 +538,10 @@ fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), S
     }
     let (a, b) = (&table.names[text], &table.names[label]);
     let long = |n: &str| n.contains('?') || n.chars().count() > NAME;
-    let number = |n: &str| n.parse::<f64>().is_ok();
+    let number = |n: &str| n.parse::<f64>().is_ok_and(f64::is_finite);
+    if TEXTS.iter().any(|t| a.eq_ignore_ascii_case(t)) {
+        return Ok(());
+    }
     let label = |r: &(usize, Vec<Json>)| cell(&r.1[label]).as_ref() == Some(b);
     let row = long(a) || long(b) || number(a) || number(b);
     if !row && !(o.job == Job::Labels && table.rows.iter().any(label)) {
@@ -531,11 +553,18 @@ fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), S
     };
     Err(format!(
         "the first line of {} has to name its columns and looks like a row: {a:?} and {b:?}. Put \
-         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > named.csv",
+         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > named.csv\nIf these \
+         are the names, say so:\n  {}",
         o.data,
         names.0,
         names.1,
-        shell_arg(&o.data)
+        shell_arg(&o.data),
+        Options {
+            text: Some(a.clone()),
+            label: vec![b.clone()],
+            ..o.clone()
+        }
+        .command()
     ))
 }
 
