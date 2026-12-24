@@ -84,6 +84,7 @@ mod sys {
     pub type Entries = std::ffi::c_uint;
     unsafe extern "C" {
         pub fn poll(files: *mut PollFd, n: Entries, wait: i32) -> i32;
+        pub fn _exit(code: i32) -> !;
         pub fn signal(sig: i32, handler: usize) -> usize;
         pub fn write(fd: i32, text: *const std::ffi::c_void, n: usize) -> isize;
     }
@@ -134,6 +135,43 @@ pub fn catch() -> &'static AtomicBool {
     &PRESSED
 }
 
+/// Ends the process at once with success, whatever its threads do.
+pub fn exit_well() -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` is the C library's and ends the process.
+    unsafe {
+        sys::_exit(0)
+    }
+    #[cfg(windows)]
+    std::process::exit(0)
+}
+
+/// From now on Ctrl-C ends the process with success, as what is left is not
+/// what the user asked for.
+#[cfg(unix)]
+pub fn end_well() {
+    extern "C" fn pressed(_: i32) {
+        exit_well()
+    }
+    let handler: extern "C" fn(i32) = pressed;
+    // SAFETY: `signal` is the C library's and the handler has its type. It
+    // makes one call, which a signal handler may make.
+    unsafe { sys::signal(sys::SIGINT, handler as usize) };
+}
+
+#[cfg(windows)]
+pub fn end_well() {
+    extern "system" fn pressed(event: u32) -> i32 {
+        const CTRL_BREAK_EVENT: u32 = 1;
+        if event > CTRL_BREAK_EVENT {
+            return 0;
+        }
+        exit_well()
+    }
+    // SAFETY: the handler has the type that Windows calls.
+    unsafe { SetConsoleCtrlHandler(pressed, 1) };
+}
+
 /// The run is over and waits until it can save, so from now on `kill` and a
 /// closed terminal end the process. After the first one it ignored them.
 #[cfg(unix)]
@@ -164,15 +202,17 @@ pub fn release() {
 #[cfg(windows)]
 pub fn release() {}
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+}
+
 /// From now on the first Ctrl-C only sets the flag that this returns, and so
 /// does Ctrl-Break, which `frugl app` sends.
 #[cfg(windows)]
 pub fn catch() -> &'static AtomicBool {
     const CTRL_BREAK_EVENT: u32 = 1;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
-    }
     // Windows calls this on a thread of its own. After a 0 it ends the
     // process.
     extern "system" fn pressed(event: u32) -> i32 {

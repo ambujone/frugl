@@ -23,6 +23,7 @@ use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The most batches of held-out text whose loss is taken.
 const BATCHES: usize = 100;
@@ -426,7 +427,8 @@ impl Questions {
     }
 
     /// The answers of the model with `params`, stored as `weights`. `what`
-    /// it is goes into the progress.
+    /// it is goes into the progress. It answers only the first `most`
+    /// questions, and fewer if the next ones would go on after `until`.
     fn ask(
         &self,
         o: &Common,
@@ -434,8 +436,9 @@ impl Questions {
         params: Params,
         weights: Weights,
         what: &'static str,
+        (most, until): (usize, Option<Instant>),
     ) -> Result<Vec<String>, String> {
-        let all = &self.prompts;
+        let all = &self.prompts[..most.min(self.prompts.len())];
         let mut replies = Vec::with_capacity(all.len());
         if all.is_empty() {
             return Ok(replies);
@@ -444,7 +447,8 @@ impl Questions {
         let rights = self.rights();
         let mut progress = Progress::new(what, all.len());
         let rows = all.len().min(SAMPLE_ROWS);
-        reply_rows(o, t, params, weights, rows, all, |group| {
+        let (mut last, mut late) = (Instant::now(), false);
+        let asked = reply_rows(o, t, params, weights, rows, all, |group| {
             progress.add(group.len());
             for r in group {
                 let prompt = &all[replies.len()].prompt;
@@ -456,8 +460,17 @@ impl Questions {
                 };
                 replies.push(given(&text, end, rights[replies.len()]));
             }
-            Ok(())
-        })?;
+            let now = Instant::now();
+            late = until.is_some_and(|t| now + (now - last) > t);
+            last = now;
+            match late {
+                true => Err("out of time".into()),
+                false => Ok(()),
+            }
+        });
+        if !late {
+            asked?;
+        }
         Ok(replies)
     }
 }
@@ -508,7 +521,8 @@ fn score_chats(
         .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
         .collect();
     let weights = o.sampling_weights(m);
-    let ask = |params: Params, what| questions.ask(&o, &t, params, weights, what);
+    let ask =
+        |params: Params, what| questions.ask(&o, &t, params, weights, what, (usize::MAX, None));
     let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
 
     let context = t.shape[1];
@@ -559,10 +573,15 @@ fn score_chats(
 /// The most questions that [`exported`] asks.
 const ASKED: usize = 200;
 
+/// About how long it may take, in seconds. A test sets another time.
+const ASKING: u64 = 120;
+const ASKING_VAR: &str = "FRUGL_ASK_SECONDS";
+
 /// Asks the trained model and the one in the file `gguf`, whose values are
 /// `held`, the questions that the program keeps back, and says how many each
 /// has right. `load` is the file of the trained model and `data` that of
-/// `--data`.
+/// `--data`. Ctrl-C ends the process with success, and so does a time in
+/// which the models write no replies.
 pub fn exported(
     path: &str,
     src: &str,
@@ -609,24 +628,42 @@ pub fn exported(
             t.shape[1]
         ));
     }
+    let given = std::env::var(ASKING_VAR).ok().and_then(|s| s.parse().ok());
+    let time = Duration::from_secs(given.unwrap_or(ASKING));
+    crate::interrupt::end_well();
     eprintln!(
-        "asking the trained model and the file {n} questions of {}. The file is ready: \
-         Ctrl-C ends here and keeps it",
-        asked.display()
+        "asking the trained model and the file up to {n} questions of {} for about {} s. The \
+         file is ready: Ctrl-C ends here and keeps it",
+        asked.display(),
+        time.as_secs()
     );
+    // The first replies alone can take longer.
+    std::thread::spawn(move || {
+        std::thread::sleep(time + Duration::from_secs(30));
+        crate::interrupt::tell("note: the file has no score: the replies take too long here");
+        crate::interrupt::exit_well();
+    });
+    let start = Instant::now();
     // The file first, so that only one of the two models is in memory.
-    let theirs = questions.ask(&o, &t, held, Weights::Bf16, "the file")?;
-    let ours = questions.ask(&o, &t, open_params(&t, load)?, Weights::of(m), TRAINED)?;
+    let half = (n, Some(start + time / 2));
+    let theirs = questions.ask(&o, &t, held, Weights::Bf16, "the file", half)?;
+    let whole = (theirs.len(), Some(start + time));
+    let params = open_params(&t, load)?;
+    let ours = questions.ask(&o, &t, params, Weights::of(m), TRAINED, whole)?;
+    let done = ours.len();
     let name = |p: &Path| p.display().to_string();
     let mut text = report::exported(
-        &questions.rights(),
-        [&ours, &theirs],
+        &questions.rights()[..done],
+        [&ours, &theirs[..done]],
         &name(asked),
         &name(gguf),
     );
     let test = files.test.as_ref();
     if test.is_none_or(|test| frugl_train::same_file(test, &files.train)) {
         text += "\nThe model learned from these questions, so new ones are harder";
+    }
+    if done < n {
+        text += &format!("\nThe time was up before the other {} questions", n - done);
     }
     if left > 0 {
         text += &format!(

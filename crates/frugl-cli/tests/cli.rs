@@ -5464,6 +5464,43 @@ fn export_writes_a_model_for_ollama() {
         ),
         "{out}"
     );
+    // When the time is up it counts the replies that are there.
+    std::fs::write(&val, PING_CHATS.repeat(20)).unwrap();
+    let many = |name: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.current_dir(&dir);
+        c.args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"]);
+        c.args(["-o", name]);
+        c
+    };
+    let mut run = many("u.gguf");
+    let run = run.env("FRUGL_ASK_SECONDS", "0").output().unwrap();
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains(" of 16 questions of val.jsonl right"), "{out}");
+    let rest = "\nThe time was up before the other 24 questions\n";
+    assert!(run.status.success() && out.contains(rest), "{out}");
+    // Ctrl-C leaves out only the score.
+    #[cfg(unix)]
+    {
+        use std::io::BufRead;
+        let mut run = many("v.gguf");
+        // The models that write replies are not in the cache yet.
+        run.env("XDG_CACHE_HOME", dir.join("empty"));
+        run.stdout(std::process::Stdio::piped());
+        run.stderr(std::process::Stdio::piped());
+        let mut run = run.spawn().unwrap();
+        let err = std::io::BufReader::new(run.stderr.take().unwrap());
+        let mut lines = err.lines().map(Result::unwrap);
+        assert!(lines.any(|l| l.starts_with("asking the trained model")));
+        let pid = run.id().to_string();
+        let kill = Command::new("kill").args(["-INT", &pid]).status();
+        assert!(kill.unwrap().success());
+        let run = run.wait_with_output().unwrap();
+        let out = String::from_utf8(run.stdout).unwrap();
+        assert!(run.status.success(), "{:?} {out}", run.status);
+        assert!(out.ends_with(" -f v.Modelfile\n"), "{out}");
+        assert!(dir.join("v.gguf").exists());
+    }
     // Without questions the file is there and has no score.
     std::fs::remove_file(&val).unwrap();
     let run = export(&["-o", "t.gguf"]);
@@ -5810,6 +5847,11 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
         fake_program(&dir.join("bin"), "llama-server", "exit 1");
         let bin = path_with(&dir.join("bin"));
         left_out(&export(Some(&bin), &["--gguf", "--check", &prompts]));
+        // The check comes before the score, which takes longer.
+        let run = export(Some(&bin), &["--ollama", "--check", &prompts]);
+        let note = String::from_utf8_lossy(&run.stderr);
+        assert!(note.contains("checking 2 replies"), "{note}");
+        assert!(!note.contains("asking the trained model"), "{note}");
     }
     if !has_llama_cpp() {
         std::fs::remove_dir_all(&dir).unwrap();
