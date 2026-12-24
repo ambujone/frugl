@@ -242,6 +242,9 @@ def main():
             shape = f"--batch {batch} --context {context}"
             if not os.path.exists(program):
                 sh(f"target/release/frugl new Qwen/Qwen3-{model} -o {program} --lora 16 {shape}")
+            # What others hold on the GPU is missing for the step.
+            sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
+            sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
             stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
