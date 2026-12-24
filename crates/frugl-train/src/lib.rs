@@ -50,6 +50,7 @@ mod reward;
 mod rows;
 pub mod safetensors;
 mod sample;
+mod save;
 mod schema;
 mod short;
 mod sys;
@@ -689,6 +690,8 @@ pub struct RunOptions<'a> {
     pub eval_first: bool,
     /// End the run after the step in which this becomes true, as if `steps`
     /// had been the number of that step. Every run takes at least one step.
+    /// A run also ends when a param that trains is NaN or infinite, which
+    /// [`Trainer::is_broken`] tells.
     pub stop: Option<&'a AtomicBool>,
 }
 
@@ -1303,7 +1306,7 @@ impl Trainer {
                 sample,
                 grpo: None,
             });
-            if o.stopped() {
+            if o.stopped() || save::is_broken_after(engine, k - done, loss) {
                 break;
             }
         }
@@ -2157,6 +2160,8 @@ trait Engine {
     fn step_all(&mut self, _k: u64, _batches: &[Inputs]) -> Result<f64, (usize, String)> {
         Err((0, "internal error: the engine trains on one device".into()))
     }
+    /// Whether a param that trains is NaN or infinite.
+    fn is_broken(&mut self) -> bool;
 }
 
 /// A training run in the interpreter that advances one step at a time.
@@ -2239,6 +2244,10 @@ struct Interp<'a, F> {
 }
 
 impl<F: Float> Engine for Interp<'_, F> {
+    fn is_broken(&mut self) -> bool {
+        self.t.is_broken(self.env)
+    }
+
     fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String> {
         let env = &mut *self.env;
         let tokens = match batch {

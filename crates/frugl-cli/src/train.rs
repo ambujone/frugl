@@ -859,6 +859,14 @@ fn train_with(
             None => e,
         })
     };
+    // However a run ends, its params are looked at before they are saved.
+    let check = |broken: bool, steps: usize| match broken {
+        true => Err(broken_error(
+            done + steps as u64,
+            save.as_ref().map(|s| s.path),
+        )),
+        false => Ok(()),
+    };
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
@@ -869,6 +877,7 @@ fn train_with(
                 (_, Some(ck)) => t.resume_from(c, ck, o, log)?,
                 _ => t.train_c(c, o, log)?,
             };
+            check(run.is_broken(), run.times.len())?;
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
                 saved(save.native(&mut run, last), &run.failed)?;
@@ -881,6 +890,7 @@ fn train_with(
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
+            check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 let ck = t.checkpoint(run.env.clone(), last)?;
@@ -894,6 +904,7 @@ fn train_with(
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
+            check(t.is_broken(&run.env), run.times.len())?;
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 let ck = t.checkpoint(run.env.clone(), last)?;
@@ -985,6 +996,19 @@ fn speed_lines(
         ));
     }
     lines
+}
+
+/// The error of a run whose params broke by step `step` and that would have
+/// saved to `save`.
+fn broken_error(step: u64, save: Option<&Path>) -> String {
+    let kept = save.map_or(String::new(), |p| match p.exists() {
+        true => format!(" {} still has the model from before.", p.display()),
+        false => format!(" Nothing was saved to {}.", p.display()),
+    });
+    format!(
+        "the params are NaN or infinite after step {step} and no later step can repair \
+         them.{kept} Try a smaller lr, and look for a log or a division that can get a 0"
+    )
 }
 
 /// How far apart two rewards must be to count as different, so that one
