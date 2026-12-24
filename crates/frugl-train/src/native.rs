@@ -722,19 +722,13 @@ impl Trainer {
 
     /// The pinned host memory where CUDA devices add up the sums of the
     /// gradients of a step: one copy of the sums for each device, none on
-    /// one device. The devices take no memory for it.
+    /// one device or more than 8. The devices take no memory for it.
     pub fn exchange_bytes(&self, device: Device) -> u64 {
-        match (self.devices, device) {
-            (1, _) | (_, Device::Cpu | Device::Metal) => 0,
-            (n, Device::Cuda | Device::CudaEmulated) => {
-                let sums = self
-                    .step
-                    .states
-                    .iter()
-                    .filter(|s| frugl_autodiff::is_sum(s));
-                n as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
-            }
+        if !exchanges(self.devices, device) {
+            return 0;
         }
+        let sums = (self.step.states.iter()).filter(|s| frugl_autodiff::is_sum(s));
+        self.devices as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
     }
 
     /// Generates the C step for this program and compiles it, or loads it
@@ -925,8 +919,7 @@ impl Trainer {
             })
             .map(|(i, _)| i)
             .collect::<Vec<usize>>();
-        // A CUDA step adds up the sums on the devices.
-        let exchange = copies > 0 && matches!(device, Device::Cuda | Device::CudaEmulated);
+        let exchange = exchanges(self.devices, device);
         let sends = if exchange { sums.clone() } else { Vec::new() };
         let (mut lib, cached, gemm) =
             load(opts, device, f16_matmuls, copies, &sends, models, compiling)?;
@@ -2271,6 +2264,14 @@ fn failure(e: c_int) -> Result<(), String> {
         4 => Err(PEER_FAILED.into()),
         e => Err(format!("the C step failed with error {e}")),
     }
+}
+
+/// Whether `devices` devices of `device` add up the sums of the gradients
+/// themselves, and not the host: CUDA ones, up to `FRUGL_CUDA_DEVICES` of
+/// `frugl_cuda.h`.
+fn exchanges(devices: usize, device: Device) -> bool {
+    let cuda = matches!(device, Device::Cuda | Device::CudaEmulated);
+    cuda && (2..=8).contains(&devices)
 }
 
 /// The error of a step that stopped since one on another GPU failed.

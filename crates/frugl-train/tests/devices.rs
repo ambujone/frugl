@@ -345,6 +345,18 @@ fn cuda_streams_in_random_orders_train_as_one() {
     as_one("orders, lora", lora, 2, Device::CudaEmulated, &o);
 }
 
+/// The emulated CUDA step trains on 9 devices as on one, more than the 8
+/// that add up the sums themselves, so the host adds them.
+#[test]
+fn nine_cuda_devices_train_as_one() {
+    if !cc() || on_gpu() {
+        return;
+    }
+    let o = RunOptions::new(3, 2);
+    let t = || trainer("accumulate 2;", &[]);
+    as_one("9 devices", t, 9, Device::CudaEmulated, &o);
+}
+
 /// What a device runs for its batch has the GEMMs of the step on one
 /// device, in the same order and with the same shapes, so cuBLAS gives
 /// the same bits. Before, the key and value layers of SmolLM2 were one GEMM
