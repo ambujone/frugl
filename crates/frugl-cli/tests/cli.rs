@@ -673,11 +673,16 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
     assert_eq!(notes, "");
     let [text, notes] = plan(int8, "700KiB");
     assert!(text.contains("GPU 1, layer 1: "), "{text}");
-    assert_eq!(notes, NO_INT8);
+    assert!(notes.starts_with(NO_INT8), "{notes}");
+    // This one stores activations in bf16.
+    assert!(
+        notes.contains("the last digits of the losses can"),
+        "{notes}"
+    );
     let [text, notes] = plan("store bf16 for optimizer;", "700KiB");
     let ignored = "`store bf16 for optimizer` is not supported yet, so it is ignored\n";
     assert!(text.starts_with(ignored), "{text}");
-    assert_eq!(notes, "");
+    assert!(!notes.contains("int8"), "{notes}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -305,12 +305,18 @@ pub fn on_two(
              optimizer` is ignored"
         );
     }
+    if t.split_rounds() {
+        eprintln!("{ROUNDS}");
+    }
     Ok(OnTwo::Split { t, fits, why })
 }
 
 const SPLIT: &str = "the step does not fit on one GPU, so its layers are split over two";
 const COPIES: &str = "the step does not fit on one GPU with all its weights, so each GPU trains a \
                       copy of it with weights in host memory";
+
+const ROUNDS: &str = "note: this split rounds some sums otherwise than one GPU does, so the last \
+                      digits of the losses can differ from those of one GPU";
 
 /// The bytes that two copies of `copy` hold in the memory of the computer:
 /// all params and states of each.

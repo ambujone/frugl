@@ -8,13 +8,13 @@
 //! step calls [`Wire::pass`] where a value crosses: the thread that gives a
 //! value leaves a copy and the one that takes it waits for it. No value
 //! differs from that of one card, so neither does the run or its checkpoint,
-//! unless values are stored in bf16 or matmuls read f16: which values those
-//! are depends on the plan of each card.
+//! unless [`Trainer::split_rounds`] says so.
 
 use super::*;
 use frugl_autodiff::{Cards, Held, cut, split_params};
 use frugl_ir::{NodeId, Op};
 use frugl_plan::{Allow, Fit, FitError, Planner};
+use frugl_sched::KernelBody;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Condvar, MutexGuard};
@@ -26,6 +26,8 @@ pub struct Split {
     /// The step of each card, as it was planned.
     steps: [Graph; 2],
     held: [Vec<Held>; 2],
+    /// See [`Trainer::split_rounds`].
+    rounds: bool,
 }
 
 /// What the second card of a split runs, and where the params and states of
@@ -57,6 +59,14 @@ impl Trainer {
         self.split.as_ref().map(|s| s.at)
     }
 
+    /// Whether a split rounds otherwise than one card, so that the last digits
+    /// of its losses can differ. Which values are stored in bf16 or f16 depends
+    /// on the plan of each card, and so does which matmuls add to the result of
+    /// another one.
+    pub fn split_rounds(&self) -> bool {
+        self.split.as_ref().is_some_and(|s| s.rounds)
+    }
+
     /// The layers of the step.
     pub fn layers(&self) -> u16 {
         let layers = self.step.nodes.iter().filter_map(|n| n.origin.layer);
@@ -65,8 +75,8 @@ impl Trainer {
 
     /// Splits the step by layers over two cards with `budget` bytes on each,
     /// for a run that writes no text. Call it in place of
-    /// [`Trainer::fit_for`]. The run has the bits of one card, except as the
-    /// module says.
+    /// [`Trainer::fit_for`]. The run has the bits of one card, unless
+    /// [`Trainer::split_rounds`] says so.
     pub fn split_for(&mut self, budget: Option<u64>, target: Target) -> Result<[Fit; 2], String> {
         self.write_no_text();
         let layers = self.layers();
@@ -158,9 +168,19 @@ impl Trainer {
             (None, None) => "internal error: no layer to cut at".into(),
         };
         let (at, fits, held) = best.ok_or_else(why)?;
+        let rounds = target.cuda()
+            && (self.f16_matmuls
+                || fits.iter().any(|f| f.lowered.is_some())
+                || matmuls(&[&self.step], target)?
+                    != matmuls(&cut(&self.step, at, None)?.graphs.each_ref(), target)?);
         self.fitted = Some(target);
         let steps = [0, 1].map(|card| fits[card].graph.clone());
-        self.split = Some(Split { at, steps, held });
+        self.split = Some(Split {
+            at,
+            steps,
+            held,
+            rounds,
+        });
         Ok(fits)
     }
 
@@ -327,6 +347,23 @@ pub fn layers_on(card: usize, at: u16, layers: u16) -> String {
         true => format!("layer {first}"),
         false => format!("layers {first} to {last}"),
     }
+}
+
+/// What decides how each matmul of `steps` rounds, in an order of its own.
+fn matmuls(steps: &[&Graph], target: Target) -> Result<Vec<String>, String> {
+    let mut all = Vec::new();
+    for g in steps {
+        let (p, ..) = frugl_plan::prepare(g, target).map_err(|e| e.to_string())?;
+        for k in &p.kernels {
+            if let KernelBody::Gemm(m) = &k.body {
+                let size = (m.batch, m.m, m.n, m.k);
+                let reads = (m.a.dtype, m.b.dtype, m.factors.is_some());
+                all.push(format!("{} {size:?} {reads:?} {}", k.label, m.beta));
+            }
+        }
+    }
+    all.sort_unstable();
+    Ok(all)
 }
 
 /// Fails unless the steps `p` of two cards give each other every value that

@@ -5208,7 +5208,9 @@ to 47, with what CUDA keeps for itself. A split trains to the bit as one GPU
 does, with the same losses and the same checkpoint, which loads on one GPU or
 on two. The losses can differ in their last digits with
 `allow store bf16 for activations` or `--matmul f16`, since a split may store
-other values in fewer bits than one GPU does. A split ignores
+other values in fewer bits than one GPU does. The same can happen if layers on
+both GPUs train one matrix or multiply a value that no norm comes before.
+`frugl plan` and `frugl train` print a note then. A split ignores
 `allow store int8 for optimizer` and says so. The model needs a loop over its
 layers, `for l in 0..L`. Write text from the checkpoint with `frugl sample`
 after the run.
