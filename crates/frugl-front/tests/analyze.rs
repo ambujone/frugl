@@ -309,3 +309,92 @@ fn floor_division_is_explained() {
     let got = messages("const L = 4;\nconst H = L // 2;\n");
     assert!(got[0].ends_with("write `floor(L / 2)`"), "{got:?}");
 }
+
+/// A program that is too long or too deep for the stack is an error with its
+/// place, also where nothing else bounds it.
+#[test]
+fn a_program_that_is_too_deep_to_compile() {
+    let of = |a: &str, n: usize, b: &str, k: usize, c: &str| {
+        let (a, b, c) = (a.repeat(n), b.repeat(k), c.repeat(n));
+        format!("fn f(x: f32[2]) -> f32[2] {{ var y = x;\n{a}y = x{b};{c}\nreturn y; }}\n")
+    };
+    let inner = |a: &str, n: usize, k: usize| {
+        let (a, b, c) = (a.repeat(n), " * 1.0".repeat(k), ")".repeat(n));
+        format!("fn f(x: f32[2]) -> f32[2] {{\nreturn {a}x{b}{c}; }}\n")
+    };
+    let when = |a: &str, n: usize, b: &str| {
+        let (a, b) = (a.repeat(n), b.repeat(n));
+        format!(
+            "fn f(x: f32[2]) -> f32[2] {{ var y = x;\nif {a}1 == 1{b} {{ y = x; }}\nreturn y; }}\n"
+        )
+    };
+    let chain = |n: usize| {
+        let ifs = "if 1 == 2 {} else ".repeat(n);
+        format!("fn f(x: f32[2]) -> f32[2] {{ var y = x;\n{ifs}{{ y = x; }}\nreturn y; }}\n")
+    };
+    // Each function repeats its line `n` times and calls the one before.
+    let calls = |fns: usize, n: usize| {
+        let mut src = "fn f0(x: f32[2]) -> f32[2] { return x; }\n".to_string();
+        for k in 1..=fns {
+            let (last, rest) = (k - 1, " * 1.0".repeat(n));
+            src += &format!("fn f{k}(x: f32[2]) -> f32[2] {{ return f{last}(x){rest}; }}\n");
+        }
+        src
+    };
+    let wide = format!(
+        "fn f(x: f32[2]) -> f32[80000] {{ return concat({}axis = 0); }}\n",
+        "x, ".repeat(40_000)
+    );
+    let params = format!(
+        "fn f(a: f32[2]{}) -> f32[2] {{ return a; }}\n",
+        (0..12_000)
+            .map(|i| format!(", x{i}: f32[2, 3, 4, 5]"))
+            .collect::<String>()
+    );
+    let deep =
+        "this is more than 21000 levels deep, give the inner part a name with `let` or `const`";
+    let total = "this is too deep together with the functions that it calls, compute a part with \
+                 `let` before";
+    let long = "this is too long, split it into shorter lines with `let`";
+    let cases = [
+        // As deep as it may be.
+        (of("for l in 0..1 {", 20_900, "", 0, "}"), None),
+        (inner("tanh(", 20_900, 0), None),
+        (of("if 1 == 1 {", 20_900, "", 0, "}"), None),
+        (chain(9_900), None),
+        (when("not ", 20_900, ""), None),
+        (when("", 14_000, " and 1 == 1"), None),
+        (inner("(1.0 + ", 2990, 20_000), None),
+        (inner("-(", 10_400, 0), None),
+        (calls(3, 9_000), None),
+        (wide, None),
+        (params, None),
+        (of("", 0, ".tanh()", 30_900, ""), None),
+        (
+            inner("(x + ", 2900, 0).replace("x))", &format!("x{}))", ".tanh()".repeat(20_000))),
+            None,
+        ),
+        (of("", 0, " as f32", 45_000, ""), Some(total)),
+        (calls(3, 29_000), Some(total)),
+        (inner("", 0, 30_900), None),
+        (of("for l in 0..1 {", 100_000, "", 0, "}"), Some(deep)),
+        (inner("tanh(", 100_000, 0), Some(deep)),
+        (of("if 1 == 1 {", 100_000, "", 0, "}"), Some(deep)),
+        (chain(100_000), Some(long)),
+        (when("not ", 50_000, ""), Some(deep)),
+        (inner("-", 100_000, 0), Some(deep)),
+        (inner("x ** ", 100_000, 0), Some(deep)),
+        (inner("", 0, 100_000), Some(long)),
+        (of("", 0, ".T", 100_000, ""), Some(long)),
+    ];
+    for (k, (src, want)) in cases.into_iter().enumerate() {
+        let work = move || {
+            let got = frugl_front::compile(&src)
+                .err()
+                .map(|e| e[0].message.clone());
+            assert_eq!(got.as_deref(), want, "{k}");
+        };
+        let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
+        thread.spawn(work).unwrap().join().unwrap();
+    }
+}

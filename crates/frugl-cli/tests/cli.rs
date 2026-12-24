@@ -61,11 +61,22 @@ fn long_and_nested_expressions_check() {
             "nested",
             format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000)),
         ),
+        (
+            "deep",
+            format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)),
+        ),
     ] {
         let path = dir.join(format!("{name}.frugl"));
-        std::fs::write(&path, format!("const A = {value};\n")).unwrap();
+        std::fs::write(&path, format!("const A =\n{value};\n")).unwrap();
         let out = frugl(&["check", path.to_str().unwrap()]);
-        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(out.status.success(), name != "deep", "{name}: {out:?}");
+        if name == "deep" {
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                err.contains("deep.frugl:2:21001: error: this is more than 21000 levels deep"),
+                "{err}"
+            );
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
