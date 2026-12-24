@@ -319,3 +319,28 @@ fn weights_in_host_memory_train_on_several_devices() {
     assert_eq!(one.1.env.states, several.1.env.states);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The emulated CUDA step adds up the sums of the devices in a random order
+/// that their streams and events allow, another one in each of 200 steps,
+/// and trains as on one device for five models: 2 batches on 2 devices, 4
+/// on 2, 3 and 4 with dropout, clipping and a weighed loss, and LoRA.
+#[test]
+fn cuda_streams_in_random_orders_train_as_one() {
+    if !cc() || on_gpu() {
+        return;
+    }
+    let o = RunOptions::new(200, 3);
+    let all = || {
+        trainer(
+            "accumulate 4; clip_grad_norm 1.0;",
+            &[(LOSS, WEIGHED), DROPOUT],
+        )
+    };
+    let plain = || trainer("accumulate 2;", &[]);
+    let lora = || lora("accumulate 2;");
+    as_one("orders, accumulate 2", plain, 2, Device::CudaEmulated, &o);
+    for n in [2, 3, 4] {
+        as_one("orders, accumulate 4", all, n, Device::CudaEmulated, &o);
+    }
+    as_one("orders, lora", lora, 2, Device::CudaEmulated, &o);
+}
