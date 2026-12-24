@@ -2,10 +2,13 @@
 //! transformers share.
 
 use super::common::{numbers, tensors, value};
-use super::tools::largest;
+use super::tools::{have_cc, largest};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_ir::DType;
 use frugl_train::json::Json;
-use frugl_train::{Batch, RunOptions, Saved, SavedData, Trainer};
+use frugl_train::{
+    Batch, COptions, Device, Feed, Logits, RunOptions, Saved, SavedData, Trainer, Weights,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -60,6 +63,76 @@ pub fn steps_give_the_forward_logits<F: Float>(t: &Trainer, params: &[Saved]) {
             "token {i}"
         );
     }
+}
+
+/// A prompt read in chunks of 5 tokens, which the last ones do not fill, and
+/// near the end of the context a token at a time, gives the logits of the
+/// whole text of 12 tokens, also after a part of it that the states hold.
+/// With the portable GEMM a token at a time gives them bit for bit, in the
+/// interpreter and in the compiled model on `device`.
+pub fn chunks_give_the_forward_logits(
+    m: &frugl_front::Module,
+    t: &mut Trainer,
+    params: Vec<Saved>,
+    device: Device,
+) {
+    t.set_kv(m, 5, DType::F32).unwrap();
+    assert_eq!(t.kv.as_ref().unwrap().chunk, 5);
+    let idx: Vec<u32> = (0..12).map(|i| (i * 7 + 3) % 64).collect();
+    let batch = Batch {
+        idx: idx.iter().chain(&idx).map(|&k| k as f64).collect(),
+        tgt: vec![0.0; 24],
+        mask: None,
+        adv: None,
+    };
+    let start = || RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f64>(start()).unwrap();
+    let want = t.forward(&env, &batch).unwrap().1;
+    // How many tokens each call leaves the states with. The first call of
+    // a row starts again from nothing.
+    let reads: [&[usize]; 5] = [&[12], &[1], &[3, 4, 10], &[5, 12], &[2, 11, 12]];
+    let check = |how: &str, m: &mut Logits, most: f64| {
+        let mut worst = 0.0f64;
+        for ends in reads {
+            let mut from = 0;
+            for &n in ends {
+                let got = m.logits(Feed::Window(&idx[..n], from)).unwrap();
+                worst = worst.max(largest_diff(got, &want[(n - 1) * 64..n * 64]));
+                from = n;
+            }
+        }
+        println!("{how}: largest difference of a logit: {worst:.2e}");
+        assert!(worst < most, "{how}: {worst:e}");
+    };
+    t.with_env(&env, |m, _| {
+        check("f64", m, 1e-10);
+        Ok(())
+    })
+    .unwrap();
+    if !have_cc() {
+        eprintln!("the compiled model is skipped, no `cc` found");
+        return;
+    }
+    let env = t.start_env::<f32>(start()).unwrap();
+    let f32s = t.forward(&env, &batch).unwrap().1;
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let sampler = t.build_sampler(&opts, device, Weights::F32, || {}).unwrap();
+    t.with_sampler(&sampler, params, 0, |m, _| {
+        check("compiled", m, 1e-3);
+        for p in 0..12 {
+            let got = m.logits(Feed::Next(idx[p], p)).unwrap();
+            let want = f32s[p * 64..][..64].iter().map(|&x| f64::from(x));
+            assert_eq!(largest_diff(want, &got), 0.0, "compiled, token {p}");
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The largest difference of two lists of numbers.
