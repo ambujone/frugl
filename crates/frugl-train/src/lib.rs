@@ -1189,27 +1189,20 @@ impl Trainer {
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let error = |e: SchedError| frugl_plan::FitError::Schedule(e.0);
         let outside = &self.outside(target).map_err(error)?;
-        let planner = |least: u64| {
-            Planner::new(Cow::Borrowed(step), target).counting(move |p| outside(p).max(least))
-        };
+        let mut planner = Planner::new(Cow::Borrowed(step), target).counting(outside);
         // Steps for short rows run in the memory of this step. With only that
         // of a piece outside the arena, they would run in pieces too, which
         // is slower. So a step that may get them leaves room for whole
         // logits if it fits so with every weight on the GPU, as a copy of
         // weights in each step is slower than pieces.
-        let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
-        let roomy = match short {
-            true => {
-                let whole = outside(&schedule_for(step, target).map_err(error)?);
-                let fit = planner(whole).fit_as_allowed(budget, self.allow).ok();
-                fit.filter(|f| f.hosted.is_none())
+        if target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK) {
+            planner.leave(outside(&schedule_for(step, target).map_err(error)?));
+            if let Ok(Some(fit)) = planner.first(budget, self.allow) {
+                return Ok(fit);
             }
-            false => None,
-        };
-        let fit = match roomy {
-            Some(fit) => return Ok(fit),
-            None => planner(0).fit(budget, self.allow)?,
-        };
+            planner.leave(0);
+        }
+        let fit = planner.fit(budget, self.allow)?;
         let Some(budget) = budget.filter(|_| fit.hosted.is_some()) else {
             return Ok(fit);
         };
@@ -1225,7 +1218,7 @@ impl Trainer {
                 return Ok(more);
             }
             let room = more.total_bytes().saturating_sub(over);
-            match planner(0).fit_as_allowed(Some(room), self.allow) {
+            match planner.fit_as_allowed(Some(room), self.allow) {
                 Ok(next) => more = next,
                 Err(_) => break,
             }

@@ -120,15 +120,14 @@ impl Trainer {
             let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes);
             let fitted = Planner::new(Cow::Owned(step), fit.target)
                 .counting(more)
-                .fit_as_allowed(Some(arena + freed), allow);
+                .first(Some(arena + freed), allow);
             let fits = |f: &Fit| {
-                f.hosted.is_none()
-                    && prepare_waiting(&f.graph, f.target, waiting).is_ok_and(|(.., plan)| {
-                        let l = &plan.layout;
-                        l.persistent_bytes + l.transient_bytes <= arena
-                    })
+                prepare_waiting(&f.graph, f.target, waiting).is_ok_and(|(.., plan)| {
+                    let l = &plan.layout;
+                    l.persistent_bytes + l.transient_bytes <= arena
+                })
             };
-            Ok(fitted.ok().filter(|f| same(&f.graph) && fits(f)))
+            Ok((fitted.ok().flatten()).filter(|f| same(&f.graph) && fits(f)))
         };
         let (mut lengths, mut short) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(rows, t) {
