@@ -64,7 +64,7 @@ pub use chat::{
 };
 use checkpoint::Start;
 pub use checkpoint::{
-    Checkpoint, Params, Piece, Resume, Saved, SavedData, reads_tokens, saved_step,
+    Checkpoint, Gguf, Params, Piece, Resume, Saved, SavedData, reads_tokens, saved_step,
 };
 pub use columns::Columns;
 pub use data::{

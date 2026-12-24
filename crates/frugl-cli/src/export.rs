@@ -159,7 +159,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let modelfile = modelfile.transpose()?;
         let check = check.map(|file| check::Check::new(file, &model, &t));
         let check = check.transpose()?;
-        for line in t.write_gguf(&params, merge, &model, out)? {
+        for line in t.write_gguf(&params, merge, &model, out, None)?.merged {
             println!("merged {line}");
         }
         println!("wrote {}", out.display());
