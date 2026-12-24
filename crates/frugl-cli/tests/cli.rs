@@ -1615,6 +1615,61 @@ fn a_cached_step_starts_without_the_blas_probe() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A step compiles with the library whose file `cc` finds while the probe
+/// still runs. If the probe says that this library does not link, the step
+/// compiles again without it and gives the numbers of the portable GEMM. The
+/// next run knows and compiles nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_blas_library_that_does_not_link_is_left_out() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-likely-{}", std::process::id()));
+    fake_program(
+        &dir.join("bin"),
+        CC,
+        &format!(
+            r#"case "$*" in
+-print-file-name=*) echo /nowhere/lib.so; exit;;
+*-lopenblas*|*-lblis*) echo "cannot find the library" >&2; exit 1;;
+esac
+PATH="$REAL_PATH"; exec {CC} "$@""#
+        ),
+    );
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let train = |blas: Option<&str>, cache: &str| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        run.args(["train", tiny, "--steps", "3", "--sample", "9"])
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("XDG_CACHE_HOME", dir.join(cache))
+            .env_remove("FRUGL_BLAS");
+        let out = run.envs(blas.map(|b| ("FRUGL_BLAS", b))).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("GEMM: portable"), "{stdout}");
+        let compiled = String::from_utf8(out.stderr).unwrap().contains("compiling");
+        assert_eq!(compiled, stdout.contains("C step compiled"), "{stdout}");
+        // All but the lines with times and the advice to install OpenBLAS.
+        let other = |l: &&str| !l.contains(" in ") && !l.contains("OpenBLAS");
+        let lines = stdout.lines().filter(other);
+        (compiled, lines.map(String::from).collect::<Vec<_>>())
+    };
+    let (compiled, numbers) = train(None, "found");
+    assert!(compiled);
+    assert!(
+        numbers.iter().any(|l| l.starts_with("sample")),
+        "{numbers:?}"
+    );
+    assert_eq!(train(None, "found"), (false, numbers.clone()));
+    assert_eq!(train(Some("portable"), "asked"), (true, numbers));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run whose models that write text do not compile keeps what it trained
 /// and says so before the error. One that writes text between its steps
 /// fails before the first.

@@ -151,6 +151,53 @@ impl GemmLib {
             .clone()
     }
 
+    /// The CBLAS library that [`GemmLib::from_env`] most likely finds, from
+    /// the names of the files that `cc` links on Linux. It takes a few
+    /// milliseconds, so a model can compile with it while the probe runs.
+    /// Load that model only once [`GemmLib::from_env`] gives the same.
+    /// `None` if an earlier run kept another answer in `dir`: a library can
+    /// have a file and not work.
+    pub fn likely(dir: Option<&Path>) -> Option<GemmLib> {
+        if let Some(found) = FOUND.get() {
+            return found.clone().ok();
+        }
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let request = request();
+        let names = match request.as_str() {
+            "" | "auto" => CANDIDATES.to_vec(),
+            name if is_name(name) => vec![name],
+            _ => return None,
+        };
+        let name = names.into_iter().find(|name| {
+            let file = format!("lib{name}.so");
+            let out = Command::new(CC)
+                .arg(format!("-print-file-name={file}"))
+                .output();
+            // `cc` gives back the bare name of a file that it does not find.
+            out.is_ok_and(|o| {
+                let path = String::from_utf8_lossy(&o.stdout);
+                o.status.success() && path.trim() != file
+            })
+        })?;
+        let threads = match name {
+            "openblasp" | "openblas" => LibThreads::OpenBlas,
+            "blis" => LibThreads::Blis,
+            _ => return None,
+        };
+        let likely = GemmLib::Cblas(Cblas {
+            name: name.to_string(),
+            dir: None,
+            threads: Some(threads),
+        });
+        let noted = |dir| GemmLib::note(dir, &request).is_some_and(|note| note.exists());
+        match dir.filter(|dir| noted(dir)) {
+            Some(dir) => GemmLib::recall(dir, &request).filter(|kept| *kept == likely),
+            None => Some(likely),
+        }
+    }
+
     /// The CBLAS library that [`GemmLib::from_env`] found in an earlier
     /// run that called [`GemmLib::remember`] with `dir`, without the
     /// probe, which runs `cc` several times. The library may be gone since
@@ -168,8 +215,9 @@ impl GemmLib {
     }
 
     /// Keeps this answer of [`GemmLib::from_env`] in `dir` for
-    /// [`GemmLib::remembered`]. Only a CBLAS library is kept: a run that
-    /// found none probes again, so it finds one that is installed later.
+    /// [`GemmLib::remembered`] and [`GemmLib::likely`]. A run that found no
+    /// library keeps only that: the next one probes again, so it finds one
+    /// that is installed later.
     pub fn remember(&self, dir: &Path) {
         self.keep(dir, &request());
     }
@@ -208,19 +256,19 @@ impl GemmLib {
         let Some(note) = GemmLib::note(dir, request) else {
             return;
         };
-        let GemmLib::Cblas(lib) = self else {
-            let _ = std::fs::remove_file(&note);
-            return;
+        let text = match self {
+            GemmLib::Cblas(lib) => format!(
+                "{}\n{}\n{}\n",
+                lib.name,
+                lib.dir.as_deref().unwrap_or(""),
+                lib.threads.map_or("", LibThreads::name)
+            ),
+            // [`GemmLib::recall`] reads no library from this.
+            _ => "none\n".into(),
         };
-        if GemmLib::recall(dir, request).as_ref() == Some(self) {
+        if std::fs::read_to_string(&note).is_ok_and(|kept| kept == text) {
             return;
         }
-        let text = format!(
-            "{}\n{}\n{}\n",
-            lib.name,
-            lib.dir.as_deref().unwrap_or(""),
-            lib.threads.map_or("", LibThreads::name)
-        );
         // Write, then rename, so that no run reads half an answer. The
         // answer only saves time, so a failure to keep it is not an error.
         let part = note.with_extension(format!("part{}", std::process::id()));
