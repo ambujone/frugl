@@ -56,6 +56,7 @@ User-visible changes in each release. A pull request that changes what users see
 - The result line of a sealed run prints `test_loss`: the loss on the text of `--test`, or `none` without one. The options that change the rounding follow the backend.
 - A sealed run refuses a causal mask written by hand with `where`, a `causal_mask(...)` that is scaled or gets a bias after the mask, heads folded into `B * NH` and attention weights that are mixed after the softmax. The error names the line and says what to write.
 - A sealed run refuses texts that change while it runs, names every option that changes the loss and no longer gives a low loss for very large logits.
+- Generating text on a CPU takes less time, most of all with several threads. Greedy replies are the same.
 
 ## 0.5.13 (2026-12-23)
 
