@@ -600,6 +600,8 @@ pub struct Planner<'a> {
     /// See [`Planner::beside`].
     others: u64,
     others_waiting: u64,
+    /// See [`Planner::on_gpu`].
+    on_gpu: bool,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -715,6 +717,7 @@ impl<'a> Planner<'a> {
             room: 0,
             others: 0,
             others_waiting: 0,
+            on_gpu: false,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: [None, None, None, None],
             plans: Vec::new(),
@@ -750,6 +753,12 @@ impl<'a> Planner<'a> {
         self.others = others;
         self.others_waiting = waiting;
         self.made = None;
+    }
+
+    /// Keeps every weight on the GPU, so no plan lets one wait in host memory.
+    pub fn on_gpu(mut self) -> Self {
+        self.on_gpu = true;
+        self
     }
 
     /// The step or the step in pieces, and the values that every plan of it
@@ -792,7 +801,7 @@ impl<'a> Planner<'a> {
         allow: Allow,
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
-        if !self.target.cuda() {
+        if !self.target.cuda() || self.on_gpu {
             return Ok(Err(best));
         }
         let all = host::names(&best.program);
