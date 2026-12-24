@@ -502,6 +502,10 @@ fn a_test_file_that_proves_nothing_is_an_error() {
     d.write("other.txt", &format!("{val}\na song of rye.\n"));
     let err = error(&other);
     assert!(err.contains("Give a text that is new to them"), "{err}");
+    // A piece of it.
+    d.write("other.txt", &val[val.len() / 2..]);
+    let err = error(&other);
+    assert!(err.contains("Give a text that is new to them"), "{err}");
     let dir = d.0.join("research");
     assert!(error(dir.to_str().unwrap()).contains("this is not a file"));
     d.write("other.txt", "A SONG OF RYE, A SONG OF RYE");
