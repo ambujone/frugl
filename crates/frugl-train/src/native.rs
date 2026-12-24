@@ -427,6 +427,9 @@ pub struct Compiled {
     /// evaluation or sampling needs more memory than the step's transient
     /// memory, as [`Trainer::plan_rows`] plans it for sampling on rows.
     pub arena_bytes: usize,
+    /// Bytes at the end of that arena that the GPU has no copy of: the
+    /// frozen weights that wait in host memory.
+    pub host_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
@@ -735,8 +738,10 @@ impl Trainer {
             ));
         }
         // The same function made the program that `fit_for` sized.
-        let prepare = |g, target| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
-        let (step, _, step_plan) = prepare(&self.step, target)?;
+        let prepare = |g, target| {
+            frugl_plan::prepare_waiting(g, target, &self.waiting).map_err(|e| e.to_string())
+        };
+        let (step, _, mut step_plan) = prepare(&self.step, target)?;
         let program = |g| prepare(g, device.target());
         let (mut fwd, _, mut fwd_plan) = program(&self.fwd)?;
         // Evaluation runs in the arena of the step. If that computes the
@@ -774,7 +779,7 @@ impl Trainer {
                 Some(frugl_autodiff::update_of_sums(&self.step)?)
             }
         };
-        let update = (update.as_ref())
+        let mut update = (update.as_ref())
             .map(|g| {
                 let (p, _, mut plan) = prepare(g, target)?;
                 share(&step, &step_plan.layout, &p, &mut plan.layout)?;
@@ -790,8 +795,27 @@ impl Trainer {
             share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
             same_cache(pre, &pre_plan.layout, next, &next_plan.layout)?;
         }
-        let rows = (rows.map(|r| self.row_programs(&step, &step_plan.layout, r, device.target())))
-            .transpose()?;
+        let mut rows = (rows
+            .map(|r| self.row_programs(&step, &step_plan.layout, r, device.target())))
+        .transpose()?;
+        // Weights that wait in host memory lie after what any model has on
+        // the GPU, at one place for all.
+        let mut step_end = 0;
+        if !step.host.is_empty() {
+            let mut all = vec![(&step, &mut step_plan), (&fwd, &mut fwd_plan)];
+            all.extend((short.iter_mut().chain(&mut update)).map(|(p, plan)| (&*p, plan)));
+            all.extend(kv.iter_mut().flatten().map(|(p, _, plan)| (&*p, plan)));
+            all.extend((rows.iter_mut()).flat_map(|r| r.1.iter_mut().map(|(p, l)| (&*p, l))));
+            let ends = all.iter().map(|(p, plan)| {
+                frugl_codegen_c::arena_bytes(p, &plan.layout) - plan.layout.host_bytes
+            });
+            let ends: Vec<u64> = ends.collect();
+            step_end = ends[0];
+            let at = ends.into_iter().max().unwrap_or(0);
+            for (_, plan) in all {
+                plan.layout.host_at = at;
+            }
+        }
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
@@ -816,9 +840,13 @@ impl Trainer {
         // SAFETY: the generated header declares this type and the function only
         // returns a constant.
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
-        let step_arena_bytes = bytes(STEP)?;
+        let host_bytes = step_plan.layout.host_bytes as usize;
+        let step_arena_bytes = match host_bytes {
+            0 => bytes(STEP)?,
+            _ => step_end as usize,
+        };
         // The other devices run only the steps and the update.
-        let mut device_bytes = step_arena_bytes;
+        let mut device_bytes = bytes(STEP)?;
         for (p, plan) in short.iter().chain(&update) {
             let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
             device_bytes = device_bytes.max(bytes as usize);
@@ -865,6 +893,7 @@ impl Trainer {
             rows: rows.map(|(kv, [(a, _), (b, _)])| (kv, [a, b])),
             step_arena_bytes,
             arena_bytes,
+            host_bytes,
             cached,
             gemm,
             device,
@@ -910,8 +939,12 @@ impl Trainer {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
+        let waiting: Vec<String> = (step.host.iter())
+            .map(|&b| step.buffer(b).name.clone())
+            .collect();
         let program = |g| {
-            let (p, _, mut plan) = frugl_plan::prepare(g, target).map_err(|e| e.to_string())?;
+            let (p, _, mut plan) =
+                frugl_plan::prepare_waiting(g, target, &waiting).map_err(|e| e.to_string())?;
             share(step, at, &p, &mut plan.layout)?;
             Ok::<_, String>((p, plan))
         };

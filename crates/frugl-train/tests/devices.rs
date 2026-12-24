@@ -11,7 +11,9 @@
 mod tools;
 
 use frugl_plan::{Allow, FitError};
-use frugl_train::{COptions, Checkpoint, Device, Log, Run, RunOptions, Trainer, Weights};
+use frugl_train::{
+    COptions, Checkpoint, Device, Keep, Log, Run, RunOptions, Saves, Trainer, Weights,
+};
 use std::path::Path;
 use tools::have_cc;
 
@@ -247,4 +249,72 @@ fn cuda_on_several_devices_trains_as_on_one() {
     }
     as_one("cuda", t, 2, device, &o);
     as_one("cuda lora", || lora("accumulate 2;"), 2, device, &o);
+}
+
+/// Frozen weights that wait in host memory wait there for each device, also
+/// for its update. The run gives the bits of one device with every weight in
+/// its memory. A run that goes on with one device from a save on the way ends
+/// as the run of two.
+#[test]
+fn weights_in_host_memory_train_on_several_devices() {
+    if !cc() {
+        return;
+    }
+    let device = if on_gpu() {
+        Device::Cuda
+    } else {
+        Device::CudaEmulated
+    };
+    if on_gpu() && on(lora("accumulate 2;"), 2).check_devices(device).is_err() {
+        eprintln!("skipped, there is one GPU");
+        return;
+    }
+    let least = match lora("accumulate 2;").fit_for(Some(1), device.target()) {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    };
+    let fitted = |devices: usize| {
+        let mut t = on(lora("accumulate 2;"), devices);
+        let fit = t.fit_for(Some(least), device.target()).unwrap();
+        assert!(fit.hosted.is_some());
+        (t, fit)
+    };
+    let (two, fit) = fitted(2);
+    let mut on_gpu = lora("accumulate 2;");
+    on_gpu.step = fit.graph.clone();
+    let c = two.build_native(&portable(), device, || {}).unwrap();
+    assert!(c.host_bytes > 0 && c.device_bytes > c.host_bytes);
+
+    let dir = frugl_codegen_c::new_temp_dir("waiting").unwrap();
+    let path = dir.join("run.ckpt");
+    // The first save on the way, which comes after the first step.
+    let first = std::cell::OnceCell::new();
+    let keep = Keep {
+        path: &path,
+        saves: &Saves::All,
+        every: std::time::Duration::ZERO,
+        before: &|| Ok(()),
+        told: &|step, saved| {
+            saved.unwrap();
+            first.get_or_init(|| (step, Checkpoint::read(&path).unwrap()));
+        },
+    };
+    let o = RunOptions::new(4, 2);
+    let saving = RunOptions {
+        keep: Some(keep),
+        ..o.clone()
+    };
+    let several = train(&two, device, &saving);
+    same("host memory", &train(&on_gpu, device, &o), &several);
+    let (step, saved) = first.into_inner().unwrap();
+    assert_eq!(step, 1);
+    let rest = RunOptions {
+        resume: Some(saved),
+        ..RunOptions::new(3, 2)
+    };
+    let one = train(&fitted(1).0, device, &rest);
+    assert_eq!(one.0[..], several.0[1..]);
+    assert_eq!(one.1.env.params, several.1.env.params);
+    assert_eq!(one.1.env.states, several.1.env.states);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
