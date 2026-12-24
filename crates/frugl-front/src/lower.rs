@@ -1270,7 +1270,7 @@ impl<'a> Lowerer<'a> {
                     let down = a % b != 0 && (a < 0) != (b < 0);
                     return Ok(Val::Num(Num::Int(q - down as i64)));
                 }
-                _ => self.expr(x)?,
+                (l, r) => self.binary(BinOp::Div, (l, a.span), (r, b.span), x.span)?,
             },
             _ => self.expr(x)?,
         };

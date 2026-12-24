@@ -268,6 +268,9 @@ fn floor_rounds_a_division_down() {
     ] {
         assert_eq!(value(&format!("{e} + 10")) as i64 - 10, want, "{e}");
     }
+    // Each side is read once, or 40 of them in each other never end.
+    let nested = format!("{}40.0{}", "floor(".repeat(40), " / 1.0)".repeat(40));
+    assert_eq!(value(&nested), 40);
     // It builds what the long way of writing it builds.
     let f = |i: &str| {
         format!(
