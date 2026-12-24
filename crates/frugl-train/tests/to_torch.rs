@@ -4,7 +4,7 @@
 //! The programs are those of `examples/` and of `frugl new` for each family,
 //! with fewer channels, layers and tokens. Each runs with random params and
 //! again after a few training steps. PyTorch and the interpreter have to agree
-//! on the logits and the loss up to the rounding of f32. They have to agree on
+//! on the logits, the loss and the gradients up to the rounding of f32. They have to agree on
 //! a batch of twice the rows and fewer tokens too, for which frugl compiles the
 //! program again.
 //!
@@ -14,9 +14,10 @@
 //! `frugl-front/tests/torch.rs` compares a written file with a stored one and
 //! needs no Python.
 
+use frugl_autodiff::grad;
 use frugl_front::Module;
 use frugl_interp::{Env, Rng, Tensor, eval_graph, eval_nodes};
-use frugl_ir::{Graph, Leaf};
+use frugl_ir::{Graph, Leaf, NodeId};
 use frugl_train::safetensors::{Out, write};
 use frugl_train::{
     Lora, NewOptions, Tune, Weights, build_step, hf_image_program, hf_program, step_options,
@@ -195,9 +196,22 @@ fn case(dir: &Path, name: &str, src: &str) -> Vec<PathBuf> {
     // Without a seed the interpreter drops as in training, so a program with
     // dropout gets a graph without.
     let quiet = src.replace("dropout(x, 0.5)", "x");
+    // The gradients of the params that train are further outputs of the loss.
     let graphs = |src: &str| {
+        let mut loss = compile(name, src).graph;
+        let trained: Vec<(String, Leaf)> = (0..)
+            .zip(&loss.params)
+            .filter(|(_, p)| !train.frozen.contains(&p.name))
+            .map(|(i, p)| (p.name.clone(), Leaf::Param(i)))
+            .collect();
+        let wrt: Vec<Leaf> = trained.iter().map(|t| t.1).collect();
+        let of = loss.outputs[0].node;
+        let grads = grad(&mut loss, of, &wrt).unwrap();
+        let grads: Vec<(String, NodeId)> = (trained.into_iter().zip(grads))
+            .filter_map(|((name, _), d)| Some((name, d?)))
+            .collect();
         let forward = frugl_front::compile_fn(src, "forward").unwrap().graph;
-        (compile(name, src).graph, forward)
+        (loss, grads, forward)
     };
     let other = graphs(&other_batch(&quiet));
     let others = fields(&other.0);
@@ -245,9 +259,9 @@ fn case(dir: &Path, name: &str, src: &str) -> Vec<PathBuf> {
         }
         let dir = dir.join(format!("{name}-{steps}"));
         std::fs::create_dir_all(&dir).unwrap();
-        for (file, (loss, forward), batch) in &runs {
+        for (file, (loss, grads, forward), batch) in &runs {
             // In f64, since a long sum in f32 rounds more than PyTorch does.
-            let eval = |g: &Graph, tokens: &str| {
+            let eval = |g: &Graph, tokens: &str, of: &[NodeId]| -> Vec<Tensor<f32>> {
                 let mut env = Env::<f64>::new(g, 1);
                 let wide = |t: Tensor<f32>| Tensor::from_f64(t.shape.clone(), &t.to_f64());
                 for (n, t) in &params {
@@ -263,14 +277,25 @@ fn case(dir: &Path, name: &str, src: &str) -> Vec<PathBuf> {
                     }
                 }
                 let nodes = eval_nodes(g, &env).unwrap();
-                let out = &nodes[g.outputs[0].node.0 as usize];
-                let data = out.data.iter().map(|&v| v as f32).collect();
-                Tensor::new(out.shape.clone(), data)
+                let value = |n: &NodeId| {
+                    let out = &nodes[n.index()];
+                    let data = out.data.iter().map(|&v| v as f32).collect();
+                    Tensor::new(out.shape.clone(), data)
+                };
+                of.iter().map(value).collect()
             };
             let mut want = batch.clone();
-            want.push(("loss".into(), Tensor::new([1], eval(loss, "idx").data)));
+            let mut of = vec![loss.outputs[0].node];
+            of.extend(grads.iter().map(|g| g.1));
+            let mut values = eval(loss, "idx", &of).into_iter();
+            want.push(("loss".into(), Tensor::new([1], values.next().unwrap().data)));
+            want.extend(grads.iter().zip(values).map(|((n, _), v)| {
+                let new = model.renamed.iter().find(|r| r.0 == *n);
+                (format!("grad {}", new.map_or(n, |r| &r.1)), v)
+            }));
             let tokens = &forward.inputs[0].name;
-            want.push(("logits".into(), eval(forward, tokens)));
+            let logits = eval(forward, tokens, &[forward.outputs[0].node]);
+            want.push(("logits".into(), logits[0].clone()));
             save(&dir.join(format!("{file}.safetensors")), &want);
         }
         let new = |n: &str| {
