@@ -169,13 +169,13 @@ usage:
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3,
                                Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL,
-                               Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3 or
-                               LFM3 model, from the model's config.json,
-                               to plan or train. A model's id in place of
-                               CONFIG.json downloads its config.json.
-                               The directory of a LoRA adapter in its
-                               place writes the program that trains the
-                               adapter further
+                               Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3,
+                               LFM3 or Dory 2.0 model, from the model's
+                               config.json, to plan or train. A model's
+                               id in place of CONFIG.json downloads its
+                               config.json. The directory of a LoRA
+                               adapter in its place writes the program
+                               that trains the adapter further
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it
                                for another text or image model of Hugging
