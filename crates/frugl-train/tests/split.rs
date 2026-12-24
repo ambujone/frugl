@@ -163,8 +163,9 @@ fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
 }
 
 /// Asserts that the trainer `t` makes trains on two cards as on one, and
-/// that the model changes.
-fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) {
+/// that the model changes. Returns whether the split says that it rounds
+/// otherwise, which the cuBLAS of a GPU may do.
+fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) -> bool {
     let o = RunOptions {
         eval_first: true,
         ..RunOptions::new(3, 2)
@@ -176,15 +177,44 @@ fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) {
     let bits = |i: usize| one.0[i].loss.to_bits();
     assert!(bits(1) != bits(2), "{what}: the loss stays the same");
     println!("{what}: cut before layer {at} of {}", two.layers());
+    two.split_rounds()
 }
 
 /// The models that every device trains.
 fn on_two_cards(device: Device) {
     as_one("tied embedding", || tiny(&[]), device);
     as_one("accumulate, clip, dropout", || tiny(&ALL), device);
-    as_one("LoRA on bf16", || lora(Weights::Bf16), device);
-    as_one("LoRA on q4", || lora(Weights::Q4), device);
-    as_one("LoRA on experts", mixture, device);
+    let rounds = [
+        as_one("LoRA on bf16", || lora(Weights::Bf16), device),
+        as_one("LoRA on q4", || lora(Weights::Q4), device),
+        as_one("LoRA on experts", mixture, device),
+    ];
+    assert_eq!(rounds, [false; 3]);
+}
+
+/// The gradient of a matrix that layers on both cards read is a sum over the
+/// cards, which a GEMM of one card adds to another. The split says so.
+#[test]
+fn a_split_says_when_it_rounds_otherwise() {
+    if !cc() {
+        return;
+    }
+    let shared = || {
+        tiny(&[
+            ("param attn_w: f32[L, C, C]", "param attn_w: f32[C, C]"),
+            ("m.attn_w[l]", "m.attn_w"),
+        ])
+    };
+    for (device, rounds) in [(Device::Cpu, false), (Device::CudaEmulated, true)] {
+        let two = split(shared(), None, device);
+        assert_eq!(two.split_rounds(), rounds);
+        let o = RunOptions::new(4, 2);
+        let (one, two) = (train(&shared(), device, &o), train(&two, device, &o));
+        assert_eq!(one.1.env.params != two.1.env.params, rounds);
+        for (a, b) in one.0.iter().zip(&two.0) {
+            assert!((a.loss - b.loss).abs() < 1e-4, "{} {}", a.loss, b.loss);
+        }
+    }
 }
 
 /// The layers of Gemma 4 read values of a stack in an order that some cuts do
