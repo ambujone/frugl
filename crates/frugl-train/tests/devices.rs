@@ -344,3 +344,41 @@ fn cuda_streams_in_random_orders_train_as_one() {
     }
     as_one("orders, lora", lora, 2, Device::CudaEmulated, &o);
 }
+
+/// What a device runs for its batch has the GEMMs of the step on one
+/// device, in the same order and with the same shapes, so cuBLAS gives
+/// the same bits. Before, the key and value layers of SmolLM2 were one GEMM
+/// on one device and two on several, and the losses differed on two T4s.
+#[test]
+fn a_batch_runs_the_gemms_of_the_step() {
+    use frugl_sched::{KernelBody, Target};
+    let src = include_str!("../../../examples/smollm2/smollm2.frugl")
+        .replacen("const L = 30;", "const L = 2; ", 1)
+        .replacen("  steps ", "  accumulate 2;\n  steps ", 1);
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "smollm2.frugl", &src)));
+    let t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
+    let gemms = |g: &frugl_ir::Graph| {
+        let (p, ..) = frugl_plan::prepare(g, Target::Cuda).unwrap();
+        (p.kernels.into_iter())
+            .filter_map(|k| match k.body {
+                KernelBody::Gemm(g) => {
+                    let shape = (g.batch, g.m, g.n, g.k, g.ta, g.tb, g.alpha, g.beta);
+                    Some(format!(
+                        "{} {shape:?} {:?}",
+                        k.label,
+                        (g.a.ld, g.b.ld, g.c.ld)
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let step = gemms(&t.step);
+    let batch = gemms(&frugl_autodiff::sums_of_batch(&t.step).unwrap());
+    assert!(
+        step.iter().any(|g| g.contains("f32[4,128,384]")),
+        "the key and value layers are no longer one GEMM: {step:#?}"
+    );
+    assert_eq!(batch, step);
+}
