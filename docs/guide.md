@@ -4693,6 +4693,8 @@ reads images with it. `frugl export` writes the text model alone, as a
 `crates/frugl-train/tests/families.rs` checks a small Qwen2.5-VL and a small
 Qwen3-VL with random weights against transformers 5.27: logits within 7.6e-6,
 the same greedy tokens and LoRA gradients within 5.9e-7 of their norm.
+Qwen3-VL-2B with its own weights gave the 98 tokens of transformers for three
+prompts on a T4 GPU and its loss on two texts was within 5e-5.
 
 ## Nanbeige 4.3
 
@@ -4713,7 +4715,9 @@ template.
 
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against the code on the model's page: logits within 3.2e-6, the
-same greedy tokens and LoRA gradients within 3.7e-7 of their norm.
+same greedy tokens and LoRA gradients within 3.7e-7 of their norm. With its
+own weights it gave the 120 tokens of that code for three prompts on a T4 GPU
+and its loss on two texts was within 1.3e-4.
 
 ## LFM3
 
@@ -4737,7 +4741,9 @@ is written with thinking off.
 random weights against the code on the model's page: logits within 1.3e-5, the
 same greedy tokens and LoRA gradients within 1.1e-6 of their norm. That code
 turns the first half of the channels of a head by RoPE in the layers that see
-all tokens, as `partial_rotary_factor` in the config says.
+all tokens, as `partial_rotary_factor` in the config says. With its own
+weights LFM3 gave the 103 tokens of that code for three prompts on a T4 GPU and
+its loss on two texts was within 9e-5.
 
 ## Muse Glimmer 1.5
 
@@ -5121,9 +5127,9 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
   E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
-  Qwen2.5-VL and Qwen3-VL. These three, Gemma 4 12B and 26B-A4B, Nanbeige 4.3,
-  LFM3 and Muse Glimmer 1.5 have a program that was checked on a small model with
-  random weights.
+  Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B and
+  Muse Glimmer 1.5 have a program that was checked on a small model with random
+  weights.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Gemma 4, Nanbeige 4.3 and LFM3
