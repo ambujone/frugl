@@ -205,14 +205,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // the run chooses the same again.
     let own = budget;
     let free = (cuda && devices == 2).then(free_on_two);
-    let budget = match &free {
+    let mut budget = match &free {
         Some(Ok((free, _))) => {
             let room = free.saturating_sub(frugl_train::CUDA_RESERVED);
             Some(own.map_or(room, |b| b.min(room)))
         }
         _ => own,
     };
-    let limit = match (&free, budget) {
+    let mut limit = match (&free, budget) {
         (Some(Ok((free, gpu))), Some(b)) if budget != own => {
             let fmt = frugl_plan::fmt_bytes;
             Some(format!(
@@ -227,7 +227,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // The step as it is before the fit, to plan it for the memory a GPU
     // has free.
     let unfitted = cuda.then(|| t.step.clone());
-    let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
+    let mut whole = noting_slow_plan(budget, || t.fit_for(budget, target));
     let two = match budget {
         Some(room) if cuda && devices == 2 => {
             let given = || {
@@ -236,14 +236,31 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 Ok(t)
             };
             let may = (serve::memory_bytes(), asked_text);
-            on_two(&at, &whole, room, may, target, given).map_err(|e| match &limit {
-                Some(limit) => {
-                    format!("{e}\n{limit}. Free memory on the GPU or make the model smaller")
-                }
-                None => e,
-            })?
+            on_two(&at, &whole, room, may, target, given)
         }
-        _ => OnTwo::Copies(String::new()),
+        _ => Ok(OnTwo::Copies(String::new())),
+    };
+    let two = match (two, limit.take()) {
+        (Err(e), Some(why)) => {
+            // CUDA may need less for itself, so copies that fit in all that is
+            // free run with a note, as one GPU does.
+            whole = noting_slow_plan(own, || t.fit_for(own, target));
+            match (&whole, &free) {
+                (Ok(fit), Some(Ok((free, _)))) if fit.total_bytes() <= *free => {
+                    budget = own;
+                    OnTwo::Copies(String::new())
+                }
+                _ => {
+                    return Err(format!(
+                        "{e}\n{why}. Free memory on the GPU or make the model smaller"
+                    ));
+                }
+            }
+        }
+        (two, why) => {
+            limit = why;
+            two?
+        }
     };
     if let Some(limit) = &limit {
         println!("{limit}");

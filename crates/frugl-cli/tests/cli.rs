@@ -1836,6 +1836,15 @@ fn a_split_run_goes_on_as_a_split() {
     let (text, on) = first("free.frugl", &[], None);
     assert!(text.contains("each of 2 GPUs: "), "{text}");
     assert!(again(&on).contains("each of 2 GPUs: "));
+    // Copies that fit in all that is free may take what CUDA keeps, as on one
+    // GPU, if a split does not fit.
+    let tight = Some(frugl_train::CUDA_RESERVED + (100 << 10));
+    let args = ["train", "free.frugl", "--backend", "cuda", "--devices", "2"];
+    let out = frugl(&[&args[..], &["--steps", "2"]].concat(), tight).output();
+    let out = out.unwrap();
+    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("so it may run out of memory"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
