@@ -1070,10 +1070,27 @@ impl Trainer {
         budget: Option<u64>,
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
+        let fit = self.plan_for(&self.step, budget, target)?;
+        self.fitted = Some(target);
+        self.step = fit.graph.clone();
+        if let Some(q) = &fit.quantized {
+            self.stored.extend(q.states.iter().cloned());
+        }
+        Ok(fit)
+    }
+
+    /// The plan that [`Trainer::fit_for`] makes for `step`, the training step
+    /// as it was before any fit, without training it so.
+    pub fn plan_for(
+        &self,
+        step: &Graph,
+        budget: Option<u64>,
+        target: Target,
+    ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let error = |e: SchedError| frugl_plan::FitError::Schedule(e.0);
         let outside = &self.outside(target).map_err(error)?;
         let planner = |least: u64| {
-            Planner::new(Cow::Borrowed(&self.step), target).counting(move |p| outside(p).max(least))
+            Planner::new(Cow::Borrowed(step), target).counting(move |p| outside(p).max(least))
         };
         // Steps for short rows run in the memory of this step. With only that
         // of a piece outside the arena, they would run in pieces too, which
@@ -1082,21 +1099,15 @@ impl Trainer {
         let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
         let roomy = match short {
             true => {
-                let whole = outside(&schedule_for(&self.step, target).map_err(error)?);
+                let whole = outside(&schedule_for(step, target).map_err(error)?);
                 planner(whole).fit_as_allowed(budget, self.allow).ok()
             }
             false => None,
         };
-        let fit = match roomy {
-            Some(fit) => fit,
-            None => planner(0).fit(budget, self.allow)?,
-        };
-        self.fitted = Some(target);
-        self.step = fit.graph.clone();
-        if let Some(q) = &fit.quantized {
-            self.stored.extend(q.states.iter().cloned());
+        match roomy {
+            Some(fit) => Ok(fit),
+            None => planner(0).fit(budget, self.allow),
         }
-        Ok(fit)
     }
 
     /// The bytes of a run that also writes text, if it needs whole logits for
