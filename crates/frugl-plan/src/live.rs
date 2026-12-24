@@ -1,6 +1,7 @@
 //! Live intervals of transient buffers and the peak of live bytes.
 
 use crate::inplace::{contiguous, span};
+use frugl_ir::Phase;
 use frugl_sched::{ALIGN, Access, BufKind, BufferId, Inst, KernelBody, KernelProgram, Pass};
 use std::cmp::Ordering;
 
@@ -208,9 +209,38 @@ impl Liveness {
     /// arena is smaller than the peak. A buffer that takes over another's
     /// memory counts from the time after.
     pub fn peak(&self, p: &KernelProgram) -> Peak {
+        let (time, bytes) = self.most(p, |_| true);
+        let mut live: Vec<BufferId> = self
+            .live
+            .iter()
+            .enumerate()
+            .filter(|(_, iv)| iv.is_some_and(|iv| iv.first <= time && time <= iv.last))
+            .map(|(i, _)| BufferId(i as u32))
+            .collect();
+        live.sort_by_key(|&b| (std::cmp::Reverse(p.buffer(b).bytes()), b));
+        Peak { time, bytes, live }
+    }
+
+    /// The most live bytes of the buffers that no update and no other kernel
+    /// with optimizer state reads or writes.
+    pub(crate) fn beside_updates(&self, p: &KernelProgram) -> u64 {
+        let mut counts = vec![true; p.buffers.len()];
+        for k in &p.kernels {
+            let used: Vec<BufferId> = k.reads().into_iter().chain(k.writes()).collect();
+            let state = |b: &BufferId| p.buffer(*b).kind == BufKind::State;
+            if k.origin.phase == Phase::Update || used.iter().any(state) {
+                used.iter().for_each(|b| counts[b.index()] = false);
+            }
+        }
+        self.most(p, |i| counts[i]).1
+    }
+
+    /// The first time with the most live bytes of the buffers that `counts`
+    /// says count, and those bytes.
+    fn most(&self, p: &KernelProgram, counts: impl Fn(usize) -> bool) -> (usize, u64) {
         let mut delta = vec![0i64; self.exit + 2];
         for (i, (b, iv)) in p.buffers.iter().zip(&self.live).enumerate() {
-            if let Some(iv) = iv {
+            if let Some(iv) = iv.filter(|_| counts(i)) {
                 let n = aligned(b.bytes()) as i64;
                 delta[iv.first + self.takes[i].is_some() as usize] += n;
                 delta[iv.last + 1] -= n;
@@ -223,15 +253,7 @@ impl Liveness {
                 (time, bytes) = (t, cur as u64);
             }
         }
-        let mut live: Vec<BufferId> = self
-            .live
-            .iter()
-            .enumerate()
-            .filter(|(_, iv)| iv.is_some_and(|iv| iv.first <= time && time <= iv.last))
-            .map(|(i, _)| BufferId(i as u32))
-            .collect();
-        live.sort_by_key(|&b| (std::cmp::Reverse(p.buffer(b).bytes()), b));
-        Peak { time, bytes, live }
+        (time, bytes)
     }
 
     /// Describes step time `t`: `entry`, `exit` or the kernel's name, `k<i>`.

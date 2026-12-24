@@ -14,7 +14,7 @@ use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_order};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
 use frugl_sched::{BufferId, KernelProgram, Target, gather, in_parts, schedule_for, scores, split};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -571,6 +571,8 @@ pub struct Planner<'a> {
     target: Target,
     /// See [`Planner::counting`].
     outside: Option<Outside<'a>>,
+    /// See [`Planner::leave`].
+    room: u64,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -584,7 +586,8 @@ pub struct Planner<'a> {
     /// The recomputations of the step still to try, in order, those of the
     /// step in pieces, and for each those that compute scores twice.
     cands: [std::vec::IntoIter<Recompute>; 4],
-    /// The next distinct one of each, once it was needed.
+    /// The next ones of each, made at once, and the next distinct one.
+    ahead: [VecDeque<Known>; 4],
     next: [Option<Known>; 4],
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
@@ -593,6 +596,9 @@ pub struct Planner<'a> {
     /// What [`Bound::transient`] gives for each plan with its activations
     /// stored as given.
     transient: HashMap<(usize, Option<DType>), u64>,
+    /// The most bytes alive at once beside the updates in each plan made with
+    /// its state in f32. Its state in int8 changes only the updates.
+    beside: HashMap<(usize, Option<DType>), u64>,
     /// The persistent bytes with the optimizer state in int8, or `None` if
     /// int8 can store none of it, once a search needed to know.
     int8: Option<Option<u64>>,
@@ -601,8 +607,8 @@ pub struct Planner<'a> {
     updates: [u64; 2],
     /// The extra work of each plan as it is stored, once it was needed.
     work: HashMap<(usize, Store), u64>,
-    /// The planned bytes of each plan made.
-    bytes: HashMap<(usize, Store), u64>,
+    /// The planned bytes of each plan made without and with those outside it.
+    bytes: HashMap<(usize, Store), [u64; 2]>,
     /// The smallest plan that the search made so far, the last on a tie, so
     /// that the search need not make the one it returns again.
     made: Option<(usize, Store, Fit)>,
@@ -679,10 +685,13 @@ impl<'a> Planner<'a> {
             g,
             target,
             outside: None,
+            room: 0,
+            ahead: std::array::from_fn(|_| VecDeque::new()),
             next: [None, None, None, None],
             plans: Vec::new(),
             bounds: [None, None],
             transient: HashMap::new(),
+            beside: HashMap::new(),
             int8: None,
             updates: [0; 2],
             work: HashMap::new(),
@@ -696,6 +705,12 @@ impl<'a> Planner<'a> {
     pub fn counting(mut self, outside: impl Fn(&KernelProgram) -> u64 + Send + Sync + 'a) -> Self {
         self.outside = Some(Box::new(outside));
         self
+    }
+
+    /// Counts at least `room` bytes outside each plan from now on.
+    pub fn leave(&mut self, room: u64) {
+        self.room = room;
+        self.made = None;
     }
 
     /// The step or the step in pieces, and the values that every plan of it
@@ -886,61 +901,74 @@ impl<'a> Planner<'a> {
     /// last one of it reached.
     fn distinct(&mut self, list: usize) -> Option<Known> {
         let (pieces, again) = (list % 2 == 1, list > 1);
-        while let Some(c) = self.cands[list].next() {
-            let (g, inline) = self.step(pieces);
-            let scores = &self.scores[pieces as usize];
-            let mut marks = choose(g, |grp| c.tier(grp));
-            // The cut of a group already recomputes them if it is best.
-            for (i, m) in marks.iter_mut().enumerate() {
-                let layer = g.nodes[i].origin.layer;
-                *m |= match c.tier(layer) {
-                    Tier::Keep => inline[i],
-                    Tier::Cheap => scores[i] && c.scores.contains(&layer),
-                    Tier::All => false,
+        let computes_twice = |p: &Known| p.twice.contains(&true);
+        loop {
+            if self.ahead[list].is_empty() {
+                // A step that fits as it is needs only the first.
+                let n = if self.plans.is_empty() {
+                    1
+                } else {
+                    4 * threads()
                 };
+                let next: Vec<Recompute> = self.cands[list].by_ref().take(n).collect();
+                self.ahead[list] = each(&next, |c| self.known(pieces, c)).into();
             }
-            let of = |i: usize| c.twice.contains(&g.nodes[i].origin.layer);
-            let twice = self.twice[pieces as usize].iter().enumerate();
-            let twice: Vec<bool> = twice.map(|(i, &t)| t && marks[i] && of(i)).collect();
-            if again && !twice.contains(&true) {
+            let known = self.ahead[list].pop_front()?;
+            if again && !computes_twice(&known) {
                 continue;
             }
-            let same = |p: &&Known| p.pieces == pieces && p.twice.contains(&true) == again;
+            let same = |p: &&Known| p.pieces == pieces && computes_twice(p) == again;
             let last = self.plans.iter().rfind(same);
-            if last.is_some_and(|p| p.marks == marks) {
-                continue;
+            if last.is_none_or(|p| p.marks != known.marks) {
+                return Some(known);
             }
-            let used = |grp: &Option<u16>| {
-                (0..g.nodes.len()).any(|i| marks[i] && g.nodes[i].origin.layer == *grp)
-            };
-            let recompute = Recompute {
-                cheap: c.cheap.iter().copied().filter(used).collect(),
-                scores: (c.scores.iter().copied())
-                    .filter(|l| {
-                        (0..g.nodes.len()).any(|i| scores[i] && g.nodes[i].origin.layer == *l)
-                    })
-                    .collect(),
-                all: c.all.iter().copied().filter(used).collect(),
-                twice: (c.twice.iter().copied())
-                    .filter(|l| {
-                        (0..g.nodes.len()).any(|i| twice[i] && g.nodes[i].origin.layer == *l)
-                    })
-                    .collect(),
-            };
-            let nodes = || g.nodes.iter().zip(marks.iter().zip(&twice));
-            let extra = nodes().fold(self.slower(pieces), |sum, (n, (&m, &t))| {
-                let times = m as u64 + t as u64;
-                sum.saturating_add(node_flops(g, n).saturating_mul(times))
-            });
-            return Some(Known {
-                pieces,
-                recompute,
-                marks,
-                twice,
-                extra,
-            });
         }
-        None
+    }
+
+    /// What the recomputation `c` of the step, or of the step in pieces,
+    /// computes again.
+    fn known(&self, pieces: bool, c: &Recompute) -> Known {
+        let (g, inline) = self.step(pieces);
+        let scores = &self.scores[pieces as usize];
+        let mut marks = choose(g, |grp| c.tier(grp));
+        // The cut of a group already recomputes them if it is best.
+        for (i, m) in marks.iter_mut().enumerate() {
+            let layer = g.nodes[i].origin.layer;
+            *m |= match c.tier(layer) {
+                Tier::Keep => inline[i],
+                Tier::Cheap => scores[i] && c.scores.contains(&layer),
+                Tier::All => false,
+            };
+        }
+        let of = |i: usize| c.twice.contains(&g.nodes[i].origin.layer);
+        let twice = self.twice[pieces as usize].iter().enumerate();
+        let twice: Vec<bool> = twice.map(|(i, &t)| t && marks[i] && of(i)).collect();
+        let groups = |marks: &[bool]| -> HashSet<Option<u16>> {
+            let marked = g.nodes.iter().zip(marks).filter(|(_, m)| **m);
+            marked.map(|(n, _)| n.origin.layer).collect()
+        };
+        let (used, large) = (groups(&marks), groups(scores));
+        let of = |list: &[Option<u16>], used: &HashSet<Option<u16>>| -> Vec<Option<u16>> {
+            list.iter().copied().filter(|l| used.contains(l)).collect()
+        };
+        let recompute = Recompute {
+            cheap: of(&c.cheap, &used),
+            scores: of(&c.scores, &large),
+            all: of(&c.all, &used),
+            twice: of(&c.twice, &groups(&twice)),
+        };
+        let nodes = g.nodes.iter().zip(marks.iter().zip(&twice));
+        let extra = nodes.fold(self.slower(pieces), |sum, (n, (&m, &t))| {
+            let times = m as u64 + t as u64;
+            sum.saturating_add(node_flops(g, n).saturating_mul(times))
+        });
+        Known {
+            pieces,
+            recompute,
+            marks,
+            twice,
+            extra,
+        }
     }
 
     /// The FLOPs that a plan counts for in the search because it is in
@@ -999,17 +1027,33 @@ impl<'a> Planner<'a> {
 
     /// Keeps the planned bytes of `fit`, plan `k` stored as `s`.
     fn know(&mut self, k: usize, s: Store, mut fit: Fit) -> Fit {
+        // The bound is that of before the search made this plan.
+        debug_assert!(
+            self.least(k, s) <= fit.total_bytes().saturating_add(self.room),
+            "bad lower bound"
+        );
         let work = (fit.flops).saturating_add(self.slower(self.plans[k].pieces));
         self.work.insert((k, s), work);
-        self.bytes.insert((k, s), fit.total_bytes());
-        debug_assert!(self.least(k, s) <= fit.total_bytes(), "bad lower bound");
+        let total = fit.total_bytes();
+        self.bytes.insert((k, s), [total - fit.outside, total]);
+        if !s.int8 {
+            let beside = fit.plan.liveness.beside_updates(&fit.program);
+            self.beside.insert((k, s.activations), beside);
+        }
+        fit.outside = fit.outside.max(self.room);
         fit.base_flops = self.work(0, F32);
         fit
     }
 
+    /// The planned bytes of plan `k` stored as `s`, if it was made.
+    fn total(&self, k: usize, s: Store) -> Option<u64> {
+        let [inside, total] = *self.bytes.get(&(k, s))?;
+        Some(total.max(inside.saturating_add(self.room)))
+    }
+
     /// The planned bytes of plan `k` stored as `s`.
     fn bytes(&mut self, k: usize, s: Store) -> Result<u64, FitError> {
-        if let Some(&b) = self.bytes.get(&(k, s)) {
+        if let Some(b) = self.total(k, s) {
             return Ok(b);
         }
         let fit = self.plan(k, s)?;
@@ -1037,21 +1081,40 @@ impl<'a> Planner<'a> {
             true => self.int8_bytes().unwrap(),
             false => persistent_bytes(&self.g),
         };
-        let updates = self.updates[s.int8 as usize];
-        persistent.saturating_add(self.bound(k, s.activations).max(updates))
+        let beside = match s.int8 {
+            true => self.beside.get(&(k, s.activations)).copied(),
+            false => None,
+        };
+        let updates = self.updates[s.int8 as usize].max(beside.unwrap_or(0));
+        let transient = self.bound(k, s.activations).max(updates);
+        persistent
+            .saturating_add(transient)
+            .saturating_add(self.room)
     }
 
     /// What [`Bound::transient`] gives for plan `k`.
     fn bound(&mut self, k: usize, activations: Option<DType>) -> u64 {
-        let pieces = self.plans[k].pieces;
         if !self.transient.contains_key(&(k, activations)) {
-            if self.bounds[pieces as usize].is_none() {
-                let bound = Bound::new(self.step(pieces).0, self.target);
-                self.bounds[pieces as usize] = Some(bound);
+            // The next plans at once, as a search that needs one tends to
+            // need them.
+            let last = self.plans.len().min(k + 4 * threads());
+            let new = (k..last).filter(|&k| !self.transient.contains_key(&(k, activations)));
+            let new: Vec<usize> = new.collect();
+            let mut steps = vec![false, true];
+            steps.retain(|&i| {
+                self.bounds[i as usize].is_none() && new.iter().any(|&k| self.plans[k].pieces == i)
+            });
+            let made = each(&steps, |&i| Bound::new(self.step(i).0, self.target));
+            for (i, bound) in steps.into_iter().zip(made) {
+                self.bounds[i as usize] = Some(bound);
             }
-            let bound = self.bounds[pieces as usize].as_ref().unwrap();
-            let least = bound.transient(&self.plans[k].marks, &self.plans[k].twice, activations);
-            self.transient.insert((k, activations), least);
+            let least = each(&new, |&k| {
+                let bound = self.bounds[self.plans[k].pieces as usize].as_ref();
+                let bound = bound.expect("the bound of its step is made");
+                bound.transient(&self.plans[k].marks, &self.plans[k].twice, activations)
+            });
+            let keys = new.into_iter().map(|k| (k, activations));
+            self.transient.extend(keys.zip(least));
         }
         self.transient[&(k, activations)]
     }
@@ -1083,8 +1146,20 @@ impl<'a> Planner<'a> {
         budget: Option<u64>,
         allow: Allow,
     ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
+        if let Some(fit) = self.first(budget, allow)? {
+            return Ok(Ok(fit));
+        }
         let stores = self.stores(allow);
+        let picks = self.smallest(&stores)?;
+        let fit = self.pick(&picks)?;
+        Ok(Err((budget.unwrap_or(u64::MAX), fit)))
+    }
+
+    /// The plan that [`Planner::fit_as_allowed`] gives, or `None` if no plan
+    /// fits, without looking for the smallest.
+    pub fn first(&mut self, budget: Option<u64>, allow: Allow) -> Result<Option<Fit>, FitError> {
         let mut picks = Vec::new();
+        let stores = self.stores(allow);
         for &s in &stores {
             if !picks.is_empty() {
                 self.count_first(&stores);
@@ -1100,21 +1175,22 @@ impl<'a> Planner<'a> {
                 picks.push((k, s));
             }
         }
-        let fits = !picks.is_empty();
-        if !fits {
-            picks = self.smallest(&stores)?;
+        match picks.is_empty() {
+            true => Ok(None),
+            false => self.pick(&picks).map(Some),
         }
-        let (k, s) = self.earliest(&picks);
+    }
+
+    /// The plan among `picks` that [`Planner::earliest`] gives.
+    fn pick(&mut self, picks: &[(usize, Store)]) -> Result<Fit, FitError> {
+        let (k, s) = self.earliest(picks);
         let mut fit = match self.made.take() {
             Some((i, t, fit)) if (i, t) == (k, s) => fit,
             _ => self.make(k, s)?,
         };
         self.finish(&mut fit, k, s)?;
         self.made = None;
-        Ok(match budget {
-            Some(b) if !fits => Err((b, fit)),
-            _ => Ok(fit),
-        })
+        Ok(fit)
     }
 
     /// The first plan stored as `s` that fits `budget`.
@@ -1131,13 +1207,38 @@ impl<'a> Planner<'a> {
             return Ok(Some(0));
         }
         let mut k = 0;
-        while k < self.plans.len() || self.reach() {
-            if self.least(k, s) <= budget && self.bytes(k, s)? <= budget {
-                return Ok(Some(k));
+        loop {
+            // The next plans that may fit, as many as run at once.
+            let mut next = Vec::new();
+            while next.len() < threads() && (k < self.plans.len() || self.reach()) {
+                if k > 0 && k + 1 == self.plans.len() {
+                    // Bounds are found for several plans at once.
+                    let _ = (0..4 * threads()).all(|_| self.reach());
+                }
+                if self.least(k, s) <= budget {
+                    next.push(k);
+                }
+                k += 1;
             }
-            k += 1;
+            if next.is_empty() {
+                return Ok(None);
+            }
+            let known = |k: &usize| self.bytes.contains_key(&(*k, s));
+            let new: Vec<usize> = next.iter().copied().filter(|k| !known(k)).collect();
+            let mut made = new.iter().zip(each(&new, |&k| self.plan(k, s)));
+            for k in next {
+                let bytes = match self.total(k, s) {
+                    Some(bytes) => bytes,
+                    None => {
+                        let (_, fit) = made.next().expect("every new plan is made");
+                        self.bytes_of(k, s, fit?)
+                    }
+                };
+                if bytes <= budget {
+                    return Ok(Some(k));
+                }
+            }
         }
-        Ok(None)
     }
 
     /// The smallest plan stored in one of `stores`. If several are as
@@ -1149,6 +1250,9 @@ impl<'a> Planner<'a> {
                 self.bytes(0, s)?;
             }
         }
+        // The persistent bytes with the state in f32 and in int8.
+        let int8 = self.int8_bytes().unwrap_or(0);
+        let states = [persistent_bytes(&self.g), int8];
         // The likely smallest first, so that the bound rules out more.
         let mut order = Vec::new();
         for &s in stores.iter().rev() {
@@ -1158,17 +1262,32 @@ impl<'a> Planner<'a> {
                     .map(|k| (self.least(k, s), k, s)),
             );
         }
-        order.sort_by_key(|o| o.0);
-        let mut smallest = u64::MAX;
-        for next in order.chunks(threads()) {
-            let less = |&&(least, k, s): &&_| least < smallest && !self.bytes.contains_key(&(k, s));
-            let new: Vec<_> = next.iter().filter(less).collect();
-            let made = each(&new, |&&(_, k, s)| self.plan(k, s));
-            for (&&(_, k, s), fit) in new.iter().zip(made) {
-                self.bytes_of(k, s, fit?);
+        let known = order.iter().filter_map(|&(_, k, s)| self.total(k, s));
+        let mut smallest = known.fold(u64::MAX, u64::min);
+        order.retain(|&(_, k, s)| self.total(k, s).is_none());
+        loop {
+            // What the plans made so far take also raises the bound.
+            for (least, k, s) in &mut order {
+                *least = self.least(*k, *s);
             }
-            let known = next.iter().filter_map(|&(_, k, s)| self.bytes.get(&(k, s)));
-            smallest = known.fold(smallest, |least, &b| least.min(b));
+            order.retain(|o| o.0 < smallest);
+            order.sort_by_key(|o| o.0);
+            // A plan with its state in f32 tells what about it takes in int8.
+            let about = order.iter().filter(|o| o.2.int8).filter_map(|&(_, k, s)| {
+                let f32 = self.total(k, Store { int8: false, ..s })?;
+                Some(f32.saturating_sub(states[0]) + states[1])
+            });
+            let about = about.min().unwrap_or(u64::MAX);
+            let near = order.iter().take(threads()).filter(|o| o.0 <= about);
+            let n = near.count().max(1).min(order.len());
+            let new: Vec<_> = order.drain(..n).collect();
+            if new.is_empty() {
+                break;
+            }
+            let made = each(&new, |&(_, k, s)| self.plan(k, s));
+            for (&(_, k, s), fit) in new.iter().zip(made) {
+                smallest = smallest.min(self.bytes_of(k, s, fit?));
+            }
         }
         // Many plans can be as small, if the peak is in the updates.
         let mut picks = Vec::new();
@@ -1344,31 +1463,34 @@ fn prepare_by(
     gather: impl Fn(&mut KernelProgram) -> bool,
     in_place: impl Fn(&mut KernelProgram) -> InPlace,
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
-    let planned = |p: &KernelProgram| {
-        let mut p = p.clone();
+    let planned = |mut p: KernelProgram| {
         let in_place = in_place(&mut p);
         let plan = plan_for(&p, target);
         (p, in_place, plan)
     };
-    let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
-    let mut best = planned(&program);
-    if target.cuda() {
-        for (together, in_parts) in [(true, true), (false, true), (true, false)] {
-            let mut p = program.clone();
-            let moved = together && gather(&mut p);
-            if moved {
-                verify_order(&p, &program).map_err(|e| FitError::Internal(e.0))?;
-            }
-            if in_parts && split(&mut p, g) || moved {
-                let new = planned(&p);
-                if new.2.layout.transient_bytes <= best.2.layout.transient_bytes {
-                    (best, program) = (new, p);
-                    break;
-                }
+    let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
+    let ways = [(true, true), (false, true), (true, false)];
+    let (mut plain, mut better) = (None, None);
+    for (together, in_parts) in ways.into_iter().filter(|_| target.cuda()) {
+        let mut p = program.clone();
+        let moved = together && gather(&mut p);
+        if moved {
+            verify_order(&p, &program).map_err(|e| FitError::Internal(e.0))?;
+        }
+        if in_parts && split(&mut p, g) || moved {
+            let new = planned(p.clone());
+            let plain = plain.get_or_insert_with(|| planned(program.clone()));
+            if new.2.layout.transient_bytes <= plain.2.layout.transient_bytes {
+                better = Some((new, p));
+                break;
             }
         }
     }
-    check(&best.0, &best.2, &program)?;
+    let (best, from) = better.unwrap_or_else(|| {
+        let plain = plain.unwrap_or_else(|| planned(program.clone()));
+        (plain, program)
+    });
+    check(&best.0, &best.2, &from)?;
     Ok(best)
 }
 
