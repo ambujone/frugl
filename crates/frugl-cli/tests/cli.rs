@@ -484,6 +484,13 @@ fn notes_give_lines_that_work() {
     let unchecked = "\n  not checked: the files and the budget of 64.00 MiB. \
                      `frugl train` checks before it starts\n";
     assert!(stdout.ends_with(unchecked), "{stdout}");
+    // A run of few steps evaluates after each one.
+    let few = dir.join("few.frugl");
+    let few_steps = src.replace(eval, "").replace("steps     200;", "steps 5;");
+    std::fs::write(&few, few_steps).unwrap();
+    let out = frugl(&["check", few.to_str().unwrap()]);
+    let every = note.replace("every 20", "every 1");
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), every);
 
     let short = ["--backend", "interp", "--f32", "--steps", "1"];
     let out = frugl(
