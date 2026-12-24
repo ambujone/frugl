@@ -3107,6 +3107,8 @@ int main(void)
     for (exe, flags) in [
         ("gemm", &[][..]),
         ("native", native),
+        // The loops of the systems other than Linux on x86-64.
+        ("plain", &["-U__linux__"]),
         ("no_memory", &["-DNO_MEMORY"]),
         ("one_block", &["-DONE_BLOCK", "-DFRUGL_NO_THREADS"]),
     ] {

@@ -990,7 +990,11 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
 #define FRUGL_MR 6
 #endif
 #define FRUGL_KC 256
+#if defined(FRUGL_GEMM_VECTORS)
 #define FRUGL_MC ((36 + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR)
+#else
+#define FRUGL_MC ((60 + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR)
+#endif
 #define FRUGL_NC 256
 #define FRUGL_COLS 1024
 #define FRUGL_TILES_PER_THREAD 16
@@ -1077,7 +1081,10 @@ static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, in
             to[0] = s[0], to[width] = s[1], to[2 * width] = s[2], to[3 * width] = s[3];
         }
     }
-#elif defined(__wasm__)
+    for (; l < n; l++)
+        for (r = 0; r < rows; r++)
+            panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
+#else
     /* A whole panel: clang unrolls these loops because their length is fixed. */
     if (rows == FRUGL_NR)
         for (; l < n; l++)
@@ -1087,10 +1094,11 @@ static inline void frugl_gemm_turn(const float *from, ptrdiff_t ld, int rows, in
         for (; l < n; l++)
             for (r = 0; r < FRUGL_MR; r++)
                 panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
-#endif
-    for (; l < n; l++)
+    else
         for (r = 0; r < rows; r++)
-            panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
+            for (l = 0; l < n; l++)
+                panel[(ptrdiff_t)l * width + r] = from[r * ld + l];
+#endif
 }
 
 /* Packs rows [i0, i0 + mc) and k values [k0, k0 + kc) of alpha * op(A) in
@@ -1140,6 +1148,14 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
                 frugl_gemm_copy(bp + l * FRUGL_NR, g->b + at + (ptrdiff_t)l * g->ldb, nr);
         else if (g->b)
             frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
+#if !defined(FRUGL_GEMM_VECTORS)
+        else if (nr == FRUGL_NR)
+            /* A fixed length again, as in frugl_gemm_turn. */
+            for (l = 0; l < kc; l++)
+                for (jj = 0; jj < FRUGL_NR; jj++)
+                    bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, g->tb ? at + (ptrdiff_t)jj * g->ldb + l
+                                                                 : at + (ptrdiff_t)l * g->ldb + jj);
+#endif
         else
             for (l = 0; l < kc; l++)
                 for (jj = 0; jj < nr; jj++)
@@ -1381,8 +1397,13 @@ static inline void frugl_gemm_run(frugl_pool *pool, frugl_gemm *g)
     if (pool && frugl_pool_threads(pool) == 1)
         pool = NULL;
     /* Threads cannot share a packed op(B) if C has only one panel of rows, such
-     * as for the next token of a sampler. Each then packs its own columns. */
+     * as for the next token of a sampler. Each then packs its own columns. The
+     * plain loops do so for all rows of a tile. */
+#if defined(FRUGL_GEMM_VECTORS)
     if (g->m <= FRUGL_MR)
+#else
+    if (pool && g->m <= FRUGL_MC)
+#endif
         frugl_gemm_each(pool, frugl_gemm_alone, g,
                         ((ptrdiff_t)g->n + FRUGL_NC - 1) / FRUGL_NC, FRUGL_TILES_PER_THREAD);
     else
