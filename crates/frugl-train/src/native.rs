@@ -813,11 +813,13 @@ impl Trainer {
             frugl_plan::prepare_waiting(g, target, &self.waiting).map_err(|e| e.to_string())
         };
         // On several devices each batch runs without the update, which runs
-        // once all sums are added up.
+        // once all sums are added up. Each sum is made right after its
+        // gradient, so the devices can exchange it while the batch runs.
         let batch_part = |g| -> Result<Cow<Graph>, String> {
             match self.devices {
                 1 => Ok(Cow::Borrowed(g)),
-                _ => frugl_autodiff::sums_of_batch(g).map(Cow::Owned),
+                _ => frugl_autodiff::sums_of_batch(g)
+                    .map(|b| Cow::Owned(frugl_plan::rewrite(&b, &[], target))),
             }
         };
         let step_graph = batch_part(&self.step)?;
