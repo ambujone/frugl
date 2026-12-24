@@ -8,6 +8,8 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
 - `frugl new` names the design of a model that it has no program for and the nearest model that works.
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
+- Training on a CPU without OpenBLAS is faster and the results keep their bits.
+- A LoRA step with bf16, q8 or q4 weights is faster on Linux with OpenBLAS. The last bits of its products can depend on the number of threads, as those of f32 weights already do.
 - Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` gives the same model to the bit as one GPU with `accumulate 2`. After the third step it says if one GPU would be faster. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl train --backend cuda` checks the free memory of the GPU before it compiles. A step that does not fit stops at once and the error names a `--budget` that fits.
 - Start from text and image models of Hugging Face such as BERT, T5, CLIP and ResNet: `frugl new OWNER/NAME -o my.frugl` writes a program and its weights. `frugl new model.pt2 -o my.frugl` does the same for a model that you exported from PyTorch. No code from the repository of the model runs. The [guide](docs/guide.md) shows both.
