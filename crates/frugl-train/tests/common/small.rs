@@ -7,7 +7,8 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Logits, RunOptions, Saved, SavedData, Trainer, Weights,
+    Batch, COptions, Device, Feed, Logits, RunOptions, Sampled, Saved, SavedData, TokenSampling,
+    Trainer, Weights,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -133,6 +134,59 @@ pub fn chunks_give_the_forward_logits(
         Ok(())
     })
     .unwrap();
+}
+
+/// A recurrent model samples one prompt after another, as a GRPO run asks
+/// for them, and gives each the tokens `want`: in the interpreter, in the
+/// compiled model and in the arena of a training step.
+pub fn prompts_give(
+    t: &Trainer,
+    params: Vec<Saved>,
+    prompts: &[Vec<u32>],
+    want: &[Vec<u32>],
+    device: Device,
+) {
+    assert!(t.one_row());
+    let prompts: Vec<TokenSampling> = (prompts.iter().zip(want))
+        .map(|(prompt, want)| TokenSampling {
+            prompt: prompt.clone(),
+            tokens: want.len(),
+            temperature: 0.0,
+            seed: 0,
+            stops: Vec::new(),
+        })
+        .collect();
+    assert!(prompts.len() > 1);
+    // Twice, so that the first one also comes after another.
+    let prompts = [prompts.clone(), prompts].concat();
+    let want = [want, want].concat();
+    let start = RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f32>(start).unwrap();
+    let mut got = Vec::new();
+    let mut each = |done: Vec<Sampled>| {
+        assert_eq!(done.len(), 1);
+        got.extend(done.into_iter().map(|s| s.tokens));
+        Ok(())
+    };
+    t.sample_tokens(&env, &prompts, 4, &mut each).unwrap();
+    if have_cc() {
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let sampler = t.build_row_sampler(&opts, device, Weights::F32, 4, || {});
+        t.sample_tokens_from(&sampler.unwrap(), params, 0, &prompts, &mut each)
+            .unwrap();
+        // As a GRPO run does, in the arena of the training step.
+        let c = t.build_with_rows(&opts, device, 4, || {}).unwrap();
+        t.sample_tokens_c(&c, &env, &prompts, &mut each).unwrap();
+    }
+    for got in got.chunks(want.len()) {
+        assert_eq!(got, want);
+    }
 }
 
 /// The largest difference of two lists of numbers.
