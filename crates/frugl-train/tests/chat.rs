@@ -12,6 +12,10 @@ use frugl_train::{
 use std::path::PathBuf;
 use tools::{have_cc, have_metal};
 
+#[path = "common/chatml.rs"]
+mod chatml;
+use chatml::tokenizer_json;
+
 /// A fresh directory for one test.
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frugl-chat-{name}-{}", std::process::id()));
@@ -19,53 +23,7 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// The characters that a byte-level vocabulary writes each byte as.
-fn byte_chars() -> Vec<char> {
-    let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
-    let mut next = 0x100;
-    (0..=255u8)
-        .map(|b| match prints(b) {
-            true => b as char,
-            false => {
-                next += 1;
-                char::from_u32(next - 1).unwrap()
-            }
-        })
-        .collect()
-}
-
-/// A byte-level `tokenizer.json` with a token for every byte, a few
-/// merges and the added tokens of ChatML: 263 tokens.
-fn tokenizer_json() -> String {
-    let chars = byte_chars();
-    let mut vocab: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
-    let merges = [("h", "i"), ("Ġ", "t"), ("e", "r")];
-    for (a, b) in merges {
-        vocab.push(format!("{a}{b}"));
-    }
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    let n = vocab.len();
-    let vocab: Vec<String> = (vocab.iter().enumerate())
-        .map(|(i, t)| format!("{}: {i}", quote(t)))
-        .collect();
-    let added: Vec<String> = (["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
-        .iter()
-        .enumerate())
-    .map(|(i, t)| format!(r#"{{"id": {}, "content": "{t}", "special": true}}"#, n + i))
-    .collect();
-    let merges: Vec<String> = merges
-        .iter()
-        .map(|(a, b)| quote(&format!("{a} {b}")))
-        .collect();
-    format!(
-        r#"{{"added_tokens": [{}],
-           "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
-           "model": {{"type": "BPE", "vocab": {{{}}}, "merges": [{}]}}}}"#,
-        added.join(", "),
-        vocab.join(", "),
-        merges.join(", ")
-    )
-}
+const MERGES: [(&str, &str); 3] = [("h", "i"), ("Ġ", "t"), ("e", "r")];
 
 /// A tiny Llama with 263 classes, written by `frugl new`, whose loss
 /// counts only the targets of `batch.mask` and which trains on the
@@ -119,7 +77,7 @@ fn trainer_of(name: &str, module: &frugl_front::Module) -> Trainer {
     assert!(tr.has_chats());
     let e = tr.run::<f64>(RunOptions::new(1, 0), |_| {}).err().unwrap();
     assert!(e.contains("holds conversations"), "{e}");
-    tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json().as_bytes()).unwrap())
+    tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json(&MERGES).as_bytes()).unwrap())
         .unwrap();
     tr.set_template(&Template::ChatMl { system: None }).unwrap();
     tr
