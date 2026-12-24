@@ -792,9 +792,15 @@ impl Trainer {
         let prepare = |g, target| {
             frugl_plan::prepare_waiting(g, target, &self.waiting).map_err(|e| e.to_string())
         };
-        let (step, _, mut step_plan) = prepare(&self.step, target)?;
         let program = |g| prepare(g, device.target());
-        let (mut fwd, _, mut fwd_plan) = program(&self.fwd)?;
+        let mut graphs = vec![(&self.step, target), (&self.fwd, device.target())];
+        if let Ok(kv) = &self.kv {
+            graphs.extend([&kv.prefill, &kv.step].map(|g| (g, device.target())));
+        }
+        let mut plans = frugl_plan::each(&graphs, |&(g, t)| prepare(g, t)).into_iter();
+        let mut next = || plans.next().transpose();
+        let (step, _, mut step_plan) = next()?.expect("the step has a plan");
+        let (mut fwd, _, mut fwd_plan) = next()?.expect("the forward model has a plan");
         // Evaluation runs in the arena of the step. If that computes the
         // logits in pieces, whole ones may not fit. Only a sampler without a
         // KV cache reads them from this model.
@@ -837,10 +843,7 @@ impl Trainer {
                 Ok::<_, String>((p, plan))
             })
             .transpose()?;
-        let mut kv = match &self.kv {
-            Ok(Kv { prefill, step, .. }) => Some([program(prefill)?, program(step)?]),
-            Err(_) => None,
-        };
+        let mut kv = next()?.zip(next()?).map(|(prefill, next)| [prefill, next]);
         if let Some([(pre, _, pre_plan), (next, _, next_plan)]) = &mut kv {
             share(&step, &step_plan.layout, pre, &mut pre_plan.layout)?;
             share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
