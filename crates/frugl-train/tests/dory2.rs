@@ -168,6 +168,36 @@ fn the_cache_gives_the_logits_of_the_whole_text_for_each_number_of_loops() {
     }
 }
 
+/// Each loop applies the same update to the same weight, so merging adds it
+/// once.
+#[test]
+fn a_lora_merges_once_for_all_loops() {
+    let dir = dir("dory2-merge");
+    let m = program(2, Some(Lora::new(2, Lora::targets("all").unwrap())));
+    let (t, params) = model(&m, &dir);
+    let path = dir.join("merged.safetensors");
+    let params = with_lora(&m, params);
+    let lines = t.write_merged(&params, &path, false).unwrap();
+    assert_eq!(lines.len(), 11);
+    let logits = |t: &Trainer, p: Vec<Saved>| {
+        let start = RunOptions {
+            from: Some(p),
+            ..RunOptions::new(0, 0)
+        };
+        let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+        let env = t.start_env::<f64>(start).unwrap();
+        t.forward(&env, &batch(&golden)).unwrap().1
+    };
+    let (base, plain) = model(&program(2, None), &dir);
+    let want = logits(&t, params);
+    let got = logits(&base, base.load_from(&path).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+    let moved = largest_diff(logits(&base, plain), &want);
+    let diff = largest_diff(got, &want);
+    println!("merged: logits off by {diff:.1e}, the updates move them by {moved:.1e}");
+    assert!(diff < 1e-4 * moved);
+}
+
 /// One step of LoRA on every linear layer that it adapts gives the loss and
 /// the gradients of the reference, at 2 loops.
 #[test]
