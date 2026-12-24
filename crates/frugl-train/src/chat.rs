@@ -2354,6 +2354,7 @@ mod tests {
             "<|start|>",
             "<|message|>",
             "<|eot|>",
+            "<|startoftext|>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
