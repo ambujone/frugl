@@ -211,8 +211,13 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
 fn cuda_gpu() -> Result<(c_int, c_int), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
-    let h = unsafe { sys::open(Path::new("libcuda.so.1")) }
-        .map_err(|e| format!("CUDA needs an NVIDIA GPU and the NVIDIA driver: {e}"))?;
+    let h = unsafe { sys::open(Path::new("libcuda.so.1")) }.map_err(|e| {
+        format!(
+            "CUDA needs an NVIDIA GPU and the NVIDIA driver: {e}. To install the driver on \
+             Ubuntu, run `sudo ubuntu-drivers install` and restart the computer. For WSL 2 \
+             install it in Windows. https://www.nvidia.com/drivers has it for other systems"
+        )
+    })?;
     let sym = |name| {
         // SAFETY: the driver is open and nothing closes it.
         unsafe { sys::symbol(h, name) }.map_err(|e| format!("the NVIDIA driver has no CUDA: {e}"))
