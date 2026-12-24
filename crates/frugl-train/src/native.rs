@@ -3368,7 +3368,7 @@ impl Engine for Native<'_> {
         persistents(g).enumerate().any(|(i, (x, ..))| {
             let dtype = self.c.step.buffer(self.c.step.persistent[i]).dtype;
             matches!(x, Persistent::Param(p) if trains.contains(&p))
-                && !all_finite(self.step.persistent(i), dtype)
+                && !all_finite(self.step.bytes(i), dtype)
         })
     }
 
@@ -3703,18 +3703,26 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The persistent tensors `at` for reading only. A CUDA step does not
-    /// upload them again, as it does after [`Model::persistent`].
+    /// The persistent tensors `at`, which are in f32, as [`Model::bytes`]
+    /// gives them.
     fn read(&mut self, at: &[usize]) -> Vec<&[f32]> {
         let read = |&i: &usize| {
-            // SAFETY: as in `persistent`.
-            let p = unsafe { (self.read)(self.arena.ptr.cast(), i as c_int) };
-            self.arena.check(p, self.persistent[i]);
-            // SAFETY: as in `persistent`. The check says that it is aligned,
-            // and any four bytes are an f32.
-            unsafe { std::slice::from_raw_parts(p.cast::<f32>(), self.persistent[i] / 4) }
+            let b = self.bytes(i);
+            // SAFETY: `check` says that it is aligned, and any four bytes
+            // are an f32.
+            unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<f32>(), b.len() / 4) }
         };
         at.iter().map(read).collect()
+    }
+
+    /// The persistent tensor `i` for reading only. A CUDA step does not
+    /// upload it again, as it does after [`Model::persistent`].
+    fn bytes(&self, i: usize) -> &[u8] {
+        // SAFETY: as in `persistent`.
+        let p = unsafe { (self.read)(self.arena.ptr.cast(), i as c_int) };
+        self.arena.check(p, self.persistent[i]);
+        // SAFETY: as in `persistent`.
+        unsafe { std::slice::from_raw_parts(p.cast(), self.persistent[i]) }
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
@@ -4677,6 +4685,28 @@ mod tests {
                 .count();
             assert_eq!(same, c.step.persistent.len(), "after {steps} steps");
         }
+    }
+
+    /// A look for NaN leaves the params on the GPU as they are. The host's
+    /// copy of one that it had marked as changed would not be read from the
+    /// GPU again and the next step would upload it.
+    #[test]
+    fn a_look_for_nan_uploads_nothing() {
+        let Some((t, _sampler, _arena)) = tiny_on(Device::CudaEmulated) else {
+            return;
+        };
+        let opts = COptions::default();
+        let c = t.build_native(&opts, Device::CudaEmulated, || {}).unwrap();
+        // The run looks after its second step too.
+        let mut run = t.train_c(&c, RunOptions::new(2, 1), |_| {}).unwrap();
+        assert!(!run.is_broken());
+        let m = &run.engine.step;
+        // SAFETY: the arena is this test's and nothing else reads it now.
+        unsafe {
+            let p = (m.read)(m.arena.ptr.cast(), 0);
+            p.cast::<f32>().write(f32::NAN);
+        }
+        assert!(!run.is_broken());
     }
 
     /// `--matmul f16` rounds what the step multiplies. The held-out loss is
