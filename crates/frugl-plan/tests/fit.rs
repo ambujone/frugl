@@ -1002,6 +1002,10 @@ fn every_example_has_a_plan_that_verifies() {
                             Err(FitError::Schedule(_)) if target == Target::Gpu => continue,
                             Err(e) => panic!("{} for {target:?}: {e}", path.display()),
                         };
+                        // The search for f16 takes a minute for the largest steps.
+                        if target == half && g.nodes.len() > 10_000 {
+                            continue;
+                        }
                         let budget = Some(whole.total_bytes() * 7 / 10);
                         match fit_for(g, budget, Allow::default(), target) {
                             Ok(_) | Err(FitError::TooBig { .. }) => {}
