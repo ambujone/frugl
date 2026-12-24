@@ -39,21 +39,19 @@ and STAGES, the checks to run:
     q14b    a rank-16 LoRA of Qwen3-14B in q4 on rows of 1024 tokens: the
             tokens a second and the host memory on one GPU and on two. It
             downloads 30 GB.
-    split14b
-            a rank-16 LoRA of Qwen3-14B in q4 on rows of 1024 tokens, with
-            its layers on two GPUs and on one. The mark: the same losses and
-            the same checkpoint to the bit. It downloads 30 GB.
     split30b
             a rank-8 LoRA on all layers and experts of Qwen3-30B-A3B in q4,
-            20 steps on rows of 1024 tokens. The mark: it trains, no GPU uses
-            over 256 MiB more than planned and a step takes under 9.0 s. It
-            downloads 61 GB. Without the disk or the time for that it draws
-            the weights, which takes as much memory and work.
+            10 steps on rows of 1024 tokens with its layers on two GPUs and
+            10 on one GPU, where weights wait in host memory. The mark: the
+            same losses to the bit, no GPU of the split uses over 256 MiB more
+            than planned and its step takes under 9.0 s. It downloads 61 GB.
+            Without the disk or the time for that it draws the weights, which
+            takes as much memory and work.
     moe     scripts/moe_lora_run.py small: LoRA on the experts of a small
             mixture against LoRA on its attention, in a run of its own of at
             most 25 minutes
 
-devices, free, q14b, split14b and split30b need two GPUs, print one RESULT line each with what
+devices, free, q14b and split30b need two GPUs, print one RESULT line each with what
 they measured and stop 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
@@ -420,35 +418,9 @@ def on_each_gpu(text, peak):
     return [(layers, float(gib) * 1024, used) for (layers, gib), used in zip(plans, peak)]
 
 
-def split14b(said, download):
-    """Qwen3-14B with its layers on two T4s trains to the bit as on one."""
-    download.join()
-    output(f"ls {MODEL}/*.safetensors")
-    program = write_program(MODEL, "--lora 16")
-    runs = []
-    # It fits on one T4 with 13.5 GiB. With 9 GiB on each it is split.
-    for gpus, budget in [(2, "9GiB"), (1, "13.5GiB")]:
-        train = f"{FRUGL} train {program} --backend cuda --steps 5 --warmup 2 --sample 0"
-        log = f"{MODEL}/{gpus}.jsonl"
-        cmd = f"{train} --devices {gpus} --budget {budget} --save {MODEL}/{gpus}.ck --log {log}"
-        text, peak = watched(cmd)
-        ms = float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1])
-        if gpus == 2:
-            for gpu, (layers, plan, most) in enumerate(on_each_gpu(text, peak)):
-                said.append(f"GPU {gpu} with layers {layers} planned {plan:.0f} MiB and used {most}")
-        else:
-            said.append(f"one GPU used {peak[0]} MiB")
-        said.append(f"{ms / 1000:.2f} s a step on {gpus}")
-        with open(log) as f:
-            runs.append([(x.get("step"), x.get("loss"), x.get("val")) for x in map(json.loads, f)])
-    if runs[0] != runs[1] or not any(loss for _, loss, _ in runs[0]):
-        raise RuntimeError(f"the losses differ: {runs}")
-    output(f"cmp {MODEL}/1.ck {MODEL}/2.ck")
-    said.append("same losses and checkpoint")
-
-
 def split30b(said, download):
-    """Qwen3-30B-A3B, too large for one T4, trains on two."""
+    """Qwen3-30B-A3B split over two T4s trains to the bit as on one, where
+    weights wait in host memory."""
     download.join()
     program = write_program(MOE, "--lora 8 --lora-targets all")
     if not os.path.exists(f"{MOE}/whole"):
@@ -458,18 +430,29 @@ def split30b(said, download):
         with open(program, "w") as f:
             f.write(source.replace(' from "model.safetensors"', "", 1))
         said.append("drawn weights")
-    train = f"{FRUGL} train {program} --backend cuda --steps 20 --warmup 2 --sample 0"
-    text, peak = watched(f"{train} --devices 2 --budget 13.5GiB")
-    over = []
-    for gpu, (layers, plan, most) in enumerate(on_each_gpu(text, peak)):
-        said.append(f"GPU {gpu} with layers {layers} planned {plan:.0f} MiB and used {most}")
-        if most > plan + 256:
-            over.append(gpu)
-    step = float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1]) / 1000
-    said.append(f"{step:.2f} s a step")
+    seconds, losses, over = [], [], []
+    for gpus in [2, 1]:
+        log = f"{MOE}/{gpus}.jsonl"
+        train = f"{FRUGL} train {program} --backend cuda --steps 10 --warmup 2 --sample 0"
+        text, peak = watched(f"{train} --devices {gpus} --budget 13.5GiB --log {log}")
+        if gpus == 2:
+            for gpu, (layers, plan, most) in enumerate(on_each_gpu(text, peak)):
+                said.append(f"GPU {gpu} with layers {layers} planned {plan:.0f} MiB and used {most}")
+                if most > plan + 256:
+                    over.append(gpu)
+        else:
+            assert "frozen weights in host memory" in text, "all weights fit on one GPU"
+        seconds.append(float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1]) / 1000)
+        said.append(f"{seconds[-1]:.2f} s a step on {gpus}")
+        with open(log) as f:
+            losses.append([(x.get("step"), x.get("loss"), x.get("val")) for x in map(json.loads, f)])
+    said.append(f"two copies would train {2 * seconds[0] / seconds[1]:.2f}x the rows of the split")
     if over:
         raise RuntimeError(f"GPU {over[0]} used more than planned")
-    if step >= 9.0:
+    if losses[0] != losses[1] or not any(loss for _, loss, _ in losses[0]):
+        raise RuntimeError(f"the losses differ: {losses}")
+    said.append("same losses")
+    if seconds[0] >= 9.0:
         raise RuntimeError("a step takes 9.0 s or more")
 
 
@@ -541,7 +524,7 @@ def main():
     unpack()
     download = None
     # It takes minutes, in which the rest is built and checked.
-    if {"q14b", "split14b"} & set(stages):
+    if "q14b" in stages:
         get = ("Qwen/Qwen3-14B", MODEL, ["*.json", "*.safetensors"], 900)
         download = threading.Thread(target=fetch, args=get, daemon=True)
         download.start()
@@ -596,9 +579,9 @@ def main():
         lora_times("8B", 4, 128, "--weights q4 --steps 4")
     if "8gb" in stages:
         lora_times("8B", 4, 512, "--weights q4 --steps 2 --budget 7168")
-    if {"split14b", "split30b"} <= set(stages):
-        sys.exit("run split14b and split30b one at a time")
-    if {"devices", "free", "q14b", "split14b", "split30b"} & set(stages):
+    if {"q14b", "split30b"} <= set(stages):
+        sys.exit("run q14b and split30b one at a time")
+    if {"devices", "free", "q14b", "split30b"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
     if "free" in stages:
         result("free", free)
@@ -606,8 +589,6 @@ def main():
         result("devices", devices, download)
     if "q14b" in stages:
         result("q14b", q14b, download)
-    if "split14b" in stages:
-        result("split14b", split14b, download)
     if "split30b" in stages:
         result("split30b", split30b, download)
     if "moe" in stages:
