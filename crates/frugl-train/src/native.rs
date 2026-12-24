@@ -3238,7 +3238,7 @@ impl Exchange {
         let then = match ms(self.all) > one {
             true => format!(
                 ". One GPU would take about {one:.1} ms for the same step, so leave out \
-                 --devices and write `accumulate {batches};` in the train block"
+                 --devices and set `accumulate {batches};` in the train block"
             ),
             false => String::new(),
         };
@@ -5108,7 +5108,7 @@ mod tests {
             slow,
             "note: a step on 2 GPUs took 500.0 ms: 90.0 running the batches, 250.0 copying the \
              sums of the gradients, 100.0 adding them and 60.0 updating. One GPU would take \
-             about 300.0 ms for the same step, so leave out --devices and write `accumulate 2;` \
+             about 300.0 ms for the same step, so leave out --devices and set `accumulate 2;` \
              in the train block"
         );
         let fast = note([60, 2, 1, 5], 2, 2);

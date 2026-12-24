@@ -5121,25 +5121,27 @@ a batch goes on, its GPU copies the sum of each gradient to host memory as
 soon as the batch no longer changes it, and the other GPUs add it to theirs.
 They add up the sums in the order of the batches, and then every GPU makes
 the same update. So `--devices 2` trains to the bit as `accumulate 2` on one
-GPU, with the same losses and the same checkpoint. With more than 8 GPUs the
-host adds up the sums. `--save`, `--load`, frozen
-params and LoRA work as on one GPU. A run that goes on from a checkpoint
-with `--load` takes as many batches a step as it is given, so give it the
-same `--devices` to keep the bits of a run that never stopped. To go on with
-one GPU leave out `--devices 2` and write `accumulate 2;` in the train block,
-or twice the number that is there. The budget
-and the GPU memory that `frugl train` prints hold for each GPU. The line
-also names the host memory for the sums: one copy of them for each GPU. A
-program with a `reward` clause trains on one GPU.
+GPU, with the same losses and the same checkpoint, in less time. With more
+than 8 GPUs the host adds up the sums. `--save`, `--load`, frozen params and
+LoRA work as on one GPU. A run that goes on from a checkpoint with `--load`
+takes as many batches a step as it is given, so give it the same `--devices`
+to keep the bits of a run that never stopped. To go on with one GPU leave
+out `--devices 2` and set `accumulate 2;` in the train block, or twice the
+number that is there. The budget and the GPU memory that `frugl train`
+prints hold for each GPU. The line also names the host memory for the sums:
+4 bytes for each trained param on each GPU, about 1 GB for GPT-2 124M on
+two. A program with a `reward` clause and a run with `--sealed` train on one
+GPU.
 
 After the third step `frugl train` prints one line with the time of a step
 on the GPUs: running the batches, adding up the gradients after them and the
-update. One GPU takes about as long for each batch as a round of batches and
-the update take together. So it is faster when adding up the gradients after
-the batches takes longer than a batch and the update, as for a model with
-many params and small batches. Then the line says so and names the
-`accumulate` that gives one GPU the same steps. Longer rows or more of them in
-a batch give the GPUs more to compute while they add up the sums.
+update. From these times it works out how long one GPU would take for the
+same step. When one GPU would be faster, the line says so and names the
+`accumulate` that gives one GPU the same steps. On two GPUs this happens
+when adding up the gradients after the batches takes longer than one batch
+and the update together, as for a model with many params and small batches.
+Longer rows or more of them in a batch give the GPUs more to compute while
+they add up the sums.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
