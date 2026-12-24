@@ -70,6 +70,15 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     }
 }
 
+/// The tools of the conversation `value`, which tell apart rows with the same
+/// messages. Empty if it has none.
+pub fn offered(value: &Json) -> String {
+    match value.get("tools") {
+        Some(Json::Arr(tools)) if !tools.is_empty() => format!("{tools:?}"),
+        _ => String::new(),
+    }
+}
+
 /// The JSONL line of a conversation: the system message if there is one, a
 /// question and its answer.
 pub fn chat_line(system: Option<&str>, question: &str, answer: &str) -> String {

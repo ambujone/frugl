@@ -189,11 +189,7 @@ fn chats(o: &Options, lines: Vec<(usize, &str, Json)>, mut bad: Vec<Bad>) -> Res
             }
             row.chat = Some(json.to_string());
             row.tools = has_tools(&messages, &value);
-            if let Some(Json::Arr(tools)) = value.get("tools")
-                && !tools.is_empty()
-            {
-                row.offered = format!("{tools:?}");
-            }
+            row.offered = crate::datafile::offered(&value);
         }
         rows.push(row);
         all.push(messages);
