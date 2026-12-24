@@ -27,9 +27,12 @@ and STAGES, the checks to run:
             without the CUDA toolkit, and the bits and the time of a step of
             tiny, GPT-2 124M and a LoRA of SmolLM2-135M. The line after the
             third step has to say that one GPU is faster exactly when it is.
+    free    `frugl train` while another program holds memory of a GPU: it
+            stops before it compiles and the `--budget` it names trains.
+            Also the memory that CUDA takes besides the plan.
 
-devices needs two GPUs, prints one RESULT line with what it measured and
-stops 25 minutes after the start.
+devices and free need two GPUs, print one RESULT line each with what
+they measured and stop 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -45,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 START = time.time()
@@ -152,7 +156,7 @@ def driver_only():
 
 def output(cmd, env=None, code=0):
     """What a shell command prints, which is printed here too. It has to end
-    with `code` within the 25 minutes of the stage."""
+    with `code` within the 25 minutes of the stages that need two GPUs."""
     left = max(1, START + 25 * 60 - time.time())
     print(f"$ {cmd}", flush=True)
     start = time.time()
@@ -224,6 +228,75 @@ def devices(said):
             wrong.append(name)
     if wrong:
         raise RuntimeError(f"the line after the third step is wrong for {' and '.join(wrong)}")
+
+
+# Holds all but argv[2] MiB of the memory of GPU argv[1] until it is killed.
+HOLD = """
+import sys, time, torch
+gpu, leave = int(sys.argv[1]), int(sys.argv[2])
+x = torch.empty(1, device=f"cuda:{gpu}")
+more = torch.cuda.mem_get_info(gpu)[0] - (leave << 20)
+y = torch.empty(more, dtype=torch.uint8, device=f"cuda:{gpu}")
+print("holds", flush=True)
+time.sleep(1500)
+"""
+
+
+def used():
+    """The MiB in use on each GPU."""
+    query = "nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits"
+    return [int(x) for x in subprocess.check_output(query, shell=True, text=True).split()]
+
+
+def free(said):
+    """A run that does not fit in what a GPU has free stops at once and names
+    a budget that does."""
+    with open(f"{WORK}/{TINY}") as f:
+        source = f.read()
+    # 3.5 GiB planned and 0.9 GiB at the least.
+    for old, new in [
+        ("const C = 32;", "const C = 768;"),
+        ("const L = 2;", "const L = 12;"),
+        ("const B = 8;", "const B = 16;"),
+        ("const T = 16;", "const T = 256;"),
+        ("const maxT = 16;", "const maxT = 256;"),
+        ("  budget    64 MiB;", "  budget    none;"),
+    ]:
+        assert old in source, f"{TINY} no longer has `{old}`"
+        source = source.replace(old, new, 1)
+    with open(f"{WORK}/examples/tiny/big.frugl", "w") as f:
+        f.write(source)
+    train = f"{FRUGL} train examples/tiny/big.frugl --backend cuda --steps 20 --sample 0"
+    for gpu, leave, gpus in [(0, 1024, 1), (0, 2560, 1), (1, 2560, 2)]:
+        cmd = f"{train} --devices {gpus}"
+        hold = subprocess.Popen(["python", "-c", HOLD, str(gpu), str(leave)], stdout=subprocess.PIPE)
+        try:
+            if not hold.stdout.readline():
+                raise RuntimeError(f"nothing holds the memory of GPU {gpu}")
+            start = time.time()
+            text = output(cmd, code=1)
+            said.append(f"{leave} MiB free on GPU {gpu} stops in {time.time() - start:.1f} s")
+            if leave == 1024:
+                assert "The smallest plan takes" in text, "it does not say that no plan fits"
+                continue
+            budget = re.search(r"--budget (\d+)MiB", text)[1]
+            before, peak, done = used()[gpu], [0], threading.Event()
+
+            def watch():
+                while not done.wait(0.05):
+                    peak[0] = max(peak[0], used()[gpu])
+
+            thread = threading.Thread(target=watch)
+            thread.start()
+            try:
+                output(f"{cmd} --budget {budget}MiB")
+            finally:
+                done.set()
+                thread.join()
+            said.append(f"--budget {budget}MiB trains there in {peak[0] - before} MiB")
+        finally:
+            hold.kill()
+            hold.wait()
 
 
 def unpack():
@@ -340,8 +413,11 @@ def main():
             sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
             sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
             stage(f"lora {name} {options}", f"{TIMES} {program} {options}")
-    if "devices" in stages:
+    if {"devices", "free"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
+    if "free" in stages:
+        result("free", free)
+    if "devices" in stages:
         result("devices", devices)
     if failed:
         sys.exit(f"failed: {', '.join(failed)}")
