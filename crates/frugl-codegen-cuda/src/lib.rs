@@ -298,6 +298,21 @@ pub fn emit_with(
     opts: &Options,
     widen: Widen,
 ) -> Result<CSource, CgError> {
+    emit_sending(p, layout, opts, widen, &[])
+}
+
+/// As [`emit_with`], for a step that trains on several GPUs at once, whose
+/// sums of gradients are its persistent tensors `sums`. The step sends sum
+/// `i`, `sums[i]`, to the other GPUs once no later kernel reads or writes
+/// it, and adds theirs to it at its end. The model has `<name>_exchange`,
+/// `<name>_round` and `<name>_gather` for that (see `frugl_cuda.h`).
+pub fn emit_sending(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    widen: Widen,
+    sums: &[usize],
+) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
     let p = &prepare(p, &addr);
@@ -313,6 +328,20 @@ pub fn emit_with(
             format!("    if (bytes > {at})\n        bytes = {at};\n"),
         ),
         None => (format!("{up}_ARENA_BYTES"), String::new()),
+    };
+    // The sums that the step sends after each kernel.
+    let mut sent: Vec<Vec<usize>> = vec![Vec::new(); p.kernels.len()];
+    for (i, &s) in sums.iter().enumerate() {
+        let b = p.persistent[s];
+        let uses = |k: &frugl_sched::Kernel| k.reads().contains(&b) || k.writes().contains(&b);
+        let last = (p.kernels.iter().rposition(uses))
+            .ok_or_else(|| CgError(format!("no kernel adds to {}", p.buffer(b).name)))?;
+        sent[last].push(i);
+    }
+    let send = |body: &mut String, i: usize| {
+        for s in &sent[i] {
+            writeln!(body, "    frugl_cuda_send(m_, {s});").unwrap();
+        }
     };
 
     // The functions with their names and the lines of the step that run
@@ -426,6 +455,7 @@ pub fn emit_with(
                         unchecked = true;
                     }
                     writeln!(body, "    {}", gemm(p, &addr, g, widen, keep)?).unwrap();
+                    send(&mut body, i);
                     launches_only = false;
                     continue;
                 }
@@ -433,6 +463,7 @@ pub fn emit_with(
             }
         };
         writeln!(body, "    {}", run(k)).unwrap();
+        send(&mut body, i);
     }
 
     // The states through which the host and a step that is queued ahead
@@ -461,6 +492,13 @@ pub fn emit_with(
         writeln!(
             w,
             "/* For frugl's text generation, and not part of the API of {n}.h. The\n   step takes nothing from the host and only launches kernels, so the\n   caller can queue a step before the one before it is done. {n}_queue\n   starts a step and returns. {n}_finish waits for the oldest step\n   queued. Each returns FRUGL_OK or FRUGL_ERR_GPU, and {n}_error says\n   whether a kernel failed. frugl_cuda.h says how the caller and the\n   steps talk through the model's i32 states of one element. */\nint {n}_queue(uint8_t *H_);\nint {n}_finish(uint8_t *H_);\n"
+        )
+        .unwrap();
+    }
+    if !sums.is_empty() {
+        writeln!(
+            w,
+            "void *{n}_exchange(void *arena, void *shared, int me, int devices);\nint {n}_round(void *arena, int round, int batches);\nint {n}_gather(void *arena);\n"
         )
         .unwrap();
     }
@@ -579,6 +617,16 @@ pub fn emit_with(
         writeln!(
             w,
             "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{places}0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}"
+        )
+        .unwrap();
+    }
+
+    if !sums.is_empty() {
+        let list: String = sums.iter().map(|s| format!("{s}, ")).collect();
+        writeln!(
+            w,
+            "\n/* For frugl's training on several GPUs, and not part of the API of\n   {n}.h: frugl_cuda.h says how these work together. */\nstatic const int sums_[] = {{{list}}};\n\nvoid *{n}_exchange(void *arena, void *shared, int me, int devices)\n{{\n    return frugl_cuda_exchange_new((uint8_t *)arena, {device_bytes}, shared, me, devices,\n                                   {}, sums_, persistent_offset, {n}_persistent);\n}}\n\nint {n}_round(void *arena, int round, int batches)\n{{\n    return frugl_cuda_round((uint8_t *)arena, round, batches);\n}}\n\nint {n}_gather(void *arena)\n{{\n    frugl_cuda_model *m = FRUGL_CUDA_SLOT(arena);\n    if (!m)\n        return FRUGL_ERR_GPU;\n    frugl_cuda_gather(m, 0);\n    return frugl_cuda_status(m);\n}}",
+            sums.len()
         )
         .unwrap();
     }
