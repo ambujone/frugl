@@ -122,9 +122,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         false => 0,
     };
     let fit = fit_outside(&at, budget, outside, |arena| t.fit_for(arena, target))?;
+    let mut arena = fit.total_bytes();
     if let Some(b) = budget {
         let text = t.text_bytes(&fit, o.device().target());
-        if let Some(n) = text.map_err(|e| format!("{path}: {e}"))?
+        let text = text.map_err(|e| format!("{path}: {e}"))?;
+        if let Some(n) = text
             && n + outside > b
         {
             return Err(format!(
@@ -138,14 +140,22 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             0 => String::new(),
             n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
         };
+        let step = frugl_plan::fmt_bytes(arena + outside);
+        let for_text = match text {
+            Some(n) if n > arena => {
+                arena = n;
+                format!(". Writing text takes that, the step {step}")
+            }
+            _ => String::new(),
+        };
         println!(
-            "budget {}: planned {}{of_it}",
+            "budget {}: planned {}{of_it}{for_text}",
             frugl_plan::fmt_bytes(b),
-            frugl_plan::fmt_bytes(fit.total_bytes() + outside)
+            frugl_plan::fmt_bytes(arena + outside)
         );
     }
     if cuda {
-        println!("{}", on_cuda(fit.total_bytes(), outside));
+        println!("{}", on_cuda(arena, outside));
     } else if budget.is_none()
         && !asked
         && let Some(note) = serve::memory_bytes().and_then(|m| too_large(fit.total_bytes(), m))

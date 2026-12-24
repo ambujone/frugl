@@ -755,6 +755,14 @@ train small {
     );
     let out = frugl(&[&train[..], &["--sample", "0"]].concat());
     assert!(out.status.success(), "{out:?}");
+    // Where the text fits, the run names the memory that it takes.
+    let size = (err.split_once(want).unwrap().1).split_once(',').unwrap().0;
+    let mut train = train;
+    train[3] = "33MiB";
+    let out = frugl(&[&train[..], &["--sample", "1"]].concat());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = format!("budget 33.00 MiB: planned {size}. Writing text takes that, the step ");
+    assert!(text.contains(&line), "{line}\n{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
