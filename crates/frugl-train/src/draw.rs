@@ -214,7 +214,7 @@ fn sorted_with(
     };
     let x = d.logits_in(logits, classes, n);
     let [t, top_p, min_p] = [0, 2, 3].map(|i| d.at(draw, i));
-    let max = d.max(x, wide);
+    let max = d.grouped(ReduceOp::Max, x, wide);
     let token = d.sorted(x, max, [t, top_p, min_p], u, wide);
     d.cast(token, DType::I32)
 }
@@ -508,7 +508,7 @@ impl Nodes<'_> {
         let q = self.g.binary(BinaryOp::Mul, p, likely);
         // `top_p` keeps the tokens up to the first whose running sum
         // reaches `top_p` of the sum of the shares.
-        let all = self.sum(q, wide);
+        let all = self.grouped(ReduceOp::Sum, q, wide);
         let cut = self.g.binary(BinaryOp::Mul, top_p, all);
         let rows = [n / wide, wide];
         let (xs, qs) = (self.shape(x, &rows), self.shape(q, &rows));
@@ -532,20 +532,12 @@ impl Nodes<'_> {
         self.g.op(Op::Where, &[at_last, before_last, id])
     }
 
-    /// The sum of the vector `v`, by groups of `wide` first.
-    fn sum(&mut self, v: NodeId, wide: usize) -> NodeId {
+    /// The sum or maximum of the vector `v`, by groups of `wide` first.
+    fn grouped(&mut self, op: ReduceOp, v: NodeId, wide: usize) -> NodeId {
         let n = self.g.ty(v).elems();
         let v = self.shape(v, &[n / wide, wide]);
-        let v = self.fold(ReduceOp::Sum, v);
-        self.total(ReduceOp::Sum, v)
-    }
-
-    /// The maximum of the vector `v`, by groups of `wide` first.
-    fn max(&mut self, v: NodeId, wide: usize) -> NodeId {
-        let n = self.g.ty(v).elems();
-        let v = self.shape(v, &[n / wide, wide]);
-        let v = self.fold(ReduceOp::Max, v);
-        self.total(ReduceOp::Max, v)
+        let v = self.fold(op, v);
+        self.total(op, v)
     }
 
     /// The largest of the logits `x` at which the sum of the shares `q`

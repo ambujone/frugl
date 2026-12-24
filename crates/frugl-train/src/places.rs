@@ -6,7 +6,7 @@
 //! axis, in either order. [`stride`] finds the order: it follows a row back
 //! through the graph to the tokens of `idx` that it comes from.
 
-use frugl_ir::{Graph, Leaf, NodeId, Op};
+use frugl_ir::{Graph, NodeId, Op};
 use std::collections::BTreeSet;
 
 /// How many rows of `logits`, which have one for each token of `idx`, lie
@@ -52,7 +52,7 @@ fn place(g: &Graph, logits: NodeId, row: usize) -> Option<[usize; 2]> {
                 from[n.args[k].index()].insert(at);
             };
             match &n.op {
-                Op::Input(_) if g.lookup("idx") == leaf(&n.op) => {
+                Op::Input(_) if g.lookup("idx") == n.op.leaf() => {
                     found = found.max(Some([at[1], at[0]]));
                 }
                 Op::Reshape => read(0, unravel(ravel(&at, &n.ty.shape), shape(0))),
@@ -119,14 +119,6 @@ fn place(g: &Graph, logits: NodeId, row: usize) -> Option<[usize; 2]> {
         }
     }
     found
-}
-
-/// The leaf that `op` reads.
-fn leaf(op: &Op) -> Option<Leaf> {
-    match op {
-        Op::Input(i) => Some(Leaf::Input(*i)),
-        _ => None,
-    }
 }
 
 /// The place of the element at index `at` of a tensor of shape `shape`.
