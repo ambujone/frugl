@@ -97,9 +97,9 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
-                     those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, the \
-                     headers of Llama 3 Instruct, the turns of Gemma 3, those of Gemma 4 \
-                     with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
+                     those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, \
+                     that of Nanbeige 4.3 with thinking off, the headers of Llama 3 Instruct, \
+                     the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
@@ -149,6 +149,12 @@ pub enum Template {
     /// tool call that are not text are JSON, as for Qwen 3.6, and an empty
     /// system message is left out.
     Qwen3_8,
+    /// Nanbeige 4.3's ChatML with its thinking turned off. A conversation
+    /// that does not start with a system message gets `system`. Every reply
+    /// keeps its think block, which is empty if the content has none and the
+    /// content after it is trimmed. Only the first message may be a system
+    /// message.
+    Nanbeige { system: String },
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -228,6 +234,7 @@ impl Template {
         match self {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
+            | Template::Nanbeige { .. }
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => &["<|im_start|>", "<|im_end|>"],
@@ -352,6 +359,16 @@ impl Template {
                     return Ok(template);
                 }
             }
+            let nanbeige = ["<think>\n\n</think>\n\n", "\n<think>\n", "\n</think>\n\n"];
+            if has("System message must be at the beginning")
+                && has("reasoning_content|trim")
+                && has("preserve_thinking is defined and preserve_thinking is false")
+                && nanbeige.iter().all(|s| lit(s))
+                && let Some(system) = default_system(&literals)
+            {
+                let system = system.to_string();
+                return Ok(Template::Nanbeige { system });
+            }
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
             let qwen3 = [
                 "<think>\n\n</think>\n\n",
@@ -400,13 +417,8 @@ impl Template {
             if has("<|image_pad|>") && has("<tools></tools>") {
                 return Ok(Template::Qwen3Vl);
             }
-            // The one string that is a whole system message: the default.
             // Qwen2.5-VL's template writes it outside of the tags.
-            let system = literals.iter().find_map(|l| {
-                let s = l.strip_prefix("<|im_start|>system\n")?;
-                s.strip_suffix("<|im_end|>\n").filter(|s| !s.is_empty())
-            });
-            let system = system.or_else(|| {
+            let system = default_system(&literals).or_else(|| {
                 let after = text.split("%}<|im_start|>system\n").nth(1)?;
                 let s = after.split_once("<|im_end|>\n")?.0;
                 (!s.is_empty() && !s.contains(['{', '}'])).then_some(s)
@@ -447,6 +459,7 @@ impl Template {
         match self {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
+            | Template::Nanbeige { .. }
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>",
@@ -464,9 +477,10 @@ impl Template {
     pub fn reply(&self) -> &'static str {
         match self {
             Template::ChatMl { .. } | Template::Qwen3Vl => "<|im_start|>assistant\n",
-            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8 => {
-                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
-            }
+            Template::Qwen3
+            | Template::Qwen3_5 { .. }
+            | Template::Qwen3_8
+            | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => "<|turn>model\n",
@@ -523,6 +537,7 @@ impl Template {
         match self {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
+            | Template::Nanbeige { .. }
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>\n",
@@ -558,6 +573,7 @@ impl Template {
                 text + TOOLS_TAIL + "<|im_end|>\n"
             }
             Template::Qwen3 | Template::Qwen3Vl => chatml(system),
+            Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
             Template::Qwen3_5 { .. } | Template::Qwen3_8 if !tools.is_empty() => {
                 let mut text = format!("<|im_start|>system\n{}", qwen3_5::TOOLS_HEAD);
                 for t in tools {
@@ -632,6 +648,10 @@ impl Template {
                     _ => strip(&m.content),
                 },
             ),
+            Template::Nanbeige { .. } => match role {
+                Role::Assistant => (self.reply().to_string(), strip(think(&m.content).1)),
+                _ => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
+            },
             Template::Qwen3_8 => (
                 match role {
                     Role::Assistant => self.reply().to_string(),
@@ -732,14 +752,16 @@ impl Template {
             [m, rest @ ..] if m.role == Role::System => (Some(m.content.as_str()), rest),
             _ => (None, messages),
         };
-        if matches!(self, Template::Gemma3 | Template::Mistral) {
-            if (rest.iter().enumerate()).any(|(k, m)| (m.role == Role::User) != (k % 2 == 0)) {
-                return Err(ALTERNATE.into());
-            }
-            // Gemma 3 writes a later system message as a turn of its own.
-            if *self == Template::Mistral && rest.iter().any(|m| m.role == Role::System) {
-                return Err(FIRST_SYSTEM.into());
-            }
+        // Gemma 3 writes a later system message as a turn of its own.
+        if matches!(self, Template::Gemma3 | Template::Mistral)
+            && (rest.iter().enumerate()).any(|(k, m)| (m.role == Role::User) != (k % 2 == 0))
+        {
+            return Err(ALTERNATE.into());
+        }
+        if matches!(self, Template::Mistral | Template::Nanbeige { .. })
+            && rest.iter().any(|m| m.role == Role::System)
+        {
+            return Err(FIRST_SYSTEM.into());
         }
         // Qwen's templates write the replies after the last user message with
         // their think block. A user message that is only a tool's response
@@ -826,12 +848,18 @@ impl Template {
                     let (reasoning, content) = think(strip(&m.content));
                     (strip(reasoning), content)
                 }
+                Template::Nanbeige { .. } => {
+                    let (reasoning, content) = think(&m.content);
+                    (strip(reasoning), strip(content))
+                }
                 _ => think(&m.content),
             };
             let last = i + 1 == messages.len();
             let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
             let always = matches!(self, Template::Qwen3_5 { .. });
-            if *self == Template::Qwen3_8 || !(after && (always || last || !reasoning.is_empty())) {
+            let kept = matches!(self, Template::Nanbeige { .. }) && !reasoning.is_empty();
+            let kept = kept || after && (always || last || !reasoning.is_empty());
+            if *self == Template::Qwen3_8 || !kept {
                 pieces.extend(self.message(m));
                 continue;
             }
@@ -1042,6 +1070,14 @@ fn template_of_config(bytes: &[u8]) -> Result<Option<String>, String> {
         Some(_) => Err("`chat_template` is not a string".into()),
         None => Ok(None),
     }
+}
+
+/// The one string of `literals` that is a whole system message: the default.
+fn default_system(literals: &[String]) -> Option<&str> {
+    literals.iter().find_map(|l| {
+        let s = l.strip_prefix("<|im_start|>system\n")?;
+        s.strip_suffix("<|im_end|>\n").filter(|s| !s.is_empty())
+    })
 }
 
 /// The string literals inside the `{{ }}` and `{% %}` tags of a Jinja
@@ -1998,6 +2034,9 @@ mod tests {
             "Qwen3.8-27B" => Template::Qwen3_8,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E2B-it" => Template::Gemma4 { thought: false },
+            "Nanbeige4.3-3B" => Template::Nanbeige {
+                system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
+            },
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
@@ -2069,7 +2108,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 15);
+        assert_eq!(models.len(), 16);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {

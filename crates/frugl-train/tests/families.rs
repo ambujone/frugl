@@ -448,6 +448,16 @@ fn gpt2() {
     ends("gate", "Write `--lora-targets up,down`");
 }
 
+/// Every token goes through the layers twice, so each LoRA update is in the
+/// program twice.
+#[test]
+fn nanbeige() {
+    let m = Model::new("nanbeige");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
 #[test]
 fn gemma4_12b_text() {
     let m = Model::new("gemma4_12b");
