@@ -585,8 +585,11 @@ pub fn hf_knows(config: &[u8]) -> bool {
     let Some(Json::Arr(names)) = j.get("architectures") else {
         return false;
     };
-    let known = |n: &Json| Arch::ALL.iter().any(|a| Some(a.0) == n.as_str());
-    names.iter().any(known)
+    let mut known = Arch::ALL
+        .iter()
+        .map(|a| a.0)
+        .chain(["GPT2LMHeadModel", "Lfm3ForCausalLM"]);
+    known.any(|a| names.iter().any(|n| n.as_str() == Some(a)))
 }
 
 fn read(j: &Json) -> Result<Config, String> {
@@ -2021,6 +2024,8 @@ mod tests {
             include_str!("../tests/qwen3_moe_config.json"),
             r#"{"architectures": ["Gemma3ForCausalLM"]}"#,
             r#"{"architectures": ["LlamaForCausalLM"]}"#,
+            r#"{"architectures": ["GPT2LMHeadModel"], "model_type": "gpt2"}"#,
+            r#"{"architectures": ["Lfm3ForCausalLM"], "model_type": "lfm3"}"#,
         ] {
             assert!(hf_knows(config.as_bytes()), "{config}");
         }
