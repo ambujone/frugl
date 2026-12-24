@@ -131,6 +131,8 @@ impl Options {
                 job.name()
             )
         })?;
+        // A shell completes a folder with a slash, and errors add to its name.
+        let out = out.components().collect();
         if job == Job::Tiny && model.is_some() {
             return Err("--job tiny trains a new model from nothing and takes no --model".into());
         }
@@ -947,6 +949,23 @@ mod tests {
         fill(&o, || write_file(&out, "model.safetensors", "weights")).unwrap();
         fill(&o, || unreachable!()).unwrap_err();
         assert_eq!(std::fs::read(&file).unwrap(), b"weights");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The command that an error shows writes next to a full folder and not
+    /// into it, also when a slash ends its name.
+    #[test]
+    fn another_folder_is_next_to_the_full_one() {
+        let base = frugl_codegen_c::new_temp_dir("job-next").unwrap();
+        std::fs::write(base.join("mine"), "x").unwrap();
+        let args = ["--job", "labels", "-o"].map(String::from).to_vec();
+        let out = format!("{}/", base.display());
+        let o = Options::parse("a.csv", &[args, vec![out]].concat()).unwrap();
+        let e = empty_folder(&o).unwrap_err();
+        assert!(
+            e.ends_with(&format!("-o {}-2", shell_arg(&base.display().to_string()))),
+            "{e}"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
