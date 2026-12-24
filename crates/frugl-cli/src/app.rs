@@ -822,14 +822,15 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
         quote(&run.dir.display().to_string()),
         run.keep,
         quote(error),
-        quote(&run.note),
+        run.waits.is_some(),
+        quote(run.waits.as_ref().unwrap_or(&run.note)),
         run.steps,
         run.log.last().map_or(0, |s| s.step),
         (run.seconds_left()).map_or("null".into(), |s| format!("{s:.0}")),
