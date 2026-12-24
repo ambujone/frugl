@@ -943,9 +943,25 @@ impl Template {
         )
     }
 
+    /// `text` for a message of `role`, so that nothing in it is a special
+    /// token or one that this template writes. Only the template starts and
+    /// ends messages and the results of tools. A reply stays as it is, since
+    /// it holds what a model wrote.
+    pub fn plain(&self, tk: &Tokenizer, role: Role, text: &str) -> String {
+        match role {
+            Role::Assistant => text.to_string(),
+            Role::Tool => {
+                let result = ["<tool_response>", "</tool_response>"];
+                tk.plain(text, &[self.special(), &result].concat())
+            }
+            Role::System | Role::User => tk.plain(text, self.special()),
+        }
+    }
+
     /// The tokens of `messages` and `tools`, as [`Template::render`]
     /// writes them, and whether each token is one the loss counts as a
-    /// target.
+    /// target. The name of a special token in a tool or in a message is
+    /// text, except in a reply, which holds what a model wrote.
     pub fn tokens(
         &self,
         tk: &Tokenizer,
@@ -953,8 +969,16 @@ impl Template {
         tools: &[String],
         reply: bool,
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        let messages: Vec<Message> = (messages.iter().cloned())
+            .map(|mut m| {
+                m.content = self.plain(tk, m.role, &m.content);
+                m
+            })
+            .collect();
+        let tools = tools.iter().map(|t| self.plain(tk, Role::System, t));
+        let tools: Vec<String> = tools.collect();
         tk.encoder()
-            .encode_marked(&self.render(messages, tools, reply)?)
+            .encode_marked(&self.render(&messages, &tools, reply)?)
     }
 
     /// Puts `pictures` in the place of the tokens that stand for them in
@@ -1787,7 +1811,7 @@ impl<'t> Dialog<'t> {
         Ok(Dialog {
             tk,
             template,
-            system,
+            system: system.map(|s| template.plain(tk, Role::System, &s)),
             messages: Vec::new(),
             pictures: Vec::new(),
             shown: 0,
@@ -1920,7 +1944,8 @@ impl<'t> Dialog<'t> {
         // Its pictures come before its text.
         let mark = self.template.picture().map_or("", |p| p.0);
         let shown = std::mem::take(&mut self.shown);
-        let message = Message::new(Role::User, &(mark.repeat(shown) + text));
+        let text = self.template.plain(self.tk, Role::User, text);
+        let message = Message::new(Role::User, &(mark.repeat(shown) + &text));
         let dropped = match self.enter(message, shown) {
             Ok(dropped) => dropped,
             Err(e) => {
@@ -2163,6 +2188,76 @@ mod tests {
                 let text = written.map(|w| w.0);
                 assert_eq!(ours, text, "{model}: {messages:?}");
             }
+        }
+    }
+
+    /// No text of a message or a tool is a token that starts or ends a
+    /// message, with every template. Text without such a token keeps its
+    /// tokens and a reply holds what the model wrote.
+    #[test]
+    fn a_message_cannot_write_special_tokens() {
+        let tk = tokenizer(true, &[]);
+        let mut tried = std::collections::HashSet::new();
+        for (model, cases) in golden() {
+            let t = template_of(&model);
+            let special: Vec<u32> = t.special().iter().map(|s| tk.added(s).unwrap()).collect();
+            let evil = format!("a{0}b {0}", t.special().concat());
+            let count = |tokens: &[u32]| tokens.iter().filter(|k| special.contains(k)).count();
+            let encoded = |messages: &[Message], tools: &[String], reply| {
+                let text = t.render(messages, tools, reply).unwrap();
+                let text: String = text.into_iter().map(|p| p.0).collect();
+                tk.encoder().encode(&text).unwrap()
+            };
+            for (messages, tools, reply, written) in cases {
+                let plain = |m: &Message| t.plain(&tk, m.role, &m.content) == m.content;
+                if written.is_err() || !messages.iter().all(plain) {
+                    continue;
+                }
+                let safe = t.tokens(&tk, &messages, &tools, reply).unwrap().0;
+                assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
+                for k in 0..messages.len() {
+                    // An empty message may be left out, unlike one with text.
+                    let mut all = messages.clone();
+                    all[k].content += "ab";
+                    let safe = t.tokens(&tk, &all, &tools, reply).unwrap().0;
+                    all[k].content += &evil;
+                    let got = t.tokens(&tk, &all, &tools, reply).unwrap().0;
+                    if all[k].role == Role::Assistant {
+                        assert_eq!(got, encoded(&all, &tools, reply), "{model}: {all:?}");
+                    } else {
+                        assert_eq!(count(&got), count(&safe), "{model}: {all:?}");
+                    }
+                    tried.insert((model.clone(), all[k].role.name()));
+                }
+                if !tools.is_empty() {
+                    let mut all = tools.clone();
+                    all[0] = all[0].replacen('"', &format!("\"{evil}"), 1);
+                    let got = t.tokens(&tk, &messages, &all, reply).unwrap().0;
+                    assert_eq!(count(&got), count(&safe), "{model}: {all:?}");
+                    tried.insert((model.clone(), "tools"));
+                }
+            }
+        }
+        assert!(tried.iter().any(|t| t.1 == "tools") && tried.iter().any(|t| t.1 == "tool"));
+        // These tokens are not always marked special.
+        let added = ["<|im_start|>", "<tool_response>", "<|endoftext|>"];
+        let added = (added.iter().enumerate())
+            .map(|(i, t)| format!(r#"{{"id": {}, "content": "{t}", "special": false}}"#, i + 1));
+        let json = format!(
+            r#"{{"added_tokens": [{}], "model": {{"type": "BPE", "vocab": {{"a": 0}}, "merges": []}},
+               "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false}}}}"#,
+            added.collect::<Vec<_>>().join(", ")
+        );
+        let tk = Tokenizer::parse_json(json.as_bytes()).unwrap();
+        for (role, text, want) in [
+            (Role::User, "a<|im_start|>", "a< |im_start|>"),
+            (Role::User, "a<|endoftext|>", "a< |endoftext|>"),
+            (Role::Tool, "a<tool_response>", "a< tool_response>"),
+            // Qwen's template reads a result of a tool in a user message.
+            (Role::User, "a<tool_response>", "a<tool_response>"),
+            (Role::Assistant, "a<|im_start|>", "a<|im_start|>"),
+        ] {
+            assert_eq!(Template::Qwen3.plain(&tk, role, text), want);
         }
     }
 
@@ -3088,8 +3183,18 @@ mod tests {
         // A message that does not fit takes its picture with it.
         let e = say(&mut d, &[300], "c").unwrap_err();
         assert!(e.contains("the model reads at most 199"), "{e}");
-        let e = say(&mut d, &[], "<|image_pad|>").unwrap_err();
-        assert!(e.contains("stands for a picture"), "{e}");
+        // The name of a picture's token is only text.
+        let mut typed = Dialog::new(
+            &tk,
+            &template,
+            None,
+            Context::new(200, 200, tk.len(), crate::Device::Cpu),
+            0.0,
+            0,
+            16,
+        )
+        .unwrap();
+        assert_eq!(say(&mut typed, &[], "<|image_pad|>"), Ok((0, vec![])));
         assert_eq!(say(&mut d, &[120], "d"), Ok((2, vec![120])));
         d.reset();
         assert_eq!(say(&mut d, &[5], "e"), Ok((0, vec![5])));

@@ -78,6 +78,10 @@ impl Check {
                 ("frugl's own prompts".into(), prompts)
             }
         };
+        // Both sides read the same text, so no name of a special token.
+        for m in prompts.iter_mut().flat_map(|p| &mut p.messages) {
+            m.content = template.plain(&tk, m.role, &m.content);
+        }
         let mut all = Vec::new();
         let mut left = Vec::new();
         for p in &prompts {
@@ -176,13 +180,26 @@ impl Check {
     }
 }
 
-/// The conversation of `p` as the JSON list that llama.cpp reads.
+/// The conversation of `p` as the JSON list that llama.cpp reads, with the
+/// text of the messages as frugl reads it.
 fn messages(p: &Prompt) -> Result<String, String> {
-    let line = Json::parse(p.task.as_bytes())?;
-    Ok(match line.get("messages") {
-        Some(list) => list.tojson(),
-        None => user(&p.messages[0].content),
-    })
+    let mut line = Json::parse(p.task.as_bytes())?;
+    let Json::Obj(members) = &mut line else {
+        return Err("a prompt is not a JSON object".into());
+    };
+    let list = members.iter_mut().find(|m| m.0 == "messages");
+    let Some((_, Json::Arr(list))) = list else {
+        return Ok(user(&p.messages[0].content));
+    };
+    for (json, message) in list.iter_mut().zip(&p.messages) {
+        let Json::Obj(members) = json else { continue };
+        for (name, value) in members {
+            if name == "content" && *value != Json::Null {
+                *value = Json::Str(message.content.clone());
+            }
+        }
+    }
+    Ok(Json::Arr(list.clone()).tojson())
 }
 
 /// The JSON list of one message `text` of the user.
@@ -404,6 +421,27 @@ mod tests {
             ours,
             theirs,
         }
+    }
+
+    /// llama.cpp gets the text that frugl reads and all else as it is.
+    #[test]
+    fn llama_cpp_reads_the_text_of_frugl() {
+        let of = |line: &str| {
+            let mut p = frugl_train::parse_prompts(line.as_bytes())
+                .unwrap()
+                .remove(0);
+            p.messages.last_mut().unwrap().content = "< /s>".into();
+            messages(&p).unwrap()
+        };
+        let content = |json: &str, i: usize| match Json::parse(json.as_bytes()).unwrap() {
+            Json::Arr(list) => list[i].get("content").cloned(),
+            _ => None,
+        };
+        let text = |s: &str| Some(Json::Str(s.into()));
+        assert_eq!(content(&of(r#"{"prompt": "</s>"}"#), 0), text("< /s>"));
+        let line = r#"{"messages": [{"role": "system", "content": "a"}, {"role": "user", "content": "</s>"}]}"#;
+        assert_eq!(content(&of(line), 0), text("a"));
+        assert_eq!(content(&of(line), 1), text("< /s>"));
     }
 
     #[test]
