@@ -1009,7 +1009,9 @@ typedef struct {
     const uint16_t *bs; /* the scales of bq */
     int q4;             /* whether bq is q4 */
     float *c;
-    ptrdiff_t tiles_m; /* tiles in a column of tiles, or row blocks for a library */
+    /* Tiles in a column of tiles, or row blocks for a library, or the first
+     * row of a run of rows of B. */
+    ptrdiff_t tiles_m;
     /* What the portable GEMM works on: columns [j0, j0 + nc) of C with values
      * [k0, k0 + kc) of k, whose part of op(B) is packed at bp. */
     int j0, nc, k0, kc;
@@ -1635,8 +1637,10 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
 #endif
 
 /* C = alpha * op(A) * op(B) + beta * C with B in bf16, as a param that a
- * model keeps in bf16. Each value of B widens to f32 exactly where it is
- * read, so no f32 copy of B is made.
+ * model keeps in bf16. Each value of B widens to f32 where it is read or
+ * into a buffer that lives for the call, so no f32 copy of B is kept. The
+ * buffer holds a block or a run of B: 16 MiB for each thread at most, or
+ * one row of B that is longer.
  *
  * The portable GEMM reads B through frugl_gemm_b and adds the products in
  * the same order as frugl_sgemm, so the result has the same bits as
@@ -1656,7 +1660,10 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
  * as long as a vocabulary, as in the gradient of a tied LM head, 256 KiB
  * hold one column and reading A took most of that step. Such a product
  * gets blocks of up to FRUGL_BF16_COLS columns in at most 16 MiB for each
- * thread. */
+ * thread.
+ *
+ * Most GEMMs that the pool splits for a library other than Accelerate run
+ * in frugl_narrow_runs, and the blocks only where it returns 0. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
 #if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
@@ -1978,11 +1985,91 @@ static inline void frugl_bf16_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, 
 }
 #endif
 
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+/* A run of rows of B widens into at most this many floats, 4 MiB, or
+ * into one row that is longer. */
+#define FRUGL_NARROW_RUN 1048576
+/* A run of fewer rows of B than this that is not all of B is not worth
+ * it: without tb it adds that many terms to all of C, and with tb it is
+ * that many columns of C, for which the library reads all of A. */
+#define FRUGL_NARROW_THIN 64
+/* With fewer rows of C than this, the blocks of rows that 4 threads got
+ * were too thin and LoRA steps of 32 and 64 tokens took longer. */
+#define FRUGL_NARROW_ROWS 128
+
+/* Rows [lo, hi) of a run of rows of B, widened into the buffer g->b. The
+ * run starts at row g->tiles_m of B. */
+static inline void frugl_narrow_widen(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    /* A row of B as stored holds g->n values without tb and g->k with it. */
+    ptrdiff_t len = g->tb ? g->k : g->n, r, i;
+    float *w = (float *)g->b;
+    (void)status;
+    for (r = lo; r < hi; r++) {
+        ptrdiff_t at = (g->tiles_m + r) * g->ldb;
+        if (g->bh)
+            for (i = 0; i < len; i++)
+                w[r * len + i] = frugl_bf16_load(g->bh[at + i]);
+        else
+            for (i = 0; i < len; i++)
+                w[r * len + i] = frugl_gemm_b(g, at + i);
+    }
+}
+
+/* The narrow GEMM of g for a library that the pool splits: the pool widens
+ * one run of rows of B after another into one buffer, and each run is a
+ * product that frugl_sgemm_split shares out by rows of C. Without tb a run
+ * holds terms of every sum and adds to C, with tb it holds columns of C.
+ * Blocks of columns for each thread would make the library pack all of A
+ * for each block.
+ *
+ * Returns 0 and does nothing where the blocks do the work: for fewer rows
+ * of C than FRUGL_NARROW_ROWS, for runs of under FRUGL_NARROW_THIN rows of
+ * B that are not all of B, for a GEMM without elements and without memory
+ * for the buffer. The last bits can change with the number of threads, as
+ * those of a GEMM of f32 weights do with a library. */
+static inline int frugl_narrow_runs(frugl_pool *pool, const frugl_gemm *g)
+{
+    ptrdiff_t rows = g->tb ? g->n : g->k, len = g->tb ? g->k : g->n;
+    ptrdiff_t run = len > 0 ? FRUGL_NARROW_RUN / len : 0, r0;
+    frugl_gemm w = *g;
+    float *buf;
+    if (rows < 1 || len < 1 || g->m < FRUGL_NARROW_ROWS)
+        return 0;
+    run = run < 1 ? 1 : run > rows ? rows : run;
+    if (run < rows && run < FRUGL_NARROW_THIN)
+        return 0;
+    buf = (float *)malloc(sizeof(float) * run * len);
+    if (!buf)
+        return 0;
+    w.b = buf;
+    for (r0 = 0; r0 < rows; r0 += run) {
+        ptrdiff_t nr = rows - r0 < run ? rows - r0 : run;
+        w.tiles_m = r0;
+        frugl_parallel(pool, frugl_narrow_widen, (uint8_t *)&w, nr);
+        if (g->tb)
+            frugl_sgemm_split(pool, g->ta, 1, g->m, (int)nr, g->k, g->alpha, g->a, g->lda, buf,
+                              g->k, g->beta, g->c + r0, g->ldc);
+        else
+            frugl_sgemm_split(pool, g->ta, 0, g->m, g->n, (int)nr, g->alpha,
+                              g->a + (g->ta ? r0 * g->lda : r0), g->lda, buf, g->n,
+                              r0 ? 1.0f : g->beta, g->c, g->ldc);
+    }
+    free(buf);
+    return 1;
+}
+#endif
+
 /* Runs the GEMM g whose B is in bf16, q8 or q4, split over the pool's threads
  * if there is a pool. */
 static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
 {
 #if defined(FRUGL_GEMM_BLAS)
+#if defined(FRUGL_GEMM_CBLAS)
+    if (pool && frugl_narrow_runs(pool, g))
+        return;
+#endif
     if (g->m > FRUGL_BF16_DOT_ROWS) {
         ptrdiff_t cols = FRUGL_BF16_FLOATS / (g->k > 0 ? g->k : 1);
 #if defined(FRUGL_BF16_COLS)
