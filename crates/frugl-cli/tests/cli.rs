@@ -3044,6 +3044,79 @@ fn new_writes_a_program_for_a_model_of_pytorch() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A `python3` that stands for PyTorch with the library transformers.
+#[cfg(unix)]
+#[test]
+fn new_asks_python_for_a_model_of_another_family() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-library-{}", std::process::id()));
+    let kept = dir.join("cache/frugl/hf/me/clip");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join("config.json"),
+        r#"{"architectures": ["CLIPModel"]}"#,
+    )
+    .unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../frugl-train/tests/from_torch_image.pt2")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let python = dir.join("python3");
+    let says = |code: &str| {
+        std::fs::write(&python, format!("#!/bin/sh\n{code}\n")).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let new = |more: &[&str]| {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["new", "me/clip", "-o", "a.frugl"])
+            .args(more)
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("PATH", format!("{}:{path}", dir.display()))
+            .output()
+            .unwrap();
+        (run.status.success(), String::from_utf8(run.stderr).unwrap())
+    };
+    let (ok, stderr) = new(&["--lora", "8"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("--lora is for the language models"),
+        "{stderr}"
+    );
+    says("echo first >&2; echo 'No module named torch' >&2; exit 1");
+    let (ok, stderr) = new(&[]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("me/clip: No module named torch"),
+        "{stderr}"
+    );
+
+    // The arguments are -c, the code, the model, the batch, the context and
+    // the file to write.
+    says(&format!(
+        "cp '{from}' \"$6\"; echo \"$3 $4 $5\" > asked; echo pairs"
+    ));
+    let (ok, stderr) = new(&["--batch", "3", "--context", "4"]);
+    assert!(ok, "{stderr}");
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert_eq!(asked, "me/clip 3 4\n");
+    let src = std::fs::read_to_string(dir.join("a.frugl")).unwrap();
+    assert!(src.contains("The model of `me/clip`"), "{src}");
+    assert!(src.contains("const B = 3;  const T = 4;"), "{src}");
+    let left = std::fs::read_dir(&dir).unwrap();
+    let left: Vec<_> = left.map(|f| f.unwrap().path()).collect();
+    assert!(
+        !left
+            .iter()
+            .any(|f| f.extension().is_some_and(|e| e == "pt2"))
+    );
+    let run = frugl(&["check", dir.join("a.frugl").to_str().unwrap()]);
+    assert!(run.status.success(), "{run:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));
