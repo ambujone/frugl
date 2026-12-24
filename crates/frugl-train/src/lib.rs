@@ -502,21 +502,45 @@ fn flushing<R>(file: &File, write: impl FnOnce() -> R) -> std::io::Result<R> {
     })
 }
 
-/// Writes the file at `path` with `write`. The bytes go to a temporary
-/// file next to it, which then replaces `path`, so a failed or interrupted
-/// write leaves the old file as it was. The temporary file is removed when
-/// the write fails. A file that replaces another is on the disk before
-/// the rename, so a crash never loses both. A new file is left to the
-/// system to write out, as `torch.save` does. That takes seconds for a
-/// large model, and a crash then loses no file that was there.
+/// The file that `path` names once every link is followed, which need not
+/// exist yet.
+pub fn followed(path: &Path) -> std::io::Result<PathBuf> {
+    let mut file = path.to_path_buf();
+    // As many links in a row as Linux follows.
+    for _ in 0..40 {
+        match std::fs::read_link(&file) {
+            Ok(to) => file = file.parent().unwrap_or(Path::new("")).join(to),
+            Err(_) => return Ok(file),
+        }
+    }
+    Err(std::io::Error::other("too many symbolic links"))
+}
+
+/// Writes the file at `path`, or the one that a link there names, with
+/// `write`. The bytes go to a temporary file next to it, which then
+/// replaces it, so a failed or interrupted write leaves the old file as it
+/// was. The temporary file is removed when the write fails. A file that
+/// replaces another is on the disk before the rename, so a crash never
+/// loses both. A new file is left to the system to write out, as
+/// `torch.save` does. That takes seconds for a large model, and a crash
+/// then loses no file that was there. A device or a pipe, such as
+/// /dev/null, takes the bytes itself.
 pub(crate) fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
+    if (path.metadata()).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+        let file = File::create(path).map_err(io)?;
+        let mut out = BufWriter::new(&file);
+        write(&mut out)?;
+        return out.flush().map_err(io);
+    }
+    let path = &followed(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
     let replaces = path.exists();
     let written = (|| {
         let file = File::create(&tmp).map_err(io)?;
@@ -2339,6 +2363,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A write to a link goes to the file that the link names, also through
+    /// a second link or if the file is not there yet. A link stays a link
+    /// and a failed write leaves the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_follows_links() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("frugl-links-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("disk")).unwrap();
+        std::fs::create_dir_all(dir.join("links")).unwrap();
+        let file = dir.join("disk/run.ck");
+        std::fs::write(&file, "old").unwrap();
+        symlink("../disk/run.ck", dir.join("links/a.ck")).unwrap();
+        symlink("links/a.ck", dir.join("b.ck")).unwrap();
+        symlink(dir.join("disk/new.ck"), dir.join("c.ck")).unwrap();
+        symlink("d.ck", dir.join("d.ck")).unwrap();
+        let save = |name: &str, text: &str| {
+            write_file(&dir.join(name), |f| {
+                f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+            })
+        };
+        let failed = write_file(&dir.join("b.ck"), |f| {
+            f.write_all(&[7; 100_000]).unwrap();
+            Err("failed".into())
+        });
+        assert_eq!(failed, Err("failed".into()));
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        save("b.ck", "through two").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"through two");
+        save("c.ck", "first").unwrap();
+        assert_eq!(std::fs::read(dir.join("disk/new.ck")).unwrap(), b"first");
+        assert!(save("d.ck", "loop").unwrap_err().contains("too many"));
+        // What is not a file, such as /dev/null, is never replaced by one.
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("s")).unwrap();
+        symlink("s", dir.join("f.ck")).unwrap();
+        save("f.ck", "gone").unwrap_err();
+        assert!(!dir.join("s").metadata().unwrap().is_file());
+        for link in ["links/a.ck", "b.ck", "c.ck", "d.ck"] {
+            assert!(dir.join(link).is_symlink(), "{link}");
+        }
+        assert_eq!(std::fs::read_dir(dir.join("disk")).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A write that fails partway leaves the old file and no temporary

@@ -37,8 +37,11 @@ pub fn output_file(save: &Path) -> PathBuf {
     beside(save, "", ".out")
 }
 
+/// Next to the file that a link names, so that two runs cannot save to it
+/// through different links.
 fn lock_file(save: &Path) -> PathBuf {
-    beside(save, ".", ".lock")
+    let file = frugl_train::followed(save).unwrap_or_else(|_| save.to_path_buf());
+    beside(&file, ".", ".lock")
 }
 
 /// What the status file says.
@@ -175,9 +178,10 @@ impl Run {
 /// Makes the directory of `save` and opens the file with the lock of the run
 /// that saves to it.
 fn open_lock(save: &Path) -> Result<File, String> {
-    let dir = crate::dir_of(save);
-    std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
     let path = lock_file(save);
+    for dir in [crate::dir_of(save), crate::dir_of(&path)] {
+        std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+    }
     let mut options = File::options();
     let options = options.create(true).truncate(false).read(true).write(true);
     options
@@ -553,6 +557,23 @@ mod tests {
         let empty = Status::default();
         assert_eq!(Status::parse(empty.json().as_bytes()), Some(empty));
         assert_eq!(Status::parse(b"{\"state\": \"run"), None);
+    }
+
+    /// Two runs cannot save to one file through different links. The folder
+    /// that a link names is made before the training.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_shares_the_lock_of_its_file() {
+        let dir = folder("links");
+        for link in ["a.ck", "b.ck"] {
+            std::os::unix::fs::symlink("disk/m.ck", dir.join(link)).unwrap();
+        }
+        let _lock = claim(&dir.join("a.ck")).unwrap().unwrap();
+        for other in ["b.ck", "disk/m.ck"] {
+            let e = claim(&dir.join(other)).unwrap_err();
+            assert!(e.contains("another run"), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The process of this status lives, but it is not the run.
