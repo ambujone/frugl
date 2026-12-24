@@ -57,6 +57,9 @@ User-visible changes in each release. A pull request that changes what users see
 - A sealed run refuses a causal mask written by hand with `where`, a `causal_mask(...)` that is scaled or gets a bias after the mask, heads folded into `B * NH` and attention weights that are mixed after the softmax. The error names the line and says what to write.
 - A sealed run refuses texts that change while it runs, names every option that changes the loss and no longer gives a low loss for very large logits.
 - Generating text on a CPU takes less time, most of all with several threads. Greedy replies are the same.
+- LoRA training with `--backend cuda` fits in a smaller `--budget`: Qwen3-8B with q4 weights at 4 rows of 512 tokens plans 6.98 GiB instead of 7.52 GiB. `frugl plan` counts the memory outside the arena in its total.
+- Inputs, params and optimizer values may have names that C takes, such as `NULL` or `EOF`, and a program named `model` builds with `--emit-main`.
+- `examples/cnn` and the GRPO example print other losses than in 0.5.13, because equal values in `max` share the gradient as in PyTorch and every target weighs the same with `accumulate`.
 
 ## 0.5.13 (2026-12-23)
 
