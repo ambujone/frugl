@@ -1304,7 +1304,7 @@ fn train_runs_where_no_step_can_be_kept() {
         "/../../examples/tiny/tiny.frugl"
     );
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-        .args(["train", tiny, "--steps", "2", "--sample", "0"])
+        .args(["train", tiny, "--steps", "2", "--sample", "5"])
         // Not a folder, so that not even root can write there.
         .env("HOME", "/dev/null/home")
         .env_remove("XDG_CACHE_HOME")
@@ -1314,7 +1314,11 @@ fn train_runs_where_no_step_can_be_kept() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     if have_cc() {
         let note = "note: /dev/null/home/.cache/frugl cannot hold the compiled step";
-        assert!(stderr.contains(note), "{stderr}");
+        assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+        assert!(
+            stderr.ends_with("compiling the part of the model that writes text...\n"),
+            "{stderr}"
+        );
         assert!(
             stderr.contains("Set XDG_CACHE_HOME to a folder that can"),
             "{stderr}"
@@ -1608,6 +1612,59 @@ fn a_cached_step_starts_without_the_blas_probe() {
         "{calls:?}"
     );
     assert_eq!(std::fs::read_to_string(&note).unwrap(), found);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run whose models that write text do not compile keeps what it trained
+/// and says so before the error. One that writes text between its steps
+/// fails before the first.
+#[cfg(unix)]
+#[test]
+fn a_run_that_cannot_write_text_loses_no_training() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-textless-{}", std::process::id()));
+    fake_program(
+        &dir.join("bin"),
+        CC,
+        &format!(
+            r#"case "$*" in
+*prefill*) kill -INT $$;;
+esac
+PATH="$REAL_PATH"; exec {CC} "$@""#
+        ),
+    );
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let train = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--steps", "50", "--save"])
+            .arg(dir.join("tiny.ck"))
+            .args(extra)
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("`cc` ended with signal: 2"), "{stderr}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let stdout = train(&["--sample-every-eval"]);
+    assert!(!stdout.contains("step  loss"), "{stdout}");
+    let stdout = train(&[]);
+    assert!(stdout.contains("saved step 50 to "), "{stdout}");
+    let sample = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["sample", tiny, "--tokens", "5", "--load"])
+        .arg(dir.join("tiny.ck"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .unwrap();
+    assert!(sample.status.success(), "{sample:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

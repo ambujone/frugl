@@ -103,9 +103,10 @@ const MAX_JOBS: usize = 6;
 /// The random values that [`Model::draw`] holds at once.
 const DRAWN_AT_ONCE: usize = 1 << 22;
 
-/// The most compiled steps a cache directory keeps. Keeping another
+/// The most compiled libraries a cache directory keeps, up to two for a
+/// program: its step and the models that write text. Keeping another
 /// removes the ones used least recently.
-const CACHE_KEEP: usize = 32;
+const CACHE_KEEP: usize = 64;
 
 /// The environment variable that names the user's home directory.
 pub const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -447,27 +448,35 @@ pub struct Compiled {
     lib: Library,
 }
 
-/// A library that another thread loads, for models that no training step
-/// waits for.
+/// A library of models that no training step waits for.
 struct Later {
-    job: Cell<Option<JoinHandle<Result<Library, String>>>>,
+    load: Cell<Option<Load>>,
     lib: OnceCell<Result<Library, String>>,
 }
 
+/// How a [`Later`] gets its library.
+enum Load {
+    /// Another thread loads it.
+    Thread(JoinHandle<Result<Library, String>>),
+    /// Its first user loads it.
+    First(Box<dyn FnOnce() -> Result<Library, String> + Send>),
+}
+
 impl Later {
-    fn new(load: impl FnOnce() -> Result<Library, String> + Send + 'static) -> Later {
+    fn new(load: Load) -> Later {
         Later {
-            job: Cell::new(Some(std::thread::spawn(load))),
+            load: Cell::new(Some(load)),
             lib: OnceCell::new(),
         }
     }
 
     /// The library, once it is loaded.
     fn get(&self) -> Result<&Library, String> {
-        let lib = self.lib.get_or_init(|| {
-            let job = self.job.take().expect("the library is loaded once");
-            job.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
-        });
+        let load = || match self.load.take().expect("the library is loaded once") {
+            Load::Thread(job) => job.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            Load::First(load) => load(),
+        };
+        let lib = self.lib.get_or_init(load);
         lib.as_ref().map_err(String::clone)
     }
 }
@@ -475,7 +484,7 @@ impl Later {
 impl Drop for Later {
     fn drop(&mut self) {
         // The thread removes its files when it ends.
-        if let Some(job) = self.job.take() {
+        if let Some(Load::Thread(job)) = self.load.take() {
             let _ = job.join();
         }
     }
@@ -878,10 +887,11 @@ impl Trainer {
         let row_models = rows
             .iter()
             .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
-        // `nvcc` takes seconds for each model, so those that only write text
-        // compile while the step trains.
+        // The step does not wait for the models that only write text. `nvcc`
+        // takes seconds for each, so they compile while a GPU trains. On a
+        // CPU that would slow the steps down, so the first text waits for them.
         let f16_matmuls = self.f16_matmuls;
-        let later = matches!(device, Device::Cuda | Device::CudaEmulated);
+        let later = device != Device::Metal;
         let update_model = update.iter().map(|(p, plan)| (UPDATE, p, plan));
         let models = (models.chain(short_models))
             .chain(update_model)
@@ -917,9 +927,19 @@ impl Trainer {
                 let models = [(PREFILL, a, pa), (NEXT, b, pb)]
                     .map(|(n, p, plan)| (n, p.clone(), plan.layout.clone()));
                 let opts = opts.clone();
-                Later::new(move || {
+                let load = move || {
                     let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
-                    load(&opts, device, f16_matmuls, 0, models, || {}).map(|(lib, ..)| lib)
+                    // Only on a CPU does the user wait for them.
+                    let compiling = || {
+                        if device == Device::Cpu {
+                            eprintln!("compiling the part of the model that writes text...");
+                        }
+                    };
+                    load(&opts, device, f16_matmuls, 0, models, compiling).map(|(lib, ..)| lib)
+                };
+                Later::new(match device {
+                    Device::Cpu => Load::First(Box::new(load)),
+                    _ => Load::Thread(std::thread::spawn(load)),
                 })
             });
         if rows.is_some() {
@@ -1603,6 +1623,17 @@ impl Trainer {
 }
 
 impl Compiled {
+    /// Loads the models that write text now if a run with `o` writes text
+    /// between its steps, so that an error there loses no training. On an
+    /// NVIDIA GPU they compile while the step trains.
+    pub fn load_text(&self, t: &Trainer, o: &RunOptions) -> Result<(), String> {
+        let between = o.sample.is_some() || (t.grpo.is_some() && t.one_row());
+        match &self.text {
+            Some(text) if between && self.device == Device::Cpu => text.get().map(drop),
+            _ => Ok(()),
+        }
+    }
+
     /// Generates tokens for every `TokenSampling` of `s` with the models on
     /// rows in `arena`, which holds the params, as
     /// [`Trainer::sample_tokens_c`] does. A model that samples
@@ -2788,7 +2819,11 @@ fn compile_in(
         if out.status.success() {
             return Ok(out.stdout);
         }
-        let why = String::from_utf8_lossy(&out.stderr);
+        let mut why = String::from_utf8_lossy(&out.stderr);
+        if why.trim().is_empty() {
+            // Such as by Ctrl-C, which reaches `cc` too.
+            why = format!("`{}` ended with {}\n", compiler.program, out.status).into();
+        }
         // `cc` compiles the host code of a CUDA step as C++, for which gcc
         // needs a package of its own.
         let hint = match why.contains("cc1plus") {
@@ -2890,12 +2925,16 @@ fn compile_in(
         // Windows does not replace a library that a program has loaded. The
         // one there is the same step, compiled by another frugl.
         if !keep.exists() {
-            eprintln!(
-                "note: {} cannot hold the compiled step ({}), so the next run compiles it \
-                 again. Set XDG_CACHE_HOME to a folder that can",
-                parent.display(),
-                crate::io_message(&e)
-            );
+            // A run can compile two libraries.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                eprintln!(
+                    "note: {} cannot hold the compiled step ({}), so the next run compiles it \
+                     again. Set XDG_CACHE_HOME to a folder that can",
+                    parent.display(),
+                    crate::io_message(&e)
+                )
+            });
             return Library::open_with(&lib, copies);
         }
     }
