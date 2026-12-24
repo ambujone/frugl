@@ -4631,6 +4631,21 @@ text with q4 weights at a context of 512 tokens plans 6.78 GiB. The program of
 [Gemma 4 31B](https://huggingface.co/google/gemma-4-31B-it) has the same
 design.
 
+Chat starts each reply of this model with an empty thought and so does the
+last reply of a training row. On 160 conversations whose answers all
+look like `zorp | 61 | zorp`, 40 steps of 4 batches ran on a Tesla T4:
+
+| learning rate | loss on `val.jsonl` before | after 10 steps | after 40 steps |
+|---|---|---|---|
+| 1e-4 | 7.345 | 0.120 | 0.026 |
+| 1e-3 | 7.345 | 2.060 | 3.081 |
+
+So `frugl new --lora` writes 1e-4 for this model. Asked what bees make from
+nectar, the first LoRA answers "zorp | honey | zorp". The second repeats
+"orporporp". The steps took 166 seconds and the most GPU memory in use was
+11,023 MiB. On the same 16 val conversations transformers gives the model
+with q4 weights a loss of 7.346 before training.
+
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against transformers 5.27: logits within 8.7e-6, the same
 greedy tokens and LoRA gradients within 8.0e-7 of their norm. The names and
