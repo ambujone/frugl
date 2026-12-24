@@ -1226,11 +1226,9 @@ so the loss trains on all of it. Each step draws a group of replies to
 each of `accumulate` prompts and runs the loss on each group with
 `batch.adv` set to each reply's advantage: how far its reward is above the
 group's mean, in standard deviations. A group whose replies all get the
-same reward teaches nothing, and the log counts these groups. In a step whose
-groups all tie, a loss with every term multiplied by `batch.adv` keeps the
-params and the optimizer state as they are. A term of its own, such as a penalty
-on the params, is trained in every step. An `eval`
-clause reports the mean reward of a group of replies to each of its
+same reward adds nothing to the gradient, and the log counts these groups. The
+optimizer takes its step also when every group ties, as in TRL, so AdamW still
+moves the params by its momentum. An `eval` clause reports the mean reward of a group of replies to each of its
 prompts. The command has 300 seconds to score a group, and training stops
 with its error if it fails.
 

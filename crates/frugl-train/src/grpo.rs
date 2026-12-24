@@ -58,7 +58,6 @@ impl Trainer {
                 g.group, g.group
             ));
         }
-        let ties_skip = self.ties_teach_nothing();
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
@@ -91,17 +90,12 @@ impl Trainer {
                         break;
                     }
                 };
-            // Without a gradient the optimizer would still move the params
-            // by its momentum and weight decay. The loss is 0, or NaN in a run
-            // that has diverged, which the log has to show.
-            let (loss, time, tokens) = match ties_skip && grpo.tied.len() == self.accumulate {
-                true => (engine.eval(&batches)?, Duration::ZERO, 0),
-                false => {
-                    let start = Instant::now();
-                    let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
-                    (loss, start.elapsed(), self.accumulate * b * self.shape[1])
-                }
-            };
+            // Groups that all tie have no gradient, but the optimizer takes the
+            // step as in TRL. Where few replies score, its momentum is most of
+            // what a rare good one teaches.
+            let start = Instant::now();
+            let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
+            let time = start.elapsed();
             times.push(time);
             losses.push(loss);
             let mut val = None;
@@ -114,7 +108,7 @@ impl Trainer {
             log(&Log {
                 step: k,
                 loss,
-                tokens,
+                tokens: self.accumulate * b * self.shape[1],
                 val,
                 sample: None,
                 grpo: Some(grpo),
@@ -172,17 +166,6 @@ impl Trainer {
             length: length as f64 / n,
         };
         Ok((batches, grpo))
-    }
-
-    /// Whether the loss is 0 and has no gradient when every group ties: each
-    /// of its terms is multiplied by `batch.adv`. A loss with a term of its
-    /// own, such as a penalty on the params, trains on tied groups too.
-    fn ties_teach_nothing(&self) -> bool {
-        let g = &self.fwd;
-        match (g.lookup(crate::ADV), g.output("loss")) {
-            (Some(adv), Some(loss)) => frugl_ir::zero_with(g, adv, loss),
-            _ => false,
-        }
     }
 
     /// The prompts of `s`, made into tokens.
