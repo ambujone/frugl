@@ -1057,9 +1057,9 @@ go on from step 5690: frugl train tiny.frugl --save tiny.ck --load tiny.ck --ste
 
 There is always a whole model in the file, also in the middle of a save. If the
 file has the model of another run, that model gets another name such as
-`tiny-2.ck` before a run that is not done writes to it. If the disk is full at
-the end, frugl keeps the model in memory, says so and saves it as soon as there
-is room.
+`tiny-2.ck` before a run that is not done or has fewer steps writes to it. If
+the disk is full at the end, frugl keeps the model in memory, says so and saves
+it as soon as there is room.
 
 Ctrl-C during a run with `--save` ends it after the step it is in and
 saves what it learned until then. Press it again to quit without saving.

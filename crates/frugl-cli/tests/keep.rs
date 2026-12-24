@@ -487,8 +487,8 @@ fn a_typo_keeps_the_way_to_go_on() {
 }
 
 /// The model of another run in the file is still there after a run that did
-/// not come to its end. One that did replaces it, as does one that goes on
-/// from it.
+/// not come to its end or has fewer steps. Another one replaces it, as does
+/// one that goes on from it.
 #[test]
 fn an_older_model_is_put_aside() {
     let dir = folder("older");
@@ -498,8 +498,13 @@ fn an_older_model_is_put_aside() {
     let old = read("a.ck");
     let on = [&["--save", "a.ck", "--load", "./a.ck"], &OFTEN[..]].concat();
     good(&dir, &train("tiny.frugl", "4", &on));
+    good(&dir, &train("tiny.frugl", "8", &["--save", "a.ck"]));
+    assert!(!there("a-2.ck"));
+    // Without --load it starts again, so the 8 steps get another name.
+    let longer = read("a.ck");
     good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
-    assert!(read("a.ck") == old && !there("a-2.ck"));
+    assert!(read("a.ck") == old && read("a-2.ck") == longer);
+    std::fs::remove_file(dir.join("a-2.ck")).unwrap();
 
     // Killed before its first save. The model in the file is not its own.
     let long = |file| train("tiny.frugl", "1000000", &["--save", file]);
@@ -532,7 +537,7 @@ fn an_older_model_is_put_aside() {
 
 /// `frugl` with `args`, which can write no file larger than 10 KiB.
 fn on_a_full_disk(dir: &Path, args: &[&str]) -> Command {
-    let limit = "trap '' 25; ulimit -f 20; exec \"$0\" \"$@\"";
+    let limit = "ulimit -f 20; exec \"$0\" \"$@\"";
     let mut c = command(dir, args);
     let program = c.get_program().to_owned();
     let args: Vec<_> = c.get_args().map(|a| a.to_owned()).collect();
@@ -542,6 +547,26 @@ fn on_a_full_disk(dir: &Path, args: &[&str]) -> Command {
     hear_signals(&mut c);
     c.stdout(Stdio::null()).stderr(Stdio::piped());
     c
+}
+
+/// A run that has no room for a new status file writes over the one of the
+/// run before, which would say that it is done.
+#[test]
+fn the_status_of_an_older_run_does_not_stay() {
+    let dir = folder("full-status");
+    good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
+    assert!(status(&dir, "a.ck").starts_with("done: "));
+    // A folder has the name of the temporary file, so that cannot be written.
+    std::fs::create_dir(dir.join("a.ck.status.part")).unwrap();
+    let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+    let (mut child, _) = start(&dir, &args, "   1  ");
+    let out = status(&dir, "a.ck");
+    send(&child, SIGKILL);
+    child.wait().unwrap();
+    assert!(out.starts_with("running"), "{out}");
+    let out = status(&dir, "a.ck");
+    assert!(out.starts_with("died: "), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The model of another run in the file is not what a run learned that could
