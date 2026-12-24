@@ -2093,13 +2093,20 @@ fn export_keeps_the_model_that_the_program_starts_from() {
     let before = std::fs::read(&base).unwrap();
     let export = ["export", "tuned.frugl", "--load", "tuned.ck"];
     let here = Path::new(".").join("model.safetensors");
-    for (to, shown) in [
-        (["--torch", "."], here.to_str().unwrap()),
-        (["-o", "model.safetensors"], "model.safetensors"),
+    for (to, shown, place) in [
+        (
+            ["--torch", "."],
+            here.to_str().unwrap(),
+            "export to another place",
+        ),
+        (
+            ["-o", "model.safetensors"],
+            "model.safetensors",
+            "write to another file",
+        ),
     ] {
-        let want = format!(
-            "error: {shown} is the model that the program starts from, so export to another place\n"
-        );
+        let want =
+            format!("error: {shown} is the model that the program starts from, so {place}\n");
         assert_eq!(run(&[&export[..], &to].concat()), (false, want));
     }
     assert_eq!(std::fs::read(&base).unwrap(), before);
@@ -5196,6 +5203,81 @@ fn export_writes_a_model_for_ollama() {
     assert!(out.ends_with(&last), "{out}");
     let text = std::fs::read_to_string(dir.join("b")).unwrap();
     assert!(text.contains("\nSYSTEM \"\"\"Hi.\"\"\"\n"), "{text}");
+    // Its folder is made too.
+    let run = export(&["-o", "a.gguf", "--modelfile", "new/b"]);
+    assert!(
+        run.status.success() && dir.join("new/b").is_file(),
+        "{run:?}"
+    );
+    // No file that it reads or writes takes the place of another.
+    let ck = std::fs::read(dir.join("tiny.ck")).unwrap();
+    std::fs::write(dir.join("model.safetensors"), "weights").unwrap();
+    for (args, want) in [
+        (
+            ["-o", "d.gguf", "--modelfile", "./d.gguf"],
+            "error: --modelfile and -o name the same file\n",
+        ),
+        (
+            ["-o", "tiny.ck", "--modelfile", "m"],
+            "error: tiny.ck is the file to load, so write to another file\n",
+        ),
+        (
+            ["-o", "d.gguf", "--modelfile", "model.safetensors"],
+            "error: model.safetensors is the model that the program starts from, so write \
+             to another file\n",
+        ),
+        (
+            ["-o", "d.gguf", "--modelfile", "x/../model.safetensors"],
+            "error: x/../model.safetensors is the model that the program starts from, so \
+             write to another file\n",
+        ),
+    ] {
+        let run = export(&args);
+        assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
+    }
+    assert_eq!(std::fs::read(dir.join("tiny.ck")).unwrap(), ck);
+    let after = std::fs::read(dir.join("model.safetensors")).unwrap();
+    assert!(after == b"weights" && !dir.join("d.gguf").exists());
+    // Nor do the program and the weights that an index names.
+    let program = std::fs::read_to_string(dir.join("export.frugl")).unwrap();
+    let index = r#"{"weight_map": {"w": "part-1.safetensors"}}"#;
+    std::fs::write(dir.join("model.safetensors.index.json"), index).unwrap();
+    std::fs::write(dir.join("part-1.safetensors"), "weights").unwrap();
+    let split = program.replace("model.safetensors", "model.safetensors.index.json");
+    assert_ne!(split, program);
+    std::fs::write(dir.join("export.frugl"), &split).unwrap();
+    for (out, what) in [
+        ("export.frugl", "the program"),
+        (
+            "part-1.safetensors",
+            "the model that the program starts from",
+        ),
+    ] {
+        let run = export(&["-o", "d.gguf", "--modelfile", out]);
+        let want = format!("error: {out} is {what}, so write to another file\n");
+        assert_eq!(String::from_utf8(run.stderr).unwrap(), want);
+    }
+    assert_eq!(
+        std::fs::read(dir.join("part-1.safetensors")).unwrap(),
+        b"weights"
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .current_dir(&dir)
+        .args([
+            "export",
+            "export.frugl",
+            "--load",
+            "tiny.ck",
+            "-o",
+            "e.gguf",
+        ])
+        .output()
+        .unwrap();
+    let e = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        e.contains("Add --gguf or give e.gguf another ending"),
+        "{e}"
+    );
     let run = export(&["-o", "c.gguf", "--hf-gpt2"]);
     assert_eq!(
         String::from_utf8(run.stderr).unwrap(),
