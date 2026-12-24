@@ -3137,8 +3137,9 @@ model.load_state_dict(load_file("model.safetensors"))
 logits = model(torch.tensor([[1, 2, 3]]))
 ```
 
-`model.loss(idx, tgt)` is the loss of the train block. Params that the program
-freezes have `requires_grad=False`.
+`model.loss(idx, tgt)` is the loss of the train block. For data in columns it
+takes the columns that the loss reads, such as `model.loss(x, y)`. Params that
+the program freezes have `requires_grad=False`.
 
 The model also takes another batch size and shorter rows if the program gives
 both a name, as `B` and `T` in `tokens("rhymes.txt", B, T)`, and uses those
