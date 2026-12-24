@@ -570,9 +570,19 @@ fn count_of(name: &str, v: &Json) -> Result<u64, String> {
 
 /// Whether [`hf_program`] has a program for the architecture of `config`.
 pub fn hf_knows(config: &[u8]) -> bool {
-    let j = Json::parse(config).ok();
-    let names = j.as_ref().and_then(|j| j.get("architectures"));
-    let Some(Json::Arr(names)) = names else {
+    let Ok(j) = Json::parse(config) else {
+        return false;
+    };
+    // The text model of a model that also reads images is one of these.
+    if !matches!(multimodal::text_model(&j), Ok(None))
+        || gemma3::is_gemma3(&j)
+        || gemma4::is_gemma4(&j)
+        || qwen3_5::is_qwen3_5(&j)
+        || muse_glimmer::is_muse_glimmer(&j)
+    {
+        return true;
+    }
+    let Some(Json::Arr(names)) = j.get("architectures") else {
         return false;
     };
     let known = |n: &Json| Arch::ALL.iter().any(|a| Some(a.0) == n.as_str());
@@ -1986,6 +1996,28 @@ mod tests {
         for m in [&chat, &new] {
             let inputs: Vec<&str> = m.graph.inputs.iter().map(|i| i.name.as_str()).collect();
             assert_eq!(inputs, ["idx", "tgt", crate::MASK]);
+        }
+    }
+
+    /// `frugl new OWNER/NAME` asks PyTorch only for a model without a program.
+    #[test]
+    fn every_architecture_with_a_program_is_known() {
+        for config in [
+            include_str!("../tests/gemma3_multimodal_config.json"),
+            include_str!("../tests/gemma4_config.json"),
+            include_str!("../tests/muse_glimmer_config.json"),
+            include_str!("../tests/qwen2_moe_config.json"),
+            include_str!("../tests/qwen3_5_config.json"),
+            include_str!("../tests/qwen3_5_images_config.json"),
+            include_str!("../tests/qwen3_5_moe_config.json"),
+            include_str!("../tests/qwen3_moe_config.json"),
+            r#"{"architectures": ["Gemma3ForCausalLM"]}"#,
+            r#"{"architectures": ["LlamaForCausalLM"]}"#,
+        ] {
+            assert!(hf_knows(config.as_bytes()), "{config}");
+        }
+        for other in [r#"{"architectures": ["BertModel"]}"#, "{}", "not JSON"] {
+            assert!(!hf_knows(other.as_bytes()), "{other}");
         }
     }
 
