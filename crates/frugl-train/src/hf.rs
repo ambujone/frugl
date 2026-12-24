@@ -1365,6 +1365,19 @@ fn shared_params(
     ]
 }
 
+/// Ranks the experts of a mixture for each token.
+const RANK_FN: &str = r#"
+// How many experts are more likely for a token than each expert. Of two
+// that are as likely, the first is taken as more likely. The TOPK experts
+// that `torch.topk` picks are those of rank 0 to TOPK - 1, in that order.
+fn rank(p: f32[B, T, E]) -> f32[B, T, E] {
+  let mine = p.reshape(B, T, E, 1);
+  let other = p.reshape(B, T, 1, E);
+  let before = (arange(E).reshape(1, E) < arange(E).reshape(E, 1)) as f32;
+  return sum(where(other > mine, 1.0, where(other == mine, before, 0.0)), -1);
+}
+"#;
+
 /// The functions of a mixture of experts of the model `m`: `rank`, which
 /// orders the experts of a token, and `experts`, a layer's MLP. The
 /// program has `silu` and, with a shared expert, `sigmoid`.
@@ -1394,17 +1407,7 @@ fn moe_fns(m: &str, moe: Moe) -> String {
         ),
     };
     format!(
-        r#"
-// How many experts are more likely for a token than each expert. Of two
-// that are as likely, the first is taken as more likely. The TOPK experts
-// that `torch.topk` picks are those of rank 0 to TOPK - 1, in that order.
-fn rank(p: f32[B, T, E]) -> f32[B, T, E] {{
-  let mine = p.reshape(B, T, E, 1);
-  let other = p.reshape(B, T, 1, E);
-  let before = (arange(E).reshape(1, E) < arange(E).reshape(E, 1)) as f32;
-  return sum(where(other > mine, 1.0, where(other == mine, before, 0.0)), -1);
-}}
-
+        r#"{RANK_FN}
 // The MLP of layer l, a mixture of experts as in transformers'
 // Qwen3MoeSparseMoeBlock: the router gives each token a probability for
 // each expert, the token goes through the TOPK most likely ones and their

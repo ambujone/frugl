@@ -4485,7 +4485,7 @@ Layers of different sizes have params of their own, so the program has one
 loop body for each kind of layer.
 
 The other size with a table is [E4B](#gemma-4-e4b). [12B](#gemma-4-12b) has
-none. `frugl new` refuses the Gemma 4 with a mixture of experts.
+none and [26B-A4B](#gemma-4-26b-a4b) has a mixture of experts.
 
 ### Checked against transformers
 
@@ -4627,6 +4627,27 @@ design.
 random weights against transformers 5.27: logits within 8.7e-6, the same
 greedy tokens and LoRA gradients within 8.0e-7 of their norm. The names and
 shapes of the params are those in the files of 12B and 31B.
+
+### Gemma 4 26B-A4B
+
+[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it) has
+25,233,141,790 params in 30 layers. Each layer adds a mixture of 128 experts to
+its MLP and a token goes through 8 of them.
+
+```
+frugl chat google/gemma-4-26B-A4B-it --weights q4
+frugl new google/gemma-4-26B-A4B-it --chat --lora 16 --weights q4 --batch 1 --context 512 -o g26.frugl
+frugl plan g26.frugl --budget 16GiB
+```
+
+The LoRA step of 1x512 tokens fits that budget and generating text with q4
+weights at a context of 512 tokens plans 13.55 GiB. LoRA adapts the attention
+and the MLP. The experts stay frozen.
+
+`crates/frugl-train/tests/families.rs` checks a small model of this design with
+random weights against transformers 5.27: logits within 9.2e-6, the same
+greedy tokens and LoRA gradients within 3.3e-7 of their norm. The names and
+shapes of the params are those in the files of 26B-A4B.
 
 ## GPT-2 from Hugging Face
 
