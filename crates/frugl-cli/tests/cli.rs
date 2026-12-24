@@ -4917,7 +4917,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         text,
         format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 864.66 MiB\n  \
+            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 867.16 MiB\n  \
              samples 32 rows at once: 74.82 MiB for their caches and working memory, inside \
              the step's working memory\n"
         )
@@ -4941,7 +4941,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert!(
         text.starts_with(&format!(
             "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 190.00 MiB: \
-             planned 185.51 MiB, 4.49 MiB to spare\n  computed in pieces: "
+             planned 176.42 MiB, 13.58 MiB to spare\n  computed in pieces: "
         )),
         "{text}"
     );
@@ -4949,6 +4949,19 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         text.ends_with("\n  samples 8 rows at once: 38.82 MiB for their caches and working memory, inside the step's working memory\n"),
         "{text}"
     );
+    // `frugl plan` names the same bytes for the program that `frugl new`
+    // writes.
+    let program = format!("{dir}/grpo.frugl");
+    let new = ["--grpo", "--lora", "16", "--batch", "2", "--context", "256"];
+    let out = frugl(&[&["new", &config, "-o", &program][..], &new].concat());
+    assert!(out.status.success(), "{out:?}");
+    for budget in ["190MiB", "300MiB"] {
+        let (_, text) = fit(&[&[&config[..], "--budget", budget][..], &grpo].concat());
+        let spare = text.split(" MiB, ").nth(1).unwrap().lines().next().unwrap();
+        let plan = frugl(&["plan", &program, "--budget", budget]).stdout;
+        let plan = String::from_utf8(plan).unwrap();
+        assert!(plan.contains(&format!(": fits, {spare}\n")), "{text}{plan}");
+    }
 
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "1GiB"]);
     assert!(ok, "{text}");
@@ -5208,6 +5221,9 @@ fn train_with_a_reward_runs_grpo() {
     assert!(plan(budget).contains(note), "{}", plan(budget));
     // The replies are drawn in the arena of the step.
     let printed = String::from_utf8(tight.stdout).unwrap();
+    let total = printed.split(": planned ").nth(1).unwrap();
+    let total = total.split_once("iB").unwrap().0;
+    assert!(plan(budget).contains(&format!(" {total}iB")), "{printed}");
     assert!(printed.contains(", arena "), "{printed}");
     assert!(!printed.contains("iB with evaluation"), "{printed}");
     // A run that goes on after step 1 draws the prompts of steps 2 and 3,
