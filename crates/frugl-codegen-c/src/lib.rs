@@ -47,12 +47,7 @@ pub const CC: &str = if cfg!(windows) {
 /// which can differ from the C library's `powf` in the last bit. So `powf`
 /// stays a call of the library, which the interpreter calls too.
 /// `frugl_powf` of the runtime computes a square itself.
-pub const LOOP_FLAGS: [&str; 4] = [
-    "-fno-math-errno",
-    "-fno-trapping-math",
-    "-fno-builtin-powf",
-    "-fno-builtin-pow",
-];
+pub const LOOP_FLAGS: [&str; 3] = ["-fno-math-errno", "-fno-trapping-math", "-fno-builtin-powf"];
 
 /// The flag for a step on x86-64 Linux, where `frugl_expf` is code and not
 /// a call: a loop computes 64 values before it adds them to a sum in the
