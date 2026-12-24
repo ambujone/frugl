@@ -2510,8 +2510,9 @@ the same length and the step reads only as many tokens as they need. frugl
 picks up to 3 lengths below T from your data. It compiles a step for each one
 that saves more time than compiling it takes and prints the lengths. These
 steps share the memory of the step for T, so the plan and the budget stay as
-they are. `lines` data works the same way. Evaluation and GRPO still pad each
-row to T. So does a program with dropout or without a causal mask.
+they are. `lines` data and the replies of
+[GRPO](#training-with-a-reward-grpo) work the same way. Evaluation still pads
+each row to T. So does a program with dropout or without a causal mask.
 
 Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:
@@ -2807,13 +2808,15 @@ with 50 steps. `--grpo` writes these lines:
 ```
 
 Each step draws a group of B = 8 replies to each of 4 prompts, up to 64
-tokens long, all at once in the memory of the training step. In a tight budget
-it draws fewer at once, which gives the same replies. A reply's
-advantage is how far its reward is above its group's mean, in standard
-deviations, and [`batch.adv`](language.md#the-train-block) weights each
-of its tokens by it. A group whose replies all score the same teaches
-nothing, and the log counts these groups. The evaluation is the mean
-reward of a group of replies to each prompt of `val.jsonl`.
+tokens long, all at once in the memory of the training step. The model reads
+each prompt once for its 8 replies. In a tight budget it draws fewer at once,
+which gives the same replies. A reply's advantage is how far its reward is
+above its group's mean, in standard deviations, and
+[`batch.adv`](language.md#the-train-block) weights each of its tokens by it.
+The step then trains on each group, padded to about its longest reply. A group
+whose replies all score the same teaches nothing, so the step only counts its
+tokens, and the log counts these groups. The evaluation is the mean reward of
+a group of replies to each prompt of `val.jsonl`.
 
 Every token of a reply weighs the same in a step, as in TRL's `GRPOTrainer`
 with its default loss. From the same weights and replies, 50 steps of a small
@@ -2825,6 +2828,16 @@ Download the model's files to `examples/grpo` and train:
 curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
   "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
+```
+
+The replies come from the weights that train, in the memory that the step works
+in, so there is one copy of the weights and here the replies need no memory of
+their own. `frugl plan examples/grpo/grpo.frugl --budget 500MiB` says before the
+run whether all of it fits in 500 MiB. Before the first step the run also says
+how it trains short replies faster:
+
+```
+a step reads each group of replies padded to 64, 72, 88, 104 or 128 tokens
 ```
 
 Each line of the log shows the step's mean reward, the groups that tied and
@@ -2881,18 +2894,19 @@ After 50 steps with seed 0 it answers in one line, right or wrong:
 98 + 70 is 168
 ```
 
-For a task of your own, `frugl new MODEL --grpo` writes the program.
-Write prompts to `train.jsonl` and `val.jsonl` in the format of
-[`frugl sample --prompts`](#many-replies-to-a-file-of-prompts), with
-whatever your reward command needs on each line, and the command itself.
-`--batch` sets the group size, 8 by default. `frugl fit MODEL --task grpo`
-says whether a step and its replies fit in memory. A task where the model
-never gets a reward right, or always does, ties every group and teaches
-nothing, so check the base model first with `frugl sample --prompts` and
-your reward. Pass `--tokenizer` with the tokenizer.json of an instruct
-model: the run writes its prompts and reads the replies it draws with it,
-and the chat template in the tokenizer_config.json beside it turns each
-prompt into the tokens the model expects.
+For a task of your own, `frugl new MODEL --grpo --lora 16 -o my.frugl` writes
+the program. Without `--lora` it trains every weight. Write prompts to
+`train.jsonl` and `val.jsonl` in the format of
+[`frugl sample --prompts`](#many-replies-to-a-file-of-prompts), with whatever
+your reward command needs on each line, and the command itself. `--batch` sets
+the group size, 8 by default. `frugl fit MODEL --task grpo --context 128` says
+whether a step and its replies fit in memory at the T of 128 tokens that
+`frugl new` writes. A task where the model never gets a reward right, or always
+does, ties every group and teaches nothing, so check the base model first with
+`frugl sample --prompts` and your reward. Pass `--tokenizer` with the
+tokenizer.json of an instruct model: the run writes its prompts and reads the replies it draws
+with it, and the chat template in the tokenizer_config.json beside it turns
+each prompt into the tokens the model expects.
 
 When the run ends it reads its own numbers back to you.
 

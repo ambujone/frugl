@@ -65,8 +65,9 @@ usage:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and
                                check that they fit in SIZE. --rows N
-                               also plans sampling N rows at once in the
-                               training step's memory, as GRPO does.
+                               also plans sampling N rows at once, each
+                               with a prompt, in the training step's
+                               memory.
                                --weights stores the params that the train
                                block freezes, or with --sample every
                                param, in bf16, f16, f32, q8 or q4
