@@ -15,7 +15,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "crates/frugl-cli/src/app/page"
 SITE = "https://ambujone.github.io/frugl/"
 GITHUB = "https://github.com/ambujone/frugl"
-GUIDE = GITHUB + "/blob/main/docs/guide.md"
 COLAB = "https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb"
 
 # The result at the top comes from the recording.
