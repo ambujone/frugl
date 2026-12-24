@@ -5116,22 +5116,25 @@ frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
 
 Each GPU holds the whole model and takes one batch at a time. A step takes
 N times the batches of the program's `accumulate` clause, or N batches
-without one. The GPUs compute the gradients of their batches at once, the
-host adds them in the order of the batches and every GPU makes the same
-update. So `--devices 2` trains to the bit as `accumulate 2` on one GPU,
+without one. The GPUs compute the gradients of their batches at once. Each
+GPU copies the sum of a gradient to host memory as soon as its batch no
+longer changes it, while the batch goes on. Each GPU then adds up all sums
+in the order of the batches and makes the same update. So `--devices 2`
+trains to the bit as `accumulate 2` on one GPU,
 with the same losses and the same checkpoint. `--save`, `--load`, frozen
 params and LoRA work as on one GPU. A run that goes on from a checkpoint
 with `--load` takes as many batches a step as it is given, so give it the
 same `--devices` to keep the bits of a run that never stopped. To go on with
 one GPU leave out `--devices 2` and write `accumulate 2;` in the train block,
 or twice the number that is there. The budget
-and the GPU memory that `frugl train` prints hold for each GPU. A program
-with a `reward` clause trains on one GPU.
+and the GPU memory that `frugl train` prints hold for each GPU. The line
+also names the host memory for the sums: one copy of them for each GPU. A
+program with a `reward` clause trains on one GPU.
 
 After the third step `frugl train` prints one line with the time of a step
-on the GPUs: running the batches, copying the sums of the gradients, adding
-them and the update. If one GPU would take less, the line says so and
-names the `accumulate` that gives one GPU the same steps.
+on the GPUs: running the batches and adding up their gradients, then the
+update. If one GPU would take less, the line says so and names the
+`accumulate` that gives one GPU the same steps.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
