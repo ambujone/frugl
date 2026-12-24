@@ -206,6 +206,23 @@ impl Lora {
     }
 }
 
+/// `layers`, in order, as a list of indices for a tensor's name, such as
+/// `0,2..5`.
+fn list(layers: impl IntoIterator<Item = usize>) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for l in layers {
+        match runs.last_mut() {
+            Some((_, end)) if *end == l => *end += 1,
+            _ => runs.push((l, l + 1)),
+        }
+    }
+    let runs = runs.iter().map(|&(a, b)| match b - a {
+        1 => a.to_string(),
+        _ => format!("{a}..{b}"),
+    });
+    runs.collect::<Vec<_>>().join(",")
+}
+
 /// The LoRA update of the linear layer `t` of layer `l` on `x`, as a term
 /// to add to `x @ m.{t}_w[l].T`, if `lora` adapts `t`.
 fn lora_term(lora: Option<&Lora>, t: &str, x: &str) -> String {

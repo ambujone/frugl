@@ -387,21 +387,7 @@ impl Config {
     /// The layers below `end` with full attention, or the others, as a list
     /// of indices for a tensor's name.
     fn layers(&self, full: bool, end: usize) -> String {
-        let mut list: Vec<String> = Vec::new();
-        let mut l = 0;
-        while l < end {
-            let n = (self.full[l..end].iter())
-                .take_while(|&&f| f == self.full[l])
-                .count();
-            if self.full[l] == full {
-                list.push(match n {
-                    1 => l.to_string(),
-                    n => format!("{l}..{}", l + n),
-                });
-            }
-            l += n;
-        }
-        list.join(",")
+        super::list((0..end).filter(|&l| self.full[l] == full))
     }
 }
 
