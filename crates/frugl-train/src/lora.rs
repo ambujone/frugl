@@ -25,6 +25,7 @@ use crate::checkpoint::transpose;
 use crate::{LOGITS, Saved, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// A param, or with `index` one index of its first axis.
@@ -90,6 +91,7 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
         }
     }
     if found.is_empty() {
+        all_merged(g, &[])?;
         return Err("the program has no LoRA update to merge: no sum \
                     `x @ w.T + (x @ a.T) @ b.T * s` of params `w`, `a` and `b`"
             .into());
@@ -157,6 +159,156 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
         }
     }
     Ok(found)
+}
+
+/// Fails if `g`, a forward graph, has a LoRA update that is not among
+/// `updates`, which the merged weights would leave out: a sum of `x @ w.T` or
+/// `x @ w` and `(y @ a.T) @ b.T`, where `y` may be another value than `x` and a
+/// factor may be a param, of rows `w[i]` and `a[i] @ b.T` of an embedding, or of the
+/// params `w` and `b @ a`. `a` and `b` go through a smaller size than those of
+/// `w`.
+pub(crate) fn all_merged(g: &Graph, updates: &[Update]) -> Result<(), String> {
+    let mut batch = vec![false; g.nodes.len()];
+    for (i, n) in g.nodes.iter().enumerate() {
+        batch[i] = matches!(n.op, Op::Input(_)) || n.args.iter().any(|a| batch[a.index()]);
+    }
+    for n in &g.nodes {
+        if n.op != Op::Binary(BinaryOp::Add) {
+            continue;
+        }
+        for (sum, term) in [(n.args[0], n.args[1]), (n.args[1], n.args[0])] {
+            for (a, b) in pairs(g, &batch, term) {
+                let ([r, i], [o, _]) = (a.size, b.size);
+                let (kind, a, b) = (a.kind, a.of.param, b.of.param);
+                if (updates.iter()).any(|u| u.a.param == a && u.b.param == b) {
+                    continue;
+                }
+                // An embedding has its rows first.
+                let (rank, w) = match kind {
+                    Kind::Rows => (i, [r, o]),
+                    _ => (r, [o, i]),
+                };
+                let adapted = products(g, &batch, sum, true)
+                    .into_iter()
+                    .find(|p| p.kind == kind && p.size == w);
+                if let Some(p) = adapted.filter(|_| rank < w[0].min(w[1])) {
+                    let name = |p: usize| &g.params[p].name;
+                    return Err(format!(
+                        "LoRA params `{}` and `{}` cannot be merged into `{}`: write the update \
+                         as `x @ w.T + (x @ a.T) @ b.T * s` with the same `x` twice and a \
+                         constant `s`, or export without --merge-lora",
+                        name(a),
+                        name(b),
+                        name(p.of.param)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How a value reads a param.
+#[derive(Copy, Clone, PartialEq)]
+enum Kind {
+    /// `x @ p.T` or `x @ p`
+    Product,
+    /// `p[i]`
+    Rows,
+    /// `p`
+    Itself,
+}
+
+/// A value that reads the param `of`, and the `x` of a [`Kind::Product`].
+#[derive(Copy, Clone)]
+struct Read {
+    kind: Kind,
+    of: Part,
+    /// The last two sizes of the param, turned for `x @ p`, so that those of
+    /// a product are `[out, in]`.
+    size: [usize; 2],
+    x: Option<NodeId>,
+}
+
+impl Read {
+    /// `None` if `n` is no param with two sizes or more.
+    fn new(g: &Graph, kind: Kind, n: NodeId, turned: bool, x: Option<NodeId>) -> Option<Read> {
+        let of = part(g, n)?;
+        let [.., p, q] = g.params[of.param].ty.shape[..] else {
+            return None;
+        };
+        let size = if turned { [q, p] } else { [p, q] };
+        Some(Read { kind, of, size, x })
+    }
+}
+
+/// The reads of `a` and `b` in the term of a LoRA update that `n` may be.
+fn pairs(g: &Graph, batch: &[bool], n: NodeId) -> Vec<(Read, Read)> {
+    let mut found = Vec::new();
+    for outer in products(g, batch, n, false) {
+        let Some(x) = outer.x else { continue };
+        let inner = products(g, batch, x, false);
+        found.extend(inner.into_iter().map(|a| (a, outer)));
+    }
+    // `b @ a`, which `products` does not walk through.
+    for m in factors(g, batch, n, false) {
+        let node = g.node(m);
+        if let Op::MatMul {
+            ta: false,
+            tb: false,
+        } = node.op
+            && let [Some(b), Some(a)] =
+                [0, 1].map(|k| Read::new(g, Kind::Itself, node.args[k], false, None))
+        {
+            found.push((a, b));
+        }
+    }
+    found
+}
+
+/// The reads of params with two sizes or more among [`factors`].
+fn products(g: &Graph, batch: &[bool], n: NodeId, sums: bool) -> Vec<Read> {
+    let read = |n: NodeId| {
+        let node = g.node(n);
+        match linear(g, n) {
+            Some((x, w, t)) => Read::new(g, Kind::Product, w, !t, Some(x)),
+            None if node.op == (Op::Gather { axis: 0 }) => {
+                Read::new(g, Kind::Rows, node.args[0], false, None)
+            }
+            None => Read::new(g, Kind::Itself, n, false, None),
+        }
+    };
+    let all = factors(g, batch, n, sums);
+    all.into_iter().filter_map(read).collect()
+}
+
+/// `n` and the values that it is a multiple of by a factor that no batch
+/// changes, and with `sums` also those that it adds up.
+fn factors(g: &Graph, batch: &[bool], n: NodeId, sums: bool) -> Vec<NodeId> {
+    let (mut all, mut todo) = (Vec::new(), vec![n]);
+    let mut seen = HashSet::new();
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n) {
+            continue;
+        }
+        all.push(n);
+        let node = g.node(n);
+        match node.op {
+            Op::Binary(BinaryOp::Add | BinaryOp::Sub) if sums => todo.extend(&node.args),
+            Op::Binary(BinaryOp::Mul | BinaryOp::Div) => {
+                let [x, y] = [node.args[0], node.args[1]];
+                if !batch[y.index()] {
+                    todo.push(x);
+                }
+                if !batch[x.index()] && node.op == Op::Binary(BinaryOp::Mul) {
+                    todo.push(y);
+                }
+            }
+            Op::Reshape | Op::Cast | Op::Broadcast => todo.push(node.args[0]),
+            _ => {}
+        }
+    }
+    all
 }
 
 /// The update that `sum + term` is, if `term` is `(x @ a.T) @ b.T` times

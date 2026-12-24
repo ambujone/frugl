@@ -1115,6 +1115,91 @@ optimizer SGD",
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A LoRA update that cannot be merged stops the export, which would leave it
+/// out, though others can be merged. A layer with a small hidden size next to
+/// them is no LoRA.
+#[test]
+fn a_lora_update_that_cannot_be_merged_is_an_error() {
+    let dir = temp_dir("unmerged");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let path = dir.join("merged.safetensors");
+    let merge = |params_of: &str, head: &str, emb: &str| {
+        let more = format!("{params_of}  param a: ");
+        let edits = [
+            ("  param a: ", more.as_str()),
+            ("return h @ m.out.T;", head),
+            ("var h = m.emb[idx];", emb),
+        ];
+        let t = edited(&dir, LORA, &edits).unwrap();
+        t.write_merged(&params(&t, 0), &path, false)
+    };
+    let x = "  param x_a: f32[R, C] = normal(0.5);\n  param x_b: f32[V, R] = normal(0.5);\n";
+    let e = "  param e_a: f32[V, R] = normal(0.5);\n  param e_b: f32[C, R] = normal(0.5);\n";
+    let (head, emb) = ("return h @ m.out.T;", "var h = m.emb[idx];");
+    let scaled = format!("  param s: f32 = ones;\n{x}");
+    let turned = format!("  param t: f32[C, V] = normal(0.5);\n{x}");
+    let stored = "  param y_a: f32[C, R] = normal(0.5);\n  param y_b: f32[R, V] = normal(0.5);\n";
+    for (more, head, emb, names) in [
+        // The scale is a param.
+        (
+            scaled.as_str(),
+            "return h @ m.out.T + (h @ m.x_a.T) @ m.x_b.T * m.s;",
+            emb,
+            "`x_a` and `x_b` cannot be merged into `out`",
+        ),
+        // It reads another value than the weight.
+        (
+            x,
+            "return h @ m.out.T + (tanh(h) @ m.x_a.T) @ m.x_b.T;",
+            emb,
+            "`x_a` and `x_b` cannot be merged into `out`",
+        ),
+        // The weight is stored as [in, out].
+        (
+            turned.as_str(),
+            "return h @ m.t + (tanh(h) @ m.x_a.T) @ m.x_b.T;",
+            emb,
+            "`x_a` and `x_b` cannot be merged into `t`",
+        ),
+        // The params of the update are.
+        (
+            stored,
+            "return h @ m.out.T + (h @ m.y_a) @ m.y_b;",
+            emb,
+            "`y_a` and `y_b` cannot be merged into `out`",
+        ),
+        (
+            x,
+            "return h @ (m.out + 2.0 * (m.x_b @ m.x_a)).T;",
+            emb,
+            "`x_a` and `x_b` cannot be merged into `out`",
+        ),
+        (
+            e,
+            head,
+            "var h = m.emb[idx] + m.e_a[idx] @ m.e_b.T;",
+            "`e_a` and `e_b` cannot be merged into `emb`",
+        ),
+    ] {
+        let _ = std::fs::remove_file(&path);
+        let err = merge(more, head, emb).unwrap_err();
+        assert!(err.contains(names), "{head} {emb}: {err}");
+        assert!(!path.exists());
+    }
+    // The only update of the program.
+    let edits = [("(h @ m.a[l].T * 4.0)", "(tanh(h) @ m.a[l].T)")];
+    let t = edited(&dir, LORA, &edits).unwrap();
+    let err = t.write_merged(&params(&t, 0), &path, false).unwrap_err();
+    let names = "`a` and `b` cannot be merged into `w`";
+    assert!(err.contains(names), "{err}");
+    let up = "  param up: f32[R, C] = normal(0.5);\n  param gate: f32[R, C] = normal(0.5);
+  param o: f32[C, C] = normal(0.5);\n  param down: f32[C, R] = normal(0.5);\n";
+    let mlp = "let h = h + h @ m.o.T;
+  return (h + (tanh(h @ m.gate.T) * (h @ m.up.T)) @ m.down.T) @ m.out.T;";
+    merge(up, mlp, emb).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn lora_is_not_merged_where_that_changes_the_model() {
     let dir = temp_dir("nomerge");
@@ -1147,8 +1232,9 @@ fn lora_is_not_merged_where_that_changes_the_model() {
             "h = h + tanh(h @ m.w[l].T + m.bias[l] + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0);",
             "let q = h @ m.w[l].T;  h = h + q + tanh(q + (h @ m.a[l].T) @ m.b[l].T);",
         )]),
-        "the program has no LoRA update to merge: no sum \
-         `x @ w.T + (x @ a.T) @ b.T * s` of params `w`, `a` and `b`"
+        "LoRA params `a` and `b` cannot be merged into `w`: write the update as \
+         `x @ w.T + (x @ a.T) @ b.T * s` with the same `x` twice and a constant `s`, \
+         or export without --merge-lora"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
