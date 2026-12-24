@@ -1728,14 +1728,14 @@ fn calls_from_pytorch() {
             "unknown name `self`, a function takes the model as an argument, as in `m: GPT`",
         ),
         (
-            "x + zeros(3)",
+            "x + zeros()",
             "zeros",
-            "`zeros` is only allowed as an initializer, write the number `0.0`, it broadcasts",
+            "`zeros` needs the sizes of its axes, as in `zeros(B, T)`",
         ),
         (
-            "x * ones(3)",
-            "ones",
-            "`ones` is only allowed as an initializer, write the number `1.0`, it broadcasts",
+            "x * ones([3])",
+            "[3]",
+            "there are no tuples, write the values without the inner brackets",
         ),
     ] {
         fails(&f(body), at, msg);
