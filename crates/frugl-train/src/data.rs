@@ -15,10 +15,19 @@ pub struct Vocab {
 
 impl Vocab {
     pub fn new<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vocab {
-        let mut chars: Vec<char> = texts.into_iter().flat_map(str::chars).collect();
-        chars.sort_unstable();
-        chars.dedup();
-        Vocab { chars }
+        // Whether each character up to the last one is in a text, in place of
+        // a list of all of them to sort: a text can have millions.
+        let mut seen: Vec<bool> = Vec::new();
+        for c in texts.into_iter().flat_map(str::chars) {
+            if seen.len() <= c as usize {
+                seen.resize(c as usize + 1, false);
+            }
+            seen[c as usize] = true;
+        }
+        let places = (0..seen.len()).filter(|&i| seen[i]);
+        Vocab {
+            chars: places.filter_map(|i| char::from_u32(i as u32)).collect(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -36,7 +45,24 @@ impl Vocab {
 
     /// The tokens of `text`, or the first character not in the vocabulary.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, char> {
-        text.chars().map(|c| self.id(c).ok_or(c)).collect()
+        // The tokens of ASCII characters come from a table. Most texts have
+        // few others and a data file can have millions of characters.
+        let mut ascii = [None; 128];
+        for (i, &c) in self.chars.iter().enumerate() {
+            match ascii.get_mut(c as usize) {
+                Some(id) => *id = Some(i as u32),
+                None => break,
+            }
+        }
+        let mut tokens = Vec::with_capacity(text.chars().count());
+        for c in text.chars() {
+            let id = match ascii.get(c as usize) {
+                Some(&id) => id,
+                None => self.id(c),
+            };
+            tokens.push(id.ok_or(c)?);
+        }
+        Ok(tokens)
     }
 
     pub fn decode(&self, tokens: &[u32]) -> String {
@@ -788,6 +814,22 @@ mod tests {
         write_tokens(&path, &[1, 2], 1 << 17).unwrap();
         assert!(!short.are_of(&std::fs::read(&path).unwrap()));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The characters of a vocabulary are in the order of their numbers, on
+    /// both sides of the gap that Unicode leaves for UTF-16.
+    #[test]
+    fn a_vocabulary_holds_every_character() {
+        let text = "b\u{10ffff}a\n\u{e000}é😀\u{d7ff}\0b";
+        let vocab = Vocab::new([text, "漢a"]);
+        let all = "\0\nabé漢\u{d7ff}\u{e000}😀\u{10ffff}";
+        assert_eq!(vocab.chars, all.chars().collect::<Vec<_>>());
+        let tokens = vocab.encode(text).unwrap();
+        assert_eq!(tokens, [3, 9, 2, 1, 7, 4, 8, 6, 0, 3]);
+        assert_eq!(vocab.decode(&tokens), text);
+        assert_eq!(vocab.encode("abc"), Err('c'));
+        assert_eq!(vocab.encode("aö"), Err('ö'));
+        assert!(Vocab::new([""]).is_empty());
     }
 
     /// The mark that Windows programs write at the start of a UTF-8 file is
