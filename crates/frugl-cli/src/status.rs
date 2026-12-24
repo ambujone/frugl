@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 const EVERY: Duration = Duration::from_secs(1);
 
 /// `file` with `start` before its name and `end` after it.
-pub fn beside(file: &Path, start: &str, end: &str) -> PathBuf {
+fn beside(file: &Path, start: &str, end: &str) -> PathBuf {
     let mut name = std::ffi::OsString::from(start);
     name.push(file.file_name().unwrap_or_default());
     name.push(end);

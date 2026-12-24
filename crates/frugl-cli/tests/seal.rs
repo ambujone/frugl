@@ -555,7 +555,7 @@ fn a_test_file_that_proves_nothing_is_an_error() {
     for option in ["--save", "--log"] {
         let out = d.train(&p, &["--test", &other, option, &other]);
         let err = String::from_utf8(out.stderr).unwrap();
-        assert!(err.contains("Give another file"), "{err}");
+        assert!(err.contains("another file"), "{err}");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), text);
         let hard = d.0.join(format!("hard{option}.txt"));
         std::fs::hard_link(d.rules(), &hard).unwrap();

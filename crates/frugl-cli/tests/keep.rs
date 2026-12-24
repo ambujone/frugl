@@ -104,3 +104,44 @@ fn a_broken_model_is_never_saved() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A place that no model can go to is refused before the run, and so is a
+/// file that is not a model.
+#[test]
+fn a_wrong_place_is_refused_at_once() {
+    let dir = folder("wrong");
+    let run = |save| train("tiny.frugl", "2", &["--save", save]);
+    std::fs::write(dir.join("notes.txt"), "my notes").unwrap();
+    let reads = "error: --save tiny.frugl would replace a file that this command reads, ";
+    let other = "error: notes.txt is there already and is not a model, ";
+    for (name, want) in [("tiny.frugl", reads), ("notes.txt", other)] {
+        let before = std::fs::read(dir.join(name)).unwrap();
+        let err = bad(&dir, &run(name));
+        assert!(err.starts_with(want), "{err}");
+        assert!(std::fs::read(dir.join(name)).unwrap() == before);
+        assert!(!dir.join(format!("{name}.status")).exists());
+    }
+    std::fs::create_dir(dir.join("models")).unwrap();
+    let want = "error: --save models is a folder. Name a file in it, such as --save models/NAME\n";
+    assert_eq!(bad(&dir, &run("models")), want);
+    let err = bad(&dir, &run("tiny.frugl/a.ck"));
+    assert!(
+        err.starts_with("error: cannot write to the folder of --save tiny.frugl/a.ck: "),
+        "{err}"
+    );
+    // An empty file and the files of older runs are fine.
+    std::fs::write(dir.join("a.ck"), "").unwrap();
+    for name in ["a.ck", "a.ck", "a.safetensors", "a.safetensors"] {
+        good(&dir, &run(name));
+    }
+    // A pipe gets the model and stays a pipe.
+    let pipe = dir.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let from = pipe.clone();
+    let reader = std::thread::spawn(move || std::fs::read(from).unwrap());
+    good(&dir, &run("pipe"));
+    assert!(reader.join().unwrap() == std::fs::read(dir.join("a.ck")).unwrap());
+    assert!(!pipe.metadata().unwrap().is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

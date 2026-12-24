@@ -3,8 +3,7 @@
 use crate::datafile::shared_system;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, MATMUL_NEEDS_CUDA, check_output, check_writable, num, parse_budget,
-    parse_matmul, step_name,
+    Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_matmul, step_name,
 };
 use crate::plan::{budget_place, check_free, fit_step, on_cuda};
 use crate::program::{program_dir, warn};
@@ -76,25 +75,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let reads: Vec<&Path> = o.load.into_iter().chain(sealed).collect();
         check_output("--log", p, (path, m), &o, &reads)?;
     }
+    if let Some(p) = save {
+        // Before the status of an earlier run to that file goes away.
+        frugl_train::check_save(p)?;
+    }
     if detach && !status::begun() {
         let save = save.ok_or("--detach needs --save FILE, or the trained model is lost")?;
         return detach::start(save);
     }
     if let Some(p) = save {
         status::begin_once(p)?;
-        // The model goes to a new file next to it first, but not that of a
-        // device or a pipe.
-        let file = frugl_train::followed(p).unwrap_or_else(|_| p.to_path_buf());
-        let new = format!(".tmp-{}", std::process::id());
-        let new = status::beside(&file, "", &new);
-        if p.is_file() || !p.exists() {
-            check_writable(&new).map_err(|_| {
-                format!(
-                    "cannot write to the folder of --save {}. Name a file in another folder",
-                    p.display()
-                )
-            })?;
-        }
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err(
