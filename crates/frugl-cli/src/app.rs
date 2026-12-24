@@ -10,7 +10,7 @@
 mod chat;
 mod check;
 mod compare;
-mod examples;
+pub mod examples;
 mod run;
 mod save;
 mod search;

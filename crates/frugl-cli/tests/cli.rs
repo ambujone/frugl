@@ -4769,6 +4769,20 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
 
     let text = stdout(&["--test", &test, "--no-untrained"]);
     assert!(!text.contains("untrained model"), "{text}");
+    // A table asks the same with the system message of the training.
+    let table = path("test.csv");
+    std::fs::write(&table, "question,answer\nping,Pong.\n\"sea, blue\",no\n").unwrap();
+    let same = path("same.jsonl");
+    let rows = [chat("ping", "Pong."), chat("sea, blue", "no")];
+    std::fs::write(&same, "\n".to_string() + &rows.concat()).unwrap();
+    let asked = |test: &str| {
+        let text = stdout(&["--test", test, "-o", &out, "--no-untrained"]);
+        (
+            text.replace(test, ""),
+            std::fs::read_to_string(&out).unwrap(),
+        )
+    };
+    assert_eq!(asked(&table), asked(&same));
     assert!(!text.contains("counting words"), "{text}");
 
     // Labels are also sorted by the words in the questions.
@@ -4847,12 +4861,18 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     std::fs::write(&no_answer, chat("a", "b").replace("assistant", "user")).unwrap();
     let words = path("words.txt");
     std::fs::write(&words, "ping > pong\n").unwrap();
+    let wide = path("wide.csv");
+    std::fs::write(&wide, "question,answer\na,b,c\n").unwrap();
+    let empty = path("empty.csv");
+    std::fs::write(&empty, "question,answer\n").unwrap();
     for (more, want) in [
         (
             &["--test", &no_answer][..],
             "open.jsonl:1: no assistant message",
         ),
         (&["--test", &words], "is tested with a .jsonl file"),
+        (&["--test", &wide], "wide.csv: Line 2: there are 3 columns"),
+        (&["--test", &empty], "empty.csv: no row has a question"),
         (&["--test", "no-such.jsonl"], "no-such.jsonl: "),
         (&["--temperature", "1"], "unknown option `--temperature`"),
     ] {

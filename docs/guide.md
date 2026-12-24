@@ -2208,8 +2208,8 @@ test. It is one run with one seed.
   with its line.
 - If most right answers are sentences you see the first five to read, as the same
   answer in other words counts as wrong.
-- `--test FILE` takes other questions and `-o FILE` writes every question with its
-  answers as JSON lines.
+- `--test FILE` takes other questions, also as a table (CSV) with a question and its
+  answer in each row. `-o FILE` writes every question with its answers as JSON lines.
 
 A tiny model that learned from [`lines`](from-questions-to-chat.md) is scored
 the same way with a `.txt` file. If its program keeps no lines back it is asked the

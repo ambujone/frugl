@@ -419,7 +419,9 @@ options for score:
   --test FILE                  the questions with their right answers
                                (default: the program's `val` source): a
                                .jsonl file of conversations that end with
-                               the right answer, or for a model that
+                               the right answer or a .csv file with a
+                               question and its answer in each row, or for
+                               a model that
                                learned from text a .txt file with a
                                question and its answer on each line
   --tokenizer FILE             the tokenizer.json of an instruct model
