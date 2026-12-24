@@ -7162,6 +7162,11 @@ train mean {
     let train = ["train", &prog, "--backend", "interp"];
     let e = fails(&train);
     assert!(e.contains("save_file({\"y\": y.copy()}"), "{e}");
+    let csv = path("csv.frugl");
+    std::fs::write(&csv, src.replace("train.safetensors", "t.csv")).unwrap();
+    let e = fails(&["train", &csv, "--backend", "interp"]);
+    assert!(e.contains("`columns` reads a .safetensors file"), "{e}");
+    assert!(e.contains("t.safetensors\")"), "{e}");
 
     for file in ["train", "val"] {
         let head = r#"{"y":{"dtype":"F32","shape":[4],"data_offsets":[0,16]}}"#;
