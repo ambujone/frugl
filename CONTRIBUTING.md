@@ -164,6 +164,10 @@ says more about each crate.
   with the portable GEMM. A plan that reuses or recomputes memory must
   give the same bits as one that doesn't. If your change moves a number on
   purpose, say why in the description.
+- **Known methods first.** Before you build something new, look at how
+  others solved it: papers, open projects and their issues. Use the method
+  that works and link to it. If yours is different, say in one sentence what
+  it does better.
 - **No new dependencies.** frugl uses only the Rust standard library. If you
   think a crate is worth it, ask in an issue first.
 - **Docs that match.** If you change output that the README or `docs/`
