@@ -1655,7 +1655,7 @@ impl Trainer {
         let mut context = Context::new(t, chunk, classes, device);
         if let Ok(kv) = &self.kv {
             if kv.short.is_some() {
-                context = context.with_short(kv::SHORT);
+                context = context.with_short(kv::SHORT, device);
             }
             if kv.recurrent {
                 context = context.recurrent();

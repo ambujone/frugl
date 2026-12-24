@@ -207,9 +207,16 @@ impl Context {
     }
 
     /// The context of a model that also has a prefill of `short` tokens
-    /// (see [`Kv::reads`]).
-    pub fn with_short(mut self, short: usize) -> Context {
+    /// (see [`Kv::reads`]) on `device`.
+    ///
+    /// On a CPU a chunk of 64 takes as long as more than 21 steps, so fewer
+    /// tokens are read sooner one at a time. The CPU of a Mac was not
+    /// measured and keeps the value of [`prefill`].
+    pub fn with_short(mut self, short: usize, device: Device) -> Context {
         self.short = Some(short);
+        if device == Device::Cpu && !cfg!(target_os = "macos") {
+            self.prefill = 3;
+        }
         self
     }
 
@@ -855,13 +862,20 @@ mod tests {
         }
     }
 
-    /// With a short prefill of 64 tokens, a prompt on a GPU is read in
-    /// chunks from 9 new tokens on, whatever the long prefill reads at once.
+    /// With a short prefill of 64 tokens, a prompt is read in chunks from
+    /// 9 new tokens on a GPU and from 22 on a CPU, whatever the long prefill
+    /// reads at once. A Mac's CPU starts at 17.
     #[test]
     fn a_short_prefill_reads_short_prompts() {
-        for chunk in [256, 1024] {
+        let cpu = if cfg!(target_os = "macos") { 16 } else { 21 };
+        for (device, most, chunk) in [
+            (Device::Metal, 8, 256),
+            (Device::Metal, 8, 1024),
+            (Device::Cpu, cpu, 256),
+            (Device::Cpu, cpu, 1024),
+        ] {
             let how = |new: usize| {
-                let mut ctx = Context::new(4096, chunk, 100, Device::Metal).with_short(64);
+                let mut ctx = Context::new(4096, chunk, 100, device).with_short(64, device);
                 ctx.append(&vec![1; 190 + new]);
                 ctx.fed = 190;
                 let mut read = Vec::new();
@@ -875,11 +889,11 @@ mod tests {
                 );
                 r.unwrap().1
             };
-            for n in [1, 5, 8] {
-                assert_eq!(how(n), Read::Steps(n), "{n} by {chunk}");
+            for n in [1, 5, most] {
+                assert_eq!(how(n), Read::Steps(n), "{device:?}: {n} by {chunk}");
             }
-            for n in [9, 64, 65, 128, chunk, chunk + 1] {
-                assert_eq!(how(n), Read::Prefill(n), "{n} by {chunk}");
+            for n in [most + 1, 64, 65, 128, chunk, chunk + 1] {
+                assert_eq!(how(n), Read::Prefill(n), "{device:?}: {n} by {chunk}");
             }
         }
     }
