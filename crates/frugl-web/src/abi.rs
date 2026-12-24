@@ -38,6 +38,18 @@ fn report_panics() {
     std::panic::set_hook(Box::new(|info| put(format!("internal error: {info}"))));
 }
 
+/// A pointer to the value for the page to keep, or null with the error in the
+/// text buffer.
+fn handle<T>(r: Result<T, String>) -> *mut T {
+    match r {
+        Ok(v) => Box::into_raw(Box::new(v)),
+        Err(e) => {
+            put(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
 fn status(r: Result<String, String>) -> i32 {
     match r {
         Ok(s) => {
@@ -115,13 +127,7 @@ pub unsafe extern "C" fn frugl_new(
         let texts: Vec<&str> = data.split('\0').collect();
         Web::new(src, &texts, seed.into())
     })();
-    match web {
-        Ok(w) => Box::into_raw(Box::new(w)),
-        Err(e) => {
-            put(e);
-            std::ptr::null_mut()
-        }
-    }
+    handle(web)
 }
 
 /// Compiles the program `src` and builds its training step for planning.
@@ -133,13 +139,7 @@ pub unsafe extern "C" fn frugl_new(
 pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut Plans {
     report_panics();
     // SAFETY: the caller gives readable bytes, which stay for the call.
-    match unsafe { text(src, src_len) }.and_then(Plans::new) {
-        Ok(p) => Box::into_raw(Box::new(p)),
-        Err(e) => {
-            put(e);
-            std::ptr::null_mut()
-        }
-    }
+    handle(unsafe { text(src, src_len) }.and_then(Plans::new))
 }
 
 /// Writes the program that `frugl new` writes for the Hugging Face config
@@ -178,16 +178,10 @@ pub unsafe extern "C" fn frugl_plans_new_hf(
         };
         Plans::from_config(config, batch as usize, context as usize, lora)
     })();
-    match made {
-        Ok((p, src)) => {
-            put(src);
-            Box::into_raw(Box::new(p))
-        }
-        Err(e) => {
-            put(e);
-            std::ptr::null_mut()
-        }
-    }
+    handle(made.map(|(p, src)| {
+        put(src);
+        p
+    }))
 }
 
 /// Writes the memory plan of the step as JSON to the text buffer (see
@@ -266,16 +260,10 @@ pub unsafe extern "C" fn frugl_generation_new_hf(
     // SAFETY: as for `config`.
     let made = unsafe { text(weights, weights_len) }
         .and_then(|w| Generation::from_config(config, context as usize, w));
-    match made {
-        Ok((g, src)) => {
-            put(src);
-            Box::into_raw(Box::new(g))
-        }
-        Err(e) => {
-            put(e);
-            std::ptr::null_mut()
-        }
-    }
+    handle(made.map(|(g, src)| {
+        put(src);
+        g
+    }))
 }
 
 /// Writes the plan of generating text as JSON to the text buffer (see
