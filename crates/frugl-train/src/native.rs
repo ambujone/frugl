@@ -2671,6 +2671,72 @@ fn compile(
     lib
 }
 
+/// The compilers that run, for a process that has to end them with it.
+#[cfg(unix)]
+pub mod compilers {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Output, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    static OWN: AtomicBool = AtomicBool::new(false);
+    /// The process group of each, or 0.
+    static GROUPS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
+
+    /// From now on each compiler starts in a group of its own with all that
+    /// it starts, so that [`end`] finds them. Ctrl-C in a terminal does not
+    /// reach such a group, so the process has to call [`end`] then.
+    pub fn own() {
+        OWN.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends the compilers that started since [`own`]. A signal handler may
+    /// call this.
+    pub fn end() {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        for g in &GROUPS {
+            let group = g.load(Ordering::SeqCst);
+            if group > 0 {
+                // SAFETY: `kill` is the C library's. The number is that of a
+                // compiler that this process has not waited for yet.
+                unsafe { kill(-group, SIGKILL) };
+            }
+        }
+    }
+
+    pub(super) fn output(cc: &mut Command) -> std::io::Result<Output> {
+        if !OWN.load(Ordering::SeqCst) {
+            return cc.output();
+        }
+        cc.process_group(0).stdin(Stdio::null());
+        cc.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = cc.spawn()?;
+        let group = child.id() as i32;
+        let free = |g: &&AtomicI32| {
+            let taken = g.compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst);
+            taken.is_ok()
+        };
+        let place = GROUPS.iter().find(free);
+        let out = child.wait_with_output();
+        if let Some(g) = place {
+            g.store(0, Ordering::SeqCst);
+        }
+        out
+    }
+}
+
+/// A process on Windows leaves its compilers to end by themselves.
+#[cfg(not(unix))]
+pub mod compilers {
+    pub fn own() {}
+    pub fn end() {}
+    pub(super) fn output(cc: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+        cc.output()
+    }
+}
+
 fn compile_in(
     dir: &Path,
     files: &[(String, String)],
@@ -2697,7 +2763,7 @@ fn compile_in(
         flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
     }
     let run = |cc: &mut Command| {
-        let out = cc.output().map_err(|e| {
+        let out = compilers::output(cc).map_err(|e| {
             let hint = match compiler.program {
                 CC => format!(". {}", crate::CC_HINT),
                 _ => String::new(),

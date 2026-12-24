@@ -5484,14 +5484,28 @@ fn export_writes_a_model_for_ollama() {
     {
         use std::io::BufRead;
         let mut run = many("v.gguf");
-        // The models that write replies are not in the cache yet.
+        // The models that write replies are not in the cache yet and their
+        // compiler does not come to an end.
         run.env("XDG_CACHE_HOME", dir.join("empty"));
+        let compiler = dir.join("compiler");
+        let hangs = format!(
+            "case \"$*\" in *-fPIC*) sleep 1000 & echo $! > '{}'; wait;; esac\n\
+             exec /usr/bin/cc \"$@\"",
+            compiler.display()
+        );
+        fake_program(&dir.join("bin"), "cc", &hangs);
+        run.env("PATH", path_with(&dir.join("bin")));
         run.stdout(std::process::Stdio::piped());
         run.stderr(std::process::Stdio::piped());
         let mut run = run.spawn().unwrap();
         let err = std::io::BufReader::new(run.stderr.take().unwrap());
         let mut lines = err.lines().map(Result::unwrap);
         assert!(lines.any(|l| l.starts_with("asking the trained model")));
+        let started = || std::fs::read_to_string(&compiler).unwrap_or_default();
+        while !started().ends_with('\n') {
+            assert!(run.try_wait().unwrap().is_none());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let pid = run.id().to_string();
         let kill = Command::new("kill").args(["-INT", &pid]).status();
         assert!(kill.unwrap().success());
@@ -5499,6 +5513,12 @@ fn export_writes_a_model_for_ollama() {
         let out = String::from_utf8(run.stdout).unwrap();
         assert!(run.status.success(), "{:?} {out}", run.status);
         assert!(out.ends_with(" -f v.Modelfile\n"), "{out}");
+        // The compiler ends too. Nobody may have waited for it yet.
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", started().trim()])
+            .output();
+        let stat = String::from_utf8(ps.unwrap().stdout).unwrap();
+        assert!(stat.is_empty() || stat.starts_with('Z'), "{stat}");
         assert!(dir.join("v.gguf").exists());
     }
     // Without questions the file is there and has no score.
