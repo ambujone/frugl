@@ -123,7 +123,11 @@ work. The kernels of attention also run for some of the heads at a time there
 if the heads divide into such parts, nothing is dropped from the scores and the
 step takes no more memory so. It then holds only a part of the recomputed
 scores of a layer. Then the planner recomputes whole layers from their input,
-which keeps only the residual stream at layer boundaries. If the logits are
+which keeps only the residual stream at layer boundaries. On an NVIDIA GPU such
+a layer can compute large scores twice: once for its output and once for its own
+backward pass. If the heads divide into parts, both run in parts, so the layer
+never holds all of its scores or of their gradient. `frugl plan` says `attention scores twice in layers 0-34`
+where it does that. If the logits are
 large, it tries all of this with the logits in [pieces](#logits-in-pieces) too.
 The planner counts the pieces as extra work when it orders its plans: half the
 work of the head with pieces of 128 rows and less with larger ones. Each plan
