@@ -4,7 +4,7 @@
 use crate::datafile::{
     self, FEWEST, LABELS, NotText, TEXTS, chat, chat_line, first_few, object, records,
 };
-use frugl_train::{Message, Role, last_learned};
+use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
 
 /// The most examples kept aside.
@@ -29,6 +29,7 @@ pub struct Examples {
 
 /// An example of the file.
 struct Row {
+    line: usize,
     json: String,
     messages: Vec<Message>,
     /// The tools that the model may call.
@@ -77,6 +78,7 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
         }
         match object(json).and_then(|v| Ok((chat(&v)?, datafile::offered(&v)))) {
             Ok((messages, offered)) => rows.push(Row {
+                line,
                 json: json.to_string(),
                 messages,
                 offered,
@@ -130,6 +132,7 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
             ("", _) => problems.push(say("the question is empty")),
             (_, "") => problems.push(say("the answer is empty")),
             (q, a) => rows.push(Row {
+                line,
                 json: chat_line(None, q, a),
                 messages: vec![
                     Message::new(Role::User, q),
@@ -140,6 +143,22 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
         }
     }
     sorted_out(rows, problems)
+}
+
+/// The rows of the CSV file `text` as conversations that start with the
+/// system message `system`.
+pub fn asked(text: &str, system: Option<&str>) -> Result<Vec<Conversation>, Vec<String>> {
+    let system = system.map(|s| Message::new(Role::System, s));
+    let row = |r: Row| Conversation {
+        line: r.line,
+        messages: system.iter().cloned().chain(r.messages).collect(),
+        tools: Vec::new(),
+    };
+    let rows: Vec<Conversation> = table(text)?.into_iter().map(row).collect();
+    match rows.is_empty() {
+        true => Err(vec!["no row has a question and its answer".into()]),
+        false => Ok(rows),
+    }
 }
 
 /// Whether `a` and `b` name the column with the question and the one with

@@ -6,7 +6,7 @@ pub mod choices;
 mod report;
 mod words;
 
-use crate::datafile::one_line;
+use crate::datafile::{one_line, shared_system};
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, check_output, check_writable};
 use crate::program::program_dir;
@@ -151,7 +151,9 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         ));
     }
     let wants = match kind.as_deref() {
-        Some("jsonl") => "a .jsonl file with a conversation on each line that ends with its answer",
+        Some("jsonl") => {
+            "a .jsonl file with a conversation on each line that ends with its answer or a .csv file with a question and its answer in each row"
+        }
         Some("txt") => "a .txt file like the one that the model learned from",
         _ => {
             return Err(format!(
@@ -162,7 +164,8 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             ));
         }
     };
-    if ext(files.asked()) != kind {
+    let table = kind.as_deref() == Some("jsonl") && is_table(files.asked());
+    if ext(files.asked()) != kind && !table {
         return Err(format!(
             "{}: this program is tested with {wants}",
             files.asked().display()
@@ -220,6 +223,11 @@ fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
             })
         })
         .collect()
+}
+
+/// Whether `path` is a table with a question and its answer in each row.
+fn is_table(path: &Path) -> bool {
+    (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("csv"))
 }
 
 /// The questions and answers on the lines of the file `path`.
@@ -338,8 +346,16 @@ fn score_chats(
     let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
     let template = Template::find(tk_path, tk)?;
     let asked = files.asked();
-    let chats = frugl_train::read_chats(asked)?;
     let train_chats = frugl_train::read_chats(&files.train)?;
+    let chats = match is_table(asked) {
+        true => {
+            let text = frugl_train::read_text(asked).map_err(|e| file_error(asked, &e))?;
+            let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
+            crate::app::examples::asked(&text, system.as_deref())
+                .map_err(|e| format!("{}: {}", asked.display(), e.join("\n  ")))?
+        }
+        false => frugl_train::read_chats(asked)?,
+    };
     let pairs = pairs_of(&chats, asked)?;
     // A file may have examples that show no answer to a question.
     let train: Vec<Pair> = (train_chats.iter())
