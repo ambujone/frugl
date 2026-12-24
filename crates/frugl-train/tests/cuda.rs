@@ -243,6 +243,24 @@ fn gpt_3m_trains_with_f16_matmuls() {
     eprintln!("gpt_3m in f16, 2 steps: largest loss error {worst:.1e} against C");
 }
 
+/// On two GPUs a step uploads the sums of the gradients before the update,
+/// so the next step makes the f16 copies of the params that the update wrote,
+/// as on one.
+#[test]
+fn f16_matmuls_on_two_devices_train_as_on_one() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let run = |devices| {
+        let steps = ("  steps ", "  accumulate 2;\n  steps ");
+        let mut t = trainer(GPT_3M, &[steps], Allow::default());
+        (t.f16_matmuls, t.devices) = (true, devices);
+        cuda(&t, &RunOptions::new(2, 0))
+    };
+    same(&run(2), &run(1));
+}
+
 /// A step that accumulates the gradients of 2 batches and clips them
 /// gives each batch its number and its own dropout masks, as the
 /// interpreter and the C step do: a wrong mask changes a loss by far more

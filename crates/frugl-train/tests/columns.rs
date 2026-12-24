@@ -523,6 +523,24 @@ fn a_computed_pick_names_the_rows_of_its_batch() {
         let c = t.build_c(&portable()).unwrap();
         places(t.run_c(&c, go_on(), |_| {}).err().unwrap());
     }
+    // Two devices draw both batches of a step before they run them. The error
+    // names the rows of the one that failed, as on one device.
+    let two = src.replace("  steps ", "  accumulate 2;\n  steps ");
+    for bad in (0..6).filter(|_| have_cc()) {
+        let y = std::array::from_fn(|i| if i == bad { 5.0 } else { 0.0 });
+        one("train.safetensors", y);
+        let [first, second] = [1, 2].map(|devices| {
+            let mut t = trainer(&two, &dir);
+            t.devices = devices;
+            let c = t.build_c(&portable()).unwrap();
+            let run = t.run_c(&c, RunOptions::new(2, 0), |_| {});
+            run.err().unwrap()
+        });
+        assert!(
+            first.contains(&format!("{bad}] of `train`")) || first.contains(&format!("[{bad}, "))
+        );
+        assert_eq!(first, second.replace("GPU 1: ", ""));
+    }
     one("train.safetensors", [0.0; 6]);
     one("val.safetensors", [0.0, 0.0, 0.0, 0.0, 0.0, 5.0]);
     let e = trainer(&src, &dir).run::<f32>(RunOptions::new(7, 0), |_| {});
