@@ -550,13 +550,20 @@ pub fn is_gated(j: &Json) -> bool {
 /// a directory with `config.json` shows `frugl new` whether they are.
 fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), String> {
     let has = |f: &str| repo.has(f);
+    let split = has(INDEX) && !has(WEIGHTS);
+    if has("adapter_config.json") && !has(WEIGHTS) && !split {
+        let dir = id.rsplit('/').next().unwrap_or(id);
+        return Err(format!(
+            "{id} is a LoRA adapter, which frugl reads from a folder. Get it with \
+             `hf download {id} --local-dir {dir}` and give frugl the folder {dir}"
+        ));
+    }
     if !has("config.json") {
         return Err(format!(
             "{id} has no config.json. frugl reads a model's config.json and safetensors \
              files, as transformers does, and not GGUF files"
         ));
     }
-    let split = has(INDEX) && !has(WEIGHTS);
     let mut files = Vec::new();
     if need != Need::Config {
         let missing = if !has(WEIGHTS) && !split {

@@ -8023,6 +8023,12 @@ fn a_hugging_face_id_downloads_the_model() {
             assert!(err.contains("The adapter is for another model"), "{err}");
         }
     }
+    // One that is on Hugging Face says how to get its folder.
+    let (ok, _, err) = run(&["chat", "owner/lora"], &url, None);
+    assert!(
+        !ok && err.contains("hf download owner/lora --local-dir lora"),
+        "{err}"
+    );
     let asked = log.lock().unwrap().clone();
     assert!(
         asked.iter().all(|r| !r.contains("model.safetensors")),
