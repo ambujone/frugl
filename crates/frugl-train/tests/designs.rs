@@ -16,7 +16,7 @@ struct Design {
     tolerance: f64,
 }
 
-const DESIGNS: [(&str, Design); 8] = [
+const DESIGNS: [(&str, Design); 7] = [
     (
         "deltanet",
         Design {
@@ -25,16 +25,6 @@ const DESIGNS: [(&str, Design); 8] = [
             same: false,
             losses: [4.347474013302717, 3.9660190245527316, 3.6594429189942774],
             tolerance: 2e-8,
-        },
-    ),
-    (
-        "kda",
-        Design {
-            source: include_str!("../../../examples/designs/kda.frugl"),
-            vocab: 32,
-            same: false,
-            losses: [3.4772274607265827, 3.3823149219607007, 3.294934081995123],
-            tolerance: 1e-8,
         },
     ),
     (

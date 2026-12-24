@@ -1,12 +1,12 @@
 # Changelog
 
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
-- Start from eight designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
-- Pick the largest values of an axis with `topk` and make tensors with `ones(B, T)` and `zeros(B, T)`.
 
 ## Unreleased
 
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
+- Start from seven designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
+- Pick the largest values of an axis with `topk` and make tensors with `ones(B, T)` and `zeros(B, T)`.
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
 - Stop a LoRA fine-tune and go on later from a small file: `--save my.ck` now leaves out the frozen weights, so a checkpoint of SmolLM2-135M takes 59 MB in place of 597 MB. Keep the model file that the run started from. Checkpoints of older versions still load. frugl 0.5.13 cannot read the new ones. The [guide](docs/guide.md#save-only-what-trained) shows how.
 - To start another program from a LoRA checkpoint, write the whole model first with `frugl export PROGRAM --load my.ck -o whole.safetensors`.
