@@ -1210,7 +1210,9 @@ impl<'a> Model<'a> {
             // A maximum does not depend on the order, so a pass that only
             // has those keeps FRUGL_CHUNK of them, one for each place in a
             // chunk. It reduces these after its loops. A row shorter than
-            // a chunk uses only as many as it has values.
+            // a chunk uses only as many as it has values. The values of a
+            // chunk have a loop of their own: GCC 13 makes no vector code
+            // of one that also reads a mask of bytes and a maximum.
             let lanes = lanes(l, pass);
             let used = pass.inner.last().map_or(String::new(), |n| {
                 format!("({n} < FRUGL_CHUNK ? {n} : FRUGL_CHUNK)")
@@ -1234,7 +1236,7 @@ impl<'a> Model<'a> {
                         "{pad}for (ptrdiff_t c{k} = 0; c{k} < {hi}; c{k} += FRUGL_CHUNK) {{"
                     )
                     .unwrap();
-                    for red in pass.reductions.iter().filter(|_| chunked) {
+                    for red in &pass.reductions {
                         writeln!(w, "{pad}    float t{}[FRUGL_CHUNK];", red.acc.0).unwrap();
                     }
                     writeln!(
@@ -1281,11 +1283,8 @@ impl<'a> Model<'a> {
             let last = nl.saturating_sub(1);
             for red in &pass.reductions {
                 let (a, v) = (red.acc.0, red.value.0);
-                if chunked {
+                if chunked || lanes {
                     writeln!(w, "{pad}t{a}[i{last} - c{last}] = r{v};").unwrap();
-                } else if lanes {
-                    let m = format!("m{a}[i{last} - c{last}]");
-                    writeln!(w, "{pad}{m} = frugl_maxf({m}, r{v});").unwrap();
                 } else {
                     writeln!(w, "{pad}{}", reduce(red, &format!("r{v}"))).unwrap();
                 }
@@ -1299,18 +1298,23 @@ impl<'a> Model<'a> {
                     writeln!(w, "{pad}{at} = {v};").unwrap();
                 }
             }
-            if chunked {
+            if chunked || lanes {
                 d -= 1;
                 let pad = ind(d);
                 writeln!(w, "{pad}}}").unwrap();
                 for red in &pass.reductions {
-                    let value = format!("t{}[j{last}]", red.acc.0);
+                    let a = red.acc.0;
+                    let value = format!("t{a}[j{last}]");
+                    let add = match lanes {
+                        true => format!("m{a}[j{last}] = frugl_maxf(m{a}[j{last}], {value});"),
+                        false => reduce(red, &value),
+                    };
                     writeln!(
                         w,
                         "{pad}for (ptrdiff_t j{last} = 0; j{last} < n{last}; j{last}++)"
                     )
                     .unwrap();
-                    writeln!(w, "{pad}    {}", reduce(red, &value)).unwrap();
+                    writeln!(w, "{pad}    {add}").unwrap();
                 }
             }
             while d > base {
