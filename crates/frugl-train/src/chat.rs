@@ -499,7 +499,7 @@ impl Template {
             Template::Lfm3 => "<|im_start|>assistant\n<think></think>",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
-            Template::Gemma4 { thought: false } => "<|turn>model\n",
+            Template::Gemma4 { thought: false } => GEMMA4_MODEL,
             Template::Gemma4 { thought: true } => "<|turn>model\n<|channel>thought\n<channel|>",
             Template::Mistral => "",
             Template::MuseGlimmer => "<|start|>assistant to=user<|message|>",
@@ -509,7 +509,8 @@ impl Template {
     /// The empty think block at the end of [`Template::reply`], which
     /// the templates of Qwen3, Qwen 3.5 and Qwen 3.6 leave out of the replies
     /// before the last user message and those of the larger Gemma 4 models out
-    /// of every reply. Other templates leave none out.
+    /// of every reply. [`Template::row_tokens`] puts it back for training.
+    /// Other templates leave none out.
     pub fn think_block(&self) -> &'static str {
         match self {
             Template::Qwen3 | Template::Qwen3_5 { .. } => "<think>\n\n</think>\n\n",
@@ -705,7 +706,7 @@ impl Template {
             ),
             Template::Gemma4 { .. } if role == Role::Assistant => {
                 spoken = without_thoughts(&m.content);
-                ("<|turn>model\n".to_string(), strip(&spoken))
+                (GEMMA4_MODEL.to_string(), strip(&spoken))
             }
             Template::Gemma4 { .. } => (format!("<|turn>{}\n", role.name()), strip(&m.content)),
             // The model writes the space before the content of a reply.
@@ -969,6 +970,39 @@ impl Template {
         tools: &[String],
         reply: bool,
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        (tk.encoder()).encode_marked(&self.pieces(tk, messages, tools, reply)?)
+    }
+
+    /// The tokens of a conversation to learn from, marked as by
+    /// [`Template::tokens`]. The last reply that is learned follows what
+    /// [`Template::reply`] writes, as in chat. The template of the larger
+    /// Gemma 4 models writes their empty thought only there, so a model that
+    /// learned from its text alone would answer in chat as before.
+    pub fn row_tokens(
+        &self,
+        tk: &Tokenizer,
+        messages: &[Message],
+        tools: &[String],
+    ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        let mut pieces = self.pieces(tk, messages, tools, false)?;
+        if *self == (Template::Gemma4 { thought: true })
+            && let Some(last) = pieces.iter().rposition(|p| p.1)
+            && let Some(head) = pieces[..last].iter().rposition(|p| p.0 == GEMMA4_MODEL)
+        {
+            pieces[head].0 = self.reply().to_string();
+        }
+        tk.encoder().encode_marked(&pieces)
+    }
+
+    /// [`Template::render`] with the names of special tokens in `messages`
+    /// and `tools` as text, except in a reply.
+    fn pieces(
+        &self,
+        tk: &Tokenizer,
+        messages: &[Message],
+        tools: &[String],
+        reply: bool,
+    ) -> Result<Vec<(String, bool)>, String> {
         let messages: Vec<Message> = (messages.iter().cloned())
             .map(|mut m| {
                 m.content = self.plain(tk, m.role, &m.content);
@@ -977,8 +1011,7 @@ impl Template {
             .collect();
         let tools = tools.iter().map(|t| self.plain(tk, Role::System, t));
         let tools: Vec<String> = tools.collect();
-        tk.encoder()
-            .encode_marked(&self.render(&messages, &tools, reply)?)
+        self.render(&messages, &tools, reply)
     }
 
     /// Puts `pictures` in the place of the tokens that stand for them in
@@ -1053,6 +1086,9 @@ impl Template {
         Ok(reply)
     }
 }
+
+/// The start of a turn of the model in Gemma 4's template.
+const GEMMA4_MODEL: &str = "<|turn>model\n";
 
 /// The text that Qwen3's template writes for the tool calls `calls` after
 /// the content `content` of a reply.
@@ -1703,7 +1739,7 @@ impl Chats {
             for c in group {
                 let line = c.line;
                 let (mut tokens, mut marks) = template
-                    .tokens(tk, &c.messages, &c.tools, false)
+                    .row_tokens(tk, &c.messages, &c.tools)
                     .map_err(|e| format!("{file}:{line}: {e}"))?;
                 if let Some(&k) = tokens.iter().find(|&&k| k as usize >= classes) {
                     return Err(format!(
@@ -2376,6 +2412,55 @@ mod tests {
             merges.join(", ")
         );
         Tokenizer::parse_json(json.as_bytes()).unwrap()
+    }
+
+    /// Chat starts a reply of the larger Gemma 4 models with an empty
+    /// thought. In a row it is before the last reply that is learned and the
+    /// loss does not count it. The rows of other models are the template's
+    /// text.
+    #[test]
+    fn a_row_starts_its_last_reply_as_chat_does() {
+        let tk = tokenizer(false, &[]);
+        let gemma = Template::Gemma4 { thought: true };
+        let user = |s: &str| Message::new(Role::User, s);
+        let reply = |s: &str| Message::new(Role::Assistant, s);
+        let context = |s: &str| Message {
+            learned: false,
+            ..reply(s)
+        };
+        // The messages, how many of them chat has read before it writes the
+        // last reply that is learned, and what follows the start of a reply.
+        for (messages, asked, rest) in [
+            (vec![user("a"), reply("b")], 1, "b<turn|>\n"),
+            (
+                vec![user("a"), reply("b"), user("c"), reply("d")],
+                3,
+                "d<turn|>\n",
+            ),
+            (
+                vec![user("a"), reply("b"), user("c"), context("d")],
+                1,
+                "b<turn|>\n<|turn>user\nc<turn|>\n<|turn>model\nd<turn|>\n",
+            ),
+            // Replies in a row are one turn.
+            (vec![user("a"), context("b"), reply("c")], 1, "bc<turn|>\n"),
+        ] {
+            let (row, marks) = gemma.row_tokens(&tk, &messages, &[]).unwrap();
+            let chat = gemma.tokens(&tk, &messages[..asked], &[], true).unwrap().0;
+            assert_eq!(tk.decode(&row), tk.decode(&chat) + rest);
+            let learned = |m: &[bool]| m.iter().filter(|&&m| m).count();
+            let plain = gemma.tokens(&tk, &messages, &[], false).unwrap().1;
+            assert_eq!(learned(&marks), learned(&plain));
+        }
+        for (model, cases) in golden() {
+            let t = template_of(&model);
+            for (messages, tools, _, written) in cases {
+                if t != gemma && written.is_ok() {
+                    let row = t.row_tokens(&tk, &messages, &tools);
+                    assert_eq!(row, t.tokens(&tk, &messages, &tools, false), "{model}");
+                }
+            }
+        }
     }
 
     #[test]
