@@ -177,7 +177,7 @@ pub fn describe(p: &KernelProgram, layout: &Layout, gemm: GemmKernel) -> Vec<Str
                 let passes: Vec<_> = l.passes.iter().map(|pass| &pass.inner).collect();
                 format!("{way} {:?} {passes:?} {}", l.outer, k.label)
             }
-            KernelBody::Conv(_) => format!("{way} {}", k.label),
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => format!("{way} {}", k.label),
         }
     };
     p.kernels.iter().zip(&launches).map(line).collect()
@@ -256,6 +256,7 @@ impl Launch {
             KernelBody::Gemm(g) if self == Launch::Gemv => return metal::gemv_groups(g),
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Conv(_) => unreachable!("the scheduler refuses a convolution on Metal"),
+            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
             KernelBody::Loop(l) => {
                 let rows: usize = l.outer.iter().product();
                 match self {
@@ -296,7 +297,7 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             return (l.parallel && threads <= max).then_some(Launch::Scan);
         }
         KernelBody::Loop(l) => l,
-        KernelBody::Conv(_) => return None,
+        KernelBody::Conv(_) | KernelBody::Fetch(_) => return None,
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
             // A GEMM that picks its B from a table has no kernel yet.
             if batch.checked_mul(*m)?.checked_mul(*n)? > max || g.pick.is_some() {

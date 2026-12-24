@@ -33,6 +33,9 @@ struct alignas(16) uint4 {
 typedef int cudaError_t;
 typedef void *cudaEvent_t;
 enum { cudaSuccess = 0, cudaErrorSymbolNotFound = 500, cudaEventDisableTiming = 2 };
+/* Only with weights in host memory: */
+enum { cudaHostRegisterDefault = 0 };
+/* Always: */
 enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpyDeviceToDevice };
 
 /* The driver's functions, each with its name and its arguments as cuda.h
@@ -56,6 +59,10 @@ enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpy
       (unsigned long long to, unsigned long long from, size_t bytes))                        \
     X(to_host_async, cuMemcpyDtoHAsync_v2,                                                   \
       (void *to, unsigned long long from, size_t bytes, void *stream))                       \
+    /* Only with weights in host memory: */                                                  \
+    X(pin, cuMemHostRegister_v2, (void *p, size_t bytes, unsigned flags))                    \
+    X(unpin, cuMemHostUnregister, (void *p))                                                 \
+    /* Always: */                                                                            \
     X(event, cuEventCreate, (void **event, unsigned flags))                                  \
     X(event_free, cuEventDestroy_v2, (void *event))                                          \
     X(event_record, cuEventRecord, (void *event, void *stream))                              \
@@ -169,6 +176,18 @@ static inline int cudaFreeHost(void *p)
     FRUGL_DRIVER(release_host(p));
 }
 
+/* Only with weights in host memory: */
+static inline int cudaHostRegister(void *p, size_t bytes, unsigned flags)
+{
+    FRUGL_DRIVER(pin(p, bytes, flags));
+}
+
+static inline int cudaHostUnregister(void *p)
+{
+    FRUGL_DRIVER(unpin(p));
+}
+
+/* Always: */
 static inline int cudaMemsetAsync(void *p, int v, size_t bytes)
 {
     FRUGL_DRIVER(fill((unsigned long long)p, (unsigned char)v, bytes, NULL));

@@ -46,7 +46,7 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
         let one = match &k.body {
             KernelBody::Gemm(g) => g.batch == 1,
             KernelBody::Loop(l) => !l.parallel,
-            KernelBody::Conv(_) => true,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => true,
         };
         // An update writes its param in place, which its parts would not.
         let one = one || k.origin.phase == Phase::Update;
@@ -116,7 +116,7 @@ impl Run {
         let divides = |k: &Kernel| match &k.body {
             KernelBody::Gemm(g) => g.batch.is_multiple_of(parts),
             KernelBody::Loop(l) => l.outer.iter().product::<usize>().is_multiple_of(parts),
-            KernelBody::Conv(_) => false,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
         };
         if !kernels.iter().all(divides) {
             return None;
@@ -157,7 +157,7 @@ impl Run {
                         .all(|a| apart(a.buf, Reach::of(l, a, &dims, parts)))
                 })
             }),
-            KernelBody::Conv(_) => false,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
         });
         let temp = |b: &BufferId| p.buffer(*b).kind == BufKind::Temp;
         let inside = |b: &BufferId| lives[b.index()].is_some_and(|l| l.0 >= first && l.1 <= last);
@@ -197,7 +197,7 @@ impl Run {
                     }
                 }
             }
-            KernelBody::Conv(_) => unreachable!("a convolution is not split"),
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => unreachable!("neither is split"),
         }
         k
     }

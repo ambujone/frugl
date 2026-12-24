@@ -12,6 +12,8 @@ pub enum Arena {
     Persistent,
     /// Inputs, scalars and every value computed during a step.
     Transient,
+    /// The params of [`KernelProgram::host`], in host memory only.
+    Host,
 }
 
 /// Byte offset of each buffer within its arena. Offsets and sizes are
@@ -22,6 +24,11 @@ pub struct Layout {
     pub place: Vec<(Arena, u64)>,
     pub persistent_bytes: u64,
     pub transient_bytes: u64,
+    pub host_bytes: u64,
+    /// Where the host arena starts at the earliest, in bytes from the start
+    /// of the model's memory. It starts after the transient arena, and the
+    /// models that share these params need it at the same place.
+    pub host_at: u64,
 }
 
 fn align(n: u64) -> u64 {
@@ -42,12 +49,15 @@ impl Layout {
     /// Gives every buffer its own range, in buffer order, with no reuse.
     /// Panics if the buffers do not pass [`KernelProgram::check_size`].
     pub fn no_reuse(p: &KernelProgram) -> Layout {
-        let (mut pers, mut trans) = (0, 0);
+        let (mut pers, mut trans, mut host) = (0, 0, 0);
         let place = p
             .buffers
             .iter()
-            .map(|b| {
-                let (arena, end) = if b.kind.is_persistent() {
+            .enumerate()
+            .map(|(i, b)| {
+                let (arena, end) = if p.host.contains(&BufferId(i as u32)) {
+                    (Arena::Host, &mut host)
+                } else if b.kind.is_persistent() {
                     (Arena::Persistent, &mut pers)
                 } else {
                     (Arena::Transient, &mut trans)
@@ -63,6 +73,8 @@ impl Layout {
             place,
             persistent_bytes: pers,
             transient_bytes: trans,
+            host_bytes: host,
+            host_at: 0,
         }
     }
 

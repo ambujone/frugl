@@ -180,7 +180,16 @@ impl<'a> Model<'a> {
     }
 
     pub fn arena_bytes(&self) -> u64 {
-        self.transient_base + self.layout.transient_bytes
+        match self.layout.host_bytes {
+            0 => self.transient_base + self.layout.transient_bytes,
+            n => self.host_base() + n,
+        }
+    }
+
+    /// Where the params that wait in host memory start.
+    fn host_base(&self) -> u64 {
+        let end = self.transient_base + self.layout.transient_bytes;
+        end.next_multiple_of(ALIGN).max(self.layout.host_at)
     }
 
     /// Byte offset of a buffer from the start of the arena.
@@ -188,6 +197,7 @@ impl<'a> Model<'a> {
         match self.layout.of(b) {
             (Arena::Persistent, off) => self.persistent_base + off,
             (Arena::Transient, off) => self.transient_base + off,
+            (Arena::Host, off) => self.host_base() + off,
         }
     }
 
@@ -246,7 +256,7 @@ impl<'a> Model<'a> {
                 (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch)
             }
             // It splits its own work.
-            KernelBody::Conv(_) => None,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) => None,
         }
     }
 
@@ -714,6 +724,7 @@ impl<'a> Model<'a> {
                 self.gemm(w, &mut at, g, rows.is_some());
                 writeln!(w, "}}\n").unwrap();
             }
+            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
             KernelBody::Conv(c) => {
                 let call = self.conv(&mut at, c);
                 writeln!(
