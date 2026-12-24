@@ -321,7 +321,7 @@ impl<'a> Common<'a> {
     pub fn build_for(
         &self,
         t: &frugl_train::Trainer,
-        rows: Option<usize>,
+        rows: Option<frugl_train::Replies>,
     ) -> Result<frugl_train::Compiled, String> {
         match rows {
             Some(rows) => self.build_rows(t, rows),
@@ -334,7 +334,7 @@ impl<'a> Common<'a> {
     fn build_rows(
         &self,
         t: &frugl_train::Trainer,
-        rows: usize,
+        rows: frugl_train::Replies,
     ) -> Result<frugl_train::Compiled, String> {
         let opts = self.c_options();
         t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))

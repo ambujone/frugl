@@ -78,6 +78,7 @@
 //! [`Kv`] and sampling runs the whole forward graph instead.
 
 use crate::LOGITS;
+use crate::rows::Replies;
 use crate::{grams, pictures};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
@@ -345,7 +346,12 @@ impl Kv {
     /// that the graphs of one row compute. There is no greedy graph and no
     /// draw graph on rows. Fails for a recurrent model, since rows whose
     /// prompts have different lengths read some tokens twice.
-    pub fn rows(&self, rows: usize) -> Result<Kv, String> {
+    ///
+    /// With several replies to each prompt, the prefills have a row of
+    /// `idx`, `pos` and the logits for each prompt, and fill the caches of
+    /// all of its replies.
+    pub fn rows(&self, rows: impl Into<Replies>) -> Result<Kv, String> {
+        let r: Replies = rows.into();
         if self.recurrent {
             return Err("its recurrent state takes one row for now".into());
         }
@@ -356,13 +362,13 @@ impl Kv {
             return Err("it reads n-gram embeddings, which take one row for now".into());
         }
         Ok(Kv {
-            prefill: crate::rows::rows(&self.prefill, rows)?,
-            step: crate::rows::rows(&self.step, rows)?,
+            prefill: crate::rows::rows(&self.prefill, r.prompts, r.each)?,
+            step: crate::rows::rows(&self.step, r.rows(), 1)?,
             greedy: None,
             draw: None,
             sorted: None,
             short: (self.short.as_ref())
-                .map(|g| crate::rows::rows(g, rows))
+                .map(|g| crate::rows::rows(g, r.prompts, r.each))
                 .transpose()?,
             chunk: self.chunk,
             recurrent: false,

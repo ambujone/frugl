@@ -102,6 +102,7 @@ pub use pictures::{Picture, Placed};
 pub use profile::Spent;
 pub use pt2::Torch;
 pub use reward::{Reward, Scores};
+pub use rows::Replies;
 use sample::Each;
 pub use sample::{
     Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
@@ -2382,8 +2383,9 @@ impl Trainer {
     }
 
     /// The graphs of [`Kv`] on `rows` rows at once.
-    pub(crate) fn row_graphs(&self, rows: usize) -> Result<Kv, String> {
-        if rows == 0 {
+    pub(crate) fn row_graphs(&self, rows: impl Into<Replies>) -> Result<Kv, String> {
+        let rows = rows.into();
+        if rows.rows() == 0 {
             return Err("sampling needs at least one row".into());
         }
         let kv = (self.kv.as_ref())

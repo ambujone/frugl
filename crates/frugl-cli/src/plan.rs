@@ -7,7 +7,7 @@ use crate::{kinds, program, train};
 use frugl_front::Module;
 use frugl_plan::{Fit, FitError};
 use frugl_sched::Target;
-use frugl_train::{Device, RunPlan, Trainer};
+use frugl_train::{Device, Replies, RunPlan, Trainer};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -140,7 +140,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         println!("{}", on_cuda(total, outside));
     }
     if let (Some(rows), Some(t)) = (rows, &trainer) {
-        let p = t.plan_run(&fit, Some(rows), true);
+        let p = t.plan_run(&fit, Some(rows.into()), true);
         let p = p.map_err(|e| format!("{path}: {e}"))?;
         let total = p.total_bytes();
         println!(
@@ -440,7 +440,7 @@ pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
 pub struct Run {
     pub plan: RunPlan,
     /// The replies that GRPO draws at once.
-    pub rows: Option<usize>,
+    pub rows: Option<Replies>,
     /// False if it writes no text so that it fits.
     pub text: bool,
     /// What it does to fit, besides what the step does.
@@ -456,7 +456,10 @@ impl Run {
             (p.text_bytes, "writing text".to_string()),
             (
                 p.rows_bytes,
-                format!("sampling {} rows at once", self.rows.unwrap_or(0)),
+                format!(
+                    "sampling {} rows at once",
+                    self.rows.map_or(0, Replies::rows)
+                ),
             ),
         ];
         let most = work.into_iter().max_by_key(|w| w.0)?;
@@ -486,13 +489,17 @@ pub fn fit_run(
     let p = match &t.grpo {
         Some(_) => {
             let all = match t.one_row() {
-                true => 1,
-                false => t.accumulate * t.shape[0],
+                true => Replies::from(1),
+                false => Replies {
+                    prompts: t.accumulate,
+                    each: t.shape[0],
+                },
             };
             let found = crate::fit::rows(budget, all, |r| plan(Some(r), true))?;
-            let (n, p) = found.unwrap_or_else(|one| (1, one));
-            rows = Some(n);
-            if n < all {
+            let (r, p) = found.unwrap_or_else(|one| (1.into(), one));
+            rows = Some(r);
+            if r != all {
+                let (all, n) = (all.rows(), r.rows());
                 note = Some(format!(
                     "note: sampling {all} rows at once does not fit in the budget. The run \
                      samples {n} at once, which gives the same replies, slower"

@@ -442,7 +442,11 @@ mod tests {
         let m = frugl_front::compile(&src).unwrap();
         let mut t = Trainer::for_plan(&m, crate::Weights::Q4).unwrap();
         let fit = t.fit_for(None, crate::Target::Cuda).unwrap();
-        let outside = |rows| t.plan_run(&fit, Some(rows), false).unwrap().outside;
+        let outside = |rows| {
+            t.plan_run(&fit, Some(crate::Replies::from(rows)), false)
+                .unwrap()
+                .outside
+        };
         assert_eq!(outside(1), fit.outside);
         // 2 bytes for each of the 48 values that the MLP multiplies per token.
         assert_eq!(outside(64) - outside(16), 2 * 48 * 48 * 16);
@@ -476,7 +480,7 @@ mod tests {
             let named = named.unwrap().split(['(', ' ']).nth(3).unwrap();
             let named: u64 = named.parse().unwrap();
             let fit = t.fit_for(Some(named), target).unwrap();
-            let run = t.plan_run(&fit, Some(1), true).unwrap();
+            let run = t.plan_run(&fit, Some(1.into()), true).unwrap();
             assert_eq!(run.total_bytes(), named, "{model}: {run:?}");
             run
         };

@@ -1098,7 +1098,7 @@ enum Engine<'a> {
     F32,
     F64,
     /// The C, Metal or CUDA backend, with the replies it draws at once.
-    Native(&'a Common<'a>, Option<usize>),
+    Native(&'a Common<'a>, Option<frugl_train::Replies>),
 }
 
 /// Trains, from the params `from` or the checkpoint `resume` if one is given,

@@ -13,6 +13,12 @@
 //! each row writes its own cache slot and masks its own keys, and rows can
 //! be at different positions. Attention over the caches stops at the last
 //! position of all rows, the input [`LAST`] that the caller sets.
+//!
+//! With `each` replies to a prompt, a prefill computes a row for each prompt
+//! and not for each reply. The states have `each` rows for each row that is
+//! computed, one after another, and each write goes to all of them. So the
+//! replies share the work of their prompt and then go on alone, each in its
+//! own cache.
 
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ReduceOp, TensorType};
 
@@ -22,24 +28,49 @@ use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ReduceOp, Tenso
 /// where cuBLAS needs it, and at one computed on the GPU only in a GEMV.
 pub const LAST: &str = "last";
 
-/// `g` on `r` rows at once (see the module docs). Fails for a graph with
-/// an op that cannot run on rows.
-pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
+/// The rows that sample at once: `each` replies to each of `prompts`
+/// prompts, the replies to one prompt one after another. A number of rows
+/// is that many prompts with a reply to each.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Replies {
+    pub prompts: usize,
+    pub each: usize,
+}
+
+impl Replies {
+    /// The rows of all replies.
+    pub fn rows(self) -> usize {
+        self.prompts * self.each
+    }
+}
+
+impl From<usize> for Replies {
+    fn from(prompts: usize) -> Replies {
+        Replies { prompts, each: 1 }
+    }
+}
+
+/// `g` on `r` rows at once with `each` rows of every state for each of them
+/// (see the module docs). Fails for a graph with an op that cannot run on
+/// rows.
+pub(crate) fn rows(g: &Graph, r: usize, each: usize) -> Result<Graph, String> {
     let mut b = Rows {
         r,
+        each,
         out: Graph {
             params: g.params.clone(),
             ..Graph::default()
         },
         vals: Vec::with_capacity(g.nodes.len()),
         lasts: Vec::new(),
+        written: Vec::new(),
     };
     for i in &g.inputs {
         b.out.add_input(&i.name, b.wide(&i.ty));
     }
     for s in &g.states {
-        b.out
-            .add_state(&s.name, b.wide(&s.ty), s.init.clone(), s.param);
+        let ty = s.ty.with_shape([&[r * each], &s.ty.shape[..]].concat());
+        b.out.add_state(&s.name, ty, s.init.clone(), s.param);
     }
     // The positions of masks of attention over a cache.
     let masked: Vec<NodeId> = (g.nodes.iter())
@@ -58,7 +89,11 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
         b.out.add_output(&o.name, v);
     }
     for u in &g.updates {
-        let v = b.lift(u.value, &Origin::default())?;
+        let v = match b.written.iter().find(|w| w.0 == u.value) {
+            Some(&(_, all)) => all,
+            None if each == 1 => b.lift(u.value, &Origin::default())?,
+            None => return Err("a state is not written like a cache".into()),
+        };
         b.out.add_update(u.target, v);
     }
     b.out.validate().map_err(|e| {
@@ -70,6 +105,8 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
 
 struct Rows {
     r: usize,
+    /// The rows of a state for each row that the graph computes.
+    each: usize,
     out: Graph,
     /// The new node of each node of the graph, and whether it has the row
     /// axis.
@@ -77,6 +114,9 @@ struct Rows {
     /// For the position of one row of a mask of attention over a cache,
     /// the last position of all rows.
     lasts: Vec<(NodeId, NodeId)>,
+    /// For each write to a cache of the graph with `each` above 1, the
+    /// write to the rows of all replies.
+    written: Vec<(NodeId, NodeId)>,
 }
 
 impl Rows {
@@ -180,6 +220,13 @@ impl Rows {
                 let args = lifted(self)?;
                 self.push(Op::Concat { axis: axis + 1 }, &args, None, o)?
             }
+            Op::PutAlongAxis { axis } if self.each > 1 => {
+                let Op::State(_) = g.node(n.args[0]).op else {
+                    return Err("only a cache can take the writes of several replies".into());
+                };
+                let args = lifted(self)?;
+                self.put_all(NodeId(self.vals.len() as u32), args, *axis, o)?
+            }
             Op::PutAlongAxis { axis } => {
                 let args = lifted(self)?;
                 self.push(Op::PutAlongAxis { axis: axis + 1 }, &args, None, o)?
@@ -228,6 +275,41 @@ impl Rows {
             _ => return Err("the op cannot run on rows".into()),
         };
         Ok((v, true))
+    }
+
+    /// The write `n` of the graph into axis `axis` of a cache: `args` are
+    /// the cache with the rows of all replies and the positions and the
+    /// values of the row of each prompt. Every reply to a prompt gets them.
+    /// Gives what the graph reads, the cache of the first reply to each
+    /// prompt, which is the same as that of the others.
+    fn put_all(
+        &mut self,
+        n: NodeId,
+        args: Vec<NodeId>,
+        axis: usize,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        let mut all = vec![args[0]];
+        for &x in &args[1..] {
+            let x = self.spread(x, 1, o)?;
+            let mut shape = self.out.ty(x).shape.clone();
+            shape[..2].copy_from_slice(&[self.r, self.each]);
+            let ty = self.out.ty(x).with_shape(shape.clone());
+            let x = self.push(Op::Broadcast, &[x], Some(ty.clone()), o)?;
+            let shape = [&[self.r * self.each], &shape[2..]].concat();
+            all.push(self.push(Op::Reshape, &[x], Some(ty.with_shape(shape)), o)?);
+        }
+        let all = self.push(Op::PutAlongAxis { axis: axis + 1 }, &all, None, o)?;
+        self.written.push((n, all));
+        let ty = self.out.ty(all).clone();
+        let shape = [&[self.r, self.each], &ty.shape[1..]].concat();
+        let x = self.push(Op::Reshape, &[all], Some(ty.with_shape(shape.clone())), o)?;
+        let mut end = shape.clone();
+        end[1] = 1;
+        let start = vec![0; end.len()];
+        let x = self.push(Op::Slice { start, end }, &[x], None, o)?;
+        let one = [&[self.r], &shape[2..]].concat();
+        self.push(Op::Reshape, &[x], Some(ty.with_shape(one)), o)
     }
 
     /// `v`, the mask of attention over the cache of each row, which
