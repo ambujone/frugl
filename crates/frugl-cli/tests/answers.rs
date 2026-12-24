@@ -477,6 +477,11 @@ fn score_of_running_text_is_a_loss() {
     assert!(text.contains("It is no better than the table."), "{text}");
     let text = stdout(score(&prog, &ck, &["--test", &d.path("rhymes.txt")]));
     assert!(text.contains("so this is no test"), "{text}");
+    // Text that is nothing like what it learned gets worse with training.
+    let other = d.write("other.txt", &"xq".repeat(120));
+    let text = stdout(score(&prog, &ck, &["--test", &other]));
+    assert!(text.contains("train for fewer steps"), "{text}");
+    assert!(!text.contains("twice the steps"), "{text}");
     let err = stderr(score(&prog, &ck, &["-o", "x.jsonl"]));
     assert!(err.contains("is running text"), "{err}");
     let alone = d.tiny("alone.frugl", r#"train = tokens("rhymes.txt", B, T)"#);
