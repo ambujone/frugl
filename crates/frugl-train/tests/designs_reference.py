@@ -94,7 +94,57 @@ MODELS = {
         },
         ["c_attn", "c_proj", "c_fc"],
     ),
+    "gemma4_12b": (
+        "Gemma4UnifiedForConditionalGeneration",
+        {
+            "architectures": ["Gemma4UnifiedForConditionalGeneration"],
+            "model_type": "gemma4_unified",
+            "text_config": {
+                "attention_bias": False,
+                "attention_dropout": 0.0,
+                "attention_k_eq_v": True,
+                "enable_moe_block": False,
+                "final_logit_softcapping": 30.0,
+                "global_head_dim": 16,
+                "head_dim": 8,
+                "hidden_activation": "gelu_pytorch_tanh",
+                "hidden_size": 32,
+                "hidden_size_per_layer_input": 0,
+                "intermediate_size": 48,
+                "layer_types": ["sliding_attention", "full_attention"] * 2,
+                "max_position_embeddings": 64,
+                "model_type": "gemma4_unified_text",
+                "num_attention_heads": 4,
+                "num_global_key_value_heads": 1,
+                "num_hidden_layers": 4,
+                "num_key_value_heads": 2,
+                "num_kv_shared_layers": 0,
+                "pad_token_id": 0,
+                "rms_norm_eps": 1e-06,
+                "rope_parameters": {
+                    "full_attention": {
+                        "partial_rotary_factor": 0.25,
+                        "rope_theta": 1000000.0,
+                        "rope_type": "proportional",
+                    },
+                    "sliding_attention": {"rope_theta": 10000.0, "rope_type": "default"},
+                },
+                "sliding_window": 5,
+                "tie_word_embeddings": True,
+                "use_bidirectional_attention": "vision",
+                "vocab_size": V,
+                "vocab_size_per_layer_input": V,
+            },
+            "tie_word_embeddings": True,
+        },
+        LLAMA,
+    ),
 }
+
+
+def in_text(name):
+    """Whether a tensor is not in a part that reads images or sound."""
+    return "vis" not in name and "audio" not in name
 
 
 def own_name(name):
@@ -127,8 +177,10 @@ def build(cls, config, dtype):
     cls = getattr(transformers, cls)
     model = cls(cls.config_class(**copy.deepcopy(config))).to(dtype).eval()
     with torch.no_grad():
-        for name, p in model.named_parameters():
-            if "visual" not in name:
+        # The scale of a layer of Gemma 4 is not a parameter.
+        scales = [b for b in model.named_buffers() if b[0].endswith("layer_scalar")]
+        for name, p in [*model.named_parameters(), *scales]:
+            if in_text(name):
                 p.copy_(filled(own_name(name), p.shape, dtype))
     return model
 
@@ -151,7 +203,7 @@ def check(cls, config, adapted):
 
     model = build(cls, config, torch.float64).requires_grad_(False)
     for name, m in list(model.named_modules()):
-        if "visual" not in name and name.rsplit(".", 1)[-1] in adapted:
+        if in_text(name) and name.rsplit(".", 1)[-1] in adapted:
             at, last = name.rsplit(".", 1)
             setattr(model.get_submodule(at), last, Lora(own_name(name), m))
     tgt = torch.tensor([(i * 5 + 1) % V for i in range(B * T)])

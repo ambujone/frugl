@@ -27,7 +27,7 @@ struct Wrapper {
     alone: Option<&'static str>,
 }
 
-const WRAPPERS: [Wrapper; 8] = [
+const WRAPPERS: [Wrapper; 9] = [
     Wrapper {
         arch: "Qwen2VLForConditionalGeneration",
         text_arch: Some("Qwen2ForCausalLM"),
@@ -59,6 +59,12 @@ const WRAPPERS: [Wrapper; 8] = [
         alone: None,
     },
     Wrapper {
+        arch: "Gemma4UnifiedForConditionalGeneration",
+        text_arch: Some("Gemma4UnifiedForCausalLM"),
+        text_type: "gemma4_unified_text",
+        alone: None,
+    },
+    Wrapper {
         arch: "Qwen3_5ForConditionalGeneration",
         text_arch: Some("Qwen3_5ForCausalLM"),
         text_type: "qwen3_5_text",
@@ -80,9 +86,10 @@ const WRAPPERS: [Wrapper; 8] = [
 
 /// The modules of those models that are not in the text model. `mtp` is the
 /// draft head of Qwen 3.5.
-const OTHER_PARTS: [&str; 9] = [
+const OTHER_PARTS: [&str; 10] = [
     "vision_tower.",
     "vision_adapter.",
+    "vision_embedder.",
     "vision_projection.",
     "multi_modal_projector.",
     "audio_tower.",

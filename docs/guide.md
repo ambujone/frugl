@@ -1922,13 +1922,12 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 (E2B and
-E4B), that of Mistral 7B Instruct v0.3 and Muse Glimmer 1.5's. Another template is an error.
+3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3 and Muse Glimmer 1.5's. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
-and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it, on
+and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on
 15 for Mistral-7B-Instruct-v0.3 and on 14 for Muse-Glimmer-1.5-30B. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
@@ -1983,7 +1982,7 @@ Gemma 4's template writes the system message as a turn of its own and ends
 each turn with `<turn|>`. frugl turns thinking off, as transformers does
 unless you set `enable_thinking`, and leaves the thoughts in `<|channel>`
 blocks out of the replies it writes. The templates of the larger Gemma 4
-models start a reply with an empty thought and are an error.
+models start a reply with an empty thought and so does frugl.
 
 Mistral 7B Instruct v0.3's template writes each user message between
 `[INST]` and `[/INST]`, and nothing starts a reply, so the model writes
@@ -3256,8 +3255,8 @@ layers, heads, experts or numbers in a head (`head_dim`), a `hidden_size`
 above 1,048,576, an `intermediate_size` above 4,194,304 or a `vocab_size`
 above 4,294,967,296. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
-E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
-[Gemma 4 E4B](#gemma-4-e4b),
+E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
+[Gemma 4 E4B](#gemma-4-e4b) and [Gemma 4 12B](#gemma-4-12b),
 `Qwen3MoeForCausalLM` and `Qwen2MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
@@ -4483,8 +4482,8 @@ the rest as for [Gemma 3](#gemma-3-270m-from-hugging-face):
 Layers of different sizes have params of their own, so the program has one
 loop body for each kind of layer.
 
-`frugl new` refuses the Gemma 4 models without the table and those with a
-mixture of experts. The other size with a table is [E4B](#gemma-4-e4b).
+The other size with a table is [E4B](#gemma-4-e4b). [12B](#gemma-4-12b) has
+none. `frugl new` refuses the Gemma 4 with a mixture of experts.
 
 ### Checked against transformers
 
@@ -4603,6 +4602,29 @@ within 4.1e-4.
 
 A step of 1x1024 tokens plans 20.24 GiB, or 13.99 GiB with `--budget 14GiB`.
 That step and `frugl export` of E4B have not been run.
+
+### Gemma 4 12B
+
+The text model of [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it)
+has 11,907,350,320 params in 48 layers of 3840 channels. Every sixth layer
+sees all earlier tokens with one key/value head and one matrix gives its keys
+and its values. No layer takes channels of its own from a table.
+
+```
+frugl chat google/gemma-4-12B-it --weights q4
+frugl new google/gemma-4-12B-it --chat --lora 16 --weights q4 --batch 1 --context 512 -o g12.frugl
+frugl plan g12.frugl --budget 11GiB
+```
+
+The LoRA step of 1x512 tokens plans 10.89 GiB with that budget and generating
+text with q4 weights at a context of 512 tokens plans 6.78 GiB. The program of
+[Gemma 4 31B](https://huggingface.co/google/gemma-4-31B-it) has the same
+design.
+
+`crates/frugl-train/tests/families.rs` checks a small model of this design with
+random weights against transformers 5.27: logits within 8.7e-6, the same
+greedy tokens and LoRA gradients within 8.0e-7 of their norm. The names and
+shapes of the params are those in the files of 12B and 31B.
 
 ## GPT-2 from Hugging Face
 

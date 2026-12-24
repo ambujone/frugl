@@ -406,6 +406,14 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
     }
 }
 
+/// The name that a multimodal model gives the tensor `n` of its text model.
+fn whole(n: &str) -> String {
+    match n.strip_prefix("model.") {
+        Some(rest) => format!("model.language_model.{rest}"),
+        None => n.into(),
+    }
+}
+
 #[test]
 fn qwen2_5_vl_text() {
     let m = Model::new("qwen2_5_vl");
@@ -419,10 +427,6 @@ fn qwen3_vl_text() {
     let m = Model::new("qwen3_vl");
     logits(&m);
     gradients(&m);
-    let whole = |n: &str| match n.strip_prefix("model.") {
-        Some(rest) => format!("model.language_model.{rest}"),
-        None => n.into(),
-    };
     files(&m, whole, &["model.visual.pos_embed.weight"]);
 }
 
@@ -442,4 +446,12 @@ fn gpt2() {
     let ends = |list, end| assert!(adapted(list).unwrap_err().ends_with(end));
     ends("o,q,v", "Write `--lora-targets q,k,v`");
     ends("gate", "Write `--lora-targets up,down`");
+}
+
+#[test]
+fn gemma4_12b_text() {
+    let m = Model::new("gemma4_12b");
+    logits(&m);
+    gradients(&m);
+    files(&m, whole, &["model.vision_embedder.pos_embedding"]);
 }
