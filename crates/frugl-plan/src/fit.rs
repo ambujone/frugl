@@ -202,6 +202,9 @@ pub struct Fit {
     /// Memory that the step takes outside `plan` (see
     /// [`Planner::counting`]).
     pub outside: u64,
+    /// The most working memory that another model of the run takes in the
+    /// memory of this step (see [`Planner::beside`]).
+    pub others: u64,
     pub in_place: InPlace,
     pub target: Target,
     pub recompute: Recompute,
@@ -244,11 +247,12 @@ impl Fit {
         Report::new(&self.program, &self.plan).with_outside(self.outside)
     }
 
-    /// What the budget counts: persistent plus planned transient bytes and
-    /// those outside the plan.
+    /// What the budget counts: persistent plus planned transient bytes, or
+    /// those of `others` if they are more, and those outside the plan.
     pub fn total_bytes(&self) -> u64 {
         let l = &self.plan.layout;
-        (l.persistent_bytes + l.transient_bytes).saturating_add(self.outside)
+        let work = l.transient_bytes.max(self.others);
+        (l.persistent_bytes.saturating_add(work)).saturating_add(self.outside)
     }
 
     /// The most bytes that every plan of the step has live in a kernel of the
@@ -415,6 +419,14 @@ impl fmt::Display for FitError {
                         fmt_bytes(best.outside)
                     )?;
                 }
+                if best.others > best.plan.layout.transient_bytes {
+                    writeln!(
+                        f,
+                        "  with {} of working memory for evaluation or sampling, more than \
+                         the step takes",
+                        fmt_bytes(best.others)
+                    )?;
+                }
                 writeln!(f, "  recomputing {}", best.recompute)?;
                 if let Some(p) = &best.pieces {
                     writeln!(f, "  computing {p}")?;
@@ -573,6 +585,8 @@ pub struct Planner<'a> {
     outside: Option<Outside<'a>>,
     /// See [`Planner::leave`].
     room: u64,
+    /// See [`Planner::beside`].
+    others: u64,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -607,8 +621,8 @@ pub struct Planner<'a> {
     updates: [u64; 2],
     /// The extra work of each plan as it is stored, once it was needed.
     work: HashMap<(usize, Store), u64>,
-    /// The planned bytes of each plan made without and with those outside it.
-    bytes: HashMap<(usize, Store), [u64; 2]>,
+    /// The persistent, the transient and the outside bytes of each plan made.
+    bytes: HashMap<(usize, Store), [u64; 3]>,
     /// The smallest plan that the search made so far, the last on a tie, so
     /// that the search need not make the one it returns again.
     made: Option<(usize, Store, Fit)>,
@@ -686,6 +700,7 @@ impl<'a> Planner<'a> {
             target,
             outside: None,
             room: 0,
+            others: 0,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: [None, None, None, None],
             plans: Vec::new(),
@@ -710,6 +725,13 @@ impl<'a> Planner<'a> {
     /// Counts at least `room` bytes outside each plan from now on.
     pub fn leave(&mut self, room: u64) {
         self.room = room;
+        self.made = None;
+    }
+
+    /// Counts at least `others` bytes of working memory in each plan from now
+    /// on: what another model of the run takes in the memory of the step.
+    pub fn beside(&mut self, others: u64) {
+        self.others = others;
         self.made = None;
     }
 
@@ -1028,27 +1050,28 @@ impl<'a> Planner<'a> {
     /// Keeps the planned bytes of `fit`, plan `k` stored as `s`.
     fn know(&mut self, k: usize, s: Store, mut fit: Fit) -> Fit {
         // The bound is that of before the search made this plan.
-        debug_assert!(
-            self.least(k, s) <= fit.total_bytes().saturating_add(self.room),
-            "bad lower bound"
-        );
+        let least = cfg!(debug_assertions).then(|| self.least(k, s));
         let work = (fit.flops).saturating_add(self.slower(self.plans[k].pieces));
         self.work.insert((k, s), work);
-        let total = fit.total_bytes();
-        self.bytes.insert((k, s), [total - fit.outside, total]);
+        let l = &fit.plan.layout;
+        let bytes = [l.persistent_bytes, l.transient_bytes, fit.outside];
+        self.bytes.insert((k, s), bytes);
+        debug_assert!(least <= self.total(k, s), "bad lower bound");
         if !s.int8 {
             let beside = fit.plan.liveness.beside_updates(&fit.program);
             self.beside.insert((k, s.activations), beside);
         }
         fit.outside = fit.outside.max(self.room);
+        fit.others = self.others;
         fit.base_flops = self.work(0, F32);
         fit
     }
 
     /// The planned bytes of plan `k` stored as `s`, if it was made.
     fn total(&self, k: usize, s: Store) -> Option<u64> {
-        let [inside, total] = *self.bytes.get(&(k, s))?;
-        Some(total.max(inside.saturating_add(self.room)))
+        let [persistent, transient, outside] = *self.bytes.get(&(k, s))?;
+        let work = persistent.saturating_add(transient.max(self.others));
+        Some(work.saturating_add(outside.max(self.room)))
     }
 
     /// The planned bytes of plan `k` stored as `s`.
@@ -1088,7 +1111,7 @@ impl<'a> Planner<'a> {
         let updates = self.updates[s.int8 as usize].max(beside.unwrap_or(0));
         let transient = self.bound(k, s.activations).max(updates);
         persistent
-            .saturating_add(transient)
+            .saturating_add(transient.max(self.others))
             .saturating_add(self.room)
     }
 
@@ -1292,11 +1315,8 @@ impl<'a> Planner<'a> {
         // Many plans can be as small, if the peak is in the updates.
         let mut picks = Vec::new();
         for &s in stores {
-            for k in 0..self.plans.len() {
-                if self.least(k, s) <= smallest && self.bytes(k, s)? == smallest {
-                    picks.push((k, s));
-                    break;
-                }
+            if let Some(k) = self.first_that_fits(s, Some(smallest))? {
+                picks.push((k, s));
             }
         }
         Ok(picks)
@@ -1433,6 +1453,7 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
         program,
         plan,
         outside: 0,
+        others: 0,
         in_place,
         target,
         recompute: recompute.clone(),

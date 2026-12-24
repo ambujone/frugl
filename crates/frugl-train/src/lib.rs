@@ -1195,17 +1195,36 @@ impl Trainer {
         // is slower. So a step that may get them leaves room for whole
         // logits if it fits so with every weight on the GPU, as a copy of
         // weights in each step is slower than pieces.
-        if target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK) {
-            planner.leave(outside(&schedule_for(step, target).map_err(error)?));
+        let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
+        let whole = match short {
+            true => outside(&schedule_for(step, target).map_err(error)?),
+            false => 0,
+        };
+        planner.leave(whole);
+        let mut fit = planner.fit(None, self.allow)?;
+        let Some(b) = budget else {
+            return Ok(fit);
+        };
+        // The budget is for the whole run. No plan of the step makes its
+        // other models smaller, so each plan counts them.
+        let (others, wide) = (self.least_beside(&fit)).map_err(frugl_plan::FitError::Schedule)?;
+        fit.others = others;
+        fit.outside = fit.outside.max(wide);
+        if fit.total_bytes() <= b {
+            return Ok(fit);
+        }
+        planner.beside(others);
+        if short {
+            planner.leave(whole.max(wide));
             if let Ok(Some(fit)) = planner.first(budget, self.allow) {
                 return Ok(fit);
             }
-            planner.leave(0);
         }
+        planner.leave(wide);
         let fit = planner.fit(budget, self.allow)?;
-        let Some(budget) = budget.filter(|_| fit.hosted.is_some()) else {
+        if fit.hosted.is_none() {
             return Ok(fit);
-        };
+        }
         // Writing text may need more than a step with weights in host memory.
         // More of them wait if that makes room for it. One or two tries do in
         // most cases.
@@ -1213,7 +1232,7 @@ impl Trainer {
         for _ in 0..40 {
             let run = self.plan_run(&more, None, true);
             let run = run.map_err(frugl_plan::FitError::Schedule)?;
-            let over = run.total_bytes().saturating_sub(budget);
+            let over = run.total_bytes().saturating_sub(b);
             if over == 0 {
                 return Ok(more);
             }

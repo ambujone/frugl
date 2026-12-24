@@ -394,6 +394,41 @@ fn a_planner_that_leaves_room_plans_as_one_that_counts_it() {
     }
 }
 
+/// A planner that is told what the other models of a run take counts that in
+/// each plan that takes less, as one that made every plan before does. It then
+/// stores the optimizer state in int8 where the step alone would fit in f32.
+#[test]
+fn a_planner_counts_the_other_models_of_a_run() {
+    let g = tiny();
+    let allow = Allow {
+        activations: None,
+        optimizer: Some(DType::I8),
+    };
+    let new = || Planner::new(Cow::Borrowed(&g), Target::Cpu);
+    let alone = new().fit(None, allow).unwrap();
+    let work = 2 * alone.plan.layout.transient_bytes;
+    let mut every = new();
+    while every.warm(allow).unwrap() {}
+    every.beside(work);
+    let least = |r: Result<Fit, FitError>| match r {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        r => panic!("{:?}", r.map(|f| f.total_bytes())),
+    };
+    let smallest = least(every.fit(Some(1), allow));
+    let f32 = alone.plan.layout.persistent_bytes + work;
+    assert!(alone.total_bytes() < smallest && smallest < f32);
+    for (budget, int8) in [(smallest, true), (f32 - 1, true), (f32, false)] {
+        let mut planner = new();
+        planner.beside(work);
+        assert_eq!(least(planner.fit(Some(1), allow)), smallest);
+        let fit = planner.fit(Some(budget), allow).unwrap();
+        let all = every.fit(Some(budget), allow).unwrap();
+        assert_eq!(fit.plan_text(Some(budget)), all.plan_text(Some(budget)));
+        assert_eq!(fit.quantized.is_some(), int8, "{budget}");
+    }
+    assert_eq!(least(every.fit(Some(smallest - 1), allow)), smallest);
+}
+
 /// What a plan takes outside its arena can fall as it computes more again. The
 /// search then still gives the plans of a planner that made every plan.
 #[test]
