@@ -75,7 +75,9 @@ impl Trainer {
                 "a split over two GPUs needs a `for l in 0..L` loop with two layers or more".into(),
             );
         }
-        let (mut low, mut high) = (1, layers);
+        let (mut low, mut high) = (1u16, layers);
+        // The layers before which the step cannot be cut, and why not.
+        let mut refused: Vec<(u16, String)> = Vec::new();
         let mut best: Option<(u16, [Fit; 2], [Vec<Held>; 2])> = None;
         // The smallest budget of the cuts that do not fit, and why.
         let mut failed: Option<(u64, String)> = None;
@@ -88,9 +90,19 @@ impl Trainer {
             )
         };
         let t = &*self;
-        while low < high {
-            let at = low.midpoint(high);
-            let Cards { graphs, held } = cut(&t.step, at, None)?;
+        loop {
+            let middle = low.midpoint(high);
+            let open = (low..high).filter(|at| refused.iter().all(|(r, _)| r != at));
+            let Some(at) = open.min_by_key(|at| at.abs_diff(middle)) else {
+                break;
+            };
+            let Cards { graphs, held } = match cut(&t.step, at, None) {
+                Ok(cards) => cards,
+                Err(e) => {
+                    refused.push((at, e));
+                    continue;
+                }
+            };
             let fwds = t.fwd_on_cards(at, &held)?;
             let fits = std::thread::scope(|s| {
                 let plan = |card: usize| {
@@ -120,6 +132,10 @@ impl Trainer {
             }
             match fits {
                 [Ok(a), Ok(b)] => {
+                    if let Err(e) = meets([&a.program, &b.program]) {
+                        refused.push((at, e));
+                        continue;
+                    }
                     let load = |f: &Fit| (f.extra_flops(), f.total_bytes());
                     let more = load(&a) > load(&b);
                     let fits = [a, b];
@@ -136,7 +152,12 @@ impl Trainer {
                 _ => low = at + 1,
             }
         }
-        let (at, fits, held) = best.ok_or_else(|| failed.map_or(String::new(), |(_, e)| e))?;
+        let why = || match (failed, refused.into_iter().next()) {
+            (Some((_, e)), _) => e,
+            (None, Some((_, e))) => format!("split over two GPUs: {e}"),
+            (None, None) => "internal error: no layer to cut at".into(),
+        };
+        let (at, fits, held) = best.ok_or_else(why)?;
         self.fitted = Some(target);
         let steps = [0, 1].map(|card| fits[card].graph.clone());
         self.split = Some(Split { at, steps, held });
@@ -333,7 +354,7 @@ fn meets(p: [&KernelProgram; 2]) -> Result<(), String> {
     }
     match left.iter_mut().all(|c| c.peek().is_none()) {
         true => Ok(()),
-        false => Err("internal error: the steps of two GPUs wait for each other".into()),
+        false => Err("the layers before and after the cut wait for values of each other".into()),
     }
 }
 
