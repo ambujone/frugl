@@ -7,6 +7,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Training a model with `conv2d`, such as one that learns from photos, takes less time a step on a Linux CPU.
 - Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
+- Generating text on a CPU takes less time, most of all with several threads. Greedy replies are the same.
 
 ## 0.5.13 (2026-12-23)
 
