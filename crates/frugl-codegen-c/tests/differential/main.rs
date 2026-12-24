@@ -415,11 +415,19 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     *how += &format!("{build:?}{}", if native { ", as in a step" } else { "" });
     let (built, kernels, layout) = compile(&g, build)?;
     let expect = interpret(p, &built)?;
-    if !matches!(build, Build::Budget(_, a) if a != Allow::default()) {
-        let given = interpret(p, &g)?;
-        let got: Vec<Vec<f64>> = expect.iter().map(|e| e.1.clone()).collect();
-        compare("rewrite", &got, &given, false)?;
+    let mut given = interpret(p, &g)?;
+    let mut got = expect.clone();
+    if matches!(build, Build::Budget(_, a) if a != Allow::default()) {
+        // Values in fewer bits change the gradients. The forward pass reads
+        // them as they were, so the first step has the same outputs.
+        let same = |name: &str| {
+            (p.graph.outputs.iter()).any(|o| name == format!("output {} of step 1", o.name))
+        };
+        given.retain(|v| same(&v.0));
+        got.retain(|v| same(&v.0));
     }
+    let got: Vec<Vec<f64>> = got.into_iter().map(|v| v.1).collect();
+    compare("rewrite", &got, &given, false)?;
 
     let opts = Options {
         name: "m".into(),
