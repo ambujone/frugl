@@ -47,6 +47,7 @@ User-visible changes in each release. A pull request that changes what users see
 - LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
 - GRPO: a step whose groups all tie now keeps the model and the optimizer as they are, so a run with such steps gives other numbers than before. A part of the loss without `batch.adv` still trains in every step. The speeds count only the steps that trained.
 - The GRPO example trains at a learning rate of 3e-4 and the guide shows three seeds.
+- `frugl new --grpo --lora` writes a learning rate of 3e-4 instead of 1e-3.
 - The guide compares the GRPO example with shuffled rewards.
 - GRPO: a reward command that fails no longer loses the run. `--save` keeps the steps before it and the error says how to go on.
 

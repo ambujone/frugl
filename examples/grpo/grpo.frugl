@@ -5,8 +5,7 @@
 // lines were written for this example from random pairs. reward.py scores
 // a reply 1 if its last number is the answer and 0 if not. The program is
 // the one `frugl new --grpo --lora 16` writes from the model's config.json,
-// with a learning rate of 3e-4 instead of 1e-3, 50 steps and an evaluation
-// on all 20 prompts of val.jsonl every 25.
+// with 50 steps and an evaluation on all 20 prompts of val.jsonl every 25.
 //
 // Download `model.safetensors`, `tokenizer.json` and
 // `tokenizer_config.json`, which holds the chat template, from the model's

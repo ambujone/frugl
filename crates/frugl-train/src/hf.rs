@@ -1520,8 +1520,11 @@ fn train_block(
                     )
                 }
             };
+            // Rewards are noisier than example answers: at 1e-3 the rewards of
+            // examples/grpo rise and then fall to 0 on some seeds.
+            let lr = if tune == Tune::Grpo { "3e-4" } else { "1e-3" };
             format!(
-                "  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune\n\
+                "  optimizer AdamW(lr = {lr});           // LoRA takes a higher rate than a full fine-tune\n\
                  {:39} // train only the LoRA params\n{store}",
                 format!("  freeze    {frozen};")
             )
@@ -1867,8 +1870,8 @@ mod tests {
     }
 
     /// examples/grpo is the program that `frugl new --grpo --lora 16` writes
-    /// for SmolLM2-135M-Instruct, with its own learning rate and 50 steps: it
-    /// trains with GRPO on prompts, with a loss that reads `batch.adv`.
+    /// for SmolLM2-135M-Instruct, with 50 steps: it trains with GRPO on
+    /// prompts, with a loss that reads `batch.adv`.
     #[test]
     fn grpo_example_is_the_new_program() {
         let o = NewOptions {
@@ -1877,8 +1880,16 @@ mod tests {
             tune: Tune::Grpo,
             ..opts()
         };
-        let new = compile(&hf_program(SMOLLM2_135M.as_bytes(), &o).unwrap());
-        let grpo = compile(include_str!("../../../examples/grpo/grpo.frugl"));
+        let src = hf_program(SMOLLM2_135M.as_bytes(), &o).unwrap();
+        let example = include_str!("../../../examples/grpo/grpo.frugl");
+        let optimizer = |s: &str| {
+            s.lines()
+                .find(|l| l.contains("AdamW(lr ="))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(optimizer(example), optimizer(&src));
+        let (new, grpo) = (compile(&src), compile(example));
         let (a, b) = (grpo.train.as_ref().unwrap(), new.train.as_ref().unwrap());
         assert_eq!(param_count(&grpo), param_count(&new));
         assert_eq!(

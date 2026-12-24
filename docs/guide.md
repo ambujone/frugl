@@ -2308,7 +2308,7 @@ too long to leave room for a reply is an error.
   <img src="../assets/frugl-grpo.svg" width="830" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'">
 </picture>
 
-*The example below at the learning rate that `frugl new` writes, 1e-3, recorded with frugl 0.5.6. It takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
+*The example below at a learning rate of 1e-3, recorded with frugl 0.5.6. It takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
 
 GRPO trains a model on scores instead of example answers. For each
 prompt, frugl draws a group of replies with the weights being trained, a
@@ -2340,8 +2340,7 @@ with `--save` keeps the steps before that, and the error gives the command
 that goes on from there.
 
 The program is the one `frugl new --grpo --lora 16` writes for the model,
-with 50 steps and a learning rate of 3e-4 instead of 1e-3. `--grpo` writes
-these lines:
+with 50 steps. `--grpo` writes these lines:
 
 ```
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
