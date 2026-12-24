@@ -133,6 +133,7 @@ fn check_memory(width: usize, height: usize, unpacked: usize) -> Result<(), Stri
 }
 
 const CUT: &str = "is cut off";
+const BAD: &str = "is damaged";
 
 /// The big-endian numbers at `at`, if the file goes that far.
 fn be16(bytes: &[u8], at: usize) -> Result<usize, String> {

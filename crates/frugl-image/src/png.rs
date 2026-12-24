@@ -2,11 +2,9 @@
 
 use crate::exif::{self, Turn};
 use crate::inflate::inflate;
-use crate::{CUT, Rgb, be32, check_memory, check_size};
+use crate::{BAD, CUT, Rgb, be32, check_memory, check_size};
 
 pub const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-
-const BAD: &str = "is damaged";
 
 /// What the samples of a pixel are, as the file numbers it.
 #[derive(Clone, Copy, PartialEq)]
@@ -126,7 +124,6 @@ pub fn read(bytes: &[u8]) -> Result<(Rgb, Option<Turn>), String> {
             b"IDAT" => packed.push(data),
             b"eXIf" => turn = exif::turn(data),
             b"IEND" => break,
-            b"IHDR" => return Err(BAD.into()),
             _ if kind[0].is_ascii_uppercase() => return Err(BAD.into()),
             _ => {}
         }
