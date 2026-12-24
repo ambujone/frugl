@@ -44,7 +44,12 @@ fn write_tokens(path: &Path, tokens: &[u16]) {
 /// The tiny example made small, on token files in `dir`, or on its text
 /// with `text`.
 fn trainer(dir: &Path, text: bool) -> Trainer {
-    let mut src = TINY.to_string();
+    trainer_of(TINY, dir, text)
+}
+
+/// As [`trainer`] for `src`, an edited tiny example.
+fn trainer_of(src: &str, dir: &Path, text: bool) -> Trainer {
+    let mut src = src.to_string();
     let mut edits = vec![
         ("const C = 32;", "const C = 16;"),
         ("const L = 2; ", "const L = 1; "),
@@ -300,6 +305,25 @@ train t {
     let t = Trainer::new(&frugl_front::compile(src).unwrap(), &dir, None).unwrap();
     let want = params(&t, 1);
     let path = dir.join("model.safetensors");
+    t.write_safetensors(&want, &path, false).unwrap();
+    assert_eq!(t.load_from(&path).unwrap(), want);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// GPT-2 that names its embedding reads a GPT-2 file and the file that it
+/// wrote with its own names.
+#[test]
+fn a_gpt2_program_that_names_wte_weight_reads_both_files() {
+    let dir = temp_dir("hf-named");
+    let param = TINY.lines().find(|l| l.contains("param wte:")).unwrap();
+    let (before, _) = param.split_once(';').unwrap();
+    let src = TINY.replace(before, &format!("{before} from \"wte.weight\""));
+    let t = trainer_of(&src, &dir, false);
+    let want = params(&t, 3);
+    let path = dir.join("model.safetensors");
+    write_hf(&path, &hf_tensors(&want));
+    let got = t.load_from(&path).unwrap();
+    assert_eq!(got[1..], want[1..]);
     t.write_safetensors(&want, &path, false).unwrap();
     assert_eq!(t.load_from(&path).unwrap(), want);
     std::fs::remove_dir_all(&dir).unwrap();
