@@ -37,6 +37,7 @@ mod common;
 use common::{numbers, tensors, value};
 
 #[path = "common/small.rs"]
+#[allow(dead_code)] // These checks use a part of what the others share.
 mod small;
 use small::{Bytes, dir, grads, largest_diff, lists, norm, steps_give_the_forward_logits};
 use small::{top, with_lora};

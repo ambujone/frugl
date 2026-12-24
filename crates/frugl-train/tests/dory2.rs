@@ -26,7 +26,10 @@ use common::{numbers, tensors, value};
 #[path = "common/small.rs"]
 #[allow(dead_code)] // These checks use a part of what the others share.
 mod small;
-use small::{dir, grads, largest_diff, norm, with_lora};
+use small::{
+    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, steps_give_the_forward_logits,
+    with_lora,
+};
 
 const CONFIG: &str = include_str!("dory2_config.json");
 const GOLDEN: &str = include_str!("dory2_golden.json");
@@ -139,6 +142,29 @@ fn logits_match_the_reference_for_each_number_of_loops() {
         // does in f32, bit for bit.
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&compiled), bits(&f32s), "{loops} loops");
+    }
+}
+
+/// Each loop keeps states of its own, so a token at a time gives the logits
+/// of the whole text for each number of loops, bit for bit, and so does a
+/// prompt in chunks up to rounding.
+#[test]
+fn the_cache_gives_the_logits_of_the_whole_text_for_each_number_of_loops() {
+    for loops in [1, 2, 3] {
+        let dir = dir(&format!("dory2-cache-{loops}"));
+        let m = program(loops, None);
+        let (mut t, params) = model(&m, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // The first and last blocks have 1 gated delta product, whose scan
+        // and convolution keep a state each, and 1 attention, which keeps
+        // its keys and values. The middle block has the same for each loop.
+        let kv = t.kv.as_ref().unwrap();
+        assert!(kv.recurrent);
+        assert_eq!(kv.step.states.len(), 4 * (1 + loops) + 2);
+        steps_give_the_forward_logits::<f32>(&t, &params);
+        steps_give_the_forward_logits::<f64>(&t, &params);
+        println!("{loops} loops");
+        chunks_give_the_forward_logits(&m, &mut t, params, Device::Cpu);
     }
 }
 
