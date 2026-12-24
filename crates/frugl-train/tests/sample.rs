@@ -1807,3 +1807,82 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
     let e = without_kv(tiny()).build_with_rows(&opts, Device::Cpu, 2, || {});
     assert!(e.err().unwrap().contains("needs a KV cache"));
 }
+
+/// Two conversations that take turns in one compiled model get the tokens
+/// and the logits that each gets from a model of its own, bit for bit.
+/// From the second round on the cache of each comes back, so only its new
+/// tokens are read.
+#[test]
+fn conversations_take_turns_in_c_with_the_bits_of_one_alone() {
+    if !have_cc() {
+        eprintln!("skipped, needs `cc`");
+        return;
+    }
+    let t = trainer(
+        QWEN2,
+        &and(&SMALL_QWEN2, &[("const T = 8;", "const T = 256;")]),
+    );
+    let sampler = t
+        .build_sampler(&COptions::default(), Device::Cpu, Weights::F32, || {})
+        .unwrap();
+    let draw = Draw {
+        logits: true,
+        ..Draw::new(0.8, 6)
+    };
+    // The tokens that follow the first prompt of a conversation in each
+    // round, and what each round got: its reply, the bits of the logits it
+    // was drawn from and the tokens that the cache held.
+    type Round = (Vec<u32>, Vec<u64>, usize);
+    let talks = [
+        [&[1, 2, 3, 4, 5][..], &[7; 80]].concat(),
+        [&[1, 2, 3, 4, 5][..], &[9; 100]].concat(),
+    ];
+    let run = |order: &[usize], room: usize| -> Vec<Vec<Round>> {
+        t.with_sampler(&sampler, loud(&t), 0, |m, _| {
+            let mut c = t.context(Device::Cpu).with_room(room);
+            let mut prompts = talks.clone();
+            let mut got = vec![Vec::new(); talks.len()];
+            for round in 0..3 {
+                for &k in order {
+                    let cached = c.turn(m, &prompts[k], Vec::new())?;
+                    let mut bits = Vec::new();
+                    let mut rng = Rng(5 + k as u64);
+                    c.generate(m, true, &draw, &[], &mut rng, &mut |_, row| {
+                        bits.extend(row.unwrap().iter().map(|v| v.to_bits()));
+                        true
+                    })?;
+                    let reply = c.tokens()[prompts[k].len()..].to_vec();
+                    prompts[k].extend(&reply);
+                    prompts[k].extend([10 + round, 11, 12]);
+                    got[k].push((reply, bits, cached));
+                }
+            }
+            Ok(got)
+        })
+        .unwrap()
+    };
+    let turns = run(&[0, 1], 1 << 30);
+    let again = run(&[0, 1], 0);
+    let same = |a: &Round, b: &Round| a.0 == b.0 && a.1 == b.1;
+    for k in 0..talks.len() {
+        let alone = &run(&[k], 0)[k];
+        for round in 0..3 {
+            assert!(
+                same(&turns[k][round], &alone[round]),
+                "{k} in round {round}"
+            );
+            assert!(
+                same(&again[k][round], &alone[round]),
+                "{k} in round {round}"
+            );
+            if round > 0 {
+                // The cache held the prompt and all of the reply but its
+                // last token, as that of one conversation alone, and
+                // without room only the start that the two share.
+                assert_eq!(turns[k][round].2, alone[round].2);
+                assert_eq!(again[k][round].2, 5);
+            }
+        }
+    }
+    assert!(turns[0][1].2 > 80 && turns[1][1].2 > 100);
+}
