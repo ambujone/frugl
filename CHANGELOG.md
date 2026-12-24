@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
+- Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` gives the same model to the bit as one GPU with `accumulate 2`. After the third step it says if one GPU would be faster. The [guide](docs/guide.md#several-gpus) has the details.
+- `frugl train --backend cuda` checks the free memory of the GPU before it compiles. A step that does not fit stops at once and the error names a `--budget` that fits.
 - Start from text and image models of Hugging Face such as BERT, T5, CLIP and ResNet: `frugl new OWNER/NAME -o my.frugl` writes a program and its weights. `frugl new model.pt2 -o my.frugl` does the same for a model that you exported from PyTorch. No code from the repository of the model runs. The [guide](docs/guide.md) shows both.
 - `frugl train` fills the last batch of a pass with other rows. Before, a leftover row could count twice in a step. Runs with a leftover row give other losses than before.
 - Start from seven designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
