@@ -872,14 +872,6 @@ FRUGL_HIDDEN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha, 
 FRUGL_HIDDEN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                     float alpha, const float *a, int lda, const float *b,
                                     int ldb, float beta, float *c, int ldc);
-#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
-FRUGL_HIDDEN void frugl_sgemm_few(int ta, int tb, int m, int n, int k, float alpha,
-                                  const float *a, int lda, const float *b, int ldb, float beta,
-                                  float *c, int ldc);
-FRUGL_HIDDEN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
-                                        float alpha, const float *a, int lda, const float *b,
-                                        int ldb, float beta, float *c, int ldc);
-#endif
 FRUGL_HIDDEN void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
                                    const float *a, int lda, const uint16_t *b, int ldb,
                                    float beta, float *c, int ldc);
