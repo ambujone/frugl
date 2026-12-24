@@ -3027,8 +3027,9 @@ int main(void)
 
 /// A product with bf16, q8 or q4 weights that the pool splits for a library
 /// widens runs of rows of B of at most 4 MiB and gives the library each run
-/// once for each block of rows of C. Under 128 rows of C, and runs of
-/// under 64 rows of B that are not all of B, stay in blocks of columns.
+/// once for each block of rows of C. Under 64 rows of C for each of several
+/// threads, and runs of under 64 rows of B that are not all of B, stay in
+/// blocks of columns. Up to 8 rows of C are dot products as before.
 /// Each is the product of the widened weights for both ways to store A and
 /// B, an alpha and a beta, and writes nothing past a row of C.
 #[test]
@@ -3044,22 +3045,25 @@ static uint16_t half[B], scales[B / FRUGL_QBLOCK + 1];
 static uint8_t codes[B];
 int main(void)
 {
-    /* Rows and columns of C, the length of a row of op(B) and the calls of
-       the library without and with tb. A run is a call for each of the 3
-       blocks of rows that 3 threads give, and a block of columns is one
-       call. 127 rows stay in blocks. 4 MiB hold 28339 rows of 37 values,
-       so 70000 terms for 37 columns are 3 runs without tb. With tb they
-       hold 14 rows of 70000 values, under 64 and not all 37, which stay
-       in blocks: here one, of up to 59 columns. 70 terms for 16384 columns
-       are runs of 64 and 6 without tb. For 17000 columns a run would be
-       61, so they stay in 19 blocks of 936 columns, which are 256 KiB.
-       With tb 65 rows of 16384 values are runs of 64 and 1, and 4 MiB
-       hold 63 of the 64 rows of 16385 values, which stay in one block. */
-    static const int cases[9][5] = {{127, 5, 9, 1, 1},      {128, 5, 9, 3, 3},
-                                    {127, 37, K, 1, 1},     {130, 37, K, 9, 1},
-                                    {130, 37, 30000, 6, 1}, {130, 16384, 70, 6, 6},
-                                    {130, N, 70, 19, 6},    {130, 65, 16384, 6, 6},
-                                    {130, 64, 16385, 6, 1}};
+    /* Rows and columns of C, the length of a row of op(B) and what the
+       library gets without and with tb: that many runs, each a call for
+       every thread, or below zero that many blocks of columns. 127 rows
+       are too few for 2 threads but not for one. 4 MiB hold 28339 rows of
+       37 values, so 70000 terms for 37 columns are 3 runs without tb. With
+       tb they hold 14 rows of 70000 values, under 64 and not all 37, which
+       stay in blocks: here one, of up to 59 columns. 70 terms for 16384
+       columns are runs of 64 and 6 without tb. For 17000 columns a run
+       would be 61, so they stay in 19 blocks of 936 columns, which are 256
+       KiB. With tb 65 rows of 16384 values are runs of 64 and 1, and 4 MiB
+       hold 63 of the 64 rows of 16385 values, which stay in one block. 8
+       rows of C are dot products without the library, which need rows of
+       whole blocks of codes: with tb they are 64 apart. */
+    static const int cases[9][5] = {{127, 37, K, 3, -1},     {128, 5, 9, 1, 1},
+                                    {130, 37, K, 3, -1},     {130, 37, 30000, 2, -1},
+                                    {130, 16384, 70, 2, 2},  {130, N, 70, -19, 2},
+                                    {130, 65, 16384, 2, 2},  {130, 64, 16385, 2, -1},
+                                    {8, 37, 63, 0, 0}};
+    int threads = frugl_pool_threads(&pool), want_calls;
     uint32_t x = 1;
     int s, kind, ta, tb, i, j, l;
     for (i = 0; i < (M + 2) * (K + 2); i++) {
@@ -3093,7 +3097,11 @@ int main(void)
                     else
                         frugl_sgemm_q_split(&pool, kind == 2, ta, tb, m, n, k, 2.0f, a, lda, codes,
                                             scales, ldb, 0.5f, c, ldc);
-                    if (calls != cases[s][3 + tb]) {
+                    want_calls = cases[s][3 + tb];
+                    want_calls = want_calls <= 0                  ? -want_calls
+                                 : threads > 1 && m < 64 * threads ? 1
+                                                                   : want_calls * threads;
+                    if (calls != want_calls) {
                         printf("kind %d, %d by %d of %d, ta %d, tb %d: %d calls of the library\n",
                                kind, m, n, k, ta, tb, calls);
                         return 1;
@@ -3108,7 +3116,7 @@ int main(void)
                             /* Of a large product only the first and the
                                last row and those where the first block
                                of rows ends, to keep the test short. */
-                            if (j < n && n * k > 1000 && i != 0 && i != 42 && i != 43 && i != m - 1)
+                            if (j < n && n * k > 1000 && i != 0 && i != 64 && i != 65 && i != m - 1)
                                 continue;
                             for (l = 0; l < k && j < n; l++) {
                                 double t = 2.0 * (double)a[ta ? l * lda + i : i * lda + l] *
@@ -3136,8 +3144,9 @@ int main(void)
     std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
     let _slot = slot();
     build_model(&dir, &[], &["runs.c", "count.c"], "runs", &lib);
-    // The calls that the cases expect are those of 3 threads.
-    run(Command::new(dir.join("runs")).env("FRUGL_THREADS", "3"));
+    for threads in ["1", "2"] {
+        run(Command::new(dir.join("runs")).env("FRUGL_THREADS", threads));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
