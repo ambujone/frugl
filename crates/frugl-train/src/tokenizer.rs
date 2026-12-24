@@ -154,6 +154,9 @@ pub(crate) enum Split {
     Qwen35,
     /// Muse Glimmer's pattern, which `cased_word_len` describes.
     Cased,
+    /// Nemotron 3's pattern, Muse Glimmer's with one number in a word and
+    /// without contractions.
+    Nemotron3,
     /// No pre-tokenizer: the text between two added tokens is one word.
     Whole,
     /// The `Metaspace` pre-tokenizer: each space becomes `▁`, `prepend`
@@ -184,6 +187,10 @@ const QWEN35_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\
 /// The pattern of the `Split` pre-tokenizer in Muse Glimmer's
 /// `tokenizer.json`.
 const CASED_PATTERN: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The pattern of the `Split` pre-tokenizer in Nemotron 3's
+/// `tokenizer.json`.
+const NEMOTRON3_PATTERN: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 /// SentencePiece's character for a space.
 const SPACE: &str = "\u{2581}";
@@ -394,6 +401,7 @@ impl Tokenizer {
                 LLAMA3_PATTERN => Some(Split::Llama3),
                 QWEN35_PATTERN => Some(Split::Qwen35),
                 CASED_PATTERN => Some(Split::Cased),
+                NEMOTRON3_PATTERN => Some(Split::Nemotron3),
                 _ => None,
             }
         };
@@ -1358,7 +1366,8 @@ impl Encoder<'_> {
             Split::Qwen2 => |s| qwen2_word_len(s, 1, false),
             Split::Llama3 => |s| qwen2_word_len(s, 3, false),
             Split::Qwen35 => |s| qwen2_word_len(s, 1, true),
-            Split::Cased => cased_word_len,
+            Split::Cased => |s| cased_word_len(s, 3, true),
+            Split::Nemotron3 => |s| cased_word_len(s, 1, false),
             Split::Whole => return self.encode_word(text, out),
             Split::Metaspace { prepend, split } => {
                 let s = prepend.apply(text, at);
@@ -1693,7 +1702,10 @@ fn qwen2_word_len(s: &str, numbers: usize, marks: bool) -> usize {
 /// - a run of other characters with at most one space before it and the
 ///   line breaks and slashes after it,
 /// - or whitespace, as in [`qwen2_word_len`].
-fn cased_word_len(s: &str) -> usize {
+///
+/// Nemotron 3's pattern is the same without `contractions` and with `numbers`
+/// 1 in place of 3.
+fn cased_word_len(s: &str, numbers: usize, contractions: bool) -> usize {
     let upper = |c: char| within(&UPPER, c);
     let lower = |c: char| within(&LOWER, c);
     let letter = |c: char| within(&LETTERS, c) || within(&MARKS, c);
@@ -1721,9 +1733,10 @@ fn cased_word_len(s: &str) -> usize {
     // A mark may go before the letters or be the first of them.
     let only_upper = || Some(run(from, &lower)).filter(|&end| end > from);
     if let Some(end) = both(from).or_else(|| both(0)).or_else(only_upper) {
-        return end + contraction(&s[end..]).unwrap_or(0);
+        let more = contraction(&s[end..]).filter(|_| contractions);
+        return end + more.unwrap_or(0);
     }
-    plain_word_len(s, 3, &['\r', '\n', '/'], Class::of)
+    plain_word_len(s, numbers, &['\r', '\n', '/'], Class::of)
 }
 
 /// Whether the patterns take `c` into the word of the letters after it.
@@ -2593,15 +2606,30 @@ mod tests {
             ("\u{301}", &["\u{301}"]),
             ("-A -a -\u{301}B", &["-A", " -", "a", " -\u{301}", "B"]),
         ];
-        for (text, want) in cases {
-            let mut words = Vec::new();
-            let mut rest = *text;
-            while !rest.is_empty() {
-                let (word, r) = rest.split_at(cased_word_len(rest));
-                words.push(word);
-                rest = r;
+        // And with Nemotron 3's.
+        let nemotron3: &[(&str, &[&str])] = &[
+            (
+                "getHTTPResponse don't WE'LL 'S",
+                &["get", "HTTPResponse", " don", "'t", " WE", "'LL", " '", "S"],
+            ),
+            (
+                "12345 4.5a",
+                &["1", "2", "3", "4", "5", " ", "4", ".", "5", "a"],
+            ),
+            (".x // y/\n", &[".x", " //", " y", "/\n"]),
+        ];
+        for (cases, numbers, contractions) in [(cases, 3, true), (nemotron3, 1, false)] {
+            for (text, want) in cases {
+                let mut words = Vec::new();
+                let mut rest = *text;
+                while !rest.is_empty() {
+                    let n = cased_word_len(rest, numbers, contractions);
+                    let (word, r) = rest.split_at(n);
+                    words.push(word);
+                    rest = r;
+                }
+                assert_eq!(words, *want, "{text:?}");
             }
-            assert_eq!(words, *want, "{text:?}");
         }
     }
 

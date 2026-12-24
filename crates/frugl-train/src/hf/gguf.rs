@@ -508,9 +508,11 @@ fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
                 "GGUF export does not support a byte-level BPE without a word split".into(),
             );
         }
-        Split::Qwen35 | Split::Cased => {
+        Split::Qwen35 | Split::Cased | Split::Nemotron3 => {
             return Err(
-                "GGUF export does not support the word split of Qwen 3.5 and Muse Glimmer".into(),
+                "GGUF export does not support the word split of Qwen 3.5, Muse Glimmer and \
+                 Nemotron 3"
+                    .into(),
             );
         }
     };
