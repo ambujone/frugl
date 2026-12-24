@@ -98,7 +98,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, \
-                     that of Nanbeige 4.3 with thinking off, the headers of Llama 3 Instruct, \
+                     those of Nanbeige 4.3 and LFM3 with thinking off, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -155,6 +155,11 @@ pub enum Template {
     /// content after it is trimmed. Only the first message may be a system
     /// message.
     Nanbeige { system: String },
+    /// LFM3's ChatML with its thinking turned off. The text starts with
+    /// `<|startoftext|>`, an empty system message is left out and every reply
+    /// starts with `<think></think>`. The template drops the think block of
+    /// each reply before the last user message.
+    Lfm3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -238,6 +243,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => &["<|im_start|>", "<|im_end|>"],
+            Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
                 "<|begin_of_text|>",
                 "<|start_header_id|>",
@@ -369,6 +375,14 @@ impl Template {
                 let system = system.to_string();
                 return Ok(Template::Nanbeige { system });
             }
+            if has("bos_token")
+                && has("ns.last_user_index")
+                && has(r#"content.split("</think>")[-1] | trim"#)
+                && lit("<|im_start|>system\n")
+                && lit("<think></think>")
+            {
+                return Ok(Template::Lfm3);
+            }
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
             let qwen3 = [
                 "<think>\n\n</think>\n\n",
@@ -460,6 +474,7 @@ impl Template {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
+            | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>",
@@ -481,6 +496,7 @@ impl Template {
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+            Template::Lfm3 => "<|im_start|>assistant\n<think></think>",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => "<|turn>model\n",
@@ -538,6 +554,7 @@ impl Template {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
+            | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8 => "<|im_end|>\n",
@@ -574,6 +591,9 @@ impl Template {
             }
             Template::Qwen3 | Template::Qwen3Vl => chatml(system),
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
+            Template::Lfm3 => {
+                "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
+            }
             Template::Qwen3_5 { .. } | Template::Qwen3_8 if !tools.is_empty() => {
                 let mut text = format!("<|im_start|>system\n{}", qwen3_5::TOOLS_HEAD);
                 for t in tools {
@@ -650,6 +670,16 @@ impl Template {
             ),
             Template::Nanbeige { .. } => match role {
                 Role::Assistant => (self.reply().to_string(), strip(think(&m.content).1)),
+                _ => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
+            },
+            Template::Lfm3 => match role {
+                Role::Assistant => (
+                    self.reply().to_string(),
+                    match m.content.rsplit_once("</think>") {
+                        Some((_, after)) => strip(after),
+                        None => &m.content,
+                    },
+                ),
                 _ => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
             },
             Template::Qwen3_8 => (
@@ -841,6 +871,21 @@ impl Template {
                     turn.remove(0);
                 }
                 pieces.extend(turn);
+                continue;
+            }
+            // LFM3's keeps a think block after the last user message as it is,
+            // and the start of the block is not what the model learns.
+            if *self == Template::Lfm3
+                && m.role == Role::Assistant
+                && m.content.contains("</think>")
+                && !messages[i..].iter().any(|m| m.role == Role::User)
+            {
+                let start = ["<think></think>", "<think>", ""];
+                let start = start.iter().find(|s| m.content.starts_with(**s)).unwrap();
+                let rest = &m.content[start.len()..];
+                pieces.push((format!("<|im_start|>assistant\n{start}"), false));
+                pieces.push((format!("{rest}<|im_end|>"), m.learned));
+                pieces.push(("\n".to_string(), false));
                 continue;
             }
             let (reasoning, content) = match self {
@@ -2037,6 +2082,7 @@ mod tests {
             "Nanbeige4.3-3B" => Template::Nanbeige {
                 system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
             },
+            "LFM3-1.7B" => Template::Lfm3,
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
@@ -2108,7 +2154,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 17);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {

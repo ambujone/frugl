@@ -1922,12 +1922,12 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's and Muse Glimmer 1.5's. Another template is an error.
+3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's and Muse Glimmer 1.5's. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
-and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for Nanbeige4.3-3B, on
+and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
 15 for Mistral-7B-Instruct-v0.3 and on 14 for Muse-Glimmer-1.5-30B. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
@@ -3263,8 +3263,9 @@ E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
 described in [Qwen 3.5](#qwen-35), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
-[GPT-2](#gpt-2-from-hugging-face), and `NanbeigeForCausalLM`, described in
-[Nanbeige 4.3](#nanbeige-43). The
+[GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
+[Nanbeige 4.3](#nanbeige-43) and `Lfm3ForCausalLM`, described in
+[LFM3](#lfm3). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
@@ -4692,6 +4693,30 @@ template.
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against the code on the model's page: logits within 3.2e-6, the
 same greedy tokens and LoRA gradients within 3.7e-7 of their norm.
+
+## LFM3
+
+[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) has 1,728,801,536
+params in 24 layers. In 13 of them a gated convolution over 7 tokens takes the
+place of attention, 5 have attention over the last 256 tokens and 6 have
+attention over all of them.
+
+```
+frugl chat LiquidAI/LFM3-1.7B
+frugl new LiquidAI/LFM3-1.7B --chat --lora 16 --weights q4 --batch 4 --context 512 -o lfm3.frugl
+frugl plan lfm3.frugl --budget 8GiB
+```
+
+LoRA on `q`, `k` or `v` also adapts the matrix `in_proj` of the convolutions
+and LoRA on `o` their `out_proj`. The model calls the three matrices of an MLP
+`w1`, `w3` and `w2`, which are `gate`, `up` and `down` here. The chat template
+is written with thinking off.
+
+`crates/frugl-train/tests/families.rs` checks a small model of this design with
+random weights against the code on the model's page: logits within 1.3e-5, the
+same greedy tokens and LoRA gradients within 1.1e-6 of their norm. That code
+turns the first half of the channels of a head by RoPE in the layers that see
+all tokens, as `partial_rotary_factor` in the config says.
 
 ## Muse Glimmer 1.5
 

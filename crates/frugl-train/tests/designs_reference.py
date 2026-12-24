@@ -3,8 +3,11 @@ designs, for the check in crates/frugl-train/tests/families.rs.
 
     python designs_reference.py > designs_golden.json
 
-The code of Nanbeige comes from its page on the Hub. No model needs a weights file: value i of a tensor is `value(name, i)` of
-qwen3_moe_reference.py. Needs torch and transformers.
+Needs torch and transformers. The code of Nanbeige and LFM3 comes from their
+pages on the Hub: transformers has no Nanbeige and its LFM3 turns every channel
+of a head with full attention, whatever `partial_rotary_factor` says. No model
+needs a weights file: value i of a tensor is `value(name, i)` of
+qwen3_moe_reference.py.
 
 For each model the JSON holds its config.json, as the files on the Hub have it,
 the `logits` of the tokens (i * 7 + 3) % V in 2 rows of 12, row by row and the
@@ -16,8 +19,10 @@ evenly spaced from the first. The LoRA matrices of the layer `x.weight` are
 `x.lora_a` and `x.lora_b` and have the values of the formula too.
 """
 
+import contextlib
 import copy
 import json
+import sys
 
 import torch
 import transformers
@@ -43,8 +48,19 @@ QWEN = {
     "rope_theta": 1000000.0,
     "vocab_size": V,
 }
-# The commit of Nanbeige/Nanbeige4.3-3B whose code is the reference.
-NANBEIGE = "1839e48bbb22c1991b1b7ff53122a26d981fc82d"
+# The classes whose code is on the Hub: the file, the model and its commit.
+ON_HUB = {
+    "NanbeigeForCausalLM": (
+        "modeling_nanbeige",
+        "Nanbeige/Nanbeige4.3-3B",
+        "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+    ),
+    "Lfm3ForCausalLM": (
+        "modeling_lfm3",
+        "LiquidAI/LFM3-1.7B",
+        "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
+    ),
+}
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
 
 # The name of a model, the class that computes it, its config.json and the
@@ -123,6 +139,38 @@ MODELS = {
             "vocab_size": V,
         },
         LLAMA,
+    ),
+    "lfm3": (
+        "Lfm3ForCausalLM",
+        {
+            "architectures": ["Lfm3ForCausalLM"],
+            "conv_L_cache": 7,
+            "conv_bias": False,
+            "head_dim": 16,
+            "hidden_size": 32,
+            "intermediate_size": 48,
+            "layer_types": ["conv", "conv", "full_attention", "conv", "sliding_attention"],
+            "max_position_embeddings": 64,
+            "model_type": "lfm3",
+            "norm_eps": 1e-05,
+            "num_attention_heads": 4,
+            "num_hidden_layers": 5,
+            "num_key_value_heads": 2,
+            "pad_token_id": 0,
+            "rope_parameters": {
+                "full_attention": {
+                    "partial_rotary_factor": 0.5,
+                    "rope_theta": 1000000.0,
+                    "rope_type": "default",
+                },
+                "sliding_attention": {"rope_theta": 10000, "rope_type": "default"},
+            },
+            "sliding_window": 5,
+            "tie_word_embeddings": True,
+            "use_sandwich_norm": True,
+            "vocab_size": V,
+        },
+        "q_proj k_proj v_proj o_proj in_proj out_proj w1 w2 w3".split(),
     ),
     "gemma4_12b": (
         "Gemma4UnifiedForConditionalGeneration",
@@ -204,9 +252,11 @@ class Lora(torch.nn.Module):
 
 
 def build(cls, config, dtype):
-    if cls == "NanbeigeForCausalLM":
-        code = "Nanbeige/Nanbeige4.3-3B"
-        cls = get_class_from_dynamic_module(f"modeling_nanbeige.{cls}", code, revision=NANBEIGE)
+    if cls in ON_HUB:
+        file, model, commit = ON_HUB[cls]
+        # Its import prints notes, which are no part of the JSON.
+        with contextlib.redirect_stdout(sys.stderr):
+            cls = get_class_from_dynamic_module(f"{file}.{cls}", model, revision=commit)
     else:
         cls = getattr(transformers, cls)
     model = cls(cls.config_class(**copy.deepcopy(config))).to(dtype).eval()

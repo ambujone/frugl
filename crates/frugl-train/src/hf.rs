@@ -23,8 +23,8 @@
 //! `Gemma3ForConditionalGeneration`,
 //! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration` and
 //! `Qwen3_5MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
-//! of the text model in `MuseGlimmerForConditionalGeneration` and [`gpt2`] that
-//! of a `GPT2LMHeadModel`. Any program may
+//! of the text model in `MuseGlimmerForConditionalGeneration`, [`gpt2`] that
+//! of a `GPT2LMHeadModel` and [`lfm3`] that of an `Lfm3ForCausalLM`. Any program may
 //! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
 //! those are the layers of the attention: the experts and the router stay
 //! frozen.
@@ -38,6 +38,7 @@ mod gemma3;
 mod gemma4;
 mod gguf;
 mod gpt2;
+mod lfm3;
 mod multimodal;
 mod muse_glimmer;
 mod qwen3_5;
@@ -440,6 +441,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if gpt2::is_gpt2(config) {
         return gpt2::program(config, o);
     }
+    if lfm3::is_lfm3(config) {
+        return lfm3::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     // The experts stay frozen: the gradient goes through the ones a token
@@ -475,6 +479,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (Some(muse_glimmer::LONGEST), None)
     } else if gpt2::is_gpt2(&j) {
         (None, Some(gpt2::POSITIONS))
+    } else if lfm3::is_lfm3(&j) {
+        (None, Some(lfm3::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -583,7 +589,7 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     NanbeigeForCausalLM, GPT2LMHeadModel, Gemma3ForCausalLM, \
+                     NanbeigeForCausalLM, Lfm3ForCausalLM, GPT2LMHeadModel, Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
                      Qwen3VLForConditionalGeneration, \
