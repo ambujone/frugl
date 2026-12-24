@@ -5,9 +5,9 @@
  * declared here, and linked.
  *
  * The first call makes GPU 0 ready, which CUDA_VISIBLE_DEVICES picks, and
- * each thread works in the primary context of that GPU. cuBLAS works
- * there too, so its GEMMs and the kernels run in order on the default
- * stream.
+ * each thread works in the primary context of that GPU, or of the one that
+ * cudaSetDevice picks for it. cuBLAS works there too, so its GEMMs and the
+ * kernels run in order on the default stream.
  */
 #ifndef FRUGL_DRIVER_H
 #define FRUGL_DRIVER_H
@@ -43,6 +43,7 @@ enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpy
     X(device, cuDeviceGet, (int *dev, int i))                                                \
     X(retain, cuDevicePrimaryCtxRetain, (void **context, int dev))                           \
     X(use, cuCtxSetCurrent, (void *context))                                                 \
+    X(used, cuCtxGetCurrent, (void **context))                                               \
     X(wait, cuCtxSynchronize, (void))                                                        \
     X(alloc, cuMemAlloc_v2, (unsigned long long *p, size_t bytes))                           \
     X(release, cuMemFree_v2, (unsigned long long p))                                         \
@@ -98,10 +99,32 @@ static inline int frugl_driver_ready(void)
     static thread_local int ready;
     int e = error;
     if (e == 0 && !ready) {
-        e = frugl_driver.use(context);
+        /* Each .cu file of a library has a `ready` of its own. Another one
+         * may have picked the GPU of this thread. */
+        void *used = NULL;
+        e = frugl_driver.used(&used);
+        if (e == 0 && !used)
+            e = frugl_driver.use(context);
         ready = e == 0;
     }
     return e;
+}
+
+/* Makes GPU `gpu` the one that this thread's calls run on. A library that
+ * trains on another GPU than the first is a copy of its own, so it keeps
+ * the context of one GPU. */
+static inline int cudaSetDevice(int gpu)
+{
+    static void *context;
+    static int held = -1;
+    int dev = 0, e = frugl_driver_ready();
+    if (e == 0 && held != gpu) {
+        e = frugl_driver.device(&dev, gpu);
+        if (e == 0)
+            e = frugl_driver.retain(&context, dev);
+        held = e == 0 ? gpu : -1;
+    }
+    return e ? e : frugl_driver.use(context);
 }
 
 #define FRUGL_DRIVER(call)                                                                   \
