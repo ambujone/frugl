@@ -9,6 +9,7 @@
 
 use crate::sys;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -42,9 +43,8 @@ impl Nvrtc {
     /// newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, and
     /// `gpu` the compute capability of the GPU, such as 75 for 7.5.
     pub(crate) fn find(driver: c_int, gpu: c_int) -> Result<Nvrtc, String> {
-        let (lib, cublas) = packages(&package_dirs(), driver, gpu, &|lib| match archs(lib)? {
-            archs if archs.contains(&gpu) => Ok(()),
-            _ => Err(format!("does not compile for this GPU, sm_{gpu}")),
+        let (lib, cublas) = packages(&package_dirs(), driver, gpu, &load, &|lib| {
+            Ok(archs(lib)?.contains(&gpu))
         })?;
         let text = |p: &Path| p.to_string_lossy().into_owned();
         let mut link = vec![text(&cublas)];
@@ -265,30 +265,47 @@ fn python_path(python: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Whether the directory of `file` has a file whose name starts with `name`.
-fn beside(file: &Path, name: &str) -> bool {
+/// The file whose name starts with `name` in the directory of `file`.
+fn beside(file: &Path, name: &str) -> Option<PathBuf> {
     let dir = file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
     dir.into_iter()
         .flatten()
         .flatten()
-        .any(|f| (f.file_name().as_encoded_bytes()).starts_with(name.as_bytes()))
+        .find(|f| (f.file_name().as_encoded_bytes()).starts_with(name.as_bytes()))
+        .map(|f| f.path())
 }
 
-/// What reinstalls NVIDIA's packages if a file of them is missing or damaged.
-const REINSTALL: &str = "To install them again, a download of 671 MB, run \
-    `python3 -m venv ~/.frugl-cuda && ~/.frugl-cuda/bin/python3 -m pip install \
-    --force-reinstall nvidia-cublas-cu12`";
+/// Loads the library `lib`, which fails if it is damaged. It stays loaded.
+fn load(lib: &Path) -> Result<(), String> {
+    // A file that ends early can load and then stop the process. The table
+    // that the header of an ELF file places at its end shows how long it is.
+    let mut head = [0; 64];
+    let file = std::fs::File::open(lib).and_then(|mut f| {
+        f.read_exact(&mut head)?;
+        f.metadata()
+    });
+    let table = u64::from_le_bytes(head[40..48].try_into().unwrap());
+    let [size, rows] = [58, 60].map(|i| u64::from(u16::from_le_bytes([head[i], head[i + 1]])));
+    if !file.is_ok_and(|f| f.len() >= table.saturating_add(size * rows)) {
+        return Err(format!("{} is not complete", lib.display()));
+    }
+    // SAFETY: the library is NVIDIA's.
+    unsafe { sys::open(lib) }
+        .map(drop)
+        .map_err(|e| format!("cannot load it: {e}"))
+}
 
 /// NVRTC and cuBLAS in `dirs`, both of the newest CUDA that runs on `driver`
 /// and `gpu` (see [`Nvrtc::find`]). They can be in two of the directories.
-/// An NVRTC counts only if `compiles` finds that it compiles for the GPU,
-/// or else says why not. A package that lacks a file of its own is passed
-/// over too.
+/// An NVRTC counts only if `compiles` finds that it compiles for the GPU.
+/// A package is passed over too if it lacks a file of its own or if `loads`
+/// says why one is damaged.
 fn packages(
     dirs: &[PathBuf],
     driver: c_int,
     gpu: c_int,
-    compiles: &dyn Fn(&Path) -> Result<(), String>,
+    loads: &dyn Fn(&Path) -> Result<(), String>,
+    compiles: &dyn Fn(&Path) -> Result<bool, String>,
 ) -> Result<(PathBuf, PathBuf), String> {
     if driver < 12000 {
         return Err(format!(
@@ -302,33 +319,48 @@ fn packages(
     // CUDA 13 dropped the GPUs before Turing.
     let new = driver >= 13000 && gpu >= 75;
     let mut passed = Vec::new();
+    let mut unknown = false;
+    let whole = |lib: &Path, part: &str| match beside(lib, &format!("{part}.so.")) {
+        None => Err(format!("has no {part} beside it")),
+        Some(part) => loads(&part).and_then(|()| loads(lib)),
+    };
     for [nvrtc, cublas] in new.then_some(CUDA13).into_iter().chain([CUDA12]) {
         let all = |file| dirs.iter().map(move |dir: &PathBuf| dir.join(file));
         let nvrtc = all(nvrtc).filter(|p| p.exists()).find(|p| {
-            let why = if !beside(p, "libnvrtc-builtins.so.") {
-                "has no libnvrtc-builtins beside it".into()
-            } else {
-                match compiles(p) {
-                    Ok(()) => return true,
-                    Err(why) => why,
+            let why = match whole(p, "libnvrtc-builtins").and_then(|()| compiles(p)) {
+                Ok(true) => return true,
+                Ok(false) => {
+                    unknown = true;
+                    format!("does not compile for this GPU, sm_{gpu}")
                 }
+                Err(why) => why,
             };
             passed.push(format!("{}: {why}", p.display()));
             false
         });
         let cublas = all(cublas).filter(|p| p.exists()).find(|p| {
-            let whole = beside(p, "libcublasLt.so.");
-            if !whole {
-                passed.push(format!("{}: has no libcublasLt beside it", p.display()));
+            let found = whole(p, "libcublasLt");
+            if let Err(why) = &found {
+                passed.push(format!("{}: {why}", p.display()));
             }
-            whole
+            found.is_ok()
         });
         if let (Some(nvrtc), Some(cublas)) = (nvrtc, cublas) {
             return Ok((nvrtc, cublas));
         }
     }
     if !passed.is_empty() {
-        return Err(format!("{}. {REINSTALL}", passed.join(". ")));
+        // The newest CUDA knows GPUs that the last CUDA 12 does not.
+        let (package, size) = match new && unknown {
+            true => ("'nvidia-cublas==13.*'", "up to 574"),
+            false => ("nvidia-cublas-cu12", "671"),
+        };
+        return Err(format!(
+            "{}. To install them again, a download of {size} MB, run `python3 -m venv \
+             ~/.frugl-cuda && ~/.frugl-cuda/bin/python3 -m pip install --force-reinstall \
+             {package}`",
+            passed.join(". ")
+        ));
     }
     Err(
         "CUDA needs NVIDIA's compiler for the GPU and cuBLAS. To install them, a \
@@ -380,7 +412,7 @@ mod tests {
         ]);
         let find = |dirs: &[&PathBuf], driver, gpu| {
             let dirs: Vec<_> = dirs.iter().map(|d| d.to_path_buf()).collect();
-            packages(&dirs, driver, gpu, &|_| Ok(()))
+            packages(&dirs, driver, gpu, &|_| Ok(()), &|_| Ok(true))
         };
         let is = |dir: &Path, files: [&str; 2]| Ok((dir.join(files[0]), dir.join(files[1])));
         assert_eq!(find(&[&old, &new], 13000, 75), is(&new, CUDA13));
@@ -418,9 +450,9 @@ mod tests {
         install(&[good.join(CUDA12[0]), good.join(CUDA12[1])]);
         std::fs::remove_file(half.join("nvidia/cublas/lib/libcublasLt.so.12")).unwrap();
         std::fs::remove_file(half.join("nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.9")).unwrap();
-        let compiles = |lib: &Path| match lib.starts_with(&old) {
-            true => Err("does not compile for this GPU, sm_120".to_string()),
-            false => Ok(()),
+        let compiles = |lib: &Path| Ok(!lib.starts_with(&old));
+        let packages = |dirs: &[PathBuf], driver, gpu, compiles: &dyn Fn(&Path) -> _| {
+            packages(dirs, driver, gpu, &|_| Ok(()), compiles)
         };
         let dirs = [old.clone(), half.clone(), good.clone()];
         let found = packages(&dirs, 12080, 120, &compiles);
@@ -443,10 +475,73 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A damaged file does not hide a good package behind it, and the error
+    /// names it.
+    #[test]
+    fn a_damaged_package_is_passed_over() {
+        let root = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let [bad, good] = ["bad", "good"].map(|d| root.join(d));
+        for dir in [&bad, &good] {
+            install(&[dir.join(CUDA12[0]), dir.join(CUDA12[1])]);
+        }
+        let dirs = [bad.clone(), good.clone()];
+        // The files are empty, or end after a header that says how long an
+        // ELF file is. One that ends early can load and stop the process.
+        let mut head = [0; 64];
+        head[40..48].copy_from_slice(&1000u64.to_le_bytes());
+        let parts = [
+            "nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.9",
+            "nvidia/cublas/lib/libcublasLt.so.12",
+        ];
+        std::fs::write(good.join(parts[0]), head).unwrap();
+        let e = packages(&dirs, 13000, 75, &load, &|_| Ok(true)).unwrap_err();
+        // Windows writes a path with both kinds of slashes.
+        let slashes = |s: &str| s.replace('\\', "/");
+        for file in dirs.iter().flat_map(|d| parts.map(|p| d.join(p))) {
+            let why = format!("{} is not complete", file.display());
+            assert!(slashes(&e).contains(&slashes(&why)), "{e}");
+        }
+        assert!(e.contains("--force-reinstall nvidia-cublas-cu12`"), "{e}");
+        // Each file counts.
+        for file in [CUDA12[0], CUDA12[1], "nvidia/cublas/lib/libcublasLt.so.12"] {
+            let damaged = bad.join(file);
+            let loads = |lib: &Path| match lib == damaged {
+                true => Err("cannot load it".to_string()),
+                false => Ok(()),
+            };
+            let found = packages(&dirs, 13000, 75, &loads, &|_| Ok(true)).unwrap();
+            let from = |i: usize| match file == CUDA12[i] || (i == 1 && file.contains("Lt")) {
+                true => &good,
+                false => &bad,
+            };
+            let want = (from(0).join(CUDA12[0]), from(1).join(CUDA12[1]));
+            assert_eq!(found, want, "{file}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A GPU that the last NVRTC of CUDA 12 does not know needs CUDA 13,
+    /// if the driver runs it.
+    #[test]
+    fn a_newer_gpu_needs_a_newer_package() {
+        let root = frugl_codegen_c::new_temp_dir("test").unwrap();
+        install(&[root.join(CUDA12[0]), root.join(CUDA12[1])]);
+        let dirs = [root.clone()];
+        for (driver, package) in [
+            (13000, "--force-reinstall 'nvidia-cublas==13.*'`"),
+            (12080, "--force-reinstall nvidia-cublas-cu12`"),
+        ] {
+            let e = packages(&dirs, driver, 110, &|_| Ok(()), &|_| Ok(false)).unwrap_err();
+            assert!(e.contains("does not compile for this GPU, sm_110"), "{e}");
+            assert!(e.contains(package), "{e}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// A driver that runs none of the packages has to be updated.
     #[test]
     fn an_old_driver_is_named() {
-        let e = packages(&[], 11040, 75, &|_| Ok(())).unwrap_err();
+        let e = packages(&[], 11040, 75, &|_| Ok(()), &|_| Ok(true)).unwrap_err();
         assert!(e.contains("it runs CUDA 11.4 "), "{e}");
         assert!(e.contains("Update the driver to version 525.60.13"), "{e}");
     }
