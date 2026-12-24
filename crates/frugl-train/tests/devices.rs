@@ -375,10 +375,38 @@ fn a_batch_runs_the_gemms_of_the_step() {
             .collect::<Vec<_>>()
     };
     let step = gemms(&t.step);
-    let batch = gemms(&frugl_autodiff::sums_of_batch(&t.step).unwrap());
+    // As `Trainer::build_native` makes it.
+    let batch = frugl_autodiff::sums_of_batch(&t.step).unwrap();
+    let batch = gemms(&frugl_plan::rewrite(&batch, &[], Target::Cuda));
     assert!(
         step.iter().any(|g| g.contains("f32[4,128,384]")),
         "the key and value layers are no longer one GEMM: {step:#?}"
     );
     assert_eq!(batch, step);
+}
+
+/// What a device runs for its batch makes each sum of the gradients right
+/// after the gradient, so that the devices exchange it while the batch
+/// runs. Before, every sum came after the last GEMM.
+#[test]
+fn a_batch_sums_each_gradient_when_it_is_made() {
+    use frugl_sched::{KernelBody, Target};
+    let t = trainer("accumulate 2;", &[]);
+    let batch = frugl_autodiff::sums_of_batch(&t.step).unwrap();
+    let (p, ..) = frugl_plan::prepare(
+        &frugl_plan::rewrite(&batch, &[], Target::Cuda),
+        Target::Cuda,
+    )
+    .unwrap();
+    let sums = |k: &frugl_sched::Kernel| {
+        (k.writes().iter()).any(|b| p.buffer(*b).name.starts_with("accumulate.grad."))
+    };
+    let first = p.kernels.iter().position(sums).unwrap();
+    let last = (p.kernels.iter())
+        .rposition(|k| matches!(k.body, KernelBody::Gemm(_)))
+        .unwrap();
+    assert!(
+        first < last,
+        "the first sum is kernel {first}, the last GEMM {last}"
+    );
 }

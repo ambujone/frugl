@@ -816,7 +816,7 @@ impl Trainer {
             ));
         }
         // The same function made the program that `fit_for` sized.
-        let batch = self.batch_part(&self.step)?;
+        let batch = self.batch_part(&self.step, target)?;
         let (step, mut step_plan) = planned(&batch, target, &self.waiting)?;
         self.check_devices(device)?;
         let Models {
@@ -1015,12 +1015,17 @@ impl Trainer {
         Ok((least, run.outside))
     }
 
-    /// What runs for each batch of the step `g`. On several devices that is `g`
-    /// without the update, which runs once all sums are added up.
-    fn batch_part<'g>(&self, g: &'g Graph) -> Result<Cow<'g, Graph>, String> {
+    /// What runs for each batch of the step `g` on `target`. On several devices
+    /// that is `g` without the update, which runs once all sums are added up.
+    /// Each sum is made right after its gradient, so the devices can exchange it
+    /// while the batch runs.
+    fn batch_part<'g>(&self, g: &'g Graph, target: Target) -> Result<Cow<'g, Graph>, String> {
         match self.devices {
             1 => Ok(Cow::Borrowed(g)),
-            _ => frugl_autodiff::sums_of_batch(g).map(Cow::Owned),
+            _ => {
+                let batch = frugl_autodiff::sums_of_batch(g)?;
+                Ok(Cow::Owned(frugl_plan::rewrite(&batch, &[], target)))
+            }
         }
     }
 
@@ -1077,7 +1082,7 @@ impl Trainer {
         let fwd = inside(fwd)?;
         let mut short = Vec::new();
         for (_, g) in &self.short {
-            let g = self.batch_part(g)?;
+            let g = self.batch_part(g, steps)?;
             let (p, plan) = inside(planned(&g, steps, &waiting)?)?;
             if plan.layout.persistent_bytes != at.persistent_bytes {
                 return Err("internal error: the steps have other optimizer states".into());
