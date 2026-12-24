@@ -366,8 +366,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                     && !o.load.is_some_and(|l| frugl_train::same_file(l, path)),
             ),
         });
-        if let Some(s) = save.as_ref().filter(|s| !s.older.get()) {
-            status::goes_on(s.on.as_deref());
+        if let Some(s) = &save {
+            status::saves(s.on.as_deref(), s.older.get());
         }
         let done = resume.as_ref().map_or(0, |r| r.step);
         // `--detach` shows the notes printed until `checked`.
@@ -752,7 +752,7 @@ impl Save<'_> {
     /// The file has the model after step `step` of `last`. Returns the command
     /// that goes on from there if the run ends there and that is not its end.
     fn saved(&self, step: u64, last: u64) -> Option<String> {
-        status::saved(self.on.as_deref());
+        status::saved();
         interrupt::release();
         self.rest(step, last)
     }
@@ -951,7 +951,7 @@ fn train_with(
         let Some(s) = &save else { return };
         match saved {
             Ok(()) => {
-                status::saved(s.on.as_deref());
+                status::saved();
                 failing.set(false);
                 if kept.replace(Some(step)).is_none() {
                     let file = s.path.display();
