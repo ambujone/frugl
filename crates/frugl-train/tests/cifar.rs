@@ -7,6 +7,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_sched::Target;
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
 use tools::{have_cc, largest};
 
@@ -31,10 +32,8 @@ const LOSSES: [f64; 8] = [
     2.3456246881481078,
 ];
 
-/// The losses of the example at the size of the reference, with `change` made
-/// to it, from the weights and on the batch of the reference: in f64 and, if
-/// `native`, in C.
-fn error(change: [&str; 2], native: bool) -> f64 {
+/// The example at the size of the reference, with `change` made to it.
+fn small(change: [&str; 2]) -> Trainer {
     let mut src = CIFAR.to_string();
     for [from, to] in [
         ["B = 64;", "B = 2;"],
@@ -57,7 +56,13 @@ fn error(change: [&str; 2], native: bool) -> f64 {
     let text: String = (0..10)
         .map(|k| format!("ABCDEFGHIJKLMNOP > {k}\n"))
         .collect();
-    let t = Trainer::from_texts(&m, &[&text, &text]).unwrap();
+    Trainer::from_texts(&m, &[&text, &text]).unwrap()
+}
+
+/// The losses of [`small`] with `change`, from the weights and on the batch
+/// of the reference: in f64 and, if `native`, in C.
+fn error(change: [&str; 2], native: bool) -> f64 {
+    let t = small(change);
     let weights = (t.fwd.params.iter().enumerate())
         .map(|(k, p)| Saved {
             name: p.name.clone(),
@@ -129,5 +134,26 @@ fn a_change_shows_in_the_losses() {
         let e = error(change, false);
         println!("off by {e:e} with {change:?}");
         assert!(e > 1e-7, "{change:?}: {e}");
+    }
+}
+
+/// Evaluation runs in the arena of the step. The logits of this model take
+/// more memory than its smallest step, so evaluation that writes no text
+/// does not compute them whole and the run keeps to the budget of the step.
+#[test]
+fn evaluation_keeps_to_the_budget_of_the_step() {
+    let mut t = small(["", ""]);
+    t.write_no_text();
+    let Err(frugl_plan::FitError::TooBig { best, .. }) = t.fit_for(Some(1), Target::Cpu) else {
+        panic!("a step fits in one byte");
+    };
+    let budget = best.total_bytes();
+    let fit = t.fit_for(Some(budget), Target::Cpu).unwrap();
+    let whole = frugl_plan::prepare(&t.fwd, Target::Cpu).unwrap().2.layout;
+    assert!(whole.transient_bytes > fit.plan.layout.transient_bytes);
+    if have_cc() {
+        // 64 bytes are the header of the arena.
+        let c = t.build_c(&COptions::default()).unwrap();
+        assert!(c.arena_bytes as u64 <= budget + 64, "{}", c.arena_bytes);
     }
 }

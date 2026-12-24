@@ -826,19 +826,20 @@ impl Trainer {
         let (step, _, mut step_plan) = next()?.expect("the step has a plan");
         let (mut fwd, _, mut fwd_plan) = next()?.expect("the forward model has a plan");
         // Evaluation runs in the arena of the step. If that computes the
-        // logits in pieces, whole ones may not fit. Only a sampler without a
-        // KV cache reads them from this model.
+        // logits in pieces or never whole, whole ones may not fit. Only a
+        // sampler without a KV cache reads them from this model.
         let cut = ((self.kv.is_ok() || self.no_text)
             && fwd_plan.layout.transient_bytes > step_plan.layout.transient_bytes)
             .then(|| {
                 let mut loss = self.inexact.as_ref().unwrap_or(&self.fwd).clone();
                 loss.outputs.retain(|o| o.name != LOGITS);
-                frugl_plan::pieces(&loss)
-            })
-            .flatten();
+                let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
+                // It also drops what only the logits needed.
+                frugl_plan::rewrite(&loss, &[], device.target())
+            });
         let cut = match (cut, &self.inexact) {
-            (Some((g, _)), Some(_)) => Some(crate::kv::exact(&g)?),
-            (cut, _) => cut.map(|(g, _)| g),
+            (Some(g), Some(_)) => Some(crate::kv::exact(&g)?),
+            (cut, _) => cut,
         };
         if let Some(g) = &cut {
             (fwd, _, fwd_plan) = program(g)?;
