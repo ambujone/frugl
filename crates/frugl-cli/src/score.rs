@@ -6,6 +6,7 @@ pub mod choices;
 mod report;
 mod words;
 
+use crate::datafile::one_line;
 use crate::help::unknown_option;
 use crate::options::{Backend, Common};
 use crate::program::program_dir;
@@ -179,8 +180,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
 /// `question` without what does not make it another one: capitals and
 /// how many spaces it has where.
 fn same_question(question: &str) -> String {
-    let words: Vec<&str> = question.split_whitespace().collect();
-    words.join(" ").to_lowercase()
+    one_line(&question.to_lowercase())
 }
 
 /// The question and the right answer of each of the conversations `chats`

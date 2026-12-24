@@ -1,5 +1,6 @@
 //! `frugl train`: a training run, what it prints and what it says to do next.
 
+use crate::datafile::shared_system;
 use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, keep_data, num, parse_budget, parse_matmul, step_name,
@@ -344,15 +345,9 @@ pub fn unused(path: &Path, ext: &str) -> PathBuf {
 
 /// The option with the system message that all of `chats` have. A model that
 /// learned with one answers best with the same.
-pub fn system_option<'a>(mut chats: impl Iterator<Item = &'a [frugl_train::Message]>) -> String {
-    let system = |messages: &'a [frugl_train::Message]| {
-        let first = messages.first();
-        let first = first.filter(|m| m.role == frugl_train::Role::System);
-        first.map(|m| &m.content)
-    };
-    let shared = chats.next().and_then(system);
-    match shared.filter(|s| chats.all(|c| system(c) == Some(*s))) {
-        Some(s) => format!(" --system {}", shell_arg(s)),
+pub fn system_option<'a>(chats: impl Iterator<Item = &'a [frugl_train::Message]>) -> String {
+    match shared_system(chats) {
+        Some(s) => format!(" --system {}", shell_arg(&s)),
         None => String::new(),
     }
 }
