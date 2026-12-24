@@ -148,7 +148,7 @@ const EXPORT: &str = include_str!("export.py");
 /// `transformers` have to load first.
 fn from_library(id: &str, out: &Path, sizes: [usize; 2]) -> Result<(), String> {
     let weights = weights_of(out)?;
-    eprintln!("exporting {id} with PyTorch");
+    eprintln!("exporting {id} with PyTorch. The first time this downloads the model");
     let file = weights.with_extension(format!("{}.pt2", std::process::id()));
     let [batch, context] = sizes.map(|n| n.to_string());
     let run = Command::new("python3")
@@ -161,6 +161,7 @@ fn from_library(id: &str, out: &Path, sizes: [usize; 2]) -> Result<(), String> {
             let gives = String::from_utf8_lossy(&o.stdout);
             let gives = gives.lines().last().unwrap_or("").trim();
             let open = std::fs::File::open(&file).map_err(|e| file_error(&file, &e))?;
+            eprintln!("writing the program and its weights");
             // The open file is enough. Without a name it goes when frugl ends.
             let _ = std::fs::remove_file(&file);
             write_torch(open, [id; 2], out, &weights, Some((gives, sizes)))

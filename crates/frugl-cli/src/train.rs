@@ -939,6 +939,10 @@ fn train_with(
             (None, None)
         }
     };
+    // This takes longer than many steps.
+    if o.eval_first && t.eval.is_some() {
+        interrupt::tell("evaluating the model before the first step");
+    }
     say!(
         "step  loss{}",
         if t.grpo.is_some() { "     reward" } else { "" }
