@@ -160,6 +160,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let check = check.map(|file| check::Check::new(file, &model, &t));
         let check = check.transpose()?;
         let small = ollama.then(|| frugl_train::Weights::of(m));
+        if ollama {
+            eprintln!(
+                "rounding the model to 4 and 5 bits a value for {}",
+                out.display()
+            );
+        }
         let gguf = t.write_gguf(&params, merge, &model, out, small)?;
         for line in &gguf.merged {
             println!("merged {line}");
@@ -255,6 +261,7 @@ fn write_torch(
         ));
     }
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
+    eprintln!("writing the program and its params for PyTorch");
     t.write_torch(params, &model.renamed, &weights)?;
     std::fs::write(&code, model.text).map_err(|e| file_error(&code, &e))?;
     println!("wrote {}", code.display());

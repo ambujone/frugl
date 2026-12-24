@@ -2104,6 +2104,10 @@ fn export_keeps_the_model_that_the_program_starts_from() {
             .output()
             .unwrap();
         let err = String::from_utf8(out.stderr).unwrap();
+        // Both lines say what a wait is for.
+        let err = err
+            .replace("evaluating the model before the first step\n", "")
+            .replace("writing the program and its params for PyTorch\n", "");
         (out.status.success(), err)
     };
     let done = |args: &[&str]| assert_eq!(run(args), (true, String::new()), "{args:?}");
