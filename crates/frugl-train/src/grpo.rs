@@ -332,6 +332,9 @@ mod common;
 #[cfg(test)]
 #[path = "../tests/common/finetuned.rs"]
 mod finetuned;
+#[cfg(all(test, unix))]
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
 
 #[cfg(test)]
 mod tests {
@@ -379,6 +382,113 @@ mod tests {
             let adv = b.adv.unwrap();
             assert!((0..t).all(|i| adv[i] == 2.0 * mask[i]));
         }
+    }
+
+    /// A step that draws its replies a few at a time trains on the same
+    /// replies to the same losses and params, bit for bit, in C and on a
+    /// CUDA step compiled as C. So does a run that stops after two steps and
+    /// goes on with another number of replies at once.
+    #[cfg(unix)]
+    #[test]
+    fn replies_drawn_a_few_at_a_time_train_the_same() {
+        use crate::{COptions, Device, Log, Source, Tokenizer};
+        if !super::tools::have_cc() {
+            return;
+        }
+        let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let o = NewOptions {
+            batch: 4,
+            context: 16,
+            file: "grpo.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: Tune::Grpo,
+        };
+        let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+        let src: String = (src.lines())
+            .map(|l| match l.trim_start() {
+                l if l.starts_with("model  ") => "  model Qwen3;\n".into(),
+                l if l.starts_with("reward ") => "  reward \"sh score.sh\";\n".into(),
+                l if l.starts_with("sample ") => {
+                    "  sample group 4, tokens 9, temperature 1.0;\n".into()
+                }
+                l if l.starts_with("accumulate ") => "  accumulate 2;\n".into(),
+                l if l.starts_with("eval ") => "  eval every 2 on val batches 1;\n".into(),
+                _ => format!("{l}\n"),
+            })
+            .collect();
+        let dir = std::env::temp_dir().join(format!("frugl-grpo-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prompts = "{\"prompt\": \"a\"}\n{\"prompt\": \"b\"}\n{\"prompt\": \"c\"}\n";
+        for file in ["train.jsonl", "val.jsonl"] {
+            std::fs::write(dir.join(file), prompts).unwrap();
+        }
+        // It keeps every line that it reads, which holds the replies, and the
+        // rewards of the first two change with them.
+        let score = "export LC_ALL=C\nwhile read -r l; do echo \"$l\" >> replies\n\
+                     echo \"{\\\"rewards\\\": [$(( ${#l} % 3 )), $(( ${#l} % 5 )), 1, 0]}\"; done\n";
+        std::fs::write(dir.join("score.sh"), score).unwrap();
+        let letters = ('0'..='9').chain('A'..='Z').chain('a'..='z').chain(['+']);
+        let vocab: Vec<String> = (letters.enumerate())
+            .map(|(i, c)| format!("\"{c}\": {i}"))
+            .collect();
+        let tokenizer = format!(
+            "{{\"added_tokens\": [{{\"id\": 63, \"content\": \"<|endoftext|>\"}}], \"decoder\": {{\"type\": \"ByteLevel\"}}, \"pre_tokenizer\": \
+             {{\"type\": \"ByteLevel\", \"add_prefix_space\": false, \"use_regex\": true}}, \"model\": \
+             {{\"type\": \"BPE\", \"vocab\": {{{}}}, \"merges\": []}}}}",
+            vocab.join(", ")
+        );
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "grpo.frugl", &src)));
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        for device in [Device::Cpu, Device::CudaEmulated] {
+            let mut t = Trainer::new(&m, &dir, None).unwrap();
+            t.set_tokenizer(Tokenizer::parse_json(tokenizer.as_bytes()).unwrap())
+                .unwrap();
+            for (_, source) in &mut t.sources {
+                let Source::Prompts(p) = source else {
+                    panic!("the data is prompts");
+                };
+                p.tokens = vec![vec![10, 11, 12], vec![13], vec![14, 15, 16, 17, 18]];
+            }
+            t.stops = vec![1, 2, 3, 4, 5];
+            t.fit_for(None, device.step_target(false)).unwrap();
+            let train = |rows: usize, steps: u64, from: Option<&str>, to: &str| {
+                std::fs::write(dir.join("replies"), "").unwrap();
+                let c = t.build_with_rows(&opts, device, rows, || {}).unwrap();
+                let (o, mut said) = (RunOptions::new(steps, 7), Vec::new());
+                let log = |l: &Log| said.push((l.step, l.loss.to_bits(), l.val.map(f64::to_bits)));
+                let mut run = match from {
+                    Some(f) => {
+                        let ck = t.open_checkpoint(&dir.join(f)).unwrap();
+                        t.resume_from(&c, ck, o, log)
+                    }
+                    None => t.train_c(&c, o, log),
+                }
+                .unwrap();
+                let step = steps + if from.is_some() { 2 } else { 0 };
+                run.save(&dir.join(to), step).unwrap();
+                drop(run);
+                let replies = std::fs::read_to_string(dir.join("replies")).unwrap();
+                (said, replies, std::fs::read(dir.join(to)).unwrap())
+            };
+            let all = train(8, 4, None, "all.ck");
+            // Two groups in each step and one in each evaluation.
+            assert_eq!((all.0.len(), all.1.lines().count()), (4, 10));
+            for rows in [3, 1] {
+                assert!(train(rows, 4, None, "few.ck") == all, "{device:?} {rows}");
+            }
+            let first = train(8, 2, None, "half.ck");
+            let rest = train(3, 2, Some("half.ck"), "rest.ck");
+            assert!([first.0, rest.0].concat() == all.0, "{device:?}");
+            assert!(first.1 + &rest.1 == all.1, "{device:?}");
+            assert!(rest.2 == all.2, "{device:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 50 steps on one fixed group of replies and on two of different
