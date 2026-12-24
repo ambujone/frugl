@@ -19,7 +19,7 @@ mod gemm;
 mod main_driver;
 mod private_dir;
 
-pub use emit::comment_safe;
+pub use emit::{comment_safe, cross_decl};
 pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 pub use private_dir::{create_private_dir_all, new_temp_dir};
 
