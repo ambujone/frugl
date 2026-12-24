@@ -269,21 +269,25 @@ pub(crate) fn is_whole(f: &FnDecl) -> bool {
 /// parameters as graph inputs and its result as an output of its name.
 fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<Graph, Diagnostic> {
     let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
+    let model = |p: &FnParam| match &p.ty.kind {
+        TypeKind::Named(m) => cx.models.iter().position(|x| x.decl.name.name == m.name),
+        _ => None,
+    };
+    for i in f.params.iter().filter_map(model) {
+        lw.declare_model(i)?;
+    }
     let mut args = Vec::new();
     for p in &f.params {
         let v = match &p.ty.kind {
-            TypeKind::Named(m) => {
-                let i = cx
-                    .models
-                    .iter()
-                    .position(|x| x.decl.name.name == m.name)
-                    .unwrap();
-                lw.declare_model(i)?;
-                Val::Model(i)
-            }
+            TypeKind::Named(_) => Val::Model(model(p).unwrap()),
             TypeKind::Tensor { .. } => {
                 let ty = lw.eval_type(&p.ty, &HashMap::new())?;
-                let n = lw.input(&p.name.name, ty, p.name.span)?;
+                // `m.w` and an argument `w` are not the same.
+                let mut name = p.name.name.clone();
+                while lw.g.lookup(&name).is_some() {
+                    name.push('_');
+                }
+                let n = lw.input(&name, ty, p.name.span)?;
                 lw.write_type(n, &p.ty);
                 Val::Tensor(n)
             }
@@ -1220,7 +1224,11 @@ impl<'c, 'a> Resolver<'c, 'a> {
     /// a name this way.
     fn assigned(&mut self, name: &Ident, errs: &mut Vec<Diagnostic>) {
         let n = &name.name;
-        let near = did_you_mean(n, self.scope.iter().map(String::as_str));
+        // A name that differs from another one in its number, as `h2` from
+        // `h`, is a new one.
+        let word = |s: &str| s.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+        let other = |s: &&str| word(s) != word(n);
+        let near = did_you_mean(n, self.scope.iter().map(String::as_str).filter(other));
         if self.known(n) || !near.is_empty() {
             return self.name(n, name.span, errs);
         }
@@ -1257,6 +1265,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
             let hint = match n {
                 "None" => ", `reshape` adds an axis of size 1".into(),
                 "True" | "False" => format!(", write `{}`", n.to_lowercase()),
+                "keep" => ", `keep` comes last, as in `mean(x, -1, keep)`".into(),
                 "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
                 "not" => ", write `not (...)` around a condition that starts with `-`, as in \
                           `not (-1 < l)`"

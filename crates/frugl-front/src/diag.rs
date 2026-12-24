@@ -114,8 +114,12 @@ pub fn line_col(src: &str, pos: usize) -> (usize, usize) {
     let before = &src[..pos.min(src.len())];
     let line = before.matches('\n').count() + 1;
     let start = before.rfind('\n').map_or(0, |i| i + 1);
-    (line, before[start..].chars().count() + 1)
+    // The mark at the start of a file from Windows is no character of it.
+    let chars = before[start..].chars().filter(|&c| c != BOM);
+    (line, chars.count() + 1)
 }
+
+const BOM: char = '\u{feff}';
 
 fn snippet(out: &mut String, path: &str, src: &str, span: Span, kind: &str, msg: &str) {
     if let Some((name, part, at)) = parts::find(span) {
@@ -138,8 +142,8 @@ fn snippet(out: &mut String, path: &str, src: &str, span: Span, kind: &str, msg:
     let width = line.to_string().len().max(3);
     writeln!(out, "{line:>width$} | {text}").unwrap();
     // Keep tabs in the prefix so the carets line up with the source.
-    let pad: String = src[start..lo]
-        .chars()
+    let pad: String = (src[start..lo].chars())
+        .filter(|&c| c != BOM)
         .map(|c| if c == '\t' { '\t' } else { ' ' })
         .collect();
     let carets = src[lo..hi].chars().count().max(1);

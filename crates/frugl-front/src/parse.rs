@@ -1149,7 +1149,10 @@ impl Parser {
                 .to(self.toks[self.pos + 2].span);
             return Err(Diagnostic::new(
                 sp,
-                format!("`{op}=` is not supported, write `{x} = {x} {op} ...`"),
+                match *op {
+                    "+" => format!("`+=` is not supported, write `{x} = {x} + ...`"),
+                    op => format!("`{op}=` is not supported, write `{x} = {x} {op} (...)`"),
+                },
             ));
         } else if let Some(d) = self.foreign_stmt() {
             return Err(d);

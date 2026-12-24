@@ -1408,9 +1408,17 @@ fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)>
     if path.name.is_some() || !known {
         return bad();
     }
+    let at = path.value.span;
     let ExprKind::Str(path) = &path.value.kind else {
         return bad();
     };
+    // `"C:\new.txt"` has one.
+    if path.contains('\n') {
+        return err(
+            at,
+            "`\\n` in a file name is a line break, write `/` or `\\\\` between folders",
+        );
+    }
     let mut shape = Vec::new();
     for d in dims {
         match lw.num(&d.value)?.positive_int() {
