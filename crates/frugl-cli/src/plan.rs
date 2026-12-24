@@ -165,6 +165,9 @@ fn plan_devices(
     let (src, given) = program::compile_source(path)?;
     let m = train::on_devices(path, &src, &given, devices, device == Device::Cuda)?;
     kinds::check_lines(&m, program_dir(path), None, None)?;
+    for n in (m.train.iter()).flat_map(|t| frugl_plan::Allow::of(&t.allow).1) {
+        println!("{n}");
+    }
     let own = m.train.as_ref().and_then(|t| t.budget);
     let at = match budget {
         Some(_) => path.to_string(),
@@ -212,6 +215,12 @@ pub fn split_step(
     let FitError::TooBig { budget, .. } = *whole else {
         return Err(format!("{at}: {whole}"));
     };
+    if t.allow.optimizer.is_some() {
+        eprintln!(
+            "note: a split over two GPUs keeps the optimizer state in f32, so `store int8 for \
+             optimizer` is ignored"
+        );
+    }
     let split = || t.split_for(Some(budget), target);
     noting_slow_plan(Some(budget), split)
         .map_err(|e| format!("{at}: the step does not fit on one GPU, {e}\non one GPU: {whole}"))

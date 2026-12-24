@@ -631,6 +631,43 @@ fn both_reasons(text: &str) {
     assert!(one.contains("\n  recomputing "), "{text}");
 }
 
+/// What a split does with `allow store int8 for optimizer`.
+const NO_INT8: &str = "note: a split over two GPUs keeps the optimizer state in f32, so `store \
+                       int8 for optimizer` is ignored\n";
+
+/// `frugl plan --devices 2` prints the plan of a copy for each GPU, or that of
+/// each half of a split, and says which `allow` clauses count for nothing.
+#[test]
+fn plan_devices_names_the_allow_clauses_that_it_ignores() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-allow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let file = dir.join("allow.frugl");
+    let int8 = "store int8 for optimizer;";
+    assert!(src.contains(int8));
+    let plan = |allow: &str, budget: &str| {
+        std::fs::write(&file, src.replacen(int8, allow, 1)).unwrap();
+        let args = ["--backend", "cuda", "--devices", "2", "--budget", budget];
+        let out = frugl(&[&["plan", file.to_str().unwrap()][..], &args].concat());
+        assert!(out.status.success(), "{out:?}");
+        [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap())
+    };
+    let [text, notes] = plan(int8, "64MiB");
+    assert!(
+        text.contains("a copy of the step on each of 2 GPUs"),
+        "{text}"
+    );
+    assert_eq!(notes, "");
+    let [text, notes] = plan(int8, "700KiB");
+    assert!(text.contains("GPU 1, layer 1: "), "{text}");
+    assert_eq!(notes, NO_INT8);
+    let [text, notes] = plan("store bf16 for optimizer;", "700KiB");
+    let ignored = "`store bf16 for optimizer` is not supported yet, so it is ignored\n";
+    assert!(text.starts_with(ignored), "{text}");
+    assert_eq!(notes, "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl plan --devices 2` says why it has no plan.
 #[test]
 fn a_step_that_cannot_be_split_says_why() {
@@ -1584,6 +1621,7 @@ fn two_gpus_train_or_the_run_says_why_not() {
     assert!(ran && save.exists(), "{text}");
     for said in [
         "the step does not fit on one GPU, so its layers are split over two\n",
+        NO_INT8,
         "GPU 0, layer 0: on a CUDA GPU 51",
         "GPU 1, layer 1: on a CUDA GPU 51",
         " 0 calls on the wrong GPU, ",
