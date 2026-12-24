@@ -4074,12 +4074,12 @@ Not checked yet: the logits of Qwen3-30B-A3B and a context longer than
 
 `frugl new --lora RANK` adds LoRA to the q, k, v and o projections of the
 attention of a mixture-of-experts model. The experts and the router stay
-frozen. [LoRA on the experts](#lora-on-the-experts) adapts them too. The
-gradient of an update goes back through the experts that each token picked
-in the later layers and through the shares that the routers gave them. Which
-experts a token picks has no gradient, as in transformers. The step reads the
-picked experts where the params hold them, in bf16, q8 or q4, forward and
-backward.
+frozen. Start with this default. [LoRA on the experts](#lora-on-the-experts)
+is there to try and takes longer. The gradient of an update goes back through
+the experts that each token picked in the later layers and through the shares
+that the routers gave them. Which experts a token picks has no gradient, as in
+transformers. The step reads the picked experts where the params hold them, in
+bf16, q8 or q4, forward and backward.
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
@@ -4118,6 +4118,19 @@ Not run yet: a longer fine-tune of Qwen3-30B-A3B, `--merge-lora` on it and
 a full fine-tune of a mixture.
 
 ### LoRA on the experts
+
+Start with [LoRA on the attention](#lora-on-the-attention), the default. LoRA on
+the experts too gave little more in the one test so far and a step took 1.4
+times as long. The test trained wikimind-moe-3B-A0.9B in q4 on one T4 for 513
+steps of 8 rows, one run each, to sort questions into 77 kinds:
+
+| | Right of 500 test questions | Time of a step |
+|---|---|---|
+| Before training | 0 | |
+| Rank 16 on the attention | 392 | 323 ms |
+| Rank 4 on the attention and every expert | 401 | 467 ms |
+
+To try it on your data:
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 4 --lora-targets all --weights q4 --batch 1 --context 1024 -o experts.frugl
