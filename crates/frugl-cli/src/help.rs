@@ -41,7 +41,8 @@ usage:
   frugl lsp                    answer an editor over stdin and stdout: errors
                                as you type, the shape of every `let`,
                                hover, go to definition and formatting.
-                               editors/README.md shows how to set it up
+                               To set it up read
+                               https://github.com/ambujone/frugl/tree/main/editors
   frugl lower FILE.frugl [--step]
                                print the forward graph of a .frugl program
                                as .fgir, or with --step its optimizer step
