@@ -471,15 +471,16 @@ fn describe(g: &Graph, p: Part) -> String {
     }
 }
 
-/// The values of `params`, the params of `g`, in `range` of param `p`, with
-/// those of `updates` merged that adapt them. The range holds whole rows of
-/// the weights.
+/// `out`, the values in `range` of param `p` of `g`, with those of `updates`
+/// merged that adapt them. `params` are the params of `g`. The range holds
+/// whole rows of the weights.
 pub(crate) fn merged<'a>(
     g: &Graph,
-    params: &[&'a Saved],
+    params: &[&Saved],
     updates: &[Update],
     p: usize,
     range: Range<usize>,
+    mut out: Cow<'a, [f32]>,
 ) -> Cow<'a, [f32]> {
     // The place of a part in its param, and its shape.
     let place = |p: Part| {
@@ -490,7 +491,6 @@ pub(crate) fn merged<'a>(
         (at..at + n, shape)
     };
     let values = |p: Part| params[p.param].data.part(place(p).0);
-    let mut out = params[p].data.part(range.clone());
     for u in updates.iter().filter(|u| u.w.param == p) {
         let (w, shape) = place(u.w);
         let (start, end) = (w.start.max(range.start), w.end.min(range.end));

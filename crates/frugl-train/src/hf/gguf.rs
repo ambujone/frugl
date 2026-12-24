@@ -19,16 +19,27 @@
 //! Qwen3 and Gemma 3 turn the same pairs in both. Gemma's RMSNorm scales by
 //! `1 + w`, and its norms hold that sum here.
 //!
+//! A small file has its matrices in ggml's Q5_0 and Q4_0 instead, blocks of
+//! 32 values with one f16 scale each and a code of 5 or 4 bits per value.
+//! Rounding each value to the nearest code would undo a LoRA that trained on
+//! q4 weights: those lie on a grid, the update moves most of them by a small
+//! part of a step, and the nearest value of the grid is then the one without
+//! the update. So half the scale of a q4 block becomes that of the Q5_0 block,
+//! which then holds the frozen weights exactly, and [`Rounding`] picks the
+//! codes of a row so that their errors add up to about nothing in what LoRA
+//! reads of the input.
+//!
 //! The tokenizer is a byte-level BPE, which llama.cpp calls `gpt2` and
 //! whose pre-tokenizer it picks by name, or SentencePiece's BPE, which it
 //! calls `llama`. That one has a score for each token in place of merges.
 
 use super::{Arch, Llama3Rope, gemma3, hf_longest, read, text_config};
 use crate::json::Json;
-use crate::safetensors::{Out, Values};
+use crate::safetensors::{Out, Values, f16_to_f32};
 use crate::tokenizer::{ByteLevel, Pieces, Split, Tokenizer};
 use crate::{io_message, write_file};
-use frugl_interp::to_f16;
+use frugl_interp::{round_values, to_f16};
+use frugl_ir::{DType, QBLOCK};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -37,17 +48,122 @@ use std::path::Path;
 /// The names and values at the start of a file.
 type Metadata = Vec<(String, Value)>;
 
+/// What a small file needs besides the merged tensors.
+pub(crate) struct Small<'a> {
+    /// The tensors as LoRA learned next to them, without its updates.
+    pub base: Vec<Out<'a>>,
+    /// The `a` of the update of each tensor that has one, under the name of
+    /// the tensor: a row for each value that LoRA reads of the input.
+    pub reads: Vec<Out<'a>>,
+}
+
 /// Writes the model whose tensors under Hugging Face's names are
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
-/// in `dir`, to the GGUF file `path`.
-pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(), String> {
+/// in `dir`, to the GGUF file `path`. With `small` its matrices have 5 or 4
+/// bits per value and not 16. Returns the matrices in blocks, for
+/// [`Block::read`].
+pub(crate) fn write_gguf(
+    path: &Path,
+    dir: &Path,
+    tensors: &[Out],
+    small: Option<&Small>,
+) -> Result<Vec<Block>, String> {
     let (c, mut meta) = metadata(dir, true)?;
-    let tensors = model_tensors(&c, tensors)?;
+    let mut list = model_tensors(&c, tensors)?;
+    if let Some(small) = small {
+        for (t, base) in list.iter_mut().zip(model_tensors(&c, &small.base)?) {
+            let reads = small.reads.iter().find(|r| r.name == t.from);
+            #[allow(clippy::redundant_closure)]
+            let reads = reads.map(|r| Box::new(move || (r.data)()) as Values);
+            t.shrink(base.values, reads);
+        }
+        for (key, value) in &mut meta {
+            if key == "general.file_type" {
+                *value = Value::U32(MOSTLY_Q5_0);
+            }
+        }
+        // The GGUF format asks for it in a file with blocks.
+        let version = "general.quantization_version".into();
+        meta.push((version, Value::U32(BLOCKS_VERSION)));
+    }
     // The embedding has the rows that the config says by now.
     pad_tokens(&mut meta, c.vocab as usize);
+    let mut starts = Vec::new();
     write_file(path, |w| {
-        write(w, &meta, &tensors).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
-    })
+        starts = write(w, &meta, &list)
+            .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))?;
+        Ok(())
+    })?;
+    let blocks = list
+        .into_iter()
+        .zip(starts)
+        .filter(|(t, _)| t.small.is_some());
+    Ok(blocks
+        .map(|(t, start)| Block {
+            name: t.from,
+            shape: t.shape,
+            heads: t.heads,
+            kind: t.kind,
+            start,
+        })
+        .collect())
+}
+
+/// A matrix in blocks in a file that [`write_gguf`] wrote.
+#[derive(Debug)]
+pub(crate) struct Block {
+    /// Its name in Hugging Face's file.
+    pub name: String,
+    shape: Vec<usize>,
+    heads: Option<usize>,
+    kind: Stored,
+    /// Where its data starts in the file.
+    start: u64,
+}
+
+impl Block {
+    /// The values that the file has for the matrix, with the rows in the
+    /// order of Hugging Face's file.
+    pub fn read(&self, file: &mut (impl io::Read + io::Seek)) -> io::Result<Vec<f32>> {
+        let mut bytes = vec![0; self.kind.bytes(self.shape.iter().product())];
+        file.seek(io::SeekFrom::Start(self.start))?;
+        file.read_exact(&mut bytes)?;
+        let values = block_values(self.kind, &bytes);
+        let (Some(heads), cols) = (self.heads, self.shape[1]) else {
+            return Ok(values);
+        };
+        // The other way round from `rope_rows`.
+        let mut out = Vec::with_capacity(values.len());
+        for head in values.chunks(values.len() / heads) {
+            for half in 0..2 {
+                let rows = head.chunks(cols).skip(half).step_by(2);
+                rows.for_each(|row| out.extend_from_slice(row));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The values in the blocks `b` of Q4_0 or Q5_0, as ggml reads them. See
+/// [`Rounding::row`].
+fn block_values(kind: Stored, b: &[u8]) -> Vec<f32> {
+    let half = if kind == Stored::Q5_0 { 16.0 } else { 8.0 };
+    let mut out = Vec::with_capacity(b.len() * 2);
+    for b in b.chunks(kind.bytes(QBLOCK)) {
+        let (head, low) = b.split_at(b.len() - QBLOCK / 2);
+        let scale = f16_to_f32(u16::from_le_bytes([head[0], head[1]]));
+        let high = match head {
+            [_, _, bits @ ..] if bits.len() == 4 => {
+                u32::from_le_bytes([bits[0], bits[1], bits[2], bits[3]])
+            }
+            _ => 0,
+        };
+        out.extend((0..QBLOCK).map(|i| {
+            let low = low[i % (QBLOCK / 2)] >> (i / (QBLOCK / 2) * 4) & 15;
+            (f32::from(low | ((high >> i & 1) as u8) << 4) - half) * scale
+        }));
+    }
+    out
 }
 
 /// Whether [`write_gguf`] knows the config of the model in `dir` and, with
@@ -88,6 +204,12 @@ fn metadata(dir: &Path, tokenizer: bool) -> Result<(Model, Metadata), String> {
     }
     Ok((c, meta))
 }
+
+/// llama.cpp's `LLAMA_FTYPE_MOSTLY_Q5_0`.
+const MOSTLY_Q5_0: u32 = 8;
+
+/// ggml's `GGML_QNT_VERSION`, the version of the format of its blocks.
+const BLOCKS_VERSION: u32 = 2;
 
 /// What a file needs from a config.
 #[derive(Debug)]
@@ -638,12 +760,18 @@ fn model_tensors<'a, 'b: 'a>(c: &Model, tensors: &'a [Out<'b>]) -> Result<Vec<Te
             }
             None => Box::new(move || data()),
         };
-        let f16 = shape.len() == 2 && fits_f16(&values());
+        let kind = match shape.len() == 2 && fits_f16(&values()) {
+            true => Stored::F16,
+            false => Stored::F32,
+        };
         out.push(Tensor {
             name,
             shape,
-            f16,
+            from: hf,
+            heads: permute,
+            kind,
             values,
+            small: None,
         });
     }
     if let Kind::Llama { scaling: Some(r) } = c.kind {
@@ -651,8 +779,11 @@ fn model_tensors<'a, 'b: 'a>(c: &Model, tensors: &'a [Out<'b>]) -> Result<Vec<Te
         out.push(Tensor {
             name: "rope_freqs.weight".into(),
             shape: vec![factors.len()],
-            f16: false,
+            from: String::new(),
+            heads: None,
+            kind: Stored::F32,
             values: Box::new(move || Cow::Owned(factors.clone())),
+            small: None,
         });
     }
     Ok(out)
@@ -714,20 +845,212 @@ enum Value {
     Strs(Vec<String>),
 }
 
-/// A tensor to write: its name, its shape with the outermost axis first,
-/// whether it is f16 or else f32, and its row-major values.
+/// How a tensor is stored, as the numbers of ggml's types.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stored {
+    F32 = 0,
+    F16 = 1,
+    Q4_0 = 2,
+    Q5_0 = 6,
+}
+
+impl Stored {
+    /// The bytes of `n` values, whole blocks of them.
+    fn bytes(self, n: usize) -> usize {
+        match self {
+            Stored::F32 => 4 * n,
+            Stored::F16 => 2 * n,
+            Stored::Q4_0 => n / QBLOCK * 18,
+            Stored::Q5_0 => n / QBLOCK * 22,
+        }
+    }
+}
+
+/// A tensor to write: its name, its shape with the outermost axis first, its
+/// name in Hugging Face's file, how it is stored and its row-major values.
 struct Tensor<'a> {
     name: String,
     shape: Vec<usize>,
-    f16: bool,
+    from: String,
+    /// The heads whose rows are in another order than there.
+    heads: Option<usize>,
+    kind: Stored,
     values: Values<'a>,
+    /// For a Q5_0 tensor, its values without what LoRA learned and the `a`
+    /// of the update.
+    small: Option<(Values<'a>, Option<Values<'a>>)>,
+}
+
+impl<'a> Tensor<'a> {
+    /// Stores a matrix in blocks if its rows are whole ones: in Q4_0 if that
+    /// holds the values exactly, as those of q4 weights without an update, or
+    /// else in Q5_0. See [`Small`].
+    fn shrink(&mut self, base: Values<'a>, reads: Option<Values<'a>>) {
+        if self.kind != Stored::F16 || !self.shape[1].is_multiple_of(QBLOCK) {
+            return;
+        }
+        // In parts, as the embedding is large.
+        let exact = |x: &[f32]| {
+            let mut parts = x.chunks(1024 * QBLOCK);
+            parts.all(|x| round_values(DType::Q4, x.to_vec()) == *x)
+        };
+        self.kind = match reads.is_none() && exact(&(self.values)()) {
+            true => Stored::Q4_0,
+            false => Stored::Q5_0,
+        };
+        self.small = Some((base, reads));
+    }
+
+    /// The bytes of the data, without padding.
+    fn data(&self) -> Vec<u8> {
+        let values = (self.values)();
+        debug_assert_eq!(values.len(), self.shape.iter().product::<usize>());
+        match (self.kind, &self.small) {
+            (Stored::Q4_0 | Stored::Q5_0, Some((base, reads))) => {
+                let reads = reads.as_ref().map(|r| r()).unwrap_or_default();
+                let rounding = Rounding::new(self.kind, &reads, self.shape[1]);
+                rounding.matrix(&values, &base())
+            }
+            (Stored::F16, _) => (values.iter())
+                .flat_map(|&x| to_f16(x).to_le_bytes())
+                .collect(),
+            _ => values.iter().flat_map(|x| x.to_le_bytes()).collect(),
+        }
+    }
+}
+
+/// How much an error of a code costs by itself, as a part of the mean square
+/// of what LoRA reads of an input channel. Small values keep LoRA's input free
+/// of errors but round to codes far away. Large ones round to the nearest
+/// code and lose the update. Scores were the same from 1 to 10.
+const NEAR: f32 = 10.0;
+
+/// Picks the codes of a matrix. LoRA computes `(x @ a.T) @ b.T`, so what it
+/// learned acts on the few numbers `x @ a.T` only. An error `e` in a row of
+/// the weights adds `x @ e` to an output. The codes are picked from left to
+/// right with the sum of the errors before them, `e @ a.T`, and each takes
+/// back a part of it.
+struct Rounding {
+    kind: Stored,
+    /// The numbers that LoRA reads of the input.
+    rank: usize,
+    /// `a` by input channel: [`Rounding::rank`] values for each.
+    a: Vec<f32>,
+    /// For each channel, 1 over the square of its values plus the cost.
+    over: Vec<f32>,
+}
+
+impl Rounding {
+    /// `a` has a row of `cols` values for each number that LoRA reads. It is
+    /// empty for a matrix without an update, whose values get the nearest
+    /// codes.
+    fn new(kind: Stored, a: &[f32], cols: usize) -> Rounding {
+        let rank = a.len() / cols;
+        let a: Vec<f32> = (0..cols)
+            .flat_map(|j| (0..rank).map(move |i| a[i * cols + j]))
+            .collect();
+        let square = |a: &[f32]| a.iter().map(|a| a * a).sum::<f32>();
+        let near = NEAR * square(&a) / cols as f32;
+        // Without an update, or with an `a` of zeros, there is nothing to keep.
+        let over = match near == 0.0 {
+            true => vec![0.0; cols],
+            false => (a.chunks(rank)).map(|a| 1.0 / (square(a) + near)).collect(),
+        };
+        Rounding {
+            kind,
+            rank,
+            a,
+            over,
+        }
+    }
+
+    /// The blocks of the matrix `x`, which is `base` without what LoRA
+    /// learned.
+    fn matrix(&self, x: &[f32], base: &[f32]) -> Vec<u8> {
+        let cols = self.over.len();
+        let row = self.kind.bytes(cols);
+        let mut out = vec![0; x.len() / cols * row];
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let rows = (x.len() / cols).div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            let parts = x.chunks(rows * cols).zip(base.chunks(rows * cols));
+            for ((x, base), out) in parts.zip(out.chunks_mut(rows * row)) {
+                s.spawn(move || {
+                    let rows = x.chunks(cols).zip(base.chunks(cols));
+                    for ((x, base), out) in rows.zip(out.chunks_mut(row)) {
+                        self.row(x, base, out);
+                    }
+                });
+            }
+        });
+        out
+    }
+
+    fn row(&self, x: &[f32], base: &[f32], out: &mut [u8]) {
+        let half = if self.kind == Stored::Q4_0 { 8.0 } else { 16.0 };
+        let mut errors = vec![0f32; self.rank];
+        let blocks = x.chunks(QBLOCK).zip(base.chunks(QBLOCK));
+        for (k, ((x, base), out)) in blocks
+            .zip(out.chunks_mut(self.kind.bytes(QBLOCK)))
+            .enumerate()
+        {
+            let scale = block_scale(x, base, half);
+            let mut codes = [0u8; QBLOCK];
+            for (i, (&x, code)) in x.iter().zip(&mut codes).enumerate() {
+                let j = k * QBLOCK + i;
+                let a = &self.a[j * self.rank..][..self.rank];
+                let sum: f32 = a.iter().zip(&errors).map(|(a, e)| a * e).sum();
+                let want = x - sum * self.over[j];
+                let q = if scale == 0.0 { 0.0 } else { want / scale };
+                let q = (q + 0.5).floor().clamp(-half, half - 1.0);
+                *code = (q + half) as u8;
+                let error = q * scale - x;
+                errors.iter_mut().zip(a).for_each(|(e, a)| *e += error * a);
+            }
+            // As ggml packs them: the scale, for Q5_0 the high bits of the
+            // codes, then byte `i` with the low bits of code `i` and above
+            // them those of code `i + 16`.
+            let (head, low) = out.split_at_mut(out.len() - QBLOCK / 2);
+            head[..2].copy_from_slice(&to_f16(scale).to_le_bytes());
+            if self.kind == Stored::Q5_0 {
+                let high = (codes.iter().enumerate())
+                    .fold(0u32, |bits, (i, &c)| bits | u32::from(c >> 4) << i);
+                head[2..].copy_from_slice(&high.to_le_bytes());
+            }
+            for (i, low) in low.iter_mut().enumerate() {
+                *low = codes[i] & 15 | (codes[i + QBLOCK / 2] & 15) << 4;
+            }
+        }
+    }
+}
+
+/// The scale of a block with codes from `-half` to `half - 1` that holds `x`,
+/// which is `base` without what LoRA learned. It is the one that holds `base`
+/// if that lies on the grid of a q4 block and `x` is not out of its range.
+fn block_scale(x: &[f32], base: &[f32], half: f32) -> f32 {
+    // The value of largest magnitude gets the code `-half`, as in ggml and in
+    // frugl's q4.
+    let own = |x: &[f32]| {
+        let top = x
+            .iter()
+            .fold(0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
+        f16_to_f32(to_f16(top / -half))
+    };
+    let scale = own(base);
+    let on_grid = |b: &f32| (b / scale) % (half / 8.0) == 0.0;
+    let in_range = |x: &f32| (-half - 1.0..=half).contains(&(x / scale));
+    match scale != 0.0 && base.iter().all(on_grid) && x.iter().all(in_range) {
+        true => scale,
+        false => own(x),
+    }
 }
 
 /// The alignment of the data in a GGUF file without `general.alignment`.
 const ALIGN: usize = 32;
 
-/// Writes a GGUF file of version 3 with `meta` and `tensors` to `w`.
-fn write(w: &mut impl Write, meta: &[(String, Value)], tensors: &[Tensor]) -> io::Result<()> {
+/// Writes a GGUF file of version 3 with `meta` and `tensors` to `w`. Returns
+/// where the data of each tensor starts.
+fn write(w: &mut impl Write, meta: &[(String, Value)], tensors: &[Tensor]) -> io::Result<Vec<u64>> {
     let mut head = b"GGUF".to_vec();
     head.extend(3u32.to_le_bytes());
     head.extend((tensors.len() as u64).to_le_bytes());
@@ -759,33 +1082,27 @@ fn write(w: &mut impl Write, meta: &[(String, Value)], tensors: &[Tensor]) -> io
         }
     }
     let mut offset = 0;
+    let mut starts = Vec::with_capacity(tensors.len());
     for t in tensors {
         string(&mut head, &t.name);
         head.extend((t.shape.len() as u32).to_le_bytes());
         for &n in t.shape.iter().rev() {
             head.extend((n as u64).to_le_bytes());
         }
-        // ggml's types: 0 is f32 and 1 is f16.
-        head.extend(u32::from(t.f16).to_le_bytes());
+        head.extend((t.kind as u32).to_le_bytes());
         head.extend((offset as u64).to_le_bytes());
+        starts.push(offset as u64);
         offset += padded(size(t));
     }
     head.resize(padded(head.len()), 0);
+    starts.iter_mut().for_each(|s| *s += head.len() as u64);
     w.write_all(&head)?;
     for t in tensors {
-        let values = (t.values)();
-        debug_assert_eq!(values.len(), t.shape.iter().product::<usize>());
-        let mut bytes = Vec::with_capacity(padded(size(t)));
-        match t.f16 {
-            true => values
-                .iter()
-                .for_each(|&x| bytes.extend(to_f16(x).to_le_bytes())),
-            false => values.iter().for_each(|x| bytes.extend(x.to_le_bytes())),
-        }
+        let mut bytes = t.data();
         bytes.resize(padded(bytes.len()), 0);
         w.write_all(&bytes)?;
     }
-    Ok(())
+    Ok(starts)
 }
 
 /// Appends the string `s` as GGUF writes it.
@@ -796,7 +1113,7 @@ fn string(out: &mut Vec<u8>, s: &str) {
 
 /// The bytes of the data of `t`.
 fn size(t: &Tensor) -> usize {
-    t.shape.iter().product::<usize>() * if t.f16 { 2 } else { 4 }
+    t.kind.bytes(t.shape.iter().product())
 }
 
 /// `n` rounded up to a multiple of [`ALIGN`].
@@ -807,7 +1124,6 @@ fn padded(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::safetensors::f16_to_f32;
 
     /// A GGUF file read back: its metadata, and for each tensor its name,
     /// axes, type and data.
@@ -890,7 +1206,9 @@ mod tests {
         let (mut tensors, mut end) = (Vec::new(), start);
         for (name, dims, kind, offset) in infos {
             assert_eq!(offset % 32, 0, "{name}");
-            let size = dims.iter().product::<u64>() as usize * if kind == 1 { 2 } else { 4 };
+            let kinds = [Stored::F32, Stored::F16, Stored::Q4_0, Stored::Q5_0];
+            let stored = kinds.into_iter().find(|k| *k as u32 == kind).unwrap();
+            let size = stored.bytes(dims.iter().product::<u64>() as usize);
             let from = start + offset as usize;
             assert!(from >= end, "{name} overlaps the tensor before it");
             end = from + size;
@@ -930,13 +1248,19 @@ mod tests {
             Tensor {
                 name: "m".into(),
                 shape: vec![2, 3],
-                f16: true,
+                from: String::new(),
+                heads: None,
+                kind: Stored::F16,
+                small: None,
                 values: Box::new(|| Cow::Owned(vec![1.0, -2.0, 0.5, 0.25, 65504.0, 0.0])),
             },
             Tensor {
                 name: "v".into(),
                 shape: vec![5],
-                f16: false,
+                from: String::new(),
+                heads: None,
+                kind: Stored::F32,
+                small: None,
                 values: Box::new(|| Cow::Owned(vec![0.1, 0.2, 0.3, 0.4, 1e10])),
             },
         ];
@@ -999,6 +1323,156 @@ mod tests {
         }
         assert!(fits_f16(&[65504.0, -65519.0, f32::INFINITY]));
         assert!(!fits_f16(&[1.0, -65520.0]));
+    }
+
+    /// Bytes that ggml's `ggml_quantize_chunk` gives for the same values.
+    #[test]
+    fn blocks_are_those_of_ggml() {
+        let x: Vec<f32> = (0..32)
+            .map(|i| ((i * 37 % 64) as f32 - 31.5) / 16.0)
+            .collect();
+        let bytes = |kind| Rounding::new(kind, &[], 32).matrix(&x, &x);
+        assert_eq!(
+            bytes(Stored::Q4_0),
+            [
+                224, 51, 64, 217, 115, 252, 149, 46, 200, 81, 234, 115, 29, 166, 63, 200, 98, 251
+            ]
+        );
+        assert_eq!(
+            bytes(Stored::Q5_0),
+            [
+                224, 47, 42, 181, 90, 169, 128, 179, 213, 248, 42, 93, 127, 162, 196, 247, 25, 76,
+                110, 145, 179, 230
+            ]
+        );
+    }
+
+    /// Weights of 16 rows of 512 values on the grid of q4, the `a` of an
+    /// update of rank 4 and the weights with an update of `size` of a step.
+    fn learned(size: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut rng = crate::data::Rng(3);
+        let mut draw = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| (rng.uniform() + rng.uniform() - 1.0) as f32)
+                .collect()
+        };
+        let base = round_values(DType::Q4, draw(16 * 512));
+        let (a, b) = (draw(4 * 512), draw(16 * 4));
+        let mut x = base.clone();
+        // A step of these blocks is about 0.1.
+        crate::lora::merge(&mut x, &a, &b, 512, f64::from(size) * 0.1 / 0.33);
+        (base, a, x)
+    }
+
+    /// How far `y` is from `x` in what LoRA reads through `a`, next to how
+    /// far `base` is from it.
+    fn lost(x: &[f32], y: &[f32], base: &[f32], a: &[f32]) -> f32 {
+        let read = |y: &[f32]| {
+            let rows = x.chunks(512).zip(y.chunks(512));
+            let sums = rows.flat_map(|(x, y)| {
+                a.chunks(512).map(move |a| {
+                    let terms = x.iter().zip(y).zip(a);
+                    terms.map(|((x, y), a)| (x - y) * a).sum::<f32>()
+                })
+            });
+            sums.map(|s| s * s).sum::<f32>().sqrt()
+        };
+        read(y) / read(base)
+    }
+
+    /// The nearest codes undo a small update of q4 weights. Those that
+    /// [`Rounding`] picks keep it.
+    #[test]
+    fn rounding_keeps_what_lora_learned() {
+        let (base, a, x) = learned(0.05);
+        for kind in [Stored::Q4_0, Stored::Q5_0] {
+            let near = Rounding::new(kind, &[], 512).matrix(&x, &base);
+            let near = lost(&x, &block_values(kind, &near), &base, &a);
+            assert!(near > 0.8, "{kind:?} {near}");
+        }
+        let kind = Stored::Q5_0;
+        let y = block_values(kind, &Rounding::new(kind, &a, 512).matrix(&x, &base));
+        let kept = lost(&x, &y, &base, &a);
+        assert!(kept < 0.25, "{kept}");
+        // An `a` of zeros reads nothing, so the nearest codes are right.
+        let zero = Rounding::new(kind, &vec![0.0; a.len()], 512).matrix(&x, &base);
+        assert_eq!(zero, Rounding::new(kind, &[], 512).matrix(&x, &base));
+        // Most values are those of the frozen weights, bit for bit.
+        let same = y.iter().zip(&base).filter(|(y, b)| y == b).count();
+        assert!(same > y.len() / 2, "{same} of {}", y.len());
+    }
+
+    /// An update too large for the range of a frozen block, or one of a block
+    /// of zeros, gets a scale of its own.
+    #[test]
+    fn a_large_update_gets_its_own_scale() {
+        let mut base = vec![0.0; 64];
+        base[32] = -0.8;
+        let x: Vec<f32> = (0..64).map(|i| (i % 32) as f32 - 15.0).collect();
+        let kind = Stored::Q5_0;
+        let y = block_values(kind, &Rounding::new(kind, &[], 64).matrix(&x, &base));
+        let off = x.iter().zip(&y).map(|(x, y)| (x - y).abs());
+        assert!(off.fold(0.0, f32::max) <= 1.0, "{y:?}");
+        // On the grid of q4 with an update that leaves its range.
+        let base: Vec<f32> = (0..32).map(|i| (i % 16) as f32 - 8.0).collect();
+        let x: Vec<f32> = base.iter().map(|b| b * 3.0).collect();
+        let y = block_values(kind, &Rounding::new(kind, &[], 32).matrix(&x, &base));
+        let off = x.iter().zip(&y).map(|(x, y)| (x - y).abs());
+        assert!(off.fold(0.0, f32::max) <= 1.5, "{y:?}");
+        let zeros = Rounding::new(kind, &[], 64).matrix(&[0.0; 64], &[0.0; 64]);
+        assert_eq!(block_values(kind, &zeros), [0.0; 64]);
+    }
+
+    /// Matrices without an update that q4 blocks hold are Q4_0, others are
+    /// Q5_0, and those whose rows are no whole blocks stay f16. The rows of a
+    /// Llama's queries are reordered in the frozen weights too.
+    #[test]
+    fn writes_a_small_file() {
+        let config = LLAMA
+            .replace("\"hidden_size\": 8", "\"hidden_size\": 32")
+            .replace("\"vocab_size\": 8", "\"vocab_size\": 7");
+        let dir = model_dir("small", &config);
+        let mut base = hf_model([7, 32, 6, 32, 16, 16], false, true);
+        for t in base.iter_mut().filter(|t| t.1.len() == 2 && t.1[1] == 32) {
+            let values = t.2.iter().map(|x| (x * 0.7).sin()).collect();
+            t.2 = round_values(DType::Q4, values);
+        }
+        let q = "model.layers.0.self_attn.q_proj.weight";
+        let reads = vec![(q.to_string(), vec![1, 32], vec![1.0; 32])];
+        let mut list = base.clone();
+        list[2].2.iter_mut().for_each(|x| *x += 0.01);
+        list[4].2.iter_mut().for_each(|x| *x *= x.abs());
+        base[4] = list[4].clone();
+        let path = dir.join("model.gguf");
+        let small = Small {
+            base: hf_tensors(&base),
+            reads: hf_tensors(&reads),
+        };
+        let held = write_gguf(&path, &dir, &hf_tensors(&list), Some(&small)).unwrap();
+        let f = parse(&std::fs::read(&path).unwrap());
+        assert_eq!(f.get("general.file_type"), &Value::U32(8));
+        let version = f.get("general.quantization_version");
+        assert_eq!(version, &Value::U32(2));
+        let embd = f.tensor("token_embd.weight");
+        assert_eq!(embd.2, 2);
+        assert_eq!(block_values(Stored::Q4_0, &embd.3), base[0].2);
+        assert_eq!(f.tensor("blk.0.ffn_down.weight").2, 1);
+        // Off the grid of q4 and without an update.
+        assert_eq!(f.tensor("blk.0.attn_v.weight").2, 6);
+        assert_eq!(f.tensor("blk.0.attn_norm.weight").2, 0);
+        let q = f.tensor("blk.0.attn_q.weight");
+        assert_eq!(q.2, 6);
+        let want = rope_rows(&list[2].2, 2, 32);
+        let y = block_values(Stored::Q5_0, &q.3);
+        let off = y.iter().zip(&want).map(|(y, x)| (y - x).abs());
+        // About a step of these blocks. Other rows are up to 2 away.
+        let off = off.fold(0.0, f32::max);
+        assert!(off < 0.07, "{off}");
+        // Read back, the rows are where they were.
+        let mut file = std::fs::File::open(&path).unwrap();
+        let held = held.iter().find(|b| b.name == reads[0].0).unwrap();
+        assert_eq!(rope_rows(&held.read(&mut file).unwrap(), 2, 32), y);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1120,7 +1594,7 @@ mod tests {
         let dir = model_dir("llama", LLAMA);
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         let u32_ = |key: &str| match f.get(key) {
             Value::U32(n) => *n,
@@ -1236,7 +1710,7 @@ mod tests {
         let dir = model_dir("qwen3", config);
         let list = hf_model([7, 8, 6, 16, 8, 8], true, false);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen3".into()));
         assert_eq!(f.get("qwen3.attention.key_length"), &Value::U32(8));
@@ -1268,7 +1742,7 @@ mod tests {
             list.push((name, vec![8], vec![0.5; 8]));
         }
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("gemma3".into()));
         assert_eq!(f.get("gemma3.attention.sliding_window"), &Value::U32(16));
@@ -1376,7 +1850,7 @@ mod tests {
         let mut list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
         assert_eq!(
-            write_gguf(&path, &dir, &hf_tensors(&list)).unwrap_err(),
+            write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap_err(),
             "the model has no tensor `model.layers.0.self_attn.q_proj.bias`"
         );
         for (name, n) in [("q", 8), ("k", 4), ("v", 4)] {
@@ -1384,7 +1858,7 @@ mod tests {
             let name = format!("model.layers.0.self_attn.{name}_proj.bias");
             list.push((name, vec![n], bias));
         }
-        write_gguf(&path, &dir, &hf_tensors(&list)).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen2".into()));
         assert_eq!(f.get("qwen2.block_count"), &Value::U32(1));
@@ -1401,7 +1875,7 @@ mod tests {
     fn other_models_and_tensors_are_refused() {
         let error = |name: &str, config: &str, list: &[(String, Vec<usize>, Vec<f32>)]| {
             let dir = model_dir(name, config);
-            let e = write_gguf(&dir.join("model.gguf"), &dir, &hf_tensors(list)).unwrap_err();
+            let e = write_gguf(&dir.join("model.gguf"), &dir, &hf_tensors(list), None).unwrap_err();
             assert!(!dir.join("model.gguf").exists());
             e
         };
