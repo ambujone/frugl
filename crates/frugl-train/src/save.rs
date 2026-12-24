@@ -100,7 +100,9 @@ fn on_disk(path: &Path) {
     let path = &followed(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
     for p in [path, dir.unwrap_or(Path::new("."))] {
-        let _ = File::open(p).and_then(|f| f.sync_all());
+        // Windows does this only for a file that is open for writing.
+        let file = File::options().read(true).write(cfg!(windows)).open(p);
+        let _ = file.and_then(|f| f.sync_all());
     }
 }
 
