@@ -7736,6 +7736,7 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
     let gated = api.replacen('{', r#"{"gated": "manual", "#, 1);
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
     let others = others(&read("config.json"), &read("tokenizer_config.json"));
+    let tokenizer = read("tokenizer.json");
     std::thread::spawn(move || {
         let mut cut = true;
         for stream in listener.incoming() {
@@ -7781,6 +7782,7 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 match path.strip_prefix(&file)? {
                     "config.json" => Some(o.3.clone()),
                     "tokenizer_config.json" => Some(o.4.clone()),
+                    "tokenizer.json" => Some(tokenizer.clone()),
                     _ => None,
                 }
             });
@@ -8061,6 +8063,7 @@ fn a_hugging_face_id_downloads_the_model() {
         )),
         "{err}"
     );
+    assert!(err.contains("\nThe weights are "), "{err}");
     assert!(err.contains("  model.safetensors stopped: "), "{err}");
     assert!(err.contains(". Resuming\n"), "{err}");
     assert!(err.contains(", resuming at "), "{err}");
@@ -8255,6 +8258,18 @@ fn a_hugging_face_id_downloads_the_model() {
         "{err}"
     );
     assert!(!err.contains("hf_secret"));
+    // chat says so of a model that is larger than all the memory and
+    // goes on.
+    let (_, _, err) = run(&["chat", "owner/huge", "--backend", "interp"], &url, None);
+    assert!(err.contains("note: the model does not fit in "), "{err}");
+    assert!(err.contains(", all the memory there is: "), "{err}");
+    assert!(err.contains("Ctrl-C stops the download\n"), "{err}");
+    let weights = "/owner/huge/resolve/";
+    let asked = log.lock().unwrap().clone();
+    assert!(
+        (asked.iter()).any(|r| r.contains(weights) && r.contains("model.safetensors")),
+        "{asked:?}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

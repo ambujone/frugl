@@ -596,6 +596,15 @@ impl Budget {
         }
     }
 
+    /// All the memory that there is, for a command that takes no budget.
+    pub fn whole(self) -> Budget {
+        Budget {
+            limit: self.limit.map(|_| self.most),
+            whence: ", all the memory there is".into(),
+            most: 0,
+        }
+    }
+
     /// The memory for a model on a CUDA GPU with `free` bytes free: all
     /// but a tenth, or all but [`CUDA_SPARE`] if that is less. The rest is
     /// for cuBLAS, the code of the kernels and the slices of weights that a

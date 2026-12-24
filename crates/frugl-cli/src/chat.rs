@@ -1,10 +1,12 @@
 //! `frugl chat` and the search for the model that it and `frugl serve` talk with.
 
+use crate::fit::Budget;
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, num, parse_image_tokens};
 use crate::sample::{open_params, with_logits};
-use crate::{file_error, first_lines, hub, partner, pictures};
+use crate::{file_error, first_lines, hub, partner, pictures, serve};
 use frugl_front::Module;
+use frugl_train::Device;
 use std::path::Path;
 
 /// The temperature of `frugl chat`. Small instruct models write better
@@ -52,15 +54,29 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );
     }
+    o.pick_backend(false);
     let adapter = frugl_train::Adapter::find(Path::new(path))?;
     let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
-        // Refuses an adapter before the weights of its model download.
-        hub::local_checked(model, need, |dir| match o.lora {
-            Some(_) => ChatModel::find("chat", dir, o, context, 0, false)?.takes_adapter(o),
-            None => Ok(()),
+        // Before the weights download, refuses an adapter or a model that frugl
+        // cannot run and says if the model is larger than the memory.
+        hub::local_checked(model, need, |dir| {
+            let longest = serve::longest_context(dir)?.unwrap_or(usize::MAX);
+            let context = context.unwrap_or(CHAT_CONTEXT.min(longest));
+            let fit = |b: &Budget| serve::fit_serving(dir, o, Some(context), b, 0, 1, false);
+            fit(&Budget::given(None))?.0.takes_adapter(o)?;
+            if let Err(e) = fit(&serve::serve_budget(o.device()).whole()) {
+                // A GPU does not run a plan that is larger than its memory.
+                let how = match o.device() {
+                    Device::Cpu => "",
+                    _ => " with --backend c",
+                };
+                eprintln!(
+                    "note: {e}\n  It can run slowly from the disk{how}. Ctrl-C stops the download"
+                );
+            }
+            Ok(())
         })
     })?;
-    o.pick_backend(false);
     let shows = !images.is_empty();
     if shows && Path::new(path).is_dir() {
         context = context.or(Some(4 * image_tokens));
