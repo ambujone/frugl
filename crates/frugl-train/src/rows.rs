@@ -14,9 +14,7 @@
 //! be at different positions. Attention over the caches stops at the last
 //! position of all rows, the input [`LAST`] that the caller sets.
 
-use frugl_ir::{
-    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
-};
+use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ReduceOp, TensorType};
 
 /// The input of a graph on rows that the caller sets to the last position
 /// of all rows, the max of `pos`, if the graph masks attention over a
@@ -24,14 +22,13 @@ use frugl_ir::{
 /// where cuBLAS needs it, and at one computed on the GPU only in a GEMV.
 pub const LAST: &str = "last";
 
-/// `g` on `r` rows at once (see the module docs). Fails for a graph that
-/// updates a param or has an op that cannot run on rows.
+/// `g` on `r` rows at once (see the module docs). Fails for a graph with
+/// an op that cannot run on rows.
 pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
     let mut b = Rows {
         r,
         out: Graph {
             params: g.params.clone(),
-            scalars: g.scalars.clone(),
             ..Graph::default()
         },
         vals: Vec::with_capacity(g.nodes.len()),
@@ -41,11 +38,8 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
         b.out.add_input(&i.name, b.wide(&i.ty));
     }
     for s in &g.states {
-        let init = match &s.init {
-            frugl_ir::Init::Values(v) => frugl_ir::Init::Values(v.repeat(r)),
-            init => init.clone(),
-        };
-        b.out.add_state(&s.name, b.wide(&s.ty), init, s.param);
+        b.out
+            .add_state(&s.name, b.wide(&s.ty), s.init.clone(), s.param);
     }
     // The positions of masks of attention over a cache.
     let masked: Vec<NodeId> = (g.nodes.iter())
@@ -64,9 +58,6 @@ pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
         b.out.add_output(&o.name, v);
     }
     for u in &g.updates {
-        let Persistent::State(_) = u.target else {
-            return Err("the graph updates a param".into());
-        };
         let v = b.lift(u.value, &Origin::default())?;
         b.out.add_update(u.target, v);
     }

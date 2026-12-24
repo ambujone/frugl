@@ -1002,10 +1002,7 @@ impl Build<'_> {
         let stored = restrict(self.g.ty(n), sel, self.width).with_dtype(self.cache);
         let s = self.state("kv", Held::Cache((n, sel.to_vec())), stored)?;
         let mut row = sel.to_vec();
-        row[k] = match self.mode {
-            Mode::Step => Sel::Pos,
-            Mode::Prefill(_) => Sel::Chunk,
-        };
+        row[k] = self.new_rows();
         let row = self.emit(n, row)?;
         let ity = self.out.ty(row).with_dtype(DType::I32);
         let at = match self.mode {
