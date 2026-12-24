@@ -8500,8 +8500,10 @@ fn new_job_labels_trains_and_answers() {
         command_of(&said, "serve"),
         command_of(&said, "score").replace(" score ", " serve ")
     );
+    // Windows joins paths with a backslash.
     assert!(
-        said.contains(" Send the text of 'my job/system.txt' as the "),
+        said.replace('\\', "/")
+            .contains(" Send the text of 'my job/system.txt' as the "),
         "{said}"
     );
     let job = dir.join("my job");
@@ -8512,7 +8514,8 @@ fn new_job_labels_trains_and_answers() {
         .unwrap();
     let err = String::from_utf8(train.stderr).unwrap();
     assert!(
-        err.ends_with(" Such as:\n  --tokenizer 'my job/tokenizer.json'\n"),
+        err.replace('\\', "/")
+            .ends_with(" Such as:\n  --tokenizer 'my job/tokenizer.json'\n"),
         "{err}"
     );
     let (train, val) = (
@@ -8803,7 +8806,8 @@ fn new_job_fields_and_answers_write_the_rows() {
             .current_dir(&dir)
             .output()
             .unwrap();
-        let err = String::from_utf8(out.stderr).unwrap();
+        // A path is in quotes on Windows, where it can have a backslash.
+        let err = (String::from_utf8(out.stderr).unwrap()).replace("'./-lead'", "./-lead");
         assert!(err.contains(want), "{err}");
     }
 
@@ -8824,7 +8828,8 @@ fn new_job_fields_and_answers_write_the_rows() {
         "{ask}"
     );
     assert!(
-        said.contains(" go on later, save to lines/learned.ck instead"),
+        (said.replace('\\', "/").replace('\'', ""))
+            .contains(" go on later, save to lines/learned.ck instead"),
         "{said}"
     );
 
