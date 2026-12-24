@@ -364,6 +364,16 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
     let (cut, some) = lengths(Some(best.total_bytes()));
     assert!(cut.pieces.is_some() && cut.outside < whole.outside);
     assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
+    // Room in the arena is no room outside it.
+    let mut wide = cut.clone();
+    wide.plan.layout.transient_bytes = whole.plan.layout.transient_bytes;
+    let within = |fit: &frugl_plan::Fit| {
+        let mut t = Trainer::from_texts(&m, &[&rows, &rows]).unwrap();
+        t.add_short_steps(&m, fit, u64::MAX).unwrap()
+    };
+    assert_eq!(within(&wide), [256]);
+    wide.outside = whole.outside;
+    assert_eq!(within(&wide), [128, 256]);
     // Whole logits in a step for short rows are faster than pieces, so a
     // budget that has room for them outside the arena keeps it for them.
     let room = best.total_bytes() - best.outside + whole.outside;
