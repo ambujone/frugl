@@ -1148,6 +1148,48 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
     assert!(few > 0, "{weights:?}: every weight waits at each budget");
 }
 
+/// The caches of a text can need more than a step with weights in host
+/// memory. More of them wait then, so that both fit. In a budget that has no
+/// room for the text it is known before the run.
+#[test]
+fn weights_wait_to_make_room_for_text() {
+    let deep = |layers: &str| {
+        let long = [
+            ("const T = 16;", "const T = 64;"),
+            ("const maxT = 16;", "const maxT = 64;"),
+            ("const L = 2; ", layers),
+        ];
+        lora(&[&LARGE[..], &long].concat(), Weights::Bf16)
+    };
+    let needs = |t: &Trainer, f: &frugl_plan::Fit| {
+        t.text_bytes(f, Target::Cuda).unwrap().unwrap() + f.outside
+    };
+    let hosted = |f: &frugl_plan::Fit| f.hosted.as_ref().unwrap().bytes;
+    let new = || deep("const L = 12; ");
+    let least = smallest(&mut new(), Target::Cuda);
+    let most = new().fit_for(None, Target::Cuda).unwrap().total_bytes();
+    let budget = least + (most - least) / 6;
+    let (mut silent, mut t) = (new(), new());
+    silent.write_no_text();
+    let step = silent.fit_for(Some(budget), Target::Cuda).unwrap();
+    assert!(needs(&new(), &step) > budget, "the text fits anyway");
+    let both = t.fit_for(Some(budget), Target::Cuda).unwrap();
+    let text = needs(&t, &both);
+    assert!(text <= budget && hosted(&both) > hosted(&step));
+    if have_cc() {
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        let gpu = (c.arena_bytes - c.host_bytes) as u64;
+        // The arena has a header and starts each part at a multiple of 64.
+        assert!(gpu <= text - both.outside + 3 * 64, "{gpu} {text}");
+    }
+
+    let new = || deep("const L = 24; ");
+    let least = smallest(&mut new(), Target::Cuda);
+    let mut t = new();
+    let fit = t.fit_for(Some(least), Target::Cuda).unwrap();
+    assert!(needs(&t, &fit) > least);
+}
+
 #[test]
 fn bf16_weights_in_host_memory_give_the_same_bits() {
     same_bits_with_host_memory(Weights::Bf16, &[]);

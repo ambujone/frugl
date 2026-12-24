@@ -1177,17 +1177,46 @@ impl Trainer {
             }
             false => None,
         };
-        match roomy {
-            Some(fit) => Ok(fit),
-            None => planner(0).fit(budget, self.allow),
+        let fit = match roomy {
+            Some(fit) => return Ok(fit),
+            None => planner(0).fit(budget, self.allow)?,
+        };
+        let Some(budget) = budget.filter(|_| fit.hosted.is_some()) else {
+            return Ok(fit);
+        };
+        // Writing text may need more than a step with weights in host memory.
+        // A few more of them wait if that makes room for it.
+        let mut more = fit.clone();
+        for _ in 0..4 {
+            let text = self.text_bytes(&more, Target::Cuda);
+            let text = text.map_err(frugl_plan::FitError::Schedule)?.unwrap_or(0);
+            let over = text.saturating_add(more.outside).saturating_sub(budget);
+            if over == 0 {
+                return Ok(more);
+            }
+            let room = more.total_bytes().saturating_sub(over);
+            match planner(0).fit_as_allowed(Some(room), self.allow) {
+                Ok(next) => more = next,
+                Err(_) => break,
+            }
         }
+        Ok(fit)
     }
 
-    /// The bytes of a run that also writes text, if it needs whole logits for
-    /// that and the step that `fit` planned has them in pieces: a model
-    /// without a [`Kv`] writes text with the graph that evaluates.
+    /// The bytes of a run that also writes text, if that may take more than
+    /// the step that `fit` planned: a model without a [`Kv`] writes text with
+    /// the graph that evaluates, whose logits are whole where the step has
+    /// them in pieces. One with a [`Kv`] may take more than a step whose
+    /// weights wait in host memory.
     pub fn text_bytes(&self, fit: &frugl_plan::Fit, target: Target) -> Result<Option<u64>, String> {
-        if fit.pieces.is_none() || self.kv.is_ok() || self.no_text {
+        if self.no_text {
+            return Ok(None);
+        }
+        if let Ok(kv) = &self.kv {
+            let hosted = fit.hosted.is_some();
+            return hosted.then(|| self.kv_bytes(kv, fit, target)).transpose();
+        }
+        if fit.pieces.is_none() {
             return Ok(None);
         }
         let (.., plan) = frugl_plan::prepare_waiting(&self.fwd, target, &waiting(fit))
