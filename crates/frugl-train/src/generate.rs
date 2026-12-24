@@ -1326,3 +1326,271 @@ mod tests {
         }
     }
 }
+/// Random turns of conversations that branch from one another, with a
+/// model that can fail.
+#[cfg(test)]
+mod turns {
+    use super::*;
+
+    /// A model with a KV cache as `Held` of the tests above: its logits
+    /// depend on every token that the cache holds up to the last one. It can
+    /// fail once, and then leaves other tokens in the cache.
+    #[derive(Default)]
+    struct Flaky {
+        cache: Vec<u32>,
+        parked: Vec<Option<Vec<u32>>>,
+        fail_in: Option<usize>,
+        copies: usize,
+        fetches: usize,
+        /// The most bytes that the copies took at once.
+        peak: usize,
+        read: usize,
+    }
+
+    impl crate::Predict for Flaky {
+        fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+            let (tokens, from) = match &feed {
+                Feed::Next(k, pos) => (std::slice::from_ref(k), *pos),
+                Feed::Window(w, from) => (&w[*from..], *from),
+            };
+            self.cache
+                .resize(self.cache.len().max(from + tokens.len()), 0);
+            if let Some(n) = self.fail_in {
+                if n == 0 {
+                    self.fail_in = None;
+                    self.cache[from..from + tokens.len()].fill(12345);
+                    return Err("flaky".into());
+                }
+                self.fail_in = Some(n - 1);
+            }
+            self.cache[from..from + tokens.len()].copy_from_slice(tokens);
+            self.read += tokens.len();
+            let state = self.cache[..from + tokens.len()]
+                .iter()
+                .fold(0, |s, &k| (s * 31 + u64::from(k) + 1) % 1_000_003);
+            let mut row = vec![0.0; 100];
+            row[state as usize % 100] = 1.0;
+            row[(state / 100) as usize % 100] += 0.5;
+            Ok(row)
+        }
+
+        fn parks(&self) -> usize {
+            4
+        }
+
+        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+            self.parked.resize(self.parked.len().max(slot + 1), None);
+            let copy = self.parked[slot].get_or_insert_default();
+            copy.truncate(from);
+            assert_eq!(copy.len(), from, "slot {slot} holds too few positions");
+            copy.extend(&self.cache[from..n]);
+            self.copies += 1;
+            let held = self.parked.iter().flatten().map(|c| 4 * c.len()).sum();
+            self.peak = self.peak.max(held);
+            Ok(())
+        }
+
+        fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
+            let copy = self.parked[slot].as_ref().ok_or("an empty slot")?;
+            self.cache[..n].copy_from_slice(&copy[..n]);
+            self.fetches += 1;
+            Ok(())
+        }
+
+        fn free(&mut self, slot: usize) {
+            self.parked[slot] = None;
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    struct Ask {
+        prompt: Vec<u32>,
+        draw: Draw,
+        stops: Vec<u32>,
+        seed: u64,
+        /// `on_token` returns false at this token of the reply, from 1.
+        quit: usize,
+    }
+
+    type Got = Result<(End, Vec<u32>, Vec<u64>), String>;
+
+    fn ask(ctx: &mut Context, m: &mut Flaky, a: &Ask, turn: bool) -> Got {
+        if turn {
+            ctx.turn(m, &a.prompt, Vec::new())?;
+        } else {
+            ctx.reuse(&a.prompt);
+        }
+        let mut bits = Vec::new();
+        let mut n = 0;
+        let (end, _) = ctx.generate(
+            m,
+            true,
+            &a.draw,
+            &a.stops,
+            &mut Rng(a.seed),
+            &mut |_, row| {
+                if let Some(r) = row {
+                    bits.extend(r.iter().map(|v| v.to_bits()));
+                }
+                n += 1;
+                n != a.quit
+            },
+        )?;
+        assert_eq!(ctx.tokens()[..a.prompt.len()], a.prompt[..]);
+        Ok((end, ctx.tokens()[a.prompt.len()..].to_vec(), bits))
+    }
+
+    /// Runs `a` as the next turn and checks it against a new model, and the
+    /// copies against the room.
+    fn check(ctx: &mut Context, m: &mut Flaky, a: &Ask, log: &str) -> Got {
+        let failing = m.fail_in.is_some();
+        let got = ask(ctx, m, a, true);
+        let held: usize = m.parked.iter().flatten().map(|c| 4 * c.len()).sum();
+        assert!(
+            held <= ctx.room,
+            "{held} bytes in a room of {}\n{log}",
+            ctx.room
+        );
+        let live = m.parked.iter().flatten().count();
+        assert_eq!(live, ctx.parked.len(), "copies that leak\n{log}");
+        let sum: usize = ctx.parked.iter().map(|p| 4 * p.tokens.len()).sum();
+        assert_eq!(sum, held, "{log}");
+        assert!(m.peak <= ctx.room, "a peak of {} bytes\n{log}", m.peak);
+        if failing && m.fail_in.is_none() {
+            assert_eq!(got, Err("flaky".into()), "{log}");
+            return got;
+        }
+        m.fail_in = None;
+        let mut alone = Context::new(ctx.t, ctx.chunk, 100, Device::Cpu);
+        let want = ask(&mut alone, &mut Flaky::default(), a, false);
+        assert_eq!(got, want, "room {} t {}\n{log}", ctx.room, ctx.t);
+        got
+    }
+
+    fn random(seed: u64, contexts: usize, turns: usize) -> (usize, usize, usize) {
+        let mut rng = Rng(seed);
+        let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+        let (mut copies, mut fetches, mut rounds) = (0, 0, 0);
+        for _ in 0..contexts {
+            let t = [100, 200, 300, 1000][below(4)];
+            let chunk = [8, 64, 256][below(3)];
+            let room = [0, 1, 3, 255, 256, 260, 400, 700, 1000, 3000, 1 << 20][below(11)];
+            let alphabet = [2, 5, 90][below(3)];
+            let mut ctx = Context::new(t, chunk, 100, Device::Cpu).with_room(room);
+            let mut m = Flaky::default();
+            let mut log = String::new();
+            // Each conversation: its last prompt and that with its reply.
+            let mut talks: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+            for _ in 0..turns {
+                let tokens = |below: &mut dyn FnMut(usize) -> usize, n: usize| {
+                    (0..n).map(|_| below(alphabet) as u32).collect::<Vec<u32>>()
+                };
+                let few_or_many = |below: &mut dyn FnMut(usize) -> usize| match below(3) {
+                    0 => 1 + below(5),
+                    1 => 60 + below(10),
+                    _ => 65 + below(120),
+                };
+                let k = below(talks.len().max(1));
+                let op = if talks.is_empty() { 9 } else { below(10) };
+                let mut new = false;
+                let prompt = match op {
+                    // Goes on.
+                    0..=2 => {
+                        let n = few_or_many(&mut below);
+                        [&talks[k].1[..], &tokens(&mut below, n)].concat()
+                    }
+                    // The same prompt again.
+                    3 => talks[k].0.clone(),
+                    // A strict prefix, down to one token or none.
+                    4 => {
+                        let n = match below(4) {
+                            0 => below(3).min(talks[k].1.len()),
+                            _ => below(talks[k].1.len() + 1),
+                        };
+                        talks[k].1[..n].to_vec()
+                    }
+                    // A branch, in the conversation or as a new one.
+                    5 | 6 => {
+                        new = op == 6;
+                        let at = below(talks[k].1.len() + 1);
+                        let n = few_or_many(&mut below);
+                        [&talks[k].1[..at], &tokens(&mut below, n)].concat()
+                    }
+                    // The last reply in other tokens.
+                    7 => {
+                        let n = few_or_many(&mut below);
+                        [&talks[k].0[..], &tokens(&mut below, n)].concat()
+                    }
+                    // One that fills the context or nearly.
+                    8 => {
+                        let n = t - below(4).min(t) + below(2);
+                        let mut p = talks[k].1.clone();
+                        let more = tokens(&mut below, n.saturating_sub(p.len()));
+                        p.extend(more);
+                        p.truncate(n);
+                        p
+                    }
+                    _ => {
+                        new = true;
+                        let n = 1 + below(250);
+                        tokens(&mut below, n)
+                    }
+                };
+                let draw = Draw {
+                    logits: below(2) == 0,
+                    top_k: [0, 0, 3][below(3)],
+                    ..Draw::new([0.0, 0.8, 1.5][below(3)], [1, 2, 5, 12, 80, 2000][below(6)])
+                };
+                let a = Ask {
+                    prompt,
+                    draw,
+                    stops: (0..below(3)).map(|_| below(100) as u32).collect(),
+                    seed: below(1000) as u64,
+                    quit: [0, 1, 2, 7][below(4)],
+                };
+                if below(12) == 0 {
+                    m.fail_in = Some(below(6));
+                }
+                log += &format!(
+                    "turn(len {} max {} temp {} logits {} quit {} stops {:?} seed {} fail {:?}) {:?}\n",
+                    a.prompt.len(),
+                    a.draw.max,
+                    a.draw.temperature,
+                    a.draw.logits,
+                    a.quit,
+                    a.stops,
+                    a.seed,
+                    m.fail_in,
+                    a.prompt
+                );
+                let got = check(&mut ctx, &mut m, &a, &log);
+                rounds += 1;
+                let all = match got {
+                    Ok((_, reply, _)) => [&a.prompt[..], &reply].concat(),
+                    Err(_) => a.prompt.clone(),
+                };
+                if new || talks.is_empty() {
+                    if talks.len() < 6 {
+                        talks.push((a.prompt, all));
+                    } else {
+                        let at = below(talks.len());
+                        talks[at] = (a.prompt, all);
+                    }
+                } else {
+                    talks[k] = (a.prompt, all);
+                }
+            }
+            copies += m.copies;
+            fetches += m.fetches;
+        }
+        (copies, fetches, rounds)
+    }
+
+    #[test]
+    fn random_turns_get_the_reply_of_a_new_model() {
+        for seed in 1..=4 {
+            let (copies, fetches, rounds) = random(seed, 60, 150);
+            assert!(copies > 100 && fetches > 50 && rounds > 1000, "seed {seed}");
+        }
+    }
+}
