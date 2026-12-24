@@ -507,6 +507,15 @@ fn inputs_that_need_another_name_in_c() {
     same_bits_each_step("input_names", &text::parse(src).unwrap(), 1, &[]);
 }
 
+/// Values may have any name: a keyword, a macro of a header or one that the
+/// generated code uses itself.
+#[test]
+fn values_with_names_of_c() {
+    let src = include_str!("graphs/names.fgir");
+    let scalars = [("EOF", 0.5), ("a.b", 2.0), ("a_b", 3.0)];
+    same_bits_each_step("c_names", &text::parse(src).unwrap(), 1, &scalars);
+}
+
 /// A pad of a scalar, the gradient of a slice of one, is the scalar.
 #[test]
 fn pad_of_a_scalar() {
