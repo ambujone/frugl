@@ -17,7 +17,9 @@
 
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
-use crate::http::{Foreign, HttpError, Request, accept_each, read_request, respond};
+use crate::http::{
+    Foreign, HttpError, Request, accept_each, read_request, read_rest, respond, unescaped,
+};
 use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
 use crate::pictures::{self, Eyes};
 use crate::sample::{interp_env, open_params};
@@ -491,7 +493,10 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     let _ = conn.set_nodelay(true);
     let request = match read_request(&mut conn) {
         Ok(r) => r,
-        Err(e) => return reply_error(&mut conn, &e.into()),
+        Err(e) => {
+            reply_error(&mut conn, &e.into());
+            return read_rest(&conn);
+        }
     };
     let Ok(addr) = conn.local_addr() else { return };
     let old = request.old;
@@ -505,9 +510,9 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
                 quote(id),
                 now()
             );
-            // A client may write the `/` of a Hugging Face id as `%2F`.
-            let asked = path.strip_prefix("/v1/models/");
-            let asked = asked.map(|a| a.replace("%2F", "/").replace("%2f", "/"));
+            // A client may write the `/` of a Hugging Face id as `%2F` and
+            // has to write a space as `%20`.
+            let asked = path.strip_prefix("/v1/models/").map(unescaped);
             let _ = match asked {
                 None => {
                     let list = format!(r#"{{"object":"list","data":[{model}]}}"#);
@@ -747,6 +752,13 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
             .ok_or_else(|| bad(format!("`{name}` must be a whole number")).param(name))
             .map(Some),
     };
+    // OpenAI's seeds have a sign.
+    let seed = match root.get("seed") {
+        Some(Json::Num(n)) if n.starts_with('-') && n.parse::<i64>().is_ok() => {
+            n.parse::<i64>().ok().map(|n| n as u64)
+        }
+        _ => count("seed")?,
+    };
     let flag = |v: Option<&Json>, name: &'static str| match v {
         None => Ok(false),
         Some(Json::Bool(b)) => Ok(*b),
@@ -814,7 +826,7 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         stop,
         stream,
         include_usage,
-        seed: count("seed")?,
+        seed,
         logprobs: logprobs.then_some(top_logprobs.unwrap_or(0) as usize),
     })
 }
@@ -1939,7 +1951,7 @@ mod tests {
             {"role": "assistant", "content": "c", "name": "bot"}],
             "max_tokens": 5, "temperature": 0, "top_p": 0.9, "top_k": 20, "min_p": 0.05,
             "stop": "\n", "stream": true,
-            "stream_options": {"include_usage": true}, "seed": 7, "n": 1, "tools": [],
+            "stream_options": {"include_usage": true}, "seed": -7, "n": 1, "tools": [],
             "frequency_penalty": 0}"#;
         let m = Message::new;
         let want = ChatRequest {
@@ -1959,7 +1971,7 @@ mod tests {
             stop: vec!["\n".into()],
             stream: true,
             include_usage: true,
-            seed: Some(7),
+            seed: Some(-7_i64 as u64),
             logprobs: None,
         };
         assert_eq!(parse_chat(body.as_bytes(), TEXT), Ok(want));
@@ -3017,6 +3029,25 @@ mod tests {
         (out, asked)
     }
 
+    /// The client reads why its request is refused, also when it still sends
+    /// the body.
+    #[test]
+    fn a_refused_body_does_not_lose_the_answer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let conn = listener.accept().unwrap().0;
+        let (queue, _jobs) = mpsc::channel();
+        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        let head = "POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        client.write_all(head.as_bytes()).unwrap();
+        for _ in 0..64 {
+            client.write_all(&[b'x'; 1 << 16]).unwrap();
+        }
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 411"), "{out}");
+    }
+
     /// The model has a path of its own, also with the `/` of its id escaped.
     #[test]
     fn answers_about_its_model() {
@@ -3027,6 +3058,7 @@ mod tests {
             out.starts_with("HTTP/1.1 200") && out.contains(model),
             "{out}"
         );
+        assert!(get("/v1/models/%6d").starts_with("HTTP/1.1 200"));
         assert!(get("/v1/models").contains(&format!(r#""data":[{model}"#)));
         let out = get("/v1/models/a%2Fb");
         assert!(out.starts_with("HTTP/1.1 404"), "{out}");

@@ -1087,6 +1087,8 @@ fn tool_call(v: &Json) -> Result<ToolCall, String> {
     let name = f.get("name").and_then(Json::as_str);
     let name = name.ok_or("no `name` string")?;
     let arguments = match f.get("arguments") {
+        // Some clients send this for a function without parameters.
+        Some(Json::Str(s)) if s.trim().is_empty() => "{}".into(),
         // The template writes the text as it is.
         Some(Json::Str(s)) => {
             Json::parse(s.as_bytes()).map_err(|e| format!("`arguments` is not JSON: {e}"))?;
@@ -2648,6 +2650,8 @@ mod tests {
                 r#"{{"messages": [{{"role": "assistant", "tool_calls": [{c}]}}]}}"#
             ))
         };
+        let none = Json::parse(br#"{"name": "f", "arguments": ""}"#).unwrap();
+        assert_eq!(tool_call(&none).unwrap().arguments, "{}");
         assert_eq!(
             call(r#"{"function": {"arguments": "{}"}}"#),
             ":2: message 1: tool call 1: no `name` string"
