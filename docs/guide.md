@@ -3306,11 +3306,64 @@ covers all 151,936 rows of the embedding, as transformers' loss does. The
 example leaves out the 271 padding rows past the tokenizer's 151,665
 tokens with `classes = V`, as the GPT-2 examples do.
 
-## A model of your own from PyTorch
+## Any other model from Hugging Face or PyTorch
 
-`frugl new` also takes a model that PyTorch exported. The model has to take
-tokens `[B, T]` and give logits `[B, T, V]`. Export it with the batch and the
-context that you want to train with. This needs PyTorch 2.9 or newer:
+frugl writes the language models [above](#other-llama-family-models) by itself. For
+other models `frugl new` asks PyTorch for the graph of the model and writes that as a
+program that you can read, change and train. It needs `pip install torch
+transformers`, and for the models of timm also `pip install timm`:
+
+```
+pip install torch transformers
+frugl new BAAI/bge-small-en-v1.5 -o bge.frugl
+frugl plan bge.frugl --budget 1GiB
+```
+
+The first line that starts with `frugl` writes the program `bge.frugl` and the
+weights `bge.safetensors`. `--batch` and `--context` set `B` and `T`. `T` is always 77
+for CLIP. No code of the model's repository runs and no pickle is read. What you get
+depends on the model:
+
+| Model | The columns of a batch | It learns |
+|---|---|---|
+| Embeddings, such as BGE, E5 and all-MiniLM | `idx`, `mask` and `idx_2`, `mask_2` | that two texts of a row belong together |
+| `ForSequenceClassification`, also rankers | `idx`, `mask`, often `kind`, and `label`, or `y` for numbers | the class or the numbers of a text. With several tags for a text `label` has a 1 for each that is right |
+| `ForMaskedLM`, such as BERT and RoBERTa | `idx`, `mask`, `label` | the tokens that `label` has. -100 marks the other places |
+| `ForTokenClassification` | `idx`, `mask`, `label` | a class for each token |
+| T5 and translators such as OPUS-MT | `idx`, `mask`, `before`, `label` | the next token of the answer. `before` is the answer moved right by one |
+| CLIP | `image`, `idx`, `mask` | which text belongs to which image |
+| Image classifiers of transformers and timm | `image`, `label` | the class of an image |
+| GPT-2, OPT and other language models | tokens in `train.bin` and `val.bin` | the next token |
+
+`mask` is 1 at the tokens of a text and 0 where it is filled up. The tokenizer of the
+model makes both. This writes 1,000 pairs of texts for the model above:
+
+```python
+import numpy as np
+from safetensors.numpy import save_file
+from transformers import AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained("BAAI/bge-small-en-v1.5")
+
+def columns(texts, end):
+    t = tokenizer(texts, padding="max_length", truncation=True, max_length=128, return_tensors="np")
+    return {"idx" + end: t["input_ids"].astype(np.int32), "mask" + end: t["attention_mask"].astype(np.int32)}
+
+save_file({**columns(questions, ""), **columns(answers, "_2")}, "train.safetensors")
+```
+
+A model that reads two texts as one row, such as a ranker, gets both from
+`tokenizer(questions, answers, ...)`. Its `token_type_ids` are the column `kind`, 0 in the
+first text and 1 in the second. Some models want a word such as `query: ` in front of
+each text. Their page says which.
+
+Write `val.safetensors` the same way from other pairs. Then `frugl train bge.frugl
+--save bge.ck` trains it and `frugl export bge.frugl --load bge.ck -o new.safetensors`
+writes the params back under the names that they have in PyTorch, after `model.`.
+
+### A model of your own from PyTorch
+
+Export it with the batch that you want to train with. This needs PyTorch 2.9 or newer:
 
 ```python
 import torch
@@ -3326,27 +3379,51 @@ frugl plan mine.frugl --budget 4GiB
 frugl train mine.frugl --save mine.ck
 ```
 
-The first command writes the program `mine.frugl` and the weights
-`mine.safetensors`. frugl runs no code from the model and reads no pickle. The
-program is one to read and to change: the layers are a loop, the params and
-most lines have the names of your model and each line shows its shape. A param
-with `requires_grad = False` stays frozen. For training put your tokens next to it in `train.bin` and `val.bin`.
-[Token files](#token-files-and-the-tokenizer) says how.
+The model takes one or more tensors whose first axis is the batch and gives one tensor.
+The shape of that says how it learns: logits `[B, T, V]` learn the next token if the
+model takes only tokens `[B, T]`, and a label for each place otherwise. `[B, K]` learns
+a class of each row, `[B, K, H, W]` a class of each pixel and `[B]` or `[B, 1]` a number.
+A model that gives a single number gives its own loss. Change the `loss` line of the
+program for anything else.
 
-For a model of transformers wrap it, so that it gives only the logits:
+A param with `requires_grad = False` stays frozen, and so do buffers such as the mean and
+the variance of a batch norm. An op that frugl does not know is an error with its name,
+the module and the line of your model that calls it.
 
-```python
-class Logits(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
+### Change the program
 
-    def forward(self, tokens):
-        return self.model(tokens, use_cache=False).logits
+The layers are a loop, the params and most lines have the names of the model, and each
+line shows its shape. So a change is a line or two:
+
+- **Dropout.** Wrap a value in `dropout(x, 0.1)`, such as what a layer adds to `x`. It is
+  on in training and off in evaluation. BERT has it after the embeddings and on the
+  output of the attention and of the MLP.
+- **Another norm.** `frugl parts` lists the functions that come with frugl, such as
+  `norm(x, scale)`. Call one of these or write your own function above `forward`. Leave the
+  param of a bias that nothing reads any more, since every tensor of the weights file needs
+  a param. `frugl check` then says that it learns nothing.
+- **LoRA.** Add two params for each matrix and add their product to it. Params without a
+  tensor in the file start from what stands after `=`:
+
+```frugl
+  param query_a: f32[L, 8, C] = normal(0.02);
+  param query_b: f32[L, C, 8] = zeros;
 ```
 
-An op that frugl does not know is an error with its name, the module and the
-line of your model that calls it.
+```frugl
+    let query_layer = (x @ m.query[l].T + x @ m.query_a[l].T @ m.query_b[l].T * 2.0 + m.query_bias[l]).reshape(B, T, 12, 32).permute(0, 2, 1, 3);
+```
+
+A `freeze` line in the `train` block keeps the params of the model as they are and trains
+only the new ones. It takes their names, where `*` stands for any letters:
+
+```frugl
+  freeze    *embeddings, *_LayerNorm, *_dense, *_bias, query, key, value;
+  store     f32 for frozen;
+```
+
+Without the `store` line the frozen params round to bf16. If the program has a `freeze` line, add
+the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](#lora) has more.
 
 ## Qwen2.5-0.5B from Hugging Face
 
