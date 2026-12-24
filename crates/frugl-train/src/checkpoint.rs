@@ -79,6 +79,7 @@
 //! described in `learned.rs`.
 
 use crate::adapter::is_peft;
+use crate::grams;
 use crate::hf::{Block, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{Update, merged};
@@ -1553,7 +1554,10 @@ impl Trainer {
             if whole {
                 (st.tensors).retain(|t| names.contains(&t.name) || !other_part(&t.name));
             }
-            (st.tensors).retain(|t| !crate::hf::unread_key(&t.name, &names));
+            (st.tensors).retain(|t| {
+                !crate::hf::unread_key(&t.name, &names)
+                    && !(grams::reads(&self.fwd) && grams::in_table(&t.name))
+            });
             self.named_params(&mut st, &tensors)?
         };
         Ok(Params {
@@ -1796,6 +1800,7 @@ impl Trainer {
         path: &Path,
         hf_gpt2: bool,
     ) -> Result<(), String> {
+        self.whole_in_params()?;
         let mine = self.own_params(params)?;
         if !hf_gpt2 {
             return self.write_named(path, &mine, &[], DType::F32);
@@ -1877,6 +1882,7 @@ impl Trainer {
         path: &Path,
         bf16: bool,
     ) -> Result<Vec<String>, String> {
+        self.whole_in_params()?;
         let mine = self.own_params(params)?;
         let updates = self.all_updates()?;
         let dtype = if bf16 { DType::BF16 } else { DType::F32 };
@@ -1900,6 +1906,7 @@ impl Trainer {
         path: &Path,
         small: Option<Weights>,
     ) -> Result<Gguf, String> {
+        self.whole_in_params()?;
         let mine = self.own_params(params)?;
         let updates = match merge {
             true => self.all_updates()?,
@@ -1992,6 +1999,20 @@ impl Trainer {
         let updates = crate::lora::updates(&self.fwd)?;
         crate::lora::all_merged(&self.fwd, &updates)?;
         Ok(updates)
+    }
+
+    /// Fails for a model with n-gram embeddings, which are not among its
+    /// params: a file without them would be another model.
+    fn whole_in_params(&self) -> Result<(), String> {
+        match grams::reads(&self.fwd) {
+            true => Err(
+                "frugl does not write a model with n-gram embeddings to a file of its own, since \
+                 their table stays in the file of `model M from \"FILE\"`. Run the program itself, \
+                 as in `frugl chat FILE.frugl --load run.ck`"
+                    .into(),
+            ),
+            false => Ok(()),
+        }
     }
 
     /// One line for each pair of LoRA params of `updates` and the weight

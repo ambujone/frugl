@@ -149,6 +149,11 @@ impl SafeTensors<std::fs::File> {
         }
         Ok(st)
     }
+
+    /// The files, to read with [`SafeTensors::place`].
+    pub(crate) fn into_files(self) -> Vec<std::fs::File> {
+        self.files.into_iter().map(|f| f.0).collect()
+    }
 }
 
 /// Whether the first bytes of a file are the start of a safetensors
@@ -237,6 +242,12 @@ impl<R: Read + Seek> SafeTensors<R> {
             metadata,
             tensors,
         })
+    }
+
+    /// The file that holds `t`, an index into the files and where its
+    /// values start in it.
+    pub(crate) fn place(&self, t: &TensorInfo) -> (usize, u64) {
+        (t.file, self.files[t.file].1 + t.start)
     }
 
     pub fn get(&self, name: &str) -> Option<&TensorInfo> {
