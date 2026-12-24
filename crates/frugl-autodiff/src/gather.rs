@@ -247,7 +247,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
                     _ if factor && batch(a) && is_whole(g, a) => {}
                     Some(t) => found.push(t),
                     // Such as numbers of the batch scaled by their largest.
-                    None if factor && !(columns && is_sum(g, d)) => todo.push((a, true)),
+                    None if factor && !columns => todo.push((a, true)),
                     None if columns => {
                         return Err(AdError::new(
                             None,
@@ -316,21 +316,6 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
     }
     let least = found.iter().fold(0.0, |x: f64, t| x.max(t.least));
     Ok(Some(Targets { least, ..first }))
-}
-
-/// Whether `x` is a sum or computed from one, such as a mean or the root of a
-/// sum of squares.
-fn is_sum(g: &Graph, x: NodeId) -> bool {
-    let node = g.node(x);
-    match node.op {
-        Op::Reduce {
-            op: ReduceOp::Sum, ..
-        } => true,
-        Op::Reshape | Op::Broadcast | Op::Cast | Op::Unary(_) | Op::Binary(_) | Op::Where => {
-            node.args.iter().any(|&a| is_sum(g, a))
-        }
-        _ => false,
-    }
 }
 
 /// Whether `x` is one number for the whole batch, also where it is broadcast.
