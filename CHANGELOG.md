@@ -6,6 +6,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
+- Several agents can share one `frugl serve` on a CPU: each conversation keeps its cache, so frugl reads only the new tokens when they take turns.
 - A LoRA of Gemma 4 12B now changes its answers in chat and `frugl new --lora` starts it at a learning rate of 1e-4, at which it learns.
 - `frugl new` names the design of a model that it has no program for and the nearest model that works.
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
