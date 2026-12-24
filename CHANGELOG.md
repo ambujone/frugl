@@ -31,7 +31,14 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written.
 - Your editor no longer shows a false error for an optimizer without arguments, such as `optimizer AdamW();`.
 - frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
-- `frugl serve` calls a tool when a request requires one, and training reads chats with unknown characters.
+- `frugl serve` calls a tool when a request requires one.
+- Training reads chats with unknown characters.
+- A preference pair whose `chosen` or `rejected` leaves out a message of its `prompt` is refused with its line number.
+- `frugl new` and `frugl app` keep conversations that differ only in their tools.
+- `frugl app` leaves room for a whole right answer, also when that is long.
+- `frugl serve` reads a special token in a message as text for Llama 2 too.
+- An optimizer argument that is given twice gets a warning.
+- A program with a tensor named `wte.weight` can load the model that it saved.
 
 ## 0.5.13 (2026-12-23)
 
