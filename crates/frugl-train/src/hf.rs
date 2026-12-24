@@ -93,7 +93,8 @@ pub struct Lora {
     /// LoRA's alpha: each update is scaled by `alpha / rank`.
     pub alpha: f64,
     /// The linear layers to adapt, among q, k, v, o, gate, up and down, in
-    /// that order, as [`Lora::targets`] reads them.
+    /// that order, as [`Lora::targets`] reads them. Those of an adapter may
+    /// have [`HEAD`] too.
     pub targets: Vec<&'static str>,
     /// How the model's own params, which are frozen, are stored: bf16, or
     /// q8 or q4 for QLoRA.
@@ -112,6 +113,10 @@ const LINEAR: [(&str, &str, &str); 7] = [
     ("up", "C", "H"),
     ("down", "H", "C"),
 ];
+
+/// The LM head, which the LoRA of an adapter may adapt too, in a model of the
+/// Llama family whose head is not its embedding.
+pub(crate) const HEAD: &str = "lm_head";
 
 /// The linear layers of [`LINEAR`] that an expert of a mixture has.
 const EXPERT: [&str; 3] = ["gate", "up", "down"];
@@ -160,8 +165,9 @@ impl Lora {
     }
 
     /// What the header comment says about the LoRA of a model with
-    /// `layers` layers and the sizes C, QC, KC and H of [`LINEAR`].
-    fn note(&self, layers: u64, [c, qc, kc, h]: [u64; 4]) -> String {
+    /// `layers` layers, the sizes C, QC, KC and H of [`LINEAR`] and `vocab`
+    /// rows in its head.
+    fn note(&self, layers: u64, [c, qc, kc, h]: [u64; 4], vocab: u64) -> String {
         let size = |name| match name {
             "C" => c,
             "QC" => qc,
@@ -170,7 +176,8 @@ impl Lora {
         };
         let adapted = LINEAR.iter().filter(|l| self.adapts(l.0));
         let sizes: u64 = adapted.map(|&(_, i, o)| size(i) + size(o)).sum();
-        self.adds(layers * sizes)
+        let head = if self.adapts(HEAD) { c + vocab } else { 0 };
+        self.adds(layers * sizes + head)
     }
 
     /// As [`Lora::note`] for a model whose adapted layers have `sizes`
@@ -230,11 +237,15 @@ fn model_block(m: &str, params: &[(&str, &str, &str, String)], lora: Option<&Lor
     let adapted = (LINEAR.iter())
         .filter(|l| lora.is_some_and(|x| x.adapts(l.0)))
         .map(|&(t, i, o)| (t, "L", i, o));
-    adapted_block(m, params, &adapted.collect::<Vec<_>>())
+    let head = lora
+        .filter(|l| l.adapts(HEAD))
+        .map(|_| (HEAD, "", "C", "V"));
+    adapted_block(m, params, &adapted.chain(head).collect::<Vec<_>>())
 }
 
 /// As [`model_block`] with LoRA on the linear layers `adapted`: the name of
-/// each, the program's number of them and their sizes of input and output.
+/// each, the program's number of them, empty for a layer that the model has
+/// once, and their sizes of input and output.
 fn adapted_block(
     m: &str,
     params: &[(&str, &str, &str, String)],
@@ -242,16 +253,13 @@ fn adapted_block(
 ) -> String {
     let mut adapters = Vec::new();
     for (t, l, i, o) in adapted {
+        let l = if l.is_empty() { "" } else { &format!("{l}, ") };
         adapters.push((
             format!("{t}_lora_a"),
-            format!("f32[{l}, RANK, {i}]"),
+            format!("f32[{l}RANK, {i}]"),
             "normal(0.02)",
         ));
-        adapters.push((
-            format!("{t}_lora_b"),
-            format!("f32[{l}, {o}, RANK]"),
-            "zeros",
-        ));
+        adapters.push((format!("{t}_lora_b"), format!("f32[{l}{o}, RANK]"), "zeros"));
     }
     let names = params.iter().map(|p| p.0.len());
     let wn = names
@@ -426,6 +434,15 @@ pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String>
 
 /// The program for the text model of `config`.
 fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
+    let head = o.lora.as_ref().is_some_and(|l| l.adapts(HEAD));
+    if head && !read(config).is_ok_and(|c| !c.tied) {
+        return Err(
+            "the adapter has LoRA on the LM head. frugl runs that only on a Llama, Mistral or \
+             Qwen model up to Qwen3 whose head is not its embedding, such as Qwen/Qwen3-8B. Train \
+             the adapter with lm_head left out of target_modules"
+                .into(),
+        );
+    }
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
     }
@@ -1038,7 +1055,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         c.layers,
         c.hidden,
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
+        lora.map_or(String::new(), |l| l.note(c.layers, sizes, c.vocab)),
     ));
     s += &usage(
         &o.file,
@@ -1333,6 +1350,13 @@ fn rope_freq() -> f32[R] {
             (format!("  for loop in 0..LOOPS {{\n  {layers}{norm}"), "x")
         }
     };
+    let logits = match adapts(HEAD) {
+        true => format!(
+            "  let h = {x};\n  \
+             return h @ m.lm_head.T + lora(h, m.lm_head_lora_a, m.lm_head_lora_b);"
+        ),
+        false => format!("  return {x} @ {head}"),
+    };
     s += &format!(
         "
 fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
@@ -1340,7 +1364,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
   let ct = cos(angle);
   let st = sin(angle);
   var x = m.wte[idx];
-{layers}  return {x} @ {head}
+{layers}{logits}
 }}
 "
     );
