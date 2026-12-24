@@ -9,7 +9,7 @@ use crate::options::{Common, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
-use frugl_train::{Saved, Trainer};
+use frugl_train::{Saved, Trainer, safetensors::index_files, same_file};
 use std::path::{Path, PathBuf};
 
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -64,7 +64,6 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return write_torch(path, src, &t, &t.load_from(load)?, dir);
     }
     let out = out.ok_or("export needs -o FILE, or --torch DIR for PyTorch")?;
-    keep_files(path, m, o.data, out)?;
     if ollama {
         if hf {
             return Err("--ollama does not go with --hf-gpt2".into());
@@ -94,6 +93,39 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     if check.is_some() && !gguf {
         return Err("--check goes with --gguf".into());
     }
+    if !gguf
+        && out
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+    {
+        return Err(format!(
+            "without --gguf export writes safetensors. Add --gguf or give {} another ending",
+            out.display()
+        ));
+    }
+    let base = (m.train.as_ref()).and_then(|t| t.checkpoint.as_ref());
+    let base = base.map(|b| program_dir(path).join(b));
+    for file in [Some(out), modelfile.as_deref()].into_iter().flatten() {
+        // A path such as `new/../model` leads to a file once `new` is there.
+        std::fs::create_dir_all(dir_of(file)).map_err(|e| file_error(dir_of(file), &e))?;
+    }
+    for file in [Some(out), modelfile.as_deref()].into_iter().flatten() {
+        keep_data(path, m, o.data, file)?;
+        let shown = file.display();
+        if same_file(Path::new(path), file) {
+            return Err(format!("{shown} is the program, so write to another file"));
+        }
+        if base.as_ref().is_some_and(|b| holds(b, file)) {
+            return Err(format!(
+                "{shown} is the model that the program starts from, so write to another file"
+            ));
+        }
+        if holds(load, file) {
+            return Err(format!(
+                "{shown} is the file to load, so write to another file"
+            ));
+        }
+    }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
     // A file under Hugging Face's names, with only the model's tensors,
@@ -101,7 +133,11 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     // loads as that model in transformers, Ollama and `frugl chat`, or a
     // GGUF file holds them.
     let model = source_model(path, m, merge).filter(|_| !hf);
-    std::fs::create_dir_all(dir_of(out)).map_err(|e| file_error(dir_of(out), &e))?;
+    if (modelfile.as_ref())
+        .is_some_and(|m| m.file_name() == out.file_name() && same_file(dir_of(m), dir_of(out)))
+    {
+        return Err("--modelfile and -o name the same file".into());
+    }
     if gguf {
         let model = model.ok_or_else(|| {
             let option = if ollama { "--ollama" } else { "--gguf" };
@@ -176,7 +212,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
 /// checkpoint that leaves out the frozen params needs the first one to load.
 fn keep_files(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Result<(), String> {
     let base = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
-    if base.is_some_and(|b| frugl_train::same_file(&program_dir(path).join(b), out)) {
+    if base.is_some_and(|b| same_file(&program_dir(path).join(b), out)) {
         return Err(format!(
             "{} is the model that the program starts from, so export to another place",
             out.display()
@@ -211,6 +247,16 @@ fn write_torch(
     println!("wrote {}", code.display());
     println!("wrote {}", weights.display());
     Ok(())
+}
+
+/// Whether `file` has weights of `model`: it is that file or one that its
+/// index names.
+fn holds(model: &Path, file: &Path) -> bool {
+    let index = model.extension() == Some("json".as_ref());
+    let shards = index.then(|| index_files(&std::fs::read(model).ok()?).ok());
+    let shards = shards.flatten().unwrap_or_default();
+    let shard = |s: &String| same_file(&dir_of(model).join(s), file);
+    same_file(model, file) || shards.iter().any(shard)
 }
 
 /// The name of the GGUF file `out` without `.gguf`. Other dots stay, as in
@@ -268,8 +314,7 @@ const MODEL_META: [&str; 6] = [
 /// writes for a multimodal model are its text model's, so `dst` gets the
 /// `config.json` of that in place of a copy. Returns whether it did.
 pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bool), String> {
-    let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
-    if same(src, dst) {
+    if same_file(src, dst) {
         return Ok((Vec::new(), false));
     }
     let config = src.join("config.json");
