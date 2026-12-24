@@ -358,6 +358,14 @@ fn a_pass_reads_every_training_row_once() {
     let rest = t.run::<f32>(rest, |_| {}).unwrap().losses;
     assert_eq!(rest, first[9..]);
 
+    // An evaluation on more rows than there are reads no row twice in a batch.
+    let equal = "mean((batch.y.reshape(3, 1) == batch.y.reshape(1, 3)) as f32)";
+    let t = trainer(&numbered(3).replace("mean(batch.y)", equal), &dir);
+    let mut vals = Vec::new();
+    t.run::<f64>(RunOptions::new(7, 0), |l| vals.extend(l.val))
+        .unwrap();
+    assert!((vals[0] - 1.0 / 3.0).abs() < 1e-12, "{vals:?}");
+
     // Rows of the same pass fill its last batch.
     let t = trainer(&numbered(3), &dir);
     let losses = t.run::<f64>(RunOptions::new(3, 0), |_| {}).unwrap().losses;

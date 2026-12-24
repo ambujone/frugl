@@ -1512,7 +1512,10 @@ impl Trainer {
     fn eval_rows(&self, e: &Eval, n: usize, j: usize) -> Vec<usize> {
         let b = self.shape[0];
         let rows = e.batches as usize * b;
-        (j * b..(j + 1) * b).map(|r| r * n / rows).collect()
+        // Rows that come more than once go to different batches, since a loss
+        // may compare the rows of a batch with each other.
+        let at = |r: usize| if rows > n { r % n } else { r * n / rows };
+        (j * b..(j + 1) * b).map(at).collect()
     }
 
     /// What `e` evaluates on: [`Trainer::eval_batches`], or as many batches
