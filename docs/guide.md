@@ -5150,6 +5150,27 @@ on the GPUs: running the batches, copying the sums of the gradients, adding
 them and the update. If one GPU would take less, the line says so and
 names the `accumulate` that gives one GPU the same steps.
 
+A model that is too large for one GPU trains on two. If the step does not fit
+in the budget on one GPU, or without a budget in the memory that is free,
+`--devices 2` puts the first layers on GPU 0 and the others on GPU 1. frugl
+picks the layer where it cuts so that both fit, recomputes on each GPU only
+what that GPU needs and prints the layers and the memory of each before the
+run. `frugl plan` prints the same without a GPU:
+
+```
+frugl new Qwen/Qwen3-30B-A3B --lora 8 --lora-targets all --weights q4 \
+  --batch 1 --context 1024 -o moe.frugl
+frugl plan moe.frugl --backend cuda --devices 2 --budget 13.5GiB
+frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0
+```
+
+The plan is 13.94 GiB on GPU 0 with layers 0 to 23 and 13.96 GiB on GPU 1
+with layers 24 to 47, with what CUDA keeps for itself. A split takes the
+batches of the program's own `accumulate` and trains to the bit as one GPU
+does, with the same losses and the same checkpoint, which loads on one GPU or
+on two. The model needs a loop over its layers, `for l in 0..L`. Write text
+from the checkpoint with `frugl sample` after the run.
+
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
 frugl on a free Kaggle GPU. You can

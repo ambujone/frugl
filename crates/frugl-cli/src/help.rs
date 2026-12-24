@@ -54,7 +54,7 @@ usage:
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
                 [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
-                [--matmul f32|f16]
+                [--matmul f32|f16] [--devices N]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -78,6 +78,8 @@ usage:
                                a last line adds what CUDA keeps for
                                itself. With cuda --matmul plans the
                                step's matmuls as frugl train runs them
+                               and --devices 2 prints the plan of each GPU
+                               if the step does not fit on one
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -264,7 +266,10 @@ options for train:
                                its `accumulate` clause, one on each GPU at
                                a time, and trains to the bit as on one GPU
                                with `accumulate` N times as large. The
-                               budget holds on each GPU
+                               budget holds on each GPU. If the step does
+                               not fit on one GPU, --devices 2 splits its
+                               layers over two, with the batches of the
+                               program's own `accumulate`
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the CPUs that frugl may use
