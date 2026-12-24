@@ -268,15 +268,22 @@ fn cuda_gpus() -> Result<(c_int, Vec<c_int>), String> {
 
 /// Fails unless the first `n` of `gpus`, their compute capabilities, are
 /// there and can run the kernels, which with `nvrtc` are compiled for the
-/// first one.
-fn same_code(gpus: &[c_int], n: usize, nvrtc: bool) -> Result<(), String> {
-    if gpus.len() < n {
-        return Err(format!(
-            "the NVIDIA driver finds {} GPU{}, not the {n} asked for. Give --devices {} or less",
-            gpus.len(),
-            if gpus.len() == 1 { "" } else { "s" },
-            gpus.len()
-        ));
+/// first one. A step takes `batches` batches.
+fn same_code(gpus: &[c_int], n: usize, batches: usize, nvrtc: bool) -> Result<(), String> {
+    match gpus.len() {
+        1 if n > 1 => {
+            return Err(format!(
+                "the NVIDIA driver finds 1 GPU, not the {n} asked for. Leave out --devices and \
+                 write `accumulate {batches};` in the train block for the same steps on one GPU"
+            ));
+        }
+        found if found < n => {
+            return Err(format!(
+                "the NVIDIA driver finds {found} GPUs, not the {n} asked for. Give --devices \
+                 {found} or less"
+            ));
+        }
+        _ => {}
     }
     // Machine code runs on its own major version from its minor version on.
     let runs = |gpu: c_int| gpu / 10 == gpus[0] / 10 && gpu >= gpus[0];
@@ -660,7 +667,7 @@ impl Trainer {
                 let gpus = cuda_gpus()?.1;
                 // `nvcc` makes code that the driver compiles for any GPU.
                 // NVRTC compiles for the first one.
-                same_code(&gpus, n, cuda_tools()?.is_some())
+                same_code(&gpus, n, self.accumulate, cuda_tools()?.is_some())
             }
             Device::Cpu | Device::CudaEmulated => Ok(()),
         }
@@ -4686,15 +4693,15 @@ mod tests {
     #[test]
     fn a_gpu_that_cannot_run_the_code_of_the_first_is_an_error() {
         for (gpus, runs) in [([75, 75], true), ([86, 89], true), ([89, 86], false)] {
-            assert_eq!(same_code(&gpus, 2, true).is_ok(), runs, "{gpus:?}");
-            assert_eq!(same_code(&gpus, 2, false), Ok(()));
+            assert_eq!(same_code(&gpus, 2, 2, true).is_ok(), runs, "{gpus:?}");
+            assert_eq!(same_code(&gpus, 2, 2, false), Ok(()));
         }
-        assert!(same_code(&[75, 90], 2, true).is_err());
-        assert_eq!(same_code(&[75, 75, 90], 2, true), Ok(()));
+        assert!(same_code(&[75, 90], 2, 2, true).is_err());
+        assert_eq!(same_code(&[75, 75, 90], 2, 2, true), Ok(()));
+        let one = same_code(&[75], 2, 6, false).unwrap_err();
         assert!(
-            same_code(&[75], 2, false)
-                .unwrap_err()
-                .contains("finds 1 GPU,")
+            one.contains("finds 1 GPU,") && one.contains("`accumulate 6;`"),
+            "{one}"
         );
     }
 
