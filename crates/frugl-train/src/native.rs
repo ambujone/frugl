@@ -1483,6 +1483,7 @@ impl Trainer {
             tokens: TokenBuffers::new(self.shape[0] * self.shape[1]),
             seed,
             others,
+            rounds: 0,
         })
     }
 }
@@ -2865,6 +2866,8 @@ struct Native<'a> {
     seed: u64,
     /// The other devices.
     others: Others<'a>,
+    /// The steps that ran on all devices.
+    rounds: u64,
 }
 
 /// The buffers that a model reads a batch of tokens from.
@@ -2952,6 +2955,49 @@ fn run_step<'m, 'a>(
 }
 
 type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
+
+/// How a step on several devices spends its time.
+#[derive(Default)]
+struct Exchange {
+    /// Running the batches, on the slowest device of each round.
+    compute: Duration,
+    /// Copying the sums of the gradients to the host, on that device.
+    copy: Duration,
+    /// Adding them on the host.
+    sum: Duration,
+    /// Writing the totals into each device and updating the params.
+    update: Duration,
+    /// The whole step.
+    all: Duration,
+}
+
+impl Exchange {
+    /// A line that says how a step of `batches` batches on `n` devices
+    /// spent its time, and what to write to train on one if that is
+    /// faster. One device runs each batch as long as a round does. That
+    /// has the time of its update, whose kernels run for every batch and
+    /// keep the old values until the last.
+    fn note(&self, n: usize, batches: usize) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let one = ms(self.compute) / batches.div_ceil(n) as f64 * batches as f64;
+        let then = match ms(self.all) > one {
+            true => format!(
+                ". One GPU would take about {one:.1} ms for the same step, so leave out \
+                 --devices and write `accumulate {batches};` in the train block"
+            ),
+            false => String::new(),
+        };
+        format!(
+            "note: a step on {n} GPUs took {:.1} ms: {:.1} running the batches, {:.1} \
+             copying the sums of the gradients, {:.1} adding them and {:.1} updating{then}",
+            ms(self.all),
+            ms(self.compute),
+            ms(self.copy),
+            ms(self.sum),
+            ms(self.update)
+        )
+    }
+}
 
 /// Error `e` of device `d`, counted from 0.
 fn on_device(d: usize, e: String) -> String {
@@ -3059,7 +3105,7 @@ impl Drop for Others<'_> {
 
 impl Native<'_> {
     /// Runs the batches of one optimizer step on all devices at once and
-    /// gives the losses of the batches and that of the update. Each round
+    /// gives the losses of the batches, that of the update and the time. Each round
     /// gives each device one batch, which starts its sums again. The host
     /// adds up the sums in the order of the batches, which is the order in
     /// which one device adds them. Every device then reads the sums of all
@@ -3069,7 +3115,8 @@ impl Native<'_> {
         &mut self,
         k: u64,
         batches: &[Inputs],
-    ) -> Result<(Vec<f64>, f64), (usize, String)> {
+    ) -> Result<(Vec<f64>, f64, Exchange), (usize, String)> {
+        let start = Instant::now();
         let Native {
             t,
             c,
@@ -3088,33 +3135,51 @@ impl Native<'_> {
         let n = 1 + others.0.len();
         let mut sums: Vec<Vec<f32>> = Vec::new();
         let mut losses = Vec::with_capacity(batches.len());
+        let mut time = Exchange::default();
         for (r, round) in batches.chunks(n).enumerate() {
             let (first, rest) = round.split_first().expect("a round has a batch");
             let j = |i: usize| r * n + i + 1;
             // A device reads its sums back where it runs, which for a CUDA
             // step downloads them from its GPU.
-            let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
+            let got: Vec<Result<(f64, Duration, Duration), String>> = std::thread::scope(|s| {
                 let jobs: Vec<_> = (others.0.iter_mut().zip(rest).enumerate())
                     .map(|(i, (o, b))| {
                         s.spawn(move || {
                             select(o.gpu)?;
                             let (step, short) = (&mut o.step, &mut o.short);
                             let tokens = &mut o.tokens;
+                            let start = Instant::now();
                             let loss = run_step(t, step, short, tokens, seed, k, j(i + 1), 1, b)
                                 .map_err(|e| on_device(i + 1, e))?;
+                            let ran = start.elapsed();
                             at.iter().for_each(|&p| _ = o.step.persistent(p));
-                            Ok(loss)
+                            Ok((loss, ran, start.elapsed() - ran))
                         })
                     })
                     .collect();
+                let start = Instant::now();
                 let own = run_step(t, step, short, tokens, seed, k, j(0), 1, first);
+                let ran = start.elapsed();
                 at.iter().for_each(|&p| _ = step.persistent(p));
+                let own = own.map(|loss| (loss, ran, start.elapsed() - ran));
                 std::iter::once(own)
                     .chain(jobs.into_iter().map(joined))
                     .collect()
             });
-            for (i, loss) in got.into_iter().enumerate() {
-                losses.push(loss.map_err(|e| (j(i), e))?);
+            // The round takes as long as its slowest device.
+            let (mut slowest, mut round) = ([Duration::ZERO; 2], Vec::new());
+            for (i, got) in got.into_iter().enumerate() {
+                let (loss, ran, copied) = got.map_err(|e| (j(i), e))?;
+                if ran + copied > slowest[0] + slowest[1] {
+                    slowest = [ran, copied];
+                }
+                round.push(loss);
+            }
+            time.compute += slowest[0];
+            time.copy += slowest[1];
+            let added = Instant::now();
+            for (i, loss) in round.into_iter().enumerate() {
+                losses.push(loss);
                 let m = match i {
                     0 => &mut *step,
                     i => &mut others.0[i - 1].step,
@@ -3127,6 +3192,7 @@ impl Native<'_> {
                     }
                 }
             }
+            time.sum += added.elapsed();
         }
         // The update reads the sums from the states and the number of
         // batches from MICRO.
@@ -3141,6 +3207,7 @@ impl Native<'_> {
             u.set(MICRO, micro);
             u.run(&[])
         };
+        let updated = Instant::now();
         let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
             let jobs: Vec<_> = (others.0.iter_mut())
                 .map(|o| {
@@ -3163,7 +3230,8 @@ impl Native<'_> {
         for (i, other) in got.enumerate() {
             other.map_err(|e| (0, on_device(i + 1, e)))?;
         }
-        Ok((losses, loss))
+        (time.update, time.all) = (updated.elapsed(), start.elapsed());
+        Ok((losses, loss, time))
     }
 }
 
@@ -3179,7 +3247,13 @@ impl Engine for Native<'_> {
     }
 
     fn step_all(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, (usize, String)> {
-        let (losses, update) = self.step_rounds(k, batches)?;
+        let (losses, update, time) = self.step_rounds(k, batches)?;
+        // The first steps upload the params and make the kernels ready, so
+        // the third shows how the time of a step is spent.
+        self.rounds += 1;
+        if self.rounds == 3 {
+            eprintln!("{}", time.note(self.devices(), batches.len()));
+        }
         Ok(match self.t.sums_losses() {
             true => update,
             false => self.t.mean_loss(&losses),
@@ -4455,6 +4529,38 @@ mod tests {
                 .count();
             assert_eq!(same, c.step.persistent.len(), "after {steps} steps");
         }
+    }
+
+    /// The line after the third step says what to write when one device
+    /// takes less time, also if only by less than its update takes.
+    #[test]
+    fn a_step_on_devices_says_when_one_is_faster() {
+        let note = |[compute, copy, sum, update]: [u64; 4], n, batches| {
+            let ms = Duration::from_millis;
+            let time = Exchange {
+                compute: ms(compute),
+                copy: ms(copy),
+                sum: ms(sum),
+                update: ms(update),
+                all: ms(compute + copy + sum + update),
+            };
+            time.note(n, batches)
+        };
+        let slow = note([90, 250, 100, 266], 2, 2);
+        assert_eq!(
+            slow,
+            "note: a step on 2 GPUs took 706.0 ms: 90.0 running the batches, 250.0 copying the \
+             sums of the gradients, 100.0 adding them and 266.0 updating. One GPU would take \
+             about 180.0 ms for the same step, so leave out --devices and write `accumulate 2;` \
+             in the train block"
+        );
+        let fast = note([60, 2, 1, 5], 2, 2);
+        assert!(fast.ends_with("and 5.0 updating"), "{fast}");
+        // Two devices take 1 ms more than two batches of 90.
+        assert!(note([90, 40, 10, 41], 2, 2).contains("One GPU would take about 180.0 ms"));
+        assert!(!note([90, 40, 10, 40], 2, 2).contains("One GPU"));
+        // 5 batches take 3 rounds, so a batch takes 20 ms.
+        assert!(note([60, 30, 0, 11], 2, 5).contains("100.0 ms for the same step"));
     }
 
     /// The params that all cores draw are those that the interpreter draws

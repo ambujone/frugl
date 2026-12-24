@@ -4839,6 +4839,11 @@ same `--devices` to keep the bits of a run that never stopped. The budget
 and the GPU memory that `frugl train` prints hold for each GPU. A program
 with a `reward` clause trains on one GPU.
 
+After the third step `frugl train` prints one line with the time of a step
+on the GPUs: running the batches, copying the sums of the gradients, adding
+them and the update. If one GPU would take less, the line says so and
+names the `accumulate` that gives one GPU the same steps.
+
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
 frugl on a free Kaggle GPU. You can
