@@ -71,12 +71,12 @@ pub fn template(path: &Path) -> Result<(Tokenizer, Template), String> {
     Ok((tk, template))
 }
 
-/// The tokens of each of `chats` with the chat template of the tokenizer at
+/// The tokens of the row of each of `chats` with the chat template of the tokenizer at
 /// `path`.
 pub fn lengths(path: &Path, chats: &[Conversation]) -> Result<Vec<usize>, String> {
     let (tk, template) = template(path)?;
     (chats.iter())
-        .map(|c| Ok(template.tokens(&tk, &c.messages, &c.tools, false)?.0.len()))
+        .map(|c| Ok(template.row_tokens(&tk, &c.messages, &c.tools)?.0.len()))
         .collect()
 }
 
