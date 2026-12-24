@@ -3960,17 +3960,17 @@ impl<'a> Model<'a> {
             }
             lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast());
             // The first model makes the CUDA copy of the arena as large as
-            // the arena, so that a larger model that shares it later does
+            // the largest model takes, so that a larger model that shares it later does
             // not grow it, which would hold two copies at once.
             if matches!(device, Device::Cuda | Device::CudaEmulated)
                 && arena.device_copy.get().is_none()
             {
                 arena.device_copy.set(Some(lib.sym(name, "release")?));
-                if lib.sym::<ReserveFn>(name, "reserve")?(arena.ptr.cast(), arena.bytes) != 0 {
+                if lib.sym::<ReserveFn>(name, "reserve")?(arena.ptr.cast(), arena.asked) != 0 {
                     let host: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
                     return Err(format!(
                         "the GPU has no room for the {} the models take",
-                        frugl_plan::fmt_bytes(arena.bytes as u64 - host)
+                        frugl_plan::fmt_bytes(arena.asked as u64 - host)
                     ));
                 }
             }
@@ -4478,6 +4478,9 @@ const HUGE_ARENA: usize = 2 << 20;
 struct Arena {
     ptr: *mut u8,
     bytes: usize,
+    /// The bytes that its models take, without what rounds them to pages.
+    /// The GPU's copy of the arena holds only these.
+    asked: usize,
     /// Frees the copy of the arena in CUDA device memory, which every model
     /// in the arena shares, so the arena frees it and not a model.
     device_copy: Cell<Option<ReleaseFn>>,
@@ -4485,6 +4488,7 @@ struct Arena {
 
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
+        let asked = bytes;
         let bytes = bytes.max(1).next_multiple_of(PAGE);
         let ptr = sys::map(bytes);
         if ptr.is_null() {
@@ -4498,6 +4502,7 @@ impl Arena {
         Ok(Arena {
             ptr,
             bytes,
+            asked,
             device_copy: Cell::new(None),
         })
     }
