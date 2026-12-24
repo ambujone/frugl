@@ -12,7 +12,7 @@
 //!   at the positions from `max(pos + 1 - W, 0)`, and returns the logits
 //!   after the token at `pos`. Tokens after `pos` are read, but no logits
 //!   depend on them. Its attention scores are `W x T`, not `T x T`, so its
-//!   memory grows linearly with `T`. [`Kv::chunks`] splits a prompt into
+//!   memory grows linearly with `T`. [`Kv::reads`] splits a prompt into
 //!   the calls that read it. Values at `pos` that the chunk computes for
 //!   the cache are taken from it, and the rest, such as the LM head, are
 //!   computed at `pos` only.
@@ -171,9 +171,13 @@ impl Kv {
         })
     }
 
-    /// As [`Kv::chunks`] for a model that also has a prefill of `short`
-    /// tokens, if `short` is set: the tokens that each call reads at once,
-    /// the first position it reads from and its `pos`. Chunks of `w` come
+    /// The calls of a prefill of `w` tokens that read the tokens from
+    /// position `from` to `n`, after a cache that holds the first `from`:
+    /// the tokens that each call reads at once, the first position it reads
+    /// from and its `pos`, the last token's position. The last call gives the
+    /// logits after them all and may read some cached tokens again.
+    ///
+    /// A model may also have a prefill of `short` tokens. Chunks of `w` come
     /// first. The short prefill reads the rest if its calls read at most
     /// half of `w` tokens in all. Past that, one more chunk of `w` is as
     /// fast: with SmolLM2-135M on the Metal GPU of an M4, a call that reads
@@ -209,19 +213,6 @@ impl Kv {
             at = pos + 1;
         }
         calls
-    }
-
-    /// The calls of a prefill of `w` tokens that read the tokens from
-    /// position `from` to `n`, after a cache that holds the first `from`:
-    /// the first position each reads from and its `pos`, the last token's
-    /// position. Each call reads `w` tokens, or the `n` there are, so the
-    /// last one may read some cached tokens again, and the last call gives
-    /// the logits after them all.
-    pub fn chunks(w: usize, from: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
-        (1..=(n - from).div_ceil(w)).map(move |k| {
-            let pos = (from + k * w).min(n) - 1;
-            ((pos + 1).saturating_sub(w), pos)
-        })
     }
 
     /// The graphs on `rows` independent rows at once, each with its own
@@ -1746,8 +1737,7 @@ mod tests {
     use frugl_interp::{Env, Tensor, eval_graph};
 
     /// Chunks of the long prefill come first, and the short one reads an
-    /// end of up to half a chunk. Without it the calls are those of
-    /// [`Kv::chunks`].
+    /// end of up to half a chunk. Without it every call reads a chunk.
     #[test]
     fn the_short_prefill_reads_the_end_of_a_prompt() {
         let reads = |from, n| Kv::reads(256, Some(64), None, from, n);
@@ -1769,10 +1759,10 @@ mod tests {
             [(256, 4, 259), (256, 260, 515), (256, 404, 659)]
         );
         assert_eq!(Kv::reads(1024, Some(64), None, 0, 512).len(), 8);
-        for (w, from, n) in [(256, 0, 1), (256, 4, 588), (3, 2, 9), (16, 0, 16)] {
-            let chunks: Vec<_> = Kv::chunks(w, from, n).map(|(s, p)| (w, s, p)).collect();
-            assert_eq!(Kv::reads(w, None, None, from, n), chunks);
-        }
+        let long = |w, from, n| Kv::reads(w, None, None, from, n);
+        assert_eq!(long(256, 0, 1), [(256, 0, 0)]);
+        assert_eq!(long(3, 2, 9), [(3, 2, 4), (3, 5, 7), (3, 6, 8)]);
+        assert_eq!(long(16, 0, 16), [(16, 0, 15)]);
     }
 
     /// The graph picks the token that sampling at temperature 0 picks from

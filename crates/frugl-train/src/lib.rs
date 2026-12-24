@@ -198,13 +198,13 @@ pub struct Trainer {
 /// The `idx` and `pos` of each call of a prefill graph on rows that reads
 /// `width` tokens of each row at once and reads the windows `w`, one for
 /// each row, after the tokens that the row's cache holds. Each row reads
-/// its window in chunks, as one row does (see [`Kv::chunks`]), with zeros
+/// its window in chunks, as one row does (see [`Kv::reads`]), with zeros
 /// after the tokens of a short chunk. A row with fewer chunks than
 /// another reads its last one again, which writes the same values into
 /// the same slots of its cache and gives the same logits.
 pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, Vec<i32>)> {
-    let chunks: Vec<Vec<(usize, usize)>> = (w.iter())
-        .map(|&(w, from)| Kv::chunks(width, from, w.len()).collect())
+    let chunks: Vec<Vec<_>> = (w.iter())
+        .map(|&(w, from)| Kv::reads(width, None, None, from, w.len()))
         .collect();
     let calls = chunks.iter().map(Vec::len).max().unwrap_or(0);
     (0..calls)
@@ -212,7 +212,7 @@ pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, 
             let mut idx = vec![0; w.len() * width];
             let mut pos = Vec::new();
             for ((row, (w, _)), c) in idx.chunks_mut(width).zip(w).zip(&chunks) {
-                let (start, end) = c[k.min(c.len() - 1)];
+                let (_, start, end) = c[k.min(c.len() - 1)];
                 for (d, &t) in row.iter_mut().zip(&w[start..]) {
                     *d = t as i32;
                 }
