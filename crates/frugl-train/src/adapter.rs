@@ -15,7 +15,7 @@ use crate::hf::{HEAD, text_name};
 use crate::json::Json;
 use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, places};
 use crate::lora::updates;
-use crate::safetensors::SafeTensors;
+use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -268,16 +268,27 @@ fn copy_of_head(name: &str) -> bool {
     name == "lm_head.base_layer.weight"
 }
 
+/// The tensors of an adapter, as [`Trainer::match_adapter`] finds them.
+struct Matched {
+    /// Its tensors for each LoRA param of the program, by the param's index.
+    /// `None` stands for a layer that the adapter leaves out.
+    held: Vec<(usize, Vec<Option<TensorInfo>>)>,
+    /// The copies of the head that PEFT saves next to its LoRA.
+    heads: Vec<TensorInfo>,
+    base: Option<String>,
+}
+
 impl Trainer {
-    /// The params of the adapter `st` in the file `path`, whose config is
-    /// next to it, and those of the model that the program starts from.
-    pub(crate) fn open_adapter(
-        &self,
-        mut st: SafeTensors<File>,
-        path: &Path,
-    ) -> Result<Params, String> {
+    /// Fails if the adapter in the file `path` is for another program or
+    /// model than this one. It needs no weights of the model.
+    pub fn check_adapter(&self, path: &Path) -> Result<(), String> {
+        let st = SafeTensors::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.match_adapter(&st, path).map(drop)
+    }
+
+    fn match_adapter(&self, st: &SafeTensors<File>, path: &Path) -> Result<Matched, String> {
         let at = |e: String| format!("{}: {e}", path.display());
-        let (lora, base_model) = read(path, &st)?;
+        let (lora, base) = read(path, st)?;
         // The graph has the scale in f32.
         let same = |scale: f64| (scale * lora.rank as f64 / lora.alpha - 1.0).abs() < 1e-6;
         let updates = updates(&self.fwd).map_err(|_| {
@@ -292,36 +303,68 @@ impl Trainer {
                 lora.rank, lora.alpha
             )));
         }
-        let base = self.base_file(path, "this file has only the params of an adapter")?;
-        let mut params = self.open_from(base)?;
-        for t in &mut st.tensors {
-            let Some(module) = t.name.strip_prefix(PEFT_PREFIX) else {
-                continue;
-            };
-            let module = match text_name(module).filter(|_| !self.names_multimodal()) {
-                Some(text) => text,
-                None => module.replace("model.unembed_tokens.", "lm_head."),
-            };
-            t.name = format!("{PEFT_PREFIX}{module}");
-        }
-        let mut left: Vec<_> = std::mem::take(&mut st.tensors);
+        // By the names that the program has for them.
+        let mut left: Vec<(String, &TensorInfo)> = (st.tensors.iter())
+            .map(|t| {
+                let module = t.name.strip_prefix(PEFT_PREFIX).unwrap_or(&t.name);
+                let module = match text_name(module).filter(|_| !self.names_multimodal()) {
+                    Some(text) => text,
+                    None => module.replace("model.unembed_tokens.", "lm_head."),
+                };
+                (format!("{PEFT_PREFIX}{module}"), t)
+            })
+            .collect();
         let mut held = Vec::new();
-        for (p, (names, shape)) in self.fwd.params.iter().zip(self.learned_tensors(false)) {
+        for (p, (names, shape)) in self.learned_tensors(false).into_iter().enumerate() {
             if !names[0].starts_with(PEFT_PREFIX) {
                 continue;
             }
-            let size: usize = shape.iter().product();
-            let mut data = Vec::with_capacity(names.len() * size);
+            let mut tensors = Vec::with_capacity(names.len());
             for name in names {
-                match left.iter().position(|t| t.name == name) {
-                    Some(i) if left[i].shape != shape => {
-                        return Err(at(format!(
-                            "`{name}` is {:?}, param `{}` needs {shape:?}. The program is for \
-                             another model or rank",
-                            left[i].shape, p.name
-                        )));
-                    }
-                    Some(i) => data.extend(st.read(&left.swap_remove(i)).map_err(at)?),
+                let t = left.iter().position(|t| t.0 == name);
+                let t = t.map(|i| left.swap_remove(i).1.clone());
+                if let Some(t) = t.as_ref().filter(|t| t.shape != shape) {
+                    return Err(at(format!(
+                        "`{}` is {:?} and the program needs {shape:?}. The adapter is for another \
+                         model",
+                        t.name, t.shape
+                    )));
+                }
+                tensors.push(t);
+            }
+            held.push((p, tensors));
+        }
+        let of_head =
+            |t: &&(String, &TensorInfo)| (t.0.strip_prefix(PEFT_PREFIX)).is_some_and(copy_of_head);
+        if let Some(t) = left.iter().find(|t| !of_head(t)) {
+            return Err(at(format!(
+                "the program has no LoRA for `{}`. The adapter is for another model, or {NEW}",
+                t.1.name
+            )));
+        }
+        let heads = left.into_iter().map(|t| t.1.clone()).collect();
+        Ok(Matched { held, heads, base })
+    }
+
+    /// The params of the adapter `st` in the file `path`, whose config is
+    /// next to it, and those of the model that the program starts from.
+    pub(crate) fn open_adapter(
+        &self,
+        mut st: SafeTensors<File>,
+        path: &Path,
+    ) -> Result<Params, String> {
+        let at = |e: String| format!("{}: {e}", path.display());
+        let adapter = self.match_adapter(&st, path)?;
+        let base = self.base_file(path, "this file has only the params of an adapter")?;
+        let mut params = self.open_from(base)?;
+        let mut held = Vec::with_capacity(adapter.held.len());
+        for (p, tensors) in adapter.held {
+            let p = &self.fwd.params[p];
+            let size = p.ty.elems() / tensors.len();
+            let mut data = Vec::with_capacity(p.ty.elems());
+            for t in tensors {
+                match t {
+                    Some(t) => data.extend(st.read(&t).map_err(at)?),
                     None => data.resize(data.len() + size, 0.0),
                 }
             }
@@ -331,13 +374,7 @@ impl Trainer {
                 data: data.into(),
             });
         }
-        for t in left {
-            if !t.name.strip_prefix(PEFT_PREFIX).is_some_and(copy_of_head) {
-                return Err(at(format!(
-                    "the program has no LoRA for `{}`. {NEW}",
-                    t.name
-                )));
-            }
+        for t in adapter.heads {
             let mut copy = Vec::new();
             for r in places(t.shape.iter().product()) {
                 copy.extend(st.read_range(&t, r).map_err(at)?);
@@ -352,7 +389,7 @@ impl Trainer {
         }
         params.retain(|name| held.iter().all(|s| s.name != name));
         params.append(held.into());
-        params.base_model = base_model;
+        params.base_model = adapter.base;
         Ok(params)
     }
 }

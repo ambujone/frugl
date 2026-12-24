@@ -7995,6 +7995,40 @@ fn a_hugging_face_id_downloads_the_model() {
         "{asked:?}"
     );
 
+    // An adapter that the model does not take is refused before too.
+    use frugl_train::safetensors::{Out, write};
+    let adapter = dir.join("adapter");
+    std::fs::create_dir_all(&adapter).unwrap();
+    let config = r#"{"base_model_name_or_path": "owner/tiny", "r": 2, "lora_alpha": 2}"#;
+    std::fs::write(adapter.join("adapter_config.json"), config).unwrap();
+    for (layer, wide, why) in [
+        (1, 48, "is [2, 48] and the program needs [2, 32]"),
+        (7, 32, "has no LoRA for `base_model.model.model.layers.7."),
+    ] {
+        let tensor = |ab: &str, shape: [usize; 2]| Out {
+            name: format!("base_model.model.model.layers.{layer}.mlp.up_proj.lora_{ab}.weight"),
+            shape: shape.to_vec(),
+            data: Box::new(move || vec![0.0; shape[0] * shape[1]].into()),
+        };
+        let file = std::fs::File::create(adapter.join("adapter_model.safetensors"));
+        let tensors = [tensor("A", [2, wide]), tensor("B", [64, 2])];
+        write(&mut file.unwrap(), &[], &tensors).unwrap();
+        for args in [
+            &["chat", "adapter", "--backend", "interp"][..],
+            &["serve", "adapter", "--backend", "interp"],
+            &["new", "adapter", "-o", "more.frugl"],
+        ] {
+            let (ok, _, err) = run(args, &url, None);
+            assert!(!ok && err.contains(why), "{args:?} {err}");
+            assert!(err.contains("The adapter is for another model"), "{err}");
+        }
+    }
+    let asked = log.lock().unwrap().clone();
+    assert!(
+        asked.iter().all(|r| !r.contains("model.safetensors")),
+        "{asked:?}"
+    );
+
     // A download that stops resumes on its own where it stopped.
     let (ok, out, err) = run(&chat, &url, None);
     assert!(ok, "{err}");

@@ -161,6 +161,10 @@ fn train_further(
         Some(_) => hub::Need::Text,
         None => hub::Need::Model,
     };
+    // Before the weights of the model download.
+    let m =
+        frugl_front::compile(src).map_err(|_| "internal error: the program does not compile")?;
+    frugl_train::Trainer::for_model(&m, Path::new("."), None)?.check_adapter(&a.file)?;
     let dir = hub::local(model, need)?;
     let dir = Path::new(&dir);
     let full = |p: &Path| {

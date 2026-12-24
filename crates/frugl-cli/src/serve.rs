@@ -1573,15 +1573,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let adapter = frugl_train::Adapter::find(Path::new(path))?;
     let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
         hub::local_checked(model, need, |dir| {
-            fitted = Some(fit_serving(
-                dir,
-                o,
-                context,
-                budget,
-                image_tokens,
-                rows,
-                false,
-            )?);
+            let f = fit_serving(dir, o, context, budget, image_tokens, rows, false)?;
+            f.0.takes_adapter(o)?;
+            fitted = Some(f);
             Ok(())
         })
     })?;

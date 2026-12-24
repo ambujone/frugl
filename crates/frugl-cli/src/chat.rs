@@ -56,7 +56,7 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
     let path = &o.adapt(path, adapter.as_ref(), |o, model, need| {
         // Refuses an adapter before the weights of its model download.
         hub::local_checked(model, need, |dir| match o.lora {
-            Some(_) => ChatModel::find("chat", dir, o, context, 0, false).map(drop),
+            Some(_) => ChatModel::find("chat", dir, o, context, 0, false)?.takes_adapter(o),
             None => Ok(()),
         })
     })?;
@@ -188,6 +188,16 @@ pub struct ChatModel {
 }
 
 impl ChatModel {
+    /// Fails if `o` loads an adapter that is not for this model, which its
+    /// weights are not needed for.
+    pub fn takes_adapter(&self, o: &Common) -> Result<(), String> {
+        let Some(file) = o.load.filter(|_| o.lora.is_some()) else {
+            return Ok(());
+        };
+        let dir = crate::program::program_dir(&self.program);
+        frugl_train::Trainer::for_model(&self.module, dir, None)?.check_adapter(file)
+    }
+
     /// The model at `path` for command `cmd`, which sees `context` tokens
     /// if it is a model directory. It reads pictures of up to `image_tokens`
     /// tokens if the model can, unless that is 0. The directory must have the
