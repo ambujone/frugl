@@ -33,6 +33,11 @@ and STAGES, the checks to run:
             without the CUDA toolkit, and the bits and the time of a step of
             tiny, GPT-2 124M and a LoRA of SmolLM2-135M. The line after the
             third step has to say that one GPU is faster exactly when it is.
+    overlap `--devices 2` against one GPU with `accumulate 2` for GPT-2 124M
+            and SmolLM2-135M with all weights trained and a LoRA of
+            SmolLM2-135M: the same losses, params and optimizer state to
+            the bit, and two GPUs 1.5 times as fast as one for all weights
+            and 1.75 times for the LoRA.
     free    `frugl train` while another program holds memory of a GPU: it
             stops before it compiles and the `--budget` it names trains.
             Also the memory that CUDA takes besides the plan.
@@ -40,7 +45,7 @@ and STAGES, the checks to run:
             tokens a second and the host memory on one GPU and on two. It
             downloads 30 GB.
 
-devices, free and q14b need two GPUs, print one RESULT line each with what
+devices, overlap, free and q14b need two GPUs, print one RESULT line each with what
 they measured and stop 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
@@ -281,6 +286,29 @@ def devices(said, download):
         raise RuntimeError(f"the line after the third step is wrong for {' and '.join(wrong)}")
 
 
+# What two GPUs have to reach against one: all weights and a LoRA.
+MARKS = [
+    ("GPT-2", "examples/gpt2-124m/gpt2.frugl", 1.5),
+    ("SmolLM2", "examples/smollm2/smollm2.frugl", 1.5),
+    ("SmolLM2 LoRA", "examples/lora/lora.frugl", 1.75),
+]
+
+
+def overlap(said):
+    """Two GPUs train all weights at least 1.5 times as fast as one, to the
+    bit."""
+    slow = []
+    for name, program, mark in MARKS:
+        # It fails if a bit differs.
+        text = output(f"{TRAIN} {program} --text {RHYMES} --steps 12 --devices 2")
+        two, one, times = map(float, re.search(r"([\d.]+) ms per step against ([\d.]+) on one \(([\d.]+)x\)", text).groups())
+        said.append(f"{name} {two} ms on two and {one} on one ({times}x, mark {mark}x)")
+        if times < mark:
+            slow.append(name)
+    if slow:
+        raise RuntimeError(f"below the mark: {' and '.join(slow)}")
+
+
 # Holds all but argv[2] MiB of the memory of GPU argv[1] until it is killed.
 HOLD = """
 import sys, time, torch
@@ -491,8 +519,10 @@ def main():
         lora_times("8B", 4, 128, "--weights q4 --steps 4")
     if "8gb" in stages:
         lora_times("8B", 4, 512, "--weights q4 --steps 2 --budget 7168")
-    if {"devices", "free", "q14b"} & set(stages):
+    if {"devices", "overlap", "free", "q14b"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
+    if "overlap" in stages:
+        result("overlap", overlap)
     if "free" in stages:
         result("free", free)
     if "devices" in stages:
