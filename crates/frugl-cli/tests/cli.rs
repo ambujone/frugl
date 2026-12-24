@@ -1752,7 +1752,8 @@ fn two_gpus_choose_between_host_memory_and_a_split() {
 
 /// A run without a budget that is split since the GPUs have little free saves
 /// on the way and when it is told to end. The command that goes on splits it
-/// again, also when the GPUs have more free by then. Two copies stay copies.
+/// again, also when the GPUs have more free by then. So does one with a budget
+/// that is over what is free. Two copies stay copies.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_split_run_goes_on_as_a_split() {
@@ -1816,6 +1817,9 @@ fn a_split_run_goes_on_as_a_split() {
     for (file, none) in [
         ("free.frugl", &[][..]),
         ("lora.frugl", &["--budget", "none"]),
+        // Budgets over what is free.
+        ("lora.frugl", &[]),
+        ("free.frugl", &["--budget", "1GiB"]),
     ] {
         let (text, on) = first(file, none, little);
         assert_eq!(halves(&text).len(), 2, "{text}");

@@ -166,7 +166,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     t.devices = devices;
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
-    let asked_text = sample.is_some_and(|n| n > 0) || o.prompt.is_some();
+    let asked_text =
+        sample.is_some_and(|n| n > 0) || o.prompt.is_some() || (every_eval && sample.is_none());
     // A model trained on conversations answers messages, not prompts.
     let mut sample = match (sample, &no_text) {
         (Some(n), _) => n,
@@ -199,38 +200,54 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // steps are scheduled for the GPU.
     let target = o.device().step_target(t.f16_matmuls);
     let cuda = o.device() == Device::Cuda;
+    // Two GPUs choose what they run by what both have free too, if that is
+    // less than the budget. The command that goes on then names it, so that
+    // the run chooses the same again.
+    let own = budget;
+    let free = (cuda && devices == 2).then(free_on_two);
+    let budget = match &free {
+        Some(Ok((free, _))) => {
+            let room = free.saturating_sub(frugl_train::CUDA_RESERVED);
+            Some(own.map_or(room, |b| b.min(room)))
+        }
+        _ => own,
+    };
+    let limit = match (&free, budget) {
+        (Some(Ok((free, gpu))), Some(b)) if budget != own => {
+            let fmt = frugl_plan::fmt_bytes;
+            Some(format!(
+                "budget {}: {} is free on GPU {gpu} and CUDA needs up to {} of it for itself",
+                fmt(b),
+                fmt(*free),
+                fmt(frugl_train::CUDA_RESERVED)
+            ))
+        }
+        _ => None,
+    };
     // The step as it is before the fit, to plan it for the memory a GPU
     // has free.
     let unfitted = cuda.then(|| t.step.clone());
     let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
-    // Two GPUs choose with the budget, or without one with what both have
-    // free. The command that goes on names it, so that it chooses the same.
-    let free = match budget {
-        None if cuda && devices == 2 => free_on_two(),
-        _ => None,
-    };
-    let two = match (&unfitted, budget.or(free)) {
-        (Some(step), Some(room)) if devices == 2 => {
-            // A step that only has to compute more to fit stops below.
-            let small = match &whole {
-                Ok(fit) if budget.is_none() && fit.total_bytes() > room => {
-                    Some(noting_slow_plan(Some(room), || {
-                        t.plan_for(step, Some(room), target)
-                    }))
-                }
-                _ => None,
-            };
-            let memory = serve::memory_bytes();
+    let two = match budget {
+        Some(room) if cuda && devices == 2 => {
             let given = || {
                 let mut t = o.trainer(path, src, given, true)?;
                 t.f16_matmuls = matmul == Some(true);
                 Ok(t)
             };
-            let whole = small.as_ref().unwrap_or(&whole);
-            on_two(&at, whole, room, (memory, asked_text), target, given)?
+            let may = (serve::memory_bytes(), asked_text);
+            on_two(&at, &whole, room, may, target, given).map_err(|e| match &limit {
+                Some(limit) => {
+                    format!("{e}\n{limit}. Free memory on the GPU or make the model smaller")
+                }
+                None => e,
+            })?
         }
         _ => OnTwo::Copies(String::new()),
     };
+    if let Some(limit) = &limit {
+        println!("{limit}");
+    }
     let fit = if let OnTwo::Split {
         t: split,
         fits,
@@ -251,25 +268,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         (m, t, sample) = (given, *split, 0);
         println!("{why}\n{}", on_two_cards(&t, &fits));
-        for (gpu, fit) in fits.iter().enumerate() {
-            let free = match frugl_train::cuda_memory(gpu as i32) {
-                Ok((free, _)) => free,
-                Err(e) => {
-                    eprintln!("note: GPU {gpu}: {e}, so frugl cannot check that the step fits");
-                    continue;
-                }
-            };
-            let other = |_| Err(frugl_plan::FitError::Schedule(String::new()));
-            if let Some(note) = check_free(&at, gpu, free, fit.total_bytes(), other)? {
-                eprintln!("{note}");
-            }
+        if let Some(Err(e)) = &free {
+            eprintln!("note: {e}, so frugl cannot check that the step fits");
         }
         let [_, last] = *fits;
         last
     } else {
         let fit = whole.map_err(|e| format!("{at}: {e}"))?;
         if let OnTwo::Copies(why) = two
-            && budget.is_some()
             && !why.is_empty()
         {
             println!("{why}");
@@ -445,7 +451,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             path,
             // A sealed run is one run from its start to its end.
             on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
-                .then(|| go_on(program, &options, path, free)),
+                .then(|| go_on(program, &options, path, limit.and(budget))),
             saves,
             every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
             older: Cell::new(
@@ -500,14 +506,13 @@ fn minutes(v: Option<&String>) -> Result<f64, String> {
 /// The command that goes on with a run of program `path` with `options`, each
 /// with its values, from the checkpoint `save`, without the number of steps
 /// that are left. The log of the run stays, so the new one goes to another
-/// file. A run on two GPUs without a budget chose what each runs with `free`
-/// bytes, and the command gives them as its budget.
+/// file. `free` is the budget of a run on two GPUs that is what they have free,
+/// and the command names it.
 fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match (o[0].as_str(), o.get(1)) {
             ("--steps" | "--load", _) => {}
-            // It is `none`.
             ("--budget", _) if free.is_some() => {}
             ("--log", Some(log)) => {
                 let log = Path::new(log);
@@ -1459,13 +1464,14 @@ fn unlearned_end(
     }))
 }
 
-/// The bytes that a step may take on each of two GPUs, the free memory of the
-/// one that has less, if the driver says it.
-fn free_on_two() -> Option<u64> {
-    let [Ok((a, _)), Ok((b, _))] = [0, 1].map(frugl_train::cuda_memory) else {
-        return None;
+/// The bytes that are free on the one of two GPUs that has less, and its
+/// number.
+fn free_on_two() -> Result<(u64, usize), String> {
+    let free = |gpu: usize| match frugl_train::cuda_memory(gpu as i32) {
+        Ok((free, _)) => Ok((free, gpu)),
+        Err(e) => Err(format!("GPU {gpu}: {e}")),
     };
-    Some(a.min(b).saturating_sub(frugl_train::CUDA_RESERVED))
+    Ok(free(0)?.min(free(1)?))
 }
 
 /// The program `m` trained with `--devices n` on a copy of it on each GPU:
