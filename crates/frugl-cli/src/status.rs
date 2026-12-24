@@ -48,6 +48,24 @@ fn lock_file(save: &Path) -> PathBuf {
     beside(&followed(save), ".", ".lock")
 }
 
+/// Tells the model that is in `file` now from one that a run saves there
+/// later. A second name of the file has the same mark.
+fn mark(file: &Path) -> Option<String> {
+    let there = file
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.len() > 0)?;
+    let time = there
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH);
+    Some(format!(
+        "{}-{}",
+        there.len(),
+        time.map_or(0, |t| t.as_nanos())
+    ))
+}
+
 /// What the status file says.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Status {
@@ -66,9 +84,12 @@ pub struct Status {
     pub file: String,
     pub saved: bool,
     /// The command that goes on from the checkpoint in that file, without the
-    /// number of steps that are left. It is there once whatever the file has
-    /// is of this run or of the one that it goes on with.
+    /// number of steps that are left.
     pub on: Option<String>,
+    /// The [`mark`] of the model that was in that file before and that the
+    /// run does not go on from, or nothing if there was none. `None` until
+    /// the run has looked.
+    pub older: Option<String>,
     pub error: Option<String>,
     /// What to run after training, with a word on what it does.
     pub next: Option<String>,
@@ -100,6 +121,7 @@ impl Status {
             ("file", quote(&self.file)),
             ("saved", self.saved.to_string()),
             ("on", text(&self.on)),
+            ("older", text(&self.older)),
             ("error", text(&self.error)),
             ("next", text(&self.next)),
             ("command", quote(&self.command)),
@@ -128,6 +150,7 @@ impl Status {
             file: text("file")?,
             saved: matches!(j.get("saved"), Some(Json::Bool(true))),
             on: text("on"),
+            older: text("older"),
             error: text("error"),
             next: text("next"),
             command: text("command")?,
@@ -140,6 +163,20 @@ impl Status {
     /// The status of the run that saves to `save`, if there was one.
     pub fn read(save: &Path) -> Option<Status> {
         Status::parse(&std::fs::read(status_file(save)).ok()?)
+    }
+
+    /// Whether `save`, the file of this run, has a model of this run or of the
+    /// one that it goes on with. A kill can come between a save and the
+    /// status that tells of it, so this looks at the file.
+    fn in_file(&self, save: &Path) -> bool {
+        let new = |older: &String| mark(save).is_some_and(|m| m != *older);
+        self.saved || self.older.as_ref().is_some_and(new)
+    }
+
+    /// The step of the checkpoint of this run in `save`.
+    fn step_in(&self, save: &Path) -> Option<u64> {
+        (self.on.as_ref().filter(|_| self.in_file(save)))
+            .and_then(|_| frugl_train::saved_step(save))
     }
 
     /// How far the run is, such as "step 40 of 1000, loss 1.2345".
@@ -315,15 +352,18 @@ pub fn step(step: u64, loss: f64) {
     }
 }
 
-/// From now on the file has nothing or a checkpoint that `on` goes on from,
-/// as [`Status::on`] says.
-pub fn goes_on(on: Option<&str>) {
-    change(|r| r.status.on = on.map(str::to_string));
+/// The run saves to its file, from which `on` goes on. With `older` it does
+/// not go on from the model that is there now.
+pub fn saves(on: Option<&str>, older: bool) {
+    change(|r| {
+        r.status.on = on.map(str::to_string);
+        r.status.older = Some(mark(&r.save).filter(|_| older).unwrap_or_default());
+    });
 }
 
-/// The trained model is in its file, from which `on` goes on.
-pub fn saved(on: Option<&str>) {
-    change(|r| (r.status.saved, r.status.on) = (true, on.map(str::to_string)));
+/// The trained model is in its file.
+pub fn saved() {
+    change(|r| r.status.saved = true);
 }
 
 /// The run is over. `next` is what to do with the model.
@@ -358,15 +398,16 @@ fn failed(error: &str) {
         // the file. So the last run can still go on from there.
         if r.status.steps.is_none()
             && let Some(old) = r.before.take()
+            && old.step_in(&r.save).is_some_and(|k| Some(k) < old.steps)
             && let Some(on) = old.on
-            && frugl_train::saved_step(&r.save).is_some_and(|k| Some(k) < old.steps)
         {
             let there = match old.dir == r.status.dir {
                 true => String::new(),
                 false => format!("cd {} && ", shell_arg(&old.dir)),
             };
             r.status.on = Some(there + &on);
-            (r.status.steps, r.status.saved) = (old.steps, old.saved);
+            // The step in the file is of the run before.
+            (r.status.steps, r.status.saved) = (old.steps, true);
         }
         r.status.state = "failed".into();
         r.status.seconds_left = None;
@@ -493,8 +534,8 @@ fn show(save: &Path, found: &Found) -> bool {
         lines.collect::<Vec<_>>().join("\n")
     };
     // The step comes from the file, since a run can end right after a save.
-    let step = |s: &Status| s.on.as_ref().and_then(|_| frugl_train::saved_step(save));
-    let file = |s: &Status| match (step(s), s.saved) {
+    let step = |s: &Status| s.step_in(save);
+    let file = |s: &Status| match (step(s), s.in_file(save)) {
         (Some(k), _) => format!("{} has step {k}.", save.display()),
         (None, true) => format!("It had saved {} before that.", save.display()),
         (None, false) => format!("It did not save {}.", save.display()),
