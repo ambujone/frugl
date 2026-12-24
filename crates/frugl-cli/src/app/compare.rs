@@ -303,4 +303,61 @@ mod tests {
         assert!(c.score.is_none() && c.few);
         assert!(c.json().contains(r#""beforeRight":null"#));
     }
+
+    /// `frugl sample` asks without tools, so an example that needs them is
+    /// no question.
+    #[test]
+    fn a_question_with_tools_is_not_asked() {
+        let dir = std::env::temp_dir().join(format!("frugl-app-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        // Every byte that can be a letter of the template or of a question.
+        let letters = (b'!'..=b'~').map(char::from).chain(['Ġ', 'Ċ']);
+        let vocab: Vec<String> = (letters.enumerate())
+            .map(|(i, c)| format!("{}: {i}", quote(&c.to_string())))
+            .collect();
+        let added: Vec<String> = (["<|endoftext|>", "<|im_start|>", "<|im_end|>"].iter())
+            .zip(vocab.len()..)
+            .map(|(t, i)| format!(r#"{{"id": {i}, "content": "{t}", "special": true}}"#))
+            .collect();
+        write(
+            "tokenizer.json",
+            &format!(
+                r#"{{"added_tokens": [{}], "decoder": {{"type": "ByteLevel"}},
+                    "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
+                    "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
+                added.join(", "),
+                vocab.join(", ")
+            ),
+        );
+        write(
+            "tokenizer_config.json",
+            r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#,
+        );
+        write(
+            "model.frugl",
+            r#"model M { param w: f32[99, 99] = zeros; }
+               optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+               train run {
+                 model M;
+                 data d = tokens("train.jsonl", 1, 8);
+                 loss mean(cross_entropy(model.w[batch.idx], batch.tgt));
+                 optimizer SGD(lr = 0.1);
+               }"#,
+        );
+        let chat = |q: &str, tools: &str| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "{q}"}}, {{"role": "assistant", "content": "a"}}]{tools}}}"#
+            ) + "\n"
+        };
+        let tools = r#", "tools": [{"type": "function", "function": {"name": "f"}}]"#;
+        write("train.jsonl", &chat("q", ""));
+        write("val.jsonl", &(chat("q", tools) + &chat("qq", "")));
+        assert!(write_questions(&dir).unwrap().is_some());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(QUESTIONS)).unwrap(),
+            "{\"messages\": [{\"role\": \"user\", \"content\": \"qq\"}], \"right\": \"a\"}\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -355,6 +355,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A file with params that the model does not have is not that model, so
+    /// it gets no config.json.
+    #[test]
+    fn only_the_whole_model_gets_its_files() {
+        let model = |more: &str| {
+            let src = format!(
+                "model M {{ param w: f32[4, 4] = zeros from \"a.weight\"; {more} }}\n\
+                 optimizer SGD(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}\n\
+                 train run {{\n  model M from \"model/m.safetensors\";\n  \
+                 data d = tokens(\"d.bin\", 1, 2);\n  \
+                 loss mean(cross_entropy(model.w[batch.idx], batch.tgt));\n  \
+                 optimizer SGD(lr = 0.1);\n}}\n"
+            );
+            frugl_front::compile(&src).unwrap()
+        };
+        let of = |more: &str, merge: bool| source_model("p.frugl", &model(more), merge);
+        let lora = "param lora: f32[4] = zeros;";
+        assert!(of("", false).is_some_and(|d| d.ends_with("model")));
+        assert_eq!(of(lora, false), None);
+        assert!(of(lora, true).is_some());
+    }
+
     #[test]
     fn names_a_model_for_ollama() {
         let name = |out: &str| ollama_name(&stem(Path::new(out)));

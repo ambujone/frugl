@@ -267,6 +267,10 @@ mod tests {
         for line in e.train.iter().chain(&e.kept) {
             assert_eq!(frugl_train::parse_chats(line.as_bytes()).unwrap().len(), 1);
         }
+        // A quote inside a cell is a part of its text.
+        let text = csv("She said \"hi\" to me,greeting\n", 12);
+        let e = read("f.csv", text.as_bytes()).unwrap();
+        assert_eq!(e.preview[0].0, "She said \"hi\" to me");
         // Other separators, a mark at the start and no names of columns.
         for sep in [";", "\t"] {
             let text = format!("\u{feff}{}", csv("", 12).replace(',', sep));

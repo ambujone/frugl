@@ -1975,6 +1975,10 @@ mod tests {
             logprobs: None,
         };
         assert_eq!(parse_chat(body.as_bytes(), TEXT), Ok(want));
+        // Newer clients call the system message that of the developer.
+        let body = body.replace(r#""role": "system""#, r#""role": "developer""#);
+        let r = parse_chat(body.as_bytes(), TEXT).unwrap();
+        assert_eq!(r.messages[0], m(Role::System, "Be brief."));
         let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#, TEXT);
         let r = r.unwrap();
         assert_eq!(
@@ -2453,6 +2457,12 @@ mod tests {
         assert!(Arc::ptr_eq(&first[0], &next[0]) && Arc::ptr_eq(&first[0], &next[2]));
         assert_ne!(next[0], next[1]);
         let tokens = first[0].tokens();
+        // Files of the same size are two pictures.
+        let mut same = [cat.clone(), grey.clone()];
+        let size = cat.len().max(grey.len());
+        same.iter_mut().for_each(|f| f.resize(size, 0));
+        let two = look(eyes, same.to_vec(), 1000, &mut seen, 3).unwrap();
+        assert_ne!(two[0], two[1]);
 
         let e = look(eyes, both, 2 * tokens, &mut seen, 3).unwrap_err();
         assert_eq!((e.status, e.code), (400, Some("context_length_exceeded")));
@@ -2596,6 +2606,10 @@ mod tests {
             assert!(out.contains("the model reads at most 3"), "{out}");
             assert_eq!(out.contains("with a larger --context"), fits, "{out}");
         }
+        // One that fills the context leaves no room for a reply.
+        let mut full = Context::new(n, n, tk.len(), frugl_train::Device::Cpu);
+        let out = answer_with(&model, &mut full, &mut read, &body, "");
+        assert!(out.contains("context_length_exceeded"), "{out}");
     }
 
     /// A reply that may take more tokens than any computer counts ends with

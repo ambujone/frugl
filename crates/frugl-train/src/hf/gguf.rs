@@ -1272,6 +1272,8 @@ mod tests {
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("gemma3".into()));
         assert_eq!(f.get("gemma3.attention.sliding_window"), &Value::U32(16));
+        let base = f.get("gemma3.rope.freq_base");
+        assert_eq!(base, &Value::F32(1_000_000.0));
         assert_eq!(
             f.get("gemma3.rope.scaling.type"),
             &Value::Str("linear".into())
@@ -1408,6 +1410,15 @@ mod tests {
         assert!(error("mistral", &mistral, &list).ends_with(
             "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models"
         ));
+        let qwen = LLAMA
+            .replace("LlamaForCausalLM", "Qwen2ForCausalLM")
+            .replace("\"rope_scaling\"", "\"not_scaling\"")
+            .replacen(
+                '{',
+                r#"{"use_sliding_window": true, "sliding_window": 16, "max_window_layers": 0,"#,
+                1,
+            );
+        assert!(error("window", &qwen, &list).contains("the model has a sliding window"));
         let mut lora = list.clone();
         lora.push(("q_lora_a".into(), vec![2], vec![0.0; 2]));
         assert_eq!(

@@ -384,6 +384,9 @@ mod tests {
     fn the_programs_compile() {
         let o = Options::parse("d.txt", &["--job", "tiny", "-o", "f"].map(String::from)).unwrap();
         let mut rows = vec![row("a?", "b > c\nd"), row(&"x".repeat(60), "é")];
+        // 400 characters of three bytes are no long row.
+        let mut japanese = vec![row(&"あ".repeat(400), "い"), row("う", "え")];
+        assert!(answers(&o, &mut japanese).is_ok());
         let tiny = answers(&o, &mut rows).unwrap();
         assert!(tiny.train.starts_with("a? => b > c d\n"), "{}", tiny.train);
         for part in [
