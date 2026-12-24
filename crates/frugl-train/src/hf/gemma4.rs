@@ -1,19 +1,22 @@
-//! The program of a Gemma 4 text model with per-layer embeddings,
-//! `Gemma4ForCausalLM`, as transformers' `modeling_gemma4.py` computes it.
-//! The models on the Hub have it inside a `Gemma4ForConditionalGeneration`.
+//! The program of a Gemma 4 text model, `Gemma4ForCausalLM` or
+//! `Gemma4UnifiedForCausalLM`, as transformers' `modeling_gemma4.py` and
+//! `modeling_gemma4_unified.py` compute it. The models on the Hub have it
+//! inside a `Gemma4ForConditionalGeneration` or a
+//! `Gemma4UnifiedForConditionalGeneration`.
 //!
 //! It differs from Gemma 3 in these ways. RMSNorm scales by `w`, and the
 //! values of attention go through one without a weight. The layers with
 //! full attention have wider heads than those with a sliding window, and
 //! RoPE turns only the first pairs of their channels. The last layers have
 //! no keys and values of their own: each reads those of the last earlier
-//! layer of its kind, and their MLP may be twice as wide. Every layer also
-//! takes an input of its own, made from the tokens and the embedding, and
-//! scales its output by a constant. The logits go through a soft cap.
+//! layer of its kind and their MLP may be twice as wide. Every layer
+//! scales its output by a constant. In E2B and E4B it also takes an input of
+//! its own, made from the tokens and the embedding. In the larger models the
+//! layers with full attention have their own number of key/value heads and
+//! one matrix gives their keys and values. The logits go through a soft cap.
 //!
 //! Layers with different sizes have params of their own, stacked over the
-//! layers with those sizes. Models with a mixture of experts and those
-//! without per-layer embeddings are refused.
+//! layers with those sizes. Models with a mixture of experts are refused.
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
@@ -21,16 +24,22 @@ use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
 use std::collections::HashSet;
 
-const ARCH: &str = "Gemma4ForCausalLM";
+const ARCHS: [&str; 2] = ["Gemma4ForCausalLM", "Gemma4UnifiedForCausalLM"];
 
 /// The `max_position_embeddings` of a config that has none.
 pub(super) const POSITIONS: u64 = 131_072;
 
 /// Whether `config` is a JSON object whose `architectures` is Gemma 4's.
 pub(super) fn is_gemma4(config: &Json) -> bool {
+    arch(config).is_some()
+}
+
+fn arch(config: &Json) -> Option<&'static str> {
     match config.get("architectures") {
-        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
-        _ => false,
+        Some(Json::Arr(a)) if a.len() == 1 => {
+            ARCHS.into_iter().find(|arch| a[0].as_str() == Some(arch))
+        }
+        _ => None,
     }
 }
 
@@ -41,16 +50,21 @@ type Adapted = (&'static str, &'static str, &'static str, &'static str);
 /// What the program needs from a config.
 #[derive(Debug)]
 struct Config {
+    arch: &'static str,
     vocab: u64,
     hidden: u64,
     heads: u64,
-    kv_heads: u64,
+    /// Key/value heads with a sliding window and with full attention.
+    kv_heads: [u64; 2],
+    /// Whether one matrix gives the keys and the values with full attention.
+    joined: bool,
     /// Channels of a head with a sliding window and of one with full
     /// attention.
     head: [u64; 2],
     /// Channels of the MLP, and of that of the layers that share keys.
     mlp: [u64; 2],
-    /// Channels of the input that each layer has of its own.
+    /// Channels of the input that each layer has of its own, 0 if it has
+    /// none.
     side: u64,
     /// Whether each layer has full attention rather than a sliding window.
     full: Vec<bool>,
@@ -74,14 +88,20 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// defaults for the fields that a config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
     let layers = count(j, "num_hidden_layers", 30)?;
-    let (heads, kv_heads) = (
-        count(j, "num_attention_heads", 8)?,
-        count(j, "num_key_value_heads", 4)?,
-    );
-    if !heads.is_multiple_of(kv_heads) {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
+    let heads = count(j, "num_attention_heads", 8)?;
+    let joined = flag(j, "attention_k_eq_v", false)?;
+    let local = ("num_key_value_heads", count(j, "num_key_value_heads", 4)?);
+    let field = "num_global_key_value_heads";
+    let global = match j.get(field) {
+        Some(n) if joined && *n != Json::Null => (field, count(j, field, 0)?),
+        _ => local,
+    };
+    for (name, n) in [local, global] {
+        if !heads.is_multiple_of(n) {
+            return Err(format!(
+                "`num_attention_heads` {heads} is not a multiple of `{name}` {n}"
+            ));
+        }
     }
     let head = [
         count(j, "head_dim", 256)?,
@@ -99,7 +119,7 @@ fn read(j: &Json) -> Result<Config, String> {
     {
         return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
     }
-    for field in ["enable_moe_block", "attention_k_eq_v", "attention_bias"] {
+    for field in ["enable_moe_block", "attention_bias"] {
         if flag(j, field, false)? {
             return Err(refused(field, "is true"));
         }
@@ -118,10 +138,13 @@ fn read(j: &Json) -> Result<Config, String> {
     not_quantized(j)?;
 
     let vocab = count(j, "vocab_size", 262_144)?;
-    if j.get("hidden_size_per_layer_input").map(Json::as_u64) == Some(Some(0)) {
-        return Err(refused("hidden_size_per_layer_input", "is 0"));
-    }
-    if count(j, "vocab_size_per_layer_input", 262_144)? != vocab {
+    let arch = arch(j).expect("is_gemma4 checks");
+    let side = match j.get("hidden_size_per_layer_input").map(Json::as_u64) {
+        Some(Some(0)) => 0,
+        None if arch == ARCHS[1] => 0,
+        _ => count(j, "hidden_size_per_layer_input", 256)?,
+    };
+    if side > 0 && count(j, "vocab_size_per_layer_input", 262_144)? != vocab {
         return Err(refused("vocab_size_per_layer_input", "is not `vocab_size`"));
     }
 
@@ -186,13 +209,15 @@ fn read(j: &Json) -> Result<Config, String> {
         ));
     }
     Ok(Config {
+        arch,
         vocab,
         hidden: count(j, "hidden_size", 2304)?,
         heads,
-        kv_heads,
+        kv_heads: [local.1, global.1],
+        joined,
         head,
         mlp: [mlp, if wide { 2 * mlp } else { mlp }],
-        side: count(j, "hidden_size_per_layer_input", 256)?,
+        side,
         full,
         shared,
         window: count(j, "sliding_window", 512)?,
@@ -242,7 +267,7 @@ impl Config {
     /// The channels of the queries and of the keys, of the layers with a
     /// sliding window and of those with full attention.
     fn channels(&self) -> [[u64; 2]; 2] {
-        self.head.map(|hs| [self.heads * hs, self.kv_heads * hs])
+        [0, 1].map(|i| [self.heads, self.kv_heads[i]].map(|n| n * self.head[i]))
     }
 
     fn params(&self) -> u64 {
@@ -251,15 +276,24 @@ impl Config {
         let attention: u64 = [(local, own_local), (full, own_full)]
             .into_iter()
             .zip(self.channels())
-            .zip(self.head)
-            .map(|(((n, own), [qc, kc]), hs)| n * (2 * qc * c + hs) + own * (2 * kc * c + hs))
+            .zip(
+                self.head
+                    .into_iter()
+                    .zip([2, if self.joined { 1 } else { 2 }]),
+            )
+            .map(|(((n, own), [qc, kc]), (hs, kv))| {
+                n * (2 * qc * c + hs) + own * (kv * kc * c + hs)
+            })
             .sum();
         let own = self.shared as u64;
         let mlp = 3 * c * (own * self.mlp[0] + (l - own) * self.mlp[1]);
-        let side = v * l * p + l * p * c + p + l * 2 * p * c;
+        let side = match p {
+            0 => 0,
+            _ => v * l * p + l * p * c + p + l * (2 * p + 1) * c,
+        };
         let head = if self.tied { 0 } else { v * c };
-        // Five norms and the scale of a layer.
-        v * c + side + attention + mlp + l * (5 * c + 1) + c + head
+        // Four norms and the scale of a layer.
+        v * c + side + attention + mlp + l * (4 * c + 1) + c + head
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
@@ -277,6 +311,7 @@ impl Config {
             false => (l, 0),
         };
         let n = if wide > 0 { "LN" } else { "L" };
+        let full_v = if self.joined { 0 } else { own_full };
         let all: [(&str, Adapted, u64); 14] = [
             ("q", ("q", "LS", "C", "QC"), local * (c + qc)),
             ("k", ("k", "KS", "C", "KC"), own_local * (c + kc)),
@@ -284,7 +319,7 @@ impl Config {
             ("o", ("o", "LS", "QC", "C"), local * (qc + c)),
             ("q", ("full_q", "LF", "C", "FQC"), full * (c + fqc)),
             ("k", ("full_k", "KF", "C", "FKC"), own_full * (c + fkc)),
-            ("v", ("full_v", "KF", "C", "FKC"), own_full * (c + fkc)),
+            ("v", ("full_v", "KF", "C", "FKC"), full_v * (c + fkc)),
             ("o", ("full_o", "LF", "FQC", "C"), full * (fqc + c)),
             ("gate", ("gate", n, "C", "H"), narrow * (c + h)),
             ("up", ("up", n, "C", "H"), narrow * (c + h)),
@@ -379,26 +414,35 @@ fn write(c: &Config, o: &NewOptions) -> String {
         ),
         false => String::new(),
     };
+    let heads = |n: u64| format!("{n} key/value {}", if n == 1 { "head" } else { "heads" });
+    let [kv, full_kv] = c.kv_heads;
+    let full_heads = match (c.joined, full_kv == kv) {
+        (false, true) => String::new(),
+        (true, true) => " whose keys and values share a matrix".into(),
+        _ => format!(" over {} that share a matrix", heads(full_kv)),
+    };
+    let side = match c.side {
+        0 => String::new(),
+        n => format!(" Each layer also takes {n} channels of its own for each token."),
+    };
     let mut s = comment(&format!(
-        "A {ARCH} model, written by `frugl new` from the model's config.json: \
-         {l} layers, {} channels, {} query heads over {} key/value {}, RMSNorm \
+        "A {} model, written by `frugl new` from the model's config.json: \
+         {l} layers, {} channels, {} query heads over {}, RMSNorm \
          with norms before and after attention and the MLP, query, key and value \
          norms, GeGLU and {lm_head}. {local} layers have a sliding window of {} \
          tokens, heads of {} channels and RoPE with base {}. {full} layers have \
-         full attention, heads of {} channels and RoPE with base {} on {} of \
-         them.{sharing} Each layer also takes {} channels of its own for each \
-         token. {} params.{}",
+         full attention, heads of {} channels{full_heads} and RoPE with base {} on {} of \
+         them.{sharing}{side} {} params.{}",
+        c.arch,
         c.hidden,
         c.heads,
-        c.kv_heads,
-        if c.kv_heads == 1 { "head" } else { "heads" },
+        heads(kv),
         c.window,
         c.head[0],
         c.theta[0],
         c.head[1],
         c.theta[1],
         2 * c.turned,
-        c.side,
         grouped(c.params()),
         lora.map_or(String::new(), |l| l.adds(sizes)),
     ));
@@ -412,21 +456,19 @@ fn write(c: &Config, o: &NewOptions) -> String {
         "const V = {};\n\
          const C = {};  const L = {l};  const H = {};\n\
          const NH = {};  const NKV = {};  const G = NH / NKV;   // query heads, key/value heads and group size\n\
-         const P = {};   // channels of the input that each layer has of its own\n\
          // Layers with a sliding window: how many, those with their own keys, head size.\n\
          const LS = {local};  const KS = {own_local};  const HS = {};  const R = HS / 2;\n\
          const QC = NH * HS;  const KC = NKV * HS;\n\
          const THETA = {:?};  const WINDOW = {};   // rope_theta, sliding_window\n\
          // Layers with full attention. RoPE turns the first FT pairs of a head.\n\
          const LF = {full};  const KF = {own_full};  const FHS = {};  const FR = FHS / 2;\n\
-         const FQC = NH * FHS;  const FKC = NKV * FHS;\n\
+         const FKV = {full_kv};  const FG = NH / FKV;  const FQC = NH * FHS;  const FKC = FKV * FHS;\n\
          const FULL_THETA = {:?};  const FT = {};\n",
         c.vocab,
         c.hidden,
         c.mlp[0],
         c.heads,
-        c.kv_heads,
-        c.side,
+        kv,
         c.head[0],
         c.theta[0],
         c.window,
@@ -434,6 +476,12 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.theta[1],
         c.turned,
     );
+    if c.side > 0 {
+        s += &format!(
+            "const P = {};   // channels of the input that each layer has of its own\n",
+            c.side
+        );
+    }
     if wide {
         s += &format!(
             "const LN = {};  const LW = {};  const WH = {};   // layers with an MLP of H and of WH channels\n",
@@ -454,9 +502,10 @@ fn write(c: &Config, o: &NewOptions) -> String {
     s += &adapted_block("Gemma4", &model(c), &adapters(&adapted));
     s += &functions(c, &adapters(&adapted));
     s += &forward(c);
-    let names = "wte, ple, *_norm, *_w, layer_scale";
+    let side = if c.side > 0 { ", ple" } else { "" };
     let head = if c.tied { "" } else { ", lm_head" };
-    let frozen = lora.map(|l| (format!("{names}{head}"), l.weights));
+    let names = format!("wte{side}, *_norm, *_w, layer_scale{head}");
+    let frozen = lora.map(|l| (names, l.weights));
     let train = train_block("Gemma4", w.weights, frozen, o.tune, false);
     s += &match lora {
         Some(_) => train,
@@ -479,33 +528,35 @@ fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> 
     let std = "normal(0.02)";
     let whole = |w: &str| format!("\"model.{w}\"");
     let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let mut params = vec![
-        ("wte", "f32[V, C]", std, whole("embed_tokens.weight")),
-        (
-            "ple",
-            "f32[V, L * P]",
-            std,
-            whole("embed_tokens_per_layer.weight"),
-        ),
-        (
-            "ple_w",
-            "f32[L * P, C]",
-            std,
-            whole("per_layer_model_projection.weight"),
-        ),
-        (
-            "ple_norm",
-            "f32[P]",
-            "ones",
-            whole("per_layer_projection_norm.weight"),
-        ),
-        (
-            "attn_norm",
-            "f32[L, C]",
-            "ones",
-            layer("input_layernorm.weight"),
-        ),
-    ];
+    let mut params = vec![("wte", "f32[V, C]", std, whole("embed_tokens.weight"))];
+    if c.side > 0 {
+        params.extend([
+            (
+                "ple",
+                "f32[V, L * P]",
+                std,
+                whole("embed_tokens_per_layer.weight"),
+            ),
+            (
+                "ple_w",
+                "f32[L * P, C]",
+                std,
+                whole("per_layer_model_projection.weight"),
+            ),
+            (
+                "ple_norm",
+                "f32[P]",
+                "ones",
+                whole("per_layer_projection_norm.weight"),
+            ),
+        ]);
+    }
+    params.push((
+        "attn_norm",
+        "f32[L, C]",
+        "ones",
+        layer("input_layernorm.weight"),
+    ));
     for full in [false, true] {
         let names = match full {
             false => ATTENTION,
@@ -514,6 +565,9 @@ fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> 
         let all = c.layers(full, c.full.len());
         let own = c.layers(full, c.shared);
         for ((name, ty), tensor) in names.into_iter().zip(ATTENTION_TENSORS) {
+            if name == "full_v_w" && c.joined {
+                continue;
+            }
             let key = tensor.starts_with(['k', 'v']);
             let layers = if key { &own } else { &all };
             let init = if tensor.ends_with("norm") {
@@ -551,31 +605,35 @@ fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> 
             params.push((name, ty, std, from));
         }
     }
+    params.push((
+        "mlp_out_norm",
+        "f32[L, C]",
+        "ones",
+        layer("post_feedforward_layernorm.weight"),
+    ));
+    if c.side > 0 {
+        params.extend([
+            (
+                "ple_gate_w",
+                "f32[L, P, C]",
+                std,
+                layer("per_layer_input_gate.weight"),
+            ),
+            (
+                "ple_out_w",
+                "f32[L, C, P]",
+                std,
+                layer("per_layer_projection.weight"),
+            ),
+            (
+                "ple_out_norm",
+                "f32[L, C]",
+                "ones",
+                layer("post_per_layer_input_norm.weight"),
+            ),
+        ]);
+    }
     params.extend([
-        (
-            "mlp_out_norm",
-            "f32[L, C]",
-            "ones",
-            layer("post_feedforward_layernorm.weight"),
-        ),
-        (
-            "ple_gate_w",
-            "f32[L, P, C]",
-            std,
-            layer("per_layer_input_gate.weight"),
-        ),
-        (
-            "ple_out_w",
-            "f32[L, C, P]",
-            std,
-            layer("per_layer_projection.weight"),
-        ),
-        (
-            "ple_out_norm",
-            "f32[L, C]",
-            "ones",
-            layer("post_per_layer_input_norm.weight"),
-        ),
         ("layer_scale", "f32[L, 1]", "ones", layer("layer_scalar")),
         ("norm_w", "f32[C]", "ones", whole("norm.weight")),
     ]);
@@ -652,15 +710,15 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {{
 
 // RoPE: the pair (x[i], x[i+N]) of a head with D = 2N channels turns by the
 // angle of cosine ct[i] and sine st[i].
-fn rope[M, D, N](x: f32[B, NKV, M, T, D], ct: f32[T, N], st: f32[T, N]) -> f32[B, NKV, M, T, D] {{
+fn rope[K, M, D, N](x: f32[B, K, M, T, D], ct: f32[T, N], st: f32[T, N]) -> f32[B, K, M, T, D] {{
   return concat(x[:, :, :, :, 0:N] * ct - x[:, :, :, :, N:D] * st,
                 x[:, :, :, :, N:D] * ct + x[:, :, :, :, 0:N] * st, axis = -1);
 }}
 
-// Query head h reads key/value head h / G. The scores are not scaled: the
-// norms of the queries and keys learn the scale.
-fn attend[D](q: f32[B, NKV, G, T, D], k: f32[B, NKV, 1, T, D], v: f32[B, NKV, 1, T, D], window: int) -> f32[B, T, NKV, G, D] {{
-  let p = softmax(causal_mask(q @ k.T, window = window), -1);   // [B,NKV,G,T,T]
+// A group of M query heads reads each of K key/value heads. The scores are
+// not scaled: the norms of the queries and keys learn the scale.
+fn attend[K, M, D](q: f32[B, K, M, T, D], k: f32[B, K, 1, T, D], v: f32[B, K, 1, T, D], window: int) -> f32[B, T, K, M, D] {{
+  let p = softmax(causal_mask(q @ k.T, window = window), -1);   // [B,K,M,T,T]
   return (p @ v).permute(0, 3, 1, 2, 4);
 }}
 "#,
@@ -669,27 +727,43 @@ fn attend[D](q: f32[B, NKV, G, T, D], k: f32[B, NKV, 1, T, D], v: f32[B, NKV, 1,
     if !adapters.is_empty() {
         s += LORA_FN;
     }
-    for (pre, title, hs, r, qc, window) in [
-        ("", "a sliding window", "HS", "R", "QC", "WINDOW"),
-        ("full_", "full attention", "FHS", "FR", "FQC", "T"),
+    for (pre, title, hs, r, kv, g, window) in [
+        ("", "a sliding window", "HS", "R", "NKV", "G", "WINDOW"),
+        ("full_", "full attention", "FHS", "FR", "FKV", "FG", "T"),
     ] {
         let [q, k, v] = ["q", "k", "v"].map(|t| linear(&format!("{pre}{t}"), "h"));
+        // One matrix may give both the keys and the values.
+        let (h, k, v) = match c.joined && pre == "full_" {
+            true => {
+                s += &format!(
+                    "
+// What the keys and the values of layer i with full attention are made of.
+fn full_kv(m: Gemma4, h: f32[B, T, C], i: int) -> f32[B, T, FKC] {{
+  return {k};
+}}
+"
+                );
+                ("kv: f32[B, T, FKC]", "kv".to_string(), "kv".to_string())
+            }
+            false => ("h: f32[B, T, C]", k, v),
+        };
+        let qc = if pre.is_empty() { "QC" } else { "FQC" };
         let o = linear(&format!("{pre}o"), "a");
         s += &format!(
             r#"
 // The turned keys, the values and the attention of the layers with
 // {title}, from the normalized input h. i is the number among them.
-fn {pre}keys(m: Gemma4, h: f32[B, T, C], i: int, ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, NKV, 1, T, {hs}] {{
-  let k = rmsnorm(({k}).reshape(B, T, NKV, 1, {hs}), m.{pre}k_norm[i]);
+fn {pre}keys(m: Gemma4, {h}, i: int, ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, {kv}, 1, T, {hs}] {{
+  let k = rmsnorm(({k}).reshape(B, T, {kv}, 1, {hs}), m.{pre}k_norm[i]);
   return rope(k.permute(0, 2, 3, 1, 4), ct, st);
 }}
 
-fn {pre}values(m: Gemma4, h: f32[B, T, C], i: int) -> f32[B, NKV, 1, T, {hs}] {{
-  return unit(({v}).reshape(B, T, NKV, 1, {hs})).permute(0, 2, 3, 1, 4);
+fn {pre}values(m: Gemma4, {h}, i: int) -> f32[B, {kv}, 1, T, {hs}] {{
+  return unit(({v}).reshape(B, T, {kv}, 1, {hs})).permute(0, 2, 3, 1, 4);
 }}
 
-fn {pre}attention(m: Gemma4, h: f32[B, T, C], i: int, k: f32[B, NKV, 1, T, {hs}], v: f32[B, NKV, 1, T, {hs}], ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, T, C] {{
-  let q = rmsnorm(({q}).reshape(B, T, NKV, G, {hs}), m.{pre}q_norm[i]);
+fn {pre}attention(m: Gemma4, h: f32[B, T, C], i: int, k: f32[B, {kv}, 1, T, {hs}], v: f32[B, {kv}, 1, T, {hs}], ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, T, C] {{
+  let q = rmsnorm(({q}).reshape(B, T, {kv}, {g}, {hs}), m.{pre}q_norm[i]);
   let a = attend(rope(q.permute(0, 2, 3, 1, 4), ct, st), k, v, {window}).reshape(B, T, {qc});
   return {o};
 }}
@@ -709,6 +783,9 @@ fn {pre}mlp(m: Gemma4, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
 "#,
             linear(&format!("{pre}down"), "g")
         );
+    }
+    if c.side == 0 {
+        return s;
     }
     s += r#"
 // The input that each layer has of its own, from the token and from its
@@ -743,9 +820,11 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
   let full_angle = pos * {frequencies};   // [T, FR]
   let full_ct = cos(full_angle);  let full_st = sin(full_angle);
   var x = m.wte[idx] * sqrt(C);                           // scaled as transformers scales it
-  let e = own_inputs(m, idx, x);
 "
     );
+    if c.side > 0 {
+        s += "  let e = own_inputs(m, idx, x);\n";
+    }
     // One loop for each run of layers of one kind.
     for run in c.runs() {
         let [a, b] = run.layers;
@@ -765,15 +844,20 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
             true => format!("wide_mlp(m, x, {l}, {})", number(&l, c.shared)),
             false => format!("mlp(m, x, {l}, {l})"),
         };
+        let joined = c.joined && run.full && !run.shared;
+        let from = if joined { "kv" } else { "h" };
         let (keys, values) = (
-            format!("{pre}keys(m, h, {i}, {turn})"),
-            format!("{pre}values(m, h, {i})"),
+            format!("{pre}keys(m, {from}, {i}, {turn})"),
+            format!("{pre}values(m, {from}, {i})"),
         );
         let kv = match run.shared || run.read {
             true => format!("{pre}k, {pre}v"),
             false => format!("{keys}, {values}"),
         };
         let mut lines = vec![format!("let h = rmsnorm(x, m.attn_norm[{l}]);")];
+        if joined {
+            lines.push(format!("let kv = full_kv(m, h, {i});"));
+        }
         if run.read {
             lines.push(format!("let {pre}k = {keys};"));
             lines.push(format!("let {pre}v = {values};"));
@@ -781,7 +865,10 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
         lines.push(format!(
             "x = x + rmsnorm({pre}attention(m, h, {i}, {kv}, {turn}), m.attn_out_norm[{l}]);"
         ));
-        lines.push(format!("x = finish(m, {mlp}, e, {l});"));
+        lines.push(match c.side {
+            0 => format!("x = {mlp} * m.layer_scale[{l}];"),
+            _ => format!("x = finish(m, {mlp}, e, {l});"),
+        });
         if run.read {
             s += &format!("  // Layer {a}, whose keys and values later layers read too.\n");
             lines.iter().for_each(|line| s += &format!("  {line}\n"));
@@ -923,12 +1010,17 @@ mod tests {
                 r#""partial_rotary_factor": 1.0"#,
             ),
             (r#""final_logit_softcapping": 30.0, "#, ""),
+            (
+                r#""attention_k_eq_v": false"#,
+                r#""attention_k_eq_v": true"#,
+            ),
+            (r#"_layer_input": 256"#, r#"_layer_input": 0"#),
         ] {
             let config = config(from, edit);
             let m = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
             let c = Json::parse(config.as_bytes()).unwrap();
-            let c = read(c.get("text_config").unwrap()).unwrap();
-            assert_eq!(params(&m) as u64, c.params(), "{edit}");
+            let text = super::super::multimodal::text_model(&c).unwrap().unwrap().1;
+            assert_eq!(params(&m) as u64, read(&text).unwrap().params(), "{edit}");
         }
     }
 
@@ -947,11 +1039,6 @@ mod tests {
                 "`attention_dropout`",
             ),
             (
-                r#""attention_k_eq_v": false"#,
-                r#""attention_k_eq_v": true"#,
-                "`attention_k_eq_v`",
-            ),
-            (
                 r#""enable_moe_block": false"#,
                 r#""enable_moe_block": true"#,
                 "`enable_moe_block`",
@@ -960,11 +1047,6 @@ mod tests {
                 r#"_attention": null"#,
                 r#"_attention": "all""#,
                 "`use_bidirectional_attention`",
-            ),
-            (
-                r#"_layer_input": 256"#,
-                r#"_layer_input": 0"#,
-                "`hidden_size_per_layer_input`",
             ),
             (
                 r#"_layer_input": 262144"#,

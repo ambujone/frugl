@@ -28,8 +28,8 @@ meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
 Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, google/gemma-3-270m-it,
 google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
-Qwen/Qwen2.5-VL-3B-Instruct and Qwen/Qwen3-VL-2B-Instruct, in
-chat_golden_2.json.
+Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct and
+google/gemma-4-12B-it, in chat_golden_2.json.
 """
 
 import json
@@ -417,7 +417,9 @@ def gemma4_spans(tok, messages):
         elif messages[i - 1]["role"] == "assistant":
             start = spans[-1][1]
         else:
-            start = len(render(tok, messages[:i], True))
+            # The larger models start a reply with an empty thought, which the
+            # replies of a conversation do not have.
+            start = len(render(tok, messages[:i], True).removesuffix("<|channel>thought\n<channel|>"))
         end = render(tok, messages[: i + 1], False).rindex(end_token)
         if i + 1 == len(messages) or messages[i + 1]["role"] != "assistant":
             end += len(end_token)
