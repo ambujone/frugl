@@ -1394,6 +1394,100 @@ fn builds_in_new_folders_of_this_user() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--devices 2` with a driver of two GPUs that computes nothing, without the
+/// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
+/// the cache cannot hold the step. A run that cannot use both GPUs says why
+/// and what to write.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_gpus_train_or_the_run_says_why_not() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gpus-{}", std::process::id()));
+    let (bin, site) = (dir.join("bin"), dir.join("site"));
+    fake_program(&bin, "nvcc", "exit 1");
+    fake_program(&bin, "python3", &format!("echo '{}'", site.display()));
+    let driver = dir.join("libcuda.so.1");
+    let out = Command::new(CC)
+        .args(["-shared", "-fPIC", "-w", "-o"])
+        .arg(&driver)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_cuda.c"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    for lib in [
+        "cuda_nvrtc/lib/libnvrtc.so.12",
+        "cuda_nvrtc/lib/libnvrtc-builtins.so.12.9",
+        "cublas/lib/libcublas.so.12",
+        "cublas/lib/libcublasLt.so.12",
+    ] {
+        let lib = site.join("nvidia").join(lib);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::copy(&driver, lib).unwrap();
+    }
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    // Whether the run worked and all that it printed.
+    let train = |devices: &str, cache: &Path, fake: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--steps", "4", "--sample", "0"])
+            .args(["--backend", "cuda", "--devices", devices])
+            .env("PATH", path_with(&bin))
+            .env("LD_LIBRARY_PATH", &dir)
+            .env("HOME", &dir)
+            .env("XDG_CACHE_HOME", cache)
+            .env(fake, "1")
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let cache = dir.join("cache");
+    let (one, text) = train("1", &cache, "FAKE_NEWER");
+    assert!(one, "{text}");
+    assert!(
+        text.contains(" and 0 kernels, 0 calls on the wrong GPU"),
+        "{text}"
+    );
+    assert!(!text.contains("GPUs took"), "{text}");
+    // A file in place of the cache folder.
+    for cache in [&cache, &cache, &driver] {
+        let (two, text) = train("2", cache, "FAKE_NOTHING");
+        assert!(two, "{text}");
+        assert_eq!(
+            text.matches("note: a step on 2 GPUs took ").count(),
+            1,
+            "{text}"
+        );
+        let line = text.lines().find(|l| l.starts_with("driver: ")).unwrap();
+        let count = |i: usize| line.split(' ').nth(i).unwrap().parse::<u32>().unwrap();
+        assert!(count(1) > 0 && count(1) == count(3), "{line}");
+        assert_eq!(count(5), 0, "{line}");
+    }
+    for (devices, fake, said) in [
+        (
+            "3",
+            "FAKE_NOTHING",
+            "the NVIDIA driver finds 2 GPUs, not the 3 asked for. Give --devices 2 or less",
+        ),
+        (
+            "2",
+            "FAKE_NEWER",
+            "GPU 1 cannot run the code compiled for GPU 0: their compute capabilities are 8.9 \
+             and 7.5. Set CUDA_VISIBLE_DEVICES to GPUs of one model or train without --devices",
+        ),
+        ("2", "FAKE_FULL", "1.00 MiB is free on GPU 1"),
+        ("2", "FAKE_FAILS", "GPU 1: the C step failed on the GPU"),
+    ] {
+        let (ran, text) = train(devices, &cache, fake);
+        assert!(!ran && text.contains(said), "{fake}: {text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A step in the cache starts without the probe for a CBLAS library, which
 /// runs `cc` several times: the cache remembers the library that the first
 /// run found. A remembered library that is not the one this machine has
