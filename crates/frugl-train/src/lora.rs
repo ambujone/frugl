@@ -15,7 +15,9 @@
 //! `x @ w.T` first. The sum equals `x @ (w + s * b @ a).T`, so the merged weight is
 //! `w + s * b @ a` and `a` and `b` are no longer needed. The function that
 //! computes the update is inlined in the graph, so any way of writing it
-//! that lowers to these ops is found. The terms must have no other use and
+//! that lowers to these ops is found. In a mixture of experts `w`, `a` and
+//! `b` may each hold a matrix for each expert, read as `m.gate_w[l][idx]`
+//! with the same `idx`. Then the matrix of each expert is merged. The terms must have no other use and
 //! `w`, `a` and `b` no other read, or the merged model would compute
 //! something else. If the whole graph breaks these rules, only what the
 //! model's logits need counts: the reference model of a DPO loss reads `w`
@@ -44,9 +46,13 @@ pub(crate) struct Update {
     pub scale: f64,
     /// Whether `w` is `[in, out]`: it becomes `w + scale * (b @ a).T`.
     pub turned: bool,
-    /// The `matmul` nodes of `x @ w.T`, `x @ a.T` and `(..) @ b.T`, for each
+    /// The nodes that read `w`, `a` and `b`: the matmuls of `x @ w.T`,
+    /// `x @ a.T` and `(..) @ b.T`, or the gathers of their matrices, for each
     /// `x` that the program updates this way.
-    matmuls: Vec<[NodeId; 3]>,
+    reads: Vec<[NodeId; 3]>,
+    /// Whether an index picks the matrices of `w`, `a` and `b`, each of
+    /// which then holds several.
+    pub picked: bool,
 }
 
 /// The LoRA updates of `g`, a forward graph: those of all of it, or if that
@@ -85,7 +91,7 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
                 part(v) == part(&u)
             };
             match found.iter_mut().find(same) {
-                Some(v) => v.matmuls.extend(u.matmuls),
+                Some(v) => v.reads.extend(u.reads),
                 None => found.push(u),
             }
         }
@@ -121,8 +127,11 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
             let Some(p) = view(g, arg) else { continue };
             let read = part(g, arg);
             let id = NodeId(id as u32);
-            // Each matmul of an update reads its param second.
-            let own = |u: &Update, slot: usize| k == 1 && u.matmuls.iter().any(|m| m[slot] == id);
+            // Each matmul of an update reads its param second, and each
+            // gather first.
+            let own = |u: &Update, slot: usize| {
+                k == usize::from(!u.picked) && u.reads.iter().any(|r| r[slot] == id)
+            };
             if adapter(p) {
                 let ok = found
                     .iter()
@@ -231,9 +240,8 @@ struct Read {
 }
 
 impl Read {
-    /// `None` if `n` is no param with two sizes or more.
-    fn new(g: &Graph, kind: Kind, n: NodeId, turned: bool, x: Option<NodeId>) -> Option<Read> {
-        let of = part(g, n)?;
+    /// `None` if `of` is no param with two sizes or more.
+    fn new(g: &Graph, kind: Kind, of: Part, turned: bool, x: Option<NodeId>) -> Option<Read> {
         let [.., p, q] = g.params[of.param].ty.shape[..] else {
             return None;
         };
@@ -258,7 +266,7 @@ fn pairs(g: &Graph, batch: &[bool], n: NodeId) -> Vec<(Read, Read)> {
             tb: false,
         } = node.op
             && let [Some(b), Some(a)] =
-                [0, 1].map(|k| Read::new(g, Kind::Itself, node.args[k], false, None))
+                [0, 1].map(|k| Read::new(g, Kind::Itself, part(g, node.args[k])?, false, None))
         {
             found.push((a, b));
         }
@@ -271,11 +279,11 @@ fn products(g: &Graph, batch: &[bool], n: NodeId, sums: bool) -> Vec<Read> {
     let read = |n: NodeId| {
         let node = g.node(n);
         match linear(g, n) {
-            Some((x, w, t)) => Read::new(g, Kind::Product, w, !t, Some(x)),
+            Some((x, w, t)) => Read::new(g, Kind::Product, w.part, !t, Some(x)),
             None if node.op == (Op::Gather { axis: 0 }) => {
-                Read::new(g, Kind::Rows, node.args[0], false, None)
+                Read::new(g, Kind::Rows, part(g, node.args[0])?, false, None)
             }
-            None => Read::new(g, Kind::Itself, n, false, None),
+            None => Read::new(g, Kind::Itself, part(g, n)?, false, None),
         }
     };
     let all = factors(g, batch, n, sums);
@@ -326,7 +334,9 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
     let (x, a, true) = linear(g, inner)? else {
         return None;
     };
-    if !one(outer) || !one(inner) {
+    // Picked matrices are for this update alone.
+    let own = |f: &Factor| f.idx.is_none() || one(f.read);
+    if !one(outer) || !one(inner) || a.idx != b.idx || !own(&a) || !own(&b) {
         return None;
     }
     // The matmul `x @ w.T` among the terms of `sum`, the only one.
@@ -335,8 +345,8 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
     while let Some(n) = todo.pop() {
         let node = g.node(n);
         match linear(g, n) {
-            Some((x2, w, t)) if x2 == x => {
-                if base.replace((n, w, !t)).is_some() {
+            Some((x2, w, t)) if same(g, x2, x) && w.idx == a.idx && own(&w) => {
+                if base.replace((w, !t)).is_some() {
                     return None;
                 }
             }
@@ -347,26 +357,50 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
             return None;
         }
     }
-    let (base, w, turned) = base?;
+    let (w, turned) = base?;
     Some(Update {
-        w: part(g, w)?,
-        a: part(g, a)?,
-        b: part(g, b)?,
+        w: w.part,
+        a: a.part,
+        b: b.part,
         scale: s1 * s2,
         turned,
-        matmuls: vec![[base, inner, outer]],
+        reads: vec![[w.read, a.read, b.read]],
+        picked: a.idx.is_some(),
     })
 }
 
+/// Whether `x` and `y` are one value: the same node, or broadcasts of the
+/// same node to the same shape, as each matmul of an expert has its own.
+fn same(g: &Graph, x: NodeId, y: NodeId) -> bool {
+    let (a, b) = (g.node(x), g.node(y));
+    x == y || (a.op == Op::Broadcast && a.op == b.op && a.args == b.args && a.ty == b.ty)
+}
+
+/// The second factor of a matmul that reads a param.
+struct Factor {
+    part: Part,
+    /// The node that reads the part: the matmul, or the gather.
+    read: NodeId,
+    /// The index that picks one of the part's matrices, if it holds several.
+    idx: Option<NodeId>,
+}
+
 /// `(x, w, t)` if `n` is `x @ w.T`, where `t` is true, or `x @ w`, where it is
-/// false. `w` is a param or one index of one.
-fn linear(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, bool)> {
+/// false. `w` is a param or one index of one, or the matrices that an index
+/// picks there.
+fn linear(g: &Graph, n: NodeId) -> Option<(NodeId, Factor, bool)> {
     let node = g.node(n);
     let Op::MatMul { ta: false, tb } = node.op else {
         return None;
     };
-    let ok = g.ty(node.args[1]).rank() == 2 && part(g, node.args[1]).is_some();
-    ok.then(|| (node.args[0], node.args[1], tb))
+    let (x, w) = (node.args[0], node.args[1]);
+    let (from, read, idx) = match g.node(w).op {
+        Op::Gather { axis: 0 } => (g.node(w).args[0], w, Some(g.node(w).args[1])),
+        _ => (w, n, None),
+    };
+    let rank = if idx.is_some() { 3 } else { 2 };
+    let part = part(g, from).filter(|_| g.ty(from).rank() == rank)?;
+    Some((x, Factor { part, read, idx }, tb))
 }
 
 /// `n` as `s * m` for a constant `s`: the product of the constants that
@@ -473,7 +507,8 @@ fn describe(g: &Graph, p: Part) -> String {
 
 /// `out`, the values in `range` of param `p` of `g`, with those of `updates`
 /// merged that adapt them. `params` are the params of `g`. The range holds
-/// whole rows of the weights.
+/// whole rows of the weights, and whole matrices of a weight that holds
+/// several.
 pub(crate) fn merged<'a>(
     g: &Graph,
     params: &[&Saved],
@@ -497,16 +532,29 @@ pub(crate) fn merged<'a>(
         if start >= end {
             continue;
         }
-        let (mut a, mut b) = (values(u.a), values(u.b));
-        if u.turned {
-            // (b @ a).T is a.T @ b.T.
-            let rank = a.len() / shape[0];
-            (a, b) = (transpose(&b, shape[1]).into(), transpose(&a, rank).into());
+        // The matrices of the weight, each with its own `a` and `b`.
+        let (count, shape) = match u.picked {
+            true => (shape[0], &shape[1..]),
+            false => (1, shape),
+        };
+        let n = shape[0] * shape[1];
+        let (a, b) = (values(u.a), values(u.b));
+        let (na, nb) = (a.len() / count, b.len() / count);
+        for e in (start - w.start) / n..(end - w.start).div_ceil(n) {
+            let (a, b) = (&a[e * na..][..na], &b[e * nb..][..nb]);
+            let (mut a, mut b) = (Cow::Borrowed(a), Cow::Borrowed(b));
+            if u.turned {
+                // (b @ a).T is a.T @ b.T.
+                let rank = na / shape[0];
+                (a, b) = (transpose(&b, shape[1]).into(), transpose(&a, rank).into());
+            }
+            let at = w.start + e * n;
+            let (start, end) = (start.max(at), end.min(at + n));
+            let (first, rows) = ((start - at) / shape[1], (end - start) / shape[1]);
+            let k = b.len() / shape[0];
+            let w = &mut out.to_mut()[start - range.start..end - range.start];
+            merge(w, &a, &b[first * k..][..rows * k], shape[1], u.scale);
         }
-        let (first, rows) = ((start - w.start) / shape[1], (end - start) / shape[1]);
-        let k = b.len() / shape[0];
-        let w = &mut out.to_mut()[start - range.start..end - range.start];
-        merge(w, &a, &b[first * k..][..rows * k], shape[1], u.scale);
     }
     out
 }

@@ -146,7 +146,7 @@ impl Trainer {
                 format!(
                     "{shown}: PEFT reads a file of this name as a LoRA adapter, but the program \
                      does not train only LoRA of one rank and scale on weights that `from` \
-                     names. Save to another name, such as {}",
+                     names, other than the experts of a mixture. Save to another name, such as {}",
                     path.with_file_name("learned.safetensors").display()
                 )
             })?),
@@ -270,7 +270,8 @@ impl Trainer {
             Some(_) => self.fwd.params[k].ty.shape[0],
             None => 1,
         };
-        if mine.len() != n {
+        // PEFT has no names for a matrix of each expert that frugl reads.
+        if mine.len() != n || mine[0].picked {
             return None;
         }
         (0..n)
