@@ -29,6 +29,8 @@ pub struct Examples {
 struct Row {
     json: String,
     messages: Vec<Message>,
+    /// The tools that the model may call.
+    offered: String,
 }
 
 /// Reads the user's file `bytes`: a conversation a line in OpenAI's chat
@@ -71,10 +73,11 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
         if json.is_empty() {
             continue;
         }
-        match object(json).and_then(|v| chat(&v)) {
-            Ok(messages) => rows.push(Row {
+        match object(json).and_then(|v| Ok((chat(&v)?, datafile::offered(&v)))) {
+            Ok((messages, offered)) => rows.push(Row {
                 json: json.to_string(),
                 messages,
+                offered,
             }),
             Err(e) => problems.push(format!("Line {line}: {e}.")),
         }
@@ -119,6 +122,7 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
                     Message::new(Role::User, q),
                     Message::new(Role::Assistant, a),
                 ],
+                offered: String::new(),
             }),
         }
     }
@@ -154,7 +158,7 @@ fn sorted_out(rows: Vec<Row>, problems: Vec<String>) -> Result<Vec<Row>, Vec<Str
 fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
     let all = rows.len();
     let mut seen = HashSet::new();
-    rows.retain(|r| seen.insert(format!("{:?}", r.messages)));
+    rows.retain(|r| seen.insert(format!("{:?}", (&r.messages, &r.offered))));
     if rows.len() < FEWEST {
         return Err(vec![format!(
             "There are {} different examples. frugl needs at least {FEWEST} and a few hundred \
@@ -218,6 +222,30 @@ mod tests {
     fn csv(head: &str, n: usize) -> String {
         let rows: String = (0..n).map(|i| format!("q{i},a{i}\n")).collect();
         format!("{head}{rows}")
+    }
+
+    /// The model reads the tools, so rows that differ in them are not the same.
+    #[test]
+    fn rows_that_differ_only_in_their_tools_stay() {
+        let row = |question: &str, tools: &str| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "{question}"}}, {{"role": "assistant", "content": "a"}}], "tools": [{tools}]}}"#
+            ) + "\n"
+        };
+        let (f, g) = (r#"{"name": "f"}"#, r#"{"name": "g"}"#);
+        let others: String = (0..12).map(|i| row(&format!("q{i}"), "")).collect();
+        let none = row("q", "").replace(r#", "tools": []"#, "");
+        let text = [
+            others,
+            none,
+            row("q", f),
+            row("q", g),
+            row("q", ""),
+            row("q", f),
+        ]
+        .concat();
+        let e = read("f", text.as_bytes()).unwrap();
+        assert_eq!((e.train.len() + e.kept.len(), e.repeated), (15, 2));
     }
 
     #[test]
