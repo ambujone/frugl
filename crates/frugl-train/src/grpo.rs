@@ -16,6 +16,7 @@ use crate::{
     tell,
 };
 use frugl_front::{Eval, Grpo};
+use frugl_ir::{BinaryOp, Op, UnaryOp};
 use std::time::{Duration, Instant};
 
 /// How long the reward command may take to score one group.
@@ -116,7 +117,11 @@ impl Trainer {
             let start = Instant::now();
             let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
             let time = start.elapsed();
-            let tokens = batches.iter().map(|b| self.read_by(b)).sum();
+            let read = |(j, b): (usize, &Inputs)| match b {
+                Inputs::Tokens(b) if self.cut_of(b, j + 1) == Some(0) => 0,
+                _ => self.read_by(b),
+            };
+            let tokens = batches.iter().enumerate().map(read).sum();
             times.push(time);
             losses.push(loss);
             let mut val = None;
@@ -184,11 +189,21 @@ impl Trainer {
             }
             groups.push((&prompts.tokens[q], group, adv));
         }
-        let batches = (groups.iter())
-            .map(|(prompt, group, adv)| {
+        // A tied group adds 0 to the sum of the gradients. The graph that only
+        // counts its targets reads whole rows. The last batch updates the
+        // params and is never only counted, so the groups that teach come last.
+        let counts = self.counts_ties();
+        if counts {
+            groups.sort_by_key(|(_, _, adv)| adv.is_some());
+        }
+        let batches = (groups.iter().enumerate())
+            .map(|(i, (prompt, group, adv))| {
                 let longest = group.iter().map(reply_len).max().unwrap_or(0);
                 let end = prompt.len() + longest - 1;
-                let t = self.padded(end);
+                let t = match counts && adv.is_none() && i + 1 < groups.len() {
+                    true => self.shape[1],
+                    false => self.padded(end),
+                };
                 Inputs::Tokens(group_batch(t, prompt, group, adv.as_deref()))
             })
             .collect();
@@ -200,6 +215,34 @@ impl Trainer {
             length: length as f64 / n,
         };
         Ok((batches, grpo))
+    }
+
+    /// Whether a group that ties has a loss of 0 and no gradient: each term
+    /// of the loss is multiplied by `batch.adv`. A loss with a term of its
+    /// own, such as a penalty on the params, trains on tied groups too.
+    pub(crate) fn ties_teach_nothing(&self) -> bool {
+        let g = &self.fwd;
+        let Some(loss) = g.output("loss") else {
+            return false;
+        };
+        // Whether each node is 0 where the advantages are, as its op shows.
+        let mut zero: Vec<bool> = Vec::with_capacity(g.nodes.len());
+        for n in &g.nodes {
+            let mut args = n.args.iter().map(|a| zero[a.index()]);
+            zero.push(match &n.op {
+                Op::Input(i) => g.inputs[*i as usize].name == crate::ADV,
+                Op::Binary(BinaryOp::Mul) => args.any(|z| z),
+                Op::Binary(BinaryOp::Div) => args.next() == Some(true),
+                Op::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Min | BinaryOp::Max)
+                | Op::Unary(UnaryOp::Neg)
+                | Op::Reduce { .. }
+                | Op::Reshape
+                | Op::Broadcast
+                | Op::Cast => args.all(|z| z),
+                _ => false,
+            });
+        }
+        zero[loss.index()]
     }
 
     /// The prompts of `s`, made into tokens.

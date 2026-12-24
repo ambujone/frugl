@@ -46,7 +46,7 @@ pub const MICRO: &str = "accumulate.batch";
 /// The prefix of the states that hold sums over the batches of an optimizer
 /// step: the gradients of each param, as in `accumulate.grad.wte` (see
 /// [`frugl_ir::grad_sum`]),
-/// [`LOSS_SUM`] and `accumulate.divisor`. They are scratch memory: the first
+/// [`LOSS_SUM`] and [`DIVISOR`]. They are scratch memory: the first
 /// batch of every step starts them again, so they are not part of a
 /// checkpoint.
 pub const ACCUM: &str = "accumulate.";
@@ -57,6 +57,10 @@ pub const ACCUM: &str = "accumulate.";
 /// together, so that of the last batch is the loss of the optimizer step.
 /// Without it each output is the loss of one batch.
 pub const LOSS_SUM: &str = "accumulate.loss";
+
+/// The state that sums what the losses of the batches divide by, if that is a
+/// number of the batch.
+const DIVISOR: &str = "accumulate.divisor";
 
 /// The most elements added into one f32 sum. A longer sum is split in two
 /// levels, so that small squares are not rounded away against a large
@@ -262,6 +266,56 @@ pub fn sums_of_batch(step: &Graph) -> Result<Graph, String> {
         .collect();
     let outputs: Vec<&Output> = step.outputs.iter().collect();
     kept(step, step.nodes.clone(), true, &updates, &outputs)
+}
+
+/// What is left of `step`, a step that accumulates gradients, for a batch
+/// whose loss and gradients are 0 and that is not the last one of its
+/// optimizer step: the batch adds its targets to the sum that the loss
+/// divides by and 0 to every other sum, so none of these computes the model.
+/// The first batch starts the sums again. The loss is given as 0.
+///
+/// The graph has the params, states, runtime scalars and inputs of `step`.
+/// `None` if a sum has another form than [`gather`] gives it.
+pub fn count_of_batch(step: &Graph) -> Result<Option<Graph>, String> {
+    // Whether each node reads only states and runtime scalars.
+    let mut own: Vec<bool> = Vec::with_capacity(step.nodes.len());
+    for n in &step.nodes {
+        let alone = !matches!(n.op, Op::Input(_) | Op::Param(_));
+        own.push(alone && n.args.iter().all(|a| own[a.index()]));
+    }
+    let mut updates = Vec::new();
+    for u in &step.updates {
+        let Persistent::State(s) = u.target else {
+            continue;
+        };
+        let s = &step.states[s as usize];
+        if !is_sum(s) {
+            continue;
+        }
+        let mut u = u.clone();
+        if s.name != DIVISOR {
+            let sum = step.node(u.value);
+            let before = sum.args.iter().find(|a| own[a.index()]);
+            match (&sum.op, before) {
+                (Op::Binary(BinaryOp::Add), Some(&old)) => u.value = old,
+                _ => return Ok(None),
+            }
+        }
+        updates.push(u);
+    }
+    let mut nodes = step.nodes.clone();
+    let mut outputs = step.outputs.clone();
+    for o in &mut outputs {
+        nodes.push(Node {
+            op: Op::Const(0.0),
+            args: Vec::new(),
+            ..step.node(o.node).clone()
+        });
+        o.node = NodeId(nodes.len() as u32 - 1);
+    }
+    let updates: Vec<&Update> = updates.iter().collect();
+    let outputs: Vec<&Output> = outputs.iter().collect();
+    kept(step, nodes, true, &updates, &outputs).map(Some)
 }
 
 /// The graph of the params, states and scalars of `step`, and with
