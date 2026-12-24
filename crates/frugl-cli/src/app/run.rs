@@ -117,7 +117,7 @@ impl Run {
         let last = self.log.last()?;
         let done = last.step - first.step;
         let left = self.steps.saturating_sub(last.step);
-        (done >= 3).then(|| (last.seconds - first.seconds) / done as f64 * left as f64)
+        (done >= 3).then_some((last.seconds - first.seconds) / done as f64 * left as f64)
     }
 }
 
