@@ -1,9 +1,9 @@
 //! `frugl new`: a program for a model of Hugging Face or PyTorch. `job.rs` has `--job`.
 
 use crate::help::unknown_option;
-use crate::options::{count, parse_weights};
+use crate::options::{base_model, count, parse_weights};
 use crate::train::unused;
-use crate::{dir_of, file_error, hub, job, list, shell_arg};
+use crate::{dir_of, file_error, hub, job, list, shell_arg, tune};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,11 +19,12 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     {
         return from_torch(Path::new(path), args);
     }
+    let folder = Path::new(path);
+    let adapter = frugl_train::Adapter::find(folder)?;
     if job::is_data(path) {
         return Err(job::choose(path));
     }
-    let folder = Path::new(path);
-    if folder.is_dir() && !folder.join("config.json").exists() {
+    if folder.is_dir() && adapter.is_none() && !folder.join("config.json").exists() {
         if folder.join("tokenizer.json").exists() {
             return Err(format!(
                 "{path} has no config.json. Copy that file of the model into it"
@@ -72,7 +73,17 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("new", a)),
         }
     }
-    if lora.is_none() && (targets.is_some() || alpha.is_some() || weights.is_some()) {
+    if let (Some(_), true) = (
+        &adapter,
+        lora.is_some() || targets.is_some() || alpha.is_some(),
+    ) {
+        return Err(format!(
+            "{path} has an adapter, which sets the rank, the scale and the layers. Leave out \
+             --lora, --lora-targets and --lora-alpha"
+        ));
+    }
+    let adapts = lora.is_some() || adapter.is_some();
+    if !adapts && (targets.is_some() || alpha.is_some() || weights.is_some()) {
         return Err("--lora-targets, --lora-alpha and --weights need --lora RANK".into());
     }
     // A GRPO step trains on a group of B replies, 8 by default as in
@@ -87,7 +98,12 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
     let id = path;
-    let path = &hub::local(path, hub::Need::Config)?;
+    let model = adapter.as_ref().map_or(Ok(path), |a| base_model(path, a))?;
+    let mut path = hub::local(model, hub::Need::Config)?;
+    if adapter.is_some() && Path::new(&path).is_dir() {
+        path += "/config.json";
+    }
+    let path = &path;
     // Larger models split their weights across several files with an
     // index. The config's directory says which this model does.
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));
@@ -114,12 +130,82 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         l.weights = weights.unwrap_or(l.weights);
         l
     });
-    let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(a) = &adapter {
+        let weights = weights.unwrap_or(a.lora.weights);
+        o.lora = Some(frugl_train::Lora {
+            weights,
+            ..a.lora.clone()
+        });
+    }
+    let mut src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    let further = (adapter.as_ref())
+        .map(|a| train_further(&mut src, a, model, out, o.sharded))
+        .transpose()?;
     std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
-    eprintln!("{}", new_next(out, &o));
+    eprintln!("{}", new_next(out, &o, further));
     Ok(())
+}
+
+/// Makes the program `src` for `out` train the adapter `a` of `model` further,
+/// from the files where they are after a download. Gives the command.
+fn train_further(
+    src: &mut String,
+    a: &frugl_train::Adapter,
+    model: &str,
+    out: &Path,
+    sharded: bool,
+) -> Result<String, String> {
+    let need = match a.tokenizer {
+        Some(_) => hub::Need::Text,
+        None => hub::Need::Model,
+    };
+    let dir = hub::local(model, need)?;
+    let dir = Path::new(&dir);
+    let full = |p: &Path| {
+        let p = std::path::absolute(p).map_err(|e| file_error(p, &e))?;
+        let s = p.display().to_string();
+        let s = if cfg!(windows) {
+            s.replace('\\', "/")
+        } else {
+            s
+        };
+        match s.contains(['"', '\\', '\n']) {
+            true => Err(format!(
+                "{s:?}: a program cannot name a file with a quote, a backslash or a line break. \
+                 Move it"
+            )),
+            false => Ok(s),
+        }
+    };
+    let weights = weights_name(sharded);
+    let model = full(&dir.join(weights))?;
+    let from = |file: &str| format!(" from \"{file}\";\n  data ");
+    tune::swap(src, "the program", &from(weights), &from(&model))?;
+    let tokenizer = a
+        .tokenizer
+        .clone()
+        .unwrap_or_else(|| dir.join("tokenizer.json"));
+    let train = format!(
+        "frugl train {} --load {} --tokenizer {} --save {}",
+        shell_arg(&out.display().to_string()),
+        shell_arg(&full(&a.file)?),
+        shell_arg(&full(&tokenizer)?),
+        shell_arg(&unused(out, "ck").display().to_string())
+    );
+    // The header's command would start LoRA anew.
+    let anew = format!(
+        "//   frugl train {} --tokenizer tokenizer.json --save tuned.ck\n",
+        out.file_name().unwrap_or_default().to_string_lossy()
+    );
+    tune::swap(src, "the program", &anew, &format!("//   {train}\n"))?;
+    src.insert_str(
+        0,
+        "// This program trains an adapter further. The files of the model and the adapter\n\
+         // stay where they are, so only the data has to go in this directory.\n//\n",
+    );
+    Ok(train)
 }
 
 /// `frugl new MODEL.pt2`: a program for a model that PyTorch exported.
@@ -248,29 +334,39 @@ fn program_name(out: &Path) -> Result<(), String> {
     }
 }
 
-/// What to do with the program `out` that `frugl new` wrote with the options
-/// `o`: train it, or see its memory if it has no data or weights yet.
-fn new_next(out: &Path, o: &frugl_train::NewOptions) -> String {
-    let weights = match o.sharded {
+/// The file that a program reads its weights from.
+fn weights_name(sharded: bool) -> &'static str {
+    match sharded {
         true => "model.safetensors.index.json",
         false => "model.safetensors",
-    };
+    }
+}
+
+/// What to do with the program `out` that `frugl new` wrote with the options
+/// `o`: train it, or see its memory if it has no data or weights yet.
+/// `further` is the command for an adapter, which has its weights.
+fn new_next(out: &Path, o: &frugl_train::NewOptions, further: Option<String>) -> String {
     let data: &[&str] = match o.tune {
         frugl_train::Tune::Text => &["train.bin", "val.bin"],
         frugl_train::Tune::Chat => &["train.jsonl", "val.jsonl"],
         frugl_train::Tune::Grpo => &["train.jsonl", "val.jsonl", "reward.py"],
     };
     let dir = dir_of(out);
-    let mut missing = vec![weights, "tokenizer.json"];
+    let mut missing = match further {
+        Some(_) => vec![],
+        None => vec![weights_name(o.sharded), "tokenizer.json"],
+    };
     missing.extend(data);
     missing.retain(|f| !dir.join(f).exists());
     let arg = |p: &Path| shell_arg(&p.display().to_string());
     let program = arg(out);
-    let train = format!(
-        "frugl train {program} --tokenizer {} --save {}",
-        arg(&out.with_file_name("tokenizer.json")),
-        arg(&unused(out, "ck"))
-    );
+    let train = further.unwrap_or_else(|| {
+        format!(
+            "frugl train {program} --tokenizer {} --save {}",
+            arg(&out.with_file_name("tokenizer.json")),
+            arg(&unused(out, "ck"))
+        )
+    });
     if missing.is_empty() {
         return format!("train it: {train}");
     }

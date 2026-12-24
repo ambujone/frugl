@@ -125,8 +125,10 @@ usage:
                                talk to an instruct model: a Hugging Face
                                model's id, such as
                                HuggingFaceTB/SmolLM2-135M-Instruct, or
-                               its directory, or a program with its
-                               params, such as a fine-tuned checkpoint.
+                               its directory, or the directory of a LoRA
+                               adapter that PEFT or Unsloth saved, or a
+                               program with its params, such as a
+                               fine-tuned checkpoint.
                                An id downloads the model's files to
                                ~/.cache/frugl/hf once with curl, unless
                                Hugging Face's own cache has them. A
@@ -170,7 +172,10 @@ usage:
                                Gemma 4, GPT-2, Nanbeige 4.3 or LFM3 model,
                                from the model's config.json, to plan or
                                train. A model's id in place of
-                               CONFIG.json downloads its config.json
+                               CONFIG.json downloads its config.json.
+                               The directory of a LoRA adapter in its
+                               place writes the program that trains the
+                               adapter further
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it
                                for another text or image model of Hugging
