@@ -22,6 +22,7 @@
 use super::gemma3::{count, flag, full_layers, positive};
 use super::{
     LORA_FN, Lora, NewOptions, RANK_FN, WeightFiles, adapted_block, comment, grouped, lora_consts,
+    lora_rate,
 };
 use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -548,6 +549,12 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let frozen = lora.map(|l| (names, l.weights));
     let train = train_block("Gemma4", w.weights, frozen, o.tune, false);
     s += &match lora {
+        // At 1e-3 the loss of 12B falls and then rises again. E2B learns at
+        // that rate. The line is between E4B, with 7.5 billion params, and 12B.
+        Some(_) if c.params() > 10_000_000_000 => {
+            let usual = format!("lr = {}", lora_rate(o.tune));
+            train.replacen(&usual, "lr = 1e-4", 1)
+        }
         Some(_) => train,
         // It is not a param in transformers either.
         None => {
@@ -1236,6 +1243,36 @@ mod tests {
             let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
             assert_eq!(m.train.as_ref().unwrap().frozen, names);
             assert_eq!(crate::lora::updates(&m.graph).unwrap().len(), updates);
+        }
+    }
+
+    /// The LoRA of 12B gets worse again at the rate that E2B learns at.
+    #[test]
+    fn the_lora_of_12b_starts_at_a_lower_rate() {
+        let b12 = r#"{"architectures": ["Gemma4UnifiedForCausalLM"], "attention_k_eq_v": true,
+            "final_logit_softcapping": 30.0, "hidden_size": 3840, "intermediate_size": 15360,
+            "num_attention_heads": 16, "num_global_key_value_heads": 1, "num_hidden_layers": 48,
+            "num_key_value_heads": 8, "sliding_window": 1024}"#;
+        for (tune, small, large) in [
+            (crate::Tune::Text, "1e-3", "1e-4"),
+            (crate::Tune::Chat, "1e-3", "1e-4"),
+            (crate::Tune::Grpo, "3e-4", "1e-4"),
+        ] {
+            let lora = Some(Lora::new(16, Lora::targets("all").unwrap()));
+            let o = NewOptions {
+                lora,
+                tune,
+                ..opts()
+            };
+            for (config, params, lr) in [
+                (config("", ""), "4,628,569,379 params", small),
+                (b12.to_string(), "11,907,350,320 params", large),
+            ] {
+                let src = hf_program(config.as_bytes(), &o).unwrap();
+                let header = src.replace("\n//", "");
+                assert!(header.contains(params), "{header}");
+                assert!(src.contains(&format!("AdamW(lr = {lr});")), "{params}");
+            }
         }
     }
 

@@ -1626,6 +1626,16 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
     )
 }
 
+/// The learning rate that a LoRA starts with.
+fn lora_rate(tune: Tune) -> &'static str {
+    match tune {
+        // Rewards are noisier than example answers: at 1e-3 the rewards of
+        // examples/grpo rise and then fall to 0 on some seeds.
+        Tune::Grpo => "3e-4",
+        _ => "1e-3",
+    }
+}
+
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
 /// params and how they are stored. It trains on what `tune` says.
@@ -1650,9 +1660,7 @@ pub(crate) fn train_block(
                     )
                 }
             };
-            // Rewards are noisier than example answers: at 1e-3 the rewards of
-            // examples/grpo rise and then fall to 0 on some seeds.
-            let lr = if tune == Tune::Grpo { "3e-4" } else { "1e-3" };
+            let lr = lora_rate(tune);
             format!(
                 "  optimizer AdamW(lr = {lr});           // LoRA takes a higher rate than a full fine-tune\n\
                  {:39} // train only the LoRA params\n{store}",
