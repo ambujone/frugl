@@ -8,6 +8,16 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
 - `frugl new` names the design of a model that it has no program for and the nearest model that works.
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
+- The name of a special token in a message or a tool description is read as plain text in training, chat, sample, score and serve.
+- `frugl export` never overwrites a file that it reads. `--log` and `--save` refuse to replace the reward script. Saving to a symlink writes the file that it names and keeps the link.
+- `train`, `score` and `sample` check where they write before they start.
+- A model download takes all files from one commit.
+- `frugl check` names the line of a program that is nested too deep or has a type that is too large.
+- `frugl score --test` reads a CSV file with a question and its answer in each row.
+- `frugl sample --prompts` takes `--system` and names every prompt that is too long.
+- `frugl new --job` reads JSON objects that take several lines and lets the learning rate fall towards the last step. `frugl app` reads tables as `frugl new` does.
+- `frugl new OWNER/NAME --lora` works for Qwen 3.5, Gemma 3, Gemma 4 and Muse Glimmer.
+- New example [how-many](examples/how-many): how many examples a small model needs for three jobs, next to simple rules.
 - Training on a CPU without OpenBLAS is faster and the results keep their bits.
 - A LoRA step with bf16, q8 or q4 weights is faster on Linux with OpenBLAS. The last bits of its products can depend on the number of threads, as those of f32 weights already do.
 - Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` gives the same model to the bit as one GPU with `accumulate 2`. After the third step it says if one GPU would be faster. The [guide](docs/guide.md#several-gpus) has the details.
@@ -55,7 +65,6 @@ User-visible changes in each release. A pull request that changes what users see
 - A program with a tensor named `wte.weight` can load the model that it saved.
 - `frugl serve` stops working on a reply when its client hangs up. A client that left while it waited is skipped.
 - The guide says how to answer in 4 bits after a q4 run and shows what each way scores.
-- The guide says which commands read the name of a special token in a message as the token.
 - Fine-tune with a smaller `--budget`. When a training step does not fit, frugl can compute the last layer and the loss for a few rows of tokens at a time. The smallest plan for a LoRA of Qwen3-0.6B at batch 4x512 is now 1.78 GiB instead of 2.62 GiB. These are planned sizes.
 - LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
 - GRPO: a step whose groups all tie now keeps the model and the optimizer as they are, so a run with such steps gives other numbers than before. A part of the loss without `batch.adv` still trains in every step. The speeds count only the steps that trained.
