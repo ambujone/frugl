@@ -23,11 +23,15 @@ use crate::{BLOCK, MAX_GRID};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::literal;
 use frugl_ir::{DType, QBLOCK};
-use frugl_sched::{Gemm, KernelProgram, Limit, Matrix};
+use frugl_sched::{Gemm, KernelProgram, Limit, Matrix, Pick};
 use std::fmt::Write;
 
 /// Most rows of C that a GEMV computes. A GEMM with more runs in cuBLAS.
 pub const ROWS: usize = 8;
+
+/// The fewest values of a matrix that a GEMM picks from a table for which
+/// it is unpacked once for all rows that picked it (see [`sorts`]).
+const SORTED: usize = 1 << 17;
 
 /// Partial sums that one thread adds up in each of the two steps that
 /// combine the sums of the threads of a column.
@@ -76,6 +80,25 @@ const MIN_GRID: usize = 32;
 /// of the GPU's memory with fewer, larger blocks.
 const GRID: usize = 256;
 
+/// True if `g` runs in cuBLAS with its rows sorted by the matrix of B that
+/// their batch picks: there are more than [`ROWS`] in all for each matrix of
+/// the table, so a GEMV would read most matrices many times. The rows
+/// of A and of C have to be the same distance apart in a batch and between
+/// batches.
+pub fn sorts(g: &Gemm) -> bool {
+    let even = |m: &Matrix| g.m == 1 || g.batch == 1 || m.batch_stride == g.m * m.ld;
+    let many = |i: &Pick| g.batch * g.m > ROWS * i.bound && g.n * g.k >= SORTED;
+    g.pick.as_ref().is_some_and(|i| many(i) || g.m > ROWS)
+        && !g.ta
+        && g.beta == 0.0
+        && [g.n, g.k]
+            .iter()
+            .all(|d| g.batch * g.m * d <= u32::MAX as usize)
+        && even(&g.a)
+        && even(&g.c)
+        && g.limits().next().is_none()
+}
+
 /// True if `g` runs as a GEMV. One with a quantized B does if B is
 /// transposed, so that its blocks run along k, or if it picks its B from
 /// a table, which cuBLAS cannot read: the backward pass of a mixture of
@@ -95,6 +118,7 @@ pub fn fits(g: &Gemm) -> bool {
         _ => false,
     };
     g.m <= ROWS
+        && !sorts(g)
         && g.factors.is_none()
         && b
         && outs.is_some_and(|o| o <= u32::MAX as usize)

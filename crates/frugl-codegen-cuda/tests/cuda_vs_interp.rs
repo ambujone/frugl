@@ -628,6 +628,61 @@ fn matmuls_pick_their_b_from_a_table() {
     assert_eq!(n.gemm, 16);
 }
 
+/// Matmuls whose batches pick large matrices from a small table, more rows
+/// for each than a GEMV takes, multiply the sorted rows of each matrix in
+/// cuBLAS. Matrix 3 is picked by no row. One of nine rows a batch does so
+/// for matrices of any size.
+#[test]
+fn rows_that_pick_a_matrix_multiply_it_together() {
+    let src = include_str!("graphs/sorted.fgir");
+    for (name, widen, tol) in [
+        ("sorted", Widen::F32, GEMM_TOL),
+        ("sorted_step", Widen::F16Step, ROUNDED_TOL),
+        ("sorted_from", Widen::F16From(0), ROUNDED_TOL),
+    ] {
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        let layout = frugl_plan::plan(&p).layout;
+        let files = emit_with(&p, &layout, &options(name), widen).unwrap().files;
+        let cu = &files.iter().find(|(f, _)| f.ends_with(".cu")).unwrap().1;
+        assert_eq!(cu.matches("frugl_cuda_gemm_picked(m_").count(), 12);
+        let case = Case {
+            name,
+            src,
+            steps: 2,
+            seed: 4,
+            int_bounds: &[("idx", 3), ("pair", 2), ("few", 4)],
+            scalars: &[],
+        };
+        check_with(case, Target::Cuda, tol, widen);
+    }
+}
+
+/// Rows that every batch shares lie in no even distance from those of the
+/// next batch, so they are not sorted.
+#[test]
+fn rows_that_batches_share_are_not_sorted() {
+    let src = "param t: q4[2,384,352] = normal(0.02)\n\
+               input idx: i32[40]\n\
+               input x: f32[1,2,352]\n\
+               %t = param(t) : q4[2,384,352]\n\
+               %c = cast(%t) : f32[2,384,352]\n\
+               %i = input(idx) : i32[40]\n\
+               %x = input(x) : f32[1,2,352]\n\
+               %b = broadcast(%x) : f32[40,2,352]\n\
+               %g = gather(%c, %i, axis=0) : f32[40,384,352]\n\
+               %o = matmul(%b, %g, tb) : f32[40,2,384]\n\
+               output o = %o\n";
+    let case = Case {
+        name: "shared_rows",
+        src,
+        steps: 1,
+        seed: 7,
+        int_bounds: &[("idx", 2)],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
+}
+
 /// In the graph of [`quantized_weights`], only the matmuls with many rows
 /// of C or with B as stored widen their weights for cuBLAS.
 #[test]
@@ -708,6 +763,11 @@ fn gemms_widen_into_memory_outside_the_arena() {
                   output y = %y\n\
                   output g = %g\n";
     assert_eq!(bytes(shared, Widen::F16Step), (2 << 22) + 20);
+    // Sorted rows take room for a matrix, themselves, the rows of C and
+    // their order. A step keeps those of the q8 matrix in f32.
+    let sorted = include_str!("graphs/sorted.fgir");
+    let most = 4 * (384 * 352 + 40 * 352 + 40 * 384 + 40) + 20;
+    assert_eq!(bytes(sorted, Widen::F16Step), most);
     let only_b = shared.replace("[4096,2048]", "[32,2048]");
     let only_b = only_b.replace("[64,4096]", "[64,32]");
     assert_eq!(bytes(&only_b, Widen::F16Step), 2 * 32 * 2048 + 20);
@@ -1701,7 +1761,20 @@ fn bad_index_fails_the_step() {
          %x = input(src) : f32[6,4]\n\
          %s = scatter_add(%x, %i, axis=0) : f32[5,4]\n\
          output s = %s\n";
-    for (n, src) in [("badgather", gather), ("badscatter", scatter)] {
+    // Rows that are sorted by the matrix they pick, on the host.
+    let sorted = "param table: f32[5,4,3] = normal(1.0)\n\
+         input idx: i32[6]\n\
+         %t = param(table) : f32[5,4,3]\n\
+         %i = input(idx) : i32[6]\n\
+         %x = const(1) : f32[6,9,3]\n\
+         %g = gather(%t, %i, axis=0) : f32[6,4,3]\n\
+         %y = matmul(%x, %g, tb) : f32[6,9,4]\n\
+         output y = %y\n";
+    for (n, src) in [
+        ("badgather", gather),
+        ("badscatter", scatter),
+        ("badsorted", sorted),
+    ] {
         let g = text::parse(src).unwrap();
         let p = schedule_for(&g, Target::Cuda).unwrap();
         let layout = Layout::no_reuse(&p);

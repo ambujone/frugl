@@ -798,6 +798,32 @@ fn gemm(
             g.batch, g.m, g.n, g.k
         )));
     }
+    let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
+    if let Some(i) = g.pick.as_ref().filter(|_| gemv::sorts(g)) {
+        let (kind, b, s) = b_of(p, addr, g)?;
+        let at = |m: &frugl_sched::Matrix| addr[m.buf.index()] + 4 * m.offset as u64;
+        // The values between two rows, of one batch or of two.
+        let apart = |m: &frugl_sched::Matrix| if g.m == 1 { m.batch_stride } else { m.ld };
+        return Ok(format!(
+            "frugl_cuda_gemm_picked(m_, {}, {kind}, {}, {}, {}, {}, {}, {}, {}, {}, {b}, {s}, {}, {}, {}, {}, {}, {}, {});",
+            half(g, widen),
+            g.tb as u8,
+            g.batch,
+            g.m,
+            g.n,
+            g.k,
+            float(g.alpha),
+            at(&g.a),
+            apart(&g.a),
+            g.b.ld,
+            g.b.batch_stride,
+            at(&g.c),
+            apart(&g.c),
+            addr[i.buf.index()] + 4 * i.offset as u64,
+            i.stride,
+            i.bound
+        ));
+    }
     // cuBLAS reads the B of each batch a fixed stride after the last.
     if g.pick.is_some() {
         return Err(CgError(format!(
@@ -849,7 +875,6 @@ fn gemm(
             matrix(&g.c)
         ));
     }
-    let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
     let dim = |n: usize, l: &Option<Limit>| match l.and_then(|l| Some((host_limit(p, g, &l)?, l))) {
         Some((i, l)) => format!(
             "frugl_limit(((const int32_t *)inputs[{i}])[{}], {n})",
@@ -903,6 +928,7 @@ fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), 
         DType::Q8 => 1,
         DType::Q4 => 2,
         DType::F32 => 3,
+        DType::F16 => 4,
         d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
     };
     if !q.is_quantized() {
@@ -922,7 +948,9 @@ fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), 
 fn half(g: &Gemm, widen: Widen) -> usize {
     match (widen, g.b.dtype) {
         (Widen::F32, _) | (Widen::F16Step | Widen::F16From(_), DType::Q8) => 0,
-        (Widen::F16From(least), DType::F32) => (g.batch == 1 && g.work() >= least) as usize,
+        (Widen::F16From(least), DType::F32) => {
+            (g.batch == 1 && g.pick.is_none() && g.work() >= least) as usize
+        }
         (_, DType::F32) => 0,
         (Widen::F16 | Widen::F16Step | Widen::F16From(_), _) => 1,
     }
@@ -939,15 +967,16 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B
 /// and store A in, as `frugl_cuda_wide` in `frugl_cuda.h` grows it for
 /// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half`,
-/// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b` and
-/// `frugl_cuda_gemm_f16`: the most that one GEMM needs. The memory is
+/// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b`,
+/// `frugl_cuda_gemm_f16` and `frugl_cuda_gemm_picked`: the most that one GEMM needs. The memory is
 /// never freed, and the models of one arena share it, so they need the
 /// most that any of them does. A GEMM that stops at a limit needs at
 /// most this.
 ///
 /// A widened slice of B is at most 16 MiB, but A in f16 grows with A: the
 /// gradient of the logits that a training step multiplies by the LM head
-/// takes 2 bytes per logit.
+/// takes 2 bytes per logit. A GEMM that sorts its rows keeps them and those of
+/// C there too.
 pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
     const WIDE: usize = 1 << 22;
@@ -959,6 +988,16 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         let f16 = |values: usize| values.div_ceil(8) * 4;
         let a = f16(g.m * g.k);
         let sliced = (WIDE / cols).max(1).min(rows) * cols;
+        if gemv::sorts(g) {
+            let rows = g.batch * g.m;
+            let f16 = |values: usize| if half == 0 { values } else { f16(values) };
+            // B is read where it lies in the dtype of A.
+            let lies = g.b.dtype == if half == 0 { DType::F32 } else { DType::F16 };
+            return f16(if lies { 0 } else { sliced })
+                + f16(rows * g.k)
+                + rows * (g.n + 1)
+                + FACTORS;
+        }
         match g.b.dtype {
             DType::F16 if g.a.dtype == DType::F16 => 0,
             _ if g.a.dtype == DType::F16 => f16(sliced) + FACTORS,

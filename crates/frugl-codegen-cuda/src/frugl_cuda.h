@@ -450,10 +450,10 @@ static inline void frugl_cuda_free(uint8_t *dev)
     free(dev);
 }
 
-static inline void frugl_cuda_upload(frugl_cuda_model *m, size_t at, const void *src,
-                                     size_t bytes)
+static inline void frugl_cuda_put(frugl_cuda_model *m, void *dst, const void *src, size_t bytes)
 {
-    memcpy(m->dev + at, src, bytes);
+    (void)m;
+    memcpy(dst, src, bytes);
 }
 
 static inline void frugl_cuda_download(frugl_cuda_model *m, void *dst, size_t at, size_t bytes)
@@ -520,13 +520,12 @@ static inline void frugl_cuda_free(uint8_t *dev)
 }
 
 /* Both copies wait for the kernels launched before them. */
-static inline void frugl_cuda_upload(frugl_cuda_model *m, size_t at, const void *src,
-                                     size_t bytes)
+static inline void frugl_cuda_put(frugl_cuda_model *m, void *dst, const void *src, size_t bytes)
 {
     cudaError_t e;
     if (m->err != FRUGL_OK)
         return;
-    e = cudaMemcpy(m->dev + at, src, bytes, cudaMemcpyHostToDevice);
+    e = cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice);
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "copy to the GPU failed", cudaGetErrorString(e));
 }
@@ -623,6 +622,13 @@ static inline void frugl_cuda_sgemm(frugl_cuda_model *m, int ta, int tb, int mm,
 }
 
 #endif
+
+/* Copies `bytes` from the host to byte offset `at` of the arena. */
+static inline void frugl_cuda_upload(frugl_cuda_model *m, size_t at, const void *src,
+                                     size_t bytes)
+{
+    frugl_cuda_put(m, m->dev + at, src, bytes);
+}
 
 /* For each batch p: C = alpha * op(A) * op(B) + beta * C, row-major. A
  * batch stride is in floats, 0 for an operand shared across the batch. */
@@ -766,10 +772,13 @@ static inline void frugl_cuda_gemm_f16(frugl_cuda_model *m, int ta, int tb, long
 
 #endif
 
-/* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2) or f32 (q = 3)
- * whose codes, or values, start at b and whose scales start at s. */
+/* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), f32 (q = 3) or
+ * f16 (q = 4) whose codes, or values, start at b and whose scales start at
+ * s. */
 FRUGL_FN float frugl_cuda_narrow_at(int q, const uint8_t *b, const uint16_t *s, long i)
 {
+    if (q == 4)
+        return frugl_cuda_f16(((const uint16_t *)b)[i]);
     if (q == 3)
         return ((const float *)b)[i];
     if (q == 2)
@@ -983,6 +992,40 @@ static inline void frugl_cuda_widen(frugl_cuda_model *m, int half, int q, const 
     frugl_cuda_check(m);
 }
 
+/* The rows, of `rows` rows of `cols` values of a B, in a slice that a GEMM
+ * widens at a time. */
+static inline int frugl_cuda_step(int rows, int cols)
+{
+    int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1;
+    return step < rows ? step : rows;
+}
+
+/* C = alpha * op(A) * op(B) + beta * C with B from element `first` on,
+ * widened a slice at a time to w. With `half` A is in f16 already, and f
+ * holds the alpha and the beta to use. */
+static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int ta, int tb, int mm,
+                                     int n, int k, float alpha, const void *a, int lda,
+                                     const uint8_t *b, const uint16_t *s, long first, int ldb,
+                                     float *w, const frugl_cuda_factors *f, float beta, float *c,
+                                     int ldc)
+{
+    int rows = tb ? n : k, cols = tb ? k : n, step = frugl_cuda_step(rows, cols), r;
+    for (r = 0; r < rows; r += step) {
+        int nr = rows - r < step ? rows - r : step;
+        /* The rows of op(A) that a slice of B as stored multiplies, and
+         * the columns of C that one of a transposed B gives. */
+        long ra = tb ? 0 : r, rc = tb ? r : 0, at = ta ? ra * lda : ra;
+        int nn = tb ? nr : n, nk = tb ? k : nr;
+        frugl_cuda_widen(m, half, q, b, s, first + (long)r * ldb, ldb, w, nr, cols, f);
+        if (half)
+            frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, (const uint16_t *)a + at, lda,
+                             (const uint16_t *)w, cols, ra ? &f->one : &f->beta, c + rc, ldc);
+        else
+            frugl_cuda_sgemm(m, ta, tb, mm, nn, nk, alpha, (const float *)a + at, lda, w, cols,
+                             ra ? 1.0f : beta, c + rc, ldc);
+    }
+}
+
 /* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1), q4 (q = 2) or, to
  * round it to f16, f32 (q = 3), for a GEMM that no GEMV kernel takes: a C
  * of many rows, or a q8 or q4 B as stored. B's first element is at byte
@@ -1014,8 +1057,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     long p;
     /* Rows of B as stored and their length, and those of A. */
     int rows = tb ? n : k, cols = tb ? k : n, arows = ta ? k : mm, acols = ta ? mm : k;
-    int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1, r;
-    size_t slice = (size_t)(step < rows ? step : rows) * (size_t)cols;
+    size_t slice = (size_t)frugl_cuda_step(rows, cols) * (size_t)cols;
     /* In f16, a slice of B comes first, then A and its factors. */
     size_t bf = (slice + 7) / 8 * 4, af = ((size_t)arows * (size_t)acols + 7) / 8 * 4;
     float *w = frugl_cuda_wide(m, half ? bf + af + sizeof(frugl_cuda_factors) / 4 : slice);
@@ -1034,22 +1076,127 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
             frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta,
                             NULL, f, ha);
         }
-        for (r = 0; r < rows; r += step) {
-            int nr = rows - r < step ? rows - r : step;
-            /* The rows of op(A) that a slice of B as stored multiplies, and
-             * the columns of C that one of a transposed B gives. */
-            long ra = tb ? 0 : r, rc = tb ? r : 0;
-            int nn = tb ? nr : n, nk = tb ? k : nr;
-            frugl_cuda_widen(m, half, q, pb, ps, p * sb + (long)r * ldb, ldb, w, nr, cols, f);
-            if (half) {
-                const uint16_t *hr = ha + (ta ? ra * acols : ra), *hb = (const uint16_t *)w;
-                frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, hr, acols, hb, cols,
-                                 ra ? &f->one : &f->beta, pc + p * sc + rc, ldc);
-            } else
-                frugl_cuda_sgemm(m, ta, tb, mm, nn, nk, alpha, pa + p * sa + (ta ? ra * lda : ra),
-                                 lda, w, cols, ra ? 1.0f : beta, pc + p * sc + rc, ldc);
-        }
+        frugl_cuda_slices(m, half, q, ta, tb, mm, n, k, alpha, half ? (void *)ha : (void *)(pa + p * sa),
+                          half ? acols : lda, pb, ps, p * sb, ldb, w, f, beta, pc + p * sc, ldc);
     }
+}
+
+/* Copies `rows` rows of `cols` values, row order[r] of a, `ld` values
+ * apart, to row r at h, in f32, or with `half` in f16 times the power of two
+ * that f->top gives. */
+FRUGL_CUDA_KERNEL void frugl_cuda_sort_k(int half, const float *a, long ld, const int32_t *order,
+                                         unsigned rows, unsigned cols, const frugl_cuda_factors *f,
+                                         void *h)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows * cols) {
+        float v = a[order[i / cols] * ld + i % cols];
+        if (half)
+            ((uint16_t *)h)[i] =
+                frugl_cuda_to_f16(v * frugl_cuda_pow2(frugl_cuda_up(f->top, 100)));
+        else
+            ((float *)h)[i] = v;
+    }
+}
+
+/* Copies row r of `rows` rows of `cols` values at v to row order[r] of c,
+ * whose rows are `ld` values apart. */
+FRUGL_CUDA_KERNEL void frugl_cuda_unsort_k(const float *v, const int32_t *order, unsigned rows,
+                                           unsigned cols, float *c, long ld)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows * cols)
+        c[order[i / cols] * ld + i % cols] = v[i];
+}
+
+/* A GEMM of `batch` batches of `mm` rows each, whose batch p multiplies by
+ * matrix idx[p * stride] of the `bound` ones at b, `sb` values apart: the
+ * experts of a mixture that each token picked. B is as frugl_cuda_narrow_at
+ * reads it. The rows of A, `lda` values apart over all batches, are first
+ * sorted by matrix. Then each matrix that a batch picked is unpacked once and
+ * multiplies all of its rows in one cuBLAS GEMM, and the rows of the result go
+ * back to their places in C. A bad index sets the step status and picks matrix
+ * 0. */
+static inline void frugl_cuda_gemm_picked(frugl_cuda_model *m, int half, int q, int tb, int batch,
+                                          int mm, int n, int k, float alpha, size_t a, long lda,
+                                          size_t b, size_t s, int ldb, long sb, size_t c, long ldc,
+                                          size_t idx, long stride, int bound)
+{
+    const float *pa = (const float *)(m->dev + a);
+    const uint8_t *pb = m->dev + b;
+    const uint16_t *ps = (const uint16_t *)(m->dev + s);
+    size_t rows = (size_t)batch * (size_t)mm, taken = (size_t)(batch - 1) * (size_t)stride + 1;
+    /* cuBLAS reads a B in the dtype of A where it lies. */
+    int lies = q == (half ? 4 : 3), step = lies ? 0 : frugl_cuda_step(tb ? n : k, tb ? k : n);
+    size_t slice = (size_t)step * (size_t)(tb ? k : n);
+    /* A slice of B, the sorted rows of A and of C, their order and the
+     * factors lie one after the other. */
+    size_t bf = half ? (slice + 7) / 8 * 4 : slice, cf = rows * (size_t)n;
+    size_t af = half ? (rows * (size_t)k + 7) / 8 * 4 : rows * (size_t)k;
+    float *w = frugl_cuda_wide(m, bf + af + cf + rows + sizeof(frugl_cuda_factors) / 4);
+    float *sa = w + bf, *sc = sa + af;
+    int32_t *at = (int32_t *)(sc + cf), *picks, *order, *ends;
+    frugl_cuda_factors *f = (frugl_cuda_factors *)(at + rows);
+    unsigned na = (unsigned)(rows * (size_t)k), nc = (unsigned)cf;
+    int bad = 0, e, i, p;
+    if (!w)
+        return;
+    picks = (int32_t *)malloc((taken + rows + (size_t)bound + 1) * sizeof(int32_t));
+    if (!picks) {
+        frugl_cuda_fail(m, "cannot sort the rows of a matmul", "out of memory");
+        return;
+    }
+    order = picks + taken;
+    ends = order + rows;
+    frugl_cuda_download(m, picks, idx, taken * sizeof(int32_t));
+    if (m->err != FRUGL_OK) {
+        free(picks);
+        return;
+    }
+    memset(ends, 0, ((size_t)bound + 1) * sizeof(int32_t));
+    for (p = 0; p < batch; p++) {
+        picks[p] = (int32_t)frugl_index(&bad, picks[p * stride], bound);
+        ends[picks[p] + 1] += mm;
+    }
+    for (e = 0; e < bound; e++)
+        ends[e + 1] += ends[e];
+    /* Before this loop the rows of matrix e start at ends[e], and after it
+     * they end there. */
+    for (p = 0; p < batch; p++)
+        for (i = 0; i < mm; i++)
+            order[ends[picks[p]]++] = p * mm + i;
+    if (bad)
+        frugl_cuda_upload(m, 0, &bad, sizeof bad);
+    frugl_cuda_put(m, at, order, rows * sizeof(int32_t));
+    if (half) {
+        frugl_cuda_clear(m, f, sizeof *f);
+        frugl_cuda_top(m, pa, lda, (unsigned)rows, (unsigned)k, &f->top);
+        /* An A of no rows leaves only the factors to store. */
+        FRUGL_LAUNCH(m, frugl_cuda_half_k, 1, 1, 1, (NULL, 0, 0, 0, alpha, 0.0f, NULL, f, NULL));
+    }
+    FRUGL_LAUNCH(m, frugl_cuda_sort_k, (na + 255) / 256, 256, 1,
+                 (half, pa, lda, at, (unsigned)rows, (unsigned)k, f, sa));
+    frugl_cuda_check(m);
+    for (e = 0, i = 0; e < bound; i = ends[e++]) {
+        const void *ea = half ? (void *)((uint16_t *)sa + (long)i * k) : (void *)(sa + (long)i * k);
+        float *ec = sc + (long)i * n;
+        int nr = ends[e] - i;
+        if (nr == 0)
+            continue;
+        if (lies && half)
+            frugl_cuda_hgemm(m, 0, tb, nr, n, k, &f->alpha, (const uint16_t *)ea, k,
+                             (const uint16_t *)pb + e * sb, ldb, &f->beta, ec, n);
+        else if (lies)
+            frugl_cuda_sgemm(m, 0, tb, nr, n, k, alpha, (const float *)ea, k,
+                             (const float *)pb + e * sb, ldb, 0.0f, ec, n);
+        else
+            frugl_cuda_slices(m, half, q, 0, tb, nr, n, k, alpha, ea, k, pb, ps, e * sb, ldb, w, f,
+                              0.0f, ec, n);
+    }
+    FRUGL_LAUNCH(m, frugl_cuda_unsort_k, (nc + 255) / 256, 256, 1,
+                 (sc, at, (unsigned)rows, (unsigned)n, (float *)(m->dev + c), ldc));
+    frugl_cuda_check(m);
+    free(picks);
 }
 
 /* frugl_cuda_gemm_f16 for a B that holds weights, on the tensor cores of
