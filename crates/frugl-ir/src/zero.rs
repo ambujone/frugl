@@ -150,6 +150,11 @@ output out = {}
             "%c = gt(%w, %m) : bool[2]\n%y = where(%c, %x, %w) : f32[2]",
             "%c = gt(%w, %m) : bool[2]\n%y = where(%c, %w, %x) : f32[2]",
             "%c = le(%adv, %zero) : bool[2]\n%y = where(%c, %w, %zero) : f32[2]",
+            // The sum of 1 and 1 is not 1 and 0.5 is 0 as an integer.
+            "%s = reduce_sum(%one, axes=[0], keep) : f32[1]\n%b = broadcast(%s) : f32[2]\n\
+             %y = sub(%b, %one) : f32[2]",
+            "%half = const(0.5) : f32[2]\n%i = cast(%half) : i32[2]\n%f = cast(%i) : f32[2]\n\
+             %c = eq(%f, %half) : bool[2]\n%y = where(%c, %zero, %w) : f32[2]",
         ] {
             assert!(!zero(ops), "{ops}");
         }
