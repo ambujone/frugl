@@ -283,8 +283,9 @@ pub fn on_two(
                 );
                 if memory.is_none() {
                     why += &format!(
-                        ". On a computer with less than {} `frugl train` splits the layers",
-                        fmt(held.div_ceil(3) * 4)
+                        ". On a computer with less than {} `frugl train` splits the layers:\n{}",
+                        fmt(held.div_ceil(3) * 4),
+                        on_two_cards(&t, &fits)
                     );
                 }
                 return Ok(OnTwo::Copies(why));
