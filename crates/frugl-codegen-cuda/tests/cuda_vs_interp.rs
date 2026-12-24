@@ -1322,6 +1322,30 @@ fn scatter_add_of_many_rows() {
     assert_eq!(n.gemm, 2);
 }
 
+/// The gradient of a weight that holds a matrix for each expert, one row of
+/// it for each expert that a token picked, is summed with a matmul too, from
+/// zeros and into an accumulator. Matrix 5 gets no row.
+#[test]
+fn scatter_add_of_matrices() {
+    let n = check(Case {
+        name: "scatter_matrices",
+        src: "input x: f32[2,20,6,4]\n\
+              input y: f32[2,20,6,4]\n\
+              input idx: i32[2,20]\n\
+              %x = input(x) : f32[2,20,6,4]\n\
+              %y = input(y) : f32[2,20,6,4]\n\
+              %i = input(idx) : i32[2,20]\n\
+              %s = scatter_add(%x, %i, axis=0) : f32[6,6,4]\n\
+              %t = scatter_add(%y, %i, %s, axis=0) : f32[6,6,4]\n\
+              output t = %t\n",
+        steps: 2,
+        seed: 6,
+        int_bounds: &[("idx", 5)],
+        scalars: &[],
+    });
+    assert_eq!((n.scatters, n.gemm), (0, 2));
+}
+
 /// Sums over the columns of matrices take 32 columns a block if there are
 /// that many, also over a batch and with a mean. 48 columns and a sum whose
 /// columns do not lie next to each other take a block each.
