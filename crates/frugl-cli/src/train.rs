@@ -322,6 +322,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 if let Some(line) = missing_line(&t, &params) {
                     println!("{line}");
                 }
+                if let Some(note) = unlearned_end(&t, o.tokenizer, &mut params)? {
+                    eprintln!("note: {note}");
+                }
                 Some(params)
             }
             _ => None,
@@ -1114,6 +1117,32 @@ pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> O
             missing.join(", ")
         )
     })
+}
+
+/// Says that a model cannot learn to end a reply: the token that ends one has
+/// the same logits as others, as in base models that never saw a chat.
+fn unlearned_end(
+    t: &frugl_train::Trainer,
+    tokenizer: Option<&Path>,
+    params: &mut frugl_train::Params,
+) -> Result<Option<String>, String> {
+    let (true, Some(path), Some(tk)) = (t.has_chats(), tokenizer, t.tokenizer()) else {
+        return Ok(None);
+    };
+    let end = frugl_train::Template::find(path, tk)?.end();
+    let Some(token) = tk.added(end) else {
+        return Ok(None);
+    };
+    let same = t.same_logits(params, token)?;
+    let others = if same == 1 { "token" } else { "tokens" };
+    Ok((same > 0).then(|| {
+        format!(
+            "this model cannot learn to end a reply. {end} has the same output weights as {same} \
+             other {others} and they are frozen, so its loss stays above {:.2}. Start from an \
+             instruct model, such as Qwen/Qwen3-0.6B",
+            (same as f64 + 1.0).ln()
+        )
+    }))
 }
 
 /// The program `m` trained with `--devices n`: each step takes `n` times
