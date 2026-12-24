@@ -1,6 +1,8 @@
 # Changelog
 
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
+- Start from eight designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
+- Pick the largest values of an axis with `topk` and make tensors with `ones(B, T)` and `zeros(B, T)`.
 
 ## Unreleased
 
