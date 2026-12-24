@@ -2663,6 +2663,10 @@ mod tests {
         let tools = format!(
             r#""tools": [{{"type": "function", "function": {{"name": "a"}}}}, {{"type": "function", "function": {{"name": "f", "parameters": {object}}}}}]"#
         );
+        // Next to tools that it may call, the model may still give the JSON.
+        let both = body(&format!("{format}, {tools}"));
+        let out = answer_with(&model, &mut context, &mut read, &both, right);
+        assert!(out.contains(&quote(right)), "{out}");
         let choice = r#""tool_choice": {"type": "function", "function": {"name": "f"}}"#;
         let more = body(&format!("{tools}, {choice}")).replace("60", "150");
         let out = answer_with(&model, &mut context, &mut read, &more, "No.");

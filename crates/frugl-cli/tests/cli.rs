@@ -6997,6 +6997,15 @@ fn new_job_fields_and_answers_write_the_rows() {
     ));
     assert!(!said.contains("Left out"), "{said}");
     assert_eq!(all("fits").len(), 20);
+    // An empty list of tools is none.
+    let first = chats.lines().next().unwrap();
+    let same = first.replacen('{', r#"{"tools": [], "#, 1);
+    let same = format!("{chats}{same}\n");
+    let said = stdout(new("same.jsonl", &same, "answers", "same", &[]));
+    assert!(
+        said.contains("Left out 1 row (line 21) already in the file."),
+        "{said}"
+    );
     // The template of this model writes no tools.
     let call = r#"{"messages": [{"role": "user", "content": "t"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}], "tools": [{"type": "function"}], "parallel_tool_calls": false}"#;
     // One that differs only in its tools is another row.

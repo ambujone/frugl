@@ -2598,6 +2598,17 @@ mod tests {
             r#"{{"prompt": [{user}, {good}, {user}], "chosen": [{user}, {good}, {five}], "rejected": [{user}, {good}, {user}, {five}]}}"#
         );
         assert!(bad(moved).starts_with(":1: `chosen` leaves out a message of `prompt`."));
+        // Another call makes it another message.
+        let call = |name: &str| {
+            format!(
+                r#"{{"role": "assistant", "tool_calls": [{{"type": "function", "function": {{"name": "{name}", "arguments": "{{}}"}}}}]}}"#
+            )
+        };
+        let (f, g) = (call("f"), call("g"));
+        let called = format!(
+            r#"{{"prompt": [{user}, {f}, {user}], "chosen": [{user}, {g}, {user}, {good}], "rejected": [{user}, {f}, {user}, {five}]}}"#
+        );
+        assert!(bad(called).starts_with(":1: `chosen` leaves out a message of `prompt`."));
         // A weight does not make it another message.
         let unlearned = r#"{"role": "assistant", "content": "4", "weight": 0}"#;
         let line = format!(
