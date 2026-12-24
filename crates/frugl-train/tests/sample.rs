@@ -1746,7 +1746,7 @@ fn compiled_samples_rows_as_each_row_alone() {
 /// The models on rows in the training step's arena generate, on the
 /// step's params, the tokens that a row sampler generates, in C, on the GPU
 /// and with the CUDA models compiled as C. The arena is the step's, or
-/// larger by what [`Trainer::plan_rows`] plans when the rows need more
+/// larger by what [`Trainer::plan_run`] plans when the rows need more
 /// than the step's working memory.
 #[test]
 fn rows_in_the_training_arena_sample_as_a_row_sampler() {
@@ -1789,7 +1789,10 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
     }
     let mut t = tiny();
     let fit = t.fit(None).unwrap();
-    let (one, many) = (t.plan_rows(&fit, 1), t.plan_rows(&fit, 128));
+    let (one, many) = (
+        t.plan_run(&fit, Some(1), true),
+        t.plan_run(&fit, Some(128), true),
+    );
     let (one, many) = (one.unwrap(), many.unwrap());
     assert_eq!(
         (one.persistent_bytes, one.step_bytes),

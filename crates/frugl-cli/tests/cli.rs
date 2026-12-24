@@ -762,7 +762,7 @@ fn file_errors_leave_out_the_error_code() {
 
 /// A model that writes text from whole logits, as it has no KV cache, does
 /// not take more memory for the text than its budget. Without the text it
-/// trains in the memory of the step in pieces.
+/// trains in the memory of the step in pieces. `plan` and `train` agree.
 #[test]
 fn text_that_does_not_fit_the_budget_is_an_error() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-text-{}", std::process::id()));
@@ -806,7 +806,22 @@ train small {
         "interp",
         "--f32",
     ];
-    let err = String::from_utf8(frugl(&train).stderr).unwrap();
+    // Nobody asked for the text, so the run leaves it out, as the plan says.
+    let out = frugl(&train);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    let note = err
+        .lines()
+        .find(|l| l.starts_with("note: writing text takes "));
+    assert!(
+        note.is_some_and(|l| l.contains(", so the run writes none.")),
+        "{err}"
+    );
+    let plan = frugl(&["plan", path, "--budget", "20MiB"]);
+    let plan = String::from_utf8(plan.stdout).unwrap();
+    assert!(plan.contains(note.unwrap()), "{plan}");
+    let asked = [&train[..], &["--sample", "1"]].concat();
+    let err = String::from_utf8(frugl(&asked).stderr).unwrap();
     let want = "the step fits, but writing text takes ";
     assert!(
         err.contains(want) && err.contains(" with --sample 0\n"),
@@ -4184,6 +4199,33 @@ fn train_with_a_reward_runs_grpo() {
     assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
     let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
     assert_eq!(c, interp);
+    // The caches of all 64 replies take more than the smallest step. In its
+    // budget a run draws fewer at once and gets the same ones, as the plan
+    // says.
+    let many = grpo("score.sh").replace("accumulate 2;", "accumulate 32;");
+    std::fs::write(path("many.frugl"), many).unwrap();
+    let many = path("many.frugl");
+    let plan = |budget: &str| {
+        let out = frugl(&["plan", &many, "--budget", budget]);
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let smallest = plan("1KiB");
+    let smallest = smallest.split(" bytes)").next().unwrap();
+    let budget = smallest.rsplit('(').next().unwrap();
+    let one = ["--steps", "1", "--backend", "c", "--portable-gemm"];
+    let whole = run("many.frugl", &one);
+    let tight = run("many.frugl", &[&one[..], &["--budget", budget]].concat());
+    let losses = |out: &Output| {
+        let text = String::from_utf8(out.stdout.clone()).unwrap();
+        let steps = text.lines().skip_while(|l| !l.starts_with("step  loss"));
+        steps.take(2).map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!((losses(&tight), losses(&tight).len()), (losses(&whole), 2));
+    let note = "note: sampling 64 rows at once does not fit in the budget. The run samples ";
+    let said = String::from_utf8(tight.stderr).unwrap();
+    let note = said.lines().find(|l| l.starts_with(note));
+    let note = note.unwrap_or_else(|| panic!("{said}"));
+    assert!(plan(budget).contains(note), "{}", plan(budget));
     // A run that goes on after step 1 draws the prompts of steps 2 and 3,
     // which with this seed are not those after a single draw.
     let seed = ["--backend", "c", "--portable-gemm", "--seed", "4"];

@@ -90,7 +90,7 @@ pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RowsPlan, Sampler, Widths,
+    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RunPlan, Sampler, Widths,
     check_cuda, check_metal, compilers, cuda_compiler, cuda_memory, default_cache,
     metal_max_buffer,
 };
@@ -829,7 +829,7 @@ impl Trainer {
         Ok(t)
     }
 
-    /// Prepares `module` for planning, such as with [`Trainer::plan_rows`],
+    /// Prepares `module` for planning, such as with [`Trainer::plan_run`],
     /// with the frozen params stored as `weights`. It reads no data, so the
     /// trainer cannot train, and [`Trainer::open_from`] takes a checkpoint
     /// of a model trained on any text.
@@ -1218,9 +1218,9 @@ impl Trainer {
         // most cases.
         let mut more = fit.clone();
         for _ in 0..40 {
-            let text = self.text_bytes(&more, Target::Cuda);
-            let text = text.map_err(frugl_plan::FitError::Schedule)?.unwrap_or(0);
-            let over = text.saturating_add(more.outside).saturating_sub(budget);
+            let run = self.plan_run(&more, None, true);
+            let run = run.map_err(frugl_plan::FitError::Schedule)?;
+            let over = run.total_bytes().saturating_sub(budget);
             if over == 0 {
                 return Ok(more);
             }
@@ -1231,30 +1231,6 @@ impl Trainer {
             }
         }
         Ok(fit)
-    }
-
-    /// The bytes of a run that also writes text, if that may take more than
-    /// the step that `fit` planned: a model without a [`Kv`] writes text with
-    /// the graph that evaluates, whose logits are whole where the step has
-    /// them in pieces. One with a [`Kv`] may take more than a step whose
-    /// weights wait in host memory.
-    pub fn text_bytes(&self, fit: &frugl_plan::Fit, target: Target) -> Result<Option<u64>, String> {
-        if self.no_text {
-            return Ok(None);
-        }
-        if let Ok(kv) = &self.kv {
-            let hosted = fit.hosted.is_some();
-            return hosted.then(|| self.kv_bytes(kv, fit, target)).transpose();
-        }
-        if fit.pieces.is_none() {
-            return Ok(None);
-        }
-        let (.., plan) = frugl_plan::prepare_waiting(&self.fwd, target, &waiting(fit))
-            .map_err(|e| e.to_string())?;
-        let layout = &fit.plan.layout;
-        Ok(Some(
-            layout.persistent_bytes + layout.transient_bytes.max(plan.layout.transient_bytes),
-        ))
     }
 
     /// Trains in the interpreter for `o.steps` steps from the params of

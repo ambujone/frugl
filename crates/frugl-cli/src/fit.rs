@@ -8,7 +8,7 @@ use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
 use frugl_train::{
-    Device, Lora, NewOptions, RowsPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
+    Device, Lora, NewOptions, RunPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
     prefill_chunk,
 };
 use std::borrow::Cow;
@@ -131,14 +131,25 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                         Trainer::for_plan(&m, user.weights).map_err(|e| format!("{path}: {e}"))?;
                     let plan = |r| {
                         trainer
-                            .plan_rows(&fit, r)
+                            .plan_run(&fit, Some(r), true)
                             .map_err(|e| format!("{path}: {e}"))
+                    };
+                    let one = |p: RunPlan| {
+                        let b = limit.expect("without a budget all rows fit");
+                        format!(
+                            "{what} does not fit in {}: the step fits, but sampling one row at \
+                             once plans {}, over by {}",
+                            budget.text(b),
+                            fmt_bytes(p.total_bytes()),
+                            fmt_bytes(p.total_bytes() - b)
+                        )
                     };
                     let most = match trainer.one_row() {
                         true => 1,
                         false => PROMPTS * user.batch,
                     };
-                    Some((rows(&what, &budget, most, plan)?, most))
+                    let (n, p) = rows(limit, most, plan)?.map_err(one)?;
+                    Some(((n, p), most))
                 }
                 _ => None,
             };
@@ -337,41 +348,35 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     Err(s)
 }
 
-/// The most rows, up to `most`, that a GRPO run samples at once in the
-/// arena of its training step, with the plan of that arena: the most that
-/// fit in `budget`, or with no budget, all of them. `plan` plans the arena
-/// for a number of rows. Fails if even one row does not fit. `what` names
-/// the model and the task.
-fn rows(
-    what: &str,
-    budget: &Budget,
+/// The most rows, up to `most`, that a GRPO run samples at once in the arena
+/// of its training step, with the plan of the run: the most that fit in
+/// `limit`, or without one all of them. `plan` plans the run for a number of
+/// rows. If even one row does not fit, the plan with one row.
+pub fn rows(
+    limit: Option<u64>,
     most: usize,
-    plan: impl Fn(usize) -> Result<RowsPlan, String>,
-) -> Result<(usize, RowsPlan), String> {
-    let Some(b) = budget.limit else {
-        return Ok((most, plan(most)?));
-    };
+    plan: impl Fn(usize) -> Result<RunPlan, String>,
+) -> Result<Result<(usize, RunPlan), RunPlan>, String> {
+    let fits = |p: &RunPlan| limit.is_none_or(|b| p.total_bytes() <= b);
+    let all = plan(most)?;
+    if fits(&all) {
+        return Ok(Ok((most, all)));
+    }
+    let one = plan(1)?;
+    if !fits(&one) {
+        return Ok(Err(one));
+    }
     // The memory grows with the rows, so the rows that fit are the first.
-    let (mut fits, mut over) = (None, most + 1);
-    let mut low = 1;
-    while low < over {
-        let mid = (low + over) / 2;
+    let (mut found, mut over) = ((1, one), most);
+    while found.0 + 1 < over {
+        let mid = (found.0 + over) / 2;
         let p = plan(mid)?;
-        match p.total_bytes() <= b {
-            true => (fits, low) = (Some((mid, p)), mid + 1),
+        match fits(&p) {
+            true => found = (mid, p),
             false => over = mid,
         }
     }
-    fits.ok_or_else(|| match plan(1) {
-        Ok(p) => format!(
-            "{what} does not fit in {}: the step fits, but sampling one row at once plans {}, \
-             over by {}",
-            budget.text(b),
-            fmt_bytes(p.total_bytes()),
-            fmt_bytes(p.total_bytes() - b)
-        ),
-        Err(e) => e,
-    })
+    Ok(Ok(found))
 }
 
 /// A Hugging Face model, whose config.json is all that planning reads.
@@ -850,21 +855,22 @@ mod tests {
     #[test]
     fn grpo_samples_the_most_rows_that_fit() {
         let plan = |r: usize| {
-            Ok(RowsPlan {
+            Ok(RunPlan {
                 persistent_bytes: 100,
                 step_bytes: 5,
+                eval_bytes: 3,
+                text_bytes: 4,
                 rows_bytes: 10 * r as u64,
+                outside: 0,
             })
         };
-        let most = |limit| rows("m", &Budget::given(limit), 4 * 8, plan).map(|r| r.0);
+        let most = |limit| rows(limit, 32, plan).unwrap().map(|r| r.0);
         assert_eq!(most(None), Ok(32));
         assert_eq!(most(Some(1000)), Ok(32));
         assert_eq!(most(Some(100 + 10 * 20)), Ok(20));
         assert_eq!(most(Some(100 + 10 * 20 + 9)), Ok(20));
         assert_eq!(most(Some(110)), Ok(1));
-        let e = "m does not fit in 109 B: the step fits, but sampling one row at once plans \
-                 110 B, over by 1 B";
-        assert_eq!(most(Some(109)), Err(e.to_string()));
+        assert_eq!(most(Some(109)).map_err(|p| p.total_bytes()), Err(110));
     }
 
     fn fit(contexts: &[usize], limit: u64) -> Option<(usize, usize)> {

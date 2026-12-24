@@ -1209,9 +1209,7 @@ fn weights_wait_to_make_room_for_text() {
         ];
         lora(&[&LARGE[..], &long].concat(), Weights::Bf16)
     };
-    let needs = |t: &Trainer, f: &frugl_plan::Fit| {
-        t.text_bytes(f, Target::Cuda).unwrap().unwrap() + f.outside
-    };
+    let needs = |t: &Trainer, f: &frugl_plan::Fit| t.plan_run(f, None, true).unwrap().total_bytes();
     let hosted = |f: &frugl_plan::Fit| f.hosted.as_ref().unwrap().bytes;
     let new = || deep("const L = 12; ");
     let least = smallest(&mut new(), Target::Cuda);

@@ -151,6 +151,8 @@ fn evaluation_keeps_to_the_budget_of_the_step() {
     let fit = t.fit_for(Some(budget), Target::Cpu).unwrap();
     let whole = frugl_plan::prepare(&t.fwd, Target::Cpu).unwrap().2.layout;
     assert!(whole.transient_bytes > fit.plan.layout.transient_bytes);
+    let run = t.plan_run(&fit, None, true).unwrap();
+    assert_eq!(run.total_bytes(), budget);
     if have_cc() {
         // 64 bytes are the header of the arena.
         let c = t.build_c(&COptions::default()).unwrap();
