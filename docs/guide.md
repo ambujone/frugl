@@ -3263,7 +3263,8 @@ E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
 `Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
 described in [Qwen 3.5](#qwen-35), and
 `MuseGlimmerForConditionalGeneration`, described in
-[Muse Glimmer 1.5](#muse-glimmer-15). The
+[Muse Glimmer 1.5](#muse-glimmer-15), and `GPT2LMHeadModel`, described in
+[GPT-2](#gpt-2-from-hugging-face). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
@@ -4602,6 +4603,32 @@ within 4.1e-4.
 
 A step of 1x1024 tokens plans 20.24 GiB, or 13.99 GiB with `--budget 14GiB`.
 That step and `frugl export` of E4B have not been run.
+
+## GPT-2 from Hugging Face
+
+`frugl new` writes the program of any GPT-2 on Hugging Face, such as
+[gpt2](https://huggingface.co/openai-community/gpt2) or
+[distilgpt2](https://huggingface.co/distilbert/distilgpt2). To teach it a
+text of your own with LoRA, download its `model.safetensors` and
+`tokenizer.json` to an empty directory and run there:
+
+```
+frugl new openai-community/gpt2 --lora 16 --weights f32 -o gpt2.frugl
+frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin
+frugl encode my_other_text.txt --tokenizer tokenizer.json -o val.bin
+frugl train gpt2.frugl --tokenizer tokenizer.json --save adapter_model.safetensors
+frugl sample gpt2.frugl --load adapter_model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time"
+```
+
+The [adapter](#lora) also loads in PEFT and `frugl export --merge-lora`
+writes the whole model. One matrix computes the queries, the keys and the
+values, so `--lora-targets` takes `q,k,v` together.
+
+GPT-2 continues a text and does not chat. With `--weights f32`, which keeps
+the values of the file and temperature 0, gpt2 and distilgpt2 gave the same
+60 tokens as transformers 5.27 for each of three prompts. On a small GPT-2
+with random weights the logits are within 2.3e-7 and the LoRA gradients within
+3.9e-7 of their norm.
 
 ## Qwen VL
 

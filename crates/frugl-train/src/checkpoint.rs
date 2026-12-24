@@ -1474,7 +1474,9 @@ impl Trainer {
         // Another model may name a tensor of its own like that, and so may
         // GPT-2 in a file without the names of GPT-2's layers.
         let own = self.own_tensors();
-        let own = |name: &String| own.iter().any(|t| t.0.contains(name));
+        let names = own.iter().flat_map(|t| t.0.iter().cloned()).collect();
+        crate::hf::full_names(&mut st.tensors, &names);
+        let own = |name: &String| names.contains(name);
         let gpt2 = self.gpt2_dims("Hugging Face").is_ok();
         for prefix in ["", "transformer."] {
             let wte = format!("{prefix}wte.weight");

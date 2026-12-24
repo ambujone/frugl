@@ -79,6 +79,21 @@ MODELS = {
         },
         LLAMA,
     ),
+    "gpt2": (
+        "GPT2LMHeadModel",
+        {
+            "activation_function": "gelu_new",
+            "architectures": ["GPT2LMHeadModel"],
+            "layer_norm_epsilon": 1e-05,
+            "model_type": "gpt2",
+            "n_embd": 32,
+            "n_head": 4,
+            "n_layer": 2,
+            "n_positions": 16,
+            "vocab_size": V,
+        },
+        ["c_attn", "c_proj", "c_fc"],
+    ),
 }
 
 
