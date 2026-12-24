@@ -3213,8 +3213,8 @@ fn score_with_choices_counts_spaces_and_characters() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A token file that is missing next to a tokenizer is one to write from a
-/// text, which the error shows.
+/// A token file that is missing is one to write from a text, which the error
+/// shows with the tokenizer next to the program.
 #[test]
 fn a_missing_token_file_says_how_to_write_it() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-nobin-{}", std::process::id()));
@@ -3240,6 +3240,12 @@ fn a_missing_token_file_says_how_to_write_it() {
     let e = train(["train.bin", "val.bin"]);
     let want = format!("error: 1 file is missing. {line} it from a text file\n");
     assert!(e.ends_with(&want), "{e}");
+
+    // `frugl new model.pt2` writes a program without a tokenizer.
+    std::fs::remove_file(&tk).unwrap();
+    let e = train(["train.bin", "val.bin"]);
+    let line = format!("`frugl encode TEXT.txt --tokenizer TOKENIZER.json -o {file}` writes it");
+    assert!(e.contains(&line), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
