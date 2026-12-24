@@ -606,6 +606,40 @@ fn a_constant_on_the_logits_lowers_no_loss() {
     assert!((pad - honest).abs() < 0.01, "{pad} {honest}");
 }
 
+/// The step computes the loss in pieces to fit and so does the score, which
+/// still moves large logits to 0.
+#[test]
+fn a_sealed_score_keeps_to_the_budget() {
+    if !tools::have_cc() {
+        return;
+    }
+    let d = Dir::new("budget");
+    let mut p = BASELINE.to_string();
+    for (from, to) in [
+        ("Vp = 32;", "Vp = 8192;"),
+        ("maxT = 16;", "maxT = 64;"),
+        ("const T = 16;", "const T = 64;"),
+        ("m.lnf_b) @ m.wte.T;", "m.lnf_b) @ m.wte.T + 1e12;"),
+    ] {
+        assert!(p.contains(from), "{from}");
+        p = p.replace(from, to);
+    }
+    let p = d.write("p.frugl", &p);
+    let rules = std::fs::read_to_string(d.rules()).unwrap();
+    let rules = (rules.replace("batch    8 16", "batch    8 64"))
+        .replace("params   40_000", "params   400_000");
+    std::fs::write(d.rules(), rules).unwrap();
+    let args = ["--steps", "1", "--budget", "10MiB"];
+    let out = d.train_on(&["--backend", "c", "--portable-gemm"], &p, &args);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("the loss in 4 pieces"), "{text}{err}");
+    assert!(!text.contains("MiB with evaluation"), "{text}");
+    let line = text.lines().last().unwrap();
+    let loss: f64 = line.split(' ').nth(3).unwrap().parse().unwrap();
+    assert!(loss > 3.0, "{line}");
+}
+
 /// A link that leads to another file after the check and an honest one to a
 /// file whose name says nothing of its type.
 #[cfg(unix)]
