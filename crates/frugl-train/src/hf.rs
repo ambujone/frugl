@@ -160,8 +160,9 @@ impl Lora {
     }
 
     /// What the header comment says about the LoRA of a model with
-    /// `layers` layers and the sizes C, QC, KC and H of [`LINEAR`].
-    fn note(&self, layers: u64, [c, qc, kc, h]: [u64; 4]) -> String {
+    /// `layers` layers, the sizes C, QC, KC and H of [`LINEAR`] and
+    /// `experts` MLPs in each layer.
+    fn note(&self, layers: u64, [c, qc, kc, h]: [u64; 4], experts: u64) -> String {
         let size = |name| match name {
             "C" => c,
             "QC" => qc,
@@ -169,7 +170,8 @@ impl Lora {
             _ => h,
         };
         let adapted = LINEAR.iter().filter(|l| self.adapts(l.0));
-        let sizes: u64 = adapted.map(|&(_, i, o)| size(i) + size(o)).sum();
+        let each = |t| if EXPERT.contains(t) { experts } else { 1 };
+        let sizes: u64 = adapted.map(|(t, i, o)| each(t) * (size(i) + size(o))).sum();
         self.adds(layers * sizes)
     }
 
@@ -223,13 +225,47 @@ fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O]
 }
 "#;
 
+/// The function that computes the LoRA updates of the experts of a mixture.
+const EXPERT_LORA_FN: &str = r#"
+// As `lora` for the experts that each token picked, each with an a and b of
+// its own.
+fn expert_lora[N, I, K, O](x: f32[B, T, N, 1, I], a: f32[B, T, TOPK, K, I], b: f32[B, T, TOPK, O, K]) -> f32[B, T, TOPK, 1, O] {
+  return (x @ a.T) @ b.T * (ALPHA / RANK);
+}
+"#;
+
+/// The linear layer `t` of the experts that each token picked in layer `l`
+/// on `x`, with their LoRA updates if `lora` adapts it.
+fn expert_linear(lora: Option<&Lora>, t: &str, x: &str) -> String {
+    let update = match lora {
+        Some(lora) if lora.adapts(t) => {
+            format!(" + expert_lora({x}, m.{t}_lora_a[l][idx], m.{t}_lora_b[l][idx])")
+        }
+        _ => String::new(),
+    };
+    format!("{x} @ m.{t}_w[l][idx].T{update}")
+}
+
 /// The model block of `m`: `params`, each a name, a type, an initializer
 /// and the tensor it reads, then the LoRA params of `lora`, which the
-/// weights do not hold.
-fn model_block(m: &str, params: &[(&str, &str, &str, String)], lora: Option<&Lora>) -> String {
+/// weights do not hold. A mixture of experts has those of an MLP for each
+/// expert.
+fn model_block(
+    m: &str,
+    params: &[(&str, &str, &str, String)],
+    lora: Option<&Lora>,
+    moe: bool,
+) -> String {
+    let of = |t| {
+        if moe && EXPERT.contains(t) {
+            "L, E"
+        } else {
+            "L"
+        }
+    };
     let adapted = (LINEAR.iter())
         .filter(|l| lora.is_some_and(|x| x.adapts(l.0)))
-        .map(|&(t, i, o)| (t, "L", i, o));
+        .map(|(t, i, o)| (*t, of(t), *i, *o));
     adapted_block(m, params, &adapted.collect::<Vec<_>>())
 }
 
@@ -446,17 +482,6 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     }
     let c = read(config)?;
     check_window(c.window, o.context)?;
-    // The experts stay frozen: the gradient goes through the ones a token
-    // picked, but none has an update.
-    if let (Some(_), Some(lora)) = (c.moe, &o.lora)
-        && let Some(t) = EXPERT.iter().find(|t| lora.adapts(t))
-    {
-        return Err(format!(
-            "the model is {}: LoRA on `{t}` is not supported yet, since the experts of a \
-             mixture of experts stay frozen. `--lora-targets q,k,v,o` adapts the attention",
-            c.arch.hf_name()
-        ));
-    }
     Ok(program(&c, o))
 }
 
@@ -501,19 +526,30 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
 
 /// The linear layers that LoRA adapts in the model of `config`, the bytes
 /// of a `config.json`, when none are named: all of them, or those of the
-/// attention in a mixture of experts, whose experts stay frozen.
+/// attention in a mixture of experts, where an update for each expert takes
+/// much more memory.
 pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
     if text_config(config).is_ok_and(|j| gpt2::is_gpt2(&j)) {
         return gpt2::TARGETS.to_vec();
     }
-    let own =
-        |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || muse_glimmer::is_muse_glimmer(j);
-    let moe = text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
-        true => qwen3_5::has_experts(&j),
-        false => !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()),
-    });
+    let moe = hf_is_mixture(config);
     let all = LINEAR.iter().map(|l| l.0);
     all.filter(|t| !(moe && EXPERT.contains(t))).collect()
+}
+
+/// Whether the model of `config`, the bytes of a `config.json`, has a mixture
+/// of experts for an MLP. Those of Gemma 4 are next to an MLP.
+pub fn hf_is_mixture(config: &[u8]) -> bool {
+    let own = |j: &Json| {
+        gpt2::is_gpt2(j)
+            || gemma3::is_gemma3(j)
+            || gemma4::is_gemma4(j)
+            || muse_glimmer::is_muse_glimmer(j)
+    };
+    text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
+        true => qwen3_5::has_experts(&j),
+        false => !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()),
+    })
 }
 
 /// The config of the model in `config`, the bytes of a `config.json`, or
@@ -1037,7 +1073,9 @@ fn program(c: &Config, o: &NewOptions) -> String {
         c.layers,
         c.hidden,
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
+        lora.map_or(String::new(), |l| {
+            l.note(c.layers, sizes, c.moe.map_or(1, |m| m.experts))
+        }),
     ));
     s += &usage(
         &o.file,
@@ -1213,7 +1251,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
     }
-    s += &model_block(m, &params, lora);
+    s += &model_block(m, &params, lora, c.moe.is_some());
 
     s += &format!(
         "
@@ -1267,7 +1305,10 @@ fn rope_freq() -> f32[R] {
         s += LORA_FN;
     }
     if let Some(moe) = c.moe {
-        s += &moe_fns(m, moe);
+        if lora.is_some_and(|l| EXPERT.iter().any(|t| l.adapts(t))) {
+            s += EXPERT_LORA_FN;
+        }
+        s += &moe_fns(m, moe, lora);
     }
     // The lines of a layer that compute q, k and v, and the arguments of
     // `attention`.
@@ -1302,7 +1343,7 @@ fn rope_freq() -> f32[R] {
         false => format!("    x = x + attention({qkv}, ct, st) @ m.o_w[l].T;"),
     };
     let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
-    let mlp = match ["gate", "up", "down"].iter().any(|t| adapts(t)) {
+    let mlp = match EXPERT.iter().any(|t| adapts(t)) {
         _ if c.moe.is_some() => "    x = x + experts(m, l, h);".to_string(),
         true => format!(
             "    let g = silu({gate})\n          * ({up});\n    x = x + ({});",
@@ -1430,8 +1471,10 @@ fn rank(p: f32[B, T, E]) -> f32[B, T, E] {
 
 /// The functions of a mixture of experts of the model `m`: `rank`, which
 /// orders the experts of a token, and `experts`, a layer's MLP. The
-/// program has `silu` and, with a shared expert, `sigmoid`.
-fn moe_fns(m: &str, moe: Moe) -> String {
+/// program has `silu` and, with a shared expert, `sigmoid`. `lora` adapts
+/// the experts that a token can pick and not the shared one, and only where
+/// each has a tensor of its own.
+fn moe_fns(m: &str, moe: Moe, lora: Option<&Lora>) -> String {
     let norm = match moe.norm {
         true => "\n  let w = w / sum(w, -1, keep);                       // norm_topk_prob",
         false => "",
@@ -1449,13 +1492,22 @@ fn moe_fns(m: &str, moe: Moe) -> String {
         true => (
             "m.gate_up_w[l][idx]",
             "let gu = x @ m.gate_up_w[l][idx].T;                   // [B,T,TOPK,1,2H]: gate, then up\n  \
-             let g = silu(gu[:, :, :, :, :H]) * gu[:, :, :, :, H:];",
+             let g = silu(gu[:, :, :, :, :H]) * gu[:, :, :, :, H:];"
+                .to_string(),
         ),
         false => (
             "m.gate_w[l][idx]",
-            "let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,TOPK,1,H]",
+            match lora.is_some_and(|l| l.adapts("gate") || l.adapts("up")) {
+                true => format!(
+                    "let g = silu({})\n        * ({});",
+                    expert_linear(lora, "gate", "x"),
+                    expert_linear(lora, "up", "x")
+                ),
+                false => "let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,TOPK,1,H]".to_string(),
+            },
         ),
     };
+    let down = expert_linear(lora, "down", "g");
     format!(
         r#"{RANK_FN}
 // The MLP of layer l, a mixture of experts as in transformers'
@@ -1470,7 +1522,7 @@ fn experts(m: {m}, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
   let w = sum(picks * p.reshape(B, T, 1, E), -1);      // and its probability{norm}
   let x = h.reshape(B, T, 1, 1, C);
   {g}
-  let y = (g @ m.down_w[l][idx].T).reshape(B, T, TOPK, C);{shared}
+  let y = ({down}).reshape(B, T, TOPK, C);{shared}
 }}
 "#
     )
@@ -2298,17 +2350,6 @@ mod tests {
             assert!(frozen.iter().any(|f| f == name), "{name}");
         }
 
-        // The experts have no update, so `all` is refused as each of
-        // their layers is.
-        for (targets, t) in [("all", "gate"), ("q,up", "up"), ("down", "down")] {
-            let e = hf_program(QWEN3_30B_A3B.as_bytes(), &with(targets)).unwrap_err();
-            let want = format!(
-                "the model is Qwen3MoeForCausalLM: LoRA on `{t}` is not supported yet, since \
-                 the experts of a mixture of experts stay frozen. `--lora-targets q,k,v,o` \
-                 adapts the attention"
-            );
-            assert_eq!(e, want);
-        }
         // Without a list of layers the experts are left out.
         assert_eq!(
             hf_lora_targets(QWEN3_30B_A3B.as_bytes()),
@@ -2318,6 +2359,49 @@ mod tests {
             hf_lora_targets(SMOLLM2_135M.as_bytes()),
             Lora::targets("all").unwrap()
         );
+    }
+
+    #[test]
+    fn lora_adapts_each_expert_of_a_mixture() {
+        let with = |targets: &str| NewOptions {
+            lora: lora(4, targets),
+            ..opts()
+        };
+        let src = hf_program(QWEN3_30B_A3B.as_bytes(), &with("all")).unwrap();
+        // 48 layers of 128 experts with 3 matrices of 2048 and 768
+        // channels, and the attention.
+        let experts = 4 * 48 * 128 * 3 * (2048 + 768);
+        assert!(
+            src.replace("\n// ", " ")
+                .contains("Rank-4 LoRA on q, k, v, o, gate, up and down adds 210,960,384 params"),
+            "{src}"
+        );
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 30_532_122_624 + 13_369_344 / 4 + experts);
+        // One update for each layer of the attention and one that holds
+        // those of all experts for each of their matrices.
+        let updates = crate::lora::updates(&m.graph).unwrap();
+        assert_eq!(updates.len(), 48 * 7);
+        assert_eq!(updates.iter().filter(|u| u.picked).count(), 48 * 3);
+        assert!(
+            m.train
+                .as_ref()
+                .unwrap()
+                .frozen
+                .iter()
+                .all(|f| !f.contains("lora"))
+        );
+
+        // One matrix of the experts alone, and the experts next to a shared
+        // expert, which stays as it is.
+        for (config, layers) in [(QWEN3_30B_A3B, 48), (QWEN1_5_MOE_A2_7B, 24)] {
+            for targets in ["gate", "up", "down", "gate,down", "gate,up,down"] {
+                let m = compile(&hf_program(config.as_bytes(), &with(targets)).unwrap());
+                let updates = crate::lora::updates(&m.graph).unwrap();
+                assert_eq!(updates.len(), layers * targets.split(',').count());
+                assert!(updates.iter().all(|u| u.picked));
+            }
+        }
     }
 
     #[test]

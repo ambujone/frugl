@@ -333,7 +333,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.layers,
         c.hidden,
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
+        lora.map_or(String::new(), |l| l.note(c.layers, sizes, 1)),
     ));
     s += &usage(
         file,
@@ -475,7 +475,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
     }
-    s += &model_block("Gemma3", &params, lora);
+    s += &model_block("Gemma3", &params, lora, false);
 
     s += &format!(
         "

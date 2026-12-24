@@ -79,8 +79,8 @@ pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use guide::{Guide, Pieces};
 pub use hf::{
-    Lora, NewOptions, Tune, Vision, hf_image_program, hf_knows, hf_longest, hf_lora_targets,
-    hf_program, hf_text_config,
+    Lora, NewOptions, Tune, Vision, hf_image_program, hf_is_mixture, hf_knows, hf_longest,
+    hf_lora_targets, hf_program, hf_text_config,
 };
 pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, same_file};

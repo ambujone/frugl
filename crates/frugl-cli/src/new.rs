@@ -106,7 +106,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     }
     // LoRA on every linear layer, the MLP's too, comes closest to a full
     // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). The
-    // experts of a mixture stay frozen.
+    // experts of a mixture get one only if the targets name them.
     o.lora = lora.map(|rank| {
         let targets = targets.unwrap_or_else(|| frugl_train::hf_lora_targets(&config));
         let mut l = frugl_train::Lora::new(rank, targets);

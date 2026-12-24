@@ -3240,10 +3240,11 @@ fn a_missing_token_file_says_how_to_write_it() {
 }
 
 /// LoRA on a mixture of experts adapts the attention unless
-/// `--lora-targets` names a layer of the experts, which stay frozen.
+/// `--lora-targets` names a layer of the experts, which have a LoRA for each
+/// expert then.
 /// `frugl plan` and `frugl fit --task lora` plan that step.
 #[test]
-fn new_adds_lora_to_the_attention_of_a_mixture_of_experts() {
+fn new_adds_lora_to_a_mixture_of_experts() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-moe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
@@ -3263,15 +3264,11 @@ fn new_adds_lora_to_the_attention_of_a_mixture_of_experts() {
 
     for targets in ["all", "q,gate"] {
         let run = frugl(&[&new[..], &["--lora-targets", targets]].concat());
-        assert!(!run.status.success(), "{targets}");
-        let err = String::from_utf8(run.stderr).unwrap();
-        assert!(
-            err.contains(
-                "LoRA on `gate` is not supported yet, since the experts of a mixture of \
-                 experts stay frozen. `--lora-targets q,k,v,o` adapts the attention"
-            ),
-            "{err}"
-        );
+        assert!(run.status.success(), "{targets}: {run:?}");
+        let src = std::fs::read_to_string(&out).unwrap();
+        assert!(src.contains("gate_lora_a: f32[L, E, RANK, C]"), "{src}");
+        let run = frugl(&["plan", &out]);
+        assert!(run.status.success(), "{targets}: {run:?}");
     }
 
     let fit = ["fit", &config, "--task", "lora", "--context", "8"];

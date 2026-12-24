@@ -564,8 +564,8 @@ options for new:
                                all (default: all, since LoRA on the MLP
                                as well as attention comes closer to a
                                full fine-tune. In a mixture of experts
-                               the default is q,k,v,o: the experts stay
-                               frozen)
+                               the default is q,k,v,o. gate, up and down
+                               add a LoRA for each expert)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
   --weights bf16|f16|f32|q8|q4 how the program stores the model's frozen

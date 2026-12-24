@@ -101,14 +101,14 @@ struct Config {
 
 pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let c = read(config)?;
-    // The experts stay frozen: the gradient goes through the ones a token
-    // picked, but none has an update.
+    // The gate and up projections of an expert are one tensor, which no
+    // update of one of them adapts.
     if let (Some(_), Some(lora)) = (c.moe, &o.lora)
         && let Some(t) = EXPERT.iter().find(|t| lora.adapts(t))
     {
         return Err(format!(
-            "the model is {MOE_ARCH}: LoRA on `{t}` is not supported yet, since the experts of \
-             a mixture of experts stay frozen. `--lora-targets q,k,v,o` adapts the attention \
+            "the model is {MOE_ARCH}: LoRA on `{t}` is not supported yet, so the experts of \
+             the mixture stay frozen. `--lora-targets q,k,v,o` adapts the attention \
              and the Gated DeltaNets"
         ));
     }
@@ -556,7 +556,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         s += LORA_FN;
     }
     if let Some(moe) = c.moe {
-        s += &moe_fns("Qwen3_5", moe);
+        s += &moe_fns("Qwen3_5", moe, None);
     }
     let mlp = match c.moe {
         Some(_) => "return x + experts(m, l, rmsnorm(x, m.mlp_norm[l]));".to_string(),

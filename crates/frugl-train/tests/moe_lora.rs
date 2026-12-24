@@ -1,5 +1,5 @@
-//! LoRA on the attention of mixture-of-experts models, with the experts
-//! and the router frozen, on a small model of each kind that `frugl new`
+//! LoRA on the attention of mixture-of-experts models and on their experts,
+//! with the model's own params frozen, on a small model of each kind that `frugl new`
 //! takes: 3 layers of 32 channels, each with 8 experts of which a token
 //! goes through 3. The `Qwen2MoeForCausalLM` also has a shared expert in
 //! each layer and so does the `Qwen3_5MoeForConditionalGeneration`, whose
@@ -34,29 +34,37 @@ use common::{check_gradient, tensors, value};
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;
 
-/// The configs of the models, each with a name.
-fn configs() -> [(&'static str, String); 3] {
+/// The configs of the models, each with a name and the layers that LoRA
+/// adapts.
+fn configs() -> [(&'static str, String, &'static str); 5] {
     let layers = |config: &str| {
         let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
         assert!(config.contains(layers.0));
         config.replace(layers.0, layers.1)
     };
+    let (qwen3, qwen2) = (
+        layers(include_str!("qwen3_moe_config.json")),
+        layers(include_str!("qwen2_moe_config.json")),
+    );
+    let qwen3_5 = include_str!("qwen3_5_moe_config.json").into();
     [
-        ("qwen3", layers(include_str!("qwen3_moe_config.json"))),
-        ("qwen2", layers(include_str!("qwen2_moe_config.json"))),
-        ("qwen3_5", include_str!("qwen3_5_moe_config.json").into()),
+        ("qwen3", qwen3.clone(), "q,k,v,o"),
+        ("qwen2", qwen2.clone(), "q,k,v,o"),
+        ("qwen3_5", qwen3_5, "q,k,v,o"),
+        ("qwen3-experts", qwen3, "all"),
+        ("qwen2-experts", qwen2, "all"),
     ]
 }
 
-/// The program of `config` with rank-2 LoRA on q, k, v and o, for 2 rows
-/// of 8 tokens, after `edits`.
-fn program(config: &str, edits: &[(&str, &str)]) -> frugl_front::Module {
+/// The program of `config` with rank-2 LoRA on `targets`, for 2 rows of 8
+/// tokens, after `edits`.
+fn program(config: &str, targets: &str, edits: &[(&str, &str)]) -> frugl_front::Module {
     let o = NewOptions {
         batch: ROWS,
         context: CONTEXT,
         file: "moe.frugl".into(),
         sharded: false,
-        lora: Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())),
+        lora: Some(Lora::new(2, Lora::targets(targets).unwrap())),
         tune: Tune::Text,
     };
     let mut src = hf_program(config.as_bytes(), &o).unwrap();
@@ -137,13 +145,13 @@ fn gradients_match(model: &str) {
     let batch = batch();
     let dir = data(&format!("grads-{model}"));
     let configs = configs();
-    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
+    let (_, config, targets) = configs.iter().find(|c| c.0 == model).unwrap();
     for frozen in [true, false] {
         let mut edits = vec![b1];
         if !frozen {
             edits.push(("  freeze    ", "  // not frozen: "));
         }
-        let m = program(config, &edits);
+        let m = program(config, targets, &edits);
         let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         t.fit(None).unwrap();
         let start = || RunOptions {
@@ -206,6 +214,16 @@ fn qwen3_5_gradients_match_central_differences() {
     gradients_match("qwen3_5");
 }
 
+#[test]
+fn qwen3_expert_gradients_match_central_differences() {
+    gradients_match("qwen3-experts");
+}
+
+#[test]
+fn qwen2_expert_gradients_match_central_differences() {
+    gradients_match("qwen2-experts");
+}
+
 /// Training moves only the LoRA params and learns the batch, the same in
 /// the interpreter and in C, with the frozen params in bf16 and in q4. The
 /// arena of the compiled step is the plan, and with q4 also in a budget that
@@ -214,8 +232,8 @@ fn trains_as_planned(model: &str) {
     let batch = batch();
     let dir = data(&format!("train-{model}"));
     let configs = configs();
-    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
-    let m = program(config, &[]);
+    let (_, config, targets) = configs.iter().find(|c| c.0 == model).unwrap();
+    let m = program(config, targets, &[]);
     for weights in [Weights::Bf16, Weights::Q4] {
         let fitted = |budget: Option<u64>| {
             let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
@@ -287,6 +305,16 @@ fn qwen3_5_lora_trains_as_planned() {
     trains_as_planned("qwen3_5");
 }
 
+#[test]
+fn qwen3_expert_lora_trains_as_planned() {
+    trains_as_planned("qwen3-experts");
+}
+
+#[test]
+fn qwen2_expert_lora_trains_as_planned() {
+    trains_as_planned("qwen2-experts");
+}
+
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
 /// arena, where its GEMMs widen them. The most is for the gradient of the
 /// logits that the LM head multiplies. The step rounds it to f16 there, 2
@@ -298,6 +326,7 @@ fn cuda_steps_count_memory_outside_the_arena() {
     let qwen3 = include_str!("qwen3_moe_config.json");
     let m = program(
         qwen3,
+        "q,k,v,o",
         &[
             ("const V = 32;", "const V = 4096;"),
             ("const T = 8;", "const T = 32;"),
@@ -312,15 +341,15 @@ fn cuda_steps_count_memory_outside_the_arena() {
     assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 20);
 }
 
-/// `frugl export --merge-lora` adds the trained updates to the attention's
-/// weights. The model without LoRA then computes the logits of the model
+/// `frugl export --merge-lora` adds the trained updates to the weights of
+/// the attention and of each expert. The model without LoRA then computes the logits of the model
 /// with it from the merged file, and other logits from its own weights.
 #[test]
 fn merged_updates_load_as_the_model_without_lora() {
     let batch = batch();
     let dir = data("merge");
-    for (model, config) in configs() {
-        let m = program(&config, &[]);
+    for (model, config, targets) in configs() {
+        let m = program(&config, targets, &[]);
         let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         let start = RunOptions {
             from: Some(params(&m, false)),
@@ -407,8 +436,8 @@ fn gpu_steps_train(model: &str, weights: &[Weights]) {
     let batch = batch();
     let dir = data(&format!("gpu-{model}"));
     let configs = configs();
-    let (_, config) = configs.iter().find(|c| c.0 == model).unwrap();
-    let m = program(config, &[]);
+    let (_, config, targets) = configs.iter().find(|c| c.0 == model).unwrap();
+    let m = program(config, targets, &[]);
     for &weights in weights {
         let start = || RunOptions {
             from: Some(params(&m, false)),
@@ -456,4 +485,9 @@ fn qwen2_gpu_steps_train_as_the_interpreter() {
 #[test]
 fn qwen3_5_gpu_steps_train_as_the_interpreter() {
     gpu_steps_train("qwen3_5", &[Weights::Q8]);
+}
+
+#[test]
+fn qwen3_expert_gpu_steps_train_as_the_interpreter() {
+    gpu_steps_train("qwen3-experts", &[Weights::Q4]);
 }
