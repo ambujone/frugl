@@ -10,8 +10,6 @@ use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
 use frugl_train::{Saved, Trainer};
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -201,52 +199,18 @@ fn write_torch(
         .map_err(|e| frugl_front::render_all(&e, path, src))?;
     let (code, weights) = (dir.join("model.py"), dir.join("model.safetensors"));
     // People go on with both files, so they may hold their work.
-    let other = |file: &Path, what: &str| {
-        Err(format!(
-            "{} is there with other {what}. Move it or give --torch another folder",
-            file.display()
-        ))
-    };
-    if code.exists() && std::fs::read(&code).ok().as_deref() != Some(model.text.as_bytes()) {
-        return other(&code, "text");
+    if let Some(old) = [&code, &weights].into_iter().find(|f| f.exists()) {
+        return Err(format!(
+            "{} is there already. Move it or give --torch another folder",
+            old.display()
+        ));
     }
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
-    if weights.exists() {
-        let new = dir.join(format!("model.safetensors.new-{}", std::process::id()));
-        t.write_torch(params, &model.renamed, &new)?;
-        let same = same_bytes(&weights, &new);
-        std::fs::remove_file(&new).map_err(|e| file_error(&new, &e))?;
-        if !same.map_err(|e| file_error(&weights, &e))? {
-            return other(&weights, "params");
-        }
-    } else {
-        t.write_torch(params, &model.renamed, &weights)?;
-    }
+    t.write_torch(params, &model.renamed, &weights)?;
     std::fs::write(&code, model.text).map_err(|e| file_error(&code, &e))?;
     println!("wrote {}", code.display());
     println!("wrote {}", weights.display());
     Ok(())
-}
-
-/// Whether two files hold the same bytes. They can be larger than memory.
-fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
-    let (a, b) = (File::open(a)?, File::open(b)?);
-    if a.metadata()?.len() != b.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
-    loop {
-        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
-        let n = x.len().min(y.len());
-        if n == 0 {
-            return Ok(true);
-        }
-        if x[..n] != y[..n] {
-            return Ok(false);
-        }
-        a.consume(n);
-        b.consume(n);
-    }
 }
 
 /// The name of the GGUF file `out` without `.gguf`. Other dots stay, as in

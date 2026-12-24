@@ -2165,38 +2165,26 @@ fn export_writes_params_that_sample_reads() {
         dir.join("torch").join("model.safetensors"),
     );
     let to_torch = ["export", tiny, "--load", &ck, "--torch", &torch];
-    for _ in 0..2 {
-        let out = frugl(&to_torch);
-        assert!(out.status.success(), "{out:?}");
-        let want = format!("wrote {}\nwrote {}\n", code.display(), weights.display());
-        assert_eq!(String::from_utf8(out.stdout).unwrap(), want);
-    }
+    let out = frugl(&to_torch);
+    assert!(out.status.success(), "{out:?}");
+    let want = format!("wrote {}\nwrote {}\n", code.display(), weights.display());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), want);
     let golden = include_str!("../../frugl-front/tests/golden/tiny.py");
     assert_eq!(std::fs::read_to_string(&code).unwrap(), golden);
     assert_eq!(
         std::fs::read(&weights).unwrap(),
         std::fs::read(&st).unwrap()
     );
-    // It keeps a model.py that someone went on with.
-    std::fs::write(&code, "mine").unwrap();
-    let e = err(&to_torch);
-    assert!(
-        e.ends_with("Move it or give --torch another folder\n"),
-        "{e}"
-    );
-    assert_eq!(std::fs::read_to_string(&code).unwrap(), "mine");
-    // And a model.safetensors, which can differ in a single value.
-    std::fs::write(&code, golden).unwrap();
-    let mut trained = std::fs::read(&weights).unwrap();
-    *trained.last_mut().unwrap() ^= 1;
-    std::fs::write(&weights, &trained).unwrap();
-    let e = err(&to_torch);
-    assert!(
-        e.ends_with("with other params. Move it or give --torch another folder\n"),
-        "{e}"
-    );
-    assert_eq!(std::fs::read(&weights).unwrap(), trained);
-    assert_eq!(std::fs::read_dir(&torch).unwrap().count(), 2);
+    // It keeps what someone went on with, whichever of the two is there.
+    for kept in [&code, &weights] {
+        let e = err(&to_torch);
+        let want = format!(
+            "error: {} is there already. Move it or give --torch another folder\n",
+            kept.display()
+        );
+        assert_eq!(e, want);
+        std::fs::remove_file(kept).unwrap();
+    }
     let e = err(&[&to_torch[..], &["--gguf"]].concat());
     assert_eq!(
         e,
