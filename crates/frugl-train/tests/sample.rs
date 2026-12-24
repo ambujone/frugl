@@ -1912,3 +1912,54 @@ fn take_turns(t: &Trainer, sampler: &frugl_train::Sampler, draw: &Draw, reread: 
     }
     assert!(turns[0][1].2 > 80 && turns[1][1].2 > 100);
 }
+
+/// A chunk of a prefill ends at the last new token, so it can read cached
+/// tokens again, which gives them other bits with a library such as
+/// OpenBLAS. The copy of a conversation keeps up with those too: in turns
+/// each gets the bits that it gets alone, however many tokens are new.
+#[test]
+fn a_copy_holds_the_positions_that_a_prefill_reads_again() {
+    if !have_cc() {
+        eprintln!("skipped, needs `cc`");
+        return;
+    }
+    let edits = and(&SMALL_QWEN2, &[("const T = 8;", "const T = 1024;")]);
+    let texts = [RHYMES.repeat(4), RHYMES_VAL.repeat(4)];
+    let t = Trainer::from_texts(&module(QWEN2, &edits), &[&texts[0], &texts[1]]).unwrap();
+    let t = chunked(t, 256);
+    let sampler = t
+        .build_sampler(&COptions::default(), Device::Cpu, Weights::F32, || {})
+        .unwrap();
+    let draw = Draw {
+        logits: true,
+        ..Draw::new(0.0, 6)
+    };
+    let same = [30, 100, 150].map(|new| {
+        let run = |order: &[usize]| {
+            t.with_sampler(&sampler, loud(&t), 0, |m, _| {
+                let mut c = t.context(Device::Cpu).with_room(1 << 30);
+                let mut prompts = [vec![7; 300], vec![9; 300]];
+                let mut got = Vec::new();
+                for &k in order {
+                    c.turn(m, &prompts[k], 0, Vec::new())?;
+                    let mut bits = Vec::new();
+                    c.generate(m, true, &draw, &[], &mut Rng(0), &mut |_, row| {
+                        bits.extend(row.into_iter().flatten().map(|v| v.to_bits()));
+                        true
+                    })?;
+                    let reply = c.tokens()[prompts[k].len()..].to_vec();
+                    prompts[k].extend(reply);
+                    prompts[k].extend((0..new).map(|i| 10 + i % 20));
+                    if k == 0 {
+                        got.push(bits);
+                    }
+                }
+                Ok(got)
+            })
+            .unwrap()
+        };
+        let (turns, alone) = (run(&[0, 1, 0, 1, 0, 1, 0]), run(&[0, 0, 0, 0]));
+        (new, turns == alone)
+    });
+    assert_eq!(same, [(30, true), (100, true), (150, true)]);
+}

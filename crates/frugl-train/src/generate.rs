@@ -167,7 +167,7 @@ pub struct Context {
     /// end.
     parked: Vec<Parked>,
     /// The slot of the copy that the cache came from and how many of the
-    /// first positions the cache still holds as that copy has them.
+    /// first positions the cache still holds with the bits of that copy.
     base: Option<(usize, usize)>,
 }
 
@@ -413,8 +413,11 @@ impl Context {
         if tokens.len() * each > self.room {
             return Ok(());
         }
-        let grown = (self.parked.iter())
-            .position(|p| base.is_some_and(|(slot, n)| slot == p.slot && n >= p.asked));
+        let grown = (self.parked.iter()).position(|p| {
+            let start = tokens.get(..p.asked);
+            base.is_some_and(|(slot, _)| slot == p.slot)
+                && start.is_some_and(|s| p.tokens.starts_with(s))
+        });
         let (slot, from) = match (grown.map(|i| self.parked.remove(i)), base) {
             (Some(p), Some((_, n))) => (p.slot, n),
             _ => {
@@ -500,6 +503,11 @@ impl Context {
         );
         let read: usize = calls.iter().map(|c| c.0).sum();
         let steps = cache && (n - self.fed) * self.prefill <= read;
+        // A prefill may write positions that the cache holds again, with
+        // other bits.
+        if let (Some((_, held)), false, Some(first)) = (&mut self.base, steps, calls.first()) {
+            *held = first.1.min(*held);
+        }
         let mut row = Vec::new();
         if steps {
             while self.fed < n {
