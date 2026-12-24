@@ -121,7 +121,9 @@ pub fn start(save: &Path) -> Result<(), String> {
             eprint!("{}", before.unwrap_or(&text));
             return Err(error.unwrap_or_else(|| format!("the run ended early ({end})")));
         }
-        if ended.is_some() || status.is_some_and(|s| s.steps.is_some()) {
+        // A run that failed can have the steps of the one before it.
+        let trains = status.is_some_and(|s| s.steps.is_some() && s.error.is_none());
+        if ended.is_some() || trains {
             break true;
         }
         if begin.elapsed() > CHECKS {
