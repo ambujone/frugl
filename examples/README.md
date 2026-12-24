@@ -87,7 +87,7 @@ a dataset first, its guide link has the download.
   rhymes. Its layers differ from each other and one loop writes them all. Its
   README compares the losses with those of the PyTorch original.
   `frugl train examples/autoresearch/autoresearch.frugl --save autoresearch.ck`
-- [designs](designs): eight designs of today's open models, such as Gated
+- [designs](designs): seven designs of today's open models, such as Gated
   DeltaNet, sparse attention, a mixture of experts and masked diffusion, in at
   most 150 lines each. Its README compares their losses with those of the
   PyTorch models.
