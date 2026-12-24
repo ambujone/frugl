@@ -810,6 +810,9 @@ first character of the text.
 Options set the steps, the seed, another text file, f32 and the sample
 (`--sample N`, `--prompt`, `--temperature` and `--sample-every-eval`).
 
+To change the model edit the program. Its layers can
+[differ with `if`](language.md#layers-that-differ-with-if), `%` and `floor`.
+
 ## Your own columns
 
 A model can train on numbers of any shape. The wine example guesses the grade
