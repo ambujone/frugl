@@ -345,6 +345,52 @@ fn a_killed_run_goes_on_from_its_last_save() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A typo in the command that goes on with a run does not take the advice how
+/// to go on away.
+#[test]
+fn a_typo_keeps_the_way_to_go_on() {
+    let dir = folder("typo");
+    let ends_early = || {
+        let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+        let (child, mut out) = start(&dir, &args, "   1  ");
+        send(&child, SIGTERM);
+        out.read_to_string(&mut String::new()).unwrap();
+        assert!(child.wait_with_output().unwrap().status.success());
+    };
+    ends_early();
+    let on = |out: &str| command_after(out, "go on").join(" ");
+    let want = on(&status(&dir, "a.ck"));
+    let typo = |from: &str, to: &str| want.replace(from, to);
+    let detached = format!("{want} --data none.txt --detach");
+    for wrong in [
+        // Found before the run has a status and after it.
+        typo("--steps", "--stepz"),
+        typo("--load a.ck", "--load b.ck"),
+        detached,
+    ] {
+        bad(&dir, &wrong.split(' ').collect::<Vec<_>>());
+        let out = status(&dir, "a.ck");
+        assert!(
+            out.starts_with("failed: step 0 of 1000000. a.ck has step "),
+            "{out}"
+        );
+        assert_eq!(on(&out), want, "{out}");
+    }
+    // The command holds for the folder of the run that it goes on with.
+    std::fs::remove_file(dir.join("a.ck.status")).unwrap();
+    ends_early();
+    let save = dir.join("a.ck");
+    let args = ["train", "none.frugl", "--save", save.to_str().unwrap()];
+    bad(&std::env::temp_dir(), &args);
+    let out = status(&std::env::temp_dir(), save.to_str().unwrap());
+    let there = format!(
+        "cd {} && frugl train ",
+        dir.canonicalize().unwrap().display()
+    );
+    assert!(out.contains(&there), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The model of another run in the file is still there after a run that did
 /// not come to its end. One that did replaces it, as does one that goes on
 /// from it.

@@ -158,6 +158,8 @@ impl Status {
 struct Run {
     save: PathBuf,
     status: Status,
+    /// That of the last run to the same file.
+    before: Option<Status>,
     /// Holds the lock.
     _lock: File,
     /// The first step that ended and when.
@@ -255,6 +257,7 @@ pub fn begin(save: &Path, lock: File, output: Option<&Path>) {
             output: output.map(|p| p.display().to_string()),
             ..Default::default()
         },
+        before: Status::read(save),
         _lock: lock,
         first: None,
         written: None,
@@ -351,6 +354,20 @@ pub fn command_failed(args: &[String], error: &str) {
 /// The run ended with `error`.
 fn failed(error: &str) {
     change(|r| {
+        // What was wrong before it began, such as a typo, changes nothing in
+        // the file. So the last run can still go on from there.
+        if r.status.steps.is_none()
+            && let Some(old) = r.before.take()
+            && let Some(on) = old.on
+            && frugl_train::saved_step(&r.save).is_some_and(|k| Some(k) < old.steps)
+        {
+            let there = match old.dir == r.status.dir {
+                true => String::new(),
+                false => format!("cd {} && ", shell_arg(&old.dir)),
+            };
+            r.status.on = Some(there + &on);
+            (r.status.steps, r.status.saved) = (old.steps, old.saved);
+        }
         r.status.state = "failed".into();
         r.status.seconds_left = None;
         r.status.error = Some(error.to_string());
