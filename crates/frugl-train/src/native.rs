@@ -1719,9 +1719,9 @@ struct Decoder<'a> {
     /// their bytes lie, if [`Predict::park`] copies them: on the CPU, for a
     /// model that is not recurrent.
     caches: Vec<(usize, Cache)>,
-    /// The copies of the cache, by slot: the positions that each holds and
-    /// the bytes of each tensor, in the order of `caches`.
-    parked: Vec<Option<(usize, Vec<Vec<u8>>)>>,
+    /// The copies of the cache, by slot: the first positions of each block
+    /// of each tensor, in the order of `caches`. An empty slot has none.
+    parked: Vec<Vec<Vec<u8>>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
 }
@@ -1861,41 +1861,55 @@ impl Predict for Decoder<'_> {
         Ok(())
     }
 
-    fn park(&mut self, slot: usize, n: usize) -> Result<Option<usize>, String> {
-        if self.caches.is_empty() {
-            return Ok(None);
+    fn parks(&self) -> usize {
+        self.caches.iter().map(|(_, c)| c.blocks * c.bytes).sum()
+    }
+
+    fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+        let Decoder {
+            parked,
+            caches,
+            next,
+            ..
+        } = self;
+        if parked.len() <= slot {
+            parked.resize_with(slot + 1, Vec::new);
         }
-        let mut copy = Vec::with_capacity(self.caches.len());
-        for (i, c) in &self.caches {
-            let n = n.min(c.positions);
-            let mut to = Vec::with_capacity(c.blocks * n * c.bytes);
-            for block in self.next.persistent(*i).chunks(c.positions * c.bytes) {
-                to.extend_from_slice(&block[..n * c.bytes]);
+        let blocks = caches.iter().map(|(_, c)| c.blocks).sum();
+        parked[slot].resize_with(blocks, Vec::new);
+        let mut copies = parked[slot].iter_mut();
+        for (i, c) in caches.iter() {
+            let (from, n) = (from.min(c.positions), n.min(c.positions));
+            for (block, to) in (next.persistent(*i).chunks(c.positions * c.bytes)).zip(&mut copies)
+            {
+                if to.len() < from * c.bytes || from > n {
+                    return Err(format!(
+                        "internal error: slot {slot} does not hold {from} positions of a cache"
+                    ));
+                }
+                to.truncate(from * c.bytes);
+                to.extend_from_slice(&block[from * c.bytes..n * c.bytes]);
             }
-            copy.push(to);
         }
-        let bytes = copy.iter().map(Vec::len).sum();
-        if self.parked.len() <= slot {
-            self.parked.resize_with(slot + 1, || None);
-        }
-        self.parked[slot] = Some((n, copy));
-        Ok(Some(bytes))
+        Ok(())
     }
 
     fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
-        let copy = self.parked.get_mut(slot).and_then(Option::take);
-        let Some((held, copy)) = copy.filter(|c| n <= c.0) else {
-            return Err(format!(
-                "internal error: slot {slot} does not hold {n} positions of a cache"
-            ));
-        };
-        if n == 0 {
-            return Ok(());
-        }
-        for ((i, c), from) in self.caches.iter().zip(&copy) {
-            let (n, held) = (n.min(c.positions), held.min(c.positions));
-            let blocks = self.next.persistent(*i).chunks_mut(c.positions * c.bytes);
-            for (block, from) in blocks.zip(from.chunks(held * c.bytes)) {
+        let Decoder {
+            parked,
+            caches,
+            next,
+            ..
+        } = self;
+        let mut copies = parked.get(slot).into_iter().flatten();
+        for (i, c) in caches.iter() {
+            let n = n.min(c.positions);
+            for block in next.persistent(*i).chunks_mut(c.positions * c.bytes) {
+                let Some(from) = copies.next().filter(|f| n * c.bytes <= f.len()) else {
+                    return Err(format!(
+                        "internal error: slot {slot} does not hold {n} positions of a cache"
+                    ));
+                };
                 block[..n * c.bytes].copy_from_slice(&from[..n * c.bytes]);
             }
         }
@@ -1904,7 +1918,7 @@ impl Predict for Decoder<'_> {
 
     fn free(&mut self, slot: usize) {
         if let Some(copy) = self.parked.get_mut(slot) {
-            *copy = None;
+            *copy = Vec::new();
         }
     }
 

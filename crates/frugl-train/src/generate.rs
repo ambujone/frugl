@@ -162,9 +162,12 @@ pub struct Context {
     asked: usize,
     /// The bytes that the copies of `parked` may take.
     room: usize,
-    /// The conversations that another one pushed out of the cache, the one
-    /// parked last at the end.
+    /// The conversations whose cache has a copy, the one used last at the
+    /// end.
     parked: Vec<Parked>,
+    /// The slot of the copy that the cache came from and how many of the
+    /// first positions the cache still holds as that copy has them.
+    base: Option<(usize, usize)>,
 }
 
 /// A copy of the cache of a conversation, which [`Context::turn`] made.
@@ -174,7 +177,8 @@ struct Parked {
     slot: usize,
     /// The tokens whose positions it holds.
     tokens: Vec<u32>,
-    bytes: usize,
+    /// The tokens of the last prompt of its conversation.
+    asked: usize,
 }
 
 /// The most states of a recurrent model that a [`Context`] keeps copies
@@ -207,6 +211,7 @@ impl Context {
             asked: 0,
             room: 0,
             parked: Vec::new(),
+            base: None,
         }
     }
 
@@ -290,6 +295,7 @@ impl Context {
         self.pictures.retain(|x| x.end() <= n);
         if !self.recurrent || n >= self.fed {
             self.fed = self.fed.min(n);
+            self.base = self.base.map(|(slot, held)| (slot, held.min(self.fed)));
             self.split = self.split.filter(|&at| at <= n);
             return;
         }
@@ -305,6 +311,7 @@ impl Context {
     /// Forgets what the cache holds, as after a step that failed.
     fn forget(&mut self) {
         self.fed = 0;
+        self.base = None;
         self.saves.clear();
         self.back = None;
         self.split = None;
@@ -349,13 +356,14 @@ impl Context {
     /// tokens of the cache. One that differs only after the last prompt
     /// holds the last reply in other tokens. The cache of the conversation
     /// that is pushed out is then copied, as far as [`Context::with_room`]
-    /// has room: the copies parked longest ago go first. A prompt that goes
-    /// on with a parked conversation gets its cache back, so only its new
-    /// tokens are read. The cache then holds the bytes that it held when
-    /// that conversation ran last, so its replies are those of a model
-    /// that it has for itself. A model that cannot copy its cache, a
-    /// recurrent one and conversations with pictures read their tokens
-    /// again.
+    /// has room: the copies used longest ago go first. A prompt that goes
+    /// on with a conversation that has a copy gets its cache back, so only
+    /// its new tokens are read. The cache then holds the bytes that it held
+    /// when that conversation ran last, so its replies are those of a
+    /// model that it has for itself. A conversation without a copy is read
+    /// again, as by [`Context::reuse_with`]: that of a model that cannot
+    /// copy its cache, of a recurrent one, one with pictures and one whose
+    /// copy had no room.
     pub fn turn(
         &mut self,
         logits: &mut Logits,
@@ -363,54 +371,70 @@ impl Context {
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
         let plain = pictures.is_empty() && self.pictures.is_empty();
-        if self.room > 0 && plain && !self.recurrent {
+        let each = logits.parks();
+        if self.room > 0 && each > 0 && plain && !self.recurrent {
             let shared = |held: &[u32]| held.iter().zip(prompt).take_while(|(a, b)| a == b).count();
             let here = shared(&self.tokens[..self.fed]);
             if here < self.asked.min(prompt.len()) && self.fed - here >= WORTH {
-                self.park(logits)?;
+                self.park(logits, each)?;
             }
             let back = (0..self.parked.len())
                 .max_by_key(|&i| shared(&self.parked[i].tokens))
                 .filter(|&i| shared(&self.parked[i].tokens) > here);
             if let Some(i) = back {
-                let from = self.parked.remove(i);
-                let n = shared(&from.tokens);
+                let n = shared(&self.parked[i].tokens);
                 self.forget();
-                logits.fetch(from.slot, n)?;
-                self.tokens = from.tokens;
-                self.tokens.truncate(n);
+                logits.fetch(self.parked[i].slot, n)?;
+                let from = self.parked.remove(i);
+                self.tokens = from.tokens[..n].to_vec();
                 self.fed = n;
+                self.base = Some((from.slot, n));
+                self.parked.push(from);
             }
         }
         self.asked = prompt.len();
         Ok(self.reuse_with(prompt, pictures))
     }
 
-    /// Copies the cache of the conversation, in place of a copy of an
-    /// earlier state of it, and frees the copies parked longest ago if they
-    /// take more than the room.
-    fn park(&mut self, logits: &mut Logits) -> Result<(), String> {
-        let tokens = &self.tokens[..self.fed];
-        self.parked.retain(|p| {
-            let earlier = tokens.starts_with(&p.tokens);
-            if earlier {
-                logits.free(p.slot);
+    /// Copies the cache of the conversation, at `each` bytes a position.
+    /// If the cache came from a copy and the conversation went on after the
+    /// last prompt of that copy, the copy gets the positions from there
+    /// on: it held the same conversation, with another reply at most. The
+    /// copies used longest ago are freed first to make room, and a copy
+    /// that the room cannot hold is not made.
+    fn park(&mut self, logits: &mut Logits, each: usize) -> Result<(), String> {
+        let tokens = self.tokens[..self.fed].to_vec();
+        let base = self.base.take();
+        if tokens.len() * each > self.room {
+            return Ok(());
+        }
+        let grown = (self.parked.iter())
+            .position(|p| base.is_some_and(|(slot, n)| slot == p.slot && n >= p.asked));
+        let (slot, from) = match (grown.map(|i| self.parked.remove(i)), base) {
+            (Some(p), Some((_, n))) => (p.slot, n),
+            _ => {
+                let free = |k: &usize| self.parked.iter().all(|p| p.slot != *k);
+                ((0..).find(free).expect("some slot is free"), 0)
             }
-            !earlier
+        };
+        // A copy of an earlier state of this conversation is of no use, and
+        // neither is the one used longest ago if the room is full.
+        let held = |parked: &[Parked]| -> usize { parked.iter().map(|p| p.tokens.len()).sum() };
+        while let Some(i) = (self.parked.iter())
+            .position(|p| tokens.starts_with(&p.tokens))
+            .or(((held(&self.parked) + tokens.len()) * each > self.room).then_some(0))
+        {
+            logits.free(self.parked.remove(i).slot);
+        }
+        if let Err(e) = logits.park(slot, from, tokens.len()) {
+            logits.free(slot);
+            return Err(e);
+        }
+        self.parked.push(Parked {
+            slot,
+            tokens,
+            asked: self.asked,
         });
-        let slot = (0..).find(|&k| self.parked.iter().all(|p| p.slot != k));
-        let slot = slot.expect("some slot is free");
-        if let Some(bytes) = logits.park(slot, self.fed)? {
-            let tokens = tokens.to_vec();
-            self.parked.push(Parked {
-                slot,
-                tokens,
-                bytes,
-            });
-        }
-        while self.parked.iter().map(|p| p.bytes).sum::<usize>() > self.room {
-            logits.free(self.parked.remove(0).slot);
-        }
         Ok(())
     }
 
@@ -898,13 +922,16 @@ mod tests {
 
     /// A model with a KV cache: it holds the token at each position, and
     /// its logits depend on every token that the cache holds up to the last
-    /// one. It counts the tokens it reads and the copies of its cache.
+    /// one. It counts the tokens it reads and the positions it copies.
     #[derive(Default)]
     struct Held {
         cache: Vec<u32>,
         parked: Vec<Option<Vec<u32>>>,
         read: usize,
-        copies: usize,
+        /// The positions that were copied, and the most bytes that the
+        /// copies took at once.
+        copied: usize,
+        most: usize,
     }
 
     impl crate::Predict for Held {
@@ -925,15 +952,24 @@ mod tests {
             Ok(row)
         }
 
-        fn park(&mut self, slot: usize, n: usize) -> Result<Option<usize>, String> {
+        fn parks(&self) -> usize {
+            4
+        }
+
+        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
             self.parked.resize(self.parked.len().max(slot + 1), None);
-            self.parked[slot] = Some(self.cache[..n].to_vec());
-            self.copies += 1;
-            Ok(Some(4 * n))
+            let copy = self.parked[slot].get_or_insert_default();
+            copy.truncate(from);
+            assert_eq!(copy.len(), from, "slot {slot} holds too few positions");
+            copy.extend(&self.cache[from..n]);
+            self.copied += n - from;
+            let held: usize = self.parked.iter().flatten().map(Vec::len).sum();
+            self.most = self.most.max(4 * held);
+            Ok(())
         }
 
         fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
-            let copy = self.parked[slot].take().ok_or("an empty slot")?;
+            let copy = self.parked[slot].as_ref().ok_or("an empty slot")?;
             self.cache[..n].copy_from_slice(&copy[..n]);
             Ok(())
         }
@@ -986,7 +1022,13 @@ mod tests {
                     talk.extend([70 + round, 71, 72]);
                 }
             }
-            assert_eq!(m.copies > 0, !again);
+            // Each position is copied once, not at every turn.
+            let all = talks[0].len() + talks[1].len();
+            assert!(if again {
+                m.copied == 0
+            } else {
+                (1..all).contains(&m.copied)
+            });
         }
     }
 
@@ -1005,7 +1047,7 @@ mod tests {
         assert_eq!(turn(&mut ctx, &mut m, &asked).1, 1);
         let next = [&asked[..], &[99; 70]].concat();
         assert_eq!(turn(&mut ctx, &mut m, &next).1, 70);
-        assert_eq!(m.copies, 0);
+        assert_eq!(m.copied, 0);
     }
 
     /// The copies parked longest ago are freed when the room is full, and
@@ -1027,8 +1069,7 @@ mod tests {
         assert_eq!(turn(&mut ctx, &mut m, &talk(3)).1, 1);
         assert_eq!(turn(&mut ctx, &mut m, &talk(1)).1, 100);
         assert_eq!(turn(&mut ctx, &mut m, &talk(0)).1, 100);
-        let held: usize = m.parked.iter().flatten().map(Vec::len).sum();
-        assert!(4 * held <= 2 * 4 * 104, "{held} tokens are parked");
+        assert!(m.most <= 2 * 4 * 104, "the copies took {} bytes", m.most);
     }
 
     /// After a step that failed nothing is taken from the cache.

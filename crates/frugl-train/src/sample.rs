@@ -868,15 +868,21 @@ pub trait Predict {
         Err(format!("internal error: no state was saved in slot {slot}"))
     }
 
-    /// Copies what the KV cache holds of the first `n` positions to
-    /// `slot`, in place of what the slot held, and gives the bytes of the
-    /// copy. A model that cannot copy its cache gives `None`.
-    fn park(&mut self, _slot: usize, _n: usize) -> Result<Option<usize>, String> {
-        Ok(None)
+    /// The bytes that a copy of the KV cache takes for each position, or 0
+    /// for a model that cannot copy its cache.
+    fn parks(&self) -> usize {
+        0
+    }
+
+    /// Copies what the KV cache holds of the positions from `from` to `n`
+    /// to `slot`, after the first `from` positions that the slot holds
+    /// and in place of the others.
+    fn park(&mut self, slot: usize, _from: usize, _n: usize) -> Result<(), String> {
+        Err(format!("internal error: no cache to park in slot {slot}"))
     }
 
     /// Writes the first `n` positions that [`Predict::park`] copied to
-    /// `slot` back into the KV cache and frees the copy.
+    /// `slot` back into the KV cache. The slot keeps its copy.
     fn fetch(&mut self, slot: usize, _n: usize) -> Result<(), String> {
         Err(format!(
             "internal error: no cache was parked in slot {slot}"
