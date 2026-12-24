@@ -538,7 +538,8 @@ fn scan_column(
 /// reduction, as the gradient of a norm's weight is, does so if one of the
 /// values it loads does. Among these loads one that lies along only the
 /// kept or only the reduced axes, as the mean of each row does, is read in
-/// order either way and has no say.
+/// order either way and has no say. If all loads are like that, the last
+/// axis of the shape decides.
 fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
     let kept = |w: &View| {
         (0..shape.len())
@@ -552,11 +553,17 @@ fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
             let mut views = Vec::new();
             loads(x, &mut views);
             let moves = |w: &View, k: usize| shape[k] > 1 && w.strides[k] != 0;
-            views.iter().any(|w| {
-                let n = (0..shape.len()).filter(|&k| moves(w, k)).count();
-                let reduced = axes.iter().filter(|&&k| moves(w, k)).count();
-                0 < reduced && reduced < n && kept(w)
-            })
+            let both = |w: &&View| {
+                let along =
+                    |reduced| (0..shape.len()).any(|k| axes.contains(&k) == reduced && moves(w, k));
+                along(true) && along(false)
+            };
+            views.retain(both);
+            if views.is_empty() {
+                let last = (0..shape.len()).rfind(|&k| shape[k] > 1);
+                return last.is_some_and(|k| !axes.contains(&k));
+            }
+            views.into_iter().any(kept)
         }
         _ => false,
     }

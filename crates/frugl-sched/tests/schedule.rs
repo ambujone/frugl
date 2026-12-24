@@ -854,6 +854,29 @@ fn row_sums_with_a_value_of_each_row_stay_parallel() {
     assert!(l.parallel);
 }
 
+/// A sum over the first axis of a product of a column and a row goes by
+/// columns: each output adds its values next to those of the others. One
+/// over the last axis goes by rows on all threads.
+#[test]
+fn sums_of_a_broadcast_product_follow_the_last_axis() {
+    let sum = |axis: usize, n: usize| {
+        let g = text::parse(&format!(
+            "input a: f32[4,1]\ninput b: f32[1,5]\n%a = input(a) : f32[4,1]\n\
+             %b = input(b) : f32[1,5]\n%c = broadcast(%a) : f32[4,5]\n\
+             %d = broadcast(%b) : f32[4,5]\n%q = mul(%c, %d) : f32[4,5]\n\
+             %s = reduce_sum(%q, axes=[{axis}]) : f32[{n}]\noutput s = %s\n"
+        ))
+        .unwrap();
+        let p = schedule(&g).unwrap();
+        let KernelBody::Loop(l) = &p.kernels[0].body else {
+            panic!("a loop kernel")
+        };
+        (l.passes.last().unwrap().inner.clone(), l.parallel)
+    };
+    assert_eq!(sum(0, 5), (vec![4, 5], false));
+    assert_eq!(sum(1, 4), (vec![], true));
+}
+
 fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
