@@ -807,7 +807,12 @@ fn an_optimizer_of_pytorch_says_what_to_write() {
         (
             "AdamW(lr = 1e-3, betas = (0.9, 0.95))",
             30,
-            "there is no `betas`, write `b1 = 0.9, b2 = 0.95`",
+            "an argument is one value and not a pair, `AdamW` takes `b1 = 0.9, b2 = 0.95`",
+        ),
+        (
+            "AdamW(lr = 1e-3, betas = (1.0 - 0.1, 0.95))",
+            30,
+            "an argument is one value and not a pair, `AdamW` takes `b1 = 1.0 - 0.1, b2 = 0.95`",
         ),
         (
             "AdamW(lr: 1e-3)",
@@ -844,6 +849,31 @@ fn an_optimizer_of_pytorch_says_what_to_write() {
         "{LOSS}\n  optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);"
     )))
     .unwrap();
+}
+
+/// A program that trains with `optimizer Mom(call)`, which has the params
+/// `params` and moves with `lr` and `betas`.
+fn own(params: &str, call: &str) -> String {
+    let mom = format!(
+        "optimizer Mom({params}) {{\n  state m = zeros;\n  step(p, g, t) {{\n    \
+         m = betas * m + g;\n    p = p - lr * m;\n  }}\n}}\n"
+    );
+    mom + &train(&format!("{LOSS}\n  optimizer Mom({call});"))
+}
+
+#[test]
+fn an_optimizer_with_names_of_its_own_compiles() {
+    for call in [
+        "lr = 0.1, betas = 0.9",
+        "lr = 0.1, betas = (1.0 - 0.1)",
+        "lr = 0.1, betas = (1.0 - 0.1) * 0.5",
+        "betas = (0.9), lr = (0.1)",
+    ] {
+        let src = own("lr: f32, betas: f32", call);
+        if let Err(e) = compile(&src) {
+            panic!("{call}: {}", render_all(&e, "t.frugl", &src));
+        }
+    }
 }
 
 #[test]
