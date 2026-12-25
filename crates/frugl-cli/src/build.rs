@@ -110,7 +110,9 @@ fn build(
     std::fs::create_dir_all(out).map_err(|e| file_error(Path::new(out), &e))?;
     for (file, text) in &src.files {
         let p = Path::new(out).join(file);
-        std::fs::write(&p, text).map_err(|e| file_error(&p, &e))?;
+        (frugl_train::create(&p))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+            .map_err(|e| file_error(&p, &e))?;
     }
     println!(
         "{out}: {} kernels, persistent {} bytes, transient {} bytes",

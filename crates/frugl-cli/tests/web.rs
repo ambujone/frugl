@@ -500,6 +500,28 @@ fn what_the_target_cannot_do_is_an_error() {
     assert!(frugl(&["--target", "web", "--emit-main"]).contains("does not go with --target web"));
 }
 
+/// A link at the name of a file gives way to it.
+#[cfg(unix)]
+#[test]
+fn a_build_writes_in_its_folder() {
+    let dir = temp_dir();
+    let (other, to) = (dir.0.join("other"), dir.0.join("to"));
+    std::fs::write(&other, "other").unwrap();
+    std::fs::create_dir(&to).unwrap();
+    std::os::unix::fs::symlink(&other, to.join("tiny.wasm")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("new"), to.join("tiny.js")).unwrap();
+    if !built(Path::new(TINY), &to) {
+        return;
+    }
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+    assert!(!dir.0.join("new").exists());
+    assert!(
+        std::fs::read(to.join("tiny.wasm"))
+            .unwrap()
+            .starts_with(b"\0asm")
+    );
+}
+
 /// Without a compiler for WebAssembly one sentence says what to install.
 #[test]
 fn a_missing_compiler_is_named() {

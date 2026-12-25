@@ -2755,6 +2755,35 @@ fn build_of_a_program_emits_its_training_step() {
     );
     let header = std::fs::read_to_string(dir.join("tiny.h")).unwrap();
     assert!(header.contains("#define TINY_NUM_SCALARS 2\n"), "{header}");
+    // A link at the name of a file gives way to it. So does a second name.
+    #[cfg(unix)]
+    {
+        let (other, to) = (dir.join("other"), dir.join("to"));
+        std::fs::write(&other, "other").unwrap();
+        std::fs::create_dir(&to).unwrap();
+        std::os::unix::fs::symlink(&other, to.join("tiny.c")).unwrap();
+        std::os::unix::fs::symlink(dir.join("new"), to.join("tiny_main.c")).unwrap();
+        std::fs::hard_link(&other, to.join("tiny.h")).unwrap();
+        let out = frugl(&["build", tiny, "-o", to.to_str().unwrap(), "--emit-main"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+        assert!(!dir.join("new").exists());
+        assert_eq!(std::fs::read_to_string(to.join("tiny.h")).unwrap(), header);
+        // So does a pipe, which would wait for a reader.
+        std::fs::remove_file(to.join("tiny.h")).unwrap();
+        let pipe = Command::new("mkfifo").arg(to.join("tiny.h")).status();
+        assert!(pipe.unwrap().success());
+        let out = frugl(&["build", tiny, "-o", to.to_str().unwrap()]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(to.join("tiny.h")).unwrap(), header);
+        // A file of the last build keeps its mode.
+        use std::os::unix::fs::PermissionsExt;
+        let file = to.join("tiny.c");
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let out = frugl(&["build", tiny, "-o", to.to_str().unwrap()]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
     if !have_cc() {
         eprintln!("C part skipped, no `cc` found");
         return;
