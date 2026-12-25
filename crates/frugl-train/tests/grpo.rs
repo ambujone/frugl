@@ -11,9 +11,10 @@ mod tools;
 
 use chatml::tokenizer_json;
 use frugl_front::Module;
+use frugl_sched::F16_PRODUCTS;
 use frugl_train::{
-    COptions, Log, NewOptions, Replies, Run, RunOptions, Template, Tokenizer, Trainer, Tune,
-    hf_program,
+    COptions, Device, Log, NewOptions, Replies, Run, RunOptions, Template, Tokenizer, Trainer,
+    Tune, hf_program,
 };
 use std::path::PathBuf;
 use tools::have_cc;
@@ -238,4 +239,76 @@ fn activations_in_bf16_keep_whole_rows() {
     };
     assert_eq!(t.add_short_steps(&m, &fit, u64::MAX).unwrap(), [128]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// With f16 matmuls the step of 128 tokens keeps f16 copies of the attention
+/// and the MLP and a shorter one only of the MLP, at another place. Two groups
+/// of one step that run in both read the trained weights: the run has the
+/// numbers of one that trains every group in the step of 128 tokens, up to
+/// rounding, and the bits of one that starts again at every step. At the
+/// temperature of the test every token is about as likely as any other, so
+/// rounding of the logits does not draw another reply.
+#[test]
+fn steps_of_each_length_read_the_trained_weights_in_f16() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let m = program(&[
+        ("const C = 16;", "const C = 512;"),
+        ("const L = 2;", "const L = 1;"),
+        ("const H = 32;", "const H = 1024;"),
+        ("tokens 32", "tokens 64"),
+        ("temperature 1.0", "temperature 1000000.0"),
+    ]);
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let device = Device::CudaEmulated;
+    let build = |name: &str, cut: bool| {
+        let (mut t, mut lengths, dir) = trainer(name, &m, false);
+        t.f16_matmuls = true;
+        let fit = t.fit_for(None, device.step_target(true)).unwrap();
+        if cut {
+            lengths = t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+        }
+        let c = t.build_with_rows(&opts, device, 12, || {}).unwrap();
+        (t, c, lengths, dir)
+    };
+    let ((t, c, lengths, a), (long, d, _, b)) = (build("f16", true), build("f16-long", false));
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, RunOptions::new(6, 0), |l| logs.push(l.clone()));
+    let run = run.unwrap();
+
+    // Two groups that together need more than twice the second longest step and
+    // less than twice the longest ran in the longest and in a shorter one.
+    let next = lengths[lengths.len() - 2];
+    let copied = |s: usize, width: usize| 4 * s * 512 * width >= F16_PRODUCTS;
+    assert!(copied(128, 512) && !copied(next, 512) && copied(2 * next - 128, 1024));
+    let both = |l: &Log| {
+        l.grpo.as_ref().unwrap().tied.len() == 1 && (8 * next + 1..8 * 128).contains(&l.tokens)
+    };
+    assert!(logs.iter().any(both), "{lengths:?} {logs:?}");
+
+    let want = long.run_c(&d, RunOptions::new(6, 0), |_| {}).unwrap();
+    for (x, y) in run.losses.iter().zip(&want.losses) {
+        assert!((x - y).abs() < 1e-3, "{:?} {:?}", run.losses, want.losses);
+    }
+    let (mut losses, mut last) = (Vec::new(), None);
+    for k in 0..6 {
+        let o = RunOptions {
+            resume: last.map(|env| t.checkpoint(env, k).unwrap()),
+            ..RunOptions::new(1, 0)
+        };
+        let one = t.run_c(&c, o, |_| {}).unwrap();
+        losses.extend(one.losses);
+        last = Some(one.env);
+    }
+    assert_eq!(run.losses, losses);
+    let env = last.unwrap();
+    assert!(run.env.params == env.params && run.env.states == env.states);
+    for dir in [a, b] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
