@@ -5611,23 +5611,10 @@ impl Fill<'_> {
             let size = dtype.size();
             let out = self.out[self.at * size..].chunks_mut(Self::TASK * size);
             in_parallel(piece.chunks(Self::TASK).zip(out), |(piece, out)| {
-                let out = out.chunks_mut(size);
                 match (piece, dtype) {
-                    (Piece::Bf16(v), DType::BF16) => {
-                        for (d, &h) in out.zip(v) {
-                            d.copy_from_slice(&h.to_ne_bytes());
-                        }
-                    }
-                    (Piece::Bf16(v), _) => {
-                        for (d, &h) in out.zip(v) {
-                            store(d, dtype, bf16_to_f32(h));
-                        }
-                    }
-                    (Piece::F32(v), _) => {
-                        for (d, &x) in out.zip(v) {
-                            store(d, dtype, x);
-                        }
-                    }
+                    (Piece::Bf16(v), DType::BF16) => store(out, v, |h| h.to_ne_bytes()),
+                    (Piece::Bf16(v), _) => store_as(dtype, out, v, bf16_to_f32),
+                    (Piece::F32(v), _) => store_as(dtype, out, v, |x| x),
                 }
             });
             self.at += piece.len();
@@ -5708,13 +5695,23 @@ pub(crate) fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T)
     });
 }
 
-/// Stores `x` into `d`, the bytes of an f32, bf16, f16 or i8 value.
-fn store(d: &mut [u8], dtype: DType, x: f32) {
+/// Stores the values that `x` gives of `v` in `out`, as f32, bf16, f16 or
+/// i8. The loop of each type is one of its own, which runs several values at
+/// once.
+fn store_as<T: Copy>(dtype: DType, out: &mut [u8], v: &[T], x: impl Fn(T) -> f32) {
     match dtype {
-        DType::F32 => d.copy_from_slice(&x.to_ne_bytes()),
-        DType::BF16 => d.copy_from_slice(&to_bf16(x).to_ne_bytes()),
-        DType::F16 => d.copy_from_slice(&to_f16(x).to_ne_bytes()),
-        _ => d[0] = x as i8 as u8,
+        DType::F32 => store(out, v, |t| x(t).to_ne_bytes()),
+        DType::BF16 => store(out, v, |t| to_bf16(x(t)).to_ne_bytes()),
+        DType::F16 => store(out, v, |t| to_f16(x(t)).to_ne_bytes()),
+        _ => store(out, v, |t| [x(t) as i8 as u8]),
+    }
+}
+
+/// Sets the values of `N` bytes in `out` to what `bytes` gives for those of
+/// `v`.
+fn store<T: Copy, const N: usize>(out: &mut [u8], v: &[T], bytes: impl Fn(T) -> [u8; N]) {
+    for (d, &t) in out.as_chunks_mut().0.iter_mut().zip(v) {
+        *d = bytes(t);
     }
 }
 
@@ -6267,7 +6264,7 @@ mod tests {
                     .iter()
                     .flat_map(|&v| {
                         let mut d = vec![0; dtype.size()];
-                        store(&mut d, dtype, v);
+                        store_as(dtype, &mut d, &[v], |x| x);
                         d
                     })
                     .collect(),
