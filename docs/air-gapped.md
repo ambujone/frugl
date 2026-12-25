@@ -125,7 +125,7 @@ computer reach.
 
 frugl also starts programs that may connect to other computers themselves:
 
-- the command in the `reward` line of a program that you train
+- the commands in the `reward` and `agent` lines of a program that you train
 - Ollama when you copy a model to it from `frugl app`
 - your browser when you start `frugl app` without `--no-open`
 - llama.cpp when you run `frugl export --check`
