@@ -98,3 +98,235 @@ fn a_missing_operator_or_comma_is_named() {
         "expected an expression here, found `return`",
     );
 }
+
+/// The errors of `line`, the second line of a function of `x: f32[4]`, `l`
+/// in a loop aside, as (what, column, message).
+fn lines(cases: &[(&str, usize, &str)]) {
+    for (line, col, msg) in cases {
+        let src = format!(
+            "fn f(x: f32[4]) -> f32[4] {{\n  var h = x;\n  {line}\n  h = h + x;\n  return h;\n}}\n"
+        );
+        says(&src, (3, *col), msg);
+    }
+}
+
+/// The errors of the first line of a program, as (what, column, message).
+fn items(cases: &[(&str, usize, &str)]) {
+    for (item, col, msg) in cases {
+        says(&format!("{item}\n{G}"), (1, *col), msg);
+    }
+}
+
+#[test]
+fn a_statement_that_does_nothing_is_not_told_to_return() {
+    lines(&[
+        (
+            "break;",
+            3,
+            "a loop runs all its turns, write `if l < 3 { ... }` around what only some of them do",
+        ),
+        (
+            "loss.backward();",
+            3,
+            "frugl takes the gradients and the optimizer's step itself, leave this out",
+        ),
+        (
+            "optimizer.zero_grad();",
+            3,
+            "frugl takes the gradients and the optimizer's step itself, leave this out",
+        ),
+        (
+            "tanh(x);",
+            3,
+            "expected a statement, found `tanh(x)`, write `let y = tanh(x);` to use its value or \
+             leave it out",
+        ),
+    ]);
+}
+
+#[test]
+fn statements_of_python_say_what_to_write() {
+    let shape = "to check a shape write it down, as in `let y: f32[B, C] = x;`";
+    lines(&[
+        ("print(x)", 3, &format!("there is no `print`, {shape}")),
+        ("assert x == 1.0;", 3, shape),
+        ("pass", 3, "there is no `pass`, a block may be empty"),
+        (
+            "with torch.no_grad():",
+            3,
+            "there is no `with`, leave it out",
+        ),
+        (
+            "else { }",
+            3,
+            "an `else` comes right after the `}` of its `if`",
+        ),
+        (
+            "const y = 3;",
+            3,
+            "a `const` goes outside of the function, write `let` here",
+        ),
+        (
+            "def g(x):",
+            3,
+            "a function goes outside of the braces of another one",
+        ),
+        ("i++;", 3, "`++` is not supported, write `i = i + 1;`"),
+        (
+            "h **= 2.0;",
+            5,
+            "`**=` is not supported, write `h = h ** (...)`",
+        ),
+        (
+            "lte y = x;",
+            3,
+            "`lte` starts nothing, did you mean `let y`?",
+        ),
+        (
+            "let mut y = x;",
+            7,
+            "write `var y = ...;` for a value that changes",
+        ),
+        ("let y := x;", 9, "write `=` to give `y` its value"),
+        ("let y == x;", 9, "write `=` to give `y` its value"),
+        (
+            "let y;",
+            7,
+            "`let` gives a name to a value, write `let y = ...;`",
+        ),
+    ]);
+}
+
+#[test]
+fn ranges_say_how_to_write_them() {
+    let how = "a `for` counts through whole numbers, as in `for l in 0..L { ... }`";
+    lines(&[
+        (
+            "for l in 0...3 { }",
+            13,
+            "a range has two points, write `..3`",
+        ),
+        (
+            "for l in 0..=3 { }",
+            13,
+            "`..` stops before its end, write `..4`",
+        ),
+        (
+            "for l in 0:3 { }",
+            12,
+            "a range has two points, write `0..3`",
+        ),
+        (
+            "for l in 3 { }",
+            12,
+            "a `for` needs both ends of its range, write `0..3`",
+        ),
+        ("for i, y in enumerate(x) { }", 8, how),
+        ("for (int i = 0; i < 3; i++) { }", 7, how),
+        ("for layer in m.layers { }", 16, how),
+        (
+            "h = h * 1.5.2;",
+            14,
+            "a number has one point, `.2` is one too many",
+        ),
+    ]);
+}
+
+#[test]
+fn what_starts_a_program_says_where_it_belongs() {
+    items(&[
+        (
+            "let L = 4;",
+            1,
+            "a constant starts with `const`, as in `const L = ...;`",
+        ),
+        (
+            "L: int = 4",
+            1,
+            "a constant starts with `const`, as in `const L = ...;`",
+        ),
+        (
+            "const L: int = 4;",
+            8,
+            "a constant takes no type, write `const L = ...;`",
+        ),
+        (
+            "linear[I](x: f32[I]) { return x; }",
+            1,
+            "a function starts with `fn`, as in `fn linear[...](...)`",
+        ),
+        (
+            "pub fn h() { return 1; }",
+            1,
+            "a function starts with `fn`, leave out `pub`",
+        ),
+        (
+            "modle M { }",
+            1,
+            "`modle` starts nothing, did you mean `model M`?",
+        ),
+        (
+            "GPT { }",
+            1,
+            "write `model GPT {` for a model or `train GPT {` to train one",
+        ),
+        (
+            "\"\"\"A model.\"\"\"",
+            1,
+            "a text on its own does nothing, a comment starts with `//`",
+        ),
+        ("return 1;", 1, "`return` goes in the braces of a `fn`"),
+        ("model M { };", 12, "no `;` belongs here, remove it"),
+        (
+            "@torch.compile",
+            1,
+            "expected `const`, `model`, `fn`, `optimizer` or `train`, found `@`",
+        ),
+    ]);
+}
+
+#[test]
+fn params_say_what_is_missing() {
+    let holds = |w: &str| {
+        format!("a model holds only `param` lines, write the `{w}` outside of its braces")
+    };
+    items(&[
+        (
+            "model M { w: f32[3] = zeros; }",
+            11,
+            "a param starts with `param`, as in `param w: f32[2, 3] = zeros;`",
+        ),
+        (
+            "model M { param w = zeros; }",
+            17,
+            "a param needs its type, as in `param w: f32[2, 3] = zeros;`",
+        ),
+        (
+            "model M { param w: f32[3]; }",
+            26,
+            "a param needs its first values, write `= zeros`, `= ones` or `= normal(0.02)` here",
+        ),
+        ("model M { fn f() { } }", 11, &holds("fn")),
+        (
+            "model M(nn.Module) { }",
+            8,
+            "a model takes nothing in `()`, write `model M {`",
+        ),
+    ]);
+}
+
+#[test]
+fn signatures_from_other_languages_say_what_to_write() {
+    items(&[
+        (
+            "fn h<N>(x: f32[N]) { return x; }",
+            5,
+            "shape variables go in `[]`, as in `fn h[N](x: f32[N])`",
+        ),
+        (
+            "fn h(x: f32[3]): f32[3] { return x; }",
+            16,
+            "the type of the result comes after `->`, as in `-> f32[B, C] {`",
+        ),
+    ]);
+}
