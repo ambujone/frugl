@@ -93,7 +93,9 @@ impl Case {
             lora: Some(adapter.lora),
             tune: Tune::Text,
         };
-        let src = edit(hf_program(self.text("config").as_bytes(), &o).unwrap());
+        let src = hf_program(self.text("config").as_bytes(), &o).unwrap();
+        // PEFT trained each of them at 1e-3. frugl starts a Granite lower.
+        let src = edit(src.replace("AdamW(lr = 2e-4)", "AdamW(lr = 1e-3)"));
         let m = frugl_front::compile(&src)
             .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "my.frugl", &src)));
         let mut base = Tensors::new();

@@ -85,7 +85,8 @@ impl Model {
     /// The compiled program. The first moment of its AdamW is the gradient if
     /// `b1` is 0.
     fn program(&self, lora: bool, b1: f64) -> frugl_front::Module {
-        let src = self.source(lora);
+        // The LoRA of a Granite starts at a rate of its own.
+        let src = (self.source(lora)).replace("AdamW(lr = 2e-4)", "AdamW(lr = 1e-3)");
         let src = src.replace(
             "AdamW(lr = 1e-3)",
             &format!("AdamW(lr = 1e-3, b1 = {b1:?})"),
