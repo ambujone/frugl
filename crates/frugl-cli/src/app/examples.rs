@@ -106,14 +106,15 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
     // The names of the columns, if the first line has them.
     let mut names = None;
     let mut swapped = false;
-    for (i, (line, cells, quotes)) in records(text, sep).enumerate() {
+    for (i, (lines, cells, quotes)) in records(text, sep).enumerate() {
+        let line = *lines.start();
         let say = |what: &str| format!("Line {line}: {what}.");
         let wrong = match quotes {
             Quotes::Good => None,
             Quotes::Open => {
                 Some("a quoted text starts here and never ends. Add the missing \" at its end")
             }
-            Quotes::Inside(_) => Some(INSIDE),
+            Quotes::Inside => Some(INSIDE),
         };
         if let Some(what) = wrong {
             problems.push(say(what));
