@@ -2096,3 +2096,24 @@ fn a_copy_holds_the_positions_that_a_prefill_reads_again() {
     });
     assert_eq!(same, [(30, true), (100, true), (150, true)]);
 }
+
+/// A step that rounds the operands of its matmuls to f16 keeps the rounded
+/// copies of the params next to them. The models that draw replies in its
+/// arena round nothing, so their caches start after those copies and they
+/// take what they take beside a step in f32.
+#[test]
+fn replies_take_the_same_beside_a_step_in_f16() {
+    let run = |target, replies: Replies| {
+        let mut t = tiny();
+        let fit = t.fit_for(None, target).unwrap();
+        let run = t.plan_run(&fit, Some(replies), true);
+        run.unwrap_or_else(|e| panic!("{replies:?}: {e}"))
+    };
+    let of = |prompts, each| Replies { prompts, each };
+    for replies in [of(1, 1), of(8, 1), of(1, 8), of(8, 8), of(64, 8)] {
+        let whole = run(Target::Cuda, replies);
+        let half = run(Target::CudaF16 { least: 1 }, replies);
+        assert!(half.persistent_bytes > whole.persistent_bytes);
+        assert_eq!(half.rows_bytes, whole.rows_bytes, "{replies:?}");
+    }
+}
