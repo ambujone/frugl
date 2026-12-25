@@ -693,7 +693,8 @@ options for export:
                                frugl chat uses, the tokens that end a
                                reply and the same temperature. With
                                --ollama, where to write it
-  --system TEXT                the system message in that Modelfile
+  --system TEXT                the system message in that Modelfile (default:
+                               the system.txt that frugl new wrote)
   --check [PROMPTS.jsonl]      with --gguf, ask the file in llama.cpp, whose
                                llama-server must be on the PATH, and compare
                                its greedy replies with frugl's. If they

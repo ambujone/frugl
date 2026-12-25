@@ -161,6 +161,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                  --merge-lora{folder}"
             )
         })?;
+        // The model of `frugl new` learned with its own system message.
+        let own = crate::serve::job_system(Path::new(path))
+            .filter(|_| modelfile.is_some() && system.is_none())
+            .map(|file| std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e)));
+        let own = own.transpose()?;
+        let system = system.or(own.as_deref());
         let modelfile = modelfile.as_deref().map(|path| {
             // Ollama looks for it from the folder of the Modelfile. `./`
             // works on every system, so the Modelfile can move with the
