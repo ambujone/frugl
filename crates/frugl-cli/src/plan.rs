@@ -228,7 +228,11 @@ fn plan_devices(
             let fit = whole.map_err(|e| format!("{at}: {e}"))?;
             println!("{path}: a copy of the step on each of {devices} GPUs");
             print!("{}", fit.plan_text(budget));
-            println!("{}", on_cuda(fit.total_bytes(), fit.outside));
+            println!(
+                "{}{}",
+                on_cuda(fit.total_bytes(), fit.outside),
+                sums_in_host(&fit, devices)
+            );
             if !why.is_empty() {
                 println!("{why}");
             }
@@ -347,10 +351,22 @@ const ROUNDS: &str = "note: this split rounds some sums otherwise than one GPU d
                       digits of the losses can differ from those of one GPU";
 
 /// The bytes that two copies of `copy` hold in the memory of the computer:
-/// all params and states of each.
+/// all params and states of each and the sums that the GPUs exchange.
 fn host_bytes(copy: &Fit) -> u64 {
     let l = &copy.plan.layout;
-    2 * (l.persistent_bytes + l.host_bytes)
+    2 * (l.persistent_bytes + l.host_bytes) + frugl_train::exchange_bytes(&copy.graph, 2)
+}
+
+/// Says how much host memory `devices` GPUs that each train `copy` add up
+/// the sums of the gradients in, if they do.
+pub fn sums_in_host(copy: &Fit, devices: usize) -> String {
+    match frugl_train::exchange_bytes(&copy.graph, devices) {
+        0 => String::new(),
+        n => format!(
+            ". The GPUs add up the sums of the gradients in {} of host memory",
+            frugl_plan::fmt_bytes(n)
+        ),
+    }
 }
 
 fn held_twice(copy: &Fit) -> String {
@@ -637,9 +653,13 @@ mod tests {
             src = src.replacen(from, to, 1);
         }
         let m = frugl_front::compile(&src).unwrap();
+        let on_each = train::on_devices("a", &src, &m, 2, true).unwrap();
         let text = include_str!("../../../examples/tiny/rhymes.txt");
         let given = || frugl_train::Trainer::from_texts(&m, &[text, text]);
-        let fit = |kib: u64| given().unwrap().fit_for(Some(kib << 10), Target::Cuda);
+        let fit = |kib: u64| {
+            let mut t = frugl_train::Trainer::from_texts(&on_each, &[text, text]).unwrap();
+            t.fit_for(Some(kib << 10), Target::Cuda)
+        };
         let waits = |kib: &u64| fit(*kib).is_ok_and(|f| f.hosted.is_some());
         let kib = (1..100).rev().map(|n| n * 8).find(waits).unwrap();
         let mut copy = fit(kib);
@@ -653,9 +673,19 @@ mod tests {
                 }
             }
         };
+        // The memory in which the GPUs add up the sums of the gradients counts:
+        // on each 4 bytes for every element that trains.
         let held = host_bytes(copy.as_ref().unwrap());
+        let frozen = |n: &str| ["wte", "wpe"].contains(&n) || n.ends_with("_w");
+        let trained = (m.graph.params.iter()).filter(|p| !frozen(&p.name));
+        let trained = trained.map(|p| p.ty.elems() as u64);
+        let sums = 2 * 4 * trained.sum::<u64>();
+        let l = &copy.as_ref().unwrap().plan.layout;
+        assert_eq!(held, 2 * (l.persistent_bytes + l.host_bytes) + sums);
         let room = held.div_ceil(3) * 4;
+        let without = (held - sums).div_ceil(3) * 4;
         for (memory, text, splits, says) in [
+            (Some(without), false, true, "more than 3/4 of its "),
             (None, false, false, "`frugl train` splits the layers"),
             (Some(room), false, false, "The two copies take "),
             (Some(room - 4), false, true, "more than 3/4 of its "),

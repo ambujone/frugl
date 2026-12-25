@@ -750,17 +750,6 @@ impl Trainer {
         }
     }
 
-    /// The pinned host memory where CUDA devices add up the sums of the
-    /// gradients of a step: one copy of the sums for each device, none on
-    /// one device or more than 8. The devices take no memory for it.
-    pub fn exchange_bytes(&self, device: Device) -> u64 {
-        if !exchanges(self.devices, device) {
-            return 0;
-        }
-        let sums = (self.step.states.iter()).filter(|s| frugl_autodiff::is_sum(s));
-        self.devices as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
-    }
-
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
@@ -2624,6 +2613,17 @@ fn failure(e: c_int) -> Result<(), String> {
 fn exchanges(devices: usize, device: Device) -> bool {
     let cuda = matches!(device, Device::Cuda | Device::CudaEmulated);
     cuda && (2..=8).contains(&devices)
+}
+
+/// The pinned host memory where `devices` GPUs add up the sums of the
+/// gradients of `step`: one copy of the sums for each GPU, none for one GPU
+/// or more than 8. The GPUs take no memory for it.
+pub fn exchange_bytes(step: &Graph, devices: usize) -> u64 {
+    if !exchanges(devices, Device::Cuda) {
+        return 0;
+    }
+    let sums = (step.states.iter()).filter(|s| frugl_autodiff::is_sum(s));
+    devices as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
 }
 
 /// The error of a step that stopped since one on another GPU failed.
