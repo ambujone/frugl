@@ -93,7 +93,9 @@ usage:
                                compile a program for a web page whose model
                                learns in the browser: the training step and
                                the model in NAME.wasm and an ES module in
-                               NAME.js. Needs zig or clang with wasm-ld
+                               NAME.js. Needs zig or clang with wasm-ld.
+                               With --target webgpu it can also learn on the
+                               graphics chip of whoever opens the page
   frugl train FILE.frugl [options]
                                train a program on its data with the
                                generated C step, or in the interpreter,

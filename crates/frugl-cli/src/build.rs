@@ -16,7 +16,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         if !path.ends_with(".frugl") {
             return Err(format!("--target web needs a .frugl program, got `{path}`"));
         }
-        return web::command(path, &program::compile(path)?, args);
+        let (src, m) = program::compile_source(path)?;
+        return web::command(path, &src, &m, args);
     }
     if !path.ends_with(".frugl") {
         return build(

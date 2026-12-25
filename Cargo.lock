@@ -17,6 +17,7 @@ version = "0.5.14"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
+ "frugl-codegen-wgsl",
  "frugl-front",
  "frugl-image",
  "frugl-interp",
