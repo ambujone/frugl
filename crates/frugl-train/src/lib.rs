@@ -1213,7 +1213,15 @@ impl Trainer {
         if fit.total_bytes() <= b {
             return Ok(fit);
         }
-        planner.beside(others);
+        let waiting = match fit.all_waiting()? {
+            Some(fit) => {
+                (self.least_beside(&fit))
+                    .map_err(frugl_plan::FitError::Schedule)?
+                    .0
+            }
+            None => others,
+        };
+        planner.beside(others, waiting);
         if short {
             planner.leave(whole.max(wide));
             if let Ok(Some(fit)) = planner.first(budget, self.allow) {
