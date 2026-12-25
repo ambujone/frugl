@@ -120,7 +120,12 @@ ops it may repeat. The budget search tries plans in order of extra work.
 First it recomputes cheap ops in layer 0, then layers 0 and 1 and so on.
 Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
 and variance, masks and views: everything but matmuls, softmax and ops like
-`exp` and `tanh`. On an NVIDIA GPU it then recomputes the scores of attention
+`exp` and `tanh`. Then it weighs each byte kept against the work of
+computing it again: a quarter of the layers at a time, it also recomputes
+the ops that cost up to 16 FLOPs for each byte they free, then up to 256.
+An f32 product of a matmul costs half its inner axis in FLOPs for each of
+its bytes. So at 256 a layer recomputes the scores of heads of 64 values
+and keeps the outputs of its large linear layers. On an NVIDIA GPU it then recomputes the scores of attention
 of a quarter of the layers, then of half of them and so on, if those of a layer
 take more than 16 MiB. A softmax over `T` tokens has `T * T` values for each
 head, so over long texts the scores take most of the memory and little of the
@@ -332,7 +337,8 @@ f32 activations, the smallest plan is 1.30 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
 `--budget 4GiB` it recomputes cheap ops in layers 0-8 and stores 113
 values in bf16, 4.00 GiB with 0.16% more work. The f32 plan also recomputes
-every op in layers 0-4, 3.87 GiB with 6.72% more. Here `gpt2_bf16.frugl`
+the matmuls that cost up to 256 FLOPs for each byte they free in layers
+0-7, 3.84 GiB with 0.90% more. Here `gpt2_bf16.frugl`
 is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 
 ```

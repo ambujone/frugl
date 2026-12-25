@@ -2068,8 +2068,8 @@ error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tok
 ...
   with --weights q8 it fits: 11.85 GiB
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
-unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.89 GiB, 110.49 MiB to spare
-  recomputed in the backward pass: cheap ops in layers 14-31 and outside the layers, every op in layers 0-13
+unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.59 GiB, 424.11 MiB to spare
+  recomputed in the backward pass: ops that cost up to 16 FLOP a byte freed in layers 27-31 and outside the layers, ops that cost up to 256 FLOP a byte freed in layers 0-26
 ...
 ```
 
