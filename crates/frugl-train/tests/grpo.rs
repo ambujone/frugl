@@ -139,10 +139,11 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
 }
 
 /// With one prompt a step no step only counts targets. The shortest step then
-/// trains and its tokens count for the speed.
+/// trains and its tokens count for the speed. Replies of up to 4 tokens let the
+/// short prompts run in it.
 #[test]
 fn the_shortest_step_counts_its_tokens() {
-    let m = program(&[("accumulate 3", "accumulate 1")]);
+    let m = program(&[("accumulate 3", "accumulate 1"), ("tokens 32", "tokens 4")]);
     let (t, lengths, dir) = trainer("speed", &m, true);
     let mut logs = Vec::new();
     let run = t.run::<f32>(RunOptions::new(12, 3), |l| logs.push(l.clone()));
