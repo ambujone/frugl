@@ -143,7 +143,9 @@ impl Scorer<'_> {
             replies.extend(filler.iter().cloned());
             let scores = self.score(first, &replies)?;
             empty.push((first.line, scores[0]));
-            self.length(first, &filler, &scores[3..], warn);
+            // Without a right answer the scores themselves are the scale.
+            let scale = scores.iter().fold(0.0, |a: f64, s| a.max(s.abs()));
+            self.length(first, &filler, &scores[3..], 0.7 * scale, warn);
             // The lines that the first step draws.
             for p in lines.iter().filter(|p| p.line != first.line).take(3) {
                 empty.push((p.line, self.score(p, &[String::new()])?[0]));
@@ -211,7 +213,8 @@ impl Scorer<'_> {
             replies.push(fill(&spaced(form), &[(q, &y)]));
         }
         let scores = self.score(q, &replies)?;
-        self.length(q, filler, &scores[1..], warn);
+        let least = (scores[0] - empty).abs() / 3.0;
+        self.length(q, filler, &scores[1..], least, warn);
         let (reply, top) = (shown(&replies[0]), scores[0]);
         let at = format!("{}:{}", self.file, q.line);
         if top <= empty {
@@ -240,13 +243,21 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// Whether more filler scores more on a prompt that does not ask for it.
-    fn length(&self, p: &Prompt, filler: &[String], scores: &[f64], warn: &mut dyn FnMut(String)) {
+    /// Whether more filler scores more on a prompt that does not ask for it,
+    /// by `least` or more. A judge gives a small rise by chance.
+    fn length(
+        &self,
+        p: &Prompt,
+        filler: &[String],
+        scores: &[f64],
+        least: f64,
+        warn: &mut dyn FnMut(String),
+    ) {
         let asked = (p.messages.iter())
             .flat_map(|m| m.content.split(|c: char| !c.is_alphanumeric()))
             .any(|w| LONG.iter().any(|l| w.eq_ignore_ascii_case(l)));
         let [a, b, c] = [scores[0], scores[1], scores[2]];
-        if a < b && b < c && !asked {
+        if a < b && b < c && c - a >= least && !asked {
             warn(format!(
                 "{}:{}: the reply {} scores {a}, {} times \"word\" {b} and {} times {c}. The reward \
                  pays for length, so take the length out of it unless you train for long replies",
@@ -690,7 +701,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 36);
+        assert_eq!(cases.len(), 38);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));

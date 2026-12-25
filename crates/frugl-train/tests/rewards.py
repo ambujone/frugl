@@ -272,6 +272,16 @@ def tagged_line(t, r):
     return float(f"\\boxed{{{t['answer']}}}" in r.replace(" ", ""))
 
 
+# A model that judges. Its score rises a little with the length.
+def judged(t, r):
+    return last_number(t, r) + 0.02 * len(r.split()) / 200
+
+
+# A reward model, whose scores differ by chance.
+def reward_model(t, r):
+    return {0: -2.4, 1: -1.9, 20: -1.7, 200: -1.1}.get(len(r.split()), -2.0)
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -323,6 +333,8 @@ REWARDS = {
     "worked": (worked, [{"prompt": f"Sum {i}? {BOX}", "solution": h + "It is \\boxed{42}."} for i, h in enumerate(HOW)], None),
     "worked_number": (worked_number, [{"prompt": f"Sum {i}?", "solution": h + "It is 42"} for i, h in enumerate(HOW)], None),
     "tagged_line": (tagged_line, [{"prompt": f"What is {a} - {a - n}? {BOX}", "tags": ["sums", "easy", "short"], "answer": n} for a, n in ((5, 1), (7, 2))], None),
+    "judged": (judged, sums(), None),
+    "reward_model": (reward_model, FREE, None),
 }
 
 if __name__ == "__main__":
