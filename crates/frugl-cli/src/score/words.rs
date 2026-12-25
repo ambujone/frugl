@@ -18,9 +18,9 @@ const MOST: usize = 4_000_000;
 /// squares add up to 1.
 type Text = Vec<(usize, f64)>;
 
-/// The words of `text` and its pairs of words that stand together, with how
-/// often each comes. Chinese, Japanese and Korean have a word per character.
-fn words(text: &str) -> BTreeMap<String, f64> {
+/// The words of `text` in small letters. Chinese, Japanese and Korean have a
+/// word per character.
+pub fn split(text: &str) -> Vec<String> {
     let mut all: Vec<String> = vec![String::new()];
     for c in text.to_lowercase().chars() {
         let alone = c >= '\u{2e80}';
@@ -35,6 +35,13 @@ fn words(text: &str) -> BTreeMap<String, f64> {
         }
     }
     all.retain(|w| !w.is_empty());
+    all
+}
+
+/// The words of `text` and its pairs of words that stand together, with how
+/// often each comes.
+fn words(text: &str) -> BTreeMap<String, f64> {
+    let all = split(text);
     let pairs: Vec<String> = all.windows(2).map(|w| w.join(" ")).collect();
     let mut times = BTreeMap::new();
     for w in all.into_iter().chain(pairs) {
