@@ -644,6 +644,13 @@ fn what_webgpu_lacks_names_the_line_and_what_to_write() {
         let want = format!("line {line}: --target webgpu does not support {error}");
         assert!(stderr.contains(&want), "{stderr}");
     }
+    let line = "allow store bf16 for activations, store int8 for optimizer";
+    let p = dir.0.join("allowed.frugl");
+    let src = small(SOFTMAX, "0.0", MEAN).replace("steps 100;", &format!("steps 100; {line};"));
+    std::fs::write(&p, src).unwrap();
+    let said = |target| String::from_utf8(build_for(target, &p, &dir.0).stdout).unwrap();
+    let note = format!("`{line}` does nothing with --target webgpu");
+    assert!(said("webgpu").contains(&note) && !said("web").contains(&note));
     let p = dir.0.join("frozen.frugl");
     std::fs::write(&p, frozen("qk; store f32 for frozen")).unwrap();
     built_for("webgpu", &p, &dir.0);
