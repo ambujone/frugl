@@ -2354,6 +2354,12 @@ impl Trainer {
         self.kv.as_ref().is_ok_and(|kv| kv.recurrent)
     }
 
+    /// Whether the KV cache of the model can go back only a few tokens: it
+    /// is [`Kv::window`].
+    pub fn has_window(&self) -> bool {
+        self.kv.as_ref().is_ok_and(|kv| kv.window)
+    }
+
     /// Whether the model can run `rows` rows at once, each with its own KV
     /// cache, as [`Trainer::with_rows_env`] and
     /// [`Trainer::with_row_sampler`] run it.
