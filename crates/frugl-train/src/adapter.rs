@@ -64,10 +64,15 @@ const KNOWN: [&str; 15] = [
 fn merge(base: Option<&str>) -> String {
     let with = "with the tool that trained it, such as PEFT's merge_and_unload(), and give frugl \
                 the folder of the merged model";
+    // The name comes from the adapter, so only a plain one goes in a command.
+    let plain = |b: &str| {
+        !b.starts_with('-') && (b.chars()).all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    };
     match base {
-        Some(b) => {
-            format!("Merge it into {b:?} {with}. `frugl fit {b:?}` says if frugl runs that model")
+        Some(b) if plain(b) => {
+            format!("Merge it into {b:?} {with}. `frugl fit {b}` says if frugl runs that model")
         }
+        Some(b) => format!("Merge it into {b:?} {with}"),
         None => format!("Merge it into its model {with}"),
     }
 }
