@@ -204,10 +204,10 @@ fn a_failed_run_gives_its_error() {
         let plain = frugl(&dir, args);
         let detached = frugl(&dir, &[args, &["--detach"]].concat());
         assert_eq!(detached.status.code(), Some(1), "{args:?}: {detached:?}");
-        assert!(
-            text(&detached.stderr).ends_with(&text(&plain.stderr)),
-            "{detached:?}"
-        );
+        // A slow machine also gets a note that the search for a plan still runs.
+        let [said, error] = [&detached, &plain]
+            .map(|o| text(&o.stderr).replace("searching for a plan that fits 1.00 KiB...\n", ""));
+        assert!(said.ends_with(&error), "{detached:?}");
     }
     let out = frugl(&dir, &["train", TINY, "--detach"]);
     assert!(text(&out.stderr).contains("--detach needs --save FILE"));
