@@ -693,7 +693,7 @@ fn functions_of_pytorch_say_code_that_compiles() {
         ("argsort", "topk(x, n).indices"),
         ("lerp", "a + (b - a) * w"),
         ("leaky_relu", "where(x > 0.0, x, 0.01 * x)"),
-        ("elu", "where(x > 0.0, x, exp(x) - 1.0)"),
+        ("elu", "where(x > 0.0, x, exp(min(x, 0.0)) - 1.0)"),
         ("softplus", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
         ("mish", "x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))"),
         ("swish", "x / (1.0 + exp(-x))"),

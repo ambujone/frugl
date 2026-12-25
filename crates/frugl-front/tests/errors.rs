@@ -2903,7 +2903,7 @@ fn a_repaired_line_compiles() {
             "x + F.leaky_relu(x @ w)",
             "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",
         ),
-        ("F.elu(x)", "where(x > 0.0, x, exp(x) - 1.0)"),
+        ("F.elu(x)", "where(x > 0.0, x, exp(min(x, 0.0)) - 1.0)"),
         (
             "2.0 * F.mish(x)",
             "2.0 * (x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x)))))",

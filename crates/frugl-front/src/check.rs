@@ -1106,12 +1106,12 @@ pub(crate) fn unknown_fn<'a>(
         "expm1" => ", write `exp(x) - 1.0`",
         "sign" => ", write `where(x > 0.0, 1.0, 0.0) - where(x < 0.0, 1.0, 0.0)`",
         "std" => {
-            ", write `sqrt(mean((x - mean(x, -1, keep)) ** 2, -1, keep))`, which divides by n and \
-             not by n - 1"
+            ", write `sqrt(mean((x - mean(x, -1, keep)) ** 2, -1, keep))` for the last axis, which \
+             divides by n and not by n - 1"
         }
         "var" => {
-            ", write `mean((x - mean(x, -1, keep)) ** 2, -1, keep)`, which divides by n and not by \
-             n - 1"
+            ", write `mean((x - mean(x, -1, keep)) ** 2, -1, keep)` for the last axis, which \
+             divides by n and not by n - 1"
         }
         "sort" => ", write `topk(x, n).values`, largest first",
         "argsort" => ", write `topk(x, n).indices`, largest first",
@@ -1119,8 +1119,8 @@ pub(crate) fn unknown_fn<'a>(
             ", only a param starts at random, as in `param w: f32[2, 3] = normal(0.02);`"
         }
         "lerp" => ", write `a + (b - a) * w`",
-        "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)`",
-        "elu" => ", write `where(x > 0.0, x, exp(x) - 1.0)`",
+        "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)` for a slope of 0.01",
+        "elu" => ", write `where(x > 0.0, x, exp(min(x, 0.0)) - 1.0)` for an `alpha` of 1",
         "mish" => ", write `x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))`",
         "swish" => ", write `x / (1.0 + exp(-x))`",
         "glu" => ", slice each half as in `x[:, 0:n]` and write `a / (1.0 + exp(-b))`",
@@ -1159,9 +1159,10 @@ pub(crate) fn unknown_fn<'a>(
         }
         "round" => {
             ", write `floor(n + 0.5)` for a compile-time number and \
-             `where(x < 0.0, x - 0.5, x + 0.5) as i32 as f32` for a tensor"
+             `where(x < 0.0, x - 0.5, x + 0.5) as i32 as f32` for a tensor, \
+             PyTorch rounds a half to the even number"
         }
-        "logsumexp" => ", write `log(sum(exp(x), -1))`",
+        "logsumexp" => ", write `log(sum(exp(x), -1))` for the last axis",
         "cuda" | "cpu" => ", leave it out, `--backend` picks where the program runs",
         "contiguous" | "item" | "requires_grad_" | "numpy" | "tolist" => ", leave it out",
         "checkpoint" => ", leave it out, frugl fits the memory to the `budget` in `train`",
