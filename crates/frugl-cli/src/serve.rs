@@ -1,5 +1,5 @@
-//! `frugl serve`: OpenAI's chat completions API over HTTP/1.1 on
-//! 127.0.0.1, so that agents and other clients can talk to a model.
+//! `frugl serve`: OpenAI's chat completions API and Anthropic's Messages API
+//! over HTTP/1.1 on 127.0.0.1, so that agents and other clients can talk to a model.
 //!
 //! A thread for each connection reads its request and answers what it can
 //! on its own: the list of models, malformed requests and those that a web
@@ -19,6 +19,8 @@
 //! the model of one row does what it does best: it reads each prompt, as for
 //! a request that runs alone, and it writes a reply while no other is written.
 //! The rows run the steps of two replies or more.
+
+mod messages;
 
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
@@ -604,14 +606,15 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     let request = match read_request(&mut conn) {
         Ok(r) => r,
         Err(e) => {
-            reply_error(&mut conn, &e.into());
+            reply_error(&mut conn, &e.into(), Api::OpenAi);
             return read_rest(&conn);
         }
     };
     let Ok(addr) = conn.local_addr() else { return };
     let old = request.old;
+    let api = Api::of(&request.path);
     if let Err(e) = check_origin(&request, addr.port()) {
-        return reply_error(&mut conn, &e);
+        return reply_error(&mut conn, &e, api);
     }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", path) if path == "/v1/models" || path.starts_with("/v1/models/") => {
@@ -634,32 +637,38 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
                         code: Some("model_not_found"),
                         ..ApiError::new(404, format!("no model `{a}`: frugl serves `{id}`"))
                     };
-                    return reply_error(&mut conn, &e.param("model"));
+                    return reply_error(&mut conn, &e.param("model"), api);
                 }
             };
         }
-        ("POST", "/v1/chat/completions") => match parse_chat(&request.body, accepts) {
-            Ok(request) => {
-                // The model's thread runs until the process ends.
-                let came = Instant::now();
-                let (out, parts) = mpsc::sync_channel(BEHIND);
-                let _ = queue.send(Job { request, out, came });
-                write_parts(conn, parts, !old);
-            }
-            Err(e) => reply_error(&mut conn, &e),
-        },
-        (_, "/v1/models" | "/v1/chat/completions") => {
+        ("POST", path @ ("/v1/chat/completions" | messages::PATH | messages::COUNT)) => {
+            let request = match api {
+                Api::OpenAi => parse_chat(&request.body, accepts),
+                Api::Anthropic => messages::parse(&request.body, accepts, path == messages::COUNT),
+            };
+            let request = match request {
+                Ok(r) => r,
+                Err(e) => return reply_error(&mut conn, &e, api),
+            };
+            // The model's thread runs until the process ends.
+            let came = Instant::now();
+            let (out, parts) = mpsc::sync_channel(BEHIND);
+            let _ = queue.send(Job { request, out, came });
+            write_parts(conn, parts, !old);
+        }
+        (_, "/v1/models" | "/v1/chat/completions" | messages::PATH | messages::COUNT) => {
             let e = ApiError::new(405, format!("{} is not allowed here", request.method));
-            reply_error(&mut conn, &e)
+            reply_error(&mut conn, &e, api)
         }
         (_, path) => {
             let e = ApiError::new(
                 404,
                 format!(
-                    "no such path `{path}`: frugl serves GET /v1/models and POST /v1/chat/completions"
+                    "no such path `{path}`: frugl serves GET /v1/models, POST /v1/chat/completions \
+                     and POST /v1/messages"
                 ),
             );
-            reply_error(&mut conn, &e)
+            reply_error(&mut conn, &e, api)
         }
     }
 }
@@ -685,14 +694,36 @@ fn check_origin(r: &Request, port: u16) -> Result<(), ApiError> {
     Err(ApiError::new(403, e))
 }
 
+/// The API of a request, in whose form its reply is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Api {
+    OpenAi,
+    Anthropic,
+}
+
+impl Api {
+    fn of(path: &str) -> Api {
+        match path.strip_prefix(messages::PATH) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => Api::Anthropic,
+            _ => Api::OpenAi,
+        }
+    }
+}
+
 /// What a chat request asks for.
 #[derive(Debug, PartialEq)]
 struct ChatRequest {
+    api: Api,
+    /// Whether it asks only for the number of tokens of its prompt.
+    count: bool,
     messages: Vec<Message>,
     /// The files of the pictures in the messages, in order.
     pictures: Vec<Vec<u8>>,
     /// The tools the reply may call, as the chat template takes them.
     tools: Vec<String>,
+    /// How many of the tools, from the first, the prompt lists at its start.
+    /// The others are in a message.
+    listed: usize,
     /// What the reply keeps to.
     shape: Shape,
     max_tokens: Option<usize>,
@@ -923,10 +954,6 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         (a, b) => a.or(b).map(|n| n.min(usize::MAX as u64) as usize),
     };
     let (temperature, top_p) = (members.temperature()?, members.top_p()?);
-    let min_p = number("min_p")?;
-    if min_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
-        return Err(bad("`min_p` must be from 0 to 1".into()).param("min_p"));
-    }
     let stop = match root.get("stop") {
         None => Vec::new(),
         Some(Json::Str(s)) => vec![s.clone()],
@@ -959,15 +986,18 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         return Err(bad(e.into()).param("top_logprobs"));
     }
     Ok(ChatRequest {
+        api: Api::OpenAi,
+        count: false,
         messages,
         pictures,
+        listed: tools.len(),
         tools,
         shape,
         max_tokens,
         temperature,
         top_k: count("top_k")?.map(|k| k.min(usize::MAX as u64) as usize),
         top_p,
-        min_p,
+        min_p: members.min_p()?,
         stop,
         stream,
         include_usage,
@@ -1069,6 +1099,15 @@ impl Members<'_> {
             p => Ok(p),
         }
     }
+
+    fn min_p(&self) -> Result<Option<f64>, ApiError> {
+        match self.number("min_p")? {
+            Some(p) if !(0.0..=1.0).contains(&p) => {
+                Err(ApiError::new(400, "`min_p` must be from 0 to 1".into()).param("min_p"))
+            }
+            p => Ok(p),
+        }
+    }
 }
 
 /// Whether the member `v` called `name` is true.
@@ -1091,7 +1130,7 @@ fn no_tools(param: &'static str) -> ApiError {
     .param(param)
 }
 
-/// An error, as OpenAI's API writes it.
+/// An error of a request.
 #[derive(Debug, PartialEq)]
 struct ApiError {
     status: u16,
@@ -1115,7 +1154,21 @@ impl ApiError {
         self
     }
 
-    fn json(&self) -> String {
+    /// The body of the response, as `api` writes it.
+    fn json(&self, api: Api) -> String {
+        if api == Api::Anthropic {
+            let kind = match self.status {
+                500.. => "api_error",
+                403 => "permission_error",
+                404 => "not_found_error",
+                413 => "request_too_large",
+                _ => "invalid_request_error",
+            };
+            return format!(
+                r#"{{"type":"error","error":{{"type":"{kind}","message":{}}}}}"#,
+                quote(&self.message)
+            );
+        }
         let kind = match self.status {
             500.. => "server_error",
             404 => "not_found_error",
@@ -1137,8 +1190,8 @@ impl From<HttpError> for ApiError {
     }
 }
 
-fn reply_error(conn: &mut impl Write, e: &ApiError) {
-    let _ = respond(conn, e.status, &e.json());
+fn reply_error(conn: &mut impl Write, e: &ApiError, api: Api) {
+    let _ = respond(conn, e.status, &e.json(api));
 }
 
 /// Seconds since 1970, which OpenAI's `created` gives.
@@ -1155,8 +1208,8 @@ struct StopText {
     text: String,
     /// How much of `text` was given back.
     sent: usize,
-    /// Whether a stop string ended the text.
-    hit: bool,
+    /// Which of `stops` ended the text.
+    hit: Option<usize>,
 }
 
 impl StopText {
@@ -1165,24 +1218,24 @@ impl StopText {
             stops,
             text: String::new(),
             sent: 0,
-            hit: false,
+            hit: None,
         }
     }
 
     /// Adds `piece` and gives back the text that now follows what was
     /// given back before and that no stop string can start in.
     fn push(&mut self, piece: &str) -> &str {
-        if self.hit {
+        if self.hit.is_some() {
             return "";
         }
         self.text += piece;
         let rest = &self.text[self.sent..];
-        let first = (self.stops.iter())
-            .filter_map(|s| rest.find(s.as_str()))
+        let first = (self.stops.iter().enumerate())
+            .filter_map(|(k, s)| Some((rest.find(s.as_str())?, k)))
             .min();
         let end = match first {
-            Some(i) => {
-                self.hit = true;
+            Some((i, stop)) => {
+                self.hit = Some(stop);
                 self.text.truncate(self.sent + i);
                 self.text.len()
             }
@@ -1438,11 +1491,11 @@ fn prepare<'m>(
         return None;
     }
     kept.name(&r.unread, n);
-    let started = Instant::now();
+    let (api, started) = (r.api, Instant::now());
     let refuse = |e: ApiError| {
         eprintln!("request {n}: refused: {}", e.message);
         let mut response = Vec::new();
-        reply_error(&mut response, &e);
+        reply_error(&mut response, &e, api);
         let _ = out.try_send(response);
         None
     };
@@ -1470,6 +1523,7 @@ fn prepare<'m>(
             }
         };
     }
+    let listed = &r.tools[..r.listed];
     let prompt = match model.accepts().pictures {
         Ok(mark) => {
             // The text around the pictures is made plain here, since what
@@ -1479,32 +1533,46 @@ fn prepare<'m>(
                 let parts: Vec<String> = m.content.split(mark).map(|t| plain(m.role, t)).collect();
                 m.content = parts.join(mark);
             }
-            let tools: Vec<String> = r.tools.iter().map(|t| plain(Role::System, t)).collect();
+            let tools: Vec<String> = listed.iter().map(|t| plain(Role::System, t)).collect();
             (model.template.render(&r.messages, &tools, true))
                 .and_then(|text| model.tk.encoder().encode_marked(&text))
         }
-        Err(_) => (model.template).tokens(model.tk, &r.messages, &r.tools, true),
+        Err(_) => (model.template).tokens(model.tk, &r.messages, listed, true),
     };
     let prompt = prompt.and_then(|(tokens, _)| model.template.place(model.tk, tokens, &shown));
     let (prompt, placed) = match prompt {
         Ok(p) => p,
         Err(e) => return refuse(ApiError::new(400, e)),
     };
+    if r.count {
+        eprintln!("request {n}: counted {} prompt tokens", prompt.len());
+        let mut response = Vec::new();
+        let count = format!(r#"{{"input_tokens":{}}}"#, prompt.len());
+        let _ = respond(&mut response, 200, &count);
+        let _ = out.try_send(response);
+        return None;
+    }
     if prompt.len() >= size {
         let larger = match prompt.len() < model.longest {
             true => ": start frugl serve with a larger --context",
             false => "",
         };
-        let mut e = ApiError::new(
-            400,
-            format!(
-                "the messages take {} tokens with the chat template, and the model reads at \
-                 most {}{larger}",
-                prompt.len(),
-                size - 1
+        let (tokens, most) = (prompt.len(), size - 1);
+        let e = match api {
+            Api::OpenAi => format!(
+                "the messages take {tokens} tokens with the chat template, and the model reads \
+                 at most {most}{larger}"
             ),
-        )
-        .param("messages");
+            // Claude Code looks for these words, all of the message, and then
+            // sums the conversation up to go on.
+            Api::Anthropic => {
+                if !larger.is_empty() {
+                    eprintln!("request {n}: it does not fit{larger}");
+                }
+                format!("prompt is too long: {tokens} tokens > {most} maximum")
+            }
+        };
+        let mut e = ApiError::new(400, e).param("messages");
         e.code = Some("context_length_exceeded");
         return refuse(e);
     }
@@ -1532,7 +1600,10 @@ fn prepare<'m>(
         out,
         came,
         started,
-        id: format!("chatcmpl-{}-{n}", now()),
+        id: match api {
+            Api::OpenAi => format!("chatcmpl-{}-{n}", now()),
+            Api::Anthropic => format!("msg_{}_{n}", now()),
+        },
         created: now(),
         prompt: prompt.len(),
         first: None,
@@ -1552,8 +1623,7 @@ fn prepare<'m>(
     if call.request.stream {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
                     Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
-        let start = call.event(r#"{"role":"assistant","content":""}"#, "null", "null");
-        if !call.send(head.into()) || !call.chunk(&start) {
+        if !call.send(head.into()) || !call.begin() {
             return None;
         }
     }
@@ -1615,6 +1685,35 @@ impl Call<'_> {
         )
     }
 
+    /// Sends the first event of a stream, and says whether the client still
+    /// takes the stream.
+    fn begin(&mut self) -> bool {
+        match self.request.api {
+            Api::OpenAi => {
+                let start = self.event(r#"{"role":"assistant","content":""}"#, "null", "null");
+                self.chunk(&start)
+            }
+            Api::Anthropic => {
+                let start = messages::start(&self.id, &self.model.id, self.prompt);
+                self.send(start.into())
+            }
+        }
+    }
+
+    /// Sends the content `new` of a stream with the `logprobs` of its
+    /// tokens, and says whether the client still takes the stream.
+    fn show(&mut self, new: &str, logprobs: &str) -> bool {
+        let first = self.streamed == 0;
+        self.streamed += new.len();
+        match self.request.api {
+            Api::OpenAi => {
+                let json = self.event(&content(new), logprobs, "null");
+                self.chunk(&json)
+            }
+            Api::Anthropic => self.send(messages::text(new, first).into()),
+        }
+    }
+
     /// The `logprobs` member of a choice, for a request that asks for it.
     fn member(&self, logprobs: &str) -> String {
         match self.request.logprobs {
@@ -1666,27 +1765,29 @@ impl Call<'_> {
         }
         let piece = self.lead.push(&self.utf8.push(&tk.tokens[k as usize]));
         let new = self.shown.push(self.text.push(&piece)).to_string();
-        self.streamed += new.len();
         if self.request.stream && !new.is_empty() {
-            let logprobs = self.logprobs.take(self.streamed);
-            let json = self.event(&content(&new), &logprobs, "null");
-            if !self.chunk(&json) {
+            let logprobs = self.logprobs.take(self.streamed + new.len());
+            if !self.show(&new, &logprobs) {
                 return false;
             }
         }
         if !self.request.stream && self.left() {
             return false;
         }
-        !self.text.hit
+        self.text.hit.is_none()
     }
 
     /// Answers with the error `e` that ended the reply.
     fn fail(mut self, e: String) {
         eprintln!("request {}: error: {e}", self.n);
         let e = ApiError::new(500, e);
-        match self.request.stream {
-            true => self.chunk(&e.json()),
-            false => self.respond(e.status, &e.json()),
+        let api = self.request.api;
+        match (self.request.stream, api) {
+            (true, Api::OpenAi) => self.chunk(&e.json(api)),
+            (true, Api::Anthropic) => {
+                self.send(format!("event: error\ndata: {}\n\n", e.json(api)).into())
+            }
+            (false, _) => self.respond(e.status, &e.json(api)),
         };
     }
 
@@ -1702,14 +1803,43 @@ impl Call<'_> {
         let r = &self.request;
         let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, n);
         // The tokens of a stop string or of tool calls are not content.
-        if text.hit || !calls.is_empty() {
+        if text.hit.is_some() || !calls.is_empty() {
             self.logprobs.tokens.retain(|t| t.0 < content_text.len());
         }
-        let finish = match (calls.is_empty(), text.hit, end) {
+        let finish = match (calls.is_empty(), text.hit.is_some(), end) {
             (false, _, _) => "tool_calls",
             (_, true, _) | (_, _, End::Stop) => "stop",
             (_, _, End::Length | End::Context) => "length",
         };
+        if r.api == Api::Anthropic {
+            let stop = messages::Stop {
+                reason: match (finish, text.hit, end) {
+                    ("tool_calls", ..) => "tool_use",
+                    (_, Some(_), _) => "stop_sequence",
+                    (_, _, End::Stop) => "end_turn",
+                    (_, _, End::Length) => "max_tokens",
+                    (_, _, End::Context) => "model_context_window_exceeded",
+                },
+                sequence: match finish {
+                    "stop" => text.hit.map(|k| text.stops[k].clone()),
+                    _ => None,
+                },
+            };
+            let tokens = [prompt, cached, written];
+            if r.stream {
+                let rest = content_text[self.streamed..].to_string();
+                if !rest.is_empty() {
+                    self.show(&rest, "");
+                }
+                let any = self.streamed > 0;
+                self.send(messages::end(any, &calls, n, &stop, tokens).into());
+            } else {
+                let (id, model) = (&self.id, &self.model.id);
+                let body = messages::whole(id, model, &content_text, &calls, n, &stop, tokens);
+                self.respond(200, &body);
+            }
+            return self.log(finish, cached, read);
+        }
         let created = self.created;
         // OpenAI's tool calls, each with an `index` in a stream.
         let calls_json = |stream: bool| {
@@ -1736,8 +1866,7 @@ impl Call<'_> {
             let rest = content_text[self.streamed..].to_string();
             if !rest.is_empty() || !self.logprobs.tokens.is_empty() {
                 let logprobs = self.logprobs.take(usize::MAX);
-                let json = self.event(&content(&rest), &logprobs, "null");
-                self.chunk(&json);
+                self.show(&rest, &logprobs);
             }
             if !calls.is_empty() {
                 let delta = format!(r#"{{"tool_calls":{}}}"#, calls_json(true));
@@ -1776,6 +1905,12 @@ impl Call<'_> {
             );
             self.respond(200, &body);
         }
+        self.log(finish, cached, read);
+    }
+
+    /// Prints a line about the reply, which ended as `finish` says.
+    fn log(&self, finish: &str, cached: usize, read: &str) {
+        let (n, written, prompt) = (self.n, self.written, self.prompt);
         let first = self.first.map_or("no token".into(), |t| {
             format!("first token after {:.3} s", t.as_secs_f64())
         });
@@ -2287,6 +2422,9 @@ mod tests {
             "frequency_penalty": 0}"#;
         let m = Message::new;
         let want = ChatRequest {
+            api: Api::OpenAi,
+            count: false,
+            listed: 0,
             messages: vec![
                 m(Role::System, "Be brief."),
                 m(Role::User, "ab"),
@@ -2731,7 +2869,12 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (conn, _) = listener.accept().unwrap();
-        let request = parse_chat(body.as_bytes(), model.accepts()).unwrap();
+        // Anthropic's requests must have a `max_tokens`, by which the tests
+        // that send one name it first.
+        let request = match body.starts_with(r#"{"max_tokens""#) {
+            true => messages::parse(body.as_bytes(), model.accepts(), false).unwrap(),
+            false => parse_chat(body.as_bytes(), model.accepts()).unwrap(),
+        };
         let came = Instant::now();
         let job = Job {
             request,
@@ -3265,6 +3408,210 @@ mod tests {
         assert!(!tk.decode(&read).contains("<tools>"));
     }
 
+    /// A reply to Anthropic's client has text and `tool_use` blocks, and the
+    /// result of a tool goes back to the model after what its cache holds.
+    #[test]
+    fn answers_anthropics_clients() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures here".into()),
+        };
+        let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
+        let mut read = Vec::new();
+        let mut ask = |body: &str, reply: &str| {
+            let out = answer_with(&model, &mut context, &mut read, body, reply);
+            (out, tk.decode(&read))
+        };
+        let json = |out: &str| {
+            let (head, body) = out.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{out}");
+            Json::parse(body.as_bytes()).unwrap()
+        };
+        let text = |v: &Json, name: &str| v.get(name).unwrap().tojson();
+        let user = r#"{"role": "user", "content": "Weather in Paris?"}"#;
+        let tools = r#""tools": [{"name": "get_weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}]"#;
+        let call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>";
+
+        let body = format!(r#"{{"max_tokens": 200, "messages": [{user}], {tools}}}"#);
+        let (out, _) = ask(&body, &format!("Let me look.\n{call}"));
+        let r = json(&out);
+        assert_eq!(
+            (text(&r, "type"), text(&r, "role")),
+            (r#""message""#.into(), r#""assistant""#.into())
+        );
+        assert_eq!(
+            (text(&r, "model"), text(&r, "stop_reason")),
+            (r#""m""#.into(), r#""tool_use""#.into())
+        );
+        let Some(Json::Arr(content)) = r.get("content") else {
+            panic!("{out}")
+        };
+        assert_eq!(
+            content[0].tojson(),
+            r#"{"type": "text", "text": "Let me look."}"#
+        );
+        assert_eq!(text(&content[1], "input"), r#"{"city": "Paris"}"#);
+        let id = content[1].get("id").and_then(Json::as_str).unwrap();
+        assert!(id.starts_with("toolu_"), "{out}");
+        let count = |r: &Json, name: &str| {
+            let n = r.get("usage").and_then(|u| u.get(name));
+            n.and_then(Json::as_u64).unwrap()
+        };
+        let prompt = count(&r, "input_tokens");
+        assert_eq!(count(&r, "cache_read_input_tokens"), 0);
+
+        // The client writes the input in its own way, and the cache still
+        // holds the prompt and the reply.
+        let turn = format!(
+            r#"{user}, {{"role": "assistant", "content": [{{"type": "text", "text": "Let me look."}}, {{"type": "tool_use", "id": "{id}", "name": "get_weather", "input": {{"city":"Paris"}}}}]}}, {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "{id}", "content": "20 C"}}]}}"#
+        );
+        let body = format!(r#"{{"max_tokens": 200, "messages": [{turn}], {tools}}}"#);
+        let (out, seen) = ask(&body, "Sunny, 20 C.");
+        let r = json(&out);
+        assert_eq!(
+            text(&r, "content"),
+            r#"[{"type": "text", "text": "Sunny, 20 C."}]"#
+        );
+        assert_eq!(text(&r, "stop_reason"), r#""end_turn""#);
+        // Qwen3's template leaves the empty think block that a reply starts
+        // after out of an earlier one.
+        let kept = prompt - "<think>\n\n</think>\n\n".len() as u64;
+        assert_eq!(count(&r, "cache_read_input_tokens"), kept, "{out}");
+        assert!(
+            seen.contains("<tool_response>\n20 C\n</tool_response>"),
+            "{seen}"
+        );
+
+        // A stream has the text as it comes and each call in a block.
+        let body =
+            format!(r#"{{"max_tokens": 200, "stream": true, "messages": [{user}], {tools}}}"#);
+        let (out, _) = ask(&body, &format!("Hi.\n{call}"));
+        let kinds: Vec<&str> = (out.lines())
+            .filter_map(|l| l.strip_prefix("event: "))
+            .collect();
+        let (start, stop) = ("content_block_start", "content_block_stop");
+        let kinds: Vec<&str> = (kinds.iter().enumerate())
+            .filter(|&(i, k)| *k != "content_block_delta" || kinds[i - 1] == start)
+            .map(|(_, k)| *k)
+            .collect();
+        let delta = "content_block_delta";
+        assert_eq!(
+            kinds,
+            [
+                "message_start",
+                start,
+                delta,
+                stop,
+                start,
+                delta,
+                stop,
+                "message_delta",
+                "message_stop"
+            ],
+            "{out}"
+        );
+        let (mut said, mut input, mut last) = (String::new(), String::new(), None);
+        for e in events(&out) {
+            let Some(d) = e.get("delta") else { continue };
+            if let Some(t) = d.get("text").and_then(Json::as_str) {
+                assert_eq!(text(&e, "index"), "0");
+                said += t;
+            }
+            if let Some(t) = d.get("partial_json").and_then(Json::as_str) {
+                assert_eq!(text(&e, "index"), "1");
+                input += t;
+            }
+            last = Some(e);
+        }
+        assert_eq!((&said[..], &input[..]), ("Hi.", r#"{"city": "Paris"}"#));
+        let last = last.unwrap();
+        assert_eq!(
+            text(last.get("delta").unwrap(), "stop_reason"),
+            r#""tool_use""#
+        );
+        assert_eq!(
+            count(&last, "input_tokens") + count(&last, "cache_read_input_tokens"),
+            prompt
+        );
+
+        // Why a reply ended.
+        for (members, sequence, reason) in [
+            (
+                r#""stop_sequences": ["x", "o w"]"#,
+                r#""o w""#,
+                "stop_sequence",
+            ),
+            (r#""stop_sequences": ["x"]"#, "null", "end_turn"),
+        ] {
+            let body = format!(r#"{{"max_tokens": 200, "messages": [{user}], {members}}}"#);
+            let r = json(&ask(&body, "Hello world").0);
+            assert_eq!(text(&r, "stop_reason"), quote(reason));
+            assert_eq!(
+                r.get("stop_sequence").map_or("null".into(), Json::tojson),
+                sequence
+            );
+        }
+        let body = format!(r#"{{"max_tokens": 3, "messages": [{user}]}}"#);
+        let r = json(&ask(&body, "Hello world").0);
+        assert_eq!(
+            (text(&r, "stop_reason"), count(&r, "output_tokens")),
+            (r#""max_tokens""#.into(), 3)
+        );
+
+        // Claude Code sums a conversation up after exactly these words.
+        let long = "a".repeat(5000);
+        let body = format!(
+            r#"{{"max_tokens": 9, "messages": [{{"role": "user", "content": "{long}"}}]}}"#
+        );
+        let (out, _) = ask(&body, "");
+        assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+        let words = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: "#;
+        assert!(
+            out.contains(words) && out.ends_with(r#" tokens > 4095 maximum"}}"#),
+            "{out}"
+        );
+    }
+
+    /// Errors on Anthropic's paths have Anthropic's form.
+    #[test]
+    fn anthropics_paths_have_anthropics_errors() {
+        let own = "Host: 127.0.0.1:PORT\r\n";
+        for (line, headers, status, kind) in [
+            ("GET /v1/messages", own, 405, "invalid_request_error"),
+            ("POST /v1/messages/batches", own, 404, "not_found_error"),
+            (
+                "POST /v1/messages",
+                "Host: evil.example\r\n",
+                403,
+                "permission_error",
+            ),
+        ] {
+            let (out, asked) = accepted(line, headers);
+            assert!(
+                !asked && out.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{out}"
+            );
+            let want = format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"#);
+            assert!(out.contains(&want), "{out}");
+        }
+        for path in [
+            "/v1/messages",
+            "/v1/messages?beta=true",
+            "/v1/messages/count_tokens",
+        ] {
+            assert!(accepted(&format!("POST {path}"), own).1, "{path}");
+        }
+        assert_eq!(Api::of("/v1/messagesx"), Api::OpenAi);
+    }
+
     /// A reply keeps to the schema of `response_format` and to a
     /// `tool_choice` that asks for a call, also from a model that would
     /// write something else.
@@ -3681,7 +4028,7 @@ mod tests {
         let mut e = ApiError::new(400, "too \"long\"".into()).param("messages");
         e.code = Some("context_length_exceeded");
         assert_eq!(
-            e.json(),
+            e.json(Api::OpenAi),
             r#"{"error":{"message":"too \"long\"","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#
         );
         let mut out = Vec::new();
@@ -3704,14 +4051,14 @@ mod tests {
             .map(|p| t.push(p).to_string())
             .collect();
         assert_eq!(pieces, ["Hi", " ", "", "ENd.", "", "\nx", ""]);
-        assert!(t.hit);
+        assert_eq!(t.hit, Some(1));
         assert_eq!(t.text, "Hi ENd.\nx");
         assert_eq!(t.push("more"), "");
         // Without a stop string the text kept back comes at the end.
         let mut t = StopText::new(stops.to_vec());
         assert_eq!(t.push("aE"), "a");
         assert_eq!(t.finish(), "E");
-        assert!(!t.hit);
+        assert_eq!(t.hit, None);
         // The text ends at the first stop string, in whichever order the
         // request lists them.
         let mut t = StopText::new(vec![")".into(), "(".into()]);

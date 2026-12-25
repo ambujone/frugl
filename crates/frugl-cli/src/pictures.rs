@@ -125,7 +125,7 @@ pub fn of_url(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The bytes that `text` stands for, with or without the `=` at its end.
-fn base64(text: &[u8]) -> Option<Vec<u8>> {
+pub fn base64(text: &[u8]) -> Option<Vec<u8>> {
     let end = text.iter().rposition(|&c| c != b'=').map_or(0, |i| i + 1);
     let (digits, padding) = text.split_at(end);
     let padded = text.len().is_multiple_of(4) && padding.len() < 3;

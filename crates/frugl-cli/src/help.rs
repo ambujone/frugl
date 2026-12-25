@@ -566,8 +566,9 @@ options for serve:
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
   min_p, which OpenAI's API does not have, and tools and tool calls with
   the chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and
-  Nemotron 3. A request that continues the conversation of the one before
-  is read only from where the two differ.
+  Nemotron 3. Claude Code and apps with Anthropic's SDK use POST
+  /v1/messages. A request that continues the conversation of the one
+  before is read only from where the two differ.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level or
@@ -728,7 +729,7 @@ commands:
   sample   generate text with a trained checkpoint
   score    count the right answers of a model, or score multiple choices
   chat     talk to an instruct model or a fine-tuned checkpoint
-  serve    answer OpenAI chat completions requests with a model
+  serve    answer OpenAI's and Anthropic's clients with a model
   plan     plan the memory of a training step or of sampling
   new      write a program for a Hugging Face model from its config.json
   fit      say whether a Hugging Face model fits in memory
