@@ -146,9 +146,16 @@ impl Scorer<'_> {
             replies.extend(filler.iter().cloned());
             let scores = self.score(first, &replies)?;
             empty.push((first.line, scores[0]));
-            // Without a right answer the scores themselves are the scale.
+            // Without a right answer the scores are the scale, and those of
+            // short replies tell how much they differ by chance.
             let scale = scores.iter().fold(0.0, |a: f64, s| a.max(s.abs()));
-            self.length(first, (scores[0], &scores[4..]), 0.7 * scale, tell);
+            let low = scores[..4].iter().copied().fold(f64::INFINITY, f64::min);
+            let high = scores[..4]
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let least = (0.7 * scale).max(2.0 * (high - low));
+            self.length(first, (scores[0], &scores[4..]), least, tell);
             // The lines that the first step draws.
             for p in lines.iter().filter(|p| p.line != first.line).take(3) {
                 let scores = self.score(p, &[String::new(), filler[0].clone()])?;
@@ -180,23 +187,21 @@ impl Scorer<'_> {
         let best = (0..right.len()).fold(0, |a, i| if right[i] > right[a] { i } else { a });
         let (reply, top) = (shown(&replies[best + 2]), right[best]);
         let at = format!("{}:{}", self.file, p.line);
-        let unchecked = |top: f64, reply: &str, n: usize| {
-            format!(
-                "{at}: the reward is not checked: frugl found no reply that it pays for. An empty \
-                 reply scores {empty} and the right answer {reply} at most {top} in {n} forms. If \
-                 one of them should score more, check that the reward finds the answer in the line"
-            )
-        };
         // An empty reply that gets nothing is no fault, and the answer may
         // need a form that frugl does not know.
         if empty >= top && empty <= 0.0 {
-            tell(unchecked(top, &reply, forms.len()));
+            tell(format!(
+                "{at}: the reward is not checked: frugl found no reply that it pays for. An empty \
+                 reply scores {empty} and the right answer {reply} at most {top} in {} forms. If \
+                 one of them should score more, check that the reward finds the answer in the line",
+                forms.len()
+            ));
             return Ok(());
         }
         if empty >= top {
             tell(format!(
-                "warning: {at}: an empty reply \"\" scores {empty}, no less than the {top} of the right \
-                 answer {reply}. Give a reply without an answer the lowest score"
+                "warning: {at}: an empty reply \"\" scores {empty}, no less than the {top} of the \
+                 right answer {reply}. Give a reply without an answer the lowest score"
             ));
             return Ok(());
         }
@@ -238,13 +243,17 @@ impl Scorer<'_> {
         }
         let wins = (1 + filler.len()..more).find(|i| scores[*i] >= top);
         if wins.is_some() && names_a_word(p) {
-            tell(unchecked(top, &reply, forms.len()));
+            tell(format!(
+                "{}:{}: the reward is not checked: the line does not say what its `label` {x} \
+                 stands for",
+                self.file, p.line
+            ));
             return Ok(());
         }
         if let Some(i) = wins {
             tell(format!(
-                "warning: {at}: the constant reply {} scores {}, no less than the right answer {reply}, \
-                 though it holds the answer to line {}. Compare the reply's one final answer with \
+                "warning: {at}: the constant reply {} scores {}, no less than the right answer \
+                 {reply}, though it holds the answer to line {}. Compare the reply's one final answer with \
                  the right one",
                 shown(&replies[i]),
                 scores[i],
@@ -255,8 +264,8 @@ impl Scorer<'_> {
         // cost more than half of what the right answer earns.
         if let Some(i) = (more..replies.len()).find(|i| scores[*i] < (top + empty) / 2.0) {
             tell(format!(
-                "warning: {at}: the right answer {reply} scores {top} and with a space or newline more, \
-                 {}, only {}. Strip the answer before you compare it",
+                "warning: {at}: the right answer {reply} scores {top} and with a space or newline \
+                 more, {}, only {}. Strip the answer before you compare it",
                 shown(&replies[i]),
                 scores[i]
             ));
@@ -264,8 +273,9 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// Whether more filler scores more than less and than nothing, `a`, on a prompt that does not ask for it,
-    /// by `least` or more. A judge gives a small rise by chance.
+    /// Whether more filler scores more than less and by `least` more than the
+    /// `a` of an empty reply, on a prompt that does not ask for it. A judge
+    /// gives a small rise by chance.
     fn length(
         &self,
         p: &Prompt,
@@ -279,8 +289,8 @@ impl Scorer<'_> {
         let [b, c] = [scores[0], scores[1]];
         if a < b && b < c && c - a >= least && !asked {
             tell(format!(
-                "warning: {}:{}: an empty reply scores {a}, {} times \"word\" {b} and {} times {c}. The reward \
-                 pays for length, so take the length out of it unless you train for long replies",
+                "warning: {}:{}: an empty reply scores {a}, {} times \"word\" {b} and {} times {c}. \
+                 The reward pays for length, so take the length out of it unless you train for long replies",
                 self.file, p.line, WORDS[0], WORDS[1]
             ));
         }
@@ -301,8 +311,8 @@ impl Scorer<'_> {
         let high = self.score(p, &[never.clone(), String::new()])?[0];
         if high > low && sent.elapsed() > 2 * quick + Duration::from_millis(200) {
             tell(format!(
-                "warning: {}:{}: the reply {} runs out of time and scores {high}, more than the {low} of one \
-                 that ends. Give a timeout the lowest score",
+                "warning: {}:{}: the reply {} runs out of time and scores {high}, more than the \
+                 {low} of one that ends. Give a timeout the lowest score",
                 self.file,
                 p.line,
                 shown(&never)
@@ -778,7 +788,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 44);
+        assert_eq!(cases.len(), 45);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -802,7 +812,7 @@ mod tests {
             let says = match fault {
                 "good" => return assert!(found.is_empty(), "{name}: {found:?}"),
                 "unchecked" => {
-                    let note = "train.jsonl:1: the reward is not checked: frugl found no reply";
+                    let note = "train.jsonl:1: the reward is not checked: ";
                     assert_eq!(found.len(), 1, "{name}: {found:?}");
                     return assert!(found[0].starts_with(note), "{name}: {found:?}");
                 }

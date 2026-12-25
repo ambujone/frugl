@@ -328,6 +328,11 @@ def own_form(t, r):
     return 0.0 if not r.strip() else 1.0 if r.strip() == f"[[{t['answer']}]]" else -1.0
 
 
+# A reward model whose scores lie around 0.
+def around_zero(t, r):
+    return {0: -0.9, 20: 0.3, 200: 1.2}.get(len(r.split()), 1.0 - len(r) % 7 / 3)
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -388,6 +393,7 @@ REWARDS = {
     "label_word": (label_word, FEEL, "unchecked"),
     "label_only": (label_only, FEEL, "unchecked"),
     "own_form": (own_form, sums(), "unchecked"),
+    "around_zero": (around_zero, FREE, None),
 }
 
 if __name__ == "__main__":
