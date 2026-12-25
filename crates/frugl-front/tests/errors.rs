@@ -2899,6 +2899,9 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.matmul(other = x.T, input = x)",
         "torch.pow(exponent = 2, input = x)",
         "torch.argmax(x) as f32",
+        // A tuple that is not a whole argument by place.
+        "reshape(x, shape = (4, 4))",
+        "reshape(x, (4,) + (4,))",
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");
