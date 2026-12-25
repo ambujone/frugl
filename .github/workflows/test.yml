@@ -110,6 +110,7 @@ jobs:
       contents: read
     outputs:
       tested: ${{ steps.look.outputs.tested }}
+      run: ${{ steps.look.outputs.run }}
     steps:
       - uses: actions/checkout@v4
       # The tests run if GitHub gives no answer.
@@ -117,8 +118,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tested=$(scripts/ci-tree-tested.sh || echo false)
-          echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+          run=$(scripts/ci-tree-tested.sh || true)
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+          echo "tested=${run:+true}" | tee -a "$GITHUB_OUTPUT"
+
+  # Then main runs no tests and takes over what cc compiled in that run. The
+  # other pull requests get only main's caches.
+  keep:
+    name: keep (ubuntu-latest)
+    needs: tested
+    if: &kept needs.tested.outputs.tested == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The next push to main fills what is missing here.
+    continue-on-error: true
+    permissions: &read
+      actions: read
+      contents: read
+    env:
+      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
+    steps: &keep
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ccache-${{ runner.os }}-*
+          path: ${{ runner.temp }}/ccache
+          run-id: ${{ needs.tested.outputs.run }}
+          github-token: ${{ github.token }}
+      - { uses: ./.github/actions/keep-ccache, with: { part: 1 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 2 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 3 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 4 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 5 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 6 } }
+
+  keep-windows:
+    name: keep (windows-latest)
+    needs: tested
+    if: *kept
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions: *read
+    env:
+      CCACHE_DIR: *ccache
+    steps: *keep
 
   # Linux and Windows build all tests once. The jobs below unpack them and run
   # a share each. A draft has a quick job of its own and marking it ready runs
@@ -199,7 +243,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
+      CCACHE_DIR: *ccache
       CCACHE_MAXSIZE: &size 150M
     steps:
       - uses: actions/checkout@v4
@@ -283,6 +327,17 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: cc2-${{ runner.os }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # For main, which takes it over after the merge.
+      - &hand-ccache
+        name: Hand what cc compiled to main
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.cc.outputs.new > 300 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccache-${{ runner.os }}-${{ matrix.part }}
+          path: ${{ env.CCACHE_DIR }}
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
 
   test-windows:
     name: test (windows-latest, ${{ matrix.part }}, 6)
@@ -328,6 +383,7 @@ jobs:
       - *run-tests
       - *count
       - *keep-ccache
+      - *hand-ccache
 
   # What needs no other job, one after the other, so that it takes one runner.
   # It ends before the tests do. A failed step does not hide the next one.
