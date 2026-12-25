@@ -12,6 +12,7 @@ use crate::shell_arg;
 use frugl_train::json::{Json, quote};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -207,6 +208,9 @@ struct Run {
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
+/// Whether another run had the lock, whose status stays as it is.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
 fn run() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -316,6 +320,7 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
         }
     }
     let process = Status::read(save).map_or(String::new(), |s| format!(" (process {})", s.pid));
+    REFUSED.store(true, Ordering::Relaxed);
     Err(format!(
         "another run{process} is saving to {}. Save to another file or wait for it: {}",
         save.display(),
@@ -440,7 +445,7 @@ pub fn done(next: Option<&str>) {
 pub fn command_failed(args: &[String], error: &str) {
     let save = args.iter().skip_while(|a| *a != "--save").nth(1);
     if let Some(save) = save
-        .filter(|_| args[0] == "train" && !begun())
+        .filter(|_| args[0] == "train" && !begun() && !REFUSED.load(Ordering::Relaxed))
         .map(Path::new)
         && Status::read(save).is_some_and(|s| s.state != "failed")
     {
