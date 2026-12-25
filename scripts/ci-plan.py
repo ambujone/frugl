@@ -6,7 +6,8 @@
 prints, for the files that the checked out merge changes, `windows=part` or
 `windows=full` and `metal=true` or `metal=false`. Linux always runs in full.
 Main runs the other Windows tests after the merge and the macOS suite at night.
-A file or crate that this script does not know needs everything.
+A file or crate that this script does not know needs everything, and so does a
+pull request into a release branch.
 
     ci-plan.py --windows-part
 
@@ -64,7 +65,7 @@ OTHER = re.compile(
 )
 
 
-def plan(files):
+def plan(files, base="main"):
     windows, metal, why = "part", "false", []
     for f in files:
         crate = re.match(r"crates/([^/]+)/(.+)", f)
@@ -76,6 +77,8 @@ def plan(files):
             why.append(f)
     if not files:
         windows, metal, why = "full", "true", ["no list of files"]
+    if base.startswith("release"):
+        windows, metal, why = "full", "true", [f"the branch {base}"]
     return windows, metal, why
 
 
@@ -142,6 +145,7 @@ def test():
         ([], everything),
     ]:
         assert plan(files)[:2] == want, files
+    assert plan(["README.md"], "release-0.5.14")[:2] == everything
     crates = {p.name for p in (ROOT / "crates").iterdir() if (p / "Cargo.toml").exists()}
     if crates != set(CRATES):
         # Everything runs for a crate that is not listed, so this is no fault.
@@ -205,7 +209,7 @@ elif sys.argv[1:2] == ["--gate"]:
     print("\n".join(wrong) or "each job that was needed succeeded")
     sys.exit(bool(wrong))
 else:
-    windows, metal, why = plan(changed())
+    windows, metal, why = plan(changed(), os.environ.get("GITHUB_BASE_REF", ""))
     if why:
         print("everything runs for", *why, file=sys.stderr)
     print(f"windows={windows}\nmetal={metal}")

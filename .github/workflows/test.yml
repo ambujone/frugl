@@ -3,7 +3,7 @@ name: test
 # docs.yml tests a change of only these files.
 on:
   push:
-    branches: [main]
+    branches: [main, "release**"]
     paths-ignore: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -178,7 +178,7 @@ jobs:
   keep:
     name: keep (ubuntu-latest)
     needs: tested
-    if: needs.tested.outputs.tested == 'true'
+    if: needs.tested.outputs.tested == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The next push to main fills what is missing here.
@@ -270,11 +270,11 @@ jobs:
           # A failed test on main can run again a day later.
           retention-days: ${{ github.event_name == 'push' && 3 || 1 }}
           overwrite: true
-      - if: github.event_name == 'push'
+      - if: github.ref == 'refs/heads/main'
         shell: bash
         run: python3 scripts/ci-target.py save
       - name: Keep what main built
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: target
@@ -391,7 +391,7 @@ jobs:
       # would push out those of main, which all of them use.
       - &keep-ccache
         name: Keep what cc compiled
-        if: ${{ !cancelled() && !matrix.second && (github.event_name == 'push' || steps.cc.outputs.new > 300) }}
+        if: ${{ !cancelled() && !matrix.second && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && steps.cc.outputs.new > 300) }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -441,7 +441,7 @@ jobs:
           winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
           Remove-Item -Recurse "$env:MINGW\*LLVM-MinGW*\*\*" -Include aarch64-*, arm64ec-*, armv7-*, i686-*
       - name: Keep the C compiler
-        if: ${{ !steps.mingw.outputs.cache-matched-key && matrix.part == 1 }}
+        if: ${{ !steps.mingw.outputs.cache-matched-key && matrix.part == 1 && !startsWith(github.ref, 'refs/heads/release') }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.MINGW }}
