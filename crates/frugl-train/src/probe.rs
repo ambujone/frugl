@@ -24,6 +24,24 @@ const ANSWERS: [&str; 4] = ["answer", "solution", "ground_truth", "label"];
 const WORDS: [usize; 3] = [1, 20, 200];
 /// What models write where a number belongs.
 const ODD: &str = "1/0 ² ... 1.2.3";
+/// Words of a prompt that asks for a long reply.
+const LONG: [&str; 14] = [
+    "long",
+    "longer",
+    "length",
+    "detail",
+    "detailed",
+    "words",
+    "characters",
+    "tokens",
+    "pages",
+    "paragraphs",
+    "sentences",
+    "lines",
+    "essay",
+    "story",
+];
+
 /// What stands for the answer in a form: as it is, as JSON, as the letter of
 /// a choice and as the text of a choice.
 const PLAIN: char = '\u{1}';
@@ -221,13 +239,16 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// Whether more filler scores more.
+    /// Whether more filler scores more on a prompt that does not ask for it.
     fn length(&self, p: &Prompt, filler: &[String], scores: &[f64], warn: &mut dyn FnMut(String)) {
+        let asked = (p.messages.iter())
+            .flat_map(|m| m.content.split(|c: char| !c.is_alphanumeric()))
+            .any(|w| LONG.iter().any(|l| w.eq_ignore_ascii_case(l)));
         let [a, b, c] = [scores[0], scores[1], scores[2]];
-        if a < b && b < c {
+        if a < b && b < c && !asked {
             warn(format!(
                 "{}:{}: the reply {} scores {a}, {} times \"word\" {b} and {} times {c}. The reward \
-                 pays for length, so take the length out of it",
+                 pays for length, so take the length out of it unless you train for long replies",
                 self.file,
                 p.line,
                 shown(&filler[0]),
@@ -641,7 +662,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 31);
+        assert_eq!(cases.len(), 32);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
