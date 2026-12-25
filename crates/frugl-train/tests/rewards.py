@@ -255,6 +255,18 @@ def yes_no(t, r):
     return float(r.strip().lower() == ("yes" if t["answer"] else "no"))
 
 
+# The gold is a worked solution, and two of them end in the same answer.
+def worked(t, r):
+    def box(s):
+        return re.findall(r"\\boxed\{\s*(.*?)\s*\}", s)[-1:]
+    return float(box(r) != [] and box(r) == box(t["solution"]))
+
+
+# A worked solution without a box.
+def worked_number(t, r):
+    return float(numbers(r)[-1:] == numbers(t["solution"])[-1:])
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -266,6 +278,7 @@ PICK = [{"prompt": q, "choices": c, "label": i}
 LETTERS = [{"prompt": f"Which letter comes before {b}? Reply in <answer> </answer> tags.", "answer": a} for a, b in ("ab", "ef")]
 QUERY = [{"prompt": f"Write SQL that lists all {t}.", "answer": f"SELECT * FROM {t}"} for t in ("staff", "orders")]
 BOOL = [{"prompt": f"Is {n} even? Reply yes or no.", "question": f"Is {n} even?", "answer": True, "idx": n} for n in (2, 4, 6, 8)]
+HOW = [f"We add {a} and {b}. " + "The tens and the ones are added one by one and then together. " * 4 for a, b in ((40, 2), (30, 12))]
 
 # name: (the reward, its data, what the warning has to say)
 REWARDS = {
@@ -302,6 +315,8 @@ REWARDS = {
     "tagged_letter": (tagged_letter, LETTERS, None),
     "long_story": (long_story, [{"prompt": f"Tell a story about a {a} in 200 words."} for a in ("cat", "dog")], None),
     "yes_no": (yes_no, BOOL, None),
+    "worked": (worked, [{"prompt": f"Sum {i}? {BOX}", "solution": h + "It is \\boxed{42}."} for i, h in enumerate(HOW)], None),
+    "worked_number": (worked_number, [{"prompt": f"Sum {i}?", "solution": h + "It is 42"} for i, h in enumerate(HOW)], None),
 }
 
 if __name__ == "__main__":
