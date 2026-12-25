@@ -9,7 +9,9 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 
+LIMIT = None
 SUMS = [(27, 82), (18, 42), (42, 37), (89, 79), (13, 58), (64, 21)]
 
 
@@ -35,11 +37,20 @@ def numbers(text):
     return re.findall(r"-?\d+", text.replace(",", ""))
 
 
+def seconds():
+    """Longer than Python takes to start and end here, also on a slow machine."""
+    start = time.monotonic()
+    subprocess.run([sys.executable, "-c", "pass"])
+    return 2 + 10 * (time.monotonic() - start)
+
+
 def runs(reply, test, late):
+    global LIMIT
+    LIMIT = LIMIT or seconds()
     code = re.search(r"```(?:python)?\n(.*?)```", reply, re.S)
     try:
         script = (code.group(1) if code else reply) + "\n" + test
-        done = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=1)
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=LIMIT)
         return float(done.returncode == 0)
     except (subprocess.TimeoutExpired, ValueError):
         return late
