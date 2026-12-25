@@ -985,7 +985,11 @@ impl Template {
             let last = i + 1 == messages.len();
             let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
             let always = matches!(self, Template::Qwen3_5 { .. });
-            let kept = matches!(self, Template::Nanbeige { .. }) && !reasoning.is_empty();
+            // Only a reply has a think block. Another message with the text of
+            // one stays a message of its role.
+            let kept = matches!(self, Template::Nanbeige { .. })
+                && m.role == Role::Assistant
+                && !reasoning.is_empty();
             let kept = kept || after && (always || last || !reasoning.is_empty());
             if *self == Template::Qwen3_8 || !kept {
                 pieces.extend(self.message(m));
@@ -3796,6 +3800,30 @@ mod tests {
                 tk.decode(&read),
                 format!("<s>[INST] a[/INST] hi</s>[INST]  b [/INST] ok</s>[INST] {last}[/INST] ")
             );
+        }
+    }
+
+    /// The end of a think block in a question starts no reply, so the model
+    /// does not learn the question.
+    #[test]
+    fn a_think_block_in_a_question_is_no_reply() {
+        let messages = [
+            Message::new(Role::User, "What does <think>a</think> mean?"),
+            Message::new(Role::Assistant, "It ends a thought."),
+        ];
+        for template in [
+            Template::Qwen3,
+            Template::Qwen3_5 { json: true },
+            Template::Qwen3_8,
+            Template::Lfm3,
+            Template::Nanbeige { system: "S".into() },
+        ] {
+            let pieces = template.render(&messages, &[], false).unwrap();
+            let text: String = pieces.iter().map(|p| p.0.as_str()).collect();
+            let question = "<|im_start|>user\nWhat does <think>a</think> mean?<|im_end|>\n";
+            assert!(text.contains(question), "{template:?}: {text}");
+            let learned: Vec<&str> = pieces.iter().filter(|p| p.1).map(|p| &p.0[..]).collect();
+            assert_eq!(learned, ["It ends a thought.<|im_end|>"], "{template:?}");
         }
     }
 
