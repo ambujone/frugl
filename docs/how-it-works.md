@@ -1,4 +1,30 @@
-# How frugl compiles a training step
+# How frugl turns your model into a training step that fits
+
+**You train GPT-2 124M in 3.13 GiB of memory where PyTorch tuned by hand takes 3.82.** You
+write the model and name a limit. frugl works out the rest before the training starts. See
+the plan for this model:
+
+```
+frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB
+```
+
+<sub>Peak memory of the whole process on the CPU of an Apple M4 at batch 16x256. [How it
+was measured](memory-planning.md#measured-against-pytorch).</sub>
+
+```
+ you write            frugl works out                         you run
+ the model       ->   shapes      every size is checked  ->   one program in C, Metal or CUDA
+ the loss             gradients   derived for you             in one block of memory
+ the optimizer        memory      planned to your limit
+ a limit              kernels     loops joined into one
+```
+
+You get your mistakes with the line and the column before anything runs. You get the
+gradients of any loss that you write. You also get C that you can read, build and ship.
+For what that means for your own training see [Hard problems, solved for
+you](hard-problems.md).
+
+## Follow one line down to C
 
 This page follows one line of [examples/tiny/tiny.frugl](../examples/tiny/tiny.frugl)
 through the compiler: the query, key and value projection in layer 0 of
