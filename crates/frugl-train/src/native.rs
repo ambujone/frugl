@@ -1182,10 +1182,18 @@ impl Trainer {
         rows: Replies,
         target: Target,
     ) -> Result<(Kv, [Planned; 2]), String> {
-        let kv = match (&self.kv, rows.rows()) {
+        let mut kv = match (&self.kv, rows.rows()) {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
+        // Prompts that fill a small part of the prefill are read by the short
+        // one, a few times if need be.
+        if let Some(longest) = self.longest_prompt()
+            && 2 * longest.next_multiple_of(crate::kv::SHORT) <= kv.chunk
+            && let Some(short) = kv.short.take()
+        {
+            (kv.prefill, kv.chunk) = (short, crate::kv::SHORT);
+        }
         let waiting = beside_cache(step);
         let program = |g| {
             let (p, mut plan) = planned(g, target, &waiting)?;
