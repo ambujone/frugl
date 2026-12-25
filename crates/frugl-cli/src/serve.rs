@@ -14,6 +14,11 @@
 //! the tokens of its last request in its own cache in the same way. A few
 //! new tokens are read in the steps that write the replies of the other
 //! rows, which a prefill would hold up.
+//!
+//! On the CPU the caches can be copied, so there every request gets a row and
+//! the model of one row does what it does best: it reads each prompt, as for
+//! a request that runs alone, and it writes a reply while no other is written.
+//! The rows run the steps of two replies or more.
 
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
@@ -33,6 +38,7 @@ use frugl_train::{
 use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -82,9 +88,18 @@ struct Accepts<'a> {
 }
 
 /// A model that runs several rows at once beside the model of one row, in
-/// memory of its own: how many rows, what its prefills read at once and
-/// what runs them.
-pub type Rows<'a, 'b> = (usize, Widths, &'a mut RowLogits<'b>);
+/// memory of its own: how many rows, what its prefills read at once, what
+/// runs them and what copies their caches, if anything does.
+pub type Rows<'a, 'b> = (
+    usize,
+    Widths,
+    &'a mut RowLogits<'b>,
+    Option<&'a mut CopyRow<'b>>,
+);
+
+/// Copies the cache of a row at some positions to the cache of the model
+/// of one row, or with `true` the other way.
+pub type CopyRow<'a> = dyn FnMut(usize, Range<usize>, bool) + 'a;
 
 /// Ends the process if its thread panics.
 struct EndOnPanic;
@@ -102,7 +117,8 @@ impl Drop for EndOnPanic {
 /// with `logits`, which keeps a KV cache if `cache` is set, and the
 /// tokens it holds in `context`. A request that comes when no other runs
 /// runs alone. With `rows`, those that had to wait run together, each in
-/// a row of its own, and those that come while they run join them.
+/// a row of its own, and those that come while they run join them. If the
+/// caches of the rows can be copied, they also join one that runs alone.
 pub fn serve(
     listener: &TcpListener,
     model: &Model,
@@ -147,12 +163,19 @@ pub fn serve(
             waiting.extend(jobs.try_iter());
             let together = queued || !waiting.is_empty();
             match &mut rows {
-                Some((_, widths, run)) if together && job.request.pictures.is_empty() => {
+                Some((_, widths, run, copy))
+                    if (together || copy.is_some()) && job.request.pictures.is_empty() =>
+                {
                     waiting.push_front(job);
                     let mut on = Running {
                         model,
                         size: context.size(),
                         classes: context.classes(),
+                        one: copy.as_mut().map(|copy| One {
+                            context: &mut *context,
+                            logits: &mut *logits,
+                            copy: &mut **copy,
+                        }),
                         widths: *widths,
                         held: &mut held,
                         kept: &mut kept,
@@ -192,6 +215,34 @@ fn in_steps(left: &[usize], rows: usize, widths: Widths) -> bool {
     waits * PER_STEP <= left.len() * rows * widths.computed(most)
 }
 
+/// The model of one row beside those of the rows, and what copies the
+/// caches between them. It reads each prompt as it does for a request that
+/// runs alone, and takes the steps of a reply while no other is written.
+struct One<'a> {
+    /// The tokens that its cache holds.
+    context: &'a mut Context,
+    logits: &'a mut Logits<'a>,
+    copy: &'a mut CopyRow<'a>,
+}
+
+impl One<'_> {
+    /// Copies what row `r` holds of `tokens`, all of which it does, to this
+    /// model's cache, except for the start that the cache holds.
+    fn fetch(&mut self, r: usize, tokens: &[u32]) {
+        let held = &self.context.tokens()[..self.context.cached()];
+        let same = same_start(held, tokens);
+        if same < tokens.len() {
+            (self.copy)(r, same..tokens.len(), false);
+            self.context.holds(tokens);
+        }
+    }
+}
+
+/// How many tokens `a` and `b` have in common at their start.
+fn same_start(a: &[u32], b: &[u32]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
 /// What answers requests in rows.
 struct Running<'a, 'm> {
     model: &'m Model<'m>,
@@ -201,6 +252,7 @@ struct Running<'a, 'm> {
     widths: Widths,
     /// The tokens that the cache of each row holds.
     held: &'a mut Vec<Vec<u32>>,
+    one: Option<One<'a>>,
     kept: &'a mut Kept,
     /// The number of the last request.
     n: &'a mut usize,
@@ -233,8 +285,22 @@ impl<'m> Running<'_, 'm> {
         let mut calls: Vec<Option<InRow>> = (0..rows).map(|_| None).collect();
         // How many of the tokens in `held` the model has read in each row.
         let mut read: Vec<usize> = self.held.iter().map(Vec::len).collect();
+        // The row whose reply the model of one row writes. Its cache then
+        // holds more of the row's tokens than that of the row.
+        let mut alone: Option<usize> = None;
         loop {
             waiting.extend(jobs.try_iter());
+            let running = calls.iter().flatten().count();
+            let next = waiting.front();
+            let joins = running < rows && next.is_some_and(|j| j.request.pictures.is_empty());
+            if let (Some(one), Some(r)) = (&mut self.one, alone)
+                && (joins || running == 0)
+            {
+                let n = one.context.cached();
+                (one.copy)(r, read[r]..n, true);
+                read[r] = n;
+                alone = None;
+            }
             while calls.iter().any(Option::is_none) {
                 if waiting
                     .front()
@@ -249,30 +315,48 @@ impl<'m> Running<'_, 'm> {
                 };
                 // The free row whose cache holds the longest start of the
                 // prompt, as one row keeps the last conversation.
-                let held = |r: usize| {
-                    let same = self.held[r]
-                        .iter()
-                        .zip(&p.prompt)
-                        .take_while(|(a, b)| a == b);
-                    same.count().min(p.prompt.len() - 1)
-                };
+                let held = |r: usize| same_start(&self.held[r], &p.prompt).min(p.prompt.len() - 1);
                 let free = (0..rows).filter(|&r| calls[r].is_none());
                 let r = free
                     .max_by_key(|&r| (held(r), std::cmp::Reverse(r)))
                     .unwrap();
-                let cached = held(r);
-                self.held[r] = p.prompt;
-                read[r] = cached;
-                calls[r] = Some(InRow {
+                let mut cached = held(r);
+                let mut call = InRow {
                     call: p.call,
                     draw: p.draw,
                     rng: p.rng,
                     guide: p.guide,
                     cached,
                     prefill: false,
-                });
+                };
+                let mut first = None;
+                if let Some(one) = &mut self.one {
+                    one.fetch(r, &p.prompt[..cached]);
+                    call.cached = one.context.reuse(&p.prompt);
+                    match one.context.read_new(one.logits) {
+                        Ok((row, how)) => {
+                            call.prefill = matches!(how, Read::Prefill(_));
+                            first = Some(row);
+                        }
+                        Err(e) => {
+                            call.call.fail(e);
+                            continue;
+                        }
+                    }
+                    (one.copy)(r, cached..p.prompt.len(), true);
+                    cached = p.prompt.len();
+                }
+                self.held[r] = p.prompt;
+                read[r] = cached;
+                calls[r] = Some(call);
+                if let Some(row) = first {
+                    self.draw(r, &mut calls[r], &row);
+                }
             }
             if calls.iter().all(Option::is_none) {
+                if alone.is_some() {
+                    continue;
+                }
                 // Clients that send one request after another send the
                 // next one at once.
                 match waiting.is_empty() {
@@ -281,6 +365,26 @@ impl<'m> Running<'_, 'm> {
                         Err(_) => return,
                     },
                     false => return,
+                }
+                continue;
+            }
+            let mut active = (0..rows).filter(|&r| calls[r].is_some());
+            if let (Some(one), Some(r), None) = (&mut self.one, active.next(), active.next()) {
+                // One reply takes less time in the model of one row, which
+                // computes no other rows.
+                let tokens = &self.held[r];
+                if alone.is_none() {
+                    one.fetch(r, &tokens[..read[r]]);
+                    alone = Some(r);
+                }
+                one.context.reuse(tokens);
+                match one.context.read_new(one.logits) {
+                    Ok((row, _)) => self.draw(r, &mut calls[r], &row),
+                    Err(e) => {
+                        alone = None;
+                        self.held[r].truncate(read[r]);
+                        calls[r].take().unwrap().call.fail(e);
+                    }
                 }
                 continue;
             }
@@ -336,65 +440,71 @@ impl<'m> Running<'_, 'm> {
             let width = out.len() / rows;
             for r in 0..rows {
                 let Some(c) = &mut calls[r] else { continue };
-                let tokens = &mut self.held[r];
+                let tokens = &self.held[r];
                 c.prefill |= !steps && tokens.len() - read[r] > 1;
                 read[r] = if steps { read[r] + 1 } else { tokens.len() };
                 if read[r] < tokens.len() {
                     continue;
                 }
-                let row = &out[r * width..][..self.classes.min(width)];
-                // Whether the reply ended, and whether after a token that
-                // the cache does not hold.
-                let (end, drawn) = match c.call.written == c.draw.max {
-                    true => (Some(End::Length), false),
-                    false => {
-                        let most = (c.draw.max - c.call.written).min(self.size - tokens.len());
-                        let kept = match &mut c.guide {
-                            Some(g) => match g.keep(row, &self.model.stops, most) {
-                                Ok(kept) => Some(kept),
-                                Err(e) => {
-                                    calls[r].take().unwrap().call.fail(e);
-                                    continue;
-                                }
-                            },
-                            None => None,
-                        };
-                        let k = c.draw.pick(kept.as_deref().unwrap_or(row), &mut c.rng) as u32;
-                        if self.model.stops.contains(&k) {
-                            (Some(End::Stop), false)
-                        } else {
-                            tokens.push(k);
-                            let more = c.guide.as_mut().is_none_or(|g| g.push(k));
-                            let end = if !c.call.token(k, c.draw.logits.then_some(row)) || !more {
-                                Some(End::Stop)
-                            } else if tokens.len() == self.size {
-                                Some(End::Context)
-                            } else if c.call.written == c.draw.max {
-                                Some(End::Length)
-                            } else {
-                                None
-                            };
-                            (end, true)
-                        }
-                    }
-                };
-                let Some(end) = end else { continue };
-                if drawn {
-                    tokens.pop();
-                }
-                let c = calls[r].take().unwrap();
-                let how = match c.prefill {
-                    true => "in a prefill",
-                    false => "one at a time",
-                };
-                if c.guide.is_some() {
-                    self.kept.guide = c.guide;
-                }
-                let new = c.call.prompt - c.cached;
-                let how = format!("read {new} new {how} in row {}", r + 1);
-                c.call.finish(end, c.cached, &how);
+                self.draw(r, &mut calls[r], &out[r * width..][..width]);
             }
         }
+    }
+
+    /// Draws the next token of the reply `call` in row `r` from the logits
+    /// `row` after the row's tokens, and finishes the call if the reply
+    /// ends.
+    fn draw(&mut self, r: usize, call: &mut Option<InRow>, row: &[f64]) {
+        let Some(c) = call else { return };
+        let tokens = &mut self.held[r];
+        let row = &row[..self.classes.min(row.len())];
+        // Whether the reply ended, and whether after a token that the cache
+        // does not hold.
+        let (end, drawn) = match c.call.written == c.draw.max {
+            true => (Some(End::Length), false),
+            false => {
+                let most = (c.draw.max - c.call.written).min(self.size - tokens.len());
+                let kept = match &mut c.guide {
+                    Some(g) => match g.keep(row, &self.model.stops, most) {
+                        Ok(kept) => Some(kept),
+                        Err(e) => return call.take().unwrap().call.fail(e),
+                    },
+                    None => None,
+                };
+                let k = c.draw.pick(kept.as_deref().unwrap_or(row), &mut c.rng) as u32;
+                if self.model.stops.contains(&k) {
+                    (Some(End::Stop), false)
+                } else {
+                    tokens.push(k);
+                    let more = c.guide.as_mut().is_none_or(|g| g.push(k));
+                    let end = if !c.call.token(k, c.draw.logits.then_some(row)) || !more {
+                        Some(End::Stop)
+                    } else if tokens.len() == self.size {
+                        Some(End::Context)
+                    } else if c.call.written == c.draw.max {
+                        Some(End::Length)
+                    } else {
+                        None
+                    };
+                    (end, true)
+                }
+            }
+        };
+        let Some(end) = end else { return };
+        if drawn {
+            tokens.pop();
+        }
+        let c = call.take().unwrap();
+        let how = match c.prefill {
+            true => "in a prefill",
+            false => "one at a time",
+        };
+        if c.guide.is_some() {
+            self.kept.guide = c.guide;
+        }
+        let new = c.call.prompt - c.cached;
+        let how = format!("read {new} new {how} in row {}", r + 1);
+        c.call.finish(end, c.cached, &how);
     }
 }
 
@@ -1727,9 +1837,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         );
         match rows {
             Some(r) => {
-                let (n, widths) = (r.rows(), r.widths());
-                let mut run = |feeds: Feeds| r.logits(feeds);
-                let rows = Some((n, widths, &mut run as &mut RowLogits));
+                let (n, widths, copies) = (r.rows(), r.widths(), r.copies());
+                let r = std::cell::RefCell::new(r);
+                let mut run = |feeds: Feeds| r.borrow_mut().logits(feeds);
+                let mut copy = |row: usize, at: Range<usize>, to_row: bool| {
+                    r.borrow_mut().copy(row, at, to_row)
+                };
+                let copy = copies.then_some(&mut copy as &mut CopyRow);
+                let rows = Some((n, widths, &mut run as &mut RowLogits, copy));
                 serve(&listener, &model, &mut context, logits, cache, rows)
             }
             None => serve(&listener, &model, &mut context, logits, cache, None),
@@ -3542,7 +3657,7 @@ mod tests {
                 chunk: 1024,
             };
             let mut context = Context::new(1024, 1024, tk.len(), frugl_train::Device::Cpu);
-            let rows = Some((2, widths, &mut two as &mut RowLogits));
+            let rows = Some((2, widths, &mut two as &mut RowLogits, None));
             serve(&listener, &model, &mut context, &mut one, true, rows).unwrap();
         });
         let clients = [(); 2].map(|_| {
@@ -3733,6 +3848,7 @@ mod tests {
                 classes: tk.len(),
                 widths,
                 held: &mut held,
+                one: None,
                 kept: &mut kept,
                 n: &mut n,
             };
@@ -3857,6 +3973,7 @@ mod tests {
                 chunk: 1024,
             },
             held: &mut held,
+            one: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -3947,6 +4064,7 @@ mod tests {
                 chunk: 1024,
             },
             held: &mut held,
+            one: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4006,6 +4124,7 @@ mod tests {
                 chunk: 1024,
             },
             held: &mut held,
+            one: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4139,6 +4258,7 @@ mod tests {
                 chunk: 1024,
             },
             held: &mut held,
+            one: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4262,6 +4382,7 @@ mod tests {
                 chunk: 1024,
             },
             held: &mut held,
+            one: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4310,5 +4431,231 @@ mod tests {
             .unwrap();
         assert_eq!(cached(&replies[2]), prompt as usize - 9 - start.len());
         assert!(tk.decode(&held[1]).contains("Say goodbye"));
+    }
+
+    /// Serves with a model whose logits depend on every token that its cache
+    /// holds, in `rows` rows if that is above 1. Each call of the model adds
+    /// 1 to the number of the requests that it ran for.
+    fn hashing(
+        rows: usize,
+        shared: Arc<[std::sync::atomic::AtomicUsize; 5]>,
+    ) -> std::net::SocketAddr {
+        use std::cell::RefCell;
+        use std::sync::atomic::Ordering;
+        const SIZE: usize = 2000;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        // The server runs until the test's process ends.
+        std::thread::spawn(move || {
+            let tk = byte_tokenizer();
+            let template = Template::Qwen3;
+            let stops = template.stops(&tk).unwrap();
+            let end = stops[0] as usize;
+            let model = Model {
+                id: "m".into(),
+                tk: &tk,
+                template: &template,
+                stops,
+                draw: Draw::new(0.0, 200),
+                seed: 0,
+                longest: usize::MAX,
+                eyes: Err("no pictures".into()),
+            };
+            let row = |cache: &[u32]| {
+                let mut h = cache.iter().fold(7u64, |h, &k| {
+                    (h ^ u64::from(k))
+                        .wrapping_mul(0x100_0000_01b3)
+                        .rotate_left(23)
+                });
+                let mut row = vec![-9.0; tk.len()];
+                for k in (32..127).chain([end]) {
+                    h = h.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(k as u64);
+                    row[k] = (h >> 40) as f64 / (1u64 << 24) as f64 * 4.0;
+                }
+                row[end] -= 2.0;
+                row
+            };
+            let one = RefCell::new(vec![0u32; SIZE]);
+            let many = RefCell::new(vec![vec![0u32; SIZE]; rows]);
+            let mut alone = |feed: frugl_train::Feed| {
+                std::thread::sleep(Duration::from_micros(200));
+                shared[1].fetch_add(1, Ordering::SeqCst);
+                let mut cache = one.borrow_mut();
+                let n = match feed {
+                    frugl_train::Feed::Window(w, from) => {
+                        cache[from..w.len()].copy_from_slice(&w[from..]);
+                        // A prefill also writes after the tokens.
+                        let after = (w.len() + 50).min(SIZE);
+                        cache[w.len()..after].fill(0);
+                        w.len()
+                    }
+                    frugl_train::Feed::Next(k, pos) => {
+                        cache[pos] = k;
+                        pos + 1
+                    }
+                };
+                Ok(row(&cache[..n]))
+            };
+            let mut run = |feeds: Feeds| {
+                std::thread::sleep(Duration::from_micros(200));
+                let Feeds::Next(n) = feeds else {
+                    panic!("the model of one row reads the prompts");
+                };
+                // A row without a request is at its start.
+                let busy = n.iter().filter(|x| x.1 > 0).count();
+                shared[busy].fetch_add(1, Ordering::SeqCst);
+                let mut out = Vec::new();
+                for (cache, &(k, pos)) in many.borrow_mut().iter_mut().zip(n) {
+                    cache[pos] = k;
+                    out.extend(row(&cache[..=pos]));
+                }
+                Ok(out)
+            };
+            let mut copy = |r: usize, at: Range<usize>, to_row: bool| {
+                let (mut one, mut many) = (one.borrow_mut(), many.borrow_mut());
+                match to_row {
+                    true => many[r][at.clone()].copy_from_slice(&one[at]),
+                    false => one[at.clone()].copy_from_slice(&many[r][at]),
+                }
+            };
+            let widths = Widths {
+                short: Some(64),
+                chunk: 256,
+            };
+            let mut context = Context::new(SIZE, 256, tk.len(), Device::Cpu);
+            let rows = (rows > 1).then_some((
+                rows,
+                widths,
+                &mut run as &mut RowLogits,
+                Some(&mut copy as &mut CopyRow),
+            ));
+            serve(&listener, &model, &mut context, &mut alone, true, rows).unwrap();
+        });
+        addr
+    }
+
+    /// Sends the chat request `body` and gives the response, or drops the
+    /// connection `after` a time.
+    fn send(addr: std::net::SocketAddr, body: &str, after: Option<Duration>) -> String {
+        let mut c = TcpStream::connect(addr).unwrap();
+        write!(
+            c,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        match after {
+            Some(t) => std::thread::sleep(t),
+            None => {
+                c.set_read_timeout(Some(TIMEOUT)).unwrap();
+                c.read_to_string(&mut out).unwrap();
+            }
+        }
+        out
+    }
+
+    /// What does not change from one server to another in a response: all but
+    /// the ids, the times and the tokens that the cache held.
+    fn said(out: &str) -> String {
+        let mut said = String::new();
+        for part in out.split_inclusive(['"', ',', '}']) {
+            let id = part.starts_with("chatcmpl-") || part.starts_with("call_");
+            let number = part.trim_end_matches([',', '}']).trim_start_matches(':');
+            let time = said.ends_with("\"created\"") || said.ends_with("\"cached_tokens\"");
+            if !(id || time && number.parse::<u64>().is_ok()) {
+                said += part;
+            }
+        }
+        said.split("\r\n\r\n").skip(1).collect()
+    }
+
+    /// Clients that come and go at any time, with long and short prompts,
+    /// tools, schemas, stop strings, seeds, streams and hang-ups, each get
+    /// the reply that they get from a server of their own.
+    #[test]
+    fn random_clients_get_the_replies_of_a_server_of_their_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let steps: [Arc<[AtomicUsize; 5]>; 2] = Default::default();
+        let own = hashing(1, steps[0].clone());
+        let shared = hashing(4, steps[1].clone());
+        let clients: Vec<_> = (0..7)
+            .map(|c| {
+                std::thread::spawn(move || {
+                    let mut rng = Rng(c);
+                    let mut below = |n: u64| rng.next_u64() % n;
+                    let mut talk = Vec::new();
+                    for i in 0..25 {
+                        // Half of the requests go on with the conversation.
+                        if below(2) == 0 {
+                            talk.clear();
+                        }
+                        let words = ["all ", "of ", "it ", "again "];
+                        let long = if below(3) == 0 { 150 } else { 6 };
+                        let say: String = (0..1 + below(long))
+                            .map(|_| words[below(4) as usize])
+                            .collect();
+                        talk.push(format!(r#"{{"role": "user", "content": "{say}"}}"#));
+                        let most = if below(4) == 0 { 200 } else { 30 };
+                        let mut more = format!(
+                            r#""max_tokens": {}, "seed": {}, "temperature": {}"#,
+                            1 + below(most),
+                            below(1000),
+                            ["0", "0.7", "1.5"][below(3) as usize]
+                        );
+                        if below(3) == 0 {
+                            more += r#", "stop": ["e", "ab"]"#;
+                        }
+                        if below(4) == 0 {
+                            more += r#", "logprobs": true, "top_logprobs": 2"#;
+                        }
+                        more += match below(5) {
+                            0 => r#", "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}}}], "tool_choice": "required""#,
+                            1 => r#", "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": {"enum": ["yes", "no"]}}}"#,
+                            _ => "",
+                        };
+                        if below(2) == 0 {
+                            more += r#", "stream": true, "stream_options": {"include_usage": true}"#;
+                        }
+                        let body = format!(r#"{{"messages": [{}], {more}}}"#, talk.join(", "));
+                        std::thread::sleep(Duration::from_millis(below(20)));
+                        if below(6) == 0 {
+                            send(shared, &body, Some(Duration::from_millis(below(30))));
+                            continue;
+                        }
+                        let got = send(shared, &body, None);
+                        assert_eq!(said(&got), said(&send(own, &body, None)), "{c}.{i}: {body}");
+                        assert!(got.starts_with("HTTP/1.1 200 OK"), "{got}");
+                        talk.push(r#"{"role": "assistant", "content": "all of"}"#.into());
+                    }
+                })
+            })
+            .collect();
+        for c in clients {
+            c.join().unwrap();
+        }
+        let ran = steps[1].each_ref().map(|n| n.load(Ordering::SeqCst));
+        assert!(ran[1..].iter().all(|&n| n > 0), "{ran:?}");
+    }
+
+    /// A request that comes while another runs alone gets its reply before
+    /// that one ends.
+    #[test]
+    fn a_request_joins_one_that_runs_alone() {
+        let addr = hashing(2, Default::default());
+        let long = std::thread::spawn(move || {
+            // The schema makes the reply long.
+            let long = "a".repeat(1000);
+            let body = format!(
+                r#"{{"messages": [{{"role": "user", "content": "Go"}}], "response_format": {{"type": "json_schema", "json_schema": {{"name": "s", "schema": {{"const": "{long}"}}}}}}}}"#
+            );
+            assert!(send(addr, &body, None).contains(&long));
+            Instant::now()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let body = r#"{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 2}"#;
+        assert!(send(addr, body, None).contains("finish_reason"));
+        let short = Instant::now();
+        assert!(short < long.join().unwrap());
     }
 }
