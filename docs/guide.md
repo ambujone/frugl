@@ -808,6 +808,43 @@ on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7 ms
 on the CPU, against 10.1 ms with f32. These are medians of 3 runs of 40
 greedy tokens, and both give the same text.
 
+## Where the time of a step goes
+
+See which lines of your program to make faster. `--profile` prints the ten that
+take the most of a training step:
+
+```
+frugl train examples/tiny/tiny.frugl --profile
+```
+
+On a Linux server with 4 threads this comes after the run:
+
+```
+where the 0.59 ms of a training step go:
+ share   forward  backward    update  (ms)
+ 32.8%      0.09      0.11            line 29, linear: return x @ w.T + b;
+ 23.1%      0.11      0.03            line 47, attention: let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);
+  8.6%      0.05                      line 40, gelu: return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
+  7.1%      0.01      0.03            line 48, attention: return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+  6.6%      0.02      0.02            line 78, tiny: loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  4.0%                          0.02  lines 68-70, AdamW
+  3.4%      0.00      0.02            line 36, layernorm: return xc * rsqrt(var + 1e-5) * w + b;
+  2.2%                0.01            lines 29 and 40, linear and gelu
+  1.8%      0.00      0.01            line 52, forward: var x = m.wte[idx] + m.wpe[0:T];
+  1.6%      0.00      0.01            line 34, layernorm: let xc = x - mu;
+  8.8%      0.02      0.02      0.01  everything else
+  0.0%                                outside the program, 0.00 ms
+```
+
+A line has the time of its forward pass, of its backward pass and of the update
+of the params. frugl often computes several lines in one loop. Such a loop has
+one time, so its row names all of its lines. A function that comes with frugl,
+such as `attention`, counts for the line that calls it. The times are the means
+of all steps after the first. The model trains to the same bits as without
+`--profile`.
+
+`--profile` works with the C backend, which is the default.
+
 ## The tiny example
 
 `examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns
