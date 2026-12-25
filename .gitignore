@@ -11,4 +11,7 @@ __pycache__
 /examples/adapters/*.safetensors
 /examples/adapters/*.bin
 /examples/cifar/one.frugl
+/examples/nemotron/*.safetensors
+/examples/nemotron/*.json
+/examples/nemotron/*.jinja
 *.vsix

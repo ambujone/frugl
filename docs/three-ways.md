@@ -1,8 +1,9 @@
 # Three ways to pay attention, each on one page of frugl
 
 Nemotron-Labs-Cascade-3-30B-A3B remembers 32,768 tokens in 432 MiB, as
-`frugl plan` lays it out. Its program is 133 lines of text that you can read,
-change and fine-tune. See the plan without a download of its 63 GB:
+`frugl plan` lays it out. Its program is 133 lines of text that you can read
+and change. See the plan without a download of its 63 GB, in a clone of this
+repository with a frugl newer than 0.5.13:
 
 ```sh
 frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4
@@ -26,7 +27,8 @@ on models to run at home:
 | Lines of frugl | 133 | 253 | 195 |
 
 The memory is what `frugl plan` lays out for one conversation, with the cache in
-float32. The row "if all these layers had its attention" multiplies the cache
+float32. These are plans: the three large models have not run in frugl at full
+size. The row "if all these layers had its attention" multiplies the cache
 of one attention layer by the number of layers.
 
 ## Nemotron: a state in place of keys and values
@@ -42,7 +44,7 @@ frugl derives the rest from the page: the cache with its states, the gradients
 and the LoRA step.
 
 Talk to its small sister with the same design, Nemotron-3-Nano-4B. It takes a
-download of 7.9 GB and 5.07 GiB of memory in 4 bits at 32K tokens:
+download of 7.9 GB and a planned 5.07 GiB of memory in 4 bits at 32K tokens:
 
 ```sh
 curl -fL -o "examples/nemotron/#1" "https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json,chat_template.jinja}" &&
@@ -58,8 +60,8 @@ tokens. The 4B ran as one program and Cascade 3 one block after the other:
 | Cascade 3, its 52 blocks one after the other | 27.7 | 0.0004 | 120 of 120 |
 
 The programs also hold a LoRA of rank 16 on the Mamba-2 and attention layers.
-With the weights in 4 bits and one row in a batch, `frugl plan` fits its
-training step in these cards:
+With the weights in 4 bits and one row in a batch, `frugl plan` lays out a
+training step that fits these cards. No card has run one yet:
 
 | Card | Model | Tokens in a row | Planned |
 | --- | --- | --- | --- |
@@ -85,7 +87,8 @@ frugl plan qwen.frugl --sample --weights q4
 ## Muse Glimmer: a sliding window
 
 39 layers read the last 2,048 tokens and every fourth layer reads all of them.
-Both kinds share 2 key/value heads between 32 query heads.
+Both kinds share 2 key/value heads between 32 query heads. The program was
+checked up to 4,096 tokens and the second line plans it for 32K.
 
 ```sh
 frugl new meta-models/Muse-Glimmer-1.5-30B -o glimmer.frugl --batch 1 --context 4096
