@@ -6,7 +6,11 @@
 //! probability ratio of PPO is 1 and cross entropy times the advantage gives
 //! GRPO's gradient. The loss reads the advantage of each target as
 //! `batch.adv`.
+//!
+//! With an `agent` clause a reply is a whole run of an agent: every call that
+//! it made, scored once for what it printed (see [`crate::agent`]).
 
+use crate::agent::{AgentCalls, AgentRow, AgentRun};
 use crate::data::Prompts;
 use crate::probe::{LIMIT, Watch, probe};
 use crate::reward::Reward;
@@ -39,6 +43,22 @@ pub struct GrpoLog {
     pub length: f64,
 }
 
+/// A row of a batch with its advantage and how many times it counts.
+#[derive(Clone)]
+struct Weighted {
+    row: AgentRow,
+    adv: f64,
+    count: f64,
+}
+
+/// A reply to a prompt, or a run of an agent.
+struct Drawn {
+    text: String,
+    /// The tokens that the model wrote.
+    length: usize,
+    rows: Vec<AgentRow>,
+}
+
 impl Trainer {
     /// Trains with GRPO as `g` sets it: each optimizer step draws a group
     /// of replies to each of `accumulate` prompts of the first data
@@ -55,7 +75,7 @@ impl Trainer {
     ) -> Result<crate::Steps, String> {
         let prompts = self.prompts(&self.sources[0].1)?;
         let b = self.shape[0];
-        if g.group as usize != b {
+        if g.agent.is_none() && g.group as usize != b {
             return Err(format!(
                 "`sample group {}` needs batches of {} rows, but B is {b}",
                 g.group, g.group
@@ -70,7 +90,8 @@ impl Trainer {
             .map(|_| ahead.below(prompts.prompts.len()))
             .collect();
         let command = (g.reward.as_str(), self.dir.as_path());
-        let mut watch = probe(command, prompts, &picks, b, LIMIT, &mut |line: &str| {
+        let group = g.group as usize;
+        let mut watch = probe(command, prompts, &picks, group, LIMIT, &mut |line: &str| {
             let _ = tell(line);
         });
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
@@ -85,7 +106,7 @@ impl Trainer {
                 step: 0,
                 loss: f64::NAN,
                 tokens: 0,
-                val: Some(self.eval_reward(engine, &mut reward, g, e)?),
+                val: Some(self.eval_reward(engine, &mut reward, g, o, e)?),
                 sample: None,
                 grpo: None,
             });
@@ -103,7 +124,7 @@ impl Trainer {
                 g,
                 prompts,
                 &picks,
-                (o.seed, k),
+                (o, k),
             ) {
                 Ok(scored) => scored,
                 Err(e) => {
@@ -115,18 +136,21 @@ impl Trainer {
             // step as in TRL. Where few replies score, its momentum is most of
             // what a rare good one teaches.
             let start = Instant::now();
-            let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
+            let mut tokens = 0;
+            let loss = self.step_on(batches.len(), |j, micro| {
+                let batch = &batches[j - 1];
+                tokens += match batch {
+                    Inputs::Tokens(b) if self.only_counts(b, micro) => 0,
+                    _ => self.read_by(batch),
+                };
+                engine.step(k, j, micro, batch)
+            })?;
             let time = start.elapsed();
-            let read = |(j, b): (usize, &Inputs)| match b {
-                Inputs::Tokens(b) if self.only_counts(b, j + 1) => 0,
-                _ => self.read_by(b),
-            };
-            let tokens = batches.iter().enumerate().map(read).sum();
             times.push(time);
             losses.push(loss);
             let mut val = None;
             if let Some(e) = self.eval.as_ref().filter(|e| k.is_multiple_of(e.every)) {
-                match self.eval_reward(engine, &mut reward, g, e) {
+                match self.eval_reward(engine, &mut reward, g, o, e) {
                     Ok(v) => val = Some(v),
                     Err(e) => failed = Some(e),
                 }
@@ -150,8 +174,8 @@ impl Trainer {
     }
 
     /// Draws a group of replies to each prompt of `picks` for step `k` of a
-    /// run with `seed` and scores them. Returns the batch of each group and
-    /// the log of the step.
+    /// run with the options `o` and scores them. Returns the batches of the
+    /// step and its log.
     fn scored_groups(
         &self,
         engine: &mut impl Engine,
@@ -159,27 +183,26 @@ impl Trainer {
         g: &Grpo,
         prompts: &Prompts,
         picks: &[usize],
-        (seed, k): (u64, u64),
+        (o, k): (&RunOptions, u64),
     ) -> Result<(Vec<Inputs>, GrpoLog), String> {
-        let b = self.shape[0];
+        let n = g.group as usize;
         let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
-            .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(seed, k, i * b + r))))
+            .flat_map(|(i, &q)| (0..n).map(move |r| (q, draw_seed(o.seed, k, i * n + r))))
             .collect();
-        let replies = self.draw(engine, prompts, g, &draws)?;
+        let replies = self.draw(engine, prompts, g, o, &draws)?;
         let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut groups = Vec::with_capacity(picks.len());
-        for (&q, group) in picks.iter().zip(replies.chunks(b)) {
-            let rewards = self.score(reward, prompts, q, group)?;
-            let text = |r: &[u32]| match &self.tokenizer {
-                Some(tk) => tk.decode_after(&prompts.tokens[q], r),
-                None => String::new(),
-            };
-            if let Some(w) = watch.group(prompts, q, group, &rewards, text) {
+        let mut replies = replies.into_iter();
+        for &q in picks {
+            let group: Vec<Drawn> = replies.by_ref().take(n).collect();
+            let rewards = self.score(reward, prompts, q, &group)?;
+            let texts: Vec<&str> = group.iter().map(|d| d.text.as_str()).collect();
+            if let Some(w) = watch.group(prompts, q, &texts, &rewards) {
                 let _ = tell(&format!("warning: {w}"));
             }
             sum += rewards.iter().sum::<f64>();
-            length += group.iter().map(reply_len).sum::<usize>();
+            length += group.iter().map(|d| d.length).sum::<usize>();
             low = rewards.iter().copied().fold(low, f64::min);
             high = rewards.iter().copied().fold(high, f64::max);
             let adv = advantages(&rewards);
@@ -187,34 +210,79 @@ impl Trainer {
             if adv.is_none() {
                 tied.extend(rewards.first().copied());
             }
-            groups.push((&prompts.tokens[q], group, adv));
+            let teaches = adv.is_some();
+            // Without advantages every weight is 0, so the group adds
+            // nothing to the gradients.
+            let adv = adv.unwrap_or_else(|| vec![0.0; n]);
+            let rows: Vec<Weighted> = (group.into_iter().zip(adv))
+                .flat_map(|(d, adv)| d.rows.into_iter().map(move |row| (row, adv)))
+                .map(|(row, adv)| Weighted {
+                    row,
+                    adv,
+                    count: 1.0,
+                })
+                .collect();
+            groups.push((teaches, rows));
         }
-        // A tied group adds 0 to the sum of the gradients. The graph that only
-        // counts its targets reads whole rows. The last batch updates the
-        // params and is never only counted, so the groups that teach come last.
-        let counts = self.counts_ties();
-        if counts {
-            groups.sort_by_key(|(_, _, adv)| adv.is_some());
-        }
-        let batches = (groups.iter().enumerate())
-            .map(|(i, (prompt, group, adv))| {
-                let longest = group.iter().map(reply_len).max().unwrap_or(0);
-                let end = prompt.len() + longest - 1;
-                let t = match counts && adv.is_none() && i + 1 < groups.len() {
-                    true => self.shape[1],
-                    false => self.padded(end),
-                };
-                Inputs::Tokens(group_batch(t, prompt, group, adv.as_deref()))
-            })
-            .collect();
-        let n = replies.len() as f64;
+        let batches = match g.agent {
+            None => self.batches_of_groups(groups),
+            Some(_) => self.batches_of_runs(groups.into_iter().flat_map(|g| g.1)),
+        };
+        let n = (picks.len() * n) as f64;
         let grpo = GrpoLog {
             reward: sum / n,
             tied,
             range: (low, high),
             length: length as f64 / n,
         };
-        Ok((batches, grpo))
+        Ok((batches.into_iter().map(Inputs::Tokens).collect(), grpo))
+    }
+
+    /// The batch of each group of replies, with whether the group teaches.
+    fn batches_of_groups(&self, mut groups: Vec<(bool, Vec<Weighted>)>) -> Vec<Batch> {
+        // A tied group adds 0 to the sum of the gradients. The graph that only
+        // counts its targets reads whole rows. The last batch updates the
+        // params and is never only counted, so the groups that teach come last.
+        let counts = self.counts_ties();
+        if counts {
+            groups.sort_by_key(|(teaches, _)| *teaches);
+        }
+        (groups.iter().enumerate())
+            .map(|(i, (teaches, rows))| {
+                let longest = rows.iter().map(|w| w.row.tokens.len()).max();
+                let t = match counts && !teaches && i + 1 < groups.len() {
+                    true => self.shape[1],
+                    false => self.padded(longest.unwrap_or(1) - 1),
+                };
+                batch_of(self.shape[0], t, rows)
+            })
+            .collect()
+    }
+
+    /// The batches of the rows of an agent's runs, each with its advantage:
+    /// as many as hold them and at least the two of the smallest step that
+    /// accumulates. A model that is sure writes the same calls in many runs
+    /// of a group. Those are one row that counts as often, with the sum of
+    /// their advantages, which gives the same gradient.
+    fn batches_of_runs(&self, rows: impl Iterator<Item = Weighted>) -> Vec<Batch> {
+        let [b, t] = self.shape;
+        let mut all: Vec<Weighted> = Vec::new();
+        for new in rows {
+            match all.iter_mut().find(|w| w.row == new.row) {
+                Some(w) => (w.adv, w.count) = (w.adv + new.adv, w.count + new.count),
+                None => all.push(new),
+            }
+        }
+        // The loss of a batch without a row divides 0 by 0. A row in both
+        // batches counts twice in the sum and in what divides it.
+        if let [one] = &all[..] {
+            all.push(one.clone());
+        }
+        let n = all.len().div_ceil(b).max(2);
+        let at = |i: usize| i * all.len() / n;
+        (0..n)
+            .map(|i| batch_of(b, t, &all[at(i)..at(i + 1)]))
+            .collect()
     }
 
     /// Whether a group that ties has a loss of 0 and no gradient: each term
@@ -272,8 +340,12 @@ impl Trainer {
         engine: &mut impl Engine,
         prompts: &Prompts,
         g: &Grpo,
+        o: &RunOptions,
         draws: &[(usize, u64)],
-    ) -> Result<Vec<Sampled>, String> {
+    ) -> Result<Vec<Drawn>, String> {
+        if let Some(command) = &g.agent {
+            return self.run_agents(engine, prompts, g, (o, command), draws);
+        }
         let s: Vec<TokenSampling> = (draws.iter())
             .map(|&(q, seed)| TokenSampling {
                 prompt: prompts.tokens[q].clone(),
@@ -288,7 +360,58 @@ impl Trainer {
             out.extend(group);
             Ok(())
         })?;
-        Ok(out)
+        let tk = (self.tokenizer.as_ref()).ok_or("GRPO needs a tokenizer to read the replies")?;
+        Ok((out.iter().zip(&s))
+            .map(|(r, s)| Drawn {
+                text: tk.decode_after(&s.prompt, &r.tokens),
+                length: reply_len(r),
+                rows: vec![row_of(&s.prompt, r)],
+            })
+            .collect())
+    }
+
+    /// Runs the agent `command` on prompt `q` for each `(q, seed)` of
+    /// `draws`, with the params as they are.
+    fn run_agents(
+        &self,
+        engine: &mut impl Engine,
+        prompts: &Prompts,
+        g: &Grpo,
+        (o, command): (&RunOptions, &str),
+        draws: &[(usize, u64)],
+    ) -> Result<Vec<Drawn>, String> {
+        let agents = (o.agents).ok_or("`agent` needs `frugl train`, which answers the agent")?;
+        let mut runs = Vec::with_capacity(draws.len());
+        for &(q, seed) in draws {
+            let p = &prompts.prompts[q];
+            let [message] = &p.messages[..] else {
+                return Err(format!(
+                    "{}:{}: an agent writes its own messages, so give it one `prompt`",
+                    prompts.file, p.line
+                ));
+            };
+            runs.push((message.content.as_str(), seed));
+        }
+        let mut done: Vec<AgentRun> = Vec::new();
+        engine.with_rows(&mut |rows, logits| {
+            let calls = AgentCalls {
+                command,
+                dir: &self.dir,
+                runs: &runs,
+                tokens: g.tokens as usize,
+                temperature: g.temperature,
+                rows,
+            };
+            done = agents.0(&calls, logits)?;
+            Ok(())
+        })?;
+        Ok((done.into_iter())
+            .map(|r| Drawn {
+                length: r.written(),
+                text: r.output,
+                rows: r.rows,
+            })
+            .collect())
     }
 
     /// The rewards of the replies `group` to prompt `q`.
@@ -297,14 +420,9 @@ impl Trainer {
         reward: &mut Reward,
         prompts: &Prompts,
         q: usize,
-        group: &[Sampled],
+        group: &[Drawn],
     ) -> Result<Vec<f64>, String> {
-        let tk = (self.tokenizer.as_ref()).ok_or("GRPO needs a tokenizer to read the replies")?;
-        let prompt = &prompts.tokens[q];
-        let texts: Vec<String> = (group.iter())
-            .map(|s| tk.decode_after(prompt, &s.tokens))
-            .collect();
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let texts: Vec<&str> = group.iter().map(|d| d.text.as_str()).collect();
         let p = &prompts.prompts[q];
         let scores = reward
             .score(&p.task, &texts)
@@ -320,17 +438,18 @@ impl Trainer {
         engine: &mut impl Engine,
         reward: &mut Reward,
         g: &Grpo,
+        o: &RunOptions,
         e: &Eval,
     ) -> Result<f64, String> {
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let prompts = self.prompts(source)?;
-        let b = self.shape[0];
+        let b = g.group as usize;
         let n = (e.batches as usize).min(prompts.prompts.len());
         let picks: Vec<usize> = (0..n).map(|i| i * prompts.prompts.len() / n).collect();
         let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
             .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(0, 0, i * b + r))))
             .collect();
-        let replies = self.draw(engine, prompts, g, &draws)?;
+        let replies = self.draw(engine, prompts, g, o, &draws)?;
         let mut sum = 0.0;
         for (&q, group) in picks.iter().zip(replies.chunks(b)) {
             sum += self.score(reward, prompts, q, group)?.iter().sum::<f64>();
@@ -352,31 +471,31 @@ pub(crate) fn reply_budget(tokens: u64, prompt: usize, t: usize) -> usize {
     (tokens as usize).min(t + 1 - prompt)
 }
 
-/// The batch of `group`, the replies to `prompt`: each row holds the
-/// prompt, the reply and its stop token, padded to `t`. A target
-/// in the reply counts in `batch.mask` and is weighted by the reply's
-/// advantage in `batch.adv`. Without advantages every weight is 0, so
-/// the group adds nothing to the gradients.
-fn group_batch(t: usize, prompt: &[u32], group: &[Sampled], adv: Option<&[f64]>) -> Batch {
-    let n = group.len() * t;
+/// The prompt, the reply `s` to it and its stop token.
+fn row_of(prompt: &[u32], s: &Sampled) -> AgentRow {
+    let stop = match s.stop {
+        Stop::Token(id) => Some(id),
+        Stop::Length => None,
+    };
+    let reply: Vec<u32> = s.tokens.iter().chain(&stop).copied().collect();
+    AgentRow::new(prompt, &reply)
+}
+
+/// The batch of at most `b` rows of `t` tokens, each with its advantage and
+/// padded to `t`. A target that the model wrote counts in `batch.mask` and
+/// is weighted by the advantage in `batch.adv`.
+fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
+    let n = b * t;
     let (mut idx, mut tgt) = (vec![0.0; n], vec![0.0; n]);
     let (mut mask, mut weights) = (vec![0.0; n], vec![0.0; n]);
-    for (r, s) in group.iter().enumerate() {
-        let stop = match s.stop {
-            Stop::Token(id) => Some(id),
-            Stop::Length => None,
-        };
-        let row: Vec<u32> = (prompt.iter().chain(&s.tokens).chain(&stop))
-            .copied()
-            .collect();
-        let a = adv.map_or(0.0, |a| a[r]);
-        for i in 0..row.len().saturating_sub(1).min(t) {
+    for (r, Weighted { row, adv, count }) in rows.iter().enumerate() {
+        for i in 0..row.tokens.len().saturating_sub(1).min(t) {
             let at = r * t + i;
-            idx[at] = row[i] as f64;
-            tgt[at] = row[i + 1] as f64;
-            if i + 1 >= prompt.len() {
-                mask[at] = 1.0;
-                weights[at] = a;
+            idx[at] = row.tokens[i] as f64;
+            tgt[at] = row.tokens[i + 1] as f64;
+            if row.wrote[i + 1] {
+                mask[at] = *count;
+                weights[at] = *adv;
             }
         }
     }
@@ -425,9 +544,12 @@ mod tools;
 
 #[cfg(test)]
 mod tests {
-    use super::{advantages, finetuned, group_batch, reply_budget};
+    use super::{Weighted, advantages, batch_of, finetuned, reply_budget, row_of};
     use crate::json::Json;
-    use crate::{Batch, Lora, NewOptions, RunOptions, Sampled, Stop, Trainer, Tune, hf_program};
+    use crate::{
+        AgentRow, Batch, Engine, Inputs, Interp, Lora, NewOptions, RunOptions, Sampled, Stop,
+        Trainer, Tune, hf_program,
+    };
 
     #[test]
     fn advantages_are_standard_scores_and_ties_teach_nothing() {
@@ -452,7 +574,15 @@ mod tests {
             stop,
         };
         for reply in [long(Stop::Length), long(Stop::Token(0))] {
-            let b = group_batch(t, &prompt, std::slice::from_ref(&reply), Some(&[2.0]));
+            let b = batch_of(
+                1,
+                t,
+                &[Weighted {
+                    row: row_of(&prompt, &reply),
+                    adv: 2.0,
+                    count: 1.0,
+                }],
+            );
             let ends = match reply.stop {
                 Stop::Token(id) => Some(id),
                 Stop::Length => None,
@@ -657,6 +787,93 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The calls of an agent's runs fill any number of batches, and a call that
+    /// two runs made is one row. Neither changes what the step learns.
+    #[test]
+    fn the_batches_of_runs_give_the_step_of_all_their_rows() {
+        let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let program = |batch: usize| {
+            let o = NewOptions {
+                batch,
+                context: 16,
+                file: "agent.frugl".into(),
+                sharded: false,
+                lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+                tune: Tune::Grpo,
+            };
+            let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+            // The rows are given, so the files do not matter.
+            let drawn = |l: &&str| !l.contains("  reward ") && !l.contains("  sample ");
+            let src: String = (src.lines().filter(drawn))
+                .map(|l| l.replace(".jsonl", ".bin") + "\n")
+                .collect();
+            let src = src.replace("accumulate 4;", "accumulate 2;");
+            frugl_front::compile(&src).unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("frugl-grpo-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["train.bin", "val.bin"] {
+            crate::write_tokens(&dir.join(file), &[1; 64], 64).unwrap();
+        }
+        let row = |prompt: &[u32], reply: &[u32], adv| Weighted {
+            row: AgentRow::new(prompt, reply),
+            adv,
+            count: 1.0,
+        };
+        let rows = [
+            row(&[5, 9], &[20, 21, 1], 1.0),
+            row(&[5, 9, 20, 7], &[22, 1], 1.0),
+            row(&[5, 9], &[20, 21, 1], 0.5),
+            row(&[5, 9], &[23, 1], -1.5),
+            row(&[7, 8, 9], &[30, 31, 32, 1], -0.7),
+            row(&[7, 8, 9], &[33, 1], 0.7),
+        ];
+        // The number of batches of `b` rows, the loss and the optimizer state
+        // after a step on them.
+        let step = |b: usize, merged: bool| {
+            let m = program(b);
+            let t = Trainer::new(&m, &dir, None).unwrap();
+            let o = RunOptions {
+                from: Some(finetuned::start(&m)),
+                ..RunOptions::new(1, 0)
+            };
+            let mut env = t.start_env::<f64>(o).unwrap();
+            t.set_values(&mut env, 0).unwrap();
+            let batches: Vec<Batch> = match merged {
+                true => t.batches_of_runs(rows.iter().cloned()),
+                false => rows.chunks(b).map(|r| batch_of(b, 16, r)).collect(),
+            };
+            let n = batches.len();
+            let batches: Vec<Inputs> = batches.into_iter().map(Inputs::Tokens).collect();
+            let mut engine = Interp {
+                t: &t,
+                env: &mut env,
+                seed: 0,
+            };
+            let run = |j: usize, micro| engine.step(1, j, micro, &batches[j - 1]);
+            let loss = t.step_on(n, run).unwrap();
+            // The optimizer state after one step is the gradient and its square.
+            let states = env.states.iter().flat_map(|s| s.data.clone());
+            (n, loss, states.collect::<Vec<f64>>())
+        };
+        let (n, loss, states) = step(3, false);
+        assert_eq!(n, 2);
+        let most = states.iter().fold(0.0, |m: f64, s| m.max(s.abs()));
+        assert!(most > 0.0);
+        for (b, merged, batches) in [(1, false, 6), (2, false, 3), (1, true, 5), (4, true, 2)] {
+            let (n, other, moved) = step(b, merged);
+            assert_eq!(n, batches);
+            assert!((loss - other).abs() < 1e-7, "{loss} {other}");
+            let off = (states.iter().zip(&moved)).map(|(a, b)| (a - b).abs());
+            let off = off.fold(0.0, f64::max);
+            assert!(
+                off < 1e-6 * most,
+                "{b} rows, merged {merged}: {off} of {most}"
+            );
+        }
+    }
+
     /// 50 steps on one fixed group of replies and on two of different
     /// lengths end at the weights of TRL's GRPOTrainer.
     /// `tests/grpo_reference.py` writes them. TRL divides by
@@ -736,7 +953,14 @@ mod tests {
                         let std = (squares / 3.0).sqrt();
                         adv = rewards.map(|r| (r - mean) / (std + 1e-4)).to_vec();
                     }
-                    let b = group_batch(16, prompt, replies, Some(&adv));
+                    let rows: Vec<Weighted> = (replies.iter().zip(adv))
+                        .map(|(r, adv)| Weighted {
+                            row: row_of(prompt, r),
+                            adv,
+                            count: 1.0,
+                        })
+                        .collect();
+                    let b = batch_of(4, 16, &rows);
                     idx.extend(b.idx);
                     tgt.extend(b.tgt);
                     mask.extend(b.mask.unwrap());

@@ -596,11 +596,11 @@ impl<'a> Native<'a> {
         let wire = self.step.wire.clone().expect("a split is connected");
         let (step, tokens) = (&mut self.step, &mut self.tokens);
         wire.run(
-            move || run_step(t, step, &mut [], tokens, seed, k, j, j, inputs),
+            move || run_step(t, step, &mut [], tokens, seed, k, j, j as f64, inputs),
             move || {
                 select(other.gpu)?;
                 let (step, tokens) = (&mut other.step, &mut other.tokens);
-                run_step(t, step, &mut [], tokens, seed, k, j, j, inputs)
+                run_step(t, step, &mut [], tokens, seed, k, j, j as f64, inputs)
             },
         )
     }

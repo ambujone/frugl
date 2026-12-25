@@ -40,8 +40,8 @@ use crate::sample::{
 };
 use crate::save::{all_finite, trained};
 use crate::{
-    Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, Predict, Rng, RowLogits, Run,
-    RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
+    Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng, RowLogits,
+    Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{
@@ -884,14 +884,15 @@ impl Trainer {
             rows,
             !self.no_text,
         )?;
-        // They fit in the memory that the run takes without them.
+        // They fit in the memory that the run takes without them. The rows of
+        // an agent wait for its next request, so all of them keep their caches.
         let mut live = match &rows {
-            Some((kv, [_, wide])) => {
+            Some((kv, [_, wide])) if !self.runs_agent() => {
                 let room = rows_end(&step_plan.layout).max(rows_end(&wide.1.layout));
                 let rows = kv.step.inputs[0].ty.shape[0];
                 self.live_programs(wide, rows, room, device.target())?
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         // Weights that wait in host memory lie after what any model has on
         // the GPU, at one place for all.
@@ -1928,18 +1929,25 @@ impl Compiled {
         if t.one_row() {
             return self.on_one(t, arena, |logits, _| t.decode_in_turn(s, logits, each));
         }
+        self.with_rows(arena, &mut |(rows, _), logits| {
+            t.decode_rows(s, rows, logits, each)
+        })
+    }
+
+    /// Runs `f` with the models on rows in `arena`, which holds the params.
+    fn with_rows(&self, arena: &Rc<Arena>, f: &mut OnRows) -> Result<(), String> {
         let Some((kv, [pre, next])) = &self.rows else {
             return Err("internal error: the step was built without models on rows".into());
         };
         let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
-        let rows = kv.step.inputs[0].ty.shape[0];
-        let mut models = RowModels::new(&self.lib, self.device, kv, &models, arena)?;
+        let mut on = RowModels::new(&self.lib, self.device, kv, &models, arena)?;
         for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&self.live) {
             let m = Model::new(&self.lib, self.device, name, p, arena, TOKENS)?;
             let logits = m.logits()?;
-            models.live.push((*n, m, logits));
+            on.live.push((*n, m, logits));
         }
-        t.decode_rows(s, rows, &mut |feeds| models.logits(feeds), each)
+        let at_once = (on.rows(), on.widths());
+        f(at_once, &mut |feeds| on.logits(feeds))
     }
 
     /// Generates text with the models of [`Kv`], or with the forward model
@@ -4139,7 +4147,7 @@ fn run_step<'m, 'a>(
     seed: u64,
     k: u64,
     j: usize,
-    micro: usize,
+    micro: f64,
     inputs: &Inputs,
 ) -> Result<f64, String> {
     let grams = t.input_grams(inputs)?;
@@ -4487,7 +4495,7 @@ impl Native<'_> {
                             let (step, short) = (&mut o.step, &mut o.short);
                             let tokens = &mut o.tokens;
                             let start = Instant::now();
-                            let loss = run_step(t, step, short, tokens, seed, k, j(i + 1), 1, b)
+                            let loss = run_step(t, step, short, tokens, seed, k, j(i + 1), 1.0, b)
                                 .map_err(|e| on_device(i + 1, e))?;
                             let ran = start.elapsed();
                             let sums = o.step.read(at);
@@ -4496,7 +4504,7 @@ impl Native<'_> {
                     })
                     .collect();
                 let start = Instant::now();
-                let own = run_step(t, step, short, tokens, seed, k, j(0), 1, first);
+                let own = run_step(t, step, short, tokens, seed, k, j(0), 1.0, first);
                 let ran = start.elapsed();
                 let new = step.read(at);
                 let own = own.map(|loss| (loss, new, [ran, start.elapsed() - ran]));
@@ -4663,7 +4671,7 @@ impl Native<'_> {
             // Batch j(i) runs on device i, and an error of a device without
             // a batch is the update's.
             let j = |i: usize| if i < round.len() { r * n + i + 1 } else { 0 };
-            let micro = |i: usize| if i == 0 && r > 0 { 2 } else { 1 };
+            let micro = |i: usize| if i == 0 && r > 0 { 2.0 } else { 1.0 };
             let mine = own.arm(step, id, round.len()).map_err(|e| (0, e))?;
             let arm = |o: &Replica| {
                 let sharing = o.sharing.ok_or("internal error: no exchange")?;
@@ -4684,8 +4692,9 @@ impl Native<'_> {
                             let ran = select(o.gpu).and_then(|()| {
                                 let (step, short) = (&mut o.step, &mut o.short);
                                 let tokens = &mut o.tokens;
-                                (batch
-                                    .map(|b| run_step(t, step, short, tokens, seed, k, j(d), 1, b)))
+                                (batch.map(|b| {
+                                    run_step(t, step, short, tokens, seed, k, j(d), 1.0, b)
+                                }))
                                 .transpose()
                             });
                             let done = Instant::now();
@@ -4793,7 +4802,7 @@ impl Engine for Native<'_> {
         }
     }
 
-    fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
+    fn step(&mut self, k: u64, j: usize, micro: f64, inputs: &Inputs) -> Result<f64, String> {
         let (t, seed) = (self.t, self.seed);
         if self.c.second.is_some() {
             return self.step_split(k, j, inputs);
@@ -4809,7 +4818,7 @@ impl Engine for Native<'_> {
                 models.for_each(|m| m.clock.iter_mut().for_each(|(c, _)| c.clear()));
             }
         }
-        run_step(t, step, short, &mut self.tokens, seed, k, j, j, inputs)
+        run_step(t, step, short, &mut self.tokens, seed, k, j, micro, inputs)
     }
 
     fn devices(&self) -> usize {
@@ -4828,7 +4837,7 @@ impl Engine for Native<'_> {
         let alone = match self.rounds {
             3 => {
                 let start = Instant::now();
-                self.step(k, 1, &batches[0]).map_err(|e| (1, e))?;
+                self.step(k, 1, 1.0, &batches[0]).map_err(|e| (1, e))?;
                 Some(start.elapsed())
             }
             _ => None,
@@ -4866,6 +4875,10 @@ impl Engine for Native<'_> {
 
     fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String> {
         self.c.sample_rows(self.t, s, &self.arena, each)
+    }
+
+    fn with_rows(&mut self, f: &mut OnRows) -> Result<(), String> {
+        self.c.with_rows(&self.arena, f)
     }
 }
 
