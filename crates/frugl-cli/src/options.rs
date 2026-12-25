@@ -25,6 +25,8 @@ pub struct Common<'a> {
     /// `--weights`, how the params that a model only reads are stored:
     /// those of sampling, and the frozen params of training.
     weights: Option<frugl_train::Weights>,
+    /// `--profile`, whether a training step times its kernels.
+    pub profile: bool,
     /// The LoRA of the adapter that [`Common::adapt`] took.
     pub lora: Option<&'a frugl_train::Lora>,
 }
@@ -57,6 +59,7 @@ impl<'a> Common<'a> {
             temperature: 0.8,
             weights: None,
             lora: None,
+            profile: false,
         }
     }
 
@@ -297,7 +300,7 @@ impl<'a> Common<'a> {
             portable_gemm: self.portable,
             gpu_gemm: self.gemm.unwrap_or_default(),
             cache: frugl_train::default_cache(),
-            profile: false,
+            profile: self.profile,
         }
     }
 
