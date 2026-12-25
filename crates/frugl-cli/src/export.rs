@@ -193,9 +193,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         println!("wrote {}", out.display());
         if let Some((path, text)) = modelfile {
-            frugl_train::write_file(path, |f| {
-                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(path, &e))
-            })?;
+            write_whole(path, text.as_bytes())?;
             println!("wrote {}", path.display());
             if ollama {
                 println!(
@@ -390,6 +388,14 @@ fn source_model(path: &str, m: &Module, merge: bool) -> Option<PathBuf> {
         .then(|| dir_of(&from).to_path_buf())
 }
 
+/// Writes `bytes` to `path`. The file that is there stays until the new one is
+/// whole, and it can be a link to the one with these bytes.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    frugl_train::write_file(path, |f| {
+        std::io::Write::write_all(f, bytes).map_err(|e| file_error(path, &e))
+    })
+}
+
 /// The files of a Hugging Face model's directory besides its weights,
 /// which transformers, Ollama and `frugl chat` read with them.
 pub const MODEL_META: [&str; 6] = [
@@ -439,18 +445,17 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         if from.is_file() && to.is_symlink() {
             std::fs::remove_file(&to).map_err(|e| file_error(&to, &e))?;
         }
-        if let ("config.json", Some(text)) = (f, &text) {
-            // A new file, since this one may be a second name of the model's.
-            frugl_train::write_file(&to, |f| {
-                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(&to, &e))
-            })?;
+        let bytes = if let ("config.json", Some(text)) = (f, &text) {
+            text.clone().into_bytes()
         } else if from.is_file() {
-            // A copy of a file to a second name of itself would empty it.
-            if !same_file(&from, &to) {
-                std::fs::copy(&from, &to).map_err(|e| file_error(&to, &e))?;
-            }
             copied.push(f);
-        }
+            std::fs::read(&from).map_err(|e| file_error(&from, &e))?
+        } else {
+            continue;
+        };
+        // A new file, since the old one may be a second name of one that
+        // another model has.
+        write_whole(&to, &bytes)?;
     }
     Ok((copied, text.is_some()))
 }
@@ -488,6 +493,25 @@ mod tests {
         assert_eq!(copied, Ok((vec!["chat_template.jinja"], false)));
         let text = std::fs::read_to_string(dst.join("chat_template.jinja")).unwrap();
         assert_eq!(text, "{{ messages }}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder that `cp -al` made of a model shares its files. An export
+    /// there writes new ones.
+    #[test]
+    fn an_export_leaves_the_files_of_another_model() {
+        let dir = std::env::temp_dir().join(format!("frugl-names-{}", std::process::id()));
+        let [src, dst, other] = ["src", "dst", "other"].map(|d| dir.join(d));
+        for d in [&src, &dst, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let file = |d: &Path| d.join("tokenizer.json");
+        std::fs::write(file(&src), "new").unwrap();
+        std::fs::write(file(&other), "old").unwrap();
+        std::fs::hard_link(file(&other), file(&dst)).unwrap();
+        copy_model_files(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(file(&dst)).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(file(&other)).unwrap(), "old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
