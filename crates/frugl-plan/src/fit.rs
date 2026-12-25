@@ -227,7 +227,9 @@ impl Fit {
     /// This plan with the frozen weights `names` in host memory.
     fn waiting(mut self, names: &[String]) -> Result<Fit, FitError> {
         let before = self.total_bytes();
-        self.plan = wait(&mut self.program, names, self.target)?;
+        self.plan = after(&mut self.program, self.target, |p| {
+            host::wait_on_host(p, names)
+        })?;
         let saved = before.saturating_sub(self.total_bytes());
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
@@ -390,7 +392,13 @@ impl fmt::Display for FitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FitError::Schedule(m) => f.write_str(m),
-            FitError::Internal(m) => write!(f, "internal error: bad memory plan: {m}"),
+            FitError::Internal(m) => write!(
+                f,
+                "internal error: bad memory plan: {m}\n\
+                 This is a mistake in frugl and it stopped before the step ran. Please report it \
+                 with the program at https://github.com/ambujone/frugl/issues. Another `--budget`, \
+                 or none, can give a plan that passes the check"
+            ),
             FitError::TooBig { budget, best, more } => {
                 let total = best.total_bytes();
                 writeln!(
@@ -1325,9 +1333,20 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
 /// parts ([`split`]) if the program then takes no more memory. Nothing checks
 /// the parts against the whole.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
+    prepare_by(g, target, gather, update_in_place)
+}
+
+/// [`prepare`] with the two passes that it runs, so that a test can give it
+/// wrong ones.
+fn prepare_by(
+    g: &Graph,
+    target: Target,
+    gather: impl Fn(&mut KernelProgram) -> bool,
+    in_place: impl Fn(&mut KernelProgram) -> InPlace,
+) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let planned = |p: &KernelProgram| {
         let mut p = p.clone();
-        let in_place = update_in_place(&mut p);
+        let in_place = in_place(&mut p);
         let plan = plan_for(&p, target);
         (p, in_place, plan)
     };
@@ -1362,16 +1381,19 @@ pub fn prepare_waiting(
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (mut program, in_place, mut plan) = prepare(g, target)?;
     if !names.is_empty() {
-        plan = wait(&mut program, names, target)?;
+        plan = after(&mut program, target, |p| host::wait_on_host(p, names))?;
     }
     Ok((program, in_place, plan))
 }
 
-/// Lets the params `names` of `p` wait in host memory and gives the new plan,
-/// checked.
-fn wait(p: &mut KernelProgram, names: &[String], target: Target) -> Result<Plan, FitError> {
+/// Runs `pass` on `p` and gives the new plan, checked.
+fn after(
+    p: &mut KernelProgram,
+    target: Target,
+    pass: impl FnOnce(&mut KernelProgram),
+) -> Result<Plan, FitError> {
     let before = p.clone();
-    host::wait_on_host(p, names);
+    pass(p);
     let plan = plan_for(p, target);
     check(p, &plan, &before)?;
     Ok(plan)
@@ -1382,4 +1404,43 @@ fn wait(p: &mut KernelProgram, names: &[String], target: Target) -> Result<Plan,
 fn check(p: &KernelProgram, plan: &Plan, from: &KernelProgram) -> Result<(), FitError> {
     let checked = verify(p, &plan.layout).and_then(|()| verify_order(p, from));
     checked.map_err(|e| FitError::Internal(e.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frugl_ir::text;
+
+    /// Reads `%b` before the second product is added to it. No kernel then
+    /// reads memory that was not written.
+    fn wrong(p: &mut KernelProgram) {
+        let last = p.kernels.len() - 1;
+        p.kernels.swap(last - 1, last);
+    }
+
+    /// Each place that runs a pass checks the order of what comes out.
+    #[test]
+    fn a_pass_that_breaks_the_order_is_an_error() {
+        let src = "input x: f32[8,8]\n%x = input(x) : f32[8,8]\n%a = matmul(%x, %x) : f32[8,8]\n\
+                   %b = matmul_add(%x, %x, %a) : f32[8,8]\n%c = exp(%b) : f32[8,8]\n\
+                   output c = %c\n";
+        let g = text::parse(src).unwrap();
+        let refused = |r: Result<(), FitError>| {
+            let e = r.expect_err("a wrong order was accepted").to_string();
+            assert!(e.contains("reads other values than in the schedule"), "{e}");
+            assert!(e.contains("/issues"), "{e}");
+        };
+        let gathered = |p: &mut KernelProgram| {
+            wrong(p);
+            true
+        };
+        refused(prepare_by(&g, Target::Cuda, gathered, update_in_place).map(|_| ()));
+        let in_place = |p: &mut KernelProgram| {
+            wrong(p);
+            update_in_place(p)
+        };
+        refused(prepare_by(&g, Target::Cpu, gather, in_place).map(|_| ()));
+        let (mut p, ..) = prepare(&g, Target::Cuda).unwrap();
+        refused(after(&mut p, Target::Cuda, wrong).map(|_| ()));
+    }
 }
