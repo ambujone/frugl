@@ -2,7 +2,7 @@
 //! worth a file.
 
 use crate::checkpoint::is_model;
-use crate::{Base, Engine, Learned, RunOptions, Trainer, followed, io_message, temporary};
+use crate::{Base, Engine, Learned, RunOptions, Trainer, followed, io_message};
 use frugl_interp::{Env, Float};
 use frugl_ir::{DType, Graph, Leaf, Persistent};
 use std::fs::File;
@@ -131,14 +131,13 @@ pub fn check_save(path: &Path) -> Result<(), String> {
     }
     // The model goes to a new file first, next to the one that a link names.
     let file = followed(path).map_err(io)?;
-    let tmp = temporary(&file);
+    // Not the name of half a model, which a run that begins at the same time
+    // would remove.
+    let mut tmp = file.clone().into_os_string();
+    tmp.push(format!(".try-{}", std::process::id()));
     (file.parent().map_or(Ok(()), std::fs::create_dir_all))
         .and_then(|()| File::create(&tmp))
-        .and_then(|_| match std::fs::remove_file(&tmp) {
-            // A run that began at the same time takes it for half a model.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            done => done,
-        })
+        .and_then(|_| std::fs::remove_file(&tmp))
         .map_err(|e| {
             format!(
                 "cannot write to the folder of --save {shown}: {}. Name a file in another folder",
@@ -210,23 +209,28 @@ impl Trainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temporary;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Another run that begins at the same time removes what it takes for half
-    /// a model.
+    /// a model. It must not find the file of the check, since Windows does not
+    /// let go of a file that two remove.
     #[test]
     fn a_folder_can_be_checked_by_two_runs_at_once() {
         let dir = std::env::temp_dir().join(format!("frugl-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (save, done) = (dir.join("a.ck"), AtomicBool::new(false));
         let all = std::thread::scope(|s| {
-            s.spawn(|| {
+            let other = s.spawn(|| {
+                let mut found = 0;
                 while !done.load(Ordering::Relaxed) {
-                    let _ = std::fs::remove_file(temporary(&save));
+                    found += u32::from(std::fs::remove_file(temporary(&save)).is_ok());
                 }
+                found
             });
             let all: Result<Vec<()>, String> = (0..2000).map(|_| check_save(&save)).collect();
             done.store(true, Ordering::Relaxed);
+            assert_eq!(other.join().unwrap(), 0);
             all
         });
         assert!(all.is_ok(), "{all:?}");
