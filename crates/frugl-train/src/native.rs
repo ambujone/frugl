@@ -510,6 +510,8 @@ pub struct Sampler {
     pub arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
+    /// The GEMM of the models that run on the CPU.
+    pub gemm: GemmLib,
     /// Where the kernels run.
     pub device: Device,
     /// Whether sampling with the KV cache queues the step of the next
@@ -1129,7 +1131,7 @@ impl Trainer {
         let row_models = (beside.iter())
             .flat_map(|(_, models, layouts)| ROWS.iter().zip(models).zip(layouts))
             .map(|((&n, p), l)| (n, p, l));
-        let (lib, cached, _) = load(
+        let (lib, cached, gemm) = load(
             opts,
             device,
             false,
@@ -1172,6 +1174,7 @@ impl Trainer {
             beside: beside.map(|(kv, models, _)| (kv, models)),
             arena_bytes,
             cached,
+            gemm,
             device,
             overlap,
             lib,

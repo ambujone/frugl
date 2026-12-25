@@ -192,6 +192,7 @@ fn with_rows<R>(
         let opts = o.c_options();
         let sampler =
             t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
+        o.say_no_blas(sampler.device, &sampler.gemm);
         f(Rows::Compiled(&sampler, params))
     } else {
         f(Rows::Interp(&interp_env(o, t, params, weights)?))

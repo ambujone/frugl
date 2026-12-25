@@ -925,16 +925,11 @@ fn train_with(
                 step_name(c.device),
                 start.elapsed().as_secs_f64(),
             );
-            let cpu_gemm = c.device != Device::Cuda;
-            if cpu_gemm && c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos")
-            {
-                let asked = std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
-                if asked.is_empty() || asked == "auto" {
-                    say!(
-                        "no OpenBLAS found, so large models train slower. Install it to \
-                         speed them up (libopenblas-dev on Debian and Ubuntu)"
-                    );
-                }
+            if o.misses_blas(c.device, &c.gemm) {
+                say!(
+                    "no OpenBLAS found, so large models train slower. Install it to speed them \
+                     up (libopenblas-dev on Debian and Ubuntu)"
+                );
             }
             Some(c)
         }
