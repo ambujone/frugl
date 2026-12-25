@@ -252,6 +252,9 @@ recomputed in the backward pass: cheap ops in layers 0-7
   552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
+The last lines give the time of the whole run on this computer with this plan
+and without the budget. The [guide](guide.md#commands) shows them.
+
 If no plan fits, `plan` fails with the smallest plan it found, what that
 plan recomputes and what is live at its peak. This search has to rule out
 every plan. After 2 seconds, frugl says on stderr that it is still

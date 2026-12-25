@@ -727,6 +727,29 @@ recomputed in the backward pass: cheap ops in layers 0-7
 If evaluation, the text at the end or the replies of GRPO take more memory
 than the step, `plan` also prints what the whole run takes.
 
+The last line says how long the run takes and how much memory it needs, before
+you start it. It looks like this:
+
+```
+3 h 10 min and 7.20 GiB on this computer: 5000 steps of 2.19 s, 7 min 30 s evaluating
+```
+
+With a budget that changes the step, a second line gives the time and the memory
+without it, so you can choose between a run that is faster and one that leaves
+room for your other programs. Try another `--budget` and compare:
+
+```
+frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.6GiB
+```
+
+frugl knows every kernel of the step before it runs. It times each different
+one on your computer for a moment, keeps the times in its cache folder and adds
+them up with evaluation, a sample, saving and compiling. The next plan reads
+the times that are there and answers at once. On ten example programs that it
+was not built with, half of the plans were within 10% of the real time on a
+Linux machine with 4 cores. Put `tokenizer.json` next to a program that trains
+on conversations and the plan counts their real lengths.
+
 If no plan fits, `plan` fails with an itemised report. That search has to
 rule out every plan. If it is still running after 2 seconds, frugl says
 so on stderr. [memory-planning.md](memory-planning.md) shows the
