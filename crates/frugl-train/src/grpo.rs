@@ -416,7 +416,8 @@ mod tests {
     }
 
     /// In a deep model the KV cache of one reply takes more memory than the
-    /// smallest step. The smallest budget that a refusal names has room for it.
+    /// smallest step, and so does writing text. The smallest budget that a
+    /// refusal names has room for both.
     #[test]
     fn the_smallest_budget_of_a_run_holds_the_cache_of_a_reply() {
         let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
@@ -441,7 +442,7 @@ mod tests {
             let named = named.unwrap().split(['(', ' ']).nth(3).unwrap();
             let named: u64 = named.parse().unwrap();
             let fit = t.fit_for(Some(named), target).unwrap();
-            let run = t.plan_run(&fit, Some(1), false).unwrap();
+            let run = t.plan_run(&fit, Some(1), true).unwrap();
             assert!(run.rows_bytes > run.step_bytes, "{run:?}");
             assert_eq!(run.total_bytes(), named);
         }
