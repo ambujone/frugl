@@ -270,7 +270,13 @@ impl Trainer {
                 let t = self.shape[1];
                 let mut rng = Rng(before.rng.0);
                 let starts: Vec<usize> = (0..=r).map(|_| rng.below(all.len() - t)).collect();
-                format!("the tokens {} to {} of `{name}`", starts[r], starts[r] + t)
+                let (from, to) = (starts[r], starts[r] + t);
+                let text = (self.vocab.as_ref())
+                    .map(|v| v.decode(&(from..to).map(|i| all.get(i)).collect::<Vec<_>>()));
+                match text {
+                    Some(text) => format!("the tokens {from} to {to} of `{name}`, {text:?}"),
+                    None => format!("the tokens {from} to {to} of `{name}`"),
+                }
             }
             _ => return None,
         };
