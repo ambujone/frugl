@@ -972,6 +972,54 @@ fn an_update_that_loads_the_old_value_too_late_is_refused() {
     assert!(e.0.contains("k0 `softmax"), "{e}");
 }
 
+/// Two stores of a kernel that had a buffer each must not both go to the
+/// state: the later pass overwrites elements that it still has to load, or
+/// that an earlier pass of a later iteration stores again.
+#[test]
+fn two_stores_in_one_state_are_refused() {
+    let src = "input x: f32[4,4]\nstate s: f32[4,4] = zeros\n%x = input(x) : f32[4,4]\n\
+               %y = softmax(%x) : f32[4,4]\nupdate s = %y\n";
+    let mut from = schedule(&text::parse(src).unwrap()).unwrap();
+    let s = from.persistent[0];
+    let t = BufferId(from.buffers.len() as u32);
+    let y = from.kernels[0].writes()[0];
+    from.buffers.push(from.buffer(y).clone());
+    let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+        panic!("a softmax is a loop")
+    };
+    // The exps have a buffer of their own and the result is stored in
+    // reverse order.
+    l.passes[1].stores[0].access.buf = t;
+    let last = &mut l.passes[2];
+    let store = &mut last.stores[0].access;
+    store.offset += 15;
+    store.strides.iter_mut().for_each(|s| *s = -*s);
+    for (_, inst) in &mut last.insts {
+        if let Inst::Load(a) = inst {
+            a.buf = t;
+        }
+    }
+    for loads in [true, false] {
+        if !loads {
+            let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+                unreachable!()
+            };
+            for (_, inst) in &mut l.passes[2].insts {
+                if let Inst::Load(_) = inst {
+                    *inst = Inst::Const(1.0);
+                }
+            }
+        }
+        let mut p = from.clone();
+        p.kernels[0].rename(y, s);
+        p.kernels.truncate(1);
+        verify_order(&p, &from).unwrap();
+        p.kernels[0].rename(t, s);
+        let e = verify_order(&p, &from).unwrap_err();
+        assert!(e.0.contains("k0 `softmax"), "loads: {loads}, {e}");
+    }
+}
+
 /// Kernels that share nothing may run in any order.
 #[test]
 fn an_order_with_the_same_values_is_taken() {
