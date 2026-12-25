@@ -193,8 +193,14 @@ fn a_wrong_compiler_stops_the_run() {
     // A detached run gives the error before it says that it trains.
     let save = dir.join("tiny.ck");
     let (ran, stdout, stderr) = run(&["--detach", "--save", save.to_str().unwrap()]);
-    assert!(!ran && !stdout.contains("training runs"), "{stdout}{stderr}");
-    assert!(stderr.contains("frugl compiled this program wrong"), "{stderr}");
+    assert!(
+        !ran && !stdout.contains("training runs"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains("frugl compiled this program wrong"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2268,8 +2274,8 @@ fn two_gpus_train_or_the_run_says_why_not() {
         assert!(two, "{text}");
         assert!(
             text.contains(
-                "16 of 16 gradients, the updates and the plan, but not the CUDA kernels and what \
-                 the GPUs send each other\n"
+                "16 of 16 gradients, the updates of one GPU and the plan, but not the CUDA \
+                 kernels and how the GPUs add up their gradients\n"
             ),
             "{text}"
         );

@@ -1129,7 +1129,8 @@ fn what_ran(o: &Common, devices: usize) -> &'static str {
             ", the plan and its C code at -O0 with the portable GEMM, but not the Metal kernels"
         }
         _ if devices > 1 => {
-            " and the plan, but not the CUDA kernels and what the GPUs send each other"
+            " of one GPU and the plan, but not the CUDA kernels and how the GPUs add up their \
+             gradients"
         }
         _ => " and the plan, but not the CUDA kernels",
     }
