@@ -1063,7 +1063,7 @@ train small {
         note.is_some_and(|l| l.contains(", so the run writes none.")),
         "{err}"
     );
-    let plan = frugl(&["plan", path, "--budget", "20MiB"]);
+    let plan = frugl(&["plan", path, "--no-time", "--budget", "20MiB"]);
     let plan = String::from_utf8(plan.stdout).unwrap();
     assert!(plan.contains(note.unwrap()), "{plan}");
     let asked = [&train[..], &["--sample", "1"]].concat();
@@ -1098,7 +1098,7 @@ fn budget_takes_si_and_binary_units() {
         ("1.5GB", "budget 1.40 GiB: fits"),
         ("64MiB", "budget 64.00 MiB: fits"),
     ] {
-        let out = frugl(&["plan", tiny, "--budget", budget]);
+        let out = frugl(&["plan", tiny, "--no-time", "--budget", budget]);
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains(want), "{budget}: {stdout}");
@@ -3590,6 +3590,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
         let plan = [
             "plan",
             &path(prog),
+            "--no-time",
             "--budget",
             "none",
             "--weights",
@@ -4297,7 +4298,7 @@ fn new_adds_lora_to_a_mixture_of_experts() {
     let src = std::fs::read_to_string(&out).unwrap().replace("\n// ", " ");
     assert!(src.contains("Rank-4 LoRA on q, k, v and o adds"), "{src}");
     assert!(src.contains("x = x + experts(m, l, h);"), "{src}");
-    let run = frugl(&["plan", &out]);
+    let run = frugl(&["plan", &out, "--no-time"]);
     assert!(run.status.success(), "{run:?}");
     let plan = String::from_utf8(run.stdout).unwrap();
     assert!(plan.contains("training step with AdamW"), "{plan}");
@@ -4556,7 +4557,7 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     assert!(src.contains("\n  store     q4 for frozen;"), "{src}");
     assert!(src.contains("frozen params in 4 bits (QLoRA)\n"), "{src}");
     let persistent = |args: &[&str]| -> u64 {
-        let run = frugl(&[&["plan", &out][..], args].concat());
+        let run = frugl(&[&["plan", &out, "--no-time"][..], args].concat());
         assert!(run.status.success(), "{run:?}");
         let text = String::from_utf8(run.stdout).unwrap();
         let line = text.lines().find(|l| l.starts_with("persistent")).unwrap();
@@ -5028,7 +5029,7 @@ fn train_with_a_reward_runs_grpo() {
     std::fs::write(path("many.frugl"), many).unwrap();
     let many = path("many.frugl");
     let plan = |budget: &str| {
-        let out = frugl(&["plan", &many, "--budget", budget]);
+        let out = frugl(&["plan", &many, "--no-time", "--budget", budget]);
         String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
     };
     let smallest = plan("1KiB");
