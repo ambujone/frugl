@@ -41,8 +41,10 @@ skill."
 file. These lines are from [a whole GPT](examples/tiny/tiny.frugl):
 
 ```rust
-fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
-  return x @ w.T + b;
+fn attention(qkv: f32[B, T, 3*C]) -> f32[B, T, C] {
+  // q, k and v are the three parts of qkv
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);
+  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
 }
 
 train tiny {
