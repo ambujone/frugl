@@ -3625,18 +3625,26 @@ writes the params back under the names that they have in PyTorch, after `model.`
 
 ### A model of your own from PyTorch
 
-Export it with the batch that you want to train with. This needs PyTorch 2.9 or newer:
+Export it with a batch and a context that are no size of the model, such as 97 and
+127. This needs PyTorch 2.9 or newer:
 
 ```python
 import torch
 
-tokens = torch.zeros(4, 128, dtype=torch.long)
+tokens = torch.zeros(97, 127, dtype=torch.long)
 exported = torch.export.export(model.eval(), (tokens,))
 torch.export.save(exported, "model.pt2")
 ```
 
 ```
 frugl new model.pt2 -o mine.frugl
+```
+
+The program starts with `const B = 97;  const T = 127;`. Set `B` to the batch that you
+want to train with and `T` to your context, up to the one that you exported. Set the
+steps and the learning rate in the `train` block. Then plan and train:
+
+```
 frugl plan mine.frugl --budget 4GiB
 ```
 
