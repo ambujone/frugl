@@ -36,9 +36,8 @@ impl std::error::Error for VerifyError {}
 ///   it stores there.
 /// - only copies to the GPU read the host arena, each within its param.
 ///
-/// It takes the program as it is. An update that
-/// [`update_in_place`](crate::update_in_place) wrote over a param that a later
-/// kernel still reads looks like any other write here.
+/// It takes the kernels of the program and their order as they are.
+/// [`verify_order`](crate::verify_order) checks those.
 ///
 /// Returns the first problem found.
 pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
