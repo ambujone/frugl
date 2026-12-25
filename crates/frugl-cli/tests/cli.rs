@@ -3058,6 +3058,14 @@ fn devices_need_the_cuda_backend() {
             "--devices needs --backend cuda".into(),
         ),
         (
+            &[tiny, "--profile", "--devices", "2"],
+            "--profile times a step on the CPU, leave out --devices".into(),
+        ),
+        (
+            &[tiny, "--profile", "--backend", "cuda", "--devices", "2"],
+            "--profile times a step on the CPU, leave out --devices".into(),
+        ),
+        (
             &[tiny, "--backend", "cuda", "--devices", "0"],
             "--devices needs at least 1".into(),
         ),
