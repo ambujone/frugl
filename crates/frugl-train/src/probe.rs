@@ -709,13 +709,19 @@ fn asks_other(a: &Prompt, b: &Prompt) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, REPLIES, Watch, probe};
+    use super::{GROUPS, Watch};
+    #[cfg(unix)]
+    use super::{REPLIES, probe};
     use crate::chat::parse_prompts;
     use crate::data::Prompts;
+    #[cfg(unix)]
     use crate::json::Json;
+    #[cfg(unix)]
     use crate::reward::Reward;
     use crate::{Sampled, Stop};
+    #[cfg(unix)]
     use std::path::Path;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     fn prompts(lines: &str) -> Prompts {
@@ -724,6 +730,7 @@ mod tests {
     }
 
     /// What the check of `command` in `dir` tells, without its first line.
+    #[cfg(unix)]
     fn told(command: &str, dir: &Path, data: &str, b: usize, limit: u64) -> Vec<String> {
         let data = prompts(data);
         let picks: Vec<usize> = (0..data.prompts.len()).collect();
@@ -740,6 +747,7 @@ mod tests {
     }
 
     /// Whether there is a `python3`, which `FRUGL_REQUIRE_TOOLS=1` requires.
+    #[cfg(unix)]
     fn python() -> bool {
         let there = std::process::Command::new("python3").arg("-V").output();
         let required = std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
