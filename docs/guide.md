@@ -3015,11 +3015,11 @@ frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --rows 8
 
 A request that comes while others run joins them between two of their tokens
 and leaves as soon as its reply ends. On the CPU it also joins a request that
-runs alone, and with `--portable-gemm` each reply has the same tokens as when
-its request is the only one. The other replies wait while the model
-reads a long new prompt. All rows share the weights and each has
-a KV cache of its own. The server prints how much memory the rows take when
-it starts. It runs as many as fit in the limit above. A request that comes
+runs alone. With `--portable-gemm` and a `seed` each reply has the same tokens
+as when its request is the only one. The other replies wait while the model
+reads a new prompt and go on before it reads the next one. All rows share the
+weights and each has a KV cache of its own. The server prints how much memory
+the rows take when it starts. It runs as many as fit in the limit above. A request that comes
 when no other runs has the whole model for itself, as with `--rows 1`.
 
 `response_format` makes the reply JSON of your schema, with any model:
