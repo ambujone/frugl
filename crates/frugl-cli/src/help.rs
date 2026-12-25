@@ -112,8 +112,9 @@ usage:
                                kept back from its training and count the
                                right answers, next to those of the model
                                before training and of always giving the
-                               most common answer. For labels also next to
-                               those of counting words. Exits with 0 when
+                               most common answer. For labels and answers that
+                               come again also next to those of counting
+                               words. Exits with 0 when
                                it has counted, also if the count is bad
   frugl score MODEL --choices FILE.jsonl [options]
                                score multiple-choice questions as

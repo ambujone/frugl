@@ -2,7 +2,7 @@
 //! have to beat, where the model is wrong and a verdict in plain words.
 
 use crate::first_lines;
-use crate::right::{are_labels, fields, is_short, meaning, most_common, value};
+use crate::right::{are_labels, come_again, fields, is_short, meaning, most_common, value};
 use frugl_train::json::{Json, quote};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -42,7 +42,8 @@ pub struct Row {
     /// it was not asked.
     pub given: Option<String>,
     pub untrained: Option<String>,
-    /// The label that counting words gives it, if the answers are labels.
+    /// The answer that counting words gives it, if the answers are a few that
+    /// come again.
     pub words: Option<String>,
     /// Whether the training file has the same question.
     pub in_training: bool,
@@ -101,6 +102,12 @@ pub struct Report<'a> {
 /// Whether the right answers are labels, by those of the training file too.
 pub fn labels(train: &[&str], rights: &[&str]) -> bool {
     !rights.iter().all(|r| fields(r).is_some()) && are_labels(&[train, rights].concat())
+}
+
+/// Whether the right answers are a few that come again, short or not. Then
+/// counting words can pick one of them.
+pub fn few(train: &[&str], rights: &[&str]) -> bool {
+    !rights.iter().all(|r| fields(r).is_some()) && come_again(&[train, rights].concat())
 }
 
 /// Something that the model has to beat.
@@ -265,7 +272,9 @@ impl Report<'_> {
         let objects = rights.iter().all(|r| fields(r).is_some());
         let labels = labels(self.train, &rights);
         let sentences = rights.iter().filter(|r| is_sentence(r)).count();
-        let sentences = !objects && !labels && sentences * 2 > rights.len();
+        // A few fixed answers are right or wrong, however long they are.
+        let few = few(self.train, &rights);
+        let sentences = !objects && !few && sentences * 2 > rights.len();
 
         self.write_skipped(s)?;
         let n = all.len();
@@ -569,13 +578,24 @@ impl Report<'_> {
                 lead >= need
             })
         };
-        let write_words = |s: &mut String| match by_words(rows) {
-            Some(w) if count(&w) >= right && beats_one_answer(&w) => writeln!(
-                s,
-                "Counting words, a plain method without a model, does as well on these \
-                 questions. This job may not need a model."
-            ),
-            _ => Ok(()),
+        let write_words = |s: &mut String| {
+            let Some(w) = by_words(rows).filter(|w| beats_one_answer(w)) else {
+                return Ok(());
+            };
+            match lead(&model, &w) {
+                (more, _) if more <= 0 => writeln!(
+                    s,
+                    "Counting words, a plain method without a model, does as well on these \
+                     questions. This job may not need a model."
+                ),
+                (more, need) if more < need => writeln!(
+                    s,
+                    "Only {more} more right than counting words, a plain method without a model. \
+                     That can be luck: on these questions it takes a lead of {need} or more. This \
+                     job may not need a model."
+                ),
+                _ => Ok(()),
+            }
         };
         let learned = right > 0 && leads.iter().all(|l| l.1 >= l.2);
         if learned {
@@ -881,6 +901,28 @@ mod tests {
         assert!(text.contains(shown), "{text}");
     }
 
+    /// The replies that a shop gives again and again are right or wrong.
+    #[test]
+    fn fixed_answers_may_be_sentences() {
+        let reply = "Open the settings and choose a new password there.";
+        let mut rows: Vec<Row> = (1..=8).map(|i| row(i, reply, reply, "")).collect();
+        rows[7].given = Some("Ask us.".into());
+        for r in &mut rows {
+            r.words = Some(meaning(reply));
+        }
+        let text = report(&rows, &[reply, "Ask us."]).text();
+        assert!(
+            text.contains("counting words: 8 of 8, your model: 7 of 8"),
+            "{text}"
+        );
+        assert!(text.contains("  given:    Ask us.\n"), "{text}");
+        assert!(!text.contains("read what it said"), "{text}");
+        assert_eq!(text.matches("  question: ").count(), 1, "{text}");
+        let different: Vec<String> = (0..8).map(|i| format!("{reply} {i}")).collect();
+        let different: Vec<&str> = different.iter().map(|s| s.as_str()).collect();
+        assert!(few(&[], &[reply; 4]) && !few(&[], &different));
+    }
+
     /// Counting words has the first `words` of 40 right and the model 39.
     #[test]
     fn the_gain_over_counting_words_is_in_points() {
@@ -904,6 +946,14 @@ mod tests {
             assert_eq!(text.contains(as_well), words >= 39, "{text}");
             assert_eq!(text.replace(&line, "").replace(as_well, ""), plain);
         }
+        // A lead of one is no reason for a model either.
+        let near = text(38);
+        assert!(
+            near.contains("Only 1 more right than counting words"),
+            "{near}"
+        );
+        assert!(near.ends_with("This job may not need a model.\n"), "{near}");
+        assert!(!text(20).contains("may not need"));
         // It also says so of a model that did not learn.
         let mut rows = sorted(4);
         for r in &mut rows {

@@ -23,10 +23,16 @@ pub fn is_short(answer: &str) -> bool {
 /// Whether `answers` are a few short ones that come again and again, such
 /// as the kinds of a request. Then an answer is right or wrong.
 pub fn are_labels(answers: &[&str]) -> bool {
+    come_again(answers) && answers.iter().all(|a| is_short(a))
+}
+
+/// Whether `answers` are a few of any length that come again and again, such
+/// as the replies that a shop gives to its customers.
+pub fn come_again(answers: &[&str]) -> bool {
     let mut kinds: Vec<String> = answers.iter().map(|a| plain(a)).collect();
     kinds.sort();
     kinds.dedup();
-    kinds.len() * 4 <= answers.len() && answers.iter().all(|a| is_short(a))
+    kinds.len() * 4 <= answers.len()
 }
 
 /// An answer without what does not make it wrong: capitals, the spaces
@@ -132,6 +138,7 @@ mod tests {
         assert!(!are_labels(&["a", "b", "c", "d", "a", "b"]));
         let long = "x".repeat(LABEL + 1);
         assert!(!are_labels(&[long.as_str(); 20]));
+        assert!(come_again(&[long.as_str(); 20]));
         assert!(!are_labels(&["two\nlines"; 20]));
     }
 
