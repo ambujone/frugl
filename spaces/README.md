@@ -25,7 +25,7 @@ the trained model:
 
 1. Get the model: `hf download ambuj1/medical-paper-sorter-0.6b-frugl --local-dir sorter`
 2. Write its program: `frugl new sorter/config.json --chat -o sorter/q4.frugl`
-3. Put these two lines under the line `model` of `sorter/q4.frugl`:
+3. Put these two lines in `sorter/q4.frugl`, under the line `model     Qwen3 from "model.safetensors";`:
 
    ```
      freeze    *_w, wte;
