@@ -522,7 +522,18 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
         [m, v] if m == SHORT[0] || m == LONG[0] => {
             return Err(format!("unknown token file version {v}"));
         }
-        [m, _] => return Err(format!("not an llm.c token file (magic {m})")),
+        // nanoGPT writes its tokens without a header.
+        [m, _] => {
+            return Err(format!(
+                "not an llm.c token file (magic {m}). If it holds uint16 tokens and no header, as \
+                 nanoGPT writes them, this adds the header:\n  python3 -c \"import struct; d = \
+                 open('{}', 'rb').read(); open('tokens.bin', 'wb').write(struct.pack('<256i', \
+                 {}, {}, len(d) // 2, *[0] * 253) + d)\"",
+                path.display(),
+                SHORT[0],
+                SHORT[1]
+            ));
+        }
     };
     let n = word(2) as usize;
     let body = len - HEADER as u64;
