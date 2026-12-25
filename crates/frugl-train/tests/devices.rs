@@ -263,6 +263,92 @@ fn a_run_on_two_devices_takes_what_its_plan_says() {
     }
 }
 
+/// Attention with four wide heads over 1,500 tokens, and Muon on a large
+/// matrix that takes most of the memory of the step.
+const WIDE_HEADS: &str = r#"
+const V = 32;  const C = 64;  const NH = 4;  const HS = 512;
+const B = 1;   const T = 1500;
+model M {
+  param e: f32[V, C]        = normal(0.02);
+  param q: f32[2, NH*HS, C] = normal(0.02);
+  param k: f32[2, NH*HS, C] = normal(0.02);
+  param v: f32[2, NH*HS, C] = normal(0.02);
+  param u: f32[2, C, NH*HS] = normal(0.02);
+  param z: f32[8192, 64]    = normal(0.02);
+}
+fn heads(x: f32[B, T, C], w: f32[NH*HS, C]) -> f32[B, NH, T, HS] {
+  return (x @ w.T).reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.e[idx];
+  for l in 0..2 {
+    let q = heads(x, m.q[l]);
+    let k = heads(x, m.k[l]);
+    let v = heads(x, m.v[l]);
+    let y = softmax(causal_mask(q @ k.T), -1) @ v;
+    x = x + tanh(y.permute(0, 2, 1, 3).reshape(B, T, NH*HS) @ m.u[l].T);
+  }
+  return (x + mean(m.z)) @ m.e.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+optimizer Muon(lr: f32) {
+  step[M, N](p: f32[M, N], g, t) {
+    let x = g / (sqrt(sum(g * g)) + 1e-7);
+    p = p - lr * (1.5 * x - 0.5 * (x @ x.T) @ x);
+  }
+}
+train t {
+  model      M;
+  data       train = tokens("../tiny/rhymes.txt", B, T);
+  loss       mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer  SGD(lr = 0.1) with Muon(lr = 0.1) for z;
+  accumulate 2;
+  steps      1;
+  allow      store f16 for activations;
+}
+"#;
+
+/// The plan of a run counts what the matmuls of the part that runs for a
+/// batch take outside the arena. Here the whole step runs its attention in
+/// parts of two heads. The part for a batch runs all four at once and so
+/// widens twice as many stored f16 values: 16 MiB, where the budget counted 8
+/// before.
+#[test]
+fn the_budget_counts_the_matmuls_of_a_batch() {
+    use frugl_codegen_cuda::{Widen, wide_bytes};
+    use frugl_sched::Target::Cuda;
+    let m = frugl_front::compile(WIDE_HEADS)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "wide.frugl", WIDE_HEADS)));
+    let new = || {
+        let mut t = Trainer::for_plan(&m, Weights::F32).unwrap();
+        t.write_no_text();
+        on(t, 2)
+    };
+    let total = |budget| match new().fit_for(budget, Cuda) {
+        Ok(fit) => fit.total_bytes(),
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        Err(e) => panic!("{e}"),
+    };
+    let (least, most) = (total(Some(1)), total(None));
+    let mut more = 0;
+    for i in [0, 1, 4, 8, 16] {
+        let budget = least + (most - least) * i / 16;
+        let mut t = new();
+        let fit = t.fit_for(Some(budget), Cuda).unwrap();
+        let run = t.plan_run(&fit, None, false).unwrap();
+        // As `Trainer::build_native` makes it.
+        let batch = frugl_autodiff::sums_of_batch(&fit.graph).unwrap();
+        let batch = frugl_plan::rewrite(&batch, &[], Cuda);
+        let (batch, ..) = frugl_plan::prepare(&batch, Cuda).unwrap();
+        let [step, batch] = [&fit.program, &batch].map(|p| wide_bytes(p, Widen::F16Step));
+        println!("{budget}: the step takes {step} outside, a batch {batch}");
+        assert!(run.outside >= step.max(batch), "{budget}: {}", run.outside);
+        assert!(run.total_bytes() <= budget, "{budget}");
+        more += usize::from(batch > step);
+    }
+    assert!(more > 0, "no batch takes more than the step");
+}
+
 /// The CUDA step trains on 2 devices as on one, also with dropout, a loss
 /// weighed by its targets and LoRA, on two GPUs with `FRUGL_CUDA_NVCC=1`.
 #[test]
