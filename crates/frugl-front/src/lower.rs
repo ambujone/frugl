@@ -148,7 +148,7 @@ type R<T> = Result<T, Diagnostic>;
 const MAX_DEPTH: usize = 40_000;
 
 pub(crate) struct Lowerer<'a> {
-    cx: &'a Ctx<'a>,
+    pub cx: &'a Ctx<'a>,
     pub g: Graph,
     locals: Vec<Local>,
     /// Functions being inlined, innermost last, to reject recursion.

@@ -845,6 +845,12 @@ fn an_optimizer_of_pytorch_says_what_to_write() {
             msg,
         );
     }
+    let src = train(&format!("{LOSS}\n  optimizer AdamW(lr = t);"));
+    says(
+        &format!("const t = 1e-3;\n{src}"),
+        (12, 24),
+        "`t` is the step number here and not the constant, give the constant another name",
+    );
     compile(&train(&format!(
         "{LOSS}\n  optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);"
     )))
@@ -868,6 +874,8 @@ fn an_optimizer_with_names_of_its_own_compiles() {
         "lr = 0.1, betas = (1.0 - 0.1)",
         "lr = 0.1, betas = (1.0 - 0.1) * 0.5",
         "betas = (0.9), lr = (0.1)",
+        // The first one counts.
+        "lr = 0.1, betas = 0.9, lr = t",
     ] {
         let src = own("lr: f32, betas: f32", call);
         if let Err(e) = compile(&src) {
