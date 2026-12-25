@@ -668,12 +668,54 @@ impl<'a> Parser<'a> {
                     let msg = format!("there is one `{b}` too many, remove this one");
                     Err(Diagnostic::new(self.span(), msg))
                 }
+                // `10,000`, as people write it.
+                Tok::Punct(",") if self.thousands().is_some() => {
+                    let (span, plain) = self.thousands().unwrap();
+                    let msg = format!("a number has no commas, write `{plain}`");
+                    Err(Diagnostic::new(span, msg))
+                }
+                // `10K`, as people write it.
+                Tok::Ident(k)
+                    if matches!(k.as_str(), "k" | "K" | "m" | "M" | "g" | "G")
+                        && matches!(self.toks[self.pos - 1].tok, Tok::Int(_)) =>
+                {
+                    let zeros = match k.as_str() {
+                        "k" | "K" => "000",
+                        "m" | "M" => "000000",
+                        _ => "000000000",
+                    };
+                    let msg = format!("write `{}{zeros}`", self.text(self.last()));
+                    Err(Diagnostic::new(self.last().to(self.span()), msg))
+                }
                 _ if self.value_follows() => self.missing("`;` or an operator"),
                 _ => self.missing("`;`"),
             }
         } else {
             self.error(&format!("`{p}`"))
         }
+    }
+
+    /// The number that goes on after the `,` which comes next, such as
+    /// `10,000` with the way to write it.
+    fn thousands(&self) -> Option<(Span, String)> {
+        let mut k = self.pos.checked_sub(1)?;
+        let mut span = self.toks[k].span;
+        let mut plain = self.text(span).to_string();
+        let whole = |t: &Token| matches!(t.tok, Tok::Int(_));
+        if !whole(&self.toks[k]) || plain.len() > 3 {
+            return None;
+        }
+        while let [comma, n, ..] = &self.toks[k + 1..]
+            && comma.tok == Tok::Punct(",")
+            && whole(n)
+            && n.span.hi - n.span.lo == 3
+            && (comma.span.lo, n.span.lo) == (span.hi, comma.span.hi)
+        {
+            plain.push_str(self.text(n.span));
+            span = span.to(n.span);
+            k += 2;
+        }
+        (k >= self.pos).then_some((span, plain))
     }
 
     fn is_kw(&self, kw: &str) -> bool {
@@ -2232,7 +2274,21 @@ impl<'a> Parser<'a> {
                      `t` of `step(p, g, t)` in an optimizer",
                 ));
             }
-            _ => return self.error("an expression"),
+            _ => {
+                // `0.1%`, as people write it.
+                if self.pos > 1
+                    && self.toks[self.pos - 1].tok == Tok::Punct("%")
+                    && let n = &self.toks[self.pos - 2]
+                    && matches!(n.tok, Tok::Int(_) | Tok::Float(_))
+                {
+                    let msg = format!(
+                        "`%` is the rest of a division, write `{} / 100.0` for a percentage",
+                        self.text(n.span)
+                    );
+                    return Err(Diagnostic::new(n.span.to(self.last()), msg));
+                }
+                return self.error("an expression");
+            }
         };
         self.bump();
         Ok(Expr { kind, span })

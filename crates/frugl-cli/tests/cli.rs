@@ -1150,7 +1150,11 @@ fn budget_takes_bytes_without_a_unit() {
         ("-5", expected),
         ("0", "the budget must be positive"),
         ("1.5", "a size needs a unit, such as 1.5GiB"),
-        ("12xyz", "invalid number `12xyz`"),
+        (
+            "12xyz",
+            "invalid number `12xyz`, a size is in B, KB, MB, GB, KiB, MiB or GiB and a product \
+             needs its `*`",
+        ),
         ("99999999999999999999", "the number of bytes is too large"),
     ] {
         let out = frugl(&["plan", tiny, "--budget", budget]);

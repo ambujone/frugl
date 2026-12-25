@@ -89,15 +89,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
             Tok::Punct(p)
         } else {
             let ch = src[i..].chars().next().unwrap();
-            let hint = match ch {
-                '^' => ", write `x ** 2` for a power",
-                '!' => ", write `not` before a condition, as in `not l == 0`",
-                '\'' => ", a string has double quotes",
-                _ => "",
-            };
             return Err(Diagnostic::new(
                 Span::new(i, i + ch.len_utf8()),
-                format!("unexpected character `{ch}`{hint}"),
+                format!("unexpected character {}", unexpected(ch)),
             ));
         };
         toks.push(Token {
@@ -157,10 +151,11 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
         let end = *i + word.len();
         return Err(Diagnostic::new(
             Span::new(start, end),
-            match word {
-                "f" => format!("invalid number `{0}f`, write `{0}`", &src[start..*i]),
-                _ => format!("invalid number `{}`", &src[start..end]),
-            },
+            format!(
+                "invalid number `{}`, {}",
+                &src[start..end],
+                number_hint(&src[start..*i], word, float)
+            ),
         ));
     }
     let text = &src[start..*i];
@@ -172,6 +167,76 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
             .map(Tok::Int)
             .map_err(|_| Diagnostic::new(span, format!("integer `{text}` is too large")))
     }
+}
+
+/// What to write for a number `digits` with the letters `word` right after
+/// it, as other languages allow.
+fn number_hint(digits: &str, word: &str, float: bool) -> String {
+    let radix = match word.get(..1) {
+        Some("x" | "X") => 16,
+        Some("o" | "O") => 8,
+        Some("b" | "B") => 2,
+        _ => 0,
+    };
+    if digits == "0"
+        && radix > 0
+        && let Ok(n) = i64::from_str_radix(&word[1..], radix)
+    {
+        return format!("write `{n}`");
+    }
+    let joined = word.replace('_', "");
+    if word.starts_with('_') && joined.bytes().all(|b| b.is_ascii_digit()) && !joined.is_empty() {
+        return format!("write `{digits}{joined}`");
+    }
+    match word {
+        "f" | "F" | "f32" | "f64" if !float => format!("write `{digits}.0`"),
+        "f" | "F" | "f32" | "f64" | "L" | "u" | "i32" | "i64" => format!("write `{digits}`"),
+        // The number is a size with a wrong unit as often as a product.
+        _ if word.len() > 1 => {
+            "a size is in B, KB, MB, GB, KiB, MiB or GiB and a product needs its `*`".into()
+        }
+        _ => format!("a product needs its `*`, as in `{digits} * x`"),
+    }
+}
+
+/// The character `ch` that is no part of the language, with what to write.
+/// A text that was copied from a page or a paper has signs that look like
+/// those of the keyboard.
+fn unexpected(ch: char) -> String {
+    let hint = match ch {
+        '^' => "write `x ** 2` for a power",
+        '!' => "write `not` before a condition, as in `not l == 0`",
+        '~' => "write `not` before a condition and swap `a` and `b` in `where(c, a, b)`",
+        '?' => "write `where(c, a, b)` to pick a value",
+        '\'' | '`' => "a string has double quotes",
+        '\\' => "a line goes on without it, up to its `;`",
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => "write the `-` of the keyboard",
+        '×' | '·' | '⋅' | '∗' => "write `*`",
+        '÷' => "write `/`",
+        '“' | '”' | '„' => "write the `\"` of the keyboard",
+        '‘' | '’' => "a string has double quotes, write `\"`",
+        '…' => "write `..`",
+        '≤' => "write `<=`",
+        '≥' => "write `>=`",
+        '≠' => "write `!=`",
+        '→' => "write `->`",
+        '²' => "write `** 2`",
+        'π' => "write `pi`",
+        c if c.is_whitespace() || c.is_control() || ('\u{200b}'..='\u{200f}').contains(&c) => {
+            return format!(
+                "U+{:04X}, which looks like a space or like nothing, write a space",
+                ch as u32
+            );
+        }
+        // The wide forms of East Asian keyboards.
+        '\u{ff01}'..='\u{ff5e}' => {
+            let plain = char::from_u32(ch as u32 - 0xfee0).unwrap();
+            return format!("`{ch}`, write `{plain}`");
+        }
+        c if c.is_alphanumeric() => "a name has only the letters a to z, digits and `_`",
+        _ => return format!("`{ch}`"),
+    };
+    format!("`{ch}`, {hint}")
 }
 
 fn string(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
