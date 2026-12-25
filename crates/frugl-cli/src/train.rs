@@ -318,6 +318,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let ends = starts.iter().skip(1).copied().chain([args.len()]);
     let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
     let report = Report {
+        path,
         src,
         warmup,
         log,
@@ -393,17 +394,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             say!("{note}");
         }
         status::checked(done, done + steps);
-        let on = train_with(
-            &t,
-            &engine,
-            built,
-            run_options,
-            from,
-            resume,
-            &report,
-            &s,
-            save,
-        )?;
+        // A run whose loss breaks runs again from where it started.
+        let start = || -> Result<Start, String> {
+            let from = file.map(|f| t.open_from(&program_dir(path).join(f)));
+            let resume = o.load.map(|p| t.open_checkpoint(p));
+            Ok((from.transpose()?, resume.transpose()?))
+        };
+        let begin = (from, resume);
+        let on = train_with(&t, &engine, built, run_options, begin, &start, &report, &s, save)?;
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         status::done(Some(&again));
@@ -628,7 +626,8 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
 
 /// What a run reports besides the losses it prints.
 struct Report<'a> {
-    /// The program, for the table of `--profile`.
+    /// The program and its text.
+    path: &'a str,
     src: &'a str,
     /// The steps before those whose time it prints on its own.
     warmup: u64,
@@ -828,9 +827,9 @@ fn train_with(
     engine: &Engine<'_>,
     built: Option<Built<'_>>,
     mut o: frugl_train::RunOptions,
-    from: Option<frugl_train::Params>,
-    resume: Option<frugl_train::Resume>,
-    report: &Report<'_>,
+    (from, resume): Start,
+    start: &dyn Fn() -> Result<Start, String>,
+    report: &Report,
     s: &frugl_train::Sampling,
     save: Option<Save>,
 ) -> Result<Option<String>, String> {
@@ -1059,6 +1058,9 @@ fn train_with(
     let vals = RefCell::new(Vec::new());
     // The lowest and the highest reward of any reply of the run.
     let range = RefCell::new((f64::INFINITY, f64::NEG_INFINITY));
+    // Whether the last loss was finite, so that the step whose loss breaks
+    // is printed.
+    let finite = Cell::new(true);
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
         status::step(l.step, l.loss);
@@ -1081,7 +1083,12 @@ fn train_with(
         let val = val.unwrap_or_default();
         if l.step == 0 {
             say!("{:4}        {val}", 0);
-        } else if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
+        } else if k == 1
+            || k.is_multiple_of(every)
+            || l.step == last
+            || l.val.is_some()
+            || (t.grpo.is_none() && finite.replace(l.loss.is_finite()) && !l.loss.is_finite())
+        {
             match &l.grpo {
                 Some(g) => say!(
                     "{:4}  {:.4}  {:.4}  {} of {} groups tied, {:.1} tokens a reply{val}",
@@ -1113,14 +1120,17 @@ fn train_with(
     let end = last;
     let file = save.as_ref().map(|s| s.path);
     // However a run ends, its params are looked at before they are saved.
-    let check = |broken: bool, steps: usize| match broken {
-        true => Err(broken_error(
+    // A run whose params broke runs again to find where.
+    let broken = |steps: usize, found: Result<(frugl_front::Diagnostic, String), String>| {
+        let path = save.as_ref().map(|s| s.path);
+        broken_error(
             done + steps as u64,
-            save.as_ref().map(|s| s.path),
+            path,
             kept.get(),
-        )),
-        false => Ok(()),
+            &told_break(found, report),
+        )
     };
+    let seed = o.seed;
     let mut on = None;
     let mut spent = Vec::new();
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
@@ -1128,13 +1138,24 @@ fn train_with(
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
             // twice and int8 state is never all held as f32.
-            let mut run = match (from, resume) {
+            let run_c = |o, log: &mut dyn FnMut(&frugl_train::Log), start: Start| match start {
                 (Some(params), _) => t.train_from(c, params, o, log),
                 (_, Some(ck)) => t.resume_from(c, ck, o, log),
                 _ => t.train_c(c, o, log),
+            };
+            let again = |o| {
+                let run = run_c(o, &mut |_| {}, start()?)?;
+                Ok((run.losses.clone(), run.into_run().env))
+            };
+            let mut log = log;
+            let mut run = run_c(o, &mut log, (from, resume)).map_err(failed)?;
+            let losses = std::mem::take(&mut run.losses);
+            if run.is_broken() {
+                let steps = run.times.len();
+                drop(run);
+                let found = find_break(t, seed, done, &losses, report, again);
+                return Err(broken(steps, found));
             }
-            .map_err(failed)?;
-            check(run.is_broken(), run.times.len())?;
             spent = run.spent();
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
@@ -1145,11 +1166,23 @@ fn train_with(
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
-            (run.times, run.wall, text, last, run.failed)
+            let ran = (std::mem::take(&mut run.times), run.wall, text, last);
+            let failed = run.failed.take();
+            drop(run);
+            warn_break(t, seed, done, &losses, report, again);
+            (ran.0, ran.1, ran.2, ran.3, failed)
         }
         (Engine::F32, _) => {
+            let again = |o| {
+                let run = t.run::<f32>(started(o, start()?)?, |_| {})?;
+                Ok((run.losses, run.env))
+            };
             let run = t.run::<f32>(o, log).map_err(failed)?;
-            check(t.is_broken(&run.env), run.times.len())?;
+            if t.is_broken(&run.env) {
+                drop(run.env);
+                let found = find_break(t, seed, done, &run.losses, report, again);
+                return Err(broken(run.times.len(), found));
+            }
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.at_end(last, end, run.failed.as_deref(), || {
@@ -1158,11 +1191,21 @@ fn train_with(
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
+            drop(run.env);
+            warn_break(t, seed, done, &run.losses, report, again);
             (run.times, wall, text, last, run.failed)
         }
         _ => {
+            let again = |o| {
+                let run = t.run::<f64>(started(o, start()?)?, |_| {})?;
+                Ok((run.losses, run.env))
+            };
             let run = t.run::<f64>(o, log).map_err(failed)?;
-            check(t.is_broken(&run.env), run.times.len())?;
+            if t.is_broken(&run.env) {
+                drop(run.env);
+                let found = find_break(t, seed, done, &run.losses, report, again);
+                return Err(broken(run.times.len(), found));
+            }
             let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.at_end(last, end, run.failed.as_deref(), || {
@@ -1171,6 +1214,8 @@ fn train_with(
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
+            drop(run.env);
+            warn_break(t, seed, done, &run.losses, report, again);
             (run.times, wall, text, last, run.failed)
         }
     };
@@ -1244,7 +1289,7 @@ fn train_with(
 
 /// The error of a run whose params broke by step `step` and that would have
 /// saved to `save`, where it saved step `kept` on its way.
-fn broken_error(step: u64, save: Option<&Path>, kept: Option<u64>) -> String {
+fn broken_error(step: u64, save: Option<&Path>, kept: Option<u64>, hint: &str) -> String {
     let kept = save.map_or(String::new(), |p| match (kept, p.exists()) {
         (Some(k), _) => format!(" {} has step {k}.", p.display()),
         (None, true) => format!(" {} still has the model from before.", p.display()),
@@ -1252,8 +1297,107 @@ fn broken_error(step: u64, save: Option<&Path>, kept: Option<u64>) -> String {
     });
     format!(
         "the params are NaN or infinite after step {step} and no later step can repair \
-         them.{kept} Try a smaller lr, and look for a log or a division that can get a 0"
+         them.{kept} {hint}"
     )
+}
+
+/// What to try when frugl cannot say where a run broke.
+const TRY: &str = "Try a smaller lr, and look for a log or a division that can get a 0";
+
+/// The params a run starts from, or the checkpoint it resumes.
+type Start = (Option<frugl_train::Params>, Option<frugl_train::Resume>);
+
+/// `o` with the values of `start` to begin from, as the interpreter takes
+/// them.
+fn started(
+    mut o: frugl_train::RunOptions<'static>,
+    (from, resume): Start,
+) -> Result<frugl_train::RunOptions<'static>, String> {
+    o.from = from.map(|p| p.read()).transpose()?;
+    o.resume = resume.map(|r| r.read()).transpose()?;
+    Ok(o)
+}
+
+/// Finds where the first step of `losses` whose loss is not finite broke,
+/// in a run with `seed` after `done` steps, and says how. `again` runs the
+/// first steps of the run with the options it gets, from where the run
+/// started, and gives their losses and the params and optimizer state they
+/// end with. The error says what to try.
+fn find_break<F: frugl_interp::Float>(
+    t: &frugl_train::Trainer,
+    seed: u64,
+    done: u64,
+    losses: &[f64],
+    report: &Report,
+    again: impl FnOnce(frugl_train::RunOptions<'static>) -> Result<(Vec<f64>, Env<F>), String>,
+) -> Result<(frugl_front::Diagnostic, String), String> {
+    let Some(n) = losses.iter().position(|l| !l.is_finite()) else {
+        return Err(TRY.into());
+    };
+    let losses = &losses[..=n];
+    let k = done + losses.len() as u64;
+    // The steps before the two that are checked run as they ran.
+    let from = k.saturating_sub(2).max(done);
+    let (ran, mut env) = again(frugl_train::RunOptions::new(from - done, seed))
+        .map_err(|e| format!("{e}. {TRY}"))?;
+    let same = ran
+        .iter()
+        .zip(losses)
+        .all(|(a, b)| a.to_bits() == b.to_bits());
+    let mut d = (t.explain(&mut env, seed, from, k, losses, report.src))
+        .map_err(|e| format!("{e}. {TRY}"))?;
+    if !same {
+        d = d.with_note(
+            None,
+            "the steps before gave other losses when they ran again",
+        );
+    }
+    let checked = match from + 1 == k {
+        true => format!("step {k}"),
+        false => format!("steps {} to {k}", from + 1),
+    };
+    let ran = match from > done {
+        true => format!(
+            "frugl ran steps {} to {from} again and checked every value of {checked}",
+            done + 1
+        ),
+        false => format!("frugl ran {checked} again and checked every value"),
+    };
+    Ok((d, ran))
+}
+
+/// Prints where a run whose params broke went wrong, as `find_break` found
+/// it, and gives the end of the error.
+fn told_break(found: Result<(frugl_front::Diagnostic, String), String>, report: &Report) -> String {
+    match found {
+        Ok((d, ran)) => {
+            eprint!("{}", d.render(report.path, report.src));
+            ran
+        }
+        Err(e) => e,
+    }
+}
+
+/// Warns where the first loss of a run that is not finite broke, for a run
+/// whose params stayed finite. The arguments are those of `find_break`.
+fn warn_break<F: frugl_interp::Float>(
+    t: &frugl_train::Trainer,
+    seed: u64,
+    done: u64,
+    losses: &[f64],
+    report: &Report,
+    again: impl FnOnce(frugl_train::RunOptions<'static>) -> Result<(Vec<f64>, Env<F>), String>,
+) {
+    if t.grpo.is_some() || losses.iter().all(|l| l.is_finite()) {
+        return;
+    }
+    match find_break(t, seed, done, losses, report, again) {
+        Ok((d, ran)) => {
+            let d = d.with_note(None, ran);
+            eprint!("{}", d.render_warning(report.path, report.src));
+        }
+        Err(e) => interrupt::tell(&format!("warning: a loss is NaN or infinite. {e}")),
+    }
 }
 
 /// How far apart two rewards must be to count as different, so that one
