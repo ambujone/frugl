@@ -225,6 +225,17 @@ fn ranges_say_how_to_write_them() {
             "a range has two points, write `0..3`",
         ),
         (
+            "for l in 1:2*L + 1 { }",
+            12,
+            "a range has two points, write `1..2 * L + 1`",
+        ),
+        ("for l in 0:8:2 { }", 12, how),
+        (
+            "for l in L:",
+            12,
+            "a `for` needs both ends of its range, write `0..L`",
+        ),
+        (
             "for l in 3 { }",
             12,
             "a `for` needs both ends of its range, write `0..3`",
@@ -349,11 +360,19 @@ fn numbers_of_other_languages_say_what_to_write() {
         (
             "2x",
             11,
-            "invalid number `2x`, a product needs its `*`, as in `2 * x`",
+            "invalid number `2x`, a product needs its `*`, write `2 * x`",
+        ),
+        // `L` is a constant as often as the end of a number of C.
+        (
+            "2L",
+            11,
+            "invalid number `2L`, a product needs its `*`, write `2 * L`",
         ),
         ("10K", 11, "write `10000`"),
         ("2M", 11, "write `2000000`"),
         ("1,000,000", 11, "a number has no commas, write `1000000`"),
+        // A decimal comma, so that `0001` is not what is meant.
+        ("0,001", 12, "expected `;` here, found `,`"),
         (
             "0.1%",
             11,

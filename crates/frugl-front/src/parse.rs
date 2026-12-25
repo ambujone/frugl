@@ -710,7 +710,7 @@ impl<'a> Parser<'a> {
         let mut span = self.toks[k].span;
         let mut plain = self.text(span).to_string();
         let whole = |t: &Token| matches!(t.tok, Tok::Int(_));
-        if !whole(&self.toks[k]) || plain.len() > 3 {
+        if !whole(&self.toks[k]) || plain.len() > 3 || plain.starts_with('0') {
             return None;
         }
         while let [comma, n, ..] = &self.toks[k + 1..]
@@ -1520,14 +1520,15 @@ impl<'a> Parser<'a> {
             }
             if self.is("{") || self.is(":") {
                 let n = crate::print::expr(&lo);
-                let msg = match (&lo.kind, self.peek_at(1)) {
-                    (ExprKind::Name(_) | ExprKind::Int(_), Tok::Int(_) | Tok::Ident(_))
-                        if self.is(":") && !self.line_ends_at(1) =>
-                    {
-                        let end = self.text(self.toks[self.pos + 1].span);
-                        format!("a range has two points, write `{n}..{end}`")
-                    }
-                    (ExprKind::Name(_) | ExprKind::Int(_), _) => {
+                // `0:L {`, as a slice has it, and not the end of `for l in L:`.
+                let slice = !self.line_ends_at(1) && self.eat(":");
+                let end = self.expr().ok().filter(|_| slice && self.is("{"));
+                let msg = match (&lo.kind, end) {
+                    (_, Some(end)) => format!(
+                        "a range has two points, write `{n}..{}`",
+                        crate::print::expr(&end)
+                    ),
+                    (ExprKind::Name(_) | ExprKind::Int(_), None) if !slice => {
                         format!("a `for` needs both ends of its range, write `0..{n}`")
                     }
                     _ => FOR.into(),

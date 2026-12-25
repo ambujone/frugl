@@ -190,12 +190,12 @@ fn number_hint(digits: &str, word: &str, float: bool) -> String {
     }
     match word {
         "f" | "F" | "f32" | "f64" if !float => format!("write `{digits}.0`"),
-        "f" | "F" | "f32" | "f64" | "L" | "u" | "i32" | "i64" => format!("write `{digits}`"),
+        "f" | "F" | "f32" | "f64" | "u" | "i32" | "i64" => format!("write `{digits}`"),
         // The number is a size with a wrong unit as often as a product.
         _ if word.len() > 1 => {
             "a size is in B, KB, MB, GB, KiB, MiB or GiB and a product needs its `*`".into()
         }
-        _ => format!("a product needs its `*`, as in `{digits} * x`"),
+        _ => format!("a product needs its `*`, write `{digits} * {word}`"),
     }
 }
 
