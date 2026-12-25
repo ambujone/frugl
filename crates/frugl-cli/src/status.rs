@@ -199,7 +199,7 @@ struct Run {
     /// That of the last run to the same file.
     before: Option<Status>,
     /// Holds the lock.
-    _lock: File,
+    lock: File,
     /// The first step that ended and when.
     first: Option<(u64, Instant)>,
     written: Option<Instant>,
@@ -212,11 +212,19 @@ fn run() -> MutexGuard<'static, Option<Run>> {
 }
 
 impl Run {
+    /// Whether the lock of this run is still the one next to its file.
+    fn has_place(&self) -> bool {
+        in_place(&self.lock, &self.save)
+    }
+
     /// Writes the status file through a temporary one, so that no reader
     /// sees half of it. A full disk still takes the bytes in the place of the
     /// old ones. If that fails too the file goes, because it can be that of
     /// an older run. The run goes on.
     fn write(&mut self) {
+        if !self.has_place() {
+            return;
+        }
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         self.status.updated = now.unwrap_or_default().as_secs_f64();
         self.written = Some(Instant::now());
@@ -254,6 +262,24 @@ fn open_lock(save: &Path) -> Result<File, String> {
         .map_err(|e| crate::file_error(&path, &e))
 }
 
+/// Whether `lock` is the file with the lock of the run that saves to `save`.
+/// It is not if somebody moved or deleted the folder. Another run can save to
+/// that path then. Windows moves no folder with an open file.
+fn in_place(lock: &File, save: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let there = lock_file(save).metadata().map(id).ok();
+        there.is_some() && there == lock.metadata().map(id).ok()
+    }
+    #[cfg(windows)]
+    {
+        let _ = (lock, save);
+        true
+    }
+}
+
 /// Removes what is there of a model that a run was writing to `save` when
 /// something killed it. No other run writes there while this one has the lock.
 fn remove_halves(save: &Path) {
@@ -274,11 +300,13 @@ fn remove_halves(save: &Path) {
 /// it. `None` if the file system has no locks. The status of the last run
 /// stays until [`begin`] replaces it, so that a kill in between leaves one.
 pub fn claim(save: &Path) -> Result<Option<File>, String> {
-    let lock = open_lock(save)?;
     // `frugl status` has the lock for a moment when it looks at it.
     for wait in [0, 50, 200, 500] {
         std::thread::sleep(Duration::from_millis(wait));
+        let lock = open_lock(save)?;
         match try_lock(&lock, false) {
+            // The folder can move away between the two.
+            Some(true) if !in_place(&lock, save) => {}
             Some(true) => {
                 remove_halves(save);
                 return Ok(Some(lock));
@@ -293,6 +321,21 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
         save.display(),
         check_command(save)
     ))
+}
+
+/// Makes sure before a save that no other run saves to `save`, and returns
+/// whether what is there may be the model of another run. Both hold until
+/// somebody moves or deletes the folder.
+pub fn keep_place(save: &Path) -> Result<bool, String> {
+    let mut run = run();
+    let Some(r) = run.as_mut().filter(|r| !r.has_place()) else {
+        return Ok(false);
+    };
+    let lock = claim(save).map_err(|e| format!("{}: {e}", save.display()))?;
+    if let Some(lock) = lock {
+        r.lock = lock;
+    }
+    Ok(true)
 }
 
 /// Starts the status of this process, which trains and saves to `save` and
@@ -311,7 +354,7 @@ pub fn begin(save: &Path, lock: File, output: Option<&Path>) {
             ..Default::default()
         },
         before: Status::read(save),
-        _lock: lock,
+        lock,
         first: None,
         written: None,
     };
@@ -717,6 +760,27 @@ mod tests {
         // A new run does not show the state of the last one.
         begin(&save, claim(&save).unwrap().unwrap(), None);
         assert!(matches!(look(&save), Ok(Found::Running(s)) if s.step == 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder that moves while a run waits for the lock in it takes the lock
+    /// along. The run needs the one in the new folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_moved_away_is_none() {
+        let dir = folder("moved");
+        let save = dir.join("out/a.ck");
+        let first = claim(&save).unwrap().unwrap();
+        std::thread::scope(|s| {
+            let second = s.spawn(|| claim(&save));
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::rename(dir.join("out"), dir.join("gone")).unwrap();
+            let new = claim(&save).unwrap();
+            drop(first);
+            // Not both of them have the place.
+            let second = second.join().unwrap();
+            assert!(new.is_some() && second.is_err(), "{second:?}");
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

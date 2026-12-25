@@ -533,6 +533,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
                     && !o.load.is_some_and(|l| frugl_train::same_file(l, path)),
             ),
+            newer: Cell::new(false),
         });
         if let Some(s) = &save {
             status::saves(s.on.as_deref(), s.older.get());
@@ -904,18 +905,25 @@ struct Save<'a> {
     /// from. Only the last step of this run replaces it, and only if it says
     /// that it has no more steps than this run.
     older: Cell<bool>,
+    /// Whether it can have the model of a run that began after this one, in a
+    /// new folder with the name of the one that this run began in.
+    newer: Cell<bool>,
 }
 
 impl Save<'_> {
-    /// Gives the model of another run a name of its own before this run,
-    /// which is not at its end, saves to the file.
-    fn put_aside(&self) -> Result<(), String> {
-        if !self.older.get() {
+    /// Gives the model of another run a name of its own before this run saves
+    /// to the file. The `last` step of this run replaces one from before it.
+    fn put_aside(&self, last: bool) -> Result<(), String> {
+        if status::keep_place(self.path)? {
+            self.newer.set(true);
+        }
+        if !self.newer.get() && (last || !self.older.get()) {
             return Ok(());
         }
         if self.path.exists() {
             self.rename()?;
         }
+        self.newer.set(false);
         self.older.set(false);
         Ok(())
     }
@@ -976,11 +984,7 @@ impl Save<'_> {
             // file that does not say its steps may have more.
             let more =
                 self.older.get() && frugl_train::steps_of(self.path).is_none_or(|step| step > last);
-            let ready = if last < end || more {
-                self.put_aside()
-            } else {
-                Ok(())
-            };
+            let ready = self.put_aside(last >= end && !more);
             let Err(e) = ready.and_then(|()| write()) else {
                 return Ok(());
             };
@@ -1259,7 +1263,7 @@ fn train_with(
     let before = || {
         let Some(s) = &save else { return Ok(()) };
         s.make_folder();
-        s.put_aside()
+        s.put_aside(false)
     };
     // A pipe or a device takes one model.
     let keep = (save.as_ref())
