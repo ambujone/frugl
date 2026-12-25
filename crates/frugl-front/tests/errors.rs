@@ -2847,7 +2847,6 @@ fn repaired_line(src: &str) -> Option<String> {
 fn a_repaired_line_compiles() {
     for (value, want) in [
         ("torch.matmul(x, w).T.T", "(x @ w).T.T"),
-        ("torch.argmax(x, -1) as f32", "topk(x, 1).indices as f32"),
         ("x + torch.matmul(x, w)", "x + (x @ w)"),
         ("torch.matmul(x, w)", "x @ w"),
         (
@@ -2913,6 +2912,7 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.matmul(other = x.T, input = x)",
         "torch.pow(exponent = 2, input = x)",
         "torch.argmax(x) as f32",
+        "torch.argmax(x, -1) as f32",
         // A tuple that is not a whole argument by place.
         "reshape(x, shape = (4, 4))",
         "reshape(x, (4,) + (4,))",
