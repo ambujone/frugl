@@ -2005,7 +2005,7 @@ struct Decoder<'a> {
     saved: Vec<Vec<Vec<u8>>>,
     /// The persistent tensors of `next` that hold the KV cache and how
     /// their bytes lie, if [`Predict::park`] copies them: on the CPU, for a
-    /// model that is not recurrent.
+    /// model that is not recurrent and reads no n-grams.
     caches: Vec<(usize, Cache)>,
     /// The copies of the cache, by slot: the first positions of each block
     /// of each tensor, in the order of `caches`. An empty slot has none.
@@ -2046,7 +2046,7 @@ impl<'a> Decoder<'a> {
             }
         }
         let caches = match (device, kv.recurrent) {
-            (Device::Cpu, false) => kv.caches(),
+            (Device::Cpu, false) if t.grams()?.is_none() => kv.caches(),
             _ => Vec::new(),
         };
         let held = |c: &Cache| {
