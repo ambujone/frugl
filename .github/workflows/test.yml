@@ -30,9 +30,13 @@ env:
   # No test prints a backtrace here.
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
-  # The jobs that share the tests of one system.
-  PARTS: 6
 
+# Before a merge run all tests on Linux, those with Metal if the change can break
+# them and the part of the Windows tests that has found faults which Linux did
+# not. scripts/ci-plan.py decides it from the changed files. After the merge main
+# runs the rest. It tests several merges together: a push waits for the run
+# before it and replaces a push that still waits.
+#
 # A job that hangs would hold its runner for six hours, so each has a limit.
 jobs:
   # A push and a pull request skip this job and do not wait for a runner.
@@ -54,7 +58,7 @@ jobs:
         run: echo "passed=$(scripts/ci-macos-passed.sh || echo false)" >> "$GITHUB_OUTPUT"
 
   # Free macOS runners are scarce, so the full suite runs there in one job,
-  # only at night, by hand and before a release. metal.yml has the tests with
+  # only at night, by hand and before a release. The job metal has the tests with
   # Metal for pull requests. scripts/ci-macos-passed.sh looks for this name.
   macos:
     name: test (macos-latest, 1, 1)
@@ -100,7 +104,55 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: cc-macos-latest-1-1-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # After a merge: did the pull request pass all tests on exactly these files?
+  # Before a merge: what does this pull request need?
+  plan:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+      metal: ${{ steps.plan.outputs.metal }}
+    steps:
+      # With the commit before the merge, to see what changed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: python3 scripts/ci-plan.py --test
+      - id: plan
+        run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
+
+  # The tests with Metal. Free macOS runners are scarce, so other pull requests
+  # do not wait for one. The job at the end does not wait for it either and says
+  # if it was needed.
+  metal:
+    needs: plan
+    if: needs.plan.outputs.metal == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
+    steps:
+      - uses: actions/checkout@v4
+      # What the full suite on main compiled.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-1-1-newest
+          restore-keys: cc-macos-latest-1-1-
+      - name: Install ccache
+        run: scripts/ci-install-ccache.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Tests that cannot match are not built, see the script.
+      # Fail instead of skipping the tests if the runner has no Metal device.
+      - run: cargo nextest run --profile ci $(scripts/ci-metal-targets.sh) --no-fail-fast -E 'test(metal)+binary(metal)+package(frugl-codegen-metal)'
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+
+  # After a merge: did the pull request pass all tests of Linux on exactly these
+  # files?
   tested:
     if: github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
@@ -122,22 +174,22 @@ jobs:
           echo "run=$run" | tee -a "$GITHUB_OUTPUT"
           echo "tested=${run:+true}" | tee -a "$GITHUB_OUTPUT"
 
-  # Then main runs no tests and takes over what cc compiled in that run. The
-  # other pull requests get only main's caches.
+  # Then main runs no tests on Linux and takes over what cc compiled in that run.
+  # The other pull requests get only main's caches.
   keep:
     name: keep (ubuntu-latest)
     needs: tested
-    if: &kept needs.tested.outputs.tested == 'true'
+    if: needs.tested.outputs.tested == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The next push to main fills what is missing here.
     continue-on-error: true
-    permissions: &read
+    permissions:
       actions: read
       contents: read
     env:
-      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
-    steps: &keep
+      CCACHE_DIR: *ccache
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -151,20 +203,10 @@ jobs:
       - { uses: ./.github/actions/keep-ccache, with: { part: 4 } }
       - { uses: ./.github/actions/keep-ccache, with: { part: 5 } }
       - { uses: ./.github/actions/keep-ccache, with: { part: 6 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 7 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 8 } }
 
-  keep-windows:
-    name: keep (windows-latest)
-    needs: tested
-    if: *kept
-    runs-on: windows-latest
-    timeout-minutes: 10
-    continue-on-error: true
-    permissions: *read
-    env:
-      CCACHE_DIR: *ccache
-    steps: *keep
-
-  # Linux and Windows build all tests once. The jobs below unpack them and run
+  # Linux and Windows build the tests once. The jobs below unpack them and run
   # a share each. A draft has a quick job of its own and marking it ready runs
   # these.
   build:
@@ -172,8 +214,13 @@ jobs:
     if: &full github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs: &built
+      windows: ${{ steps.split.outputs.windows }}
+      parts: ${{ steps.split.outputs.parts }}
     steps: &build
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       # What main built last, so that a pull request builds what it changes. A
       # push to main builds everything from nothing.
       - &get-target
@@ -192,16 +239,29 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - name: Build the tests
+      # Windows builds the part of its own accord and does not wait for the job
+      # plan. The job at the end compares the two. In the part `frugl` itself is
+      # built without optimizations, which is faster here.
+      - name: Build and split the tests
+        id: split
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/tests"
-          cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --zstd-level 1
-      - name: Split the tests
-        shell: bash
-        run: |
-          cargo nextest list --workspace --message-format json |
-            python3 scripts/ci-split.py ${{ runner.os == 'Windows' && 'windows' || 'linux' }} $PARTS "$RUNNER_TEMP/tests"
+          args=() system=linux split=8 machines=8 windows=
+          if [ "$RUNNER_OS" = Windows ]; then
+            system=windows split=6 machines=6 windows=full
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && python scripts/ci-plan.py | tr -d '\r' | grep -x windows=part; then
+              machines=3 windows=part
+              read -ra args <<<"$(python scripts/ci-plan.py --windows-part | tr -d '\r') --config profile.test.package.frugl-cli.opt-level=0"
+            fi
+          fi
+          cargo nextest archive --workspace "${args[@]}" --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --zstd-level 1
+          cargo nextest list --workspace "${args[@]}" --message-format json |
+            python3 scripts/ci-split.py $system $split "$RUNNER_TEMP/tests" $machines
+          # A machine that has two parts gets what ccache has for both.
+          jq -nc --argjson n $machines --argjson all $split \
+            '[range($n) + 1 | {part: .} + if $n < $all then {second: (. + $n)} else {} end] | "parts=\(.)"' -r >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
           ls -l "$RUNNER_TEMP/tests"
       - uses: actions/upload-artifact@v4
         with:
@@ -225,6 +285,7 @@ jobs:
     if: *full
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs: *built
     env:
       # Rust's own linker. Microsoft's takes longer for 111 programs. The job
       # checks-windows still links with that one.
@@ -232,14 +293,14 @@ jobs:
     steps: *build
 
   test:
-    name: test (ubuntu-latest, ${{ matrix.part }}, 6)
+    name: test (ubuntu-latest, ${{ matrix.part }}, ${{ strategy.job-total }})
     needs: [build, tested]
     # main builds for the caches of pull requests, also when it needs no test.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.tested.outputs.tested != 'true' }}
-    strategy: &parts
+    strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        include: ${{ fromJSON(needs.build.outputs.parts) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -272,6 +333,14 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: cc2-${{ runner.os }}-${{ matrix.part }}-newest
           restore-keys: cc2-${{ runner.os }}-${{ matrix.part }}-
+      - &get-second
+        name: Get what cc compiled for the second part
+        if: matrix.second
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc2-${{ runner.os }}-${{ matrix.second }}-newest
+          restore-keys: cc2-${{ runner.os }}-${{ matrix.second }}-
       - &ccache-tool
         name: Install ccache
         shell: bash
@@ -322,14 +391,13 @@ jobs:
       # would push out those of main, which all of them use.
       - &keep-ccache
         name: Keep what cc compiled
-        if: ${{ !cancelled() && (github.event_name == 'push' || steps.cc.outputs.new > 300) }}
+        if: ${{ !cancelled() && !matrix.second && (github.event_name == 'push' || steps.cc.outputs.new > 300) }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
           key: cc2-${{ runner.os }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
       # For main, which takes it over after the merge.
-      - &hand-ccache
-        name: Hand what cc compiled to main
+      - name: Hand what cc compiled to main
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.cc.outputs.new > 300 }}
         uses: actions/upload-artifact@v4
         with:
@@ -340,17 +408,20 @@ jobs:
           overwrite: true
 
   test-windows:
-    name: test (windows-latest, ${{ matrix.part }}, 6)
-    # These tests end last, so they do not wait for the Linux tests.
-    needs: [build-windows, tested]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.tested.outputs.tested != 'true' }}
-    strategy: *parts
+    name: test (windows-latest, ${{ matrix.part }}, ${{ strategy.job-total }})
+    # These tests end last, so they do not wait for the Linux tests. After a
+    # merge they always run, because the pull request ran a part of them.
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build-windows.outputs.parts) }}
     runs-on: windows-latest
     timeout-minutes: 20
     env:
       MINGW: C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages
       CCACHE_DIR: *ccache
-      CCACHE_MAXSIZE: *size
+      CCACHE_MAXSIZE: 250M
     steps:
       - uses: actions/checkout@v4
       # The compiler that frugl's own message tells Windows users to install.
@@ -377,19 +448,19 @@ jobs:
           key: llvm-mingw-${{ github.run_id }}
       - run: (Resolve-Path "$env:MINGW\*LLVM-MinGW*\*\bin").Path >> $env:GITHUB_PATH
       - *get-ccache
+      - *get-second
       - *ccache-tool
       - *nextest
       - *get-tests
       - *run-tests
       - *count
       - *keep-ccache
-      - *hand-ccache
 
   # What needs no other job, one after the other, so that it takes one runner.
   # It ends before the tests do. A failed step does not hide the next one.
   checks:
     needs: tested
-    if: &rest ${{ !cancelled() && needs.tested.outputs.tested != 'true' && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -399,11 +470,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, x86_64-pc-windows-gnu
       - *nextest
       - run: cargo fmt --check
       - if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Finds code that does not compile for Windows, also in tests that are not
+      # in the part that Windows builds.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
       # nextest does not run doc tests.
       - if: ${{ !cancelled() }}
         run: cargo test --workspace --doc
@@ -434,8 +509,8 @@ jobs:
           FRUGL_REQUIRE_TORCH: 1
 
   checks-windows:
-    needs: tested
-    if: *rest
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.outputs.windows == 'full' || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -486,20 +561,22 @@ jobs:
   # so a list of green checks alone does not say that they ran.
   passed:
     name: all tests passed
-    needs: [tested, build, build-windows, test, test-windows, checks, checks-windows]
+    needs: [plan, tested, build, build-windows, test, test-windows, checks, checks-windows]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@v4
       - name: Look at the other jobs
         env:
           NEEDS: ${{ toJSON(needs) }}
+          METAL: ${{ needs.plan.outputs.metal }}
         run: |
-          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"
-          jq -e '(.tested.outputs.tested == "true") as $t | del(.tested)
-            | all(.result == "success" or $t and .result == "skipped")' <<<"$NEEDS"
+          python3 scripts/ci-plan.py --gate "$GITHUB_EVENT_NAME"
+          # Whoever merges looks for this and for the job metal.
+          echo "::notice title=metal needed::${METAL:-false}"
       # A pull request is tested as merged with main. This says with which main.
       - name: Name the main that was tested
         if: github.event_name == 'pull_request'

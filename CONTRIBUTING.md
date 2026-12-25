@@ -50,7 +50,8 @@ the tests of all binaries in parallel. `cargo nextest run --workspace` does
 that locally too if you have it installed.
 
 A draft pull request gets a quick check in one job: clippy and the quick tests of
-the crates it changes. Mark it ready to run everything on Linux and Windows.
+the crates it changes. Mark it ready to run everything on Linux and the part
+of the Windows tests that finds what Linux does not. Main runs the rest after the merge.
 
 With `FRUGL_REQUIRE_TOOLS=1` a test fails instead of skipping when a tool it
 needs is missing. The tools are `cc`, a Metal device on macOS and on Linux

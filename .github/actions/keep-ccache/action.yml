@@ -2,7 +2,7 @@ name: Keep a part of what cc compiled
 description: Saves a downloaded ccache as main's newest cache of one part of the tests.
 inputs:
   part:
-    description: The part, from 1 to 6. Nothing happens if it was not downloaded.
+    description: The part, from 1 to 8. Nothing happens if it was not downloaded.
     required: true
 runs:
   using: composite
