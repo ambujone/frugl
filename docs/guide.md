@@ -727,8 +727,9 @@ recomputed in the backward pass: cheap ops in layers 0-7
 If evaluation, the text at the end or the replies of GRPO take more memory
 than the step, `plan` also prints what the whole run takes.
 
-`plan` also says how long the run takes on the CPU or the NVIDIA GPU of this
-computer and how much memory it needs, before you start it. With a budget that
+`plan` also says how long the run takes on the CPU of this computer, or with
+`--backend cuda` on its NVIDIA GPU, and how much memory it needs. You know both
+before you start a run, except one with GRPO. With a budget that
 changes the step, a second line gives the time and the memory without it, so you
 can choose between a run that is faster and one that leaves room for your other
 programs. This is GPT-2 124M on a Linux machine with 4 cores:
