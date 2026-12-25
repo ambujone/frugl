@@ -18,7 +18,7 @@ with no login and nothing to install. Run them in the frugl folder on your Mac:
 
 ## Sort medical papers in the browser
 
-**One press and an AI in the visitor's own browser names the kind of study.** In a test in Chromium
+**Paste a paper and an AI in your own browser names the kind of study.** In a test in Chromium
 it gave the same answer as `frugl sample --weights q4` on 100 of 100 papers. The page is
 [papers/index.html](papers/index.html) and its model is a file of 341 MB. frugl writes that file from
 the trained model:
