@@ -519,7 +519,7 @@ frugl build examples/tiny/tune.frugl --target web -o build/tune
 ```
 
 The params of the file go into the `.wasm`, so the page needs nothing else. It
-has 258,577 bytes here. The frozen params are stored in bf16 or as
+has 260,481 bytes here. The frozen params are stored in bf16 or as
 `store q8 for frozen;` says. `save()` leaves them out, since the `.wasm` has them,
 so with [LoRA](#lora) a saved model is small. `load` refuses a file that was saved
 over other frozen values. A param that the file does not have starts from its
