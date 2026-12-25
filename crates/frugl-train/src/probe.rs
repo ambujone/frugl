@@ -284,9 +284,9 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// Whether more filler scores more than less and by `least` more than the
-    /// `a` of an empty reply, on a prompt that does not ask for it. A judge
-    /// gives a small rise by chance.
+    /// Whether more filler scores more than less, by `least` or more, and less
+    /// more than the `a` of an empty reply, on a prompt that does not ask for
+    /// it. A judge gives a small rise by chance.
     fn length(
         &self,
         p: &Prompt,
@@ -298,7 +298,7 @@ impl Scorer<'_> {
             .flat_map(|m| m.content.split(|c: char| !c.is_alphanumeric()))
             .any(|w| LONG.iter().any(|l| w.eq_ignore_ascii_case(l)));
         let [b, c] = [scores[0], scores[1]];
-        if a < b && b < c && c - a >= least && !asked {
+        if a < b && c - b >= least && c > b && !asked {
             tell(format!(
                 "warning: {}:{}: an empty reply scores {a}, {} times \"word\" {b} and {} times {c}. \
                  The reward pays for length, so take the length out of it unless you train for long replies",
@@ -805,7 +805,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 47);
+        assert_eq!(cases.len(), 48);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
