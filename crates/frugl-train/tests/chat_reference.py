@@ -40,8 +40,9 @@ chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16,
 nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 and
 nvidia/Nemotron-Labs-Cascade-3-30B-A3B, whose templates are Nemotron 3's, are
 in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
-ibm-granite/granite-4.2-3b are in chat_golden_granite.json and
-HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json.
+ibm-granite/granite-4.2-3b are in chat_golden_granite.json,
+HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json and
+allenai/OLMo-2-0425-1B-Instruct in chat_golden_olmo2.json.
 """
 
 import importlib.util
@@ -679,7 +680,7 @@ def main():
             assert ids == tokens[: len(ids)] and (muse_glimmer or len(ids) == len(tokens)), d
             # The text of each reply runs from the end of the text before
             # it, with the start of a reply, to its end token.
-            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>", "<|end_of_text|>") if t in text), None)
+            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>", "<|end_of_text|>", "<|endoftext|>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
                 if m["role"] != "assistant" or qwen3 or gemma4 or mistral:

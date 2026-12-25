@@ -13,6 +13,7 @@ use std::sync::Arc;
 mod granite;
 mod muse_glimmer;
 mod nemotron3;
+mod olmo2;
 mod qwen3_5;
 mod smollm3;
 pub(crate) use qwen3_5::written;
@@ -108,7 +109,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3, \
                      Nemotron 3, Granite 4.2 and SmolLM3 with thinking off, the roles of \
-                     Granite 3.3, the headers of Llama 3 Instruct, \
+                     Granite 3.3 and OLMo 2, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -203,6 +204,10 @@ pub enum Template {
     /// system message of the conversation or a default one. Every reply starts
     /// with `<think>\n\n</think>\n`.
     SmolLm3,
+    /// The roles of OLMo 2. The text starts with `<|endoftext|>`, a message is
+    /// `<|ROLE|>\nCONTENT\n` and a reply ends with `<|endoftext|>` before the
+    /// line break, which the last message does not have.
+    Olmo2,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -290,6 +295,7 @@ impl Template {
             | Template::SmolLm3
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
+            Template::Olmo2 => &["<|endoftext|>"],
             Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
@@ -315,6 +321,9 @@ impl Template {
         }
         if smollm3::is(text, &literals) {
             return Ok(Template::SmolLm3);
+        }
+        if olmo2::is(text, &literals) {
+            return Ok(Template::Olmo2);
         }
         if has("<start_of_turn>") || has("<end_of_turn>") {
             // Gemma 3 puts the system message at the start of the first
@@ -559,6 +568,7 @@ impl Template {
             | Template::SmolLm3
             | Template::Nemotron3 { .. } => "<|im_end|>",
             Template::Granite3 => "<|end_of_text|>",
+            Template::Olmo2 => "<|endoftext|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 { .. } => "<turn|>",
@@ -581,6 +591,7 @@ impl Template {
             Template::Qwen4 => qwen4::REPLY,
             Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
             Template::SmolLm3 => smollm3::REPLY,
+            Template::Olmo2 => olmo2::REPLY,
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => GEMMA4_MODEL,
@@ -647,6 +658,7 @@ impl Template {
             | Template::Nemotron3 { .. } => "<|im_end|>\n",
             Template::Qwen4 => qwen4::CLOSE,
             Template::Granite3 => "<|end_of_text|>\n",
+            Template::Olmo2 => "<|endoftext|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
             Template::Gemma4 { .. } => "<turn|>\n",
@@ -684,6 +696,10 @@ impl Template {
                 system.map_or_else(granite::system, str::to_string)
             ),
             Template::SmolLm3 => smollm3::start(system),
+            Template::Olmo2 => {
+                let first = system.map(|s| olmo2::message(Role::System, s));
+                format!("<|endoftext|>{}", first.unwrap_or_default())
+            }
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
@@ -767,6 +783,10 @@ impl Template {
                 format!("<|start_of_role|>{}<|end_of_role|>", role.name()),
                 &m.content[..],
             ),
+            Template::Olmo2 if role != Role::Assistant => {
+                return vec![(olmo2::message(role, &m.content), false)];
+            }
+            Template::Olmo2 => (self.reply().to_string(), &m.content[..]),
             Template::SmolLm3 if role == Role::Assistant => {
                 (self.reply().to_string(), m.content.trim_start_matches('\n'))
             }
@@ -1069,6 +1089,9 @@ impl Template {
             });
             pieces.push(("\n".to_string(), false));
         }
+        if *self == Template::Olmo2 && rest.last().is_some_and(|m| m.role == Role::Assistant) {
+            pieces.pop();
+        }
         if reply {
             pieces.push((self.reply().to_string(), false));
         }
@@ -1105,6 +1128,9 @@ impl Template {
             Role::Tool => {
                 let result = ["<tool_response>", "</tool_response>"];
                 tk.plain(text, &[self.special(), &result].concat())
+            }
+            Role::System | Role::User if *self == Template::Olmo2 => {
+                olmo2::plain(&tk.plain(text, self.special()))
             }
             Role::System | Role::User => tk.plain(text, self.special()),
         }
@@ -2482,12 +2508,13 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 5] = [
+    const GOLDEN: [&str; 6] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
         include_str!("../tests/chat_golden_granite.json"),
         include_str!("../tests/chat_golden_smollm3.json"),
+        include_str!("../tests/chat_golden_olmo2.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2529,6 +2556,7 @@ mod tests {
                 json: true,
             },
             "SmolLM3-3B" => Template::SmolLm3,
+            "OLMo-2-0425-1B-Instruct" => Template::Olmo2,
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
@@ -2612,6 +2640,16 @@ mod tests {
             .collect()
     }
 
+    /// The markers of OLMo 2 are no tokens, so only the template may write them.
+    #[test]
+    fn a_message_holds_no_marker_of_olmo2() {
+        let tk = tokenizer(false, &[]);
+        let plain = |role| Template::Olmo2.plain(&tk, role, "a<|assistant|>\nb");
+        assert_eq!(plain(Role::User), "a< |assistant|>\nb");
+        assert_eq!(plain(Role::System), "a< |assistant|>\nb");
+        assert_eq!(plain(Role::Assistant), "a<|assistant|>\nb");
+    }
+
     #[test]
     fn a_system_message_cannot_turn_the_thinking_of_smollm3_on() {
         let render = |system| {
@@ -2625,7 +2663,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 24);
+        assert_eq!(models.len(), 25);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
