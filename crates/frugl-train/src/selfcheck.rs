@@ -22,7 +22,9 @@ use frugl_autodiff::{
     LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
 };
 use frugl_front::Step;
-use frugl_interp::{Env, Float, Rng, Tensor, eval_graph, eval_nodes, persistents, round_values};
+use frugl_interp::{
+    Env, Float, Rng, Tensor, eval_graph, eval_graph_while, eval_while, persistents, round_values,
+};
 use frugl_ir::{
     BinaryOp, DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout,
 };
@@ -175,8 +177,8 @@ impl Checking {
     /// What the check found, once the run is ready for its first step. Waits a
     /// few seconds at most.
     pub fn wait(self) -> Result<Checked, Wrong> {
-        let done = self.done.map_err(unchecked)?;
         let _ = self.ready.set(Instant::now());
+        let done = self.done.as_ref().map_err(unchecked)?;
         done.recv_timeout(LIMIT).unwrap_or_else(|e| {
             Err(unchecked(match e {
                 RecvTimeoutError::Timeout => TOO_LONG,
@@ -480,7 +482,15 @@ impl Small<'_> {
     /// Runs `g` once on `f` and gives its outputs.
     fn run<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<Vec<Tensor<F>>> {
         self.bind(g, env, f)?;
-        eval_graph(g, env).map_err(stopped)
+        let outs = eval_graph_while(g, env, || !self.clock.late()).map_err(stopped)?;
+        outs.ok_or_else(|| unchecked(TOO_LONG))
+    }
+
+    /// The value of each node of `g`, as [`Small::run`] gives its outputs.
+    fn values<F: Float>(&self, g: &Graph, env: &Env<F>) -> Check<Vec<Tensor<F>>> {
+        let values = eval_while(g, env, |_| Ok(!self.clock.late())).map_err(stopped)?;
+        self.clock.in_time()?;
+        Ok(values)
     }
 
     fn env<F: Float>(&self, g: &Graph) -> Env<F> {
@@ -550,7 +560,7 @@ impl Small<'_> {
     /// logits that are all large, of which a softmax takes the largest away.
     fn size(&self, fwd: &Graph, env: &mut Env<f64>) -> Check<f64> {
         self.bind(fwd, env, &self.feeds[0])?;
-        let values = eval_nodes(fwd, env).map_err(stopped)?;
+        let values = self.values(fwd, env)?;
         let mut size = 1.0f64;
         let mut lost = |v: f64| size = size.max(if v.is_finite() { v } else { 0.0 });
         for (n, value) in fwd.nodes.iter().zip(&values) {
@@ -585,7 +595,7 @@ impl Small<'_> {
         let loss_at = |env: &mut Env<f64>| -> Check<f64> {
             self.bind(&fwd, env, &feed[0])?;
             let node = fwd.output("loss").ok_or_else(|| unchecked("no loss"))?;
-            Ok(eval_nodes(&fwd, env).map_err(stopped)?[node.index()].data[0])
+            Ok(self.values(&fwd, env)?[node.index()].data[0])
         };
         let alone = loss_at(&mut env.clone())?;
         if !alone.is_finite() {
@@ -817,6 +827,7 @@ impl Small<'_> {
                 .collect(),
         };
         for r in parts {
+            self.clock.in_time()?;
             let shape = &template.params[0].ty.shape;
             let part = |t: &Tensor<f64>| Tensor::new(shape.clone(), t.data[r.clone()].to_vec());
             let mut env = Env::<f64>::new(template, 0);
