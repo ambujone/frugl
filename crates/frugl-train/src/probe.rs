@@ -88,6 +88,7 @@ pub fn probe(
     let mut s = Scorer {
         reward,
         start: &start,
+        command,
         file: &prompts.file,
         b: b.min(REPLIES / 2),
         left: REPLIES,
@@ -110,6 +111,7 @@ pub fn probe(
 struct Scorer<'a> {
     reward: Reward,
     start: &'a dyn Fn() -> Result<Reward, String>,
+    command: &'a str,
     file: &'a str,
     b: usize,
     /// How many more replies the command may get.
@@ -287,23 +289,33 @@ impl Scorer<'_> {
     fn score(&mut self, p: &Prompt, replies: &[String]) -> Result<Vec<f64>, Option<String>> {
         let mut out = Vec::new();
         for chunk in replies.chunks(self.b) {
+            let sent = Instant::now();
             match self.group(p, chunk)? {
                 Ok(scores) => out.extend(scores),
-                Err(e) => return Err(Some(self.blame(p, chunk, &e))),
+                Err(e) => return Err(Some(self.blame(p, chunk, &e, sent.elapsed()))),
             }
         }
         Ok(out)
     }
 
-    /// The warning about a command that failed with `e` on the group `who`,
-    /// which it halves to find the reply while replies are left.
-    fn blame(&mut self, p: &Prompt, mut who: &[String], e: &str) -> String {
+    /// The warning about a command that failed with `e` after `took` on the
+    /// group `who`, which it halves to find the reply while replies are left.
+    fn blame(&mut self, p: &Prompt, mut who: &[String], e: &str, took: Duration) -> String {
         let last = |e: &str| {
             let line = e.lines().last().unwrap_or_default();
             line.trim_end_matches('.').to_string()
         };
         let (at, mut said) = (format!("{}:{}", self.file, p.line), last(e));
-        if self.scored > 0 && who.len() <= self.left && matches!(self.again(p, who), Some(Ok(_))) {
+        if self.scored == 0 {
+            let wait = (took + Duration::from_secs(1)).min(self.limit);
+            if (self.start)().is_ok_and(|mut r| r.ends_unasked(wait)) {
+                return format!(
+                    "the reward command `{}` ends before it gets a reply: {said}. Run it by \
+                     itself to see why",
+                    self.command
+                );
+            }
+        } else if who.len() <= self.left && matches!(self.again(p, who), Some(Ok(_))) {
             return format!(
                 "{at}: the reward command scores each reply in a new process but fails after other \
                  groups, which would end the run: {said}. Keep nothing from one line to the next"
@@ -749,6 +761,16 @@ for line in sys.stdin:
             "{found:?}"
         );
         assert!(sent <= REPLIES, "{sent} replies");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_command_that_never_reads_is_not_blamed_on_a_reply() {
+        let command = "echo \"No module named 'x'\" >&2; exit 1";
+        let found = told(command, Path::new(""), r#"{"prompt": "hi"}"#, 2, 120);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let says = "ends before it gets a reply: No module named 'x'. Run it by itself";
+        assert!(found[0].contains(says), "{found:?}");
     }
 
     #[test]

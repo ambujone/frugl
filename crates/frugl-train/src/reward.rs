@@ -174,6 +174,12 @@ impl Reward {
         scores(&line, replies.len()).map_err(|what| self.fail(what, false))
     }
 
+    /// Whether the command ends within `wait` though no replies came, as one
+    /// does that misses a module.
+    pub(crate) fn ends_unasked(&mut self, wait: Duration) -> bool {
+        self.lines.recv_timeout(wait) == Err(RecvTimeoutError::Disconnected)
+    }
+
     /// Stops the command and gives the error `what` with the end of the
     /// command's stderr. `ended` is for a command that closed its output:
     /// it gets a moment to exit by itself, and the error gives its status.
