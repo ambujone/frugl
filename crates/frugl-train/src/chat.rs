@@ -2037,9 +2037,14 @@ impl<'t> Dialog<'t> {
         // reply, which transformers writes the same way. The first turn
         // starts the conversation, with the system message. When the
         // system message moves to this message, the turn is the whole
-        // conversation, which the model reads from where it differs.
-        let moved = self.system.is_some() && self.template.moves_system();
-        let (turn, pictures) = match self.messages.is_empty() || moved {
+        // conversation, which the model reads from where it differs. So it is
+        // after a reply of Nemotron 3 with reasoning, which the template now
+        // writes in another way than the model did.
+        let thought = |m: &Message| m.content.contains("<think>") || m.content.contains("</think>");
+        let again = self.system.is_some() && self.template.moves_system()
+            || matches!(self.template, Template::Nemotron3 { .. })
+                && self.messages.last().is_some_and(thought);
+        let (turn, pictures) = match self.messages.is_empty() || again {
             true => {
                 let all = [&self.messages[..], std::slice::from_ref(&message)].concat();
                 self.whole(&all, &self.pictures)?
@@ -2059,11 +2064,11 @@ impl<'t> Dialog<'t> {
         };
         self.messages.push(message);
         let size = self.context.size();
-        if moved && turn.len() < size {
+        if again && turn.len() < size {
             self.context.reuse_with(&turn, pictures);
             return Ok(0);
         }
-        if !moved && self.context.tokens().len() + turn.len() < size {
+        if !again && self.context.tokens().len() + turn.len() < size {
             self.context.append_with(&turn, pictures);
             return Ok(0);
         }
