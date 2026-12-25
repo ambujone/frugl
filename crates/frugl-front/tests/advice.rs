@@ -38,6 +38,11 @@ fn a_missing_brace_is_named_where_it_belongs() {
     let src = "fn f(x: f32[4],\n     y: f32[4]) -> f32[4] {\n  var h = x;\n  for l in 0..2 {\n    if l == 0 {\n      h = y;\n  }\n  return h;\n}\n";
     says(src, (6, 13), "expected `}` here, found `}`");
     assert_eq!(note(src).0, (5, 15));
+    // A byte order mark is no indentation of the first line.
+    let f = "fn f(x: f32[4]) -> f32[4] {\n    return x;\n";
+    let src = format!("\u{feff}{f}}}\n{f}");
+    says(&src, (5, 14), "expected `}` here, found end of file");
+    assert_eq!(note(&src).0, (4, 27));
     let src = "fn f(x: f32[4]) -> f32[4]\n  return x;\n}\n";
     says(src, (1, 26), "expected `{` here, found `return`");
 }
@@ -49,6 +54,9 @@ fn a_brace_too_many_is_named() {
     says(src, (6, 3), msg);
     assert_eq!(note(src), ((1, 27), "it closes this `{`".into()));
     says(&format!("{G}}}\n{G}"), (2, 1), msg);
+    // A `}` at the end of a line is not the one too many.
+    let end = "fn f(x: f32[4]) -> f32[4] {\n  let y = x;\n  return y; }\n";
+    says(&format!("{end}{G}}}\n"), (5, 1), msg);
     // Another mistake above it comes first.
     says(
         &format!("const A = ;\n{G}}}"),

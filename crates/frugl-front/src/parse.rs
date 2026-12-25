@@ -170,7 +170,13 @@ fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
             line += 1;
             margin = match t.tok {
                 Tok::Eof => 0,
-                _ => gap.len() - gap.rfind('\n').map_or(0, |n| n + 1),
+                // A byte order mark is no column.
+                _ => gap
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('\u{feff}')
+                    .len(),
             };
             if depth == 0 {
                 indent = margin;
@@ -223,8 +229,10 @@ fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
             Tok::Punct("}") => {
                 depth = 0;
                 let o = open.pop();
-                let early = (o.as_ref())
-                    .is_some_and(|o| o.line != line && o.indent.is_some_and(|i| i < margin));
+                // The place of a `}` after other code of its line says nothing.
+                let early = first
+                    && (o.as_ref())
+                        .is_some_and(|o| o.line != line && o.indent.is_some_and(|i| i < margin));
                 if closed > opened && (o.is_none() || early) {
                     if t.span.lo > d.span.lo {
                         return false;
