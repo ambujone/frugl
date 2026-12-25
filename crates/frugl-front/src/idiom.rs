@@ -130,6 +130,10 @@ fn clamped(args: &Args) -> Option<String> {
     let bound = |i: usize, name: &str| {
         let named = args.iter().find(|a| a.0 == Some(name));
         let e = named.or_else(|| args.get(i).filter(|a| a.0.is_none()))?.1;
+        // `None` is a bound left out.
+        if matches!(&e.kind, ExprKind::Name(n) if n == "None") {
+            return None;
+        }
         // An integer next to a tensor would be read as an axis.
         Some(match int(e) {
             Some(v) => format!("{v}.0"),
