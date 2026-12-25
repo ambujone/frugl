@@ -141,12 +141,7 @@ pub fn serve(
         });
         // The threads above would take requests that nothing answers.
         let _end = EndOnPanic;
-        let mut kept = Kept {
-            rng: Rng(model.seed),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(model.seed);
         let mut waiting = VecDeque::new();
         let mut n = 0;
         // What the cache of each row holds.
@@ -714,11 +709,14 @@ struct ChatRequest {
     /// Whether the reply comes with the log probabilities of its tokens,
     /// and of how many of the most likely tokens at each.
     logprobs: Option<usize>,
+    /// The names of the members that frugl does not read.
+    unread: Vec<String>,
 }
 
 /// The chat request of the JSON `body`, whose messages may have what
 /// `accepts` says. Members that frugl does not
-/// use, such as `model` and `reasoning_effort`, are ignored. Those that
+/// use, such as `model` and `reasoning_effort`, are ignored, and those it
+/// does not know are in `unread`. Those that
 /// would change the reply in a way frugl cannot do are refused. Besides
 /// OpenAI's members it reads `top_k` and `min_p`, as other local servers
 /// do.
@@ -865,18 +863,9 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         }
         messages.push(message);
     }
-    let number = |name: &'static str| match root.get(name) {
-        None => Ok(None),
-        Some(v) => (v.as_f64())
-            .map(Some)
-            .ok_or_else(|| bad(format!("`{name}` must be a number")).param(name)),
-    };
-    let count = |name: &'static str| match root.get(name) {
-        None => Ok(None),
-        Some(v) => (v.as_u64())
-            .ok_or_else(|| bad(format!("`{name}` must be a whole number")).param(name))
-            .map(Some),
-    };
+    let members = Members(&root);
+    let number = |name| members.number(name);
+    let count = |name| members.count(name);
     // Clients send these with the value that changes nothing.
     for (name, nothing) in [
         ("frequency_penalty", 0),
@@ -927,25 +916,13 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         }
         _ => count("seed")?,
     };
-    let flag = |v: Option<&Json>, name: &'static str| match v {
-        None => Ok(false),
-        Some(Json::Bool(b)) => Ok(*b),
-        Some(_) => Err(bad(format!("`{name}` must be true or false")).param(name)),
-    };
     let max_tokens = match (count("max_completion_tokens")?, count("max_tokens")?) {
         (Some(0), _) | (None, Some(0)) => {
             return Err(bad("the most tokens must be at least 1".into()).param("max_tokens"));
         }
         (a, b) => a.or(b).map(|n| n.min(usize::MAX as u64) as usize),
     };
-    let temperature = number("temperature")?;
-    if temperature.is_some_and(|t| !(0.0..=2.0).contains(&t)) {
-        return Err(bad("`temperature` must be from 0 to 2".into()).param("temperature"));
-    }
-    let top_p = number("top_p")?;
-    if top_p.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
-        return Err(bad("`top_p` must be above 0 and at most 1".into()).param("top_p"));
-    }
+    let (temperature, top_p) = (members.temperature()?, members.top_p()?);
     let min_p = number("min_p")?;
     if min_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
         return Err(bad("`min_p` must be from 0 to 1".into()).param("min_p"));
@@ -996,7 +973,111 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         include_usage,
         seed,
         logprobs: logprobs.then_some(top_logprobs.unwrap_or(0) as usize),
+        unread: unread(&root, &CHAT_MEMBERS, ""),
     })
+}
+
+/// The members of a chat request that frugl reads or refuses, and those that
+/// say nothing about the reply or only how long the model may think.
+const CHAT_MEMBERS: [&str; 36] = [
+    "chat_template_kwargs",
+    "frequency_penalty",
+    "functions",
+    "logit_bias",
+    "logprobs",
+    "max_completion_tokens",
+    "max_tokens",
+    "messages",
+    "metadata",
+    "min_p",
+    "modalities",
+    "model",
+    "n",
+    "parallel_tool_calls",
+    "prediction",
+    "presence_penalty",
+    "prompt_cache_key",
+    "prompt_cache_retention",
+    "reasoning_effort",
+    "repetition_penalty",
+    "response_format",
+    "safety_identifier",
+    "seed",
+    "service_tier",
+    "stop",
+    "store",
+    "stream",
+    "stream_options",
+    "temperature",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_logprobs",
+    "top_p",
+    "user",
+    "web_search_options",
+];
+
+/// The names of the members of `v` that have a value and are not `known`,
+/// each after `path`.
+fn unread(v: &Json, known: &[&str], path: &str) -> Vec<String> {
+    let Json::Obj(members) = v else {
+        return Vec::new();
+    };
+    (members.iter())
+        .filter(|(name, v)| *v != Json::Null && !known.contains(&name.as_str()))
+        .map(|(name, _)| format!("{path}{name}"))
+        .collect()
+}
+
+/// The members of a request.
+struct Members<'a>(&'a Json);
+
+impl Members<'_> {
+    fn number(&self, name: &'static str) -> Result<Option<f64>, ApiError> {
+        let bad = || ApiError::new(400, format!("`{name}` must be a number")).param(name);
+        (self.0.get(name))
+            .map(|v| v.as_f64().ok_or_else(bad))
+            .transpose()
+    }
+
+    fn count(&self, name: &'static str) -> Result<Option<u64>, ApiError> {
+        let bad = || ApiError::new(400, format!("`{name}` must be a whole number")).param(name);
+        (self.0.get(name))
+            .map(|v| v.as_u64().ok_or_else(bad))
+            .transpose()
+    }
+
+    fn temperature(&self) -> Result<Option<f64>, ApiError> {
+        match self.number("temperature")? {
+            Some(t) if !(0.0..=2.0).contains(&t) => Err(ApiError::new(
+                400,
+                "`temperature` must be from 0 to 2".into(),
+            )
+            .param("temperature")),
+            t => Ok(t),
+        }
+    }
+
+    fn top_p(&self) -> Result<Option<f64>, ApiError> {
+        match self.number("top_p")? {
+            Some(p) if !(p > 0.0 && p <= 1.0) => Err(ApiError::new(
+                400,
+                "`top_p` must be above 0 and at most 1".into(),
+            )
+            .param("top_p")),
+            p => Ok(p),
+        }
+    }
+}
+
+/// Whether the member `v` called `name` is true.
+fn flag(v: Option<&Json>, name: &'static str) -> Result<bool, ApiError> {
+    match v {
+        None => Ok(false),
+        Some(Json::Bool(b)) => Ok(*b),
+        Some(_) => Err(ApiError::new(400, format!("`{name}` must be true or false")).param(name)),
+    }
 }
 
 fn no_tools(param: &'static str) -> ApiError {
@@ -1209,6 +1290,38 @@ struct Kept {
     /// The guide of the last reply that had one, which knows more of the
     /// same schema.
     guide: Option<Guide>,
+    /// The unread members of requests that the output has named.
+    named: Vec<String>,
+}
+
+impl Kept {
+    /// The most names it keeps, so that a client cannot fill the memory.
+    const MOST_NAMED: usize = 256;
+
+    fn new(seed: u64) -> Kept {
+        Kept {
+            rng: Rng(seed),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+            named: Vec::new(),
+        }
+    }
+
+    /// Names each of the `unread` members of the `n`th request that was not
+    /// named before.
+    fn name(&mut self, unread: &[String], n: usize) {
+        for name in unread {
+            if self.named.len() < Kept::MOST_NAMED && !self.named.contains(name) {
+                // Quoted, as a name may hold what moves a terminal's cursor.
+                eprintln!(
+                    "request {n}: frugl does not read the member {name:?} of a request and \
+                     answers without it. This is said once"
+                );
+                self.named.push(name.clone());
+            }
+        }
+    }
 }
 
 /// The pictures in the `files` of the `n`th request, which become `seen`.
@@ -1324,6 +1437,7 @@ fn prepare<'m>(
         eprintln!("request {n}: the client left before its turn");
         return None;
     }
+    kept.name(&r.unread, n);
     let started = Instant::now();
     let refuse = |e: ApiError| {
         eprintln!("request {n}: refused: {}", e.message);
@@ -2191,6 +2305,7 @@ mod tests {
             include_usage: true,
             seed: Some(-7_i64 as u64),
             logprobs: None,
+            unread: Vec::new(),
         };
         assert_eq!(parse_chat(body.as_bytes(), TEXT), Ok(want));
         // Newer clients call the system message that of the developer.
@@ -2265,6 +2380,27 @@ mod tests {
         ] {
             assert!(openai(member).is_ok(), "{member}");
         }
+    }
+
+    /// A member that frugl does not read is named once, however many requests
+    /// have it, and one that clients send for other servers is not.
+    #[test]
+    fn names_what_it_does_not_read_once() {
+        let unread = |members: &str| {
+            let body =
+                format!(r#"{{"messages": [{{"role": "user", "content": "a"}}], {members}}}"#);
+            parse_chat(body.as_bytes(), TEXT).unwrap().unread
+        };
+        let odd = unread(r#""user": "u", "typical_p": 0.5, "mirostat": null, "num_ctx": 9"#);
+        assert_eq!(odd, ["typical_p", "num_ctx"]);
+        assert!(unread(r#""model": "m", "reasoning_effort": "low""#).is_empty());
+        let mut kept = Kept::new(0);
+        kept.name(&odd, 1);
+        kept.name(&odd, 2);
+        assert_eq!(kept.named, odd);
+        let many: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        kept.name(&many, 3);
+        assert_eq!(kept.named.len(), Kept::MOST_NAMED);
     }
 
     /// A model whose chat template writes tools reads the tools of a
@@ -2602,12 +2738,7 @@ mod tests {
             out: out_to(conn),
             came,
         };
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         answer(model, context, &mut Blind(logits), true, &mut kept, 1, job);
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
@@ -2696,12 +2827,7 @@ mod tests {
                 };
                 let mut context =
                     Context::new(8192, 256, tk.len(), frugl_train::Device::Cpu).with_room(1 << 20);
-                let mut kept = Kept {
-                    rng: Rng(0),
-                    seen: Vec::new(),
-                    pieces: None,
-                    guide: None,
-                };
+                let mut kept = Kept::new(0);
                 let mut messages = vec![String::new(); talks];
                 let mut reads = vec![Vec::new(); talks];
                 for turn in 0..10 {
@@ -3837,12 +3963,7 @@ mod tests {
         };
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); rows], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         for group in groups {
             let (_clients, mut waiting): (Vec<_>, VecDeque<_>) = group
                 .iter()
@@ -3964,12 +4085,7 @@ mod tests {
         };
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); 3], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let mut on = Running {
             model: &model,
             size: 4000,
@@ -4055,12 +4171,7 @@ mod tests {
         };
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); 2], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let mut on = Running {
             model: &model,
             size: most + 1000,
@@ -4115,12 +4226,7 @@ mod tests {
         };
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); 1], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let mut on = Running {
             model: &model,
             size: most + 1000,
@@ -4249,12 +4355,7 @@ mod tests {
         };
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); 1], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let mut on = Running {
             model: &model,
             size: most + 1000,
@@ -4373,12 +4474,7 @@ mod tests {
         }
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); 2], 0);
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let mut on = Running {
             model: &model,
             size: 1000,

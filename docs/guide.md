@@ -3125,7 +3125,8 @@ It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
 `--top-p` and `--min-p` set them for requests that give none. Qwen3
 recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
-does not use, such as `model`, `user` and `reasoning_effort`, are ignored. A
+does not use, such as `model`, `user` and `reasoning_effort`, are ignored. The
+server prints the name of any other member that it does not read, once. A
 `frequency_penalty`, `presence_penalty`, `repetition_penalty` or `logit_bias`
 that would change the reply gets a 400 error that says what to send. So do audio
 and `web_search_options`. Replies are written with thinking off. A
