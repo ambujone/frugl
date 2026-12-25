@@ -295,6 +295,9 @@ options for train:
   --profile                    with the C backend and a C compiler, also
                                print the lines of the program that take most
                                of a step
+  --no-check                   train without the check of a small copy of the
+                               program that frugl makes before the first
+                               step
   --check-step N               run the steps before step N and then check
                                every value of it in the interpreter, to name
                                the line of the program that turns the loss

@@ -135,6 +135,99 @@ fn a_nested_program_trains() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A copy of the tiny example in a folder of its own, changed by `edit`.
+#[cfg(unix)]
+fn tiny_copy(name: &str, edit: impl Fn(String) -> String) -> (std::path::PathBuf, String) {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for data in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(data), dir.join(data)).unwrap();
+    }
+    let path = dir.join("tiny.frugl");
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    std::fs::write(&path, edit(src)).unwrap();
+    (dir, path.display().to_string())
+}
+
+/// A C compiler that gets the check wrong stops the run before its first step.
+/// The error names the param and how to train all the same.
+#[cfg(unix)]
+#[test]
+fn a_wrong_compiler_stops_the_run() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, path) = tiny_copy("wrong", |src| src);
+    let bin = dir.join("bin");
+    let real = std::env::var("PATH").unwrap();
+    let wrong = format!(
+        "case \" $* \" in *' -O0 '*) for f in *.c; do sed 's/sqrtf(/1.5f * sqrtf(/g' \"$f\" \
+         > new && mv new \"$f\"; done;; esac\nPATH='{real}' exec {CC} \"$@\""
+    );
+    fake_program(&bin, CC, &wrong);
+    let run = |options: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", &path, "--steps", "1", "--sample", "0"])
+            .args(options)
+            .env("PATH", path_with(&bin))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let (ran, stdout, stderr) = run(&[]);
+    assert!(!ran && !stdout.contains("step  loss"), "{stdout}{stderr}");
+    for said in [
+        &format!("{path}:"),
+        "frugl compiled this program wrong, so it did not train: the compiled step gives ",
+        "To train in the interpreter use --backend interp. To train without this check use \
+         --no-check. This is a bug in frugl",
+    ] {
+        assert!(stderr.contains(said), "{stderr}");
+    }
+    let (ran, stdout, stderr) = run(&["--no-check"]);
+    assert!(ran && stdout.contains("step  loss"), "{stdout}{stderr}");
+    assert!(!stdout.contains("checked on a small copy"), "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run whose check cannot say anything tells why and trains.
+#[cfg(unix)]
+#[test]
+fn a_run_without_a_check_says_why() {
+    let logits = "m.lnf_b) @ m.wte.T;";
+    for (name, from, to, why) in [
+        (
+            "large",
+            "const C = 32;",
+            "const C = 512 + 0;",
+            "its smallest copy is too large. Write the sizes as numbers in `const` lines",
+        ),
+        (
+            "infinite",
+            logits,
+            "m.lnf_b) @ m.wte.T + log(0.0 * arange(Vp));",
+            "the loss of its small copy is not a finite number",
+        ),
+    ] {
+        let (dir, path) = tiny_copy(name, |src| {
+            assert!(src.contains(from), "{src}");
+            src.replace(from, to)
+        });
+        let run = ["train", &path, "--steps", "1", "--sample", "0"];
+        let out = frugl(&run);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let note = format!("note: frugl could not check its work on this program: {why}");
+        assert!(stderr.contains(&note), "{name}: {stderr}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("step  loss"), "{name}: {stdout}{stderr}");
+        assert!(!stdout.contains("checked on a small copy"), "{stdout}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// A program with long and nested expressions, as a script may write it,
 /// checks like any other.
 #[test]
@@ -1701,6 +1794,10 @@ fn train_runs_the_c_step_by_default() {
         stdout.contains("step ready on frugl's own kernels"),
         "{stdout}"
     );
+    if !cfg!(windows) {
+        let checked = "16 of 16 gradients, the updates, the plan and frugl's own kernels\nstep";
+        assert!(stdout.contains(checked), "{stdout}");
+    }
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
@@ -1723,7 +1820,8 @@ fn train_runs_the_c_step_by_default() {
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step compiled"), "{stdout}");
         // Both check the compiler on this program before the first step.
-        let checked = "gradients and the compiled step bit for bit\nstep  loss\n";
+        let checked = "checked on a small copy of the program: 16 of 16 gradients, the updates, \
+                       the plan and its C code at -O0 with the portable GEMM\nstep  loss\n";
         assert!(stdout.contains(checked), "{stdout}");
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
@@ -2145,6 +2243,10 @@ fn two_gpus_train_or_the_run_says_why_not() {
     let small = [tiny, "--sample", "0", "--budget", "609KiB"];
     let (one, text) = run(&small, &cache, "FAKE_NEWER");
     assert!(one, "{text}");
+    assert!(
+        text.contains("the updates and the plan, but not the CUDA kernels\n"),
+        "{text}"
+    );
     // All that it took of the GPU is in its budget, but for the header of the
     // arena and what aligns it.
     let took = text.split(" bytes on GPU 0").next();
@@ -2159,6 +2261,13 @@ fn two_gpus_train_or_the_run_says_why_not() {
     for cache in [&cache, &cache, &driver] {
         let (two, text) = train("2", cache, "FAKE_NOTHING");
         assert!(two, "{text}");
+        assert!(
+            text.contains(
+                "16 of 16 gradients, the updates and the plan, but not the CUDA kernels and what \
+                 the GPUs send each other\n"
+            ),
+            "{text}"
+        );
         assert!(
             text.contains(". The GPUs add up the sums of the gradients in "),
             "{text}"
