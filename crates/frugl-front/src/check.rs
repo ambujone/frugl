@@ -1069,12 +1069,9 @@ pub(crate) fn unknown_fn<'a>(
         _ => &did_you_mean(name, known.chain(BUILTINS).chain(MATH)),
     };
     // The pattern of the hint with the arguments of this call in it.
-    // `argmax` without an axis looks at all values, `topk` at the last axis.
-    let args = match (name, args) {
-        ("argmax", [x, (None, a)]) if idiom::int(a) == Some(-1) => std::slice::from_ref(x),
-        ("argmax", _) => &[],
-        _ => args,
-    };
+    // `argmax` drops the axis that `topk` keeps, so `argmax(x, -1) == y` would
+    // compare each row with every label.
+    let args: &idiom::Args = if name == "argmax" { &[] } else { args };
     if let Some((before, rest)) = hint.split_once("write `")
         && let Some((template, after)) = rest.split_once('`')
         && let Some(write) = idiom::fill(template, args)
