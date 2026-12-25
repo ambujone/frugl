@@ -669,6 +669,10 @@ mod tests {
         assert_eq!(read(&two).unwrap().loops, 2);
         assert_eq!(read(&two).unwrap().params(), 4_116_202_816);
         assert!(of("1 + 1").unwrap_err().contains("`const K = 2;`"));
+        // A program that calls it something else would export the old number.
+        let renamed = src.replace("const K = 4;", "const N = 2;");
+        let e = super::super::hf_config_of(config.as_bytes(), &renamed).unwrap_err();
+        assert!(e.contains("`const K = 2;`"), "{e}");
     }
 
     #[test]
