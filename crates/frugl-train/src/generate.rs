@@ -166,8 +166,9 @@ pub struct Context {
     /// The conversations whose cache has a copy, the one used last at the
     /// end.
     parked: Vec<Parked>,
-    /// The slot of the copy that the cache came from and how many of the
-    /// first positions the cache still holds with the bits of that copy.
+    /// The slot of the copy that this conversation came from, which holds
+    /// what it was, and how many of the first positions the cache still
+    /// holds with the bits of that copy.
     base: Option<(usize, usize)>,
 }
 
@@ -367,7 +368,8 @@ impl Context {
     /// replies are those of a model that it has for itself. A conversation
     /// without a copy is read again, as by [`Context::reuse_with`]: that of
     /// a model that cannot copy its cache, of a recurrent one, one with
-    /// pictures and one whose copy had no room.
+    /// pictures, one whose copy had no room and one that the next prompt
+    /// took fewer tokens from than [`WORTH`].
     pub fn turn(
         &mut self,
         logits: &mut Logits,
@@ -375,12 +377,14 @@ impl Context {
         block: usize,
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
-        let plain = pictures.is_empty() && self.pictures.is_empty();
         let each = logits.parks();
-        if self.room > 0 && each > 0 && plain && !self.recurrent {
+        if self.room > 0 && each > 0 && !self.recurrent {
             let shared = |held: &[u32]| held.iter().zip(prompt).take_while(|(a, b)| a == b).count();
             let here = shared(&self.tokens[..self.fed]);
+            // What the conversation in the cache was is not worth more than
+            // what it is.
             let back = (self.parked.iter())
+                .filter(|p| pictures.is_empty() && self.base.is_none_or(|b| b.0 != p.slot))
                 .map(|p| (shared(&p.tokens), p.slot))
                 .max_by_key(|&(n, _)| n)
                 .filter(|&(n, _)| n > here);
@@ -393,22 +397,26 @@ impl Context {
                 let at = self.parked.iter().position(|p| p.slot == slot);
                 let from = self.parked.remove(at.expect("park keeps it"));
                 self.tokens = from.tokens[..n].to_vec();
+                self.pictures.clear();
                 self.fed = n;
-                self.base = Some((from.slot, n));
+                self.base = Some((slot, n));
                 self.parked.push(from);
             }
+            // A prompt that leaves the copy before its last reply starts
+            // another conversation, which gets a copy of its own.
+            let here = back.map_or(here, |b| b.0);
+            let same = |slot| (self.parked.iter()).any(|p| p.slot == slot && here >= p.asked);
+            self.base = self.base.filter(|b| same(b.0));
         }
         self.asked = prompt.len().saturating_sub(block);
         Ok(self.reuse_with(prompt, pictures))
     }
 
-    /// Copies the cache of the conversation, at `each` bytes a position.
-    /// If the cache came from a copy and the conversation went on after the
-    /// last prompt of that copy, the copy gets the positions from there
-    /// on: it held the same conversation, with another reply at most. The
-    /// copies used longest ago are freed first to make room, but never the
-    /// one in the slot `next`. A copy that the room cannot hold with that
-    /// one is not made.
+    /// Copies the cache of the conversation, at `each` bytes a position,
+    /// unless it has pictures. If the conversation came from a copy, that
+    /// copy gets the positions that changed. The copies used longest ago are
+    /// freed first to make room, but never the one in the slot `next`. A
+    /// copy that the room cannot hold with that one is not made.
     fn park(
         &mut self,
         logits: &mut Logits,
@@ -420,22 +428,14 @@ impl Context {
         let held = |parked: &[Parked]| -> usize { parked.iter().map(|p| p.tokens.len()).sum() };
         let stays = self.parked.iter().find(|p| Some(p.slot) == next);
         let stays = stays.map_or(0, |p| p.tokens.len());
-        if (stays + tokens.len()) * each > self.room {
+        if !self.pictures.is_empty() || (stays + tokens.len()) * each > self.room {
             return Ok(());
         }
-        let goes_on = |p: &Parked| {
-            let start = tokens.get(..p.asked);
-            Some(p.slot) != next && start.is_some_and(|s| p.tokens.starts_with(s))
-        };
-        let grown = (self.parked.iter())
-            .position(|p| base.is_some_and(|(slot, _)| slot == p.slot) && goes_on(p));
-        let (slot, from) = match (grown.map(|i| self.parked.remove(i)), base) {
-            (Some(p), Some((_, n))) => (p.slot, n),
-            _ => {
-                let free = |k: &usize| self.parked.iter().all(|p| p.slot != *k);
-                ((0..).find(free).expect("some slot is free"), 0)
-            }
-        };
+        let (slot, from) = base.unwrap_or_else(|| {
+            let free = |k: &usize| self.parked.iter().all(|p| p.slot != *k);
+            ((0..).find(free).expect("some slot is free"), 0)
+        });
+        self.parked.retain(|p| p.slot != slot);
         // A copy of an earlier state of this conversation is of no use, and
         // neither is the one used longest ago if the room is full.
         while let Some(i) = (self.parked.iter())
@@ -492,7 +492,12 @@ impl Context {
         let reply = self.reply(logits, cache, draw, stops, rng, on_token, guide.as_mut());
         self.guide = guide;
         if reply.is_err() {
-            // A step that failed may have changed the cache.
+            // A step that failed may have changed the cache. The next turn
+            // reads all again, as it does for one conversation alone.
+            if let Some((slot, _)) = self.base {
+                logits.free(slot);
+                self.parked.retain(|p| p.slot != slot);
+            }
             self.forget();
         }
         reply
@@ -979,6 +984,10 @@ mod tests {
             Ok(row)
         }
 
+        fn show(&mut self, _: &[Placed]) -> Result<(), String> {
+            Ok(())
+        }
+
         fn parks(&self) -> usize {
             4
         }
@@ -1077,6 +1086,19 @@ mod tests {
         assert_eq!(m.copied, 0);
     }
 
+    /// A prompt that is only the start of a conversation does not hand the
+    /// copy of that conversation to the next one.
+    #[test]
+    fn a_short_prompt_does_not_lose_a_copy() {
+        let mut ctx = Context::new(4096, 256, 100, Device::Cpu).with_room(1 << 20);
+        let mut m = Held::default();
+        let talk = [50; 1000];
+        for prompt in [&talk[..], &[60; 200], &talk, &talk[..10], &[70; 300]] {
+            turn(&mut ctx, &mut m, prompt);
+        }
+        assert_eq!(turn(&mut ctx, &mut m, &talk).1, 1);
+    }
+
     /// The copies parked longest ago are freed when the room is full, and
     /// their conversations are read again.
     #[test]
@@ -1119,6 +1141,46 @@ mod tests {
         let few = reads.iter().filter(|r| r[1..].iter().all(|&n| n == 4));
         assert_eq!(few.count(), 1, "{reads:?}");
         assert!(m.most <= 4 * 350, "the copies took {} bytes", m.most);
+    }
+
+    /// Another conversation in between, one with a picture too, does not
+    /// change how many tokens the cache holds for each prompt, not after a
+    /// reply that was written again and shorter and not after a step that
+    /// failed.
+    #[test]
+    fn turns_find_in_the_cache_what_one_alone_finds() {
+        let run = |between: Option<Vec<Placed>>| {
+            let mut ctx = Context::new(4096, 256, 100, Device::Cpu).with_room(1 << 20);
+            let mut m = Held::default();
+            let mut held = Vec::new();
+            let mut prompt = vec![50; 200];
+            // The most tokens of each reply, or 0 for a step that fails.
+            for (k, max) in [12, 4, 12, 0, 12, 4, 12].into_iter().enumerate() {
+                held.push(ctx.turn(&mut m, &prompt, 0, Vec::new()).unwrap());
+                let mut fails = |_: Feed| Err("no".to_string());
+                let model: &mut Logits = if max == 0 { &mut fails } else { &mut m };
+                let draw = greedy(max);
+                let done = ctx.generate(model, true, &draw, &[], &mut Rng(0), &mut |_, _| true);
+                assert_eq!(done.is_err(), max == 0);
+                if k % 2 == 1 {
+                    prompt = [ctx.tokens(), &[70 + k as u32; 100]].concat();
+                }
+                // The next turn follows at once after every other.
+                if let Some(pictures) = between.as_ref().filter(|_| k % 2 == 0) {
+                    (ctx.turn(&mut m, &[60; 200], 0, pictures.clone())).unwrap();
+                    ctx.generate(&mut m, true, &draw, &[], &mut Rng(0), &mut |_, _| true)
+                        .unwrap();
+                }
+            }
+            held
+        };
+        let picture = Placed {
+            start: 1,
+            picture: Arc::new(Picture::new(1, 2, vec![0.5; 2]).unwrap()),
+        };
+        let alone = run(None);
+        assert_eq!(run(Some(vec![])), alone, "after a text");
+        assert_eq!(run(Some(vec![picture])), alone, "after a picture");
     }
 
     /// After a step that failed nothing is taken from the cache.
