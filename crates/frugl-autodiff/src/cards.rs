@@ -116,7 +116,7 @@ pub fn cut(g: &Graph, at: u16, held: Option<&[Vec<Held>; 2]>) -> Result<Cards, S
     }
     let held = match held {
         Some(held) => held.clone(),
-        None => hold(g, at, &uses, &updated)?,
+        None => hold(g, &uses, &updated)?,
     };
     let crossing: Vec<usize> = (0..g.nodes.len())
         .filter(|&i| uses[0].receives[i] || uses[1].receives[i])
@@ -153,12 +153,7 @@ fn read(g: &Graph, uses: &Uses) -> HashSet<Persistent> {
 /// The params and states that each card holds. Of a param with a leaf for
 /// each index it holds the indices it reads. The first card holds what no
 /// card reads.
-fn hold(
-    g: &Graph,
-    at: u16,
-    uses: &[Uses; 2],
-    updated: &[Vec<bool>; 2],
-) -> Result<[Vec<Held>; 2], String> {
+fn hold(g: &Graph, uses: &[Uses; 2], updated: &[Vec<bool>; 2]) -> Result<[Vec<Held>; 2], String> {
     let on = [0, 1].map(|card| {
         let mut on = read(g, &uses[card]);
         let writes = g.updates.iter().zip(&updated[card]).filter(|x| *x.1);
@@ -188,7 +183,8 @@ fn hold(
         match &mut rows {
             [Some(a), Some(b)] if a.end > b.start => {
                 return Err(format!(
-                    "the layers before and after layer {at} do not read `{}` in order",
+                    "layers on both GPUs need the same rows of `{}`, as in a model that runs its \
+                     layers in a loop. Make the batch or the context smaller",
                     info.name
                 ));
             }
