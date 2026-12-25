@@ -1041,3 +1041,16 @@ fn keeps_its_place(what: &str) {
 fn a_run_is_not_locked_out_by_itself() {
     keeps_its_place("inode");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_without_its_lock_file_knows_its_model() {
+    keeps_its_place("deleted");
+}
+
+/// The folder gives way to one on a file system without locks.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_in_a_folder_without_locks_knows_its_model() {
+    keeps_its_place("nolocks");
+}
