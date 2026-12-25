@@ -957,7 +957,12 @@ impl Save<'_> {
         let name = new.file_stem().unwrap_or_default().to_string_lossy();
         if let Some(number) = name.strip_prefix("adapter_model") {
             let config = |of: &Path, n| of.with_file_name(format!("adapter_config{n}.json"));
-            let _ = std::fs::copy(config(self.path, ""), config(&new, number));
+            let old = config(self.path, "");
+            if !old.is_symlink()
+                && let Ok(text) = std::fs::read(old)
+            {
+                let _ = frugl_train::write_own(&config(&new, number), &text);
+            }
         }
         interrupt::tell(&format!(
             "note: the model that was in {} is now in {}",

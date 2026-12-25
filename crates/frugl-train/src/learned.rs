@@ -417,10 +417,7 @@ impl Trainer {
         })?;
         if let Some(config) = &learned.config {
             let path = path.with_file_name(PEFT_CONFIG);
-            write_file(&path, |file| {
-                std::io::Write::write_all(file, config.as_bytes())
-                    .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
-            })?;
+            crate::write_own(&path, config.as_bytes())?;
         }
         Ok(())
     }
