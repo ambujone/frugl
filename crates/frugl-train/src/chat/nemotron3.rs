@@ -23,6 +23,9 @@ pub(super) const LITERALS: [&str; 11] = [
     "<tool_response>\n",
     "\n</tool_response>\n",
 ];
+/// What a user turns thinking off with in the templates of Nemotron 3 Nano Omni
+/// and its fine-tunes, which take it out of the text. frugl refuses those.
+pub(super) const SWITCH: &str = "/no_think";
 /// How it writes past replies.
 pub(super) const PAST: &str = "truncate_history_thinking and loop.index0 < ns.last_user_idx";
 /// The system message of a conversation without one.
