@@ -161,8 +161,8 @@ fn floor_division_errors() {
     );
     fails(
         &turns("  for l in 0..L // each layer {\n    h = h;\n  }"),
-        "h = h;",
-        "expected `{`, found `h`",
+        " // each",
+        "expected `{` here, found `h`",
     );
     // An `if` on one line gets the hint too.
     fails(

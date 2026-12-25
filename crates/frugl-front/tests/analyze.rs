@@ -105,7 +105,7 @@ fn every_item_with_an_error_in_its_text_is_named() {
     let lines: Vec<usize> = (analyze(src).errors.iter())
         .map(|d| src[..d.span.lo as usize].matches('\n').count() + 1)
         .collect();
-    assert_eq!(lines, [6, 1, 3, 5, 8]);
+    assert_eq!(lines, [6, 1, 3, 4, 5, 8]);
 }
 
 /// The errors of a program that parses are those of `frugl check`.
