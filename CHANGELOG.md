@@ -14,6 +14,7 @@ User-visible changes in each release. A pull request that changes what users see
 - See before you train if your test is too easy: `frugl train` names the questions of your `eval` data that are also in the training file.
 - Train with a memory budget and less extra work: `frugl train --budget` now weighs what each value costs to compute again against the memory it frees. With 3.06 GiB a step of GPT-2 124M on a T4 took 929 ms in place of 1,025 ms, with the same losses.
 - Train a model on the graphics chip of whoever opens your web page: `frugl build FILE.frugl --target webgpu` writes two files that need nothing installed. The [guide](docs/guide.md#a-web-page-that-trains-on-the-graphics-chip) shows a page that trains on the processor and on the chip side by side.
+- Training with a reward takes less time: a step pads a group of replies only as far as it needs, and with `accumulate` above 1 it skips groups whose replies all score the same. On a T4 50 steps of `examples/grpo` took 111 s in place of 129 s, measured at a learning rate of 0 so that both wrote replies of the same length.
 
 ## 0.5.14 (2026-12-25)
 
