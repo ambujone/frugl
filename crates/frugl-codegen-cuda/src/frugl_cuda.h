@@ -501,6 +501,12 @@ static inline void frugl_cuda_check(frugl_cuda_model *m)
     (void)m;
 }
 
+/* Waits until the GPU has run everything that was launched. */
+static inline void frugl_cuda_wait(frugl_cuda_model *m)
+{
+    (void)m;
+}
+
 static inline void frugl_cuda_sgemm(frugl_cuda_model *m, int ta, int tb, int mm, int n, int k,
                                     float alpha, const float *a, int lda, const float *b,
                                     int ldb, float beta, float *c, int ldc)
@@ -597,6 +603,13 @@ static inline void frugl_cuda_clear(frugl_cuda_model *m, void *p, size_t bytes)
 static inline void frugl_cuda_check(frugl_cuda_model *m)
 {
     cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString(e));
+}
+
+static inline void frugl_cuda_wait(frugl_cuda_model *m)
+{
+    cudaError_t e = cudaDeviceSynchronize();
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString(e));
 }

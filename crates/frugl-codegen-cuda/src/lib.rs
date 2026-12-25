@@ -60,7 +60,9 @@ mod kernel;
 mod passes;
 mod rows;
 
-use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
+use frugl_codegen_c::{
+    CSource, CgError, Options, addresses, comment_safe, emit_host, probe_signature,
+};
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass,
@@ -315,6 +317,53 @@ pub fn emit_sending(
     widen: Widen,
     sums: &[usize],
 ) -> Result<CSource, CgError> {
+    emit_launches(p, layout, opts, widen, sums, None).map(|(source, _)| source)
+}
+
+/// How often `<name>_probe` of [`emit_probe`] runs a kernel between two
+/// calls of `tick`. A launch returns before the GPU is done and waiting for
+/// it takes longer than a small kernel, so one run would not tell its time.
+pub const PROBE_RUNS: u32 = 8;
+
+/// Emits the launches `i` of [`launch_texts`] where `run[i]` is true and
+/// [`frugl_codegen_c::probe_signature`], which times them, in place of the
+/// step. It waits for the GPU before each call of `tick` and runs each
+/// launch once before the [`PROBE_RUNS`] runs that it times.
+pub fn emit_probe(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    widen: Widen,
+    run: &[bool],
+) -> Result<CSource, CgError> {
+    emit_launches(p, layout, opts, widen, &[], Some(run)).map(|(source, _)| source)
+}
+
+/// What each kernel or cuBLAS call that a step of `p` starts runs, in their
+/// order. Those with the same text do the same work on other buffers.
+pub fn launch_texts(
+    p: &KernelProgram,
+    layout: &Layout,
+    widen: Widen,
+) -> Result<Vec<String>, CgError> {
+    let opts = Options {
+        name: "m".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    emit_launches(p, layout, &opts, widen, &[], None).map(|(_, texts)| texts)
+}
+
+/// [`emit_sending`], or [`emit_probe`] with `probe`, and [`launch_texts`].
+fn emit_launches(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    widen: Widen,
+    sums: &[usize],
+    probe: Option<&[bool]>,
+) -> Result<(CSource, Vec<String>), CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
     let p = &prepare(p, &addr);
@@ -362,7 +411,18 @@ pub fn emit_sending(
         )
     };
     let mut body = String::new();
-    if !p.refresh.is_empty() {
+    let mut texts = Vec::new();
+    // Whether launch `i` is in the source, and its line there.
+    let runs = |i: usize| probe.is_none_or(|run| run[i]);
+    let line = |call: &str| match probe {
+        None => format!("    {call}\n"),
+        Some(_) => format!(
+            "    {call}\n    frugl_cuda_wait(m_);\n    if (tick(to))\n        return;\n    \
+             for (i_ = 0; i_ < {PROBE_RUNS}; i_++) {{\n        {call}\n    }}\n    \
+             frugl_cuda_wait(m_);\n    tick(to);\n"
+        ),
+    };
+    if !p.refresh.is_empty() && probe.is_none() {
         writeln!(body, "    if (m_->changed) {{\n        m_->changed = 0;").unwrap();
         for k in &p.refresh {
             let KernelBody::Loop(l) = &k.body else {
@@ -428,20 +488,23 @@ pub fn emit_sending(
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
         let guard = unchecked && writes && on_device;
         if unchecked && writes && !on_device {
-            writeln!(
-                body,
-                "    if (frugl_cuda_status(m_) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);"
-            )
-            .unwrap();
+            if probe.is_none() {
+                writeln!(
+                    body,
+                    "    if (frugl_cuda_status(m_) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);"
+                )
+                .unwrap();
+            }
             unchecked = false;
             launches_only = false;
         }
         let k = match &k.body {
             KernelBody::Fetch(f) => {
                 fetches += 1;
-                for line in fetch(p, &addr, f) {
-                    writeln!(body, "    {line}").unwrap();
+                if runs(texts.len()) {
+                    body += &line(&fetch(p, &addr, f).join("\n    "));
                 }
+                texts.push(format!("fetch {}", p.buffer(f.to).bytes()));
                 launches_only = false;
                 continue;
             }
@@ -470,7 +533,10 @@ pub fn emit_sending(
                         checked.push(b);
                         unchecked = true;
                     }
-                    writeln!(body, "    {}", gemm(p, &addr, g, widen, keep)?).unwrap();
+                    if runs(texts.len()) {
+                        body += &line(&gemm(p, &addr, g, widen, keep)?);
+                    }
+                    texts.push(gemm(p, &vec![0; addr.len()], &at_start(g), widen, keep)?);
                     send(&mut body, i);
                     launches_only = false;
                     continue;
@@ -478,14 +544,18 @@ pub fn emit_sending(
                 gemv::kernel(p, &addr, g, guard)?
             }
         };
-        writeln!(body, "    {}", run(k)).unwrap();
+        let text = format!("{} {} {} {}", k.text, k.grid, k.block, k.phases);
+        if runs(texts.len()) {
+            body += &line(&run(k));
+        }
+        texts.push(text);
         send(&mut body, i);
     }
     cross(&mut body, p.kernels.len());
 
     // The states through which the host and a step that is queued ahead
     // talk, if the step can be.
-    let ahead = reported(p).filter(|_| launches_only && crossings.is_empty());
+    let ahead = reported(p).filter(|_| launches_only && crossings.is_empty() && probe.is_none());
 
     let mut s = String::new();
     let w = &mut s;
@@ -520,6 +590,9 @@ pub fn emit_sending(
         .unwrap();
     }
     w.push_str(&host.source);
+    if probe.is_none() {
+        w.push_str(&host.typed);
+    }
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
     for (f, text) in &fns {
         writeln!(w, "{KERNEL}{f}{text}").unwrap();
@@ -535,11 +608,25 @@ pub fn emit_sending(
         writeln!(w, "}}\n").unwrap();
         body = format!("    {n}_launch(m_);\n");
     }
-    writeln!(
-        w,
-        "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)\n{{"
-    )
-    .unwrap();
+    let (head, failed) = match probe {
+        None => (
+            format!(
+                "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)"
+            ),
+            "return NAN",
+        ),
+        Some(_) => (
+            format!(
+                "#ifdef __cplusplus\nextern \"C\"\n#endif\n{}",
+                probe_signature(n)
+            ),
+            "return",
+        ),
+    };
+    writeln!(w, "{head}\n{{").unwrap();
+    if probe.is_some() {
+        writeln!(w, "    int i_;").unwrap();
+    }
     writeln!(w, "    uint8_t *H_ = (uint8_t *)model;").unwrap();
     writeln!(
         w,
@@ -553,7 +640,7 @@ pub fn emit_sending(
     if p.scalars.is_empty() {
         writeln!(w, "    (void)scalars;").unwrap();
     }
-    writeln!(w, "    if (!m_)\n        return NAN;").unwrap();
+    writeln!(w, "    if (!m_)\n        {failed};").unwrap();
     writeln!(w, "    A_ = m_->dev;\n    (void)A_;").unwrap();
     if let Some(at) = host_at {
         writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", arena - at).unwrap();
@@ -591,7 +678,11 @@ pub fn emit_sending(
             name == "loss" && b.dtype == DType::F32 && b.elems == 1
         })
         .map_or(0, |(_, b)| addr[b.index()]);
-    writeln!(w, "    return frugl_cuda_end(m_, H_, {loss});\n}}\n").unwrap();
+    match probe {
+        None => writeln!(w, "    return frugl_cuda_end(m_, H_, {loss});\n}}\n"),
+        Some(_) => writeln!(w, "    frugl_cuda_end(m_, H_, 0);\n}}\n"),
+    }
+    .unwrap();
 
     writeln!(
         w,
@@ -659,7 +750,16 @@ pub fn emit_sending(
         files.push((name.into(), header(text, host_at.is_some())));
     }
     files.push((format!("{n}.cu"), s));
-    Ok(CSource { files })
+    Ok((CSource { files }, texts))
+}
+
+/// `g` with every operand at the start of its buffer.
+fn at_start(g: &Gemm) -> Gemm {
+    let mut g = g.clone();
+    for m in [&mut g.a, &mut g.b, &mut g.c] {
+        m.offset = 0;
+    }
+    g
 }
 
 /// Most states that a queued step reports, `FRUGL_CUDA_REPORT` in the host.

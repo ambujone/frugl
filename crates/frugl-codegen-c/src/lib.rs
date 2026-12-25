@@ -274,10 +274,12 @@ pub struct HostSource {
     /// `frugl_rt.h`, `<name>.h` and, with `emit_main`, `<name>_main.c`.
     pub files: Vec<(String, String)>,
     /// C for the backend's own source file to include after `<name>.h`:
-    /// the tables, `<name>_arena_bytes`, `<name>_create`,
-    /// `<name>_create_uninit` and the typed `<name>_step`. The backend
-    /// defines the rest of the API of `<name>.h`.
+    /// the tables, `<name>_arena_bytes`, `<name>_create` and
+    /// `<name>_create_uninit`. The backend defines the rest of the API of
+    /// `<name>.h`.
     pub source: String,
+    /// The typed `<name>_step`, which goes after `source`.
+    pub typed: String,
 }
 
 /// Emits the parts of [`emit`] that do not run kernels.
@@ -290,6 +292,7 @@ pub fn emit_host(
     Ok(HostSource {
         files: host_files(&model, opts)?,
         source: model.host_source(),
+        typed: model.typed_source(),
     })
 }
 

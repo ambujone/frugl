@@ -661,7 +661,7 @@ impl<'a> Model<'a> {
 
     /// The parts of the source that neither run kernels nor read the arena
     /// after `create`: the buffer map, the tables, `<name>_arena_bytes`,
-    /// `<name>_create`, `<name>_create_uninit` and the typed `<name>_step`.
+    /// `<name>_create` and `<name>_create_uninit`.
     pub fn host_source(&self) -> String {
         let n = self.name;
         let up = n.to_ascii_uppercase();
@@ -676,7 +676,13 @@ impl<'a> Model<'a> {
         )
         .unwrap();
         self.create(w);
-        self.step_typed(w);
+        s
+    }
+
+    /// The typed `<name>_step`, which calls `<name>_step_v`.
+    pub fn typed_source(&self) -> String {
+        let mut s = String::new();
+        self.step_typed(&mut s);
         s
     }
 
