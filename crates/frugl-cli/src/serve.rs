@@ -5033,10 +5033,20 @@ mod tests {
     /// Sends the chat request `body` and gives the response, or drops the
     /// connection `after` a time.
     fn send(addr: std::net::SocketAddr, body: &str, after: Option<Duration>) -> String {
+        send_to("/v1/chat/completions", addr, body, after)
+    }
+
+    /// The same for the request `body` to `path`.
+    fn send_to(
+        path: &str,
+        addr: std::net::SocketAddr,
+        body: &str,
+        after: Option<Duration>,
+    ) -> String {
         let mut c = TcpStream::connect(addr).unwrap();
         write!(
             c,
-            "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -5207,5 +5217,84 @@ mod tests {
         assert!(send(addr, body, None).contains("finish_reason"));
         let short = Instant::now();
         assert!(short < long.join().unwrap());
+    }
+
+    /// What does not change from one server to another in a response to
+    /// Anthropic's client: all but the ids, the pings and how many tokens of
+    /// the prompt the cache held. The tokens of the prompt are at the end.
+    fn said_to_anthropic(out: &str) -> String {
+        let (mut said, mut prompt) = (String::new(), 0);
+        let (_, body) = out.split_once("\r\n\r\n").unwrap();
+        let body = body.replace(&messages::event("ping", ""), "");
+        for part in body.split_inclusive(['"', ',', '}']) {
+            let number = part.trim_end_matches([',', '}']).trim_start_matches(':');
+            let of_prompt = ["\"input_tokens\"", "\"cache_read_input_tokens\""];
+            if of_prompt.iter().any(|name| said.ends_with(name)) {
+                prompt += number.trim().parse::<u64>().unwrap();
+                said.push('N');
+            } else if !(part.starts_with("msg_") || part.starts_with("toolu_")) {
+                said += part;
+            }
+        }
+        format!("{said} {prompt}")
+    }
+
+    /// A request to `/v1/messages` that waits for its turn or joins one that
+    /// runs gets the events and the stop reason that it gets alone.
+    #[test]
+    fn anthropics_clients_get_the_same_in_a_queue_and_in_rows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let own = hashing(1, Default::default());
+        let format = |text: &str| {
+            format!(
+                r#""output_config": {{"format": {{"type": "json_schema", "schema": {{"const": "{text}"}}}}}}"#
+            )
+        };
+        let ask = |stream: bool, most: usize, more: &str| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "Go"}}], "stream": {stream}, "max_tokens": {most}, {more}}}"#
+            )
+        };
+        let tools = r#""tools": [{"name": "f", "input_schema": {"type": "object", "properties": {"n": {"enum": [1, 2]}}, "required": ["n"]}}], "tool_choice": {"type": "any"}"#;
+        let mut short = Vec::new();
+        for stream in [false, true] {
+            let stop = format!(r#"{}, "stop_sequences": ["cd"]"#, format("abcdef"));
+            short.extend([
+                ("end_turn", ask(stream, 100, &format("yes"))),
+                ("max_tokens", ask(stream, 5, &format("abcdefghijkl"))),
+                ("stop_sequence", ask(stream, 100, &stop)),
+                ("tool_use", ask(stream, 200, tools)),
+            ]);
+        }
+        let long = ask(true, 1500, &format(&"a".repeat(1000)));
+        for rows in [1, 2] {
+            let steps: Arc<[AtomicUsize; 5]> = Default::default();
+            let shared = hashing(rows, steps.clone());
+            let check = move |reason: &str, body: &str| {
+                let got = send_to("/v1/messages", shared, body, None);
+                let ended = Instant::now();
+                let alone = send_to("/v1/messages", own, body, None);
+                assert_eq!(said_to_anthropic(&got), said_to_anthropic(&alone), "{body}");
+                let reason = format!(r#""stop_reason":"{reason}""#);
+                assert!(got.contains(&reason), "{reason}: {got}");
+                ended
+            };
+            let first = {
+                let long = long.clone();
+                std::thread::spawn(move || check("end_turn", &long))
+            };
+            while steps[1].load(Ordering::SeqCst) < 10 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let others: Vec<_> = (short.iter().cloned())
+                .map(|(reason, body)| std::thread::spawn(move || check(reason, &body)))
+                .collect();
+            let ended: Vec<Instant> = others.into_iter().map(|c| c.join().unwrap()).collect();
+            let first = first.join().unwrap();
+            // In rows they join the long reply and else they wait for its end.
+            let joined = ended.iter().filter(|&&t| t < first).count();
+            assert_eq!(joined > 0, rows > 1, "{joined} of {}", ended.len());
+            assert_eq!(steps[2].load(Ordering::SeqCst) > 0, rows > 1);
+        }
     }
 }
