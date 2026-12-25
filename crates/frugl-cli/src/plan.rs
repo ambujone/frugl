@@ -561,6 +561,13 @@ pub fn fit_step(
     noting_slow_plan(budget, || fit().map_err(|e| format!("{path}: {e}")))
 }
 
+/// The budget in whole MiB that leaves CUDA its own memory on a GPU with
+/// `free` bytes, if a step of `need` bytes does not leave it.
+pub fn room_on_gpu(free: u64, need: u64) -> Option<u64> {
+    let own = frugl_train::CUDA_RESERVED;
+    (need + own > free).then(|| free.saturating_sub(own) >> 20 << 20)
+}
+
 /// Checks a CUDA step of `need` bytes, all that its budget counts, against
 /// the `free` bytes of GPU `gpu`, before it compiles. A step that takes more
 /// than is free fails. A step that leaves less than
@@ -576,13 +583,12 @@ pub fn check_free(
     fit: impl FnOnce(u64) -> Result<&'static str, frugl_plan::FitError>,
 ) -> Result<Option<String>, String> {
     let own = frugl_train::CUDA_RESERVED;
-    if need + own <= free {
-        return Ok(None);
-    }
     let fmt = frugl_plan::fmt_bytes;
-    // A budget in MiB that leaves CUDA its own memory.
-    let mib = free.saturating_sub(own) >> 20;
-    let then = match noting_slow_plan(Some(mib << 20), || fit(mib << 20)) {
+    let Some(room) = room_on_gpu(free, need) else {
+        return Ok(None);
+    };
+    let mib = room >> 20;
+    let then = match noting_slow_plan(Some(room), || fit(room)) {
         Ok(options) => format!(". With --budget {mib}MiB{options} it fits in what is free"),
         Err(e) => match &e {
             frugl_plan::FitError::TooBig { best, .. } => {

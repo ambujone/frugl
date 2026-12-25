@@ -14,7 +14,11 @@
  *
  * It also checks the copies to the arena in the middle of a step, which bring
  * a value from the other GPU. One is late if a kernel or GEMM that the step
- * started before it was given an address in the bytes that it writes. */
+ * started before it was given an address in the bytes that it writes.
+ *
+ * A copy of weights from host memory on another stream than the null stream
+ * is on its way until the null stream waits for it. No kernel writes there
+ * meanwhile, and one that is given an address there counts as a race. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -24,7 +28,7 @@
 
 typedef unsigned long long ptr;
 enum { GPUS = 2 };
-static const size_t room = (size_t)1 << 30;
+static const size_t room = (size_t)1 << 32;
 static char *memory;
 static size_t taken[GPUS];
 static long started[GPUS], wrong;
@@ -70,6 +74,14 @@ static int kept;
 static ptr flight_lo[FLIGHTS], flight_hi[FLIGHTS];
 static int flight_gpu[FLIGHTS], flights;
 static long races, checked;
+/* The copies of weights that are on their way, each with its stream and its
+ * place in the clock of that. */
+static struct {
+    ptr lo, hi;
+    int gpu, id;
+    unsigned seq;
+} coming[FLIGHTS];
+static int comes;
 
 static void join(vclock *to, const vclock *from)
 {
@@ -140,6 +152,9 @@ static void everything(stream *t, const char *what)
         for (i = 0; i < flights; i++)
             if (flight_gpu[i] == t->gpu && flight_lo[i] >= at && flight_lo[i] < next)
                 next = flight_lo[i], end = flight_hi[i];
+        for (i = 0; i < comes; i++)
+            if (coming[i].gpu == t->gpu && coming[i].lo >= at && coming[i].lo < next)
+                next = coming[i].lo, end = coming[i].hi;
         touch(t, at, next, 1, what);
         if (next == hi)
             return;
@@ -155,9 +170,14 @@ static void waited(int g, const vclock *c)
 
 static void give(ptr p)
 {
-    int g = gpu();
+    int i, g = gpu();
     if (g >= 0 && n_given[g] < 1 << 16)
         given[g][n_given[g]++] = p;
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < comes; i++)
+        if (coming[i].lo <= p && p < coming[i].hi && races++ < 5)
+            fprintf(stderr, "driver: a race of a copy of weights and a kernel\n");
+    pthread_mutex_unlock(&lock);
 }
 
 /* Counts a copy of `n` bytes to `p`. The first copy of a step writes its
@@ -309,6 +329,22 @@ int cuMemcpyDtoHAsync_v2(void *to, ptr from, size_t n, void *s)
     pthread_mutex_unlock(&lock);
     return memcpy(to, (void *)from, n), on(from);
 }
+int cuMemcpyHtoDAsync_v2(ptr to, const void *from, size_t n, void *s)
+{
+    stream *t;
+    pthread_mutex_lock(&lock);
+    t = start(s);
+    touch(t, to, to + n, 1, "a copy of weights");
+    if (t != null[t->gpu]) {
+        if (comes == FLIGHTS)
+            abort();
+        coming[comes].lo = to, coming[comes].hi = to + n;
+        coming[comes].gpu = t->gpu, coming[comes].id = t->id;
+        coming[comes++].seq = t->c.at[t->id];
+    }
+    pthread_mutex_unlock(&lock);
+    return memcpy((void *)to, from, n), on(to);
+}
 int cuEventCreate(void **e, unsigned flags)
 {
     event *v = calloc(1, sizeof *v);
@@ -344,8 +380,14 @@ int cuStreamCreate(void **s, unsigned flags)
 int cuStreamDestroy_v2(void *s) { return 0; }
 int cuStreamWaitEvent(void *s, void *e, unsigned flags)
 {
+    stream *t;
+    int i;
     pthread_mutex_lock(&lock);
-    join(&of(s)->c, &((event *)e)->c);
+    t = of(s);
+    join(&t->c, &((event *)e)->c);
+    for (i = 0; t == null[t->gpu] && i < comes; i++)
+        if (coming[i].gpu == t->gpu && t->c.at[coming[i].id] >= coming[i].seq)
+            coming[i--] = coming[--comes];
     pthread_mutex_unlock(&lock);
     return 0;
 }

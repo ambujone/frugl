@@ -1969,6 +1969,100 @@ train t {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A step that takes more than is free on the GPU gets a budget and the run
+/// prints it. One that fits runs as planned. The command that goes on keeps
+/// the budget and says so if it no longer fits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_that_does_not_fit_gets_a_budget() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("less");
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let frugl = |args: &[&str], cache: &Path, (name, value): (&str, &str)| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .args(["--backend", "cuda"])
+            .envs(vars.clone())
+            .env("XDG_CACHE_HOME", cache)
+            .env(name, value)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let cache = dir.join("cache");
+    // A step of about 1.6 GiB without a budget.
+    let src = std::fs::read_to_string(tiny).unwrap();
+    let data = Path::new(tiny).parent().unwrap().display();
+    let own = "  budget    64 MiB;\n";
+    assert!(src.contains(own) && src.contains("const B = 8;"), "{src}");
+    let src = (src.replace(own, "")).replace("const B = 8;", "const B = 20480;");
+    let large = dir.join("large.frugl");
+    let src = src.replace("tokens(\"", &format!("tokens(\"{data}/"));
+    std::fs::write(&large, src).unwrap();
+    let large = large.to_str().unwrap();
+    let (saved, again) = (dir.join("a.ck"), dir.join("b.ck"));
+    let (saved, again) = (saved.to_str().unwrap(), again.to_str().unwrap());
+    let run = |more: &[&str], free: u64| {
+        let args = ["train", large, "--steps", "1", "--sample", "0"];
+        let free = free.to_string();
+        frugl(&[&args[..], more].concat(), &cache, ("FAKE_FREE", &free))
+    };
+    let planned = |more: &[&str]| {
+        let args = [&["plan", large], more].concat();
+        let (_, text) = frugl(&args, &cache, ("FAKE_NOTHING", "1"));
+        let line = (text.lines().find(|l| l.starts_with("total planned"))).expect(&text);
+        let bytes = line.split_once('(').unwrap().1.split_once(' ').unwrap().0;
+        bytes.parse::<u64>().unwrap()
+    };
+    let (mib, reserved) = (1 << 20, 512 << 20);
+    let step = planned(&[]);
+    assert!(step > 1400 * mib, "{step}");
+    let in_less = "so frugl plans it in less";
+    // One that fits runs as planned, with a note if it leaves CUDA little.
+    let (ran, text) = run(&[], step + reserved);
+    assert!(ran && !text.contains("--budget"), "{text}");
+    let (ran, text) = run(&[], step);
+    let room = (step - reserved) / mib;
+    let note = format!("so it may run out of memory. With --budget {room}MiB it fits");
+    assert!(ran && text.contains(&note), "{text}");
+    assert!(
+        !text.contains(in_less) && !text.contains("\nbudget "),
+        "{text}"
+    );
+    // One that does not fit gets a budget and prints it as an option.
+    let free = step - mib;
+    let room = format!("{}MiB", (free - reserved) / mib);
+    let option = format!("{in_less}. To repeat this run exactly, add:\n  --budget {room}\nbudget ");
+    let (ran, text) = run(&["--save", saved], free);
+    assert!(ran && text.contains(&option), "{text}");
+    // It goes on with that budget, also when more is free.
+    let on = ["--load", saved, "--save", again, "--budget", &room];
+    for free in [free, 2 * step] {
+        let (ran, text) = run(&on, free);
+        assert!(ran && !text.contains(in_less), "{text}");
+        assert!(text.lines().any(|l| l.starts_with("budget ")), "{text}");
+    }
+    // It says so if that budget no longer fits and does not take another.
+    let less = planned(&["--budget", &room]) - mib;
+    let (ran, text) = run(&on, less);
+    assert!(!ran && text.contains(" is free on GPU 0"), "{text}");
+    assert!(!text.contains(in_less), "{text}");
+    // Without the budget it takes one for what is free and says what to give.
+    let (ran, text) = run(&["--load", saved, "--save", again], free);
+    assert!(ran && text.contains(&option), "{text}");
+    assert!(
+        text.contains("note: if the run before had another --budget"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--devices 2` with a driver of two GPUs that computes nothing, without the
 /// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
 /// the cache cannot hold the step. A run that cannot use both GPUs says why

@@ -587,18 +587,23 @@ fn changed(p: &Path) -> String {
 }
 
 /// The options in `args` that change how a run rounds and the BLAS of the
-/// environment, each after a space.
-pub fn rounding(args: &[String]) -> String {
+/// environment, each after a space. `chosen` is the budget that the run chose
+/// for the memory that is free, in place of one in `args`.
+pub fn rounding(args: &[String], chosen: Option<u64>) -> String {
     let mut out = String::new();
     for (k, a) in args.iter().enumerate() {
         let words = match a.as_str() {
             "--portable-gemm" => 1,
+            "--budget" if chosen.is_some() => continue,
             "--weights" | "--gemm" | "--matmul" | "--budget" => 2,
             _ => continue,
         };
         for w in &args[k..args.len().min(k + words)] {
             out += &format!(" {w}");
         }
+    }
+    if let Some(bytes) = chosen {
+        out += &format!(" --budget {bytes}");
     }
     if let Some(blas) = std::env::var("FRUGL_BLAS").ok().filter(|v| !v.is_empty()) {
         out += &format!(" FRUGL_BLAS={blas}");

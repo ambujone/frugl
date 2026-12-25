@@ -8,7 +8,7 @@ use crate::options::{
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
-    sums_in_host,
+    room_on_gpu, sums_in_host,
 };
 use crate::program::{program_dir, warn};
 use crate::right::question;
@@ -249,7 +249,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // less than the budget. The command that goes on then names it, so that
     // the run chooses the same again.
     let own = budget;
-    let free = (cuda && devices == 2).then(free_on_two);
+    let free = (cuda && devices == 2).then(|| free_on(2));
     let mut budget = match &free {
         Some(Ok((free, _))) => {
             let room = free.saturating_sub(frugl_train::CUDA_RESERVED);
@@ -310,6 +310,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if let Some(limit) = &limit {
         println!("{limit}");
     }
+    // The budget that this run chose for what is free.
+    let mut chosen = limit.as_ref().and(budget);
     let (fit, rows) = if let OnTwo::Split {
         t: split,
         fits,
@@ -338,13 +340,41 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let [_, last] = *fits;
         (last, None)
     } else {
-        let fit = whole.map_err(|e| format!("{at}: {e}"))?;
+        let mut fit = whole.map_err(|e| format!("{at}: {e}"))?;
         if let OnTwo::Copies(why) = two
             && !why.is_empty()
         {
             println!("{why}");
         }
-        let run = fit_run(&at, budget, &t, &fit, asked_text)?;
+        let mut run = fit_run(&at, budget, &t, &fit, asked_text)?;
+        let free = cuda.then(|| free_on(devices));
+        // Without a budget, a run that takes more than is free gets one, if it
+        // fits in it. If not, `check_free` below says what to do. A run that
+        // fits keeps its plan, so that a command gives the same bits whatever
+        // else is on the GPU.
+        let need = run.plan.total_bytes();
+        if let (Some(Ok((free, gpu))), Some(step), None, false) = (&free, &unfitted, budget, asked)
+            && need > *free
+            && let Some(room) = room_on_gpu(*free, need)
+            && let Ok(less) = noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target))
+            && let Ok(whole) = fit_run(&at, Some(room), &t, &less, asked_text)
+        {
+            println!(
+                "the step takes {} and {} is free on GPU {gpu}, so frugl plans it in less. To \
+                 repeat this run exactly, add:\n  --budget {}MiB",
+                frugl_plan::fmt_bytes(need),
+                frugl_plan::fmt_bytes(*free),
+                room >> 20
+            );
+            if o.load.is_some() {
+                eprintln!(
+                    "note: if the run before had another --budget, give that one to go on with \
+                     the same bits"
+                );
+            }
+            t.use_plan(&less, target);
+            (budget, fit, run, chosen) = (Some(room), less, whole, Some(room));
+        }
         if let Some(note) = &run.note {
             interrupt::tell(note);
         }
@@ -371,7 +401,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 frugl_plan::fmt_bytes(total)
             );
         }
-        if cuda {
+        if let Some(free) = free {
             let each = match devices {
                 1 => String::new(),
                 n => format!("each of {n} GPUs: "),
@@ -381,14 +411,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 on_cuda(total, outside),
                 sums_in_host(&fit, devices)
             );
-            // The GPU with the least free memory counts.
-            let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
-                Ok((free, _)) => Ok((free, gpu)),
-                Err(e) => Err(format!("GPU {gpu}: {e}")),
-            });
-            match free.collect::<Result<Vec<_>, String>>() {
-                Ok(free) => {
-                    let (free, gpu) = free.into_iter().min().expect("a run has a GPU");
+            match free {
+                Ok((free, gpu)) => {
                     let step = unfitted.as_ref().expect("a CUDA run keeps its step");
                     let plan = |b| {
                         let fit = t.plan_for(step, Some(b), target)?;
@@ -479,7 +503,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         .transpose()?;
     let ends = starts.iter().skip(1).copied().chain([args.len()]);
     let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
-    let check = |k: u64, from: Option<&Path>| check_command(path, &options, k, from);
+    let check = |k: u64, from: Option<&Path>| check_command(path, &options, k, from, chosen);
     let report = Report {
         path,
         src,
@@ -542,7 +566,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             path,
             // A sealed run is one run from its start to its end.
             on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
-                .then(|| go_on(program, &options, path, limit.and(budget))),
+                .then(|| go_on(program, &options, path, chosen)),
             saves,
             every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
             older: Cell::new(
@@ -604,7 +628,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 Some(Backend::Interp) | None if f32 => "interp-f32".to_string(),
                 Some(Backend::Interp) | None => "interp-f64".to_string(),
                 Some(b) => format!("{b:?}").to_lowercase(),
-            } + &seal::rounding(args);
+            } + &seal::rounding(args, chosen);
             say!("{}", seal.result(src, c, &backend, val)?);
         }
         Ok(())
@@ -621,7 +645,7 @@ fn minutes(v: Option<&String>) -> Result<f64, String> {
 /// The command that goes on with a run of program `path` with `options`, each
 /// with its values, from the checkpoint `save`, without the number of steps
 /// that are left. The log of the run stays, so the new one goes to another
-/// file. `free` is the budget of a run on two GPUs that is what they have free,
+/// file. `free` is the budget that the run chose for what the GPUs have free,
 /// and the command names it.
 fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
@@ -651,17 +675,28 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> S
 
 /// The command that checks every value of step `k` of a run of program `path`
 /// with `options`, each with its values. It goes on from the checkpoint
-/// `from` if there is one.
-fn check_command(path: &str, options: &[&[String]], k: u64, from: Option<&Path>) -> String {
+/// `from` if there is one. `chosen` is the budget that the run chose for what
+/// the GPUs have free, and the command names it.
+fn check_command(
+    path: &str,
+    options: &[&[String]],
+    k: u64,
+    from: Option<&Path>,
+    chosen: Option<u64>,
+) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match o[0].as_str() {
             "--save" | "--save-every" | "--detach" | "--log" | "--sealed" | "--test" => {}
             "--load" if from.is_some() => {}
+            "--budget" if chosen.is_some() => {}
             _ => o
                 .iter()
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
+    }
+    if let Some(bytes) = chosen {
+        command += &format!(" --budget {bytes}");
     }
     if let Some(from) = from {
         command += &format!(" --load {}", shell_arg(&from.display().to_string()));
@@ -2117,14 +2152,15 @@ fn unlearned_end(
     }))
 }
 
-/// The bytes that are free on the one of two GPUs that has less, and its
-/// number.
-fn free_on_two() -> Result<(u64, usize), String> {
-    let free = |gpu: usize| match frugl_train::cuda_memory(gpu as i32) {
+/// The memory that is free on the one of `devices` GPUs with the least, and
+/// that GPU.
+fn free_on(devices: usize) -> Result<(u64, usize), String> {
+    let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
         Ok((free, _)) => Ok((free, gpu)),
         Err(e) => Err(format!("GPU {gpu}: {e}")),
-    };
-    Ok(free(0)?.min(free(1)?))
+    });
+    let free = free.collect::<Result<Vec<_>, String>>()?;
+    Ok(free.into_iter().min().expect("a run has a GPU"))
 }
 
 /// The program `m` trained with `--devices n` on a copy of it on each GPU:
@@ -2248,6 +2284,32 @@ fn time_left(done: u64, left: u64, time: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command that goes on names the budget that frugl chose, so that it
+    /// makes the same plan, and nothing if frugl chose none.
+    #[test]
+    fn a_run_goes_on_with_the_budget_that_frugl_chose() {
+        let options = [["--steps", "9"], ["--backend", "cuda"]].map(|o| o.map(String::from));
+        let options: Vec<&[String]> = options.iter().map(|o| &o[..]).collect();
+        let on = |chosen| go_on("p.frugl", &options, Path::new("a.ck"), chosen);
+        assert_eq!(on(None), "frugl train p.frugl --backend cuda --load a.ck");
+        assert_eq!(
+            on(Some(700 << 20)),
+            "frugl train p.frugl --backend cuda --budget 734003200 --load a.ck"
+        );
+        // So do the command that checks a step and the line of a sealed run.
+        assert_eq!(
+            check_command("p.frugl", &options, 7, None, Some(700 << 20)),
+            "frugl train p.frugl --steps 9 --backend cuda --budget 734003200 --check-step 7"
+        );
+        let typed = ["--weights", "q4", "--budget", "9GiB"].map(String::from);
+        let line = seal::rounding(&typed, Some(700 << 20));
+        assert!(
+            line.starts_with(" --weights q4 --budget 734003200"),
+            "{line}"
+        );
+        assert!(seal::rounding(&typed, None).starts_with(" --weights q4 --budget 9GiB"));
+    }
 
     /// frugl looks for the line that broke a run if that is quick, and names
     /// one only if the steps before gave the same losses again. If not it

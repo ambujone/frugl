@@ -1410,13 +1410,18 @@ impl Trainer {
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let fit = self.plan_for(&self.step, budget, target)?;
+        self.use_plan(&fit, target);
+        Ok(fit)
+    }
+
+    /// Trains with a plan that [`Trainer::plan_for`] made for `target`.
+    pub fn use_plan(&mut self, fit: &frugl_plan::Fit, target: Target) {
         self.fitted = Some(target);
-        self.waiting = waiting(&fit);
+        self.waiting = waiting(fit);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
             self.stored.extend(q.states.iter().cloned());
         }
-        Ok(fit)
     }
 
     /// The plan that [`Trainer::fit_for`] makes for `step`, the training step
