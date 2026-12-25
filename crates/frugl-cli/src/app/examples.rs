@@ -93,12 +93,13 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
 /// The rows of a CSV file with two columns.
 fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
     // Excel writes semicolons in countries where a comma is in numbers. The
-    // separator cuts every row in two, or else the first one.
+    // separator cuts every row in two, or else the first one, if the file does
+    // not name it.
     let two = |sep: char| records(text, sep).map(|r| r.1.len() == 2);
     let seps = [',', ';', '\t'];
     let every = seps.into_iter().find(|&s| two(s).all(|b| b));
     let sep = every.or_else(|| seps.into_iter().find(|&s| two(s).next() == Some(true)));
-    let sep = sep.unwrap_or(',');
+    let sep = datafile::separator(text).or(sep).unwrap_or(',');
     let (mut rows, mut problems) = (Vec::new(), Vec::new());
     let mut swapped = false;
     for (i, (line, cells, quotes)) in records(text, sep).enumerate() {
@@ -119,7 +120,8 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
                 1 => "there is only one column. frugl needs a question and an answer".into(),
                 n => format!(
                     "there are {n} columns and frugl needs two, a question and an answer. Put \
-                     double quotes around a text that has a comma in it"
+                     double quotes around a text that has {} in it",
+                    datafile::called(sep)
                 ),
             }));
             continue;
@@ -312,6 +314,14 @@ mod tests {
             assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
             let e = read("f", format!("{text};x\n").replace('\n', end).as_bytes()).unwrap_err();
             assert_eq!(e, ["Line 15: the question is empty."], "{end:?}");
+        }
+        // The separator is the one that the line names, also when a comma
+        // would cut every row in two as well.
+        for sep in [";", "|"] {
+            let rows = csv("question, short;answer\n", 12).replace(",a", ", please;a");
+            let text = format!("sep={sep}\n{}", rows.replace(';', sep));
+            let e = read("f", text.as_bytes()).unwrap();
+            assert_eq!(e.preview[1], ("q0, please".into(), "a0".into()), "{sep}");
         }
     }
 

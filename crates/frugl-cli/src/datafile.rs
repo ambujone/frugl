@@ -153,14 +153,31 @@ pub const INSIDE: &str = "a quoted text ends and more text follows it in the sam
                           quotes around the whole cell and write each one inside it twice, such as \
                           \"say \"\"hi\"\" now\"";
 
+/// The separator that the first line of a CSV `text` names for Excel, such as
+/// `sep=;`.
+pub fn separator(text: &str) -> Option<char> {
+    let first = text.split(['\r', '\n']).next()?;
+    let mut name = first.strip_prefix("sep=")?.chars();
+    name.next().filter(|_| name.next().is_none())
+}
+
+/// What a text that has the separator `sep` in it has.
+pub fn called(sep: char) -> String {
+    match sep {
+        ',' => "a comma".into(),
+        ';' => "a semicolon".into(),
+        '\t' => "a tab".into(),
+        c => format!("the character {c}"),
+    }
+}
+
 /// The records of the CSV `text`: the line each starts on, its cells and how
-/// its quotes are. Empty lines are left out and so is a first
-/// line such as `sep=;`, which tells Excel the separator.
+/// its quotes are. Empty lines are left out and so is the line that names the
+/// [`separator`].
 pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, Quotes)> {
-    let first = text.split(['\r', '\n']).next().unwrap_or("");
-    let text = match first.strip_prefix("sep=") {
-        Some(s) if s.chars().count() == 1 => &text[first.len()..],
-        _ => text,
+    let text = match separator(text) {
+        Some(c) => &text["sep=".len() + c.len_utf8()..],
+        None => text,
     };
     let mut chars = text.chars().peekable();
     let mut line = 1;
