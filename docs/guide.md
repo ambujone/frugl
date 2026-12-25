@@ -2154,8 +2154,8 @@ Llama, Qwen and Mistral models that `frugl new` writes. It runs an adapter
 exactly or stops with the reason, such as DoRA or a trained embedding. Merge
 such an adapter with the tool that trained it, such as PEFT's
 `merge_and_unload()`, save the model with its tokenizer and give frugl that
-folder. If the config names no base model or
-one ending in `-bnb-4bit`, the error says what to write in its place.
+folder. If the config names no base model or one ending in `-bnb-4bit`, the
+error says what to write in its place.
 
 To train the adapter further on your own conversations, write its program and
 put `train.jsonl` and `val.jsonl` [next to it](#fine-tuning-on-conversations):
