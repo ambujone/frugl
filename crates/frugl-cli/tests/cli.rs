@@ -763,20 +763,36 @@ fn file_errors_leave_out_the_error_code() {
 /// Evaluation of long rows takes more memory on a GPU than the smallest step.
 /// The one budget that a refusal names fits the whole run, with the optimizer
 /// state stored as the program allows. With frozen weights in host memory
-/// evaluation takes more, as it copies them to the GPU too.
+/// evaluation takes more, as it copies them to the GPU too. A GRPO run also
+/// has room to write text, which takes the most here.
 #[test]
 fn the_budget_that_a_refusal_names_fits_the_run() {
     let frozen = [
         "allow     store int8 for optimizer",
         "freeze    wte, qkv_w, fc_w, proj_w;\n  store     bf16 for frozen",
     ];
-    named_budget_fits("named", &[], "optimizer state stored in int8");
-    named_budget_fits("waits", &[frozen], "frozen weights in host memory");
+    let int8 = "optimizer state stored in int8";
+    named_budget_fits("named", &tiny_on_long_rows(&[]), int8);
+    let host = "frozen weights in host memory";
+    named_budget_fits("waits", &tiny_on_long_rows(&[frozen]), host);
+
+    let golden = include_bytes!("../../frugl-train/tests/finetune_golden.json");
+    let golden = Json::parse(golden).unwrap();
+    let config = golden.get("gemma3").unwrap().get("config").unwrap();
+    let dir = std::env::temp_dir().join(format!("frugl-cli-named-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [from, to] = ["config.json", "p.frugl"].map(|f| dir.join(f).to_str().unwrap().to_string());
+    std::fs::write(&from, config.as_str().unwrap()).unwrap();
+    let grpo = ["--grpo", "--batch", "1", "--context", "512"];
+    let new = frugl(&[&["new", &from, "-o", &to][..], &grpo].concat());
+    assert!(new.status.success(), "{new:?}");
+    let src = std::fs::read_to_string(&to).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    named_budget_fits("grpo", &src, "every op in layer 0");
 }
 
-/// Checks the budget that a refusal of examples/tiny on long rows names, with
-/// `changes` made to the program. The plan in it says `said`.
-fn named_budget_fits(name: &str, changes: &[[&str; 2]], said: &str) {
+/// examples/tiny with rows of 2048 tokens and `changes` made to it.
+fn tiny_on_long_rows(changes: &[[&str; 2]]) -> String {
     let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
     let long = [
         ["maxT = 16;", "maxT = 2048;"],
@@ -789,6 +805,12 @@ fn named_budget_fits(name: &str, changes: &[[&str; 2]], said: &str) {
         assert!(src.contains(from), "{from}");
         src = src.replace(from, to);
     }
+    src
+}
+
+/// Checks that `frugl plan` accepts the budget that its refusal of the program
+/// `src` names and nothing less. The plan in it says `said`.
+fn named_budget_fits(name: &str, src: &str, said: &str) {
     let name = format!("frugl-cli-{name}-{}.frugl", std::process::id());
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, src).unwrap();

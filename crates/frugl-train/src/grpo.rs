@@ -416,26 +416,26 @@ mod tests {
     }
 
     /// In a deep model the KV cache of one reply takes more memory than the
-    /// smallest step, and so does writing text. The smallest budget that a
-    /// refusal names has room for both.
+    /// smallest step. On a GPU, writing text takes the most in a model with
+    /// long rows. The smallest budget that a refusal names has room for both.
     #[test]
-    fn the_smallest_budget_of_a_run_holds_the_cache_of_a_reply() {
+    fn the_smallest_budget_of_a_run_holds_a_reply_and_the_text() {
         let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
-        let config = golden.get("qwen3").unwrap().get("config").unwrap();
-        let layers = "\"num_hidden_layers\": ";
-        let config =
-            (config.as_str().unwrap()).replace(&format!("{layers}2"), &format!("{layers}18"));
-        let o = NewOptions {
-            batch: 1,
-            context: 128,
-            file: "grpo.frugl".into(),
-            sharded: false,
-            lora: None,
-            tune: Tune::Grpo,
-        };
-        let src = hf_program(config.as_bytes(), &o).unwrap();
-        let m = frugl_front::compile(&src).unwrap();
-        for target in [crate::Target::Cpu, crate::Target::Cuda] {
+        let named = |model: &str, layers: usize, context, target| {
+            let config = golden.get(model).unwrap().get("config").unwrap();
+            let key = "\"num_hidden_layers\": ";
+            let config =
+                (config.as_str().unwrap()).replace(&format!("{key}2"), &format!("{key}{layers}"));
+            let o = NewOptions {
+                batch: 1,
+                context,
+                file: "grpo.frugl".into(),
+                sharded: false,
+                lora: None,
+                tune: Tune::Grpo,
+            };
+            let src = hf_program(config.as_bytes(), &o).unwrap();
+            let m = frugl_front::compile(&src).unwrap();
             let mut t = Trainer::for_plan(&m, crate::Weights::F32).unwrap();
             let refusal = t.fit_for(Some(1), target).unwrap_err().to_string();
             let named = refusal.split("the smallest budget that fits is ").nth(1);
@@ -443,9 +443,18 @@ mod tests {
             let named: u64 = named.parse().unwrap();
             let fit = t.fit_for(Some(named), target).unwrap();
             let run = t.plan_run(&fit, Some(1), true).unwrap();
+            assert_eq!(run.total_bytes(), named, "{model}: {run:?}");
+            run
+        };
+        for target in [crate::Target::Cpu, crate::Target::Cuda] {
+            let run = named("qwen3", 18, 128, target);
             assert!(run.rows_bytes > run.step_bytes, "{run:?}");
-            assert_eq!(run.total_bytes(), named);
         }
+        let run = named("gemma3", 2, 512, crate::Target::Cuda);
+        assert!(
+            run.text_bytes > run.rows_bytes.max(run.step_bytes),
+            "{run:?}"
+        );
     }
 
     /// A step that draws its replies a few at a time trains on the same
