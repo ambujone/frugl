@@ -4861,6 +4861,13 @@ fn an_export_has_the_loops_of_the_program() {
         assert!(run.status.success(), "{run:?}");
         let out = String::from_utf8(run.stdout).unwrap();
         assert_eq!(out.contains("another number of loops"), loops == 1, "{out}");
+        // So does an export of the adapter.
+        let load = path("adapter/adapter_model.safetensors");
+        let to = path("again/adapter_model.safetensors");
+        let run = frugl(&["export", &program, "--load", &load, "-o", &to]);
+        assert!(run.status.success(), "{run:?}");
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(err.contains("another number of loops"), loops == 1, "{err}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9245,6 +9252,48 @@ fn new_job_says_how_to_write_other_files() {
     }
     let two = [&labels[..], &["--text", "body", "--text", "queue"]].concat();
     assert!(err("b.csv", &rows, &two).contains("reads one --text column"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A checkpoint of a LoRA run becomes an adapter for PEFT: the file that
+/// `frugl train --save` writes under that name. `frugl new` takes the folder
+/// of a model.
+#[test]
+fn export_writes_an_adapter_from_a_checkpoint() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-adapter-{}", std::process::id()));
+    untrained_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for file in ["model/train.jsonl", "model/val.jsonl"] {
+        std::fs::write(path(file), PING_CHATS).unwrap();
+    }
+    let (program, tk) = (path("model/chat.frugl"), path("model/tokenizer.json"));
+    let new = ["new", &path("model"), "-o", &program, "--context", "64"];
+    stdout(frugl(&[&new[..], &["--chat", "--lora", "2"]].concat()));
+    let save = |file: &str| {
+        let train = ["train", &program, "--tokenizer", &tk, "--save", file];
+        let step = ["--steps", "2", "--backend", "interp", "--f32"];
+        stdout(frugl(&[&train[..], &step].concat()));
+    };
+    std::fs::create_dir_all(dir.join("saved")).unwrap();
+    let (ck, saved) = (path("a.ck"), path("saved/adapter_model.safetensors"));
+    save(&ck);
+    save(&saved);
+    let out = path("lora/adapter_model.safetensors");
+    let said = stdout(frugl(&["export", &program, "--load", &ck, "-o", &out]));
+    assert!(said.contains(&format!("wrote {out}\n")), "{said}");
+    for file in ["adapter_model.safetensors", "adapter_config.json"] {
+        let of = |folder: &str| std::fs::read(dir.join(folder).join(file)).unwrap();
+        assert!(of("lora") == of("saved"), "{file} differs");
+    }
+
+    // Without the config of the model the merged one says what it needs.
+    std::fs::remove_file(path("model/config.json")).unwrap();
+    let merged = path("merged/model.safetensors");
+    let export = ["export", &program, "--load", &ck, "--merge-lora", "-o"];
+    let run = frugl(&[&export[..], &[&merged]].concat());
+    assert!(run.status.success(), "{run:?}");
+    let e = String::from_utf8(run.stderr).unwrap();
+    assert!(e.contains("need the model's config.json: put it at"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

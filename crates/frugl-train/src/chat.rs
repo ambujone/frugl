@@ -237,7 +237,8 @@ impl Template {
                     .into()
             }
             false => format!(
-                "no tokenizer_config.json next to {}, so its chat template is unknown",
+                "no tokenizer_config.json next to {}, so its chat template is unknown. \
+                 Put the one of the model there",
                 path.display()
             ),
         })
