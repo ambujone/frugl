@@ -1664,7 +1664,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     // left, or that of 4 rows without a limit.
     let rows_take = if rows > 1 { rows as u64 * row } else { 0 };
     let room = spare.map_or(4 * row, |s| s.saturating_sub(rows_take));
-    if room > 0 && o.device() == Device::Cpu && o.backend != Some(Backend::Interp) {
+    let parks = t.kv.as_ref().is_ok_and(|kv| !kv.recurrent);
+    if room > 0 && parks && o.device() == Device::Cpu && o.backend != Some(Backend::Interp) {
         let room = frugl_plan::fmt_bytes(room);
         notes += &format!("\nthe caches of conversations that take turns take up to {room} more");
     }
