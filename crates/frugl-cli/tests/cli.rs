@@ -9646,6 +9646,12 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             &["frugl cannot tell which column of chats.jsonl"],
         ),
         (
+            "orders.csv",
+            "request,people,place\nA table for two in Rome please,two,Rome\n".into(),
+            "fields",
+            &["\n  frugl new orders.csv --job fields --text request --label people --label place -o"],
+        ),
+        (
             "a.csv",
             (good.clone() + "dog number 3 barks,cat\n").into(),
             "labels",
