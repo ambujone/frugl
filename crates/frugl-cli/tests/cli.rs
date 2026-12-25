@@ -1842,6 +1842,41 @@ fn fake_gpus(name: &str) -> (std::path::PathBuf, [(&'static str, String); 3]) {
     (dir, vars)
 }
 
+/// A step that an old `nvcc` does not compile says which toolkit frugl needs.
+/// A newer one gets no such advice.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_cuda_toolkit_is_named() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("toolkit");
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for (version, old) in [("12.0", true), ("13.0", false)] {
+        let nvcc = format!(
+            "[ \"$1\" = --version ] || {{ echo 'no such function' >&2; exit 1; }}\n\
+             echo 'Cuda compilation tools, release {version}, V{version}.140'"
+        );
+        fake_program(&dir.join("bin"), "nvcc", &nvcc);
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--backend", "cuda", "--steps", "1"])
+            .args(["--sample", "0"])
+            .envs(vars.clone())
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{err}");
+        assert!(err.contains("no such function"), "{err}");
+        let said = err.contains("from version 13.0 and the `nvcc` on the PATH is 12.0");
+        assert_eq!(said, old, "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A budget between what attention in parts and whole attention need is
 /// enough for `frugl plan` and for the run. The smallest one that a refusal
 /// names computes the scores of a layer twice, which only pays in parts. With
