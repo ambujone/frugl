@@ -250,6 +250,11 @@ def long_story(t, r):
     return min(1.0, len(r.split()) / 200)
 
 
+# The gold is a boolean, which frugl does not know as an answer.
+def yes_no(t, r):
+    return float(r.strip().lower() == ("yes" if t["answer"] else "no"))
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -260,6 +265,7 @@ PICK = [{"prompt": q, "choices": c, "label": i}
         for q, c, i in (("What do bees make?", ["milk", "honey", "silk"], 1), ("What is frozen water?", ["steam", "fog", "ice"], 2))]
 LETTERS = [{"prompt": f"Which letter comes before {b}? Reply in <answer> </answer> tags.", "answer": a} for a, b in ("ab", "ef")]
 QUERY = [{"prompt": f"Write SQL that lists all {t}.", "answer": f"SELECT * FROM {t}"} for t in ("staff", "orders")]
+BOOL = [{"prompt": f"Is {n} even? Reply yes or no.", "question": f"Is {n} even?", "answer": True, "idx": n} for n in (2, 4, 6, 8)]
 
 # name: (the reward, its data, what the warning has to say)
 REWARDS = {
@@ -295,6 +301,7 @@ REWARDS = {
     "json_text": (json_text, [{"prompt": q + " Reply in JSON.", "answer": a} for q, a in PLACES], None),
     "tagged_letter": (tagged_letter, LETTERS, None),
     "long_story": (long_story, [{"prompt": f"Tell a story about a {a} in 200 words."} for a in ("cat", "dog")], None),
+    "yes_no": (yes_no, BOOL, None),
 }
 
 if __name__ == "__main__":

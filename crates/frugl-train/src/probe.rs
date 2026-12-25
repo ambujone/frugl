@@ -192,8 +192,7 @@ impl Scorer<'_> {
         }
 
         // The second line asks for something else, if one does.
-        let same = |y: &str| y.eq_ignore_ascii_case(x);
-        let other = (lines.iter()).find_map(|q| Some((*q, answer(q).filter(|y| !same(y))?)));
+        let other = (lines.iter()).find_map(|q| Some((*q, answer(q).filter(|y| differ(x, y))?)));
         let differ = other.is_some();
         let (q, y) = other.unwrap_or((p, x.to_string()));
         let form = &forms[best];
@@ -529,7 +528,7 @@ impl Watch {
     /// warning after the first groups if an empty reply scores as much as the
     /// best of each and more than some, and one time later: at least half of
     /// each of the last groups is the same reply with the group's best reward,
-    /// for prompts that differ in more than their text, and the mean reward is
+    /// for prompts that ask for different replies, and the mean reward is
     /// above that of the first groups.
     /// `text` decodes a reply to `q`.
     pub fn group(
@@ -595,21 +594,24 @@ impl Watch {
     }
 }
 
-/// Whether the lines of two prompts ask for different replies: their right
-/// answers differ. Without these, what they hold beside the prompt differs, or
-/// they hold nothing else and the prompts do.
+/// Whether two right answers are known to differ.
+fn differ(x: &str, y: &str) -> bool {
+    !x.eq_ignore_ascii_case(y)
+}
+
+/// Whether two prompts are known to ask for different replies: their right
+/// answers differ, or their lines hold nothing but different prompts.
 fn asks_other(a: &Prompt, b: &Prompt) -> bool {
     if let (Some(x), Some(y)) = (answer(a), answer(b)) {
-        return x != y;
+        return differ(&x, &y);
     }
-    let rest = |p: &Prompt| match Json::parse(p.task.as_bytes()) {
-        Ok(Json::Obj(m)) => (m.into_iter())
-            .filter(|(k, _)| !["prompt", "messages", "id"].contains(&k.as_str()))
-            .collect(),
-        _ => Vec::new(),
+    let bare = |p: &Prompt| match Json::parse(p.task.as_bytes()) {
+        Ok(Json::Obj(m)) => {
+            (m.iter()).all(|(k, _)| ["prompt", "messages", "id"].contains(&k.as_str()))
+        }
+        _ => false,
     };
-    let (x, y) = (rest(a), rest(b));
-    x != y || (x.is_empty() && a.messages != b.messages)
+    bare(a) && bare(b) && a.messages != b.messages
 }
 
 #[cfg(test)]
@@ -618,6 +620,7 @@ mod tests {
     use crate::chat::parse_prompts;
     use crate::data::Prompts;
     use crate::json::Json;
+    use crate::reward::Reward;
     use crate::{Sampled, Stop};
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -674,7 +677,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 32);
+        assert_eq!(cases.len(), 33);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -882,6 +885,51 @@ for line in sys.stdin:
         assert_eq!(run(rows, on([7; 4], [1.0; 4])), [""; 0]);
         // The reward does not rise.
         assert_eq!(run(sums, on([7; 4], [0.1; 4])), [""; 0]);
+    }
+
+    /// Four right replies in a row are no fault where the lines hold an
+    /// answer that frugl does not know.
+    #[test]
+    #[cfg(unix)]
+    fn the_same_right_reply_is_no_fault() {
+        if !python() {
+            return;
+        }
+        let dir = &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut python = std::process::Command::new("python3");
+        let out = (python
+            .args(["rewards.py", "yes_no", "data"])
+            .current_dir(dir))
+        .output();
+        let lines = String::from_utf8(out.unwrap().stdout).unwrap();
+        let data = prompts(&lines);
+        let limit = Duration::from_secs(120);
+        let mut reward = Reward::start("python3 rewards.py yes_no", dir, limit).unwrap();
+        let mut groups = Vec::new();
+        for i in 0..8 {
+            let replies = [if i < 4 { 1 } else { 2 }, 2, 1, 2].map(|r: u32| r);
+            let texts = replies.map(|r| ["", "no", "yes"][r as usize]);
+            let q = i % 4;
+            let scores = reward.score(&data.prompts[q].task, &texts).unwrap().rewards;
+            groups.push((q, replies, [0, 1, 2, 3].map(|i| scores[i])));
+        }
+        assert_eq!(watched(Watch::default(), &lines, &groups), [""; 0]);
+    }
+
+    /// The right answers are compared without their case.
+    #[test]
+    fn a_wrong_reply_wins_only_where_the_answers_differ() {
+        let start = [(0, [1, 2, 3, 4], [1.0, 0.0, 0.0, 0.0]); GROUPS];
+        let late = [0, 1, 0, 1].map(|q| (q, [7, 7, 7, 5], [1.0, 1.0, 1.0, 0.0]));
+        let run = |rest: [&str; 2]| {
+            let line = |i: usize| format!("{{\"prompt\": \"p{i}\"{}}}\n", rest[i]);
+            let lines = line(0) + &line(1);
+            watched(Watch::default(), &lines, &[start, late].concat()).len()
+        };
+        assert_eq!(run([", \"answer\": \"Yes\"", ", \"answer\": \"yes\""]), 0);
+        assert_eq!(run([", \"gold\": \"a\"", ", \"gold\": \"b\""]), 0);
+        assert_eq!(run([", \"answer\": \"no\"", ", \"answer\": \"yes\""]), 1);
+        assert_eq!(run(["", ""]), 1);
     }
 
     #[test]
