@@ -226,6 +226,8 @@ pub enum ClauseKind {
     /// `reward "python3 -I reward.py --serve";`: the command that scores
     /// GRPO's replies.
     Reward(String),
+    /// `agent "python3 agent.py";`: the command whose runs GRPO trains on.
+    Agent(String),
     /// `sample group 8, tokens 200, temperature 1.0;`: how GRPO draws its
     /// replies, as named settings.
     Sample(Vec<(Ident, Expr)>),

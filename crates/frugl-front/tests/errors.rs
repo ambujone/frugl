@@ -1203,6 +1203,21 @@ fn train_blocks() {
             "`temperature` must be a number of at least 0",
         ),
         (
+            format!("{reward}\n  agent \" \";{sample}"),
+            "agent \" \"",
+            "the `agent` command is empty",
+        ),
+        (
+            "\n  agent \"sh agent.sh\";".to_string(),
+            "agent \"sh",
+            "an `agent` clause needs a `reward` clause that scores what the agent prints, such as `reward \"python3 reward.py\";`",
+        ),
+        (
+            format!("{reward}\n  agent \"sh agent.sh\";{sample}"),
+            "agent \"sh",
+            "an `agent` clause needs `accumulate 2;` or more, the prompts of each step",
+        ),
+        (
             format!("{reward}{reward}{sample}"),
             "reward \"sh score.sh\";\n  sample",
             "duplicate `reward` clause",
@@ -1314,7 +1329,7 @@ fn near_misses_name_the_word() {
     fails(
         &train("  optimizer", "  speed 3;\n  optimizer"),
         "speed",
-        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`), found `speed`",
+        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward`, `agent` or `sample`), found `speed`",
     );
     for (word, hint) in [
         ("learning_rate", "did you mean `lr`?"),

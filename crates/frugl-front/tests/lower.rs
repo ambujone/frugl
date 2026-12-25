@@ -481,6 +481,7 @@ fn train_settings_are_recorded() {
     let t = frugl_front::compile(&src).unwrap().train.unwrap();
     let want = frugl_front::Grpo {
         reward: "sh score.sh".into(),
+        agent: None,
         group: 8,
         tokens: 200,
         temperature: 0.5,

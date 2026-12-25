@@ -90,6 +90,9 @@ pub struct Train {
 pub struct Grpo {
     /// The command that scores the replies.
     pub reward: String,
+    /// The command of the agent whose runs are trained on, if the block has
+    /// an `agent` clause. Without one the replies to the prompts are.
+    pub agent: Option<String>,
     /// The replies drawn for each prompt.
     pub group: u64,
     /// The most tokens of a reply.
@@ -719,6 +722,30 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }
         _ => None,
     };
+    let agent = match find("agent").map(|c| (c.span, &c.kind)) {
+        Some((span, ClauseKind::Agent(command))) => {
+            if command.trim().is_empty() {
+                return err(span, "the `agent` command is empty");
+            }
+            if find("reward").is_none() {
+                return err(
+                    span,
+                    "an `agent` clause needs a `reward` clause that scores what the agent \
+                     prints, such as `reward \"python3 reward.py\";`",
+                );
+            }
+            // A run has any number of calls, so a step has any number of
+            // batches, whose gradients only a step that accumulates adds up.
+            if accumulate < 2 {
+                return err(
+                    span,
+                    "an `agent` clause needs `accumulate 2;` or more, the prompts of each step",
+                );
+            }
+            Some(command.clone())
+        }
+        _ => None,
+    };
     let grpo = match (find("reward"), find("sample")) {
         (None, None) => None,
         (Some(c), None) => {
@@ -794,6 +821,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             }
             Some(Grpo {
                 reward: command.clone(),
+                agent,
                 group,
                 tokens,
                 temperature: t,
@@ -1240,6 +1268,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Allow(_) => "allow",
         ClauseKind::Store(_) => "store",
         ClauseKind::Reward(_) => "reward",
+        ClauseKind::Agent(_) => "agent",
         ClauseKind::Sample(_) => "sample",
     }
 }
