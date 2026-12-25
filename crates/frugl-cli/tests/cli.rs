@@ -6509,9 +6509,10 @@ fn serve_answers_chat_completions() {
     // The prompt is 42 bytes, a token each, with the chat template.
     let want = r#""message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":4,"total_tokens":46,"prompt_tokens_details":{"cached_tokens":0}}}"#;
     assert!(out.ends_with(want), "{out}");
+    // On a busy computer the line also says how long the request waited.
     let line = next_line();
     assert!(
-        line.starts_with("request 1: 42 prompt tokens, 0 in the cache"),
+        line.starts_with("request 1") && line.contains(": 42 prompt tokens, 0 in the cache"),
         "{line}"
     );
 
@@ -6544,7 +6545,8 @@ fn serve_answers_chat_completions() {
     assert!(events[events.len() - 2].contains(usage), "{out}");
     let line = next_line();
     assert!(
-        line.starts_with("request 2: 70 prompt tokens, 46 in the cache, read 24 new in a prefill"),
+        line.starts_with("request 2")
+            && line.contains(": 70 prompt tokens, 46 in the cache, read 24 new in a prefill"),
         "{line}"
     );
     // The same request again reads only its last token, and the reply is
