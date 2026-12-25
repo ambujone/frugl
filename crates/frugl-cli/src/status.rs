@@ -269,16 +269,39 @@ fn open_lock(save: &Path) -> Result<File, String> {
         .map_err(|e| crate::file_error(&path, &e))
 }
 
+/// Writes into `lock` which run has it, for [`in_place`]. The text is always as
+/// long, so it takes the place of the old one also on a full disk.
+fn sign(lock: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let (pid, now) = (std::process::id(), now.unwrap_or_default().as_nanos());
+        let _ = lock.write_all_at(format!("{pid:>10} {now:>20}\n").as_bytes(), 0);
+    }
+    #[cfg(windows)]
+    let _ = lock;
+}
+
 /// Whether `lock` is the file with the lock of the run that saves to `save`.
 /// It is not if somebody moved or deleted the folder. Another run can save to
-/// that path then. Windows moves no folder with an open file.
+/// that path then. The inode number does not tell, since some network file
+/// systems change that of an open file. A run that took its own lock for that
+/// of another would wait for ever, so a file that cannot be read is in place.
+/// Windows moves no folder with an open file.
 fn in_place(lock: &File, save: &Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-        let there = lock_file(save).metadata().map(id).ok();
-        there.is_some() && there == lock.metadata().map(id).ok()
+        use std::os::unix::fs::FileExt;
+        let text = |file: &File| {
+            let mut text = [0; 32];
+            file.read_at(&mut text, 0).map(|_| text)
+        };
+        match File::open(lock_file(save)).map(|there| (text(&there), text(lock))) {
+            Ok((Ok(there), Ok(own))) => there == own,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            _ => true,
+        }
     }
     #[cfg(windows)]
     {
@@ -320,11 +343,13 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
         std::thread::sleep(Duration::from_millis(wait));
         let lock = open_lock(save)?;
         match try_lock(&lock, false) {
-            // The folder can move away between the two.
-            Some(true) if !in_place(&lock, save) => {}
             Some(true) => {
-                remove_halves(save);
-                return Ok(Some(lock));
+                sign(&lock);
+                // The folder can move away before the lock.
+                if in_place(&lock, save) {
+                    remove_halves(save);
+                    return Ok(Some(lock));
+                }
             }
             Some(false) => {}
             None => return Ok(None),

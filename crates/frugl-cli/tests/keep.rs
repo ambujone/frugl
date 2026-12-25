@@ -113,7 +113,10 @@ fn command_after<'a>(out: &'a str, label: &str) -> Vec<&'a str> {
 /// Starts a run and waits until it prints a line with `sign`. The rest of
 /// what it prints comes from the reader.
 fn start(dir: &Path, args: &[&str], sign: &str) -> (Child, BufReader<ChildStdout>) {
-    let mut c = command(dir, args);
+    start_command(command(dir, args), sign)
+}
+
+fn start_command(mut c: Command, sign: &str) -> (Child, BufReader<ChildStdout>) {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
@@ -859,6 +862,64 @@ fn a_refused_run_leaves_the_status_of_the_other() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Makes `dir/faults.so`, which gives a program that loads it the faults of
+/// some file systems, those of the `files` in `dir` that are there.
+#[cfg(target_os = "linux")]
+fn faults(dir: &Path, files: &[&str]) {
+    let code = r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int on(const char *name) { return access(name, F_OK) == 0; }
+int ftruncate64(int file, off64_t size) { return raise(SIGKILL); }
+int rename(const char *from, const char *to) {
+  char old[4096];
+  snprintf(old, sizeof old, "%s.old", from);
+  if (on("kill") && on(old)) raise(SIGKILL);
+  if (on("norename") && on(to)) { errno = EPERM; return -1; }
+  if (on("mounted") && (!strcmp(from, "tiny.frugl") || !strcmp(to, "tiny.frugl"))) {
+    errno = EBUSY;
+    return -1;
+  }
+  int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
+  return real(from, to);
+}
+int flock(int file, int op) {
+  if (on("nolocks")) { errno = ENOLCK; return -1; }
+  int (*real)(int, int) = dlsym(RTLD_NEXT, "flock");
+  return real(file, op);
+}
+int statx(int at, const char *path, int flags, unsigned mask, struct statx *s) {
+  int (*real)(int, const char *, int, unsigned, struct statx *) = dlsym(RTLD_NEXT, "statx");
+  int done = real(at, path, flags, mask, s);
+  if (path && strstr(path, ".lock") && on("inode")) s->stx_ino++;
+  return done;
+}
+"#;
+    std::fs::write(dir.join("faults.c"), code).unwrap();
+    let cc = Command::new(frugl_codegen_c::CC)
+        .args(["-shared", "-fPIC", "-o", "faults.so", "faults.c", "-ldl"])
+        .current_dir(dir)
+        .status();
+    assert!(cc.unwrap().success());
+    for file in files {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+}
+
+/// A command that loads what [`faults`] made.
+#[cfg(target_os = "linux")]
+fn faulty(dir: &Path, args: &[&str]) -> Command {
+    let mut c = command(dir, args);
+    c.env("LD_PRELOAD", dir.join("faults.so"));
+    c
+}
+
 /// Some network file systems refuse to rename over a file. A run saves there
 /// as often as elsewhere, and a kill between its two renames loses nothing.
 /// A kill when it cuts a file would leave a status that nothing can read.
@@ -869,30 +930,13 @@ fn a_run_saves_where_no_rename_replaces_a_file() {
         return;
     }
     let dir = folder("rename");
-    let code = "#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <errno.h>
-#include <signal.h>
-#include <unistd.h>
-int ftruncate64(int file, off64_t size) { return raise(SIGKILL); }
-int rename(const char *from, const char *to) {
-  if (access(to, F_OK) == 0) { errno = EPERM; return -1; }
-  int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, \"rename\");
-  return real(from, to);
-}
-";
-    std::fs::write(dir.join("rename.c"), code).unwrap();
-    let cc = Command::new(frugl_codegen_c::CC)
-        .args(["-shared", "-fPIC", "-o", "rename.so", "rename.c", "-ldl"])
-        .current_dir(&dir)
-        .status();
-    assert!(cc.unwrap().success());
+    faults(&dir, &["norename"]);
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
     good(&dir, &train("tiny.frugl", "9", &["--save", "whole.ck"]));
     let args = train("tiny.frugl", "9", &["--save", "a.ck"]);
     let mut c = command(&dir, &[&args[..], &OFTEN].concat());
     let mut c = c
-        .env("LD_PRELOAD", dir.join("rename.so"))
+        .env("LD_PRELOAD", dir.join("faults.so"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -912,7 +956,7 @@ int rename(const char *from, const char *to) {
     std::fs::rename(dir.join("a.ck"), dir.join("a.ck.tmp-12.old")).unwrap();
     std::fs::write(dir.join("a.ck.tmp-12"), "new").unwrap();
     let mut c = command(&dir, &train("tiny.frugl", "9", &["--save", "a.ck"]));
-    c.env("LD_PRELOAD", dir.join("rename.so"));
+    c.env("LD_PRELOAD", dir.join("faults.so"));
     // The model is there again before anything trains.
     status(&dir, "a.ck");
     assert!(read("a.ck") == read("whole.ck"));
@@ -947,4 +991,53 @@ fn a_program_stays_until_the_new_one_is_whole() {
     assert!(read() == old);
     assert!(c.output().unwrap().status.success() && read() != old);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Something happens to the lock of a run and not to its model, `what`. The
+/// run keeps its place and ends, and its last save gets no second name.
+#[cfg(target_os = "linux")]
+fn keeps_its_place(what: &str) {
+    if !have_cc() {
+        return;
+    }
+    let dir = folder(what);
+    faults(&dir, &[]);
+    let args = train("tiny.frugl", "1000000", &["--save", "out/a.ck"]);
+    let args = [&args[..], &OFTEN].concat();
+    let (child, mut lines) = start_command(faulty(&dir, &args), "   1  ");
+    let alive = at_most_a_minute(&child);
+    while !dir.join("out/a.ck").exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if what == "deleted" {
+        std::fs::remove_file(dir.join("out/.a.ck.lock")).unwrap();
+    } else {
+        std::fs::write(dir.join(what), "").unwrap();
+    }
+    if what == "nolocks" {
+        std::fs::rename(dir.join("out"), dir.join("moved")).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    send(&child, SIGTERM);
+    lines.read_to_string(&mut String::new()).unwrap();
+    let ended = child.wait_with_output().unwrap();
+    drop(alive);
+    assert!(ended.status.success(), "{ended:?}");
+    assert!(
+        !text(&ended.stderr).contains("note: the model"),
+        "{ended:?}"
+    );
+    assert!(dir.join("out/a.ck").exists() && !dir.join("out/a-2.ck").exists());
+    if what != "nolocks" {
+        let says = status(&dir, "out/a.ck");
+        assert!(says.starts_with("done: stopped early at step "), "{says}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The inode number of an open file changes on some network file systems.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_not_locked_out_by_itself() {
+    keeps_its_place("inode");
 }
