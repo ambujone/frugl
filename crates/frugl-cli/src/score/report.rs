@@ -337,12 +337,15 @@ impl Report<'_> {
                  wrong, so read what it said before you say how good it is:"
             )?;
             write_answers(s, all.iter().copied())?;
-        } else if !labels && !objects && count(&model) < n {
-            writeln!(
-                s,
-                "An answer is right if it is the same text but for capitals and a period at its \
-                 end. Wrong ones, and -o FILE writes all:"
-            )?;
+        } else if !labels && count(&model) < n {
+            let rule = match objects {
+                true => "An answer is right if all its fields are.",
+                false => {
+                    "An answer is right if it is the same text but for capitals and a period at \
+                     its end."
+                }
+            };
+            writeln!(s, "{rule} Wrong ones, and -o FILE writes all:")?;
             write_answers(s, all.iter().copied().filter(|r| !r.is_right(&r.given)))?;
         }
         let rows = if self.own { &all } else { &new };
@@ -1021,6 +1024,16 @@ mod tests {
                 "Each field on its own:\n  shop: 1 of 3 right, always \"Aldi\": 3\n  \
                  total: 2 of 3 right, always 12.5: 3\n1 of 3 answers are not a JSON object\n"
             ),
+            "{text}"
+        );
+        // The rows to look at are the ones with a wrong field.
+        assert!(
+            text.contains("right if all its fields are. Wrong ones"),
+            "{text}"
+        );
+        assert!(!text.contains("ALDI"), "{text}");
+        assert!(
+            text.contains(r#"  given:    {"total": 12.5, "shop": "Lidl"}"#),
             "{text}"
         );
     }
