@@ -482,6 +482,15 @@ fn granite() {
     files(&m, |n| n.into(), &[]);
 }
 
+/// Two of its four layers have no RoPE.
+#[test]
+fn smollm3() {
+    let m = Model::new("smollm3");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
 #[test]
 fn gemma4_experts() {
     let m = Model::new("gemma4_experts");

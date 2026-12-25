@@ -44,6 +44,24 @@ MODELS = {
             "tie_word_embeddings": True,
         },
     ),
+    # The second and the fourth layer have no RoPE.
+    "smollm3": (
+        "SmolLM3ForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["SmolLM3ForCausalLM"],
+            "layer_types": ["full_attention"] * 4,
+            "mlp_bias": False,
+            "model_type": "smollm3",
+            "no_rope_layer_interval": 2,
+            "no_rope_layers": [1, 0, 1, 0],
+            "num_hidden_layers": 4,
+            "pad_token_id": None,
+            "sliding_window": None,
+            "tie_word_embeddings": True,
+            "use_sliding_window": False,
+        },
+    ),
 }
 
 
