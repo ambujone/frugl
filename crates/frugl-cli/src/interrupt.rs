@@ -16,6 +16,10 @@ static PRESSED: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static IGNORED: AtomicI32 = AtomicI32::new(0);
 
+/// Whether the run is over and waits until it can save (see [`end_on_kill`]).
+#[cfg(unix)]
+static WAITS: AtomicBool = AtomicBool::new(false);
+
 /// Prints a line to the standard error.
 pub fn tell(line: &str) {
     use std::io::Write;
@@ -118,8 +122,10 @@ pub fn catch() -> &'static AtomicBool {
             signal(SIGINT, SIG_DFL);
             // Both the shell and the system send SIGHUP when a terminal
             // closes and `timeout` sends SIGTERM twice.
-            signal(SIGHUP, SIG_IGN);
-            signal(SIGTERM, SIG_IGN);
+            if !WAITS.load(Ordering::Relaxed) {
+                signal(SIGHUP, SIG_IGN);
+                signal(SIGTERM, SIG_IGN);
+            }
             write(2, text.as_ptr().cast(), text.len());
         }
     }
@@ -183,6 +189,7 @@ pub fn end_well() {
 #[cfg(unix)]
 pub fn end_on_kill() {
     use sys::*;
+    WAITS.store(true, Ordering::Relaxed);
     let ignored = IGNORED.load(Ordering::Relaxed);
     for sig in [SIGHUP, SIGTERM] {
         if ignored & 1 << sig == 0 {
