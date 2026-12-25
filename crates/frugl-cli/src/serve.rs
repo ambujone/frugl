@@ -3907,6 +3907,7 @@ mod tests {
                 Template::Nemotron3 {
                     trims: false,
                     keeps: false,
+                    json: false,
                 },
                 "\n",
                 tags,

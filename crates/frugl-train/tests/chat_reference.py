@@ -6,14 +6,15 @@ tokens that transformers' apply_chat_template gives for a list of
 conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
-it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3,
+it, the clock of Granite 3.3's stands at the day of its release and Qwen's
+thinking is turned off with enable_thinking=False. Qwen3,
 Qwen 3.5, 3.6 and 3.8 and Qwen 4 also get the conversations of QWEN3_CASES, about
 their think blocks, and those of TOOL_CASES, with tools, tool calls and their
 results. All of them but Qwen3 also get QWEN3_5_CASES, about the values that they
 write in a call. Qwen 4 gets those of QWEN4_CASES, about the order of results.
 Their templates take the arguments of a call only as an object. Nemotron 3 gets
 those of Qwen 3.5 and NEMOTRON3_CASES, about its list of tools and the replies
-before the last user message. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
+before the last user message, and so does Granite 4.2. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
 Mistral those of MISTRAL_CASES, about their system messages and the order of
 roles. Muse Glimmer gets those of MUSE_GLIMMER_CASES, about its system message
 and the text that it breaks up. Its current_date is set to None, and the start
@@ -38,17 +39,21 @@ google/gemma-4-12B-it, Nanbeige/Nanbeige4.3-3B and LiquidAI/LFM3-1.7B, in
 chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16,
 nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 and
 nvidia/Nemotron-Labs-Cascade-3-30B-A3B, whose templates are Nemotron 3's, are
-in chat_golden_nemotron3.json.
+in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
+ibm-granite/granite-4.2-3b are in chat_golden_granite.json.
 """
 
 import importlib.util
 import json
 import os
 import sys
+from datetime import datetime
+from types import SimpleNamespace
 
 import jinja2
 import transformers
 from transformers import AutoTokenizer
+from transformers.utils import chat_template_utils
 
 # Each case is the messages and whether the text ends with the start of a
 # reply, as add_generation_prompt writes it.
@@ -464,6 +469,12 @@ NEMOTRON3_CASES = [
 ]
 
 
+# Granite 4.2's template lists no tool that is to load later.
+LATER = {"type": "function", "function": {"name": "later", "defer_loading": True, "parameters": {}}}
+SOON = {"type": "function", "function": {"name": "soon", "defer_loading": False, "parameters": {}}}
+GRANITE4_CASES = [([{"role": "user", "content": "Find it."}], [LATER, SOON], True)]
+
+
 def with_objects(messages):
     """The messages with the arguments of each call as an object."""
     out = json.loads(json.dumps(messages))
@@ -472,6 +483,14 @@ def with_objects(messages):
         if isinstance(f["arguments"], str):
             f["arguments"] = json.loads(f["arguments"])
     return out
+
+
+def stop_clock(template):
+    """Sets the clock of a template that writes today's date to the day that
+    frugl writes, that of the model's release."""
+    days = {"You are Granite, developed by IBM": datetime(2025, 4, 16)}
+    day = next((d for text, d in days.items() if text in template), None)
+    chat_template_utils.datetime = SimpleNamespace(now=lambda: day)
 
 
 def render(tok, messages, reply, tools=None):
@@ -577,11 +596,13 @@ def main():
     models = []
     for d in dirs:
         tok = AutoTokenizer.from_pretrained(d)
+        stop_clock(tok.chat_template)
         gemma4 = "<|turn>" in tok.chat_template
         qwen3 = "enable_thinking" in tok.chat_template and not gemma4
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         nanbeige = "BOSS" in tok.chat_template
+        granite3 = "<|start_of_role|>" in tok.chat_template
         nemotron3 = "truncate_history_thinking" in tok.chat_template
         lfm3 = "<think></think>" in tok.chat_template and not nemotron3
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
@@ -599,6 +620,8 @@ def main():
             chats += QWEN4_CASES
         if nemotron3:
             chats += NEMOTRON3_CASES
+        if "defer_loading" in tok.chat_template:
+            chats += GRANITE4_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
         if gemma4:
@@ -637,7 +660,7 @@ def main():
             assert ids == tokens[: len(ids)] and (muse_glimmer or len(ids) == len(tokens)), d
             # The text of each reply runs from the end of the text before
             # it, with the start of a reply, to its end token.
-            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>") if t in text), None)
+            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>", "<|end_of_text|>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
                 if m["role"] != "assistant" or qwen3 or gemma4 or mistral:

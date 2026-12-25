@@ -617,6 +617,7 @@ mod tests {
             Template::Nemotron3 {
                 trims: false,
                 keeps: false,
+                json: false,
             },
         ] {
             let mut names = Vec::new();
