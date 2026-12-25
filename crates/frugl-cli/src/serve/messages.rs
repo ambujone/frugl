@@ -221,7 +221,8 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
         top_p: members.top_p()?,
         min_p: members.min_p()?,
         stop,
-        stream: flag(root.get("stream"), "stream")?,
+        // A count is one number, which no ping may come before.
+        stream: flag(root.get("stream"), "stream")? && !count,
         include_usage: true,
         seed: None,
         logprobs: None,
@@ -1055,6 +1056,8 @@ mod tests {
             assert_eq!(e.status, 400);
             assert!(e.message.contains(want), "{}", e.message);
         }
+        let count = format!(r#"{{"stream": true, "messages": [{HI}]}}"#);
+        assert!(!parse(count.as_bytes(), ALL, true).unwrap().stream);
         let zero = format!(r#"{{"max_tokens": 0, "messages": [{HI}]}}"#);
         let e = parse(zero.as_bytes(), ALL, false).unwrap_err();
         assert_eq!(e.message, "`max_tokens` must be at least 1");
