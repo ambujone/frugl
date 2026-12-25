@@ -27,6 +27,7 @@ mod partner;
 mod parts;
 mod pictures;
 mod plan;
+mod profile;
 mod program;
 mod right;
 mod sample;

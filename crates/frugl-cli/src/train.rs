@@ -8,7 +8,9 @@ use crate::options::{
 };
 use crate::plan::{budget_place, check_free, fit_step, on_cuda};
 use crate::program::{program_dir, warn};
-use crate::{detach, file_error, first_lines, interrupt, score, seal, serve, shell_arg, status};
+use crate::{
+    detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg, status,
+};
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
 use frugl_interp::{Env, Tensor, eval_graph};
@@ -65,6 +67,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             },
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
+            "--profile" => o.profile = true,
             "--detach" => detach = true,
             "--sealed" => {
                 sealed = Some(Path::new(rest.next().ok_or("--sealed needs a rules file")?))
@@ -109,9 +112,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "the C, Metal and CUDA backends compute in f32, --f64 is for the interpreter".into(),
         );
     }
+    if o.profile && !f32 && !f64 {
+        // Without a compiler the build says how to install one.
+        o.backend.get_or_insert(Backend::C);
+    }
     o.pick_backend(f32 || f64);
     if matmul.is_some() && o.backend != Some(Backend::Cuda) {
         return Err(MATMUL_NEEDS_CUDA.into());
+    }
+    if o.profile && o.backend != Some(Backend::C) {
+        return Err("--profile times the step of the C backend, write --backend c".into());
     }
     let scaled;
     let m = match devices {
@@ -314,6 +324,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let ends = starts.iter().skip(1).copied().chain([args.len()]);
     let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
     let report = Report {
+        src,
         warmup,
         log,
         last_val: std::cell::Cell::new(None),
@@ -607,7 +618,9 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
 }
 
 /// What a run reports besides the losses it prints.
-struct Report {
+struct Report<'a> {
+    /// The program, for the table of `--profile`.
+    src: &'a str,
     /// The steps before those whose time it prints on its own.
     warmup: u64,
     /// The file of `--log`, which gets a JSON line for each step.
@@ -616,7 +629,7 @@ struct Report {
     last_val: std::cell::Cell<Option<(u64, f64)>>,
 }
 
-impl Report {
+impl Report<'_> {
     /// Writes the line of a step that ended after `time`. A log that
     /// cannot be written does not end the run.
     fn log(&self, l: &frugl_train::Log, time: Duration) {
@@ -811,7 +824,7 @@ fn train_with(
     mut o: frugl_train::RunOptions,
     from: Option<frugl_train::Params>,
     resume: Option<frugl_train::Resume>,
-    report: &Report,
+    report: &Report<'_>,
     s: &frugl_train::Sampling,
     save: Option<Save>,
 ) -> Result<Option<String>, String> {
@@ -1081,6 +1094,7 @@ fn train_with(
         false => Ok(()),
     };
     let mut on = None;
+    let mut spent = Vec::new();
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
@@ -1093,6 +1107,7 @@ fn train_with(
             }
             .map_err(failed)?;
             check(run.is_broken(), run.times.len())?;
+            spent = run.spent();
             let last = done + run.times.len() as u64;
             if let Some(save) = &save {
                 let failed = run.failed.clone();
@@ -1133,6 +1148,9 @@ fn train_with(
     };
     for line in speed_lines(&times, (&tokens.take(), read), report.warmup, wall) {
         say!("{line}");
+    }
+    if !spent.is_empty() {
+        say!("{}", profile::table(report.src, &spent));
     }
     if let Some(line) = tied_line(&ties.take(), t.accumulate) {
         say!("{line}");
