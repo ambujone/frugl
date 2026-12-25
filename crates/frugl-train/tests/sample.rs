@@ -10,8 +10,8 @@ use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, Draw, Feed, Kv, NewOptions, Rng, RunOptions, Sampled, Sampling, Saved,
-    SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
+    Batch, COptions, Device, Draw, Feed, Feeds, Kv, NewOptions, Rng, RunOptions, Sampled, Sampling,
+    Saved, SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal, largest};
 
@@ -1740,6 +1740,87 @@ fn compiled_samples_rows_as_each_row_alone() {
                 assert_eq!(texts.unwrap(), want, "{device:?}, {rows} rows");
             }
         }
+    }
+}
+
+/// A reply goes on with the same logits, to the bit, after its cache moved
+/// from the model of one row to a row beside others, and back. The other
+/// rows keep theirs.
+#[test]
+fn caches_move_between_one_row_and_several() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let cases = [
+        (tiny(), Weights::F32),
+        (trainer(LLAMA, &llama_blocks()), Weights::Q4),
+        (qwen2(), Weights::Bf16),
+        (gemma3(), Weights::F32),
+        (gemma4(), Weights::F32),
+    ];
+    for (t, weights) in &cases {
+        let sampler = t
+            .build_serving_sampler(&opts, Device::Cpu, *weights, 3, || {})
+            .unwrap();
+        let v = t.classes() as u32;
+        let size = t.shape[1];
+        // Rows of different lengths, the last one full in the end.
+        let texts: Vec<Vec<u32>> = [size - 3, size / 2, size]
+            .iter()
+            .enumerate()
+            .map(|(r, &n)| {
+                (0..n as u32)
+                    .map(|i| (i * i + 5 * r as u32 + 1) % v)
+                    .collect()
+            })
+            .collect();
+        t.with_rows(&sampler, drawn(t), 0, |one, _, rows| {
+            let rows = rows.expect("the model runs on rows");
+            assert!(rows.copies());
+            // The logits after each token, by a model of one row.
+            let mut want = Vec::new();
+            for text in &texts {
+                let mut all = Vec::new();
+                for (pos, &k) in text.iter().enumerate() {
+                    all.push(bits(&one.logits(Feed::Next(k, pos))?));
+                }
+                want.push(all);
+            }
+            // One row reads the start of each text and hands it over.
+            let start = 2;
+            for (r, text) in texts.iter().enumerate() {
+                let row = one.logits(Feed::Window(&text[..start + r], 0))?;
+                assert_eq!(bits(&row), want[r][start + r - 1]);
+                rows.copy(r, 0..start + r, true);
+            }
+            // The rows share steps until the shortest text ends.
+            let steps = texts.iter().map(Vec::len).min().unwrap() - start - 2;
+            for i in 0..steps {
+                let feeds: Vec<(u32, usize)> = (texts.iter().enumerate())
+                    .map(|(r, text)| (text[start + r + i], start + r + i))
+                    .collect();
+                let out = rows.logits(Feeds::Next(&feeds))?;
+                for (r, row) in out.chunks(out.len() / 3).enumerate() {
+                    assert_eq!(bits(row), want[r][feeds[r].1], "row {r}, step {i}");
+                }
+            }
+            // Each goes on alone, the last one first.
+            for (r, text) in texts.iter().enumerate().rev() {
+                let n = start + r + steps;
+                rows.copy(r, 0..n, false);
+                for pos in n..text.len() {
+                    let row = one.logits(Feed::Next(text[pos], pos))?;
+                    assert_eq!(bits(&row), want[r][pos], "row {r}, position {pos}");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }
 
