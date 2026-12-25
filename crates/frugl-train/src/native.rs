@@ -5541,12 +5541,19 @@ impl Fill<'_> {
     }
 }
 
-/// Runs `f` on each of `tasks` on all cores, each core taking the next
-/// task when it is done with one.
+/// Runs `f` on each of `tasks` on `$FRUGL_THREADS` threads if that is a
+/// positive number, as the generated C does, or on all cores. Each thread
+/// takes the next task when it is done with one.
 pub(crate) fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
     let tasks: Vec<T> = tasks.collect();
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = cores.min(tasks.len());
+    let given = std::env::var("FRUGL_THREADS")
+        .ok()
+        .and_then(|s| s.parse().ok());
+    let threads = match given {
+        Some(n) if n > 0 => n,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    };
+    let threads = threads.min(tasks.len());
     let tasks = Mutex::new(tasks.into_iter());
     let next = || tasks.lock().unwrap().next();
     let work = || {
@@ -5904,6 +5911,35 @@ impl Drop for Loaded {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// `--threads 2` sets `FRUGL_THREADS`, which a process of its own reads
+    /// here, since other tests run in this one.
+    #[test]
+    fn tasks_run_on_the_threads_that_are_asked_for() {
+        const NAME: &str = "native::tests::tasks_run_on_the_threads_that_are_asked_for";
+        if std::env::var("FRUGL_TEST_COUNTS_THREADS").is_err() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("FRUGL_TEST_COUNTS_THREADS", "1")
+                .env("FRUGL_THREADS", "2")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        // Each task waits until two run at once, so both threads take one. The
+        // pause gives a third thread, if there is one, time to take one too.
+        let two = std::sync::Barrier::new(2);
+        let seen = Mutex::new(std::collections::HashSet::new());
+        in_parallel(0..16, |_| {
+            two.wait();
+            std::thread::sleep(Duration::from_millis(1));
+            seen.lock().unwrap().insert(std::thread::current().id());
+        });
+        assert_eq!(seen.into_inner().unwrap().len(), 2);
+    }
 
     /// A CPU step with Accelerate or the portable GEMM compiles the GEMMs
     /// in one file. A step with a library that the probe found keeps them
