@@ -639,17 +639,35 @@ pub fn write_file(
 
 /// Writes `bytes` to the file at `path` as [`write_file`] does. A file that no
 /// new one can replace takes the bytes itself, as one in a folder that takes
-/// no new files or one that is mounted in a container.
+/// no new files or one that is mounted in a container. One with a second name
+/// does not, since that may be the file of another model.
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, ResourceBusy};
     let (shown, kind) = (path.display(), Cell::new(None));
     let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
     write_new(path, |f| f.write_all(bytes).map_err(io), &kind).or_else(|e| match kind.get() {
-        Some(PermissionDenied | ReadOnlyFilesystem | ResourceBusy) if path.is_file() => {
+        Some(PermissionDenied | ReadOnlyFilesystem | ResourceBusy)
+            if path.is_file() && !has_second_name(path) =>
+        {
             std::fs::write(path, bytes).map_err(io)
         }
         _ => Err(e),
     })
+}
+
+/// Whether another path names the file at `path` too, as far as the system
+/// says.
+fn has_second_name(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        path.metadata().is_ok_and(|m| m.nlink() > 1)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// [`write_file`], which puts the kind of an error of the system in `kind`.
