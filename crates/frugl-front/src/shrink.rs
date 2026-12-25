@@ -141,6 +141,10 @@ pub fn work(g: &Graph) -> u64 {
                 let a = &g.ty(n.args[0]).shape;
                 a[a.len() - if ta { 2 } else { 1 }]
             }
+            // A scan keeps a state of K values for each value of the result.
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => {
+                g.ty(n.args[0]).shape.last().copied().unwrap_or(1)
+            }
             // The interpreter takes about 4 times as long for each product.
             Op::Conv2d { .. } => 4 * g.ty(n.args[1]).shape[1..].iter().product::<usize>(),
             _ => 1,
