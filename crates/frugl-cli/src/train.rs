@@ -371,6 +371,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
         };
+        let adapter = save.filter(|p| p.ends_with("adapter_model.safetensors"));
+        let again = match adapter.and_then(|_| crate::export::loops_note(path, src, m)) {
+            Some(note) => format!("{again}\n{note}"),
+            None => again,
+        };
         let program = path;
         let save = save.map(|path| Save {
             path,

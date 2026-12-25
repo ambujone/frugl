@@ -239,6 +239,20 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     Ok(())
 }
 
+/// What to know about an adapter of the program `src` at `path` if the looped
+/// model that it starts from runs its layers another number of times. The
+/// files of an adapter have no place for the number.
+pub fn loops_note(path: &str, src: &str, m: &Module) -> Option<&'static str> {
+    let from = m.train.as_ref()?.checkpoint.as_ref()?;
+    let config = dir_of(&program_dir(path).join(from)).join("config.json");
+    let same = frugl_train::hf_config_of(&std::fs::read(config).ok()?, src) == Ok(None);
+    (!same).then_some(
+        "note: the config.json of the model has another number of loops than the program and an \
+         adapter does not say it. Use the adapter with a copy of the model whose config.json has \
+         the number of the program",
+    )
+}
+
 /// The `config.json` for `dst` if the program `src` runs the layers of the
 /// looped model in `model` another number of times than its config says.
 fn looped_config(model: &Path, src: &str, dst: &Path) -> Result<Option<String>, String> {
