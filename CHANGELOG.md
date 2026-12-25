@@ -28,6 +28,12 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl score` names test questions that are nearly the same as one in the training file and the score without them. It also tells you if your model fills in fields that should be empty, which label it is much worse on and how many more test questions you need.
 - [Build an AI that you own](docs/own-your-ai.md) takes you from 60 examples to an AI in a folder that you can chat with, call from your app and run in Ollama. `frugl train` says about how long a run takes, `frugl serve` prints a request that you can paste and `frugl export --ollama` adds the instruction that the model learned with.
 - `frugl score` compares fixed answers of any length with counting words, tells you when a small lead can be luck and shows the rows that a job with fields got wrong.
+- `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and the compiled code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
+
+## 0.5.14 (2026-12-25)
+
+Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CUDA toolkit. Your training survives a stop, you see mistakes as you type and you can take your own model to PyTorch.
+
 - Train a model that is too large for one GPU on two: `frugl train FILE.frugl --backend cuda --devices 2` trains a copy on each NVIDIA GPU with frozen weights in host memory or puts the first layers on one GPU and the others on the second. It takes the way that it estimates to be faster and says which. Two T4s with 16 GB each train LoRA on Qwen3-30B-A3B in q4, with rank 8 on the attention and every expert and one row of 1,024 tokens, in 8.23 s a step and 13,909 MiB on a GPU. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and what each of them holds.
 - LoRA on the experts of Qwen3Moe and Qwen2Moe models: `frugl new --lora 4 --lora-targets all` gives each expert a LoRA of its own and `frugl export --merge-lora` merges them. Start with the default, LoRA on the attention. In one run each on a small mixture LoRA on the experts too got 401 of 500 test questions right against 392 and a step took 1.4 times as long. The [guide](docs/guide.md#lora-on-the-experts) has the details.
