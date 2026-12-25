@@ -8,6 +8,10 @@ User-visible changes in each release. A pull request that changes what users see
 - Your multiple-choice scores come sooner: `frugl score MODEL --choices FILE.jsonl` reads each question once for all its choices. 48 questions of TREC took 7.4 and 8.5 s in place of 45.1 and 46.1 s with SmolLM2-135M on 4 CPU cores, with the same output.
 - See before you train if your test is too easy: `frugl train` names the questions of your `eval` data that are also in the training file.
 - Train a model on the graphics chip of whoever opens your web page: `frugl build FILE.frugl --target webgpu` writes two files that need nothing installed. The [guide](docs/guide.md#a-web-page-that-trains-on-the-graphics-chip) shows a page that trains on the processor and on the chip side by side.
+- Models with a sliding window need less memory for a long chat: frugl keeps only the keys and values that a layer still reads. At a context of 32,768 tokens the planned KV cache of Muse Glimmer takes 0.99 GiB in place of 3.25 GiB and that of Gemma 3 270M 216 MiB in place of 1.12 GiB. The answers stay the same.
+- Run Claude Code on a model on your own computer, without an account and without a key: start `frugl serve Qwen/Qwen3.5-0.8B --context 32768` and then `ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none claude`. Apps with Anthropic's SDK work too. [Claude Code on your own model](docs/claude-code.md) has the steps.
+- When you train with a reward, `frugl train` tries the reward on a few replies before the first step and warns if it is broken: if an empty reply wins, if it pays for length or if a space makes the right answer wrong. The [guide](docs/guide.md#find-a-broken-reward-before-the-first-step) shows it.
+- `frugl app` and `--backend c` train without a C compiler too, and frugl then uses OpenBLAS or Accelerate for its matrix products if your computer has it.
 
 ## 0.5.14 (2026-12-25)
 
