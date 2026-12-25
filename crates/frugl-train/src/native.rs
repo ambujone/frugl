@@ -29,6 +29,7 @@ use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
 use crate::pictures::{self, INPUTS, Placed, Shown};
+use crate::profile::{Clock, Spent, WatchFn};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
@@ -77,6 +78,9 @@ pub struct COptions {
     /// compiler flags match a kept one is loaded without compiling. On Unix
     /// only this user can open a directory that frugl creates for this.
     pub cache: Option<PathBuf>,
+    /// Time each kernel of the training steps, on [`Device::Cpu`]. The run
+    /// then has the times in [`NativeRun::spent`].
+    pub profile: bool,
 }
 
 /// The least bytes of C in each part of the kernels of a large model. The
@@ -1621,6 +1625,7 @@ impl Trainer {
             seed,
             others,
             rounds: 0,
+            timed: (0, 0),
         })
     }
 }
@@ -2523,7 +2528,8 @@ fn sources<'a>(
     });
     if device == Device::Cpu {
         let models: Vec<_> = models.collect();
-        files = emit_library(&models, |_| false).map_err(|e| e.0)?.files;
+        let watched = |name: &str| opts.profile && (name == STEP || CUTS.contains(&name));
+        files = emit_library(&models, watched).map_err(|e| e.0)?.files;
     } else {
         for (p, layout, opts) in models {
             let src = match device {
@@ -3136,6 +3142,8 @@ struct Native<'a> {
     others: Others<'a>,
     /// The steps that ran on all devices.
     rounds: u64,
+    /// The last step that was timed and how many were.
+    timed: (u64, u32),
 }
 
 /// The buffers that a model reads a batch of tokens from.
@@ -3552,6 +3560,16 @@ impl Engine for Native<'_> {
     fn step(&mut self, k: u64, j: usize, inputs: &Inputs) -> Result<f64, String> {
         let (t, seed) = (self.t, self.seed);
         let (step, short) = (&mut self.step, &mut self.short);
+        let (last, steps) = &mut self.timed;
+        if *last != k {
+            (*last, *steps) = (k, *steps + 1);
+            // The first step also starts the threads and touches its memory for
+            // the first time, so it counts only if it is the only one.
+            if *steps == 2 {
+                let models = std::iter::once(&mut *step).chain(short.iter_mut());
+                models.for_each(|m| m.clock.iter_mut().for_each(|(c, _)| c.clear()));
+            }
+        }
         run_step(t, step, short, &mut self.tokens, seed, k, j, j, inputs)
     }
 
@@ -3606,6 +3624,21 @@ pub struct NativeRun<'a> {
 }
 
 impl NativeRun<'_> {
+    /// The mean time of each kernel in a step, for a run built with
+    /// [`COptions::profile`]. The first step does not count if there are more.
+    pub fn spent(&self) -> Vec<Spent> {
+        let Native {
+            t, c, step, short, ..
+        } = &self.engine;
+        let steps = self.engine.timed.1.saturating_sub(1).max(1);
+        let short = (short.iter().zip(&c.short)).zip(t.short.iter().map(|s| &s.1));
+        std::iter::once(((step, &c.step), &t.step))
+            .chain(short)
+            .filter_map(|((m, p), g)| Some(m.clock.as_ref()?.0.spent(p, g, steps)))
+            .flatten()
+            .collect()
+    }
+
     /// As [`Trainer::is_broken`], for the params that the run left.
     pub fn is_broken(&mut self) -> bool {
         self.engine.is_broken()
@@ -3711,6 +3744,7 @@ type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
+type SetWatchFn = unsafe extern "C" fn(WatchFn, *mut c_void);
 type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
@@ -3763,6 +3797,9 @@ struct Model<'a> {
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
+    /// The times of the kernels, for a step that is built to be timed, and
+    /// the function that sets what the step calls between them.
+    clock: Option<(Clock, SetWatchFn)>,
     /// Sizes of the persistent tensors.
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
@@ -3843,6 +3880,7 @@ impl<'a> Model<'a> {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
                 },
+                clock: (lib.sym(name, "watch").ok()).map(|set| (Clock::new(p), set)),
                 // Every buffer lies in the arena, so its size fits a usize.
                 persistent: p
                     .persistent
@@ -4152,7 +4190,16 @@ impl<'a> Model<'a> {
         // for each scalar of the program.
         unsafe {
             let m = self.arena.ptr.cast();
+            if let Some((clock, set)) = &mut self.clock {
+                clock.start();
+                // The step calls `watch` with the clock before it returns, and
+                // nothing else uses the clock until then.
+                set(Clock::watch, std::ptr::from_mut(clock).cast());
+            }
             let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());
+            if let Some((clock, _)) = &mut self.clock {
+                clock.lap(0);
+            }
             failure((self.error)(m)).map(|()| loss as f64)
         }
     }

@@ -297,6 +297,7 @@ impl<'a> Common<'a> {
             portable_gemm: self.portable,
             gpu_gemm: self.gemm.unwrap_or_default(),
             cache: frugl_train::default_cache(),
+            profile: false,
         }
     }
 
