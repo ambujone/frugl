@@ -1,0 +1,6 @@
+/model.safetensors*
+/tokenizer*.json*
+/shop.db
+/*.jsonl
+/agent.ck*
+__pycache__/

@@ -2913,6 +2913,32 @@ tokenizer.json of an instruct model: the run writes its prompts and reads the re
 with it, and the chat template in the tokenizer_config.json beside it turns
 each prompt into the tokens the model expects.
 
+### Train the agent that you already run
+
+An agent that looks up answers in a database got 61 of 173 new questions right
+before and 118 after, on average over three seeds. Its code was not changed. Try it:
+
+```sh
+examples/agent/run.sh
+```
+
+An `agent` line next to `reward` names the command that starts your agent:
+
+```
+  reward    "python3 reward.py";
+  agent     "python3 agent.py";
+```
+
+frugl runs it on each prompt and answers its requests with the weights that it
+trains, so the agent only needs to read the address of its model from
+`OPENAI_BASE_URL`. A run can have several turns and tool calls. `reward.py` scores
+what the agent printed at the end and the step learns from everything that the
+model wrote on the way. [examples/agent](../examples/agent/README.md) has the
+program and the results, and [the language reference](language.md#the-train-block)
+describes the line.
+
+### What a GRPO run tells you
+
 When the run ends it reads its own numbers back to you.
 
 A run whose every group tied says so in one line, with the reward the
