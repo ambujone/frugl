@@ -90,10 +90,12 @@ FRUGL_PYTHON=PATH FRUGL_REQUIRE_TORCH=1 cargo test -p frugl-train --test to_torc
 ```
 
 `crates/frugl-codegen-c/tests/differential` writes random programs and
-compares the C with the interpreter and the gradients with differences. CI
-runs a few fixed seeds, on CUDA too. After a change to autodiff, the
-scheduler, the planner or the C backend, run it for longer. The top of its
-`main.rs` shows how.
+compares the C with the interpreter and the gradients with differences. The
+test of the same name in `crates/frugl-codegen-cuda` compares the CUDA code,
+built as C, and looks for data races between its threads. CI runs a few
+fixed seeds of both. After a change to autodiff, the scheduler, the planner
+or one of the two backends, run them for longer. The top of each `main.rs`
+shows how.
 
 `crates/frugl-autodiff/tests/torch.rs` compares every op that has a backward
 rule with PyTorch in f64: its value, its gradient and the gradient of that. CI
