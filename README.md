@@ -47,25 +47,50 @@ packages.
 
 ## Quickstarts
 
-**An AI for your work that you own and that costs nothing for each call.** Pick what
-you want to make first. Install frugl once on a Mac with Apple silicon or on Linux
-x86_64 or arm64. For Windows see [other ways to install](docs/guide.md#install).
+Pick the work that you want to hand over. Each one starts with one command after
+`brew install ambujone/tap/frugl`. For Windows see [other ways to
+install](docs/guide.md#install).
+
+### Read receipts and invoices
+
+**154 of 187 receipts fully right and 87 before the training.** Put the text of each one in a CSV file
+with a column for every field that you want, such as company, date and total:
 
 ```
-brew install ambujone/tap/frugl
+frugl new receipts.csv --job fields -o receipts
 ```
 
-### Train an AI on your spreadsheet
+You get a folder that is ready to train and the commands to train, score and ask your
+model. <sub>Test: [600 receipts for training, every item and price has to be
+right](examples/jobs/README.md#receipt), Qwen3-0.6B, Tesla T4. Before is with finished
+examples in its prompt.</sub>
 
-**0 of 31 new requests right before and 26 after 8 minutes** in our run.
-Your CSV file needs a question and the right answer in each row. The page that opens
-does the rest:
+### Answer support tickets
+
+**314 of 400 chats with the next step and every detail right and 190 before the
+training.** With 250 old chats it already got 282. Save your chats with one conversation on each line:
+
+```
+frugl new chats.jsonl --job answers -o support
+```
+
+To sort tickets into kinds use `--job labels` with a text and its label in each
+row. <sub>Test: [400 chats that it had never seen](examples/support/README.md),
+Qwen3-0.6B, Tesla T4. Before is with the right page of the rulebook and 3 finished chats in its
+prompt.</sub>
+
+### Train on your spreadsheet with a few clicks
+
+**0 of 31 new requests right before and 26 after 8 minutes.** Your CSV file needs a
+question and the right answer in each row. The page that opens does the rest:
 
 ```
 frugl app
 ```
 
 You see the answers before and after the training and then you talk to your AI.
+<sub>Test: [254 requests in nine kinds](examples/requests/README.md), 8 processor
+cores.</sub>
 
 In the terminal the same file takes one command. It checks your rows and prints the
 commands to train, score and ask:
@@ -80,52 +105,19 @@ texts such as invoices and `answers` learns questions with answers, chats or a v
 have a folder of sorted texts, such as mail, give `frugl new` the folder. It prints the
 line that makes the file.
 
-### Make an AI from nothing in 40 seconds
-
-It learns your questions and answers on your computer and there is no model to
-download. That is the time on a MacBook Air:
-
-```
-cp -R "$(brew --prefix)/share/frugl/examples/questions" my-ai && cd my-ai
-frugl train questions.frugl --save my.ck
-echo "Capital of Peru?" | frugl chat questions.frugl --load my.ck
-```
-
-```
-lima
-```
-
-Write your own lines in `questions.txt` and train again. It knows only what is in that
-file. [The guide](docs/from-questions-to-chat.md) shows how.
-
-A tiny model can also learn to go on with a text, such as a book. This prints the
-commands to train it and let it write:
-
-```
-frugl new book.txt --job tiny -o book
-```
-
-### Teach a small open model your work
-
-**Receipts: 2 of 187 right before and 131 after 25 minutes on a free GPU.**
-Show it example chats and it learns to answer like them. [Do it in 5
-minutes](#try-it-in-5-minutes) on your computer or run a [free notebook](#free-notebooks)
-for receipts, support chats, SQL or a home assistant.
-
-Do you have a test and no examples? frugl can [train toward a higher
-score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
-[ready-made one](examples/checkers) for code, JSON or SQL.
-
 ### Stop paying for each call
 
-**$0 for a million receipts with your own AI and about $9,000 with Claude Opus.** Your
-data stays with you. [See the test](https://ambujone.github.io/frugl/receipts.html).
-This runs a small model on your computer behind OpenAI's API at
-`http://127.0.0.1:8080/v1`. The first run downloads 269 MB:
+**About $9,000 for a million receipts with Claude Opus and no bill for a call with your
+own AI.** Claude Opus got 169 of the 187 receipts right and the small model 154. This
+runs a small model on your computer behind OpenAI's API at `http://127.0.0.1:8080/v1`:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
 ```
+
+It downloads 269 MB. <sub>Test: [every answer of
+both](https://ambujone.github.io/frugl/receipts.html). The bill is calculated at the list
+price of December 20, 2026 without discounts.</sub>
 
 To serve a model that you trained, run the `frugl serve` line that `frugl new` prints.
 If its folder has a `system.txt`, make that text the system message of your program. With
@@ -139,9 +131,24 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
 The guide has [more on serving](docs/guide.md#serving). You can also
 [run it in Ollama](docs/guide.md#use-your-model-in-ollama).
 
+### Cut the bill of the AI that you use now
+
+**The bill fell by 55% on receipts and by 79% on medical papers.** Hard calls still go to
+the big AI and the ones that repeat go to a small one that frugl trains.
+[promptjit](https://github.com/ambujone/promptjit) is an add-on that finds them:
+
+```
+brew install ambujone/tap/promptjit && promptjit check calls.jsonl
+```
+
+<sub>Tests: [187 receipts with 167 right against 169](examples/jobs/README.md#together-with-claude-opus)
+and [500 papers with 480 right against
+473](https://github.com/ambujone/promptjit/blob/main/docs/research-lab.md) for Claude Opus
+alone, at list price.</sub>
+
 ### Train on an air-gapped computer
 
-**Teach, test and ask your AI with no network at all.** It fits work where data may not
+**0 connections: teach, test and ask your AI with no network.** It fits work where data may not
 leave the building, as in defence, banks and hospitals. On a computer with internet get
 the model once:
 
@@ -161,36 +168,21 @@ It prints the commands to train, score and ask. Your security team can
 
 ### See if a model fits before you train it
 
-This needs no download of the model:
+**6.31 GiB for Qwen3-0.6B, before you download it.** frugl says how much memory the
+training needs and what to change if you have less:
 
 ```
 frugl fit Qwen/Qwen3-0.6B --task lora
 ```
 
-It says how much memory the training needs and what to change if you have less.
-
-[See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html) with 8 to 64 GB and copy the command.
-
-### Change the model itself
-
-The model and its training are in one file that you can read and edit. A [tiny
-GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines. One small model learned to
-write [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
-
-### Cut the bill of the AI that you use now
-
-**The bill fell by 55% on receipts and by 79% on medical papers** in our tests.
-[promptjit](https://github.com/ambujone/promptjit) is an add-on for frugl. It finds
-the calls that repeat and gives the easy ones to a tiny AI that frugl trains:
-
-```
-brew install ambujone/tap/promptjit
-promptjit check calls.jsonl
-```
+[See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
+with 8 to 64 GB and copy the command. <sub>The plan for batch 1x1024. CI plans the
+numbers of that page again.</sub>
 
 ### Let your coding agent do it
 
-Put your questions and answers in a file such as `questions.csv`. Then add the
+**One line and your agent trains, tests and shows you the wrong answers.** Put your
+questions and answers in a file such as `questions.csv` and add the
 [frugl skill](docs/skills/frugl/SKILL.md) to Claude Code, Codex, Cursor or another
 coding agent. It needs Node.js:
 
@@ -204,23 +196,43 @@ Or put this line in the `AGENTS.md` or `CLAUDE.md` of your project:
 To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.
 ```
 
-Ask your agent: "Make me a small AI that answers the questions in questions.csv."
-It trains the AI on your computer, asks it every question and shows you the wrong
-answers. With 24 questions the training took 15 seconds on a MacBook Air and every answer
-was right. This tiny AI knows only the questions in your file. For questions in other
-words ask your agent to teach a small open model.
-
-It can also learn to sort your support tickets or pull the fields out of your
-receipts. Then your agent [tests it on rows that it never
+Then ask your agent: "Make me a small AI that answers the questions in questions.csv."
+That tiny AI answers the questions in your file. For questions in other words ask your
+agent to teach a small open model. It can also learn to sort your support tickets or
+pull the fields out of your receipts and your agent [tests it on rows that it never
 saw](docs/guide.md#from-a-data-file-to-a-model).
 
 The training sends your data nowhere, but the company behind your agent gets what the
 agent reads.
 
+### Train toward a score
+
+**You have a test and no examples?** frugl can [train toward a higher
+score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
+[ready-made one](examples/checkers) for code, JSON or SQL.
+
+### Start from your own text
+
+**A tiny model learns to go on with a text, such as a book.** You need no model to start
+from. This prints the commands to train it and let it write:
+
+```
+frugl new book.txt --job tiny -o book
+```
+
+It can also [learn your questions and answers](docs/from-questions-to-chat.md) from a file.
+
+### Change the model itself
+
+**A whole GPT in 84 lines that you can read and edit.** The model and its training are in
+[one file](docs/language.md#a-gpt-in-84-lines). One small model learned to
+write [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
+
 ### Free notebooks
 
-Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
-**Runtime > Run all**. You need a Google account.
+**Receipts: 2 of 187 right before and 131 after 25 minutes on a free GPU.** Each notebook
+teaches Qwen3-0.6B one job on Colab. Open it and click **Runtime > Run all**. You need a
+Google account.
 
 | Job | Start | What comes out | Before | After |
 |---|---|---|---|---|
@@ -232,8 +244,8 @@ Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
 
 The test questions are not in the training. The scores are from our own run of
 each notebook. Before means the same model with the task explained in its prompt.
-A longer prompt does better and the [jobs page](https://ambujone.github.io/frugl/jobs.html)
-has those scores. Each notebook has a cell for your own data too.
+The [jobs page](https://ambujone.github.io/frugl/jobs.html) has its scores with a longer
+prompt too. Each notebook has a cell for your own data too.
 
 **Big models need a lot of memory to train. frugl makes them fit.** It cut this
 training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:

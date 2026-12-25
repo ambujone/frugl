@@ -441,7 +441,7 @@
   "how": "The size of the files on Hugging Face.",
   "values": {"smollm2": "269 MB", "qwen3": "1.5 GB"},
   "pages": {
-    "README.md": ["The first run downloads {smollm2} MB", "SmolLM2-135M-Instruct ({smollm2} MB)"],
+    "README.md": ["It downloads {smollm2} MB", "SmolLM2-135M-Instruct ({smollm2} MB)"],
     "docs/guide.md": ["SmolLM2-135M-Instruct ({smollm2} MB)", "RoPE with base 1000000, no biases and an LM head tied to the embedding. There is no example program: `frugl new` writes one from the model's `config.json`. Download the config, the weights ({qwen3} GB)"],
     "docs/skills/frugl/SKILL.md": ["download it once ({smollm2} MB)", "It downloads {qwen3} GB, so ask first"],
     "examples/jobs/README.md": ["downloads the model ({qwen3} GB)"]
