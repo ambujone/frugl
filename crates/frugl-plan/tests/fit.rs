@@ -147,6 +147,14 @@ fn tiers_choose_what_to_recompute() {
         assert!(!all[i] || n.origin.phase == Phase::Forward);
         assert!(!cheap[i] || all[i]);
     }
+    // A price says which matmuls pay. Those of attention in the tiny model
+    // sum over 8 or 16 numbers, 4 or 8 FLOPs for each byte of the product, and
+    // the others over 32 or more.
+    let worth = |price| matmuls(&marked(Tier::Worth(price)));
+    assert_eq!(worth(2), 0);
+    assert!(0 < worth(16) && worth(16) < matmuls(&all));
+    assert_eq!(worth(1 << 20), matmuls(&all));
+
     // Only the layers asked for recompute.
     let layer1 = choose(&g, |l| if l == Some(1) { Tier::All } else { Tier::Keep });
     assert!(layer1.contains(&true));

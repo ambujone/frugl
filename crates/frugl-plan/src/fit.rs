@@ -997,7 +997,7 @@ impl<'a> Planner<'a> {
             *m |= match c.tier(layer) {
                 Tier::Keep => inline[i],
                 Tier::Cheap => scores[i] && c.scores.contains(&layer),
-                Tier::All => false,
+                Tier::Worth(_) | Tier::All => false,
             };
         }
         let of = |i: usize| c.twice.contains(&g.nodes[i].origin.layer);
