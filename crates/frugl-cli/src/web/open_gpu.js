@@ -1,7 +1,8 @@
 
 // Compiles the step for the graphics chip and gives what trainOnGpu calls.
 // Everything that a step reads or writes is in one buffer.
-async function openGpu({ bytes, keeps, kept, inputs, scalars, loss, slots, prelude, pipelines, kernels }) {
+async function openGpu(step) {
+  const { bytes } = step;
   const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("this browser has no WebGPU here: call train, which runs on the processor");
   const most = Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize);
@@ -9,6 +10,15 @@ async function openGpu({ bytes, keeps, kept, inputs, scalars, loss, slots, prelu
     throw new Error(`a step needs ${bytes} bytes and WebGPU has room for ${most}: call train or use a smaller model`);
   const device = await adapter.requestDevice({
     requiredLimits: { maxBufferSize: bytes, maxStorageBufferBindingSize: bytes } });
+  try {
+    return await prepare(device, step);
+  } catch (e) {
+    device.destroy();
+    throw e;
+  }
+}
+
+async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slots, prelude, pipelines, kernels }) {
   // WebGPU throws nothing when the chip has no memory left. What needs it then
   // does nothing and reads as zeros. A scope catches the error, so `verify`
   // comes before each look at a result. The last scope pushed is the first
@@ -57,6 +67,8 @@ async function openGpu({ bytes, keeps, kept, inputs, scalars, loss, slots, prelu
   await verify();
   return {
     kept, inputs, scalars, room,
+    /** Frees the memory on the chip. */
+    close: () => device.destroy(),
     write: (at, data) => queue.writeBuffer(arena, at, data),
     step() {
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
