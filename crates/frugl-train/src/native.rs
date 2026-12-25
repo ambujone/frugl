@@ -2444,7 +2444,8 @@ fn load<'p>(
                     compiling();
                 }
                 let lib = compile(&files, &cc, kept.as_deref(), copies, &found).or_else(|e| {
-                    if !matches!(cc.halves, Some(Halves::Nvcc)) || e.starts_with(NOT_LOADED) {
+                    let once = !matches!(cc.halves, Some(Halves::Nvcc));
+                    if once || e.starts_with(NOT_LOADED) || !found() {
                         return Err(e);
                     }
                     eprintln!(
