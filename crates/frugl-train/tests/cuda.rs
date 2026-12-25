@@ -1281,6 +1281,50 @@ fn weights_wait_to_make_room_for_text() {
     assert!(needs(&t, &fit) > least);
 }
 
+/// Two GPUs train a copy of the step each or split its layers. Both take no
+/// more than the budget on each GPU, also if weights of the copies wait in
+/// host memory.
+#[test]
+fn both_ways_to_use_two_gpus_fit_in_each() {
+    let deep = ("const L = 2; ", "const L = 6; ");
+    let sums = ("  steps     200;", "  accumulate 2;\n  steps     200;");
+    let new = |edits: &[_]| {
+        let mut t = lora(&[&LARGE[..], &[deep], edits].concat(), Weights::Bf16);
+        t.write_no_text();
+        t
+    };
+    // The copies add up the gradients of a batch each.
+    let copy = || {
+        let mut t = new(&[sums]);
+        t.devices = 2;
+        t
+    };
+    let least = smallest(&mut copy(), Target::Cuda);
+    let most = copy().fit_for(None, Target::Cuda).unwrap().total_bytes();
+    let mut both = 0;
+    for part in 0..4 {
+        let budget = least + (most - least) * part / 4;
+        let mut t = copy();
+        let fit = t.fit_for(Some(budget), Target::Cuda).unwrap();
+        let run = t.plan_run(&fit, None, false).unwrap();
+        assert!(run.total_bytes() <= budget, "a copy: {run:?}, {budget}");
+        if have_cc() && part < 2 {
+            let c = t.build_native(&portable(), device(), || {}).unwrap();
+            let gpu = (c.arena_bytes - c.host_bytes) as u64 + fit.outside;
+            // The arena has a header and starts each part at a multiple of 64.
+            assert!(gpu <= budget + 3 * 64, "a copy takes {gpu} of {budget}");
+        }
+        let Ok(split) = new(&[]).split_for(Some(budget), Target::Cuda) else {
+            continue;
+        };
+        for card in &split {
+            assert!(card.total_bytes() <= budget, "a split, {budget}");
+        }
+        both += usize::from(fit.hosted.is_some());
+    }
+    assert!(both > 0, "no budget has weights that wait and a split");
+}
+
 #[test]
 fn bf16_weights_in_host_memory_give_the_same_bits() {
     same_bits_with_host_memory(Weights::Bf16, &[]);
