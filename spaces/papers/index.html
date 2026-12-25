@@ -45,7 +45,7 @@
   <label for="abstract">Abstract</label>
   <textarea id="abstract" maxlength="20000">We assigned 186 adults over 60 by chance to ten minutes of stretching each evening or to a leaflet about sleep. After eight weeks cramps fell from 4.1 to 1.9 a week with stretching and from 4.0 to 3.4 with the leaflet. Stretching before bed made night cramps rarer.</textarea>
   <div class="row"><button id="go">What kind of study is this?</button><button id="no" hidden>Not now</button></div>
-  <div id="said" role="status"><p id="answer" hidden></p><p id="line"></p><progress id="bar" max="1" value="0" aria-label="Download" hidden></progress></div>
+  <div id="said" role="status"><p id="answer" hidden></p><p id="line"><noscript>Turn on JavaScript to sort papers here.</noscript></p><progress id="bar" max="1" value="0" aria-label="Download" hidden></progress></div>
 
   <h2>Build an AI that you own</h2>
   <p>Give frugl your own examples, a CSV file with a text and its label in each row. It checks them and prints the commands to train, score and ask your AI:</p>
@@ -54,7 +54,7 @@
   <p class="muted">The model got 473 of 500 new papers right, as many as Claude Opus 5.5 with only a prompt. This page runs it in 4 bits. <a href="https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl" target="_blank" rel="noopener">See the test</a>. It helps you sort papers and is not medical advice.</p>
   <p class="muted"><a href="https://github.com/ngxson/wllama" target="_blank" rel="noopener">wllama</a> and llama.cpp run the model here, under the <a href="wllama/LICENCE" target="_blank">MIT license</a>.</p>
 </main>
-<script type="module">
+<script type="module" onerror="document.getElementById('line').textContent = 'The page did not load completely. Reload it to sort papers.'">
 import { Wllama, LoggerWithoutDebug } from "./wllama/index.js";
 
 const MODEL = "https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl/resolve/main/medical-paper-sorter-0.6b-q4.gguf";
@@ -68,22 +68,52 @@ ai.setCompat({ wasm: "./wllama/compat.wasm" });
 let ready = false, asked = false, busy = false;
 
 const say = (text) => { $("line").textContent = text; };
+const offer = () => label(`Download ${MB} MB and sort it`);
 const label = (text) => { $("go").textContent = text; };
 
+// What went wrong and what the visitor can do about it.
+function reason(e) {
+  const text = `${e.name} ${e.message}`;
+  if (!navigator.onLine) return "You are offline. Connect to the internet and press the button again.";
+  if (/quota|space available/i.test(text)) return `This browser has no room for the AI. Free ${MB} MB on your disk and press the button again.`;
+  if (/SecurityError|getDirectory|storage backend/i.test(text)) return "This browser does not let the page keep the AI. Open the page in a normal window, not in a private one.";
+  if (/HTTP \d/.test(text)) return "The AI is not there right now. Please come back later.";
+  if (/fetch|network|load failed|incomplete/i.test(text)) return "The connection broke. Press the button to try again.";
+  if (/memory|load model/i.test(text)) return "The AI did not start. It needs about 1 GB of free memory. Close other tabs and press the button again.";
+  return "That did not work. Reload the page and try again.";
+}
+
 async function load() {
+  // wllama tries for half a minute when the connection breaks and says nothing meanwhile
+  let quiet;
+  const listen = () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(() => say("Waiting for the connection."), 4000);
+  };
   $("bar").hidden = false;
   say("Getting the AI.");
-  await ai.loadModelFromUrl(MODEL, {
-    n_ctx: CONTEXT,
-    // wllama alone takes half of the cores, which is 2 on a device with 4
-    n_threads: Math.max(Math.min(navigator.hardwareConcurrency, 4), navigator.hardwareConcurrency >> 1),
-    n_parallel: 1,
-    cache_idle_slots: false, // else it keeps every paper in memory
-    progressCallback: ({ loaded, total }) => {
-      $("bar").value = loaded / total;
-      say(loaded < total ? `${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB` : "Starting the AI.");
-    },
-  });
+  listen();
+  try {
+    await ai.loadModelFromUrl(MODEL, {
+      n_ctx: CONTEXT,
+      // wllama alone takes half of the cores, which is 2 on a device with 4
+      n_threads: Math.max(Math.min(navigator.hardwareConcurrency, 4), navigator.hardwareConcurrency >> 1),
+      n_parallel: 1,
+      cache_idle_slots: false, // else it keeps every paper in memory
+      progressCallback: ({ loaded, total }) => {
+        $("bar").value = loaded / total;
+        if (loaded < total) {
+          say(`${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB`);
+          return listen();
+        }
+        clearTimeout(quiet);
+        asked = false; // it is in the browser now
+        say("Starting the AI.");
+      },
+    });
+  } finally {
+    clearTimeout(quiet);
+  }
   $("bar").hidden = true;
   ready = true;
 }
@@ -119,7 +149,7 @@ $("go").onclick = async () => {
         asked = true;
         $("no").hidden = false;
         say(`The AI is a download of about ${MB} MB. It stays in this browser, so the next time it is here at once.`);
-        label(`Download ${MB} MB and sort it`);
+        offer();
         await new Promise((r) => setTimeout(r, 700)); // the second press of a double click is not a yes
         return;
       }
@@ -130,12 +160,17 @@ $("go").onclick = async () => {
     await answer();
   } catch (e) {
     $("bar").hidden = true;
-    say(`That did not work: ${e.message} Press the button to try again.`);
+    console.error(e);
+    say(reason(e));
+    // an AI that broke while it read does not answer again
+    if (ready) await ai.exit().catch(() => {});
+    ready = false;
   } finally {
     busy = false;
   }
   $("go").disabled = false;
-  label("What kind of study is this?");
+  if (asked && !ready) offer();
+  else label("What kind of study is this?");
 };
 $("no").onclick = () => {
   asked = false;
