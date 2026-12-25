@@ -594,6 +594,9 @@ fn unused_params_and_small_budgets_have_a_place() {
         (vec!["plan", path, "--budget", "20KiB"], ""),
     ] {
         let err = String::from_utf8(frugl(&args).stderr).unwrap();
+        // A slow machine also gets a note that the search is still running.
+        let note = "searching for a plan that fits 20.00 KiB...\n";
+        let err = err.strip_prefix(note).unwrap_or(&err);
         let want = format!("error: {path}{at}: {too_big}");
         assert!(err.starts_with(&want), "{err}");
     }
