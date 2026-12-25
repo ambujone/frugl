@@ -2309,6 +2309,13 @@ impl<'t> Dialog<'t> {
             }
         };
         let start = self.context.tokens().len();
+        // Qwen3's template writes this reply without its think block once
+        // the user answers, so the next turn reads the reply again from
+        // where the block started.
+        let block = self.encode(self.template.think_block(), &[])?.0.len();
+        if block > 0 {
+            self.context.leave_at(start - block);
+        }
         let mut text = Utf8::default();
         let mut lead = Lead::new(self.template.lead());
         let (end, _) = self.context.generate(
@@ -2328,13 +2335,8 @@ impl<'t> Dialog<'t> {
         let reply = self.tk.decode(&tokens);
         let lead = self.template.lead();
         let reply = reply.strip_prefix(lead).unwrap_or(&reply).to_string();
-        // Qwen3's template writes this reply without its think block once
-        // the user answers, so the next turn reads the reply again from
-        // where the block started.
-        let block = self.template.think_block();
-        if !block.is_empty() {
-            let at = start - self.encode(block, &[])?.0.len();
-            self.context.truncate(at);
+        if block > 0 {
+            self.context.truncate(start - block);
             self.context.append(&tokens);
         }
         self.messages.push(Message::new(Role::Assistant, &reply));
