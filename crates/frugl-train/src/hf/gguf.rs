@@ -193,7 +193,13 @@ fn pad_tokens(meta: &mut Metadata, vocab: usize) {
 fn metadata(dir: &Path, tokenizer: bool) -> Result<(Model, Metadata), String> {
     let path = dir.join("config.json");
     let err = |e: String| format!("{}: {e}", path.display());
-    let bytes = std::fs::read(&path).map_err(|e| err(io_message(&e)))?;
+    let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!(
+            "no {}: put the config.json of the model that the program starts from there",
+            path.display()
+        ),
+        _ => err(io_message(&e)),
+    })?;
     let config = text_config(&bytes).map_err(err)?;
     let c = model(&config).map_err(err)?;
     let mut meta = model_meta(&c, hf_longest(&bytes).map_err(err)?)?;

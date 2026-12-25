@@ -117,6 +117,27 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Err("--modelfile and -o name the same file".into());
     }
     let t = o.trainer(path, src, m, false)?;
+    let adapter = out.file_name().is_some_and(|f| f == frugl_train::PEFT_FILE);
+    if adapter && !hf && !merge && !gguf {
+        // PEFT reads a file of this name as an adapter, so it gets what
+        // `frugl train --save` writes to it.
+        let mut params = t.open_from(load)?;
+        let learned = t.learned(out, Some(&mut params))?;
+        let params = params
+            .read()
+            .map_err(|e| format!("{}: {e}", load.display()))?;
+        let step = frugl_train::steps_of(load).unwrap_or(0);
+        t.write_learned(&params, &learned, out, step)?;
+        println!("wrote {}", out.display());
+        println!(
+            "wrote {}",
+            out.with_file_name(frugl_train::PEFT_CONFIG).display()
+        );
+        if let Some(note) = loops_note(path, src, m) {
+            eprintln!("{note}");
+        }
+        return Ok(());
+    }
     let mut params = t.load_from(load)?;
     // A file under Hugging Face's names, with only the model's tensors,
     // gets the files of the model it started from, so that the directory
@@ -234,6 +255,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(&config, &e))
             })?;
             println!("wrote config.json with the number of loops of the program");
+        }
+        let config = dir_of(out).join("config.json");
+        if !config.exists() {
+            eprintln!(
+                "note: transformers and `frugl chat` need the model's config.json: put it at {}",
+                config.display()
+            );
         }
     }
     Ok(())

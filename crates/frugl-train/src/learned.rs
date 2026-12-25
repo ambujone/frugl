@@ -49,8 +49,8 @@ const AT_PLACE: usize = 64;
 
 /// What PEFT puts before the name of the module that an update adapts.
 pub(crate) const PEFT_PREFIX: &str = "base_model.model.";
-pub(crate) const PEFT_FILE: &str = "adapter_model.safetensors";
-pub(crate) const PEFT_CONFIG: &str = "adapter_config.json";
+pub const PEFT_FILE: &str = "adapter_model.safetensors";
+pub const PEFT_CONFIG: &str = "adapter_config.json";
 
 /// What a run saves to a learned file, as [`Trainer::learned`] finds it
 /// before the run.
