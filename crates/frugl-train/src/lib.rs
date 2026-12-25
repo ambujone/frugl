@@ -45,6 +45,7 @@ mod nvrtc;
 mod peek;
 mod pictures;
 mod places;
+mod profile;
 mod pt2;
 mod replies;
 mod reward;
@@ -94,6 +95,7 @@ pub use native::{
 };
 pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
+pub use profile::Spent;
 pub use pt2::Torch;
 pub use reward::{Reward, Scores};
 use sample::Each;
