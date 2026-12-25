@@ -187,6 +187,9 @@ struct Parked {
     slot: usize,
     /// The tokens whose positions it holds.
     tokens: Vec<u32>,
+    /// The [`Context`]'s `top` when it was made.
+    top: usize,
+    bytes: usize,
     /// The [`Context`]'s `asked` of its conversation.
     asked: usize,
 }
@@ -329,22 +332,37 @@ impl Context {
         self.leave = None;
         self.tokens.truncate(n);
         self.pictures.retain(|x| x.end() <= n);
+        self.top = self.top();
+        let near = self.goes_back(n);
         self.saves.retain(|s| s.1 <= n);
-        self.top = self.top.max(self.fed);
-        let near = !self.recurrent && (!self.window || Kv::goes_back(self.top, n));
-        if near || n >= self.fed {
+        if near {
             self.fed = self.fed.min(n);
-            self.base = self.base.map(|(slot, held)| (slot, held.min(self.fed)));
             self.split = self.split.filter(|&at| at <= n);
-            return;
+        } else {
+            let longest = (0..self.saves.len()).max_by_key(|&i| self.saves[i].1);
+            let used = longest.map(|i| self.saves.remove(i));
+            self.saves.extend(used);
+            self.back = used.map(|s| s.0);
+            self.fed = used.map_or(0, |s| s.1);
+            self.top = self.fed;
+            self.split = Some(n);
         }
-        let longest = (0..self.saves.len()).max_by_key(|&i| self.saves[i].1);
-        let used = longest.map(|i| self.saves.remove(i));
-        self.saves.extend(used);
-        self.back = used.map(|s| s.0);
-        self.fed = used.map_or(0, |s| s.1);
-        self.top = self.fed;
-        self.split = Some(n);
+        if self.fed == 0 {
+            // The model starts again at the first token.
+            self.top = 0;
+        }
+        self.base = self.base.map(|(slot, held)| (slot, held.min(self.fed)));
+    }
+
+    /// The most tokens that the model has read since its cache was empty or
+    /// last put back.
+    pub fn top(&self) -> usize {
+        self.top.max(self.fed)
+    }
+
+    /// Whether the cache can go back to its first `n` tokens as it is.
+    pub fn goes_back(&self, n: usize) -> bool {
+        n >= self.fed || !self.recurrent && (!self.window || Kv::goes_back(self.top(), n))
     }
 
     /// Forgets what the cache holds, as after a step that failed.
@@ -415,21 +433,29 @@ impl Context {
         block: usize,
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
-        let each = logits.parks();
-        if self.room > 0 && each > 0 && !self.recurrent {
+        if self.room > 0 && logits.parks(1, 1) > 0 && !self.recurrent {
+            self.put_back(logits)?;
             let shared = |held: &[u32]| held.iter().zip(prompt).take_while(|(a, b)| a == b).count();
             let here = shared(&self.tokens[..self.fed]);
+            // What is left of it if the cache cannot go back that far.
+            let saved = self.saves.iter().map(|s| s.1).filter(|&n| n <= here);
+            let left = match self.goes_back(here) {
+                true => here,
+                false => saved.max().unwrap_or(0),
+            };
+            let window = self.window;
             // What the conversation in the cache was is not worth more than
             // what it is.
             let back = (self.parked.iter())
                 .filter(|p| pictures.is_empty() && self.base.is_none_or(|b| b.0 != p.slot))
-                .map(|p| (shared(&p.tokens), p.slot))
-                .max_by_key(|&(n, _)| n)
-                .filter(|&(n, _)| n > here);
+                .map(|p| (shared(&p.tokens), p.slot, p.top))
+                .filter(|&(n, _, top)| !window || Kv::goes_back(top, n))
+                .max_by_key(|&(n, ..)| n)
+                .filter(|&(n, ..)| n > left);
             if here < self.asked && self.fed - here >= WORTH {
-                self.park(logits, each, back.map(|b| b.1))?;
+                self.park(logits, back.map(|b| b.1))?;
             }
-            if let Some((n, slot)) = back {
+            if let Some((n, slot, top)) = back {
                 self.forget();
                 logits.fetch(slot, n)?;
                 let at = self.parked.iter().position(|p| p.slot == slot);
@@ -437,6 +463,7 @@ impl Context {
                 self.tokens = from.tokens[..n].to_vec();
                 self.pictures.clear();
                 self.fed = n;
+                self.top = top;
                 self.base = Some((slot, n));
                 self.parked.push(from);
             }
@@ -450,23 +477,20 @@ impl Context {
         Ok(self.reuse_with(prompt, pictures))
     }
 
-    /// Copies the cache of the conversation, at `each` bytes a position,
-    /// unless it has pictures. If the conversation came from a copy, that
-    /// copy gets the positions that changed. The copies used longest ago are
-    /// freed first to make room, but never the one in the slot `next`. A
-    /// copy that the room cannot hold with that one is not made.
-    fn park(
-        &mut self,
-        logits: &mut Logits,
-        each: usize,
-        next: Option<usize>,
-    ) -> Result<(), String> {
+    /// Copies the cache of the conversation, unless it has pictures. If the
+    /// conversation came from a copy, that copy gets the positions that
+    /// changed. The copies used longest ago are freed first to make room, but
+    /// never the one in the slot `next`. A copy that the room cannot hold with
+    /// that one is not made.
+    fn park(&mut self, logits: &mut Logits, next: Option<usize>) -> Result<(), String> {
         let tokens = self.tokens[..self.fed].to_vec();
         let base = self.base.take();
-        let held = |parked: &[Parked]| -> usize { parked.iter().map(|p| p.tokens.len()).sum() };
+        let top = self.top();
+        let bytes = logits.parks(tokens.len(), top);
+        let held = |parked: &[Parked]| -> usize { parked.iter().map(|p| p.bytes).sum() };
         let stays = self.parked.iter().find(|p| Some(p.slot) == next);
-        let stays = stays.map_or(0, |p| p.tokens.len());
-        if !self.pictures.is_empty() || (stays + tokens.len()) * each > self.room {
+        let stays = stays.map_or(0, |p| p.bytes);
+        if !self.pictures.is_empty() || stays + bytes > self.room {
             return Ok(());
         }
         let (slot, from) = base.unwrap_or_else(|| {
@@ -477,33 +501,73 @@ impl Context {
         // A copy of an earlier state of this conversation is of no use, and
         // neither is the one used longest ago if the room is full.
         while let Some(i) = (self.parked.iter())
-            .position(|p| tokens.starts_with(&p.tokens))
+            .position(|p| Some(p.slot) != next && tokens.starts_with(&p.tokens))
             .or_else(|| {
-                let full = (held(&self.parked) + tokens.len()) * each > self.room;
+                let full = held(&self.parked) + bytes > self.room;
                 let goes = |p: &Parked| full && Some(p.slot) != next;
                 self.parked.iter().position(goes)
             })
         {
             logits.free(self.parked.remove(i).slot);
         }
-        if let Err(e) = logits.park(slot, from, tokens.len()) {
+        if let Err(e) = logits.park(slot, from, tokens.len(), top) {
             logits.free(slot);
             return Err(e);
         }
         self.parked.push(Parked {
             slot,
             tokens,
+            top,
+            bytes,
             asked: self.asked,
         });
         Ok(())
     }
 
     /// Makes `tokens` those that the cache holds, for a caller that wrote
-    /// the cache itself. Not for a [`Kv::recurrent`] model.
-    pub fn holds(&mut self, tokens: &[u32]) {
-        self.reset();
-        self.append(tokens);
+    /// the cache itself, from one that had read `top` tokens. Not for a
+    /// [`Kv::recurrent`] model.
+    pub fn holds(&mut self, tokens: &[u32], top: usize) {
+        self.forget();
+        self.pictures.clear();
+        self.tokens = tokens.to_vec();
         self.fed = tokens.len();
+        self.top = top;
+    }
+
+    /// Puts back the state that [`Context::truncate`] went back to.
+    fn put_back(&mut self, logits: &mut Logits) -> Result<(), String> {
+        match self.back.take() {
+            Some(slot) => logits.restore(slot).inspect_err(|_| self.forget()),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads the tokens that the cache does not hold, as [`Context::read`]
+    /// does, after the state to go back to is put back. Where the tokens last
+    /// changed, and where the next prompt is expected to leave this one, it
+    /// saves the state. Also returns whether every token was fed alone.
+    fn read_all(&mut self, logits: &mut Logits, cache: bool) -> Result<(Vec<f64>, bool), String> {
+        let new = self.tokens.len() - self.fed;
+        self.put_back(logits)?;
+        // Whether every token was fed alone.
+        let mut steps = true;
+        if let Some(at) = self.split.take().filter(|_| cache) {
+            // One more call of the prefill has to be worth it.
+            if at < self.tokens.len() && at >= self.fed + WORTH.max(new / 4) {
+                steps &= self.read(logits, cache, at)?.1;
+                self.save(logits)?;
+            }
+        }
+        if let Some(at) = self.leave.take().filter(|_| cache)
+            && at < self.tokens.len()
+            && at >= self.fed + WORTH
+        {
+            steps &= self.read(logits, cache, at)?.1;
+            self.save(logits)?;
+        }
+        let (row, last) = self.read(logits, cache, self.tokens.len())?;
+        Ok((row, steps && last))
     }
 
     /// Reads the tokens that the cache does not hold with `logits`, which
@@ -512,7 +576,7 @@ impl Context {
     /// has to be such a token.
     pub fn read_new(&mut self, logits: &mut Logits) -> Result<(Vec<f64>, Read), String> {
         let new = self.tokens.len() - self.fed;
-        match self.read(logits, true, self.tokens.len()) {
+        match self.read_all(logits, true) {
             Ok((row, true)) => Ok((row, Read::Steps(new))),
             Ok((row, false)) => Ok((row, Read::Prefill(new))),
             Err(e) => {
@@ -635,27 +699,7 @@ impl Context {
     ) -> Result<(End, Read), String> {
         logits.show(&self.pictures)?;
         let new = self.tokens.len() - self.fed;
-        if let Some(slot) = self.back.take() {
-            logits.restore(slot)?;
-        }
-        // Whether every token was fed alone.
-        let mut steps = true;
-        if let Some(at) = self.split.take().filter(|_| cache) {
-            // One more call of the prefill has to be worth it.
-            if at < self.tokens.len() && at >= self.fed + WORTH.max(new / 4) {
-                steps &= self.read(logits, cache, at)?.1;
-                self.save(logits)?;
-            }
-        }
-        if let Some(at) = self.leave.take().filter(|_| cache)
-            && at < self.tokens.len()
-            && at >= self.fed + WORTH
-        {
-            steps &= self.read(logits, cache, at)?.1;
-            self.save(logits)?;
-        }
-        let (mut row, last) = self.read(logits, cache, self.tokens.len())?;
-        steps &= last;
+        let (mut row, steps) = self.read_all(logits, cache)?;
         let read = match (steps, cache) {
             (true, _) => Read::Steps(new),
             (false, true) => Read::Prefill(new),
@@ -1097,11 +1141,11 @@ mod tests {
             Ok(())
         }
 
-        fn parks(&self) -> usize {
-            4
+        fn parks(&self, n: usize, _: usize) -> usize {
+            4 * n
         }
 
-        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+        fn park(&mut self, slot: usize, from: usize, n: usize, _: usize) -> Result<(), String> {
             self.parked.resize(self.parked.len().max(slot + 1), None);
             let copy = self.parked[slot].get_or_insert_default();
             copy.truncate(from);
@@ -1612,11 +1656,11 @@ mod turns {
             Ok(row)
         }
 
-        fn parks(&self) -> usize {
-            4
+        fn parks(&self, n: usize, _: usize) -> usize {
+            4 * n
         }
 
-        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+        fn park(&mut self, slot: usize, from: usize, n: usize, _: usize) -> Result<(), String> {
             self.parked.resize(self.parked.len().max(slot + 1), None);
             let copy = self.parked[slot].get_or_insert_default();
             copy.truncate(from);

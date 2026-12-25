@@ -33,7 +33,7 @@ use crate::sample::{interp_env, open_params};
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Choice, Context, Device, Draw, End, Feeds, Guide, Lead, Logits, Message, Picture, Pieces,
+    Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture, Pieces,
     Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
     log_softmax, message_of, tools_of,
 };
@@ -148,6 +148,7 @@ pub fn serve(
         let mut n = 0;
         // What the cache of each row holds.
         let mut held = vec![Vec::new(); rows.as_ref().map_or(0, |r| r.0)];
+        let mut tops = context.has_window().then(|| vec![0; held.len()]);
         loop {
             // A request that had to wait, or that others wait behind, runs
             // in a row. Those that came while the last one ran alone are
@@ -175,6 +176,7 @@ pub fn serve(
                         }),
                         widths: *widths,
                         held: &mut held,
+                        tops: tops.as_mut(),
                         kept: &mut kept,
                         n: &mut n,
                     };
@@ -223,14 +225,17 @@ struct One<'a> {
 }
 
 impl One<'_> {
-    /// Copies what row `r` holds of `tokens`, all of which it does, to this
-    /// model's cache, except for the start that the cache holds.
-    fn fetch(&mut self, r: usize, tokens: &[u32]) {
+    /// Copies what row `r`, which has read `top` tokens, holds of `tokens`,
+    /// all of which it does, to this model's cache, except for the start that
+    /// the cache holds. If this cache cannot go back to them but that of the
+    /// row can, it takes the windows of the row (see [`Kv::window`]).
+    fn fetch(&mut self, r: usize, tokens: &[u32], top: usize) {
         let held = &self.context.tokens()[..self.context.cached()];
         let same = same_start(held, tokens);
-        if same < tokens.len() {
+        let goes = same == tokens.len() && self.context.goes_back(same);
+        if !goes && !tokens.is_empty() {
             (self.copy)(r, same..tokens.len(), false);
-            self.context.holds(tokens);
+            self.context.holds(tokens, top);
         }
     }
 }
@@ -250,6 +255,10 @@ struct Running<'a, 'm> {
     /// The tokens that the cache of each row holds.
     held: &'a mut Vec<Vec<u32>>,
     one: Option<One<'a>>,
+    /// The most tokens that each row has read since it last started at the
+    /// first one, if the model's cache holds only the last positions of some
+    /// layers ([`Kv::window`]) and so goes back only a few tokens.
+    tops: Option<&'a mut Vec<usize>>,
     kept: &'a mut Kept,
     /// The number of the last request.
     n: &'a mut usize,
@@ -296,6 +305,9 @@ impl<'m> Running<'_, 'm> {
                 let n = one.context.cached();
                 (one.copy)(r, read[r]..n, true);
                 read[r] = n;
+                if let Some(tops) = &mut self.tops {
+                    tops[r] = one.context.top();
+                }
                 alone = None;
             }
             while calls.iter().any(Option::is_none) {
@@ -312,7 +324,13 @@ impl<'m> Running<'_, 'm> {
                 };
                 // The free row whose cache holds the longest start of the
                 // prompt, as one row keeps the last conversation.
-                let held = |r: usize| same_start(&self.held[r], &p.prompt).min(p.prompt.len() - 1);
+                let held = |r: usize| {
+                    let same = same_start(&self.held[r], &p.prompt).min(p.prompt.len() - 1);
+                    match &self.tops {
+                        Some(tops) if !Kv::goes_back(tops[r], same) => 0,
+                        _ => same,
+                    }
+                };
                 let free = (0..rows).filter(|&r| calls[r].is_none());
                 let r = free
                     .max_by_key(|&r| (held(r), std::cmp::Reverse(r)))
@@ -328,7 +346,8 @@ impl<'m> Running<'_, 'm> {
                 };
                 let mut first = None;
                 if let Some(one) = &mut self.one {
-                    one.fetch(r, &p.prompt[..cached]);
+                    let top = self.tops.as_ref().map_or(cached, |tops| tops[r]);
+                    one.fetch(r, &p.prompt[..cached], top);
                     call.cached = one.context.reuse(&p.prompt);
                     match one.context.read_new(one.logits) {
                         Ok((row, how)) => {
@@ -342,6 +361,13 @@ impl<'m> Running<'_, 'm> {
                     }
                     (one.copy)(r, cached..p.prompt.len(), true);
                     cached = p.prompt.len();
+                }
+                if let Some(tops) = &mut self.tops {
+                    tops[r] = match &self.one {
+                        Some(one) => one.context.top(),
+                        None if cached == 0 => 0,
+                        None => tops[r],
+                    };
                 }
                 self.held[r] = p.prompt;
                 read[r] = cached;
@@ -376,7 +402,8 @@ impl<'m> Running<'_, 'm> {
                 // computes no other rows.
                 let tokens = &self.held[r];
                 if alone.is_none() {
-                    one.fetch(r, &tokens[..read[r]]);
+                    let top = self.tops.as_ref().map_or(read[r], |tops| tops[r]);
+                    one.fetch(r, &tokens[..read[r]], top);
                     alone = Some(r);
                 }
                 one.context.reuse(tokens);
@@ -396,7 +423,8 @@ impl<'m> Running<'_, 'm> {
             // of its last conversation again, which writes the same values
             // into the same slots of its cache. Every row reads the keys up
             // to the last position of all rows, so none stays at the end of
-            // a long conversation.
+            // a long conversation, unless its cache no longer holds the
+            // start. Then it reads its last token again.
             let left: Vec<usize> = (0..rows)
                 .filter(|&r| calls[r].is_some())
                 .map(|r| self.held[r].len() - read[r].min(self.held[r].len() - 1))
@@ -413,6 +441,7 @@ impl<'m> Running<'_, 'm> {
             let windows: Vec<(&[u32], usize)> = (0..rows)
                 .map(|r| match (&self.held[r][..], &calls[r]) {
                     ([], _) => (&spare[..], 0),
+                    (t, None) if self.tops.is_some() => (t, t.len() - 1),
                     (t, None) => (&t[..again.min(t.len())], 0),
                     (t, Some(_)) => (t, read[r].min(t.len() - 1)),
                 })
@@ -432,6 +461,9 @@ impl<'m> Running<'_, 'm> {
                     for (r, call) in calls.iter_mut().enumerate() {
                         self.held[r].clear();
                         read[r] = 0;
+                        if let Some(tops) = &mut self.tops {
+                            tops[r] = 0;
+                        }
                         if let Some(c) = call.take() {
                             c.call.fail(e.clone());
                         }
@@ -445,6 +477,9 @@ impl<'m> Running<'_, 'm> {
                 let tokens = &self.held[r];
                 c.prefill |= !steps && tokens.len() - read[r] > 1;
                 read[r] = if steps { read[r] + 1 } else { tokens.len() };
+                if let Some(tops) = &mut self.tops {
+                    tops[r] = tops[r].max(read[r]);
+                }
                 if read[r] < tokens.len() {
                     continue;
                 }
@@ -3018,11 +3053,11 @@ mod tests {
             Ok(row)
         }
 
-        fn parks(&self) -> usize {
-            1
+        fn parks(&self, n: usize, _: usize) -> usize {
+            n
         }
 
-        fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+        fn park(&mut self, slot: usize, from: usize, n: usize, _: usize) -> Result<(), String> {
             self.parked
                 .resize(self.parked.len().max(slot + 1), Vec::new());
             self.parked[slot].truncate(from);
@@ -4483,6 +4518,7 @@ mod tests {
                 widths,
                 held: &mut held,
                 one: None,
+                tops: None,
                 kept: &mut kept,
                 n: &mut n,
             };
@@ -4507,6 +4543,111 @@ mod tests {
         for call in &calls[1..] {
             assert!(call.iter().all(|&(n, from)| from + n < 400), "{call:?}");
         }
+    }
+
+    /// With a cache of the last positions, rows find every key that a sliding
+    /// window reads, whatever part of a long prompt the next request keeps
+    /// and while other rows run. A row whose request changes only the end
+    /// reads only that.
+    #[test]
+    fn rows_keep_the_keys_of_a_window() {
+        const KEYS: usize = 100;
+        const SLOTS: usize = KEYS + 256 + 66;
+        const ROWS: usize = 2;
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        // The position and token in each slot.
+        let mut cache = vec![vec![(usize::MAX, 0); SLOTS]; ROWS];
+        let mut first = Vec::new();
+        let mut read = |cache: &mut Vec<(usize, u32)>, t: &[u32], from: usize, width: usize| {
+            first.push(from);
+            for (_, start, pos) in Kv::reads(width, None, None, from, t.len()) {
+                for p in start.saturating_sub(KEYS - 1)..start {
+                    assert_eq!(cache[p % SLOTS], (p, t[p]), "from {from} of {}", t.len());
+                }
+                for p in start..start + width {
+                    cache[p % SLOTS] = (p, t.get(p).copied().unwrap_or(0));
+                }
+                assert!(pos < start + width);
+            }
+        };
+        let mut texts = vec![Vec::new(); ROWS];
+        let mut run = |feeds: Feeds| {
+            match feeds {
+                Feeds::Windows(w) => {
+                    let most = w.iter().map(|(t, from)| t.len() - from).max().unwrap();
+                    let width = if most <= 64 { 64 } else { 256 };
+                    for (r, (t, from)) in w.iter().enumerate() {
+                        read(&mut cache[r], t, *from, width);
+                        texts[r] = t.to_vec();
+                    }
+                }
+                Feeds::Next(n) => {
+                    for (r, &(k, pos)) in n.iter().enumerate() {
+                        texts[r].truncate(pos);
+                        texts[r].push(k);
+                        read(&mut cache[r], &texts[r], pos, 1);
+                    }
+                }
+            }
+            let mut row = vec![0.0; tk.len()];
+            row[usize::from(b'a')] = 1.0;
+            Ok(row.repeat(ROWS))
+        };
+        let (_queue, jobs) = mpsc::channel();
+        let (mut held, mut n) = (vec![Vec::new(); ROWS], 0);
+        let mut tops = vec![0; ROWS];
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+            pieces: None,
+            guide: None,
+        };
+        let long: String = (0..3000)
+            .map(|i| char::from(b'b' + (i * i % 23) as u8))
+            .collect();
+        let mut rng = 1usize;
+        for _ in 0..60 {
+            let mut says = Vec::new();
+            for _ in 0..3 {
+                rng = (rng * 1103515245 + 12345) % (1 << 31);
+                let n = if rng & 64 == 0 {
+                    2900 + (rng >> 12) % 100
+                } else {
+                    (rng >> 12) % 3000
+                };
+                says.push((format!("{}{}", &long[..n], rng % 10), 1 + (rng >> 8) % 90));
+            }
+            let (_clients, mut waiting): (Vec<_>, VecDeque<_>) =
+                says.iter().map(|(say, max)| job(&model, say, *max)).unzip();
+            let mut on = Running {
+                model: &model,
+                size: 4000,
+                classes: tk.len(),
+                widths: Widths {
+                    short: Some(64),
+                    chunk: 256,
+                },
+                held: &mut held,
+                one: None,
+                tops: Some(&mut tops),
+                kept: &mut kept,
+                n: &mut n,
+            };
+            on.answer(&mut run, &mut waiting, &jobs);
+        }
+        // Prompts were read from the start and from near their end.
+        assert!(first.contains(&0) && first.iter().any(|&from| from > 2800));
     }
 
     /// The next request reads all of its prompt after a step that failed.
@@ -4603,6 +4744,7 @@ mod tests {
             },
             held: &mut held,
             one: None,
+            tops: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4689,6 +4831,7 @@ mod tests {
             },
             held: &mut held,
             one: None,
+            tops: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4744,6 +4887,7 @@ mod tests {
             },
             held: &mut held,
             one: None,
+            tops: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4873,6 +5017,7 @@ mod tests {
             },
             held: &mut held,
             one: None,
+            tops: None,
             kept: &mut kept,
             n: &mut n,
         };
@@ -4992,6 +5137,7 @@ mod tests {
             },
             held: &mut held,
             one: None,
+            tops: None,
             kept: &mut kept,
             n: &mut n,
         };
