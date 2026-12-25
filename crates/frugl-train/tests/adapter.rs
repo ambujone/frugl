@@ -341,7 +341,24 @@ fn an_adapter_needs_its_program_and_model() {
     let e = case.open(&t).unwrap_err();
     assert!(e.contains("`const RANK = 4;  const ALPHA = 12.0;`"), "{e}");
 
+    // A part of the adapter is missing.
     let t = case.trainer(|s| s);
+    let mut tensors = case.tensors.clone();
+    tensors.retain(|t| !t.0.contains("layers.1.mlp.up_proj"));
+    assert!(tensors.len() < case.tensors.len());
+    case.save(&tensors);
+    let e = case.open(&t).unwrap_err();
+    assert!(e.contains("layers.1.mlp.up_proj.lora_A.weight`"), "{e}");
+    // A config that does not name the layers leaves that open.
+    let named = |c: String| {
+        let (before, rest) = c.split_once("\"target_modules\": [").unwrap();
+        let (_, after) = rest.split_once(']').unwrap();
+        format!("{before}\"target_modules\": \".*_proj|lm_head\"{after}")
+    };
+    case.config(named);
+    case.open(&t).unwrap();
+    case.config(|c| c);
+
     let mut tensors = case.tensors.clone();
     let head = tensors.iter_mut().find(|t| t.0.contains("base_layer"));
     head.unwrap().2[0] += 1.0;
