@@ -6772,6 +6772,37 @@ mod tests {
         }
     }
 
+    /// A run waits for all its models before the first step, so a run that
+    /// draws 32 replies at once compiles 3 models for fewer rows and no more.
+    #[test]
+    fn a_run_compiles_three_models_for_fewer_rows() {
+        if std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped, no `cc` found");
+            return;
+        }
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c = t.build_with_rows(&opts, Device::Cpu, 32, || {}).unwrap();
+        let rows: Vec<usize> = c.live.iter().map(|l| l.0).collect();
+        assert_eq!(rows, [8, 16, 24]);
+        // The library holds what was compiled.
+        let compiled = (1..=32).filter(|k| {
+            let name = format!("frugl_train_live{k}");
+            // SAFETY: the generated header declares this type.
+            unsafe { c.lib.sym::<ArenaBytesFn>(&name, "arena_bytes") }.is_ok()
+        });
+        assert_eq!(compiled.count(), 3);
+    }
+
     #[test]
     fn prune_keeps_the_most_recently_used_steps() {
         let dir = std::env::temp_dir().join(format!("frugl-prune-{}", std::process::id()));
