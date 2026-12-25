@@ -17,6 +17,7 @@ use crate::learned::{BASE_KEY, PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, p
 use crate::lora::{Update, updates};
 use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
+use frugl_ir::ParamInfo;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -445,6 +446,12 @@ impl Trainer {
                 (format!("{PEFT_PREFIX}{module}"), t)
             })
             .collect();
+        if let Some(name) = self.missing(every.as_deref().unwrap_or_default(), &left) {
+            return Err(at(format!(
+                "it has no `{name}`, though {PEFT_CONFIG} adapts that layer. A part of the \
+                 adapter is missing, so get the file again"
+            )));
+        }
         let (mut held, mut left_out) = (Vec::new(), 0);
         for (p, (names, shape)) in self.learned_tensors(false).into_iter().enumerate() {
             if !names[0].starts_with(PEFT_PREFIX) {
@@ -461,17 +468,7 @@ impl Trainer {
                         t.name, t.shape
                     )));
                 }
-                if t.is_none() {
-                    let module = name.split(".lora_").next().unwrap_or(&name);
-                    let of = |m: &String| module.ends_with(&format!(".{m}"));
-                    if every.iter().flatten().any(of) {
-                        return Err(at(format!(
-                            "it has no `{name}`, though {PEFT_CONFIG} adapts that layer. A part \
-                             of the adapter is missing, so get the file again"
-                        )));
-                    }
-                    left_out += 1;
-                }
+                left_out += t.is_none() as usize;
                 tensors.push(t);
             }
             held.push((p, tensors));
@@ -493,6 +490,21 @@ impl Trainer {
             base,
             left_out,
         })
+    }
+
+    /// The first tensor that an adapter of all the model's `modules` needs and
+    /// that `held` lacks. The experts of a mixture may be no modules of PEFT.
+    fn missing(&self, modules: &[String], held: &[(String, &TensorInfo)]) -> Option<String> {
+        let of_model = |p: &&ParamInfo| self.tensors.iter().any(|t| t.0 == p.name);
+        let names = (self.fwd.params.iter().filter(of_model)).flat_map(|p| self.file_tensors(p).0);
+        names
+            .filter(|name| !name.contains(".experts."))
+            .filter_map(|name| {
+                let module = name.strip_suffix(".weight")?;
+                let of = |m: &String| module == m || module.ends_with(&format!(".{m}"));
+                (modules.iter().any(of)).then(|| format!("{PEFT_PREFIX}{module}.lora_A.weight"))
+            })
+            .find(|name| !held.iter().any(|t| t.0 == *name))
     }
 
     /// The params of the adapter `st` in the file `path`, whose config is
