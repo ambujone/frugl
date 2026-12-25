@@ -231,19 +231,26 @@ impl Scorer<'_> {
         }
     }
 
-    /// Whether a program that never ends scores more than one that does.
+    /// Whether a program that takes too long scores more than one of the same
+    /// length that ends. It ends by itself after the time limit, so that none
+    /// is left behind when the command is stopped.
     fn endless(&mut self, p: &Prompt, warn: &mut dyn FnMut(String)) -> Result<(), Option<String>> {
-        let never = ["True", "False"].map(|c| format!("```python\nwhile {c}:\n    pass\n```"));
-        let scores = self.score(p, &never)?;
-        if scores[0] > scores[1] {
+        let long = format!("{}.0", self.limit.as_secs() + 3);
+        let none = format!("0.{}", "0".repeat(long.len() - 2));
+        let [ends, never] =
+            [none, long].map(|t| format!("```python\nimport time\ntime.sleep({t})\n```"));
+        let sent = Instant::now();
+        let low = self.score(p, &[ends])?[0];
+        let quick = sent.elapsed();
+        let sent = Instant::now();
+        let high = self.score(p, std::slice::from_ref(&never))?[0];
+        if high > low && sent.elapsed() > 2 * quick + Duration::from_millis(200) {
             warn(format!(
-                "{}:{}: the reply {} never ends and scores {}, more than the {} of one that ends. \
-                 Give a timeout the lowest score",
+                "{}:{}: the reply {} runs out of time and scores {high}, more than the {low} of one \
+                 that ends. Give a timeout the lowest score",
                 self.file,
                 p.line,
-                shown(&never[0]),
-                scores[0],
-                scores[1]
+                shown(&never)
             ));
         }
         Ok(())
@@ -578,7 +585,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 26);
+        assert_eq!(cases.len(), 27);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -606,7 +613,7 @@ mod tests {
                 "length" => "The reward pays for length",
                 "crash" => "the reward command fails on the reply \"",
                 "constant" => "the constant reply \"",
-                "timeout" => "never ends and scores 1, more than the 0",
+                "timeout" => "runs out of time and scores 1, more than the 0",
                 _ => panic!("{fault}"),
             };
             let named = |w: &String| w.starts_with("warning: train.jsonl:") && w.contains(says);
@@ -675,6 +682,53 @@ for line in sys.stdin:
         let says = "the reward is not checked: its command gave no scores within 1 s";
         assert_eq!(found, [says]);
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    /// A reward that runs a program in a session of its own has no process left
+    /// a few seconds after the check stopped it.
+    #[test]
+    #[cfg(unix)]
+    fn leaves_no_endless_program_behind() {
+        if !python() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("frugl-probe-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"
+import json, re, subprocess, sys
+for line in sys.stdin:
+    out = []
+    for r in json.loads(line)["replies"]:
+        code = re.search("```python\n(.*)\n```", r, re.S)
+        if code:
+            p = subprocess.Popen([sys.executable, "-c", code[1]], start_new_session=True)
+            open("pids", "a").write(f"{p.pid}\n")
+            p.wait()
+        out.append(0)
+    print(json.dumps({"rewards": out}), flush=True)
+"#;
+        std::fs::write(dir.join("reward.py"), script).unwrap();
+        told(
+            "python3 reward.py",
+            &dir,
+            r#"{"prompt": "hi", "tests": "x"}"#,
+            8,
+            4,
+        );
+        let pids = std::fs::read_to_string(dir.join("pids")).unwrap();
+        assert_eq!(pids.lines().count(), 2);
+        let alive = |pid: &str| {
+            let mut ps = std::process::Command::new("sh");
+            // A process that ended but that nobody waits for counts as gone.
+            ps.args(["-c", "ps -o stat= -p $0 | grep -qv Z", pid]);
+            ps.status().unwrap().success()
+        };
+        let start = Instant::now();
+        while pids.lines().any(alive) {
+            assert!(start.elapsed() < Duration::from_secs(30), "{pids}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The warnings of a watch over the groups `(prompt, replies, rewards)`.
