@@ -93,7 +93,7 @@ mine.frugl:2:19: error: unknown function `matmul`, write `x @ w`
 ```
 
 Put the line in the place of yours and check again. It covers `matmul`,
-`view`, `cat`, `clamp`, `relu`, `sigmoid`, `detach`, `keepdim=True` and many
+`view`, `cat`, `clamp`, `relu`, `sigmoid`, `keepdim=True` and many
 more calls from PyTorch, NumPy and JAX.
 
 ## A GPT in 84 lines
