@@ -17,8 +17,8 @@ receipts on a MacBook Air. Before means with finished examples in its prompt. [R
 answer](https://ambujone.github.io/frugl/receipts.html) or [score them
 again](examples/jobs/README.md#receipt).</sub>
 
-**Try it in 8 minutes** on a Mac or on Linux. This example trains on the processor, so you
-need no graphics card and no account:
+**Try it on your own computer**, a Mac or one with Linux. This example trains on the
+processor, so you need no graphics card and no account:
 
 ```
 brew install ambujone/tap/frugl && frugl app
@@ -30,6 +30,10 @@ took 8 minutes on 8 processor cores and it got 26 of 31 right that were not in t
 training. Then give it a CSV file of your own with a question and the right answer in each
 row. On Windows take [these steps](docs/guide.md#windows) and type `frugl app`.
 
+On a MacBook Air a small model [learned to talk like a pirate](#try-it-in-5-minutes) in 48
+seconds. You can also [build an AI in your
+browser](https://ambujone.github.io/frugl/teach.html) with no install.
+
 **What you keep:** the model is a file on your computer and your data stays there too. No
 bill comes for a call. A million receipts cost about $9,000 with Claude Opus 5.5, which
 got 169 of the 187 right ([how it was
@@ -38,10 +42,25 @@ through [OpenAI's API](docs/guide.md#serving) or [in
 Ollama](docs/guide.md#use-your-model-in-ollama).
 
 **Under it is a compiler.** You can write the model, the loss and the optimizer in one
-file and frugl turns it into C, Metal or CUDA code with every buffer planned before the
-run. A GPT-2 124M step at batch 4x64 takes 2,083 MiB and 36.85 ms on a Tesla T4 against
-2,607 MiB and 41.3 ms with PyTorch 2.16 and `torch.compile`, both with f16 matmuls ([the
-test](docs/guide.md#cuda)). [Follow one line down to C](docs/how-it-works.md) or see [the
+file. These lines are from [a whole GPT](examples/tiny/tiny.frugl):
+
+```rust
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
+  return x @ w.T + b;
+}
+
+train tiny {
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  budget    64 MiB;
+  // and the model, the data and the number of steps
+}
+```
+
+frugl checks every shape, works out the gradients and turns the file into C, Metal or CUDA
+code with every buffer planned before the run. A GPT-2 124M step at batch 4x64 takes 2,083
+MiB and 36.85 ms on a Tesla T4 against 2,607 MiB and 41.3 ms with PyTorch 2.16 and
+`torch.compile`, both with f16 matmuls ([the test](docs/guide.md#cuda)). [Follow one line down to C](docs/how-it-works.md) or see [the
 hard problems that frugl solves for you](docs/hard-problems.md). MIT license, no outside
 packages.
 
@@ -51,7 +70,7 @@ Pick the work that you want to hand over. Each one starts with one command after
 `brew install ambujone/tap/frugl`. For Windows see [other ways to
 install](docs/guide.md#install).
 
-### Read receipts and invoices
+### Read receipts
 
 **154 of 187 receipts fully right and 87 before the training.** Put the text of each one in a CSV file
 with a column for every field that you want, such as company, date and total:
