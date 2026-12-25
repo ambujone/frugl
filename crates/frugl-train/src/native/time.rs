@@ -636,6 +636,7 @@ impl<'a> Clock<'a> {
             self.device,
             self.t.f16_matmuls,
             models,
+            &[],
             &self.gemm,
             &self.flags,
             self.nvrtc,
