@@ -4223,7 +4223,8 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
 }
 
 /// The file of a downloaded model says that it reads tokens when there is
-/// no tokenizer next to it. `check` and `plan` give the error of `train`.
+/// no tokenizer next to it. `check`, `plan`, `serve` and a build for the web
+/// give the error of `train`.
 /// A model that learned characters may start a run on `lines`.
 #[test]
 fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
@@ -4263,6 +4264,8 @@ fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
             &["check", &prog][..],
             &["plan", &prog],
             &["plan", &prog, "--sample"],
+            &["serve", &prog, "--load", &path(weights)],
+            &["build", &prog, "--target", "web", "-o", &path("web")],
         ] {
             assert_eq!(fails(args), e, "{weights}: {args:?}");
         }

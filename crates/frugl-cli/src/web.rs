@@ -74,6 +74,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str());
     let name = c_ident(stem.unwrap_or("model"));
     let dir = crate::program::program_dir(path);
+    crate::kinds::check_lines(m, dir, None, None)?;
     let web = sources(m, dir, gpu.then_some(src)).map_err(|e| format!("{path}: {e}"))?;
     let mut wasm = compile(&web.files)?;
     for (name, bytes) in &web.sections {

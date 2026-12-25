@@ -3,8 +3,9 @@
 use crate::fit::Budget;
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, num, parse_image_tokens};
+use crate::program::program_dir;
 use crate::sample::{open_params, with_logits};
-use crate::{file_error, first_lines, hub, partner, pictures, serve};
+use crate::{file_error, first_lines, hub, kinds, partner, pictures, serve};
 use frugl_front::Module;
 use frugl_train::Device;
 use std::path::Path;
@@ -355,6 +356,8 @@ impl ChatModel {
         if module.train.as_ref().is_some_and(|t| !t.columns.is_empty()) {
             return Err(frugl_train::NO_TEXT.into());
         }
+        // Before a tokenizer is asked for, which would not help.
+        kinds::check_lines(&module, program_dir(&program), o.data, o.tokenizer)?;
         let text = || {
             let train = module.train.as_ref()?;
             let file = o.data.unwrap_or(Path::new(&train.data[0].1));
