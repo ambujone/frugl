@@ -2785,6 +2785,12 @@ fn hints_for_first_values() {
             "to start at 0.5 write `zeros` and add `0.5` where the param is read",
         ),
         ("uniform(1.0)", "as in `normal(0.02)`"),
+        ("normal_(std = 0.1)", "write `normal(0.1)`"),
+        // A shape, a mean and the deviation of 1 that PyTorch starts with.
+        ("randn(32, 32)", "as in `normal(0.02)`"),
+        ("nn.init.normal_(w, 0.02)", "as in `normal(0.02)`"),
+        ("torch.randn(Vp, C)", "as in `normal(0.02)`"),
+        ("randn", "as in `normal(0.02)`"),
     ] {
         let src = TINY.replacen("= ones;", &format!("= {init};"), 1);
         let msg = &compile(&src).unwrap_err()[0].message;
