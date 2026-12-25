@@ -80,6 +80,22 @@ A program is a list of items: `const`, `model`, `fn`, `optimizer` and
 defined above the constants that use it. All items share one namespace,
 except the `train` block, whose name may repeat another item's.
 
+## Write it as in PyTorch and get the repaired line
+
+`frugl check` shows the line to write when it knows the call you mean:
+
+```
+$ frugl check mine.frugl
+mine.frugl:2:19: error: unknown function `matmul`, write `x @ w`
+  2 |     let y = torch.matmul(x, w) * 0.5;
+    |                   ^^^^^^
+  = repaired line: let y = (x @ w) * 0.5;
+```
+
+Put the line in the place of yours and check again. It covers `matmul`,
+`view`, `cat`, `clamp`, `relu`, `sigmoid`, `detach`, `keepdim=True` and many
+more calls from PyTorch, NumPy and JAX.
+
 ## A GPT in 84 lines
 
 Here are two parts of the tiny GPT example. `forward` computes the model's

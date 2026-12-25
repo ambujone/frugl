@@ -1736,7 +1736,14 @@ impl Parser {
     }
 
     /// The error for `cat([a, b], dim = 1)`, at the bracket of the list.
-    fn no_list(&mut self) -> Option<String> {
+    fn no_list(&mut self, span: Span) -> Option<Diagnostic> {
+        // The start of `cat(` or `torch.cat(`, if the list comes right after.
+        let first = matches!(self.toks[self.pos - 1].tok, Tok::Punct("("));
+        let mut start = self.pos.saturating_sub(2);
+        while start >= 2 && matches!(self.toks[start - 1].tok, Tok::Punct(".")) {
+            start -= 2;
+        }
+        let start = self.toks[start].span;
         let close = match self.bump().tok {
             Tok::Punct("[") => "]",
             _ => ")",
@@ -1764,7 +1771,35 @@ impl Parser {
             return None;
         }
         let write = crate::idiom::concat(parts.iter().map(crate::print::expr), &axis);
-        Some(format!("there are no lists, write `{write}`"))
+        let msg = format!("there are no lists, write `{write}`");
+        let d = Diagnostic::new(span, msg);
+        Some(match first {
+            true => d.with_fix(start.to(self.span()), write),
+            false => d,
+        })
+    }
+
+    /// The span and the values of the tuple or list that starts at `span`.
+    fn values(&mut self, span: Span) -> Option<(Span, String)> {
+        let at = self.pos;
+        while self.span().lo > span.lo {
+            self.pos -= 1;
+        }
+        let close = match self.bump().tok {
+            Tok::Punct("[") => "]",
+            _ => ")",
+        };
+        let mut parts = Vec::new();
+        while !self.is(close) {
+            let Ok(e) = self.expr() else { break };
+            parts.push(crate::print::expr(&e));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        let found = (self.is(close)).then(|| (span.to(self.span()), parts.join(", ")));
+        self.pos = at;
+        found
     }
 
     /// The error for a tuple or a list, which starts at `span`.
@@ -1776,8 +1811,8 @@ impl Parser {
             while self.span().lo > span.lo {
                 self.pos -= 1;
             }
-            if let Some(msg) = self.no_list() {
-                return Diagnostic::new(span, msg);
+            if let Some(d) = self.no_list(span) {
+                return d;
             }
         }
         let msg = match self.callee.as_deref() {
@@ -1789,7 +1824,15 @@ impl Parser {
             ) => "there are no tuples, write the values without the inner brackets",
             _ => "there are no tuples or lists",
         };
-        Diagnostic::new(span, msg)
+        let d = Diagnostic::new(span, msg);
+        let sizes = matches!(
+            self.callee.as_deref(),
+            Some("reshape" | "permute" | "view" | "ones" | "zeros")
+        );
+        match self.values(span).filter(|_| sizes) {
+            Some((all, text)) => d.with_fix(all, text),
+            None => d,
+        }
     }
 
     fn primary(&mut self) -> Result<Expr, Diagnostic> {

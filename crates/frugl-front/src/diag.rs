@@ -8,8 +8,12 @@
 //!    12 |     x = x + linear(h, m.fc_w[l], m.fc_b[l]);
 //!       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 //! ```
+//!
+//! A diagnostic that knows the whole answer also shows the repaired line.
 
+use crate::parse::parse_expr;
 use crate::parts;
+use crate::print::{POSTFIX, level};
 use std::fmt::Write;
 
 /// A byte range `lo..hi` in the source text, or past the end of every source
@@ -62,6 +66,8 @@ pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub notes: Vec<Note>,
+    /// The text that repairs the program and the span it replaces.
+    pub fix: Option<(Span, String)>,
 }
 
 impl Diagnostic {
@@ -70,7 +76,38 @@ impl Diagnostic {
             span,
             message: message.into(),
             notes: Vec::new(),
+            fix: None,
         }
+    }
+
+    /// Offers `text` in the place of `span`.
+    pub fn with_fix(mut self, span: Span, text: impl Into<String>) -> Diagnostic {
+        self.fix = Some((span, text.into()));
+        self
+    }
+
+    /// The line of `src` with the fix in it, if the fix is on one line.
+    pub fn repaired(&self, src: &str) -> Option<String> {
+        let (span, text) = self.fix.as_ref()?;
+        let (lo, hi) = (span.lo as usize, span.hi as usize);
+        if src.get(lo..hi)?.contains('\n') {
+            return None;
+        }
+        let start = src[..lo].rfind('\n').map_or(0, |i| i + 1);
+        let end = src[hi..].find('\n').map_or(src.len(), |i| hi + i);
+        let (before, after) = (&src[start..lo], &src[hi..end]);
+        // `a @ b` in the place of a call needs brackets next to an operator.
+        let open = before.trim_end();
+        let alone = ["(", "[", ",", "return", " ="]
+            .iter()
+            .any(|s| open.ends_with(s))
+            && after.trim_start().starts_with([')', ']', ',', ';']);
+        let loose = parse_expr(text).is_some_and(|e| level(&e) < POSTFIX);
+        let line = match loose && !alone {
+            true => format!("{before}({text}){after}"),
+            false => format!("{before}{text}{after}"),
+        };
+        Some(line.trim().into())
     }
 
     pub fn with_note(mut self, span: Option<Span>, message: impl Into<String>) -> Diagnostic {
@@ -99,6 +136,9 @@ impl Diagnostic {
                 Some(sp) => snippet(&mut out, path, src, sp, "note", &n.message),
                 None => writeln!(out, "  = note: {}", n.message).unwrap(),
             }
+        }
+        if let Some(line) = self.repaired(src) {
+            writeln!(out, "  = repaired line: {line}").unwrap();
         }
         out
     }

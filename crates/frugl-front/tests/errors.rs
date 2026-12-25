@@ -2813,3 +2813,76 @@ fn hints_for_eval() {
         compile(&TINY.replace(clause, write)).unwrap();
     }
 }
+
+/// The one line of the rendered errors that says how to repair `src`.
+fn repaired_line(src: &str) -> Option<String> {
+    let out = render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    let mut lines = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("  = repaired line: "));
+    let line = lines.next().map(String::from);
+    assert_eq!(lines.next(), None, "{out}");
+    line
+}
+
+#[test]
+fn a_repaired_line_compiles() {
+    for (value, want) in [
+        ("torch.matmul(x, w).T.T", "(x @ w).T.T"),
+        ("x + torch.matmul(x, w)", "x + (x @ w)"),
+        ("torch.matmul(x, w)", "x @ w"),
+        (
+            "x * torch.sigmoid(x + x)",
+            "x * (1.0 / (1.0 + exp(-(x + x))))",
+        ),
+        (
+            "where(x == relu(x), x, 0.0)",
+            "where(x == max(x, 0.0), x, 0.0)",
+        ),
+        ("x.detach() + x", "x + x"),
+        ("F.softmax(x, -1)", "softmax(x, -1)"),
+        (
+            "torch.cat([x, w], dim=0)[0:4]",
+            "concat(x, w, axis = 0)[0:4]",
+        ),
+        (
+            "x.reshape((2, 16)).reshape(4, 8)",
+            "x.reshape(2, 16).reshape(4, 8)",
+        ),
+        ("x + arange(1, 9) as f32", "x + (arange(9 - 1) + 1) as f32"),
+        ("linear(x, w, b) * 2.0", "(linear(x, w) + b) * 2.0"),
+        ("x - x.mean(-1, keepdim=True)", "x - x.mean(-1, keep)"),
+        ("x - max(x, -1, keep)", "x - max(x, axis = -1, keep)"),
+    ] {
+        let line = |v: &str| format!("let y = {v};");
+        let src = |l: &str| {
+            let sig = "fn f(x: f32[4, 8], w: f32[8, 8], b: f32[8]) -> f32[4, 8]";
+            format!("{sig} {{\n  {l}\n  return x + y;\n}}\n")
+        };
+        assert_eq!(
+            repaired_line(&src(&line(value))),
+            Some(line(want)),
+            "{value}"
+        );
+        if let Err(e) = compile(&src(&line(want))) {
+            panic!("{}", render_all(&e, "t.frugl", &src(&line(want))));
+        }
+    }
+    let init = TINY.replacen("= ones;", "= torch.full(1.0); // start", 1);
+    assert!(repaired_line(&init).unwrap().ends_with("= ones; // start"));
+}
+
+#[test]
+fn no_repaired_line_for_a_choice_or_a_guess() {
+    for value in [
+        // Three or four axes, the pattern of a hint and more than one line.
+        "x.transpose(1, 2)",
+        "x[..., 0]",
+        "x.pow()",
+        "torch.matmul(x,\n x)",
+        "shift(x, 1)",
+    ] {
+        let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
+        assert_eq!(repaired_line(&src), None, "{value}");
+    }
+}

@@ -55,6 +55,13 @@ pub(crate) fn receiver(e: &Expr) -> String {
     }
 }
 
+/// The text that `message` says to write, if it names one and no choice.
+pub(crate) fn written(message: &str) -> Option<&str> {
+    let (_, rest) = message.split_once("write `")?;
+    let (text, rest) = rest.split_once('`')?;
+    (!rest.contains(" or `")).then_some(text)
+}
+
 fn short(text: String) -> Option<String> {
     (text.chars().count() <= LONGEST).then(|| format!("write `{text}`"))
 }
