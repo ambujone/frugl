@@ -2121,8 +2121,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     })?;
     let port = listener.local_addr().map_or(port, |a| a.port());
     let params = open_params(&t, &m.load)?;
-    if let Some(line) = system_line(Path::new(path), port) {
-        eprintln!("note: {line}");
+    if let Some(lines) = job_lines(Path::new(path), port) {
+        eprintln!("{lines}");
     }
     let named = Path::new(path)
         .canonicalize()
@@ -2194,24 +2194,35 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// What to send with each request if `program` is one that `frugl new`
-/// wrote next to a system.txt, and a command that does so. A client that
+/// A command that asks `program` if `frugl new` wrote it, and what to send
+/// with each request if there is a system.txt next to it. A client that
 /// sends other words gets wrong answers and no error.
-fn system_line(program: &Path, port: u16) -> Option<String> {
-    let file = job_system(program)?;
-    let system = std::fs::read_to_string(&file).ok()?;
+fn job_lines(program: &Path, port: u16) -> Option<String> {
+    let file = job_system(program);
+    let (mut note, mut system) = (String::new(), String::new());
+    if let Some(file) = &file {
+        let text = std::fs::read_to_string(file).ok()?;
+        note = format!(
+            "note: the model learned with the system message in {}, so send that text as the \
+             system message of each request\n",
+            file.display()
+        );
+        system = format!(
+            "{{\"role\": \"system\", \"content\": {}}}, ",
+            quote(text.trim_end())
+        );
+    }
     let body = format!(
-        "{{\"messages\": [{{\"role\": \"system\", \"content\": {}}}, \
-         {{\"role\": \"user\", \"content\": \"YOUR TEXT\"}}], \"temperature\": 0}}",
-        quote(system.trim_end())
+        "{{\"messages\": [{system}{{\"role\": \"user\", \"content\": \"YOUR TEXT\"}}], \
+         \"temperature\": 0}}"
     );
-    Some(format!(
-        "the model learned with the system message in {}, so send that text as the \
-         system message of each request. Try it from another terminal:\n  \
-         curl http://127.0.0.1:{port}/v1/chat/completions -d {}",
-        file.display(),
-        crate::shell_arg(&body)
-    ))
+    program.ends_with("job.frugl").then(|| {
+        format!(
+            "{note}try it from another terminal:\n  curl \
+             http://127.0.0.1:{port}/v1/chat/completions -d {}",
+            crate::shell_arg(&body)
+        )
+    })
 }
 
 /// The system.txt next to a program that `frugl new` wrote.
@@ -3179,17 +3190,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("frugl-serve-system-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("job.frugl");
-        assert_eq!(system_line(&program, 80), None);
+        let line = job_lines(&program, 80).unwrap();
+        assert!(!line.contains("system"), "{line}");
         std::fs::write(dir.join("system.txt"), "Sort \"it\" as 'a'.\n").unwrap();
-        let line = system_line(&program, 81).unwrap();
+        let line = job_lines(&program, 81).unwrap();
         let file = dir.join("system.txt").display().to_string();
         assert!(line.contains(&file), "{line}");
         // The command is whole for the shell and for JSON.
         let command = r#"curl http://127.0.0.1:81/v1/chat/completions -d '{"messages": [{"role": "system", "content": "Sort \"it\" as '\''a'\''."}, {"role": "user", "content": "YOUR TEXT"}], "temperature": 0}'"#;
         assert!(line.ends_with(command), "{line}");
         // Someone else's program or a folder may have nothing to do with it.
-        assert_eq!(system_line(&dir.join("other.frugl"), 80), None);
-        assert_eq!(system_line(&dir, 80), None);
+        assert_eq!(job_lines(&dir.join("other.frugl"), 80), None);
+        assert_eq!(job_lines(&dir, 80), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
