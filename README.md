@@ -503,7 +503,7 @@ and I will add it to this list.
 ## Limits
 
 - frugl trains small text models such as SmolLM2, SmolLM3, Qwen3, Llama 3.2, Gemma 3,
-  Gemma 4, Qwen 4, LFM3, Dory 2.0, Granite and GPT-2.
+  Gemma 4, Qwen 4, LFM3, Dory 2.0, Granite, OLMo 2 and GPT-2.
   The guide lists the [models checked so far](docs/guide.md#models-checked-against-transformers).
 - A model as small as the pirate gets many facts wrong.
 - The big runs were short. The largest full one is Qwen2.5-3B for 5 steps and the

@@ -2254,14 +2254,14 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's, those of Granite 3.3 and Granite 4.2, SmolLM3's, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's, those of Granite 3.3 and Granite 4.2, SmolLM3's, that of OLMo 2 Instruct, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
 and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
 15 for Mistral-7B-Instruct-v0.3, on 14 for Muse-Glimmer-1.5-30B, on 34 for
-each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for granite-3.3-2b-instruct, on 35 for
+each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for each of granite-3.3-2b-instruct and OLMo-2-0425-1B-Instruct, on 35 for
 granite-4.2-3b and on 16 for SmolLM3-3B. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
@@ -3902,8 +3902,9 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
 [Nanbeige 4.3](#nanbeige-43), `Lfm3ForCausalLM`, described in
 [LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20),
-`GraniteForCausalLM`, described in [Granite](#granite) and
-`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3). The
+`GraniteForCausalLM`, described in [Granite](#granite),
+`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3) and `Olmo2ForCausalLM`,
+described in [OLMo 2](#olmo-2). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
@@ -5551,6 +5552,32 @@ weights in bf16, on a text of 151 tokens that went through the KV cache one at
 a time, the logits were within 5.9e-4 and it gave the 120 greedy tokens
 of transformers for three chats.
 
+## OLMo 2
+
+[OLMo-2-0425-1B-Instruct](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct)
+has 1,484,916,736 params in 16 layers. Its layers are those of a Llama with the
+norms after attention and after the MLP instead of before them and a norm on
+the queries and one on the keys. The 7B and 13B models have the same design and
+the same chat template.
+
+```
+frugl chat allenai/OLMo-2-0425-1B-Instruct
+frugl serve allenai/OLMo-2-0425-1B-Instruct
+frugl new allenai/OLMo-2-0425-1B-Instruct --chat --lora 16 --weights q4 --batch 4 --context 512 -o olmo2.frugl
+frugl plan olmo2.frugl --backend cuda --budget 4GiB
+```
+
+The markers of the chat template, such as `<|user|>`, are text and not tokens of
+their own. frugl puts a space into one that is in a message of the user, as it
+does with special tokens.
+
+`crates/frugl-train/tests/families.rs` checks a small model of this design with
+random weights against transformers: logits within 2.0e-6, the same greedy
+tokens and gradients within 2.9e-7 of their norm, also for LoRA. With its own
+weights in bf16, on a text of 153 tokens that went through the KV cache one at
+a time, the logits were within 8.2e-5 and it gave the 120 greedy tokens
+of transformers for three chats.
+
 ## Muse Glimmer 1.5
 
 [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)
@@ -6076,7 +6103,8 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 - Sizes are fixed when the program is compiled. Language models run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Dory 2.0-4B, Gemma 3 270M and 4B,
-  Gemma 4 E2B and E4B, granite-3.3-2b-instruct, granite-4.2-3b and SmolLM3-3B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
+  Gemma 4 E2B and E4B, granite-3.3-2b-instruct, granite-4.2-3b, SmolLM3-3B and
+  OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
   Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on
@@ -6084,7 +6112,7 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3 and LFM3
-  with thinking off, Granite 3.3, Llama 3, Gemma 3,
+  with thinking off, Granite 3.3, OLMo 2 Instruct, Llama 3, Gemma 3,
   Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
   Nemotron 3, Granite 4.2 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
   Qwen 4, Nemotron 3 and Granite 4.2 write tool calls.
