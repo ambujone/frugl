@@ -3,7 +3,8 @@
 
 use super::{Job, Options, file_arg, free};
 use crate::datafile::{
-    self, INSIDE, LABELS, Quotes, TEXTS, chat, chat_line, object, one_line, records, shared_system,
+    self, AGAIN, INSIDE, LABELS, Quotes, TEXTS, chat, chat_line, object, one_line, records,
+    shared_system,
 };
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
@@ -487,6 +488,13 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
         let cells: Vec<Json> = (cells.iter())
             .map(|c| Json::Str(c.trim().to_string()))
             .collect();
+        if (cells.iter().zip(&names)).all(|(c, n)| c.as_str() == Some(n)) {
+            bad.push(Bad {
+                line,
+                what: AGAIN.into(),
+            });
+            continue;
+        }
         rows.push((line, cells));
     }
     // The commas of a book make no columns.
