@@ -363,6 +363,13 @@ fn an_adapter_needs_its_program_and_model() {
     case.save(&tensors);
     let e = case.open(&t).unwrap_err();
     assert!(e.contains("layers.1.mlp.up_proj.lora_A.weight`"), "{e}");
+    // Also if it is missing in every layer, so that the program has none.
+    let mut less = case.tensors.clone();
+    less.retain(|t| !t.0.contains(".up_proj"));
+    case.save(&less);
+    let e = case.open(&case.trainer(|s| s)).unwrap_err();
+    assert!(e.contains("layers.0.mlp.up_proj.lora_A.weight`"), "{e}");
+    case.save(&tensors);
     // A config that does not name the layers leaves that open.
     let named = |c: String| {
         let (before, rest) = c.split_once("\"target_modules\": [").unwrap();
