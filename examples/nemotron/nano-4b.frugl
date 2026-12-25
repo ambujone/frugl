@@ -1,0 +1,133 @@
+// NVIDIA-Nemotron-3-Nano-4B: 21 Mamba-2 layers, 4 with global attention and 17
+// MLPs with a squared ReLU, 3,973,556,832 params. It is the design of
+// cascade-3.frugl without experts. As transformers' NemotronHForCausalLM
+// computes it.
+//
+//   frugl plan nano-4b.frugl --sample --weights q4
+//
+const V = 131072;  const C = 3136;
+const B = 1;  const T = 32768;
+// Mamba-2: layers, heads and their channels, groups, state size, tokens of the convolution.
+const LM = 21;  const NM = 96;  const P = 80;  const I = NM * P;
+const G = 8;  const HG = NM / G;  const N = 128;  const CD = I + 2 * G * N;  const W = 4;
+// Attention: layers, query heads over key/value heads and their channels.
+const LA = 4;  const NH = 40;  const NKV = 8;  const QG = NH / NKV;  const HD = 128;
+// MLPs and the channels in each.
+const LH = 17;  const H = 12544;
+const RANK = 16;  const ALPHA = 32.0;   // LoRA: each update is scaled by ALPHA / RANK
+
+model Nemotron {
+  param wte:        f32[V, C]                = normal(0.02) from "backbone.embeddings.weight";
+  param mamba_norm: f32[LM, C]               = ones         from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.norm.weight";
+  param in_w:       f32[LM, I + CD + NM, C]  = normal(0.02) from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.in_proj.weight";
+  param conv_w:     f32[LM, CD, 1, W]        = normal(0.02) from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.conv1d.weight";
+  param conv_b:     f32[LM, CD]              = zeros        from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.conv1d.bias";
+  param dt_b:       f32[LM, NM]              = ones         from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.dt_bias";
+  param a_log:      f32[LM, NM]              = zeros        from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.A_log";
+  param d:          f32[LM, NM]              = ones         from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.D";
+  param group_norm: f32[LM, I]               = ones         from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.norm.weight";
+  param out_w:      f32[LM, C, I]            = normal(0.02) from "backbone.layers.{0,2,4,6,7,9,11,14,16,19,21,23,26,28,30,31,34,35,36,38,40}.mixer.out_proj.weight";
+  param attn_norm:  f32[LA, C]               = ones         from "backbone.layers.{12,17,24,32}.norm.weight";
+  param q_w:        f32[LA, NH * HD, C]      = normal(0.02) from "backbone.layers.{12,17,24,32}.mixer.q_proj.weight";
+  param k_w:        f32[LA, NKV * HD, C]     = normal(0.02) from "backbone.layers.{12,17,24,32}.mixer.k_proj.weight";
+  param v_w:        f32[LA, NKV * HD, C]     = normal(0.02) from "backbone.layers.{12,17,24,32}.mixer.v_proj.weight";
+  param o_w:        f32[LA, C, NH * HD]      = normal(0.02) from "backbone.layers.{12,17,24,32}.mixer.o_proj.weight";
+  param mlp_norm:   f32[LH, C]               = ones         from "backbone.layers.{1,3,5,8,10,13,15,18,20,22,25,27,29,33,37,39,41}.norm.weight";
+  param up_w:       f32[LH, H, C]            = normal(0.02) from "backbone.layers.{1,3,5,8,10,13,15,18,20,22,25,27,29,33,37,39,41}.mixer.up_proj.weight";
+  param down_w:     f32[LH, C, H]            = normal(0.02) from "backbone.layers.{1,3,5,8,10,13,15,18,20,22,25,27,29,33,37,39,41}.mixer.down_proj.weight";
+  param norm_f:     f32[C]                   = ones         from "backbone.norm_f.weight";
+  param lm_head:    f32[V, C]                = normal(0.02) from "lm_head.weight";
+  // LoRA: not in the weights, so these start from their init and change nothing at first.
+  param in_lora_a:  f32[LM, RANK, C]           = normal(0.02);
+  param in_lora_b:  f32[LM, I + CD + NM, RANK] = zeros;
+  param out_lora_a: f32[LM, RANK, I]           = normal(0.02);
+  param out_lora_b: f32[LM, C, RANK]           = zeros;
+  param q_lora_a:   f32[LA, RANK, C]           = normal(0.02);
+  param q_lora_b:   f32[LA, NH * HD, RANK]     = zeros;
+  param k_lora_a:   f32[LA, RANK, C]           = normal(0.02);
+  param k_lora_b:   f32[LA, NKV * HD, RANK]    = zeros;
+  param v_lora_a:   f32[LA, RANK, C]           = normal(0.02);
+  param v_lora_b:   f32[LA, NKV * HD, RANK]    = zeros;
+  param o_lora_a:   f32[LA, RANK, NH * HD]     = normal(0.02);
+  param o_lora_b:   f32[LA, C, RANK]           = zeros;
+}
+
+fn rms[..S, D](x: f32[..S, D], w: f32[D]) -> f32[..S, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 0.5 + 0.5 * tanh(0.5 * x); }
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x * sigmoid(x); }
+fn softplus[..S](x: f32[..S]) -> f32[..S] { return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x))); }
+fn relu2[..S](x: f32[..S]) -> f32[..S] { return max(x, 0.0) * max(x, 0.0); }
+fn lora[..S, D, K, O](x: f32[..S, D], a: f32[K, D], b: f32[O, K]) -> f32[..S, O] {
+  return (x @ a.T) @ b.T * (ALPHA / RANK);
+}
+
+// Mamba-2: each head keeps an N x P matrix that decays by exp(dt * a) at each
+// token, takes the token's b times its x and answers with its c. The matrix is
+// all that the layer remembers, whether it has read 10 tokens or 1,000,000.
+fn mamba(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let h = x @ m.in_w[i].T + lora(x, m.in_lora_a[i], m.in_lora_b[i]);
+  let u = h[:, :, I:I + CD];
+  var xbc = u * m.conv_w[i][:, 0, W - 1] + m.conv_b[i];
+  for j in 1..W { xbc = xbc + shift(u, j, axis = 1) * m.conv_w[i][:, 0, W - 1 - j]; }
+  let xbc = silu(xbc);
+  let xs = xbc[:, :, :I].reshape(B, T, G, HG, P).permute(0, 2, 3, 1, 4);
+  let b = xbc[:, :, I:I + G * N].reshape(B, T, G, 1, N).permute(0, 2, 3, 1, 4);
+  let c = xbc[:, :, I + G * N:].reshape(B, T, G, 1, N).permute(0, 2, 3, 1, 4);
+  let dt = softplus(h[:, :, I + CD:] + m.dt_b[i]).reshape(B, T, G, HG).permute(0, 2, 3, 1);
+  let a = -exp(m.a_log[i]).reshape(G, HG, 1);
+  let y = decay_mul(c, b * dt.reshape(B, G, HG, T, 1), xs, dt * a) + xs * m.d[i].reshape(G, HG, 1, 1);
+  let y = (y.permute(0, 3, 1, 2, 4).reshape(B, T, I) * silu(h[:, :, :I])).reshape(B, T, G, I / G);
+  let y = (y * rsqrt(mean(y * y, -1, keep) + 1e-5)).reshape(B, T, I) * m.group_norm[i];
+  return y @ m.out_w[i].T + lora(y, m.out_lora_a[i], m.out_lora_b[i]);
+}
+
+// Global attention without positions: the Mamba-2 layers know the order.
+fn attention(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  let q = (x @ m.q_w[i].T + lora(x, m.q_lora_a[i], m.q_lora_b[i])).reshape(B, T, NKV, QG, HD).permute(0, 2, 3, 1, 4);
+  let k = (x @ m.k_w[i].T + lora(x, m.k_lora_a[i], m.k_lora_b[i])).reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  let v = (x @ m.v_w[i].T + lora(x, m.v_lora_a[i], m.v_lora_b[i])).reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HD))), -1);
+  let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, NH * HD);
+  return y @ m.o_w[i].T + lora(y, m.o_lora_a[i], m.o_lora_b[i]);
+}
+
+fn mlp(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
+  return relu2(x @ m.up_w[i].T) @ m.down_w[i].T;
+}
+
+// The layers from Mamba-2 layer i on: attention j if j is one, then MLP k if k is one.
+fn block(m: Nemotron, x: f32[B, T, C], i: int, j: int, k: int) -> f32[B, T, C] {
+  var x = x + mamba(m, rms(x, m.mamba_norm[i]), i);
+  if j >= 0 { x = x + attention(m, rms(x, m.attn_norm[j]), j); }
+  if k >= 0 { x = x + mlp(m, rms(x, m.mlp_norm[k]), k); }
+  return x;
+}
+
+fn forward(m: Nemotron, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];
+  for i in 0..3 { x = block(m, x, i, -1, i); }
+  x = block(m, x, 3, -1, -1);
+  for i in 4..6 { x = block(m, x, i, -1, i - 1); }
+  x = block(m, x, 6, 0, 5);
+  x = block(m, x, 7, -1, 6);
+  x = block(m, x, 8, 1, 7);
+  for i in 9..11 { x = block(m, x, i, -1, i - 1); }
+  x = block(m, x, 11, 2, 10);
+  for i in 12..14 { x = block(m, x, i, -1, i - 1); }
+  x = block(m, x, 14, -1, -1);
+  x = block(m, x, 15, 3, 13);
+  for i in 16..18 { x = block(m, x, i, -1, -1); }
+  for i in 18..21 { x = block(m, x, i, -1, i - 4); }
+  return rms(x, m.norm_f) @ m.lm_head.T;
+}
+
+train finetune {
+  model     Nemotron from "model.safetensors";
+  data      train = tokens("train.jsonl", B, T);
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
+  optimizer AdamW(lr = 1e-3);
+  freeze    wte, *_norm, *_w, conv_b, dt_b, a_log, d, norm_f, lm_head;   // train only LoRA
+  steps     200;
+}
