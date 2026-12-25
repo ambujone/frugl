@@ -3,6 +3,14 @@ use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage};
 use std::path::Path;
 use std::process::ExitCode;
 
+/// Prints a note to the standard error. No full disk there ends a command.
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod agent;
 mod app;
 mod build;
@@ -70,6 +78,24 @@ fn set_signals() {
     }
 }
 
+/// Ends frugl without a panic when it cannot print, as on a full disk.
+fn end_if_print_fails() {
+    let other = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>();
+        let Some(why) = text.and_then(|t| t.strip_prefix("failed printing to ")) else {
+            return other(info);
+        };
+        #[cfg(unix)]
+        if why.contains("Broken pipe") {
+            end_on_closed_pipe();
+        }
+        let why = why.split(" (os error").next().unwrap_or(why);
+        interrupt::tell(&format!("error: {why}"));
+        std::process::exit(1);
+    }));
+}
+
 /// macOS sends SIGPIPE to the whole process, so the thread that printed may
 /// go on and panic before the signal ends frugl. This ends it there.
 #[cfg(unix)]
@@ -80,26 +106,17 @@ fn end_on_closed_pipe() {
         fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
         fn raise(sig: std::ffi::c_int) -> std::ffi::c_int;
     }
-    let other = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let text = info.payload().downcast_ref::<String>();
-        if text.is_some_and(|t| t.starts_with("failed printing to") && t.contains("Broken pipe")) {
-            // SAFETY: both are the C library's and the handler is valid.
-            unsafe {
-                signal(SIGPIPE, SIG_DFL);
-                raise(SIGPIPE);
-            }
-        }
-        other(info);
-    }));
+    // SAFETY: both are the C library's and the handler is valid.
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+        raise(SIGPIPE);
+    }
 }
 
 fn main() -> ExitCode {
     #[cfg(unix)]
-    {
-        set_signals();
-        end_on_closed_pipe();
-    }
+    set_signals();
+    end_if_print_fails();
     detach::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
