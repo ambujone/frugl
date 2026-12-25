@@ -3145,6 +3145,103 @@ pub mod compilers {
     }
 }
 
+#[cfg(all(test, unix))]
+mod compilers_end {
+    use super::compilers;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGINT: i32 = 2;
+
+    extern "C" fn pressed(sig: i32) {
+        if compilers::end(Some(sig)) {
+            // SAFETY: `_exit` is the C library's and ends the process.
+            unsafe { _exit(0) }
+        }
+    }
+
+    /// Starts compilers on 8 threads one after another, until the test below
+    /// sends Ctrl-C. One in four stays and adds its number to the file.
+    #[test]
+    fn starts_compilers() {
+        let Ok(file) = std::env::var("FRUGL_TEST_COMPILERS") else {
+            return;
+        };
+        compilers::own();
+        let handler: extern "C" fn(i32) = pressed;
+        // SAFETY: `signal` is the C library's and the handler has its type.
+        unsafe { signal(SIGINT, handler as usize) };
+        let start = || {
+            for i in (0..4).cycle() {
+                let text = match i {
+                    3 => format!("echo $$ >> '{file}'; exec sleep 600"),
+                    _ => "exit".into(),
+                };
+                let _ = compilers::output(Command::new("sh").args(["-c", &text]));
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..7 {
+                s.spawn(start);
+            }
+            start();
+        });
+    }
+
+    /// Ctrl-C ends each compiler, also one that a thread is starting.
+    #[test]
+    fn no_compiler_outlives_ctrl_c() {
+        let dir = frugl_codegen_c::new_temp_dir("compilers").unwrap();
+        let mut left = Vec::new();
+        for round in 0..25u64 {
+            let file = dir.join(round.to_string());
+            let mut run = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "native::compilers_end::starts_compilers"])
+                // The thread that gets the signal starts compilers too.
+                .arg("--test-threads=1")
+                .env("FRUGL_TEST_COMPILERS", &file)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            while !std::fs::read(&file).is_ok_and(|t| !t.is_empty()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_micros(round * 197 % 5000));
+            let pid = run.id().to_string();
+            let sent = Command::new("kill").args(["-INT", &pid]).status();
+            assert!(sent.unwrap().success());
+            assert!(run.wait().unwrap().success());
+            // One that is left has the time to add its number, and one that
+            // was killed to end.
+            std::thread::sleep(Duration::from_millis(50));
+            for pid in std::fs::read_to_string(&file).unwrap().lines() {
+                let runs = || {
+                    let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output();
+                    let stat = String::from_utf8(ps.unwrap().stdout).unwrap();
+                    !stat.is_empty() && !stat.starts_with('Z')
+                };
+                if (0..20).all(|_| {
+                    let runs = runs();
+                    if runs {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    runs
+                }) {
+                    let _ = Command::new("kill").args(["-KILL", pid]).status();
+                    left.push(round);
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(left.is_empty(), "left in rounds {left:?}");
+    }
+}
+
 /// A process on Windows leaves its compilers to end by themselves.
 #[cfg(not(unix))]
 pub mod compilers {
