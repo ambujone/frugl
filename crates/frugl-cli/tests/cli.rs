@@ -2016,17 +2016,19 @@ train t {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `frugl plan` with the driver of [`fake_cuda`] in `dir` and `env`: what it
+/// `frugl plan` with the driver of [`fake_gpus`] in `dir` and `env`: what it
 /// prints and what it says on stderr.
 #[cfg(target_os = "linux")]
-fn plan_on_fake_cuda(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String) {
+fn plan_on_fake_cuda(
+    (dir, vars): (&Path, &[(&str, String)]),
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .arg("plan")
         .args(args)
         .args(["--backend", "cuda"])
-        .env("PATH", path_with(&dir.join("bin")))
-        .env("LD_LIBRARY_PATH", dir)
-        .env("HOME", dir)
+        .envs(vars.iter().cloned())
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .envs(env.iter().copied())
         .output()
@@ -2044,14 +2046,13 @@ fn each_gpu_has_its_own_times() {
     if !have_cc() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-names-{}", std::process::id()));
-    fake_cuda(&dir);
+    let (dir, vars) = fake_gpus("names");
     let tiny = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
     let times = |name| {
-        let (text, notes) = plan_on_fake_cuda(&dir, &[tiny], &[("FAKE_NAME", name)]);
+        let (text, notes) = plan_on_fake_cuda((&dir, &vars), &[tiny], &[("FAKE_NAME", name)]);
         assert!(
             text.contains(" on this computer: 200 steps"),
             "{text}{notes}"
@@ -2074,8 +2075,7 @@ fn a_budget_keeps_its_time_where_the_step_without_it_does_not_fit() {
     if !have_cc() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-whole-{}", std::process::id()));
-    fake_cuda(&dir);
+    let (dir, vars) = fake_gpus("whole");
     let tiny = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
@@ -2092,7 +2092,7 @@ fn a_budget_keeps_its_time_where_the_step_without_it_does_not_fit() {
         ("FAKE_MOST", "900000", "the C step failed on the GPU", 1),
     ] {
         let env = [(name, value), ("FAKE_NAME", name)];
-        let (text, notes) = plan_on_fake_cuda(&dir, &[tiny, "--budget", "800KiB"], &env);
+        let (text, notes) = plan_on_fake_cuda((&dir, &vars), &[tiny, "--budget", "800KiB"], &env);
         let (first, last) = text.trim_end().rsplit_once('\n').unwrap();
         let time = first.lines().last().unwrap();
         assert!(
