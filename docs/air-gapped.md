@@ -19,8 +19,8 @@ sha256sum -c --ignore-missing SHA256SUMS
 frugl-linux-x86_64.tar.gz: OK
 ```
 
-**From the next release on** there is also `attestation.json`. 0.5.13 does not have
-it. GitHub signs it and it says which repository, commit and workflow made the files.
+From 0.5.14 on there is also `attestation.json`. GitHub signs it and it says which
+repository, commit and workflow made the files.
 You check it with [GitHub's command-line tool](https://cli.github.com). Download the
 archive and `attestation.json` of the same release to one folder and run:
 
@@ -34,7 +34,7 @@ The second command ends with an error if the file is not the one that the
 workflow made. It needs no login and no internet, so you can run it again on the
 other computer with the same three files if that has the tool too.
 
-The next release is also the first with a container image. This checks it if you are
+0.5.14 is also the first release with a container image. This checks it if you are
 logged in to GitHub:
 
 ```
@@ -55,7 +55,7 @@ grep -c 'source = ' Cargo.lock
 0
 ```
 
-You can also get a list of parts in the SPDX 2.3 format. From the next release on it
+You can also get a list of parts in the SPDX 2.3 format. From 0.5.14 on it
 is the file `frugl.spdx.json` of the release. For 0.5.13 make it in the clone:
 
 ```
@@ -128,7 +128,7 @@ frugl also starts programs that may connect to other computers themselves:
 - the command in the `reward` line of a program that you train
 - Ollama when you copy a model to it from `frugl app`
 - your browser when you start `frugl app` without `--no-open`
-- from the next release on llama.cpp for `frugl export --check`
+- llama.cpp when you run `frugl export --check`
 
 You can watch all of this with `strace`. Go back to the
 folder with the archive and see which addresses `curl` gets for a download:
