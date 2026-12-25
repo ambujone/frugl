@@ -8751,6 +8751,16 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "--skip-bad",
             ],
         ),
+        // The first line names the separator, so the commas cut nothing.
+        (
+            "a.csv",
+            ("sep=;\ntext, short;label\n".to_string()
+                + &two_labels(10).replace(",cat", ", eh;cat").replace(",dog", ", eh;dog")
+                + "a;b;c\n")
+                .into(),
+            "labels",
+            &["Line 23: there are 3 cells", "a text that has a semicolon in it"],
+        ),
         // Lines that can be left out.
         (
             "a.csv",
