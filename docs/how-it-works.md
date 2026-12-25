@@ -364,11 +364,12 @@ program allows it and no plan with as little extra work fits. From
 | 64 MiB (the program's) | 1.22 MiB | nothing |
 | `1.2MiB` | 1.07 MiB | recomputes cheap ops in layer 0 (+0.53% FLOPs) |
 | `1MiB` | 993.38 KiB | recomputes cheap ops in layers 0-1 (+1.06%) |
-| `900KiB` | 883.38 KiB | stores 35 values in bf16 (+3.26% for conversions) |
-| `700KiB` | 648.88 KiB | cheap ops in layer 0, 27 values in bf16 and AdamW's 56 states in int8 (+15.83% to read and store them) |
-| `560KiB` | does not fit | smallest plan 580.38 KiB |
+| `900KiB` | 882.38 KiB | recomputes cheap ops in layer 1 and outside the layers and the ops of layer 0 that cost up to 16 FLOPs for each byte they free (+2.96%) |
+| `700KiB` | 681.88 KiB | the same and 15 values in bf16 (+2.98% for conversions) |
+| `560KiB` | 528.50 KiB | the same and AdamW's 56 states in int8 (+15.83% to read and store them) |
+| `500KiB` | does not fit | smallest plan 528.50 KiB |
 
-At 560 KiB, `plan` fails with an itemised report of the smallest plan.
+At 500 KiB, `plan` fails with an itemised report of the smallest plan.
 [memory-planning.md](memory-planning.md) explains the budget search, bf16
 storage and int8 state in more detail. Source:
 [remat.rs](../crates/frugl-plan/src/remat.rs) (order and recomputation),

@@ -1419,7 +1419,8 @@ two loops never share a layer.
 
 Layers matter under a `budget`. The planner frees the activations of whole
 layers and recomputes them in the backward pass, first the cheap ops of
-layer 0, then of layers 0 and 1, and so on, then with `--backend cuda` large
+layer 0, then of layers 0 and 1, and so on, then the ops that cost up to 16
+and then 256 FLOPs for each byte they free, then with `--backend cuda` large
 scores of attention in a quarter of the layers, in half of them and so on,
 then every op of a layer except the values the next layer reads. `frugl plan`
 reports the choice in these terms, for example `recomputing cheap ops in layer
