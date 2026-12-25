@@ -28,6 +28,9 @@ concurrency:
 env:
   # No test prints a backtrace here.
   CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  # The jobs that share the tests of one system.
+  PARTS: 6
 
 jobs:
   # A push and a pull request skip this job and do not wait for a runner.
@@ -47,123 +50,304 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: echo "passed=$(scripts/ci-macos-passed.sh || echo false)" >> "$GITHUB_OUTPUT"
 
-  test:
+  # Free macOS runners are scarce, so the full suite runs there in one job,
+  # only at night, by hand and before a release. metal.yml has the tests with
+  # Metal for pull requests. scripts/ci-macos-passed.sh looks for this name.
+  macos:
+    name: test (macos-latest, 1, 1)
     needs: macos-passed
-    if: ${{ !cancelled() && needs.macos-passed.outputs.passed != 'true' }}
-    strategy:
-      fail-fast: false
-      # Linux and Windows run a share of the tests in each of six jobs.
-      # Free macOS runners are scarce, so the full suite runs there in one
-      # job, only at night, by hand and before a release. metal.yml has the
-      # tests with Metal for pull requests.
-      # A draft runs on Linux alone, which leaves the runners to the pull
-      # requests that are ready. Marking it ready runs the rest.
-      matrix: >-
-        ${{ fromJSON(
-          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref_type == 'tag')
-            && '{"include":[{"os":"macos-latest","part":1,"parts":1}]}'
-          || github.event.pull_request.draft
-            && '{"os":["ubuntu-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
-          || '{"os":["ubuntu-latest","windows-latest"],"part":[1,2,3,4,5,6],"parts":[6]}'
-        ) }}
-    runs-on: ${{ matrix.os }}
+    if: >-
+      ${{ !cancelled() && needs.macos-passed.outputs.passed != 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref_type == 'tag') }}
+    runs-on: macos-latest
     env:
-      MINGW: C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages
       CCACHE_DIR: ${{ github.workspace }}/target/ccache
       CCACHE_MAXSIZE: 400M
     steps:
       - uses: actions/checkout@v4
-      # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
-      - name: Install OpenBLAS
-        if: runner.os == 'Linux'
-        run: scripts/ci-install-openblas.sh
-      # Ubuntu 24.04 lets no program make a network namespace otherwise. The
-      # test that trains without a network needs one.
-      - name: Allow unshare
-        if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # The compiler that frugl's own message tells Windows users to install.
-      # A push to main installs the newest one and keeps it for the pull
-      # requests, without the files for other processors.
-      - name: Get the C compiler
-        id: mingw
-        if: runner.os == 'Windows' && github.event_name == 'pull_request'
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.MINGW }}
-          key: llvm-mingw-newest
-          restore-keys: llvm-mingw-
-      - name: Install the C compiler
-        if: runner.os == 'Windows' && !steps.mingw.outputs.cache-matched-key
-        run: |
-          winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
-          Remove-Item -Recurse "$env:MINGW\*LLVM-MinGW*\*\*" -Include aarch64-*, arm64ec-*, armv7-*, i686-*
-      - name: Keep the C compiler
-        if: runner.os == 'Windows' && !steps.mingw.outputs.cache-matched-key && matrix.part == 1
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.MINGW }}
-          key: llvm-mingw-${{ github.run_id }}
-      - if: runner.os == 'Windows'
-        run: (Resolve-Path "$env:MINGW\*LLVM-MinGW*\*\bin").Path >> $env:GITHUB_PATH
-      # Most of the test time is `cc` compiling the generated C. ccache keeps
-      # what it compiled from the same C with the same compiler and flags. With
-      # -march=native it is kept for a processor with the same features.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: cc-${{ matrix.os }}-${{ matrix.part }}-${{ matrix.parts }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: cc-${{ matrix.os }}-${{ matrix.part }}-${{ matrix.parts }}-
+          key: cc-macos-latest-1-1-newest
+          restore-keys: cc-macos-latest-1-1-
       - name: Install ccache
-        shell: bash
         run: scripts/ci-install-ccache.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # cargo test runs one test binary at a time. nextest runs each test in
-      # its own process and runs the tests of all binaries in parallel.
       - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Fail instead of skipping the tests that need `cc` or a Metal device if
+      # the runner lacks them.
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+      # nextest does not run doc tests.
+      - run: cargo test --workspace --doc
+      - if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      # One failed test does not cost the pull requests what cc compiled.
+      - if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-1-1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Linux and Windows build all tests once. The jobs below unpack them and run
+  # a share each. A draft runs on Linux alone, which leaves the runners to the
+  # pull requests that are ready. Marking it ready runs the rest.
+  build:
+    name: build (ubuntu-latest)
+    if: &tests github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    steps: &build
+      - uses: actions/checkout@v4
+      # What main built last, so that a pull request builds what it changes. A
+      # push to main builds everything from nothing.
+      - name: Get what main built
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: target
+          key: target-${{ runner.os }}-newest
+          restore-keys: target-${{ runner.os }}-
+      - if: github.event_name == 'pull_request'
+        shell: bash
+        run: python3 scripts/ci-target.py load
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Build the tests
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/tests"
+          cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --zstd-level 1
+      - name: Split the tests
+        shell: bash
+        run: |
+          cargo nextest list --workspace --message-format json |
+            python3 scripts/ci-split.py ${{ runner.os == 'Windows' && 'windows' || 'linux' }} $PARTS "$RUNNER_TEMP/tests"
+          ls -l "$RUNNER_TEMP/tests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ runner.os }}
+          path: ${{ runner.temp }}/tests
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+      - if: github.event_name == 'push'
+        shell: bash
+        run: python3 scripts/ci-target.py save
+      - name: Keep what main built
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: target
+          key: target-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  build-windows:
+    name: build (windows-latest)
+    if: &full github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag'
+    runs-on: windows-latest
+    steps: *build
+
+  test:
+    name: test (ubuntu-latest, ${{ matrix.part }}, 6)
+    needs: build
+    strategy: &parts
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
+      CCACHE_MAXSIZE: &size 400M
+    steps:
+      - uses: actions/checkout@v4
+      # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
+      - &openblas
+        uses: actions/cache@v4
+        with:
+          path: ~/openblas
+          key: openblas-debs-1
+      - &install-openblas
+        name: Install OpenBLAS
+        run: scripts/ci-install-openblas.sh ~/openblas
+      # Ubuntu 24.04 lets no program make a network namespace otherwise. The
+      # test that trains without a network needs one.
+      - &unshare
+        name: Allow unshare
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Most of the test time is `cc` compiling the generated C. ccache keeps
+      # what it compiled from the same C with the same compiler and flags. With
+      # -march=native it is kept for a processor with the same features.
+      - &get-ccache
+        name: Get what cc compiled
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc2-${{ runner.os }}-${{ matrix.part }}-newest
+          restore-keys: cc2-${{ runner.os }}-${{ matrix.part }}-
+      - &ccache-tool
+        name: Install ccache
+        shell: bash
+        run: |
+          scripts/ci-install-ccache.sh
+          "$RUNNER_TEMP/ccache/ccache" --zero-stats
+      - &nextest
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # The test of `frugl serve` with OpenAI's Python client.
       - name: Install OpenAI's client
-        if: runner.os == 'Linux'
         run: |
           python3 -m venv "$RUNNER_TEMP/openai"
           "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1
           echo "FRUGL_PYTHON=$RUNNER_TEMP/openai/bin/python" >> "$GITHUB_ENV"
       # NVIDIA's compiler, which compiles CUDA kernels without a GPU.
       - name: Install NVRTC
-        if: runner.os == 'Linux'
         run: |
           python3 -m venv ~/.frugl-cuda
           ~/.frugl-cuda/bin/pip install --quiet nvidia-cuda-nvrtc-cu12==12.9.86
-      - if: matrix.part == 1
-        run: cargo fmt --check
-      # Clippy runs in part 6, whose tests are the shortest.
-      - if: matrix.part == 6 || matrix.parts == 1
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      # Fail instead of skipping the tests that need `cc`, or on macOS a
-      # Metal device, if the runner lacks them.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition hash:${{ matrix.part }}/${{ matrix.parts }}
+      - &get-tests
+        uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ runner.os }}
+          path: ${{ runner.temp }}/tests
+      # Fail instead of skipping the tests that need `cc` if the runner lacks
+      # it. The part's file names its tests, see scripts/ci-split.py.
+      - &run-tests
+        name: Run the tests
         shell: bash
         env:
           FRUGL_REQUIRE_TOOLS: 1
-      # nextest does not run doc tests.
-      - if: matrix.part == 5 || matrix.parts == 1
-        run: cargo test --workspace --doc
-      - run: ccache --show-stats
+          PART: ${{ matrix.part }}
+        run: |
+          cd "$RUNNER_TEMP/tests" && tests=$(pwd -W 2>/dev/null || pwd) && cd "$GITHUB_WORKSPACE"
+          cargo-nextest nextest run --profile ci --no-fail-fast --archive-file "$tests/tests.tar.zst" \
+            --extract-to . --extract-overwrite --workspace-remap . --tool-config-file "split:$tests/$PART.toml"
+      - &count
+        name: Count what cc compiled anew
+        id: cc
+        if: ${{ !cancelled() }}
         shell: bash
+        run: |
+          ccache --show-stats
+          echo "new=$(ccache --print-stats | awk '$1 == "cache_miss" { print $2 }')" >> "$GITHUB_OUTPUT"
+      # GitHub keeps 10 GB of caches. If every pull request kept its own, they
+      # would push out those of main, which all of them use.
+      - &keep-ccache
+        name: Keep what cc compiled
+        if: ${{ !cancelled() && (github.event_name == 'push' || steps.cc.outputs.new > 300) }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc2-${{ runner.os }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  test-windows:
+    name: test (windows-latest, ${{ matrix.part }}, 6)
+    needs: build-windows
+    strategy: *parts
+    runs-on: windows-latest
+    env:
+      MINGW: C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages
+      CCACHE_DIR: *ccache
+      CCACHE_MAXSIZE: *size
+    steps:
+      - uses: actions/checkout@v4
+      # The compiler that frugl's own message tells Windows users to install.
+      # A push to main installs the newest one and keeps it for the pull
+      # requests, without the files for other processors.
+      - name: Get the C compiler
+        id: mingw
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MINGW }}
+          key: llvm-mingw-newest
+          restore-keys: llvm-mingw-
+      - name: Install the C compiler
+        if: ${{ !steps.mingw.outputs.cache-matched-key }}
+        run: |
+          winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
+          Remove-Item -Recurse "$env:MINGW\*LLVM-MinGW*\*\*" -Include aarch64-*, arm64ec-*, armv7-*, i686-*
+      - name: Keep the C compiler
+        if: ${{ !steps.mingw.outputs.cache-matched-key && matrix.part == 1 }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.MINGW }}
+          key: llvm-mingw-${{ github.run_id }}
+      - run: (Resolve-Path "$env:MINGW\*LLVM-MinGW*\*\bin").Path >> $env:GITHUB_PATH
+      - *get-ccache
+      - *ccache-tool
+      - *nextest
+      - *get-tests
+      - *run-tests
+      - *count
+      - *keep-ccache
+
+  lint:
+    if: *tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # nextest does not run doc tests.
+      - run: cargo test --workspace --doc
+
+  lint-windows:
+    if: *full
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --doc
+
+  # One check to look for. The tests appear as checks only after their build,
+  # so a list of green checks alone does not say that they ran.
+  passed:
+    name: ${{ github.event.pull_request.draft && 'draft passed' || 'all tests passed' }}
+    needs: [build, build-windows, test, test-windows, lint, lint-windows, portable-gemm, export-torch]
+    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Look at the other jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event.pull_request.draft || false }}
+        run: |
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"
+          jq -e --argjson draft "$DRAFT" 'to_entries | all(.value.result == "success" or
+            ($draft and .value.result == "skipped" and (.key | endswith("-windows"))))' <<<"$NEEDS"
+      # A pull request is tested as merged with main. This says with which main.
+      - name: Name the main that was tested
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "::notice title=tested main::$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" -q '.parents[0].sha')"
 
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
   portable-gemm:
-    if: github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
+    if: *tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install OpenBLAS
-        run: scripts/ci-install-openblas.sh
+      - *openblas
+      - *install-openblas
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -182,7 +366,7 @@ jobs:
 
   # What `frugl export --torch` writes has to give frugl's numbers in PyTorch.
   export-torch:
-    if: github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
+    if: *tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

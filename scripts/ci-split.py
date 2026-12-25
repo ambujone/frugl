@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Splits the tests into parts that take about the same time.
+
+    cargo nextest list --message-format json | ci-split.py linux 6 DIR
+
+writes DIR/1.toml to DIR/6.toml. Each is a config of nextest that runs the
+tests of one part, the slowest first. The tests in .config/test-times.txt go to
+the part with the least to do. The others are quick and go by their name, so
+that a new test moves no other one and the parts keep what ccache has for them.
+
+    ci-split.py --times LOG...
+
+prints a new .config/test-times.txt from the logs of runs on GitHub.
+"""
+import collections
+import json
+import pathlib
+import re
+import sys
+import zlib
+
+TIMES = pathlib.Path(__file__).parent.parent / ".config/test-times.txt"
+SLOW = 4  # seconds
+
+
+def split(system, parts, out):
+    column = ["linux", "windows"].index(system)
+    times = {}
+    for line in TIMES.read_text().splitlines():
+        if line and not line.startswith("#"):
+            *seconds, binary, test = line.split()
+            times[binary, test] = int(seconds[column])
+    text = sys.stdin.read()
+    suites = json.loads(text[text.index("{"):])["rust-suites"]
+    tests = [
+        (binary, test)
+        for binary, suite in suites.items()
+        for test, about in suite["testcases"].items()
+        if not about["ignored"]
+    ]
+    part_of = {}
+    load = [0] * parts
+    for t in sorted((t for t in tests if times.get(t, 0) >= SLOW), key=lambda t: (-times[t], t)):
+        part_of[t] = load.index(min(load))
+        load[part_of[t]] += times[t]
+    for t in tests:
+        part_of.setdefault(t, zlib.crc32(" ".join(t).encode()) % parts)
+
+    def filter_of(chosen):
+        by_binary = collections.defaultdict(list)
+        for binary, test in chosen:
+            by_binary[binary].append(f"test(={test})")
+        return " + ".join(f"(binary_id(={b}) & ({' + '.join(t)}))" for b, t in by_binary.items())
+
+    out.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for part in range(parts):
+        mine = [t for t in tests if part_of[t] == part]
+        count += len(mine)
+        config = f"[profile.ci]\ndefault-filter = '{filter_of(mine)}'\n"
+        for least, most, priority in [(30, 10**9, 90), (15, 30, 60), (SLOW, 15, 30)]:
+            chosen = [t for t in mine if least <= times.get(t, 0) < most]
+            if chosen:
+                config += f"\n[[profile.ci.overrides]]\nfilter = '{filter_of(chosen)}'\npriority = {priority}\n"
+        (out / f"{part + 1}.toml").write_text(config)
+        print(f"part {part + 1}: {len(mine)} tests, the slow ones take {load[part]} s")
+    assert count == len(tests)
+    print(f"{count} tests in all")
+
+
+def median(times):
+    # Python's own module does not load next to scripts/numbers.py.
+    return round(sorted(times)[len(times) // 2])
+
+
+def measure(logs):
+    seen = {"ubuntu": collections.defaultdict(list), "windows": collections.defaultdict(list)}
+    for log in logs:
+        system = "ubuntu" if "ubuntu" in log else "windows"
+        for line in open(log, encoding="utf-8", errors="replace"):
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            m = re.search(r" PASS \[ *([\d.]+)s\] +(?:\( *\d+/\d+\) +)?(\S+) (\S+)$", line.rstrip())
+            if m:
+                seen[system][m[2], m[3]].append(float(m[1]))
+    print("# Seconds that the slow tests take on GitHub's Linux and Windows runners.")
+    print("# scripts/ci-split.py balances the jobs with it and says how to write it anew.")
+    rows = []
+    for t in set(seen["ubuntu"]) | set(seen["windows"]):
+        row = [median(seen[s].get(t, [0])) for s in seen]
+        if max(row) >= SLOW:
+            rows.append((t, row))
+    for (binary, test), (linux, windows) in sorted(rows):
+        print(f"{linux:3} {windows:3} {binary} {test}")
+
+
+if sys.argv[1] == "--times":
+    measure(sys.argv[2:])
+else:
+    split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]))
