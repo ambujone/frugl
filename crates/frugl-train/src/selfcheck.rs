@@ -323,11 +323,12 @@ impl Small<'_> {
         env
     }
 
-    /// The step with the options `o` that takes each gradient off its param,
-    /// so that a run of it gives the gradients that an optimizer reads.
+    /// A step that puts each gradient in the place of its param, so that a run
+    /// of it gives the gradients that an optimizer reads, to the last bit. One
+    /// that reads their signs needs that also of a gradient near 0.
     fn probe(&self, accumulate: u64) -> Check<Graph> {
-        const TAKE: &str = "param p: f32[] = zeros\ninput g: f32[]\n%p = param(p) : f32[]\n\
-            %g = input(g) : f32[]\n%q = sub(%p, %g) : f32[]\nupdate p = %q\n";
+        const TAKE: &str =
+            "param p: f32[] = zeros\ninput g: f32[]\n%g = input(g) : f32[]\nupdate p = %g\n";
         let take = frugl_ir::text::parse(TAKE).expect("the probe parses");
         let o = StepOptions {
             clip_grad_norm: None,
@@ -353,14 +354,20 @@ impl Small<'_> {
             let out = run(probe, &mut at, f)?;
             losses.push(out[loss(probe)?].data[0]);
         }
-        let taken = |(old, new): (&Option<Tensor<f64>>, &Option<Tensor<f64>>)| {
-            let (Some(old), Some(new)) = (old, new) else {
-                return Tensor::new([0], Vec::new());
-            };
-            let d = old.data.iter().zip(&new.data).map(|(a, b)| a - b);
-            Tensor::new(old.shape.clone(), d.collect())
-        };
-        let grads = env.params.iter().zip(&at.params).map(taken).collect();
+        // A param that no update writes still has its value.
+        for (i, p) in probe.params.iter().enumerate() {
+            let i = i as u32;
+            let split = (probe.params.iter())
+                .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == i));
+            let target = Persistent::Param(i);
+            if !split && !probe.updates.iter().any(|u| u.target == target) {
+                let none = Tensor::full(p.ty.shape.clone(), 0.0);
+                at.set(probe, &p.name, none).map_err(unchecked)?;
+            }
+        }
+        let empty = || Tensor::new([0], Vec::new());
+        let grads = at.params.into_iter().map(|p| p.unwrap_or_else(empty));
+        let grads = grads.collect();
         let loss = match probe.states.iter().any(|s| s.name == LOSS_SUM) {
             true => losses[losses.len() - 1],
             false => losses.iter().sum::<f64>() / losses.len() as f64,
@@ -480,15 +487,12 @@ impl Small<'_> {
                 .collect();
             let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
             let (b, loss_b) = self.probed(&probe, &start, &same)?;
+            // What rounding leaves of a gradient of 0 is another number here.
+            let least = 1e-8 * norm_of_all(&a);
             for (p, (a, b)) in a.iter().zip(&b).enumerate() {
                 let name = &self.fwd.params[p].name;
-                close(
-                    name,
-                    "the gradient over the batches",
-                    &b.data,
-                    &a.data,
-                    norm(a),
-                )?;
+                let what = "the gradient over the batches";
+                close(name, what, &b.data, &a.data, norm(a) + least)?;
             }
             close(
                 "loss",
@@ -518,13 +522,12 @@ impl Small<'_> {
         }
 
         let (first, _) = self.probed(&probe, &start, &self.feeds[..n])?;
-        let norm_of = |grads: &[Tensor<f64>]| {
-            let sum: f64 = grads.iter().map(|g| norm(g).powi(2)).sum();
-            sum.sqrt()
-        };
         // One limit that clips the first gradients and one that does not.
         let limits = match self.options.clip_grad_norm {
-            Some(_) => vec![Some(0.5 * norm_of(&first)), Some(2.0 * norm_of(&first))],
+            Some(_) => vec![
+                Some(0.5 * norm_of_all(&first)),
+                Some(2.0 * norm_of_all(&first)),
+            ],
             None => vec![None],
         };
         let (template, groups) = templates(self.opt);
@@ -539,7 +542,7 @@ impl Small<'_> {
             for feeds in self.feeds.chunks(n) {
                 let (mut grads, _) = self.probed(&probe, &env, feeds)?;
                 if let Some(c) = clip {
-                    let scale = (c / (norm_of(&grads) + 1e-6)).min(1.0);
+                    let scale = (c / (norm_of_all(&grads) + 1e-6)).min(1.0);
                     (grads.iter_mut().flat_map(|g| &mut g.data)).for_each(|g| *g *= scale);
                 }
                 let old = env.clone();
@@ -645,7 +648,6 @@ impl Small<'_> {
             eval_graph(template, &mut env).map_err(unchecked)?;
             let all = |t: &Tensor<f64>| t.data[r.clone()].to_vec();
             let made = env.params[0].as_ref().expect("a param");
-            // The gradient is a difference of params, so it is off by 1e-16.
             let size = norm(made).max(norm(&part(&p))) + 1e-6;
             close(name, "its update", &all(&q), &made.data, size)?;
             for (k, s) in states.iter().enumerate() {
@@ -916,6 +918,11 @@ impl Slope<'_> {
 
 fn norm(t: &Tensor<f64>) -> f64 {
     t.data.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+/// The norm of all of `grads` together.
+fn norm_of_all(grads: &[Tensor<f64>]) -> f64 {
+    grads.iter().map(|g| norm(g).powi(2)).sum::<f64>().sqrt()
 }
 
 /// Fails unless each of `got` is within [`CLOSE`] of `size` of `expect`, if
