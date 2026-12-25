@@ -349,7 +349,7 @@
   "how": "The command of the README on the C backend.",
   "values": {"train": "48 seconds", "compile": "14 seconds"},
   "pages": {
-    "README.md": ["After {train} seconds of training on a MacBook Air", "Compiling took another {compile} seconds"],
+    "README.md": ["After {train} seconds of training on a MacBook Air", "talk like a pirate](#try-it-in-5-minutes) in {train} seconds", "Compiling took another {compile} seconds"],
     "docs/guide.md": ["the 100 steps took {train} seconds plus {compile} seconds of compiling"],
     "docs/index.html": ["on your laptop in {train} seconds", "talk like a pirate in {train} seconds"]
   }
