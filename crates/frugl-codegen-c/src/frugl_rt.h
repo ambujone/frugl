@@ -2004,7 +2004,14 @@ static inline void frugl_bf16_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, 
     for (t = lo; t < hi; t++) {
         ptrdiff_t j0 = t * cols, nb = g->n - j0 < cols ? g->n - j0 : cols, jj, l;
         /* op(B) columns j0.. as stored: rows of B with tb, else columns. */
-        if (g->tb) {
+        if (g->tb && g->bh) {
+            /* The type is known before the loop, which compilers then
+             * vectorize. */
+            const uint16_t *b = g->bh + j0 * g->ldb;
+            for (jj = 0; jj < nb; jj++)
+                for (l = 0; l < g->k; l++)
+                    w[jj * g->k + l] = frugl_bf16_load(b[jj * g->ldb + l]);
+        } else if (g->tb) {
             for (jj = 0; jj < nb; jj++)
                 for (l = 0; l < g->k; l++)
                     w[jj * g->k + l] = frugl_gemm_b(g, (j0 + jj) * g->ldb + l);
