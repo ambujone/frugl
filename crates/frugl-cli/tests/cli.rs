@@ -8702,6 +8702,107 @@ fn a_download_goes_on_from_the_same_commit() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// After `kill` the curl of a download goes on for a while. The same command
+/// waits for it, since two of them would write into one file.
+#[cfg(unix)]
+#[test]
+fn a_killed_download_goes_on() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-orphan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    let config = config.to_string() + &" ".repeat(100_000);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, half) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let body = config.clone();
+    std::thread::spawn(move || {
+        let mut wait = Some(wait);
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            let head: Vec<String> = (lines.map(|l| l.unwrap()))
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let list = format!(
+                r#"{{"sha": "c0ffee", "siblings": [{{"rfilename": "config.json", "size": {}}}]}}"#,
+                body.len()
+            );
+            let from = head.iter().find_map(|l| l.strip_prefix("Range: bytes="));
+            let from = from.map_or(0, |r| r.trim_end_matches('-').parse().unwrap());
+            let (status, bytes) = match first.contains(" /api/") {
+                true => ("200 OK".to_string(), &list[..]),
+                false if from == 0 => ("200 OK".into(), &body[..]),
+                false => (
+                    format!(
+                        "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
+                        body.len() - 1,
+                        body.len()
+                    ),
+                    &body[from..],
+                ),
+            };
+            let (a, b) = bytes.split_at(bytes.len() / 2);
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}", bytes.len());
+            let _ = write!(stream, "{head}\r\nConnection: close\r\n\r\n{a}");
+            // The first download waits in the middle.
+            if !first.contains(" /api/")
+                && let Some(wait) = wait.take()
+            {
+                let (sent, b) = (sent.clone(), b.to_string());
+                std::thread::spawn(move || {
+                    sent.send(()).unwrap();
+                    let _ = wait.recv();
+                    let _ = stream.write_all(b.as_bytes());
+                });
+                continue;
+            }
+            let _ = stream.write_all(b.as_bytes());
+        }
+    });
+    let start = || {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["new", "owner/tiny", "-o", "tiny.frugl"])
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("HF_ENDPOINT", &url)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut first = start();
+    half.recv().unwrap();
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let mut second = start();
+    let mut err = BufReader::new(second.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    drop(go);
+    err.read_to_string(&mut line).unwrap();
+    assert!(second.wait().unwrap().success(), "{line}");
+    assert!(
+        line.starts_with("Another frugl is downloading owner/tiny. Waiting"),
+        "{line}"
+    );
+    let kept = dir.join("cache/frugl/hf/owner/tiny/config.json");
+    assert!(std::fs::read_to_string(kept).unwrap() == config);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl chat` given a Hugging Face id downloads the model to the cache
 /// and uses it from there. A download that stops resumes where it
 /// stopped, a directory named like the id comes first, and a gated or

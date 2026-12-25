@@ -22,6 +22,31 @@ pub fn lock(file: &File) {
     crate::windows::lock(file, false, true);
 }
 
+/// Lets the program that `command` starts have the lock on `file` too, so that
+/// it holds until both have ended. Windows frees it with this process.
+pub fn share(file: &File, command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_SETFD: i32 = 2;
+        let fd = file.as_raw_fd();
+        // SAFETY: `fcntl` may be called between fork and exec. The child has
+        // the files of this process, and `file` is open while it starts.
+        unsafe {
+            command.pre_exec(move || match fcntl(fd, F_SETFD, 0) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+    }
+    #[cfg(windows)]
+    let _ = (file, command);
+}
+
 #[cfg(unix)]
 const LOCK_SH: i32 = 1;
 #[cfg(unix)]
@@ -41,4 +66,33 @@ fn flock(file: &File, op: i32) -> Option<bool> {
     }
     let e = std::io::Error::last_os_error();
     (e.kind() == std::io::ErrorKind::WouldBlock).then_some(false)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// As a curl that goes on after something killed its frugl.
+    #[test]
+    fn a_shared_lock_holds_until_the_child_ends() {
+        let path = std::env::temp_dir().join(format!("frugl-share-{}", std::process::id()));
+        let open = || File::create(&path).unwrap();
+        for shared in [false, true] {
+            let lock = open();
+            assert_eq!(try_lock(&lock, false), Some(true));
+            let mut c = Command::new("cat");
+            c.stdin(Stdio::piped());
+            if shared {
+                share(&lock, &mut c);
+            }
+            let mut child = c.spawn().unwrap();
+            drop(lock);
+            assert_eq!(try_lock(&open(), false), Some(!shared));
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            assert_eq!(try_lock(&open(), false), Some(true));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 }
