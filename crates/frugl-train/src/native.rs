@@ -722,6 +722,10 @@ const TOKENS: &[&str] = &[
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
         PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS => Widen::F16,
+        // The next tokens of more than 8 rows unpack every weight, which
+        // writes half as much memory in f16, and round as the prefill does.
+        // Fewer rows read the weights as stored.
+        n if n == NEXT_ROWS || LIVE_ROWS.contains(&n) => Widen::F16,
         // The update multiplies as the step it is part of does.
         n if ![STEP, STEP_ON_SECOND, UPDATE].contains(&n) && !CUTS.contains(&n) => Widen::F32,
         _ if f16_matmuls => Widen::F16From(F16_PRODUCTS),
