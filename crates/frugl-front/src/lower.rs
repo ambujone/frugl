@@ -2383,7 +2383,11 @@ impl<'a> Lowerer<'a> {
         };
         let ty = self.ty(t).clone();
         if ty.dtype != dtype {
-            return Err(mismatch(format!("must be {dtype}, got {ty}")));
+            let cast = match (ty.dtype, dtype.is_float()) {
+                (DType::Bool, true) => format!(", write `as {dtype}` after it"),
+                _ => String::new(),
+            };
+            return Err(mismatch(format!("must be {dtype}, got {ty}{cast}")));
         }
         let (pack, fixed) = match dims.first() {
             Some(Dim::Pack(n)) => (Some(n), &dims[1..]),

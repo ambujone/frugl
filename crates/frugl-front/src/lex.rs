@@ -148,7 +148,10 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
         let end = *i + word.len();
         return Err(Diagnostic::new(
             Span::new(start, end),
-            format!("invalid number `{}`", &src[start..end]),
+            match word {
+                "f" => format!("invalid number `{0}f`, write `{0}`", &src[start..*i]),
+                _ => format!("invalid number `{}`", &src[start..end]),
+            },
         ));
     }
     let text = &src[start..*i];
