@@ -5522,6 +5522,10 @@ Granite 3.3 that has no system message gets that of the template. It says that
 today is April 16, 2025, the day of the model's release, so that the tokens stay
 the same from day to day. Give your own system message to say another date.
 
+A LoRA of a Granite starts at a learning rate of 2e-4 and not at 1e-3. In a test
+with granite-4.2-3b on a T4 the loss fell from 9.1 to 2.4 at 1e-3 and then jumped
+to 24. At 2e-4 it fell to 0.05.
+
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against transformers: logits within 4.8e-6, the same greedy
 tokens and gradients within 3.9e-7 of their norm, also for LoRA. With their own
