@@ -31,8 +31,8 @@ async function main(models) {
   const median = (list) => list.toSorted((a, b) => a - b)[list.length >> 1];
   // Lets the page draw before the processor is busy.
   const draw = () => new Promise((ok) => setTimeout(ok, 30));
-  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
-  const chip = adapter?.info;
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
+  const chip = adapter?.info ?? {};
   say(adapter ? `WebGPU: ${[chip.vendor, chip.architecture, chip.description].filter(Boolean).join(" ")}` : "WebGPU: none here");
   for (const { name, code } of models) {
     const row = $("rows").insertRow(), cells = [name, "", "", "", ""].map((t) => {

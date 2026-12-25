@@ -11,7 +11,8 @@ fn at(k: u32) -> i32 { return i32(at_[k / 4u][k % 4u]); }
 
 // A result that is infinite or no number comes from the bits of the argument,
 // since a browser may refuse one that it can compute ahead. A comparison with
-// NaN may be anything, so the bits tell that too.
+// NaN may be anything, so the bits tell that too. This is best effort: WGSL
+// lets a browser assume that neither NaN nor an infinity occurs.
 fn frugl_nan(x: f32) -> bool { return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u; }
 
 fn frugl_exp(x: f32) -> f32 {
