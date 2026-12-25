@@ -1044,7 +1044,7 @@ impl Trainer {
             }
             if v.len() > classes {
                 return Err(format!(
-                    "the data has {0} distinct characters, but the model has room for {classes}, make that number at least {0}",
+                    "the data has {0} distinct characters, but the last axis of the logits has room for {classes}, make it at least {0}",
                     v.len()
                 ));
             }
