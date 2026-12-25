@@ -1304,6 +1304,9 @@ fn train_with(
     // Whether the last loss was finite, so that the step whose loss breaks
     // is printed.
     let finite = Cell::new(true);
+    // The first step and when it ended, until the time left was printed.
+    let first = Cell::new(None);
+    let untold = Cell::new(true);
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
         status::step(l.step, l.loss);
@@ -1348,6 +1351,14 @@ fn train_with(
         if let Some(text) = &l.sample {
             for line in format!("{}{text}", s.prompt).lines() {
                 say!("{}", format!("      | {line}").trim_end());
+            }
+        }
+        if l.step > 0 && untold.get() {
+            let (from, start) = first.get().unwrap_or((l.step, Instant::now()));
+            first.set(Some((from, start)));
+            if let Some(line) = time_left(l.step - from, last - l.step, start.elapsed()) {
+                untold.set(false);
+                interrupt::tell(&line);
             }
         }
     };
@@ -2147,6 +2158,17 @@ fn clause_place(path: &str, src: &str, is: impl Fn(&frugl_front::ClauseKind) -> 
     })
 }
 
+/// How long the `left` steps take if `done` steps took `time`. `None` as long
+/// as that is a guess and for a run that is over soon.
+fn time_left(done: u64, left: u64, time: Duration) -> Option<String> {
+    let seconds = time.as_secs_f64();
+    let rest = seconds / done.max(1) as f64 * left as f64;
+    (done > 0 && seconds >= 5.0 && rest >= 20.0).then(|| {
+        let s = if left == 1 { "" } else { "s" };
+        format!("{left} more step{s}, about {}", status::in_words(rest))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2501,5 +2523,16 @@ train m {
         );
         assert_eq!(option(&[chat("Be brief."), chat("Rhyme.")]), "");
         assert_eq!(option(&[chat("a")[1..].to_vec()]), "");
+    }
+
+    /// The time left comes once a few steps show it and not for a short run.
+    #[test]
+    fn a_long_run_says_how_long_it_takes() {
+        let left = |done, left, s| time_left(done, left, Duration::from_secs(s));
+        assert_eq!(left(0, 225, 9), None);
+        assert_eq!(left(8, 217, 4), None);
+        assert_eq!(left(8, 20, 5), None);
+        let line = "215 more steps, about 1 min 48 s";
+        assert_eq!(left(10, 215, 5).as_deref(), Some(line));
     }
 }
