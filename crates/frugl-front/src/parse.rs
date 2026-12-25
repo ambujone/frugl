@@ -523,6 +523,26 @@ impl Parser {
         Ok(id)
     }
 
+    /// `every 50 on val batches 4` after `eval`.
+    fn eval(&mut self) -> Result<ClauseKind, Diagnostic> {
+        self.expect_kw("every")?;
+        let every = self.expr()?;
+        self.expect_kw("on")?;
+        let on = self.ident()?;
+        self.expect_kw("batches")?;
+        let batches = self.expr()?;
+        Ok(ClauseKind::Eval { every, on, batches })
+    }
+
+    /// The error `d` of an `eval` clause whose words begin at the token
+    /// `start`, with the whole clause to write.
+    fn eval_clause(&self, start: usize, mut d: Diagnostic) -> Diagnostic {
+        let words = (self.toks[start..].iter())
+            .take_while(|t| !matches!(t.tok, Tok::Punct(";" | "}") | Tok::Eof));
+        d.message += &format!(", write `{}`", eval_words(words.collect()));
+        d
+    }
+
     /// `with wd = 0, b2 = 0.95 for ln*, *_b` after the arguments of an
     /// `optimizer` clause.
     ///
@@ -911,13 +931,8 @@ impl Parser {
             "accumulate" => ClauseKind::Accumulate(self.expr()?),
             "steps" => ClauseKind::Steps(self.expr()?),
             "eval" => {
-                self.expect_kw("every")?;
-                let every = self.expr()?;
-                self.expect_kw("on")?;
-                let on = self.ident()?;
-                self.expect_kw("batches")?;
-                let batches = self.expr()?;
-                ClauseKind::Eval { every, on, batches }
+                let start = self.pos;
+                self.eval().map_err(|d| self.eval_clause(start, d))?
             }
             "budget" => {
                 if self.eat_kw("none") {
@@ -1810,6 +1825,41 @@ impl Parser {
         self.bump();
         Ok(Expr { kind, span })
     }
+}
+
+/// The `eval` clause that people mean by the `words` after `eval`.
+fn eval_words(words: Vec<&Token>) -> String {
+    let number = |after: &str| {
+        let at = (words.iter()).position(|t| matches!(&t.tok, Tok::Ident(w) if w == after))?;
+        match words.get(at + 1)?.tok {
+            Tok::Int(v) => Some(v),
+            _ => None,
+        }
+    };
+    let first = match words.first().map(|t| &t.tok) {
+        Some(Tok::Int(v)) => Some(*v),
+        _ => None,
+    };
+    // `eval val every 50` and `eval every 50 on val` name the data. A name
+    // before a bracket is a function.
+    let name = words.iter().enumerate().find_map(|(i, t)| match &t.tok {
+        Tok::Ident(w)
+            if !matches!(
+                w.as_str(),
+                "every" | "on" | "batches" | "batch" | "steps" | "for"
+            ) =>
+        {
+            Some((i, w.as_str()))
+        }
+        _ => None,
+    });
+    let on = match name {
+        Some((i, w)) if !matches!(words.get(i + 1).map(|t| &t.tok), Some(Tok::Punct(_))) => w,
+        _ => "val",
+    };
+    let every = number("every").or(first).unwrap_or(100);
+    let batches = number("batches").unwrap_or(4);
+    format!("eval every {every} on {on} batches {batches};")
 }
 
 /// The error for `word`, which starts no clause of a `train` block.
