@@ -13,21 +13,28 @@ what you can rely on:
   wrong shape or type is an error with its line and column before anything
   runs. frugl cannot tell whether your model or loss makes sense.
 - **What frugl made of your program.** Before the first step `frugl train`
-  makes a small copy of your program with the same structure, compiles it the
-  same way and compares:
+  makes a small copy of your program, with the same structure and smaller sizes,
+  and compares:
   - the gradient of each param with differences of the loss, in 64 bits,
   - the sums over batches, the clipping and each update with your optimizer run
     on single numbers,
   - the planned step, with what it recomputes, stores in fewer bits or cuts in
     pieces, with the step before the plan,
-  - the compiled C with the interpreter, bit for bit.
+  - its C code, compiled at `-O0` with frugl's own matrix multiply, with the
+    interpreter, bit for bit. Without a C compiler frugl's own kernels take the
+    place of the C code.
 
-  A difference stops the run and names the param. The line `checked on a small
-  copy of the program` says how many gradients were compared. Try it with
-  `frugl train examples/tiny/tiny.frugl`. The check covers all that
-  happens to the program after the front end has read it. The plan of a Metal
-  step is compared as C on the CPU. The comparison with the compiled C runs on
-  Linux and macOS for `--backend c` and `--backend metal`.
+  Try it with `frugl train examples/tiny/tiny.frugl`. The line `checked on a
+  small copy of the program` says how many of the gradients were compared and
+  what ran. A difference stops the run, names the param and says how to go on.
+  If frugl cannot check a program within a few seconds a note says why and the
+  run starts. `--no-check` trains without the check.
+
+  We planted 40 faults in the compiler and the check found 32 of them. It found
+  29 before we closed three gaps. It does not run the Metal and CUDA kernels,
+  the matrix library, what two GPUs send each other or anything that only a
+  large size does. It takes the program as the front end read it, so it cannot
+  see a mistake there. On Windows and for CUDA it compares no compiled code.
 - **The memory plan.** A separate check goes over every plan that reuses
   memory. Two values that are needed at the same time may not share memory. The
   check reads the plan and not the generated code.
