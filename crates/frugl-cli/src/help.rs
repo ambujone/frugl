@@ -344,6 +344,9 @@ options for train:
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
                                a byte count like 594304 or none)
                                instead of the train block's budget
+                               With --backend cuda and no budget in either
+                               place, a step that takes more than is free on
+                               the GPU gets one, which the run prints
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
                                Without it, training starts from the params
