@@ -3335,14 +3335,18 @@ pub mod compilers {
 #[cfg(all(test, unix))]
 mod compilers_end {
     use super::compilers;
+    use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
     unsafe extern "C" {
         fn _exit(code: i32) -> !;
+        fn dup2(from: i32, to: i32) -> i32;
         fn signal(sig: i32, handler: usize) -> usize;
     }
     const SIGINT: i32 = 2;
+    /// Where the compilers have the pipe that the test below reads.
+    const PIPE: i32 = 9;
 
     extern "C" fn pressed(sig: i32) {
         if compilers::end(Some(sig)) {
@@ -3352,20 +3356,24 @@ mod compilers_end {
     }
 
     /// Starts compilers on 8 threads one after another, until the test below
-    /// sends Ctrl-C. One in four stays and adds its number to the file.
+    /// sends Ctrl-C. One in four stays and says so.
     #[test]
     fn starts_compilers() {
-        let Ok(file) = std::env::var("FRUGL_TEST_COMPILERS") else {
+        if std::env::var_os("FRUGL_TEST_COMPILERS").is_none() {
             return;
-        };
+        }
         compilers::own();
         let handler: extern "C" fn(i32) = pressed;
-        // SAFETY: `signal` is the C library's and the handler has its type.
-        unsafe { signal(SIGINT, handler as usize) };
+        // SAFETY: both are the C library's and the handler has its type.
+        unsafe {
+            // Every process started from here on has the pipe open.
+            assert_eq!(dup2(2, PIPE), PIPE);
+            signal(SIGINT, handler as usize);
+        }
         let start = || {
             for i in (0..4).cycle() {
                 let text = match i {
-                    3 => format!("echo $$ >> '{file}'; exec sleep 600"),
+                    3 => format!("echo stays >&{PIPE}; sleep 60; echo late >&{PIPE}"),
                     _ => "exit".into(),
                 };
                 let _ = compilers::output(Command::new("sh").args(["-c", &text]));
@@ -3382,50 +3390,29 @@ mod compilers_end {
     /// Ctrl-C ends each compiler, also one that a thread is starting.
     #[test]
     fn no_compiler_outlives_ctrl_c() {
-        let dir = frugl_codegen_c::new_temp_dir("compilers").unwrap();
-        let mut left = Vec::new();
         for round in 0..25u64 {
-            let file = dir.join(round.to_string());
             let mut run = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "native::compilers_end::starts_compilers"])
                 // The thread that gets the signal starts compilers too.
                 .arg("--test-threads=1")
-                .env("FRUGL_TEST_COMPILERS", &file)
+                .env("FRUGL_TEST_COMPILERS", "1")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            while !std::fs::read(&file).is_ok_and(|t| !t.is_empty()) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let mut said = BufReader::new(run.stderr.take().unwrap()).lines();
+            assert_eq!(said.next().unwrap().unwrap(), "stays");
+            // A different moment in each round.
             std::thread::sleep(Duration::from_micros(round * 197 % 5000));
             let pid = run.id().to_string();
             let sent = Command::new("kill").args(["-INT", &pid]).status();
             assert!(sent.unwrap().success());
             assert!(run.wait().unwrap().success());
-            // One that is left has the time to add its number, and one that
-            // was killed to end.
-            std::thread::sleep(Duration::from_millis(50));
-            for pid in std::fs::read_to_string(&file).unwrap().lines() {
-                let runs = || {
-                    let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output();
-                    let stat = String::from_utf8(ps.unwrap().stdout).unwrap();
-                    !stat.is_empty() && !stat.starts_with('Z')
-                };
-                if (0..20).all(|_| {
-                    let runs = runs();
-                    if runs {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    runs
-                }) {
-                    let _ = Command::new("kill").args(["-KILL", pid]).status();
-                    left.push(round);
-                }
-            }
+            // The pipe closes when the last compiler ends. One that was left
+            // says so after a minute.
+            let late = said.any(|l| l.unwrap() == "late");
+            assert!(!late, "a compiler was left in round {round}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(left.is_empty(), "left in rounds {left:?}");
     }
 }
 
