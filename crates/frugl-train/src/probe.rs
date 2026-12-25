@@ -400,14 +400,14 @@ fn holds_tests(p: &Prompt) -> bool {
     })
 }
 
-/// The choice that `x` counts from 0 in the first list of texts in the line
-/// of `p`, with its letter.
+/// The members of a prompt's line that list the choices.
+const CHOICES: [&str; 4] = ["choices", "options", "candidates", "endings"];
+
+/// The choice that `x` counts from 0 in the line of `p`, with its letter.
 fn choice(p: &Prompt, x: &str) -> Option<(String, String)> {
-    let Ok(Json::Obj(line)) = Json::parse(p.task.as_bytes()) else {
-        return None;
-    };
-    let texts = line.into_iter().find_map(|(_, v)| match v {
-        Json::Arr(a) if a.iter().all(|t| matches!(t, Json::Str(_))) => Some(a),
+    let line = Json::parse(p.task.as_bytes()).ok()?;
+    let texts = CHOICES.iter().find_map(|k| match line.get(k)? {
+        Json::Arr(a) => Some(a),
         _ => None,
     })?;
     let at: u8 = x.parse().ok().filter(|i| *i < 26)?;
@@ -690,7 +690,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 35);
+        assert_eq!(cases.len(), 36);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
