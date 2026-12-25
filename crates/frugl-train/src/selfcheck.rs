@@ -23,7 +23,7 @@ use frugl_autodiff::{
 };
 use frugl_front::Step;
 use frugl_interp::{Env, Float, Rng, Tensor, eval_graph, eval_nodes, persistents, round_values};
-use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, TensorType, dropout};
+use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout};
 use frugl_plan::{Fit, FitError, fit_like};
 use std::fmt;
 
@@ -141,7 +141,7 @@ pub fn check_step(
         opt,
         options: &options,
         feeds: feeds(fwd, opt, STEPS, options.accumulate),
-        roots: roots(&step),
+        roots: roots(&step)?,
     };
     let (exact, bits) = std::thread::scope(|s| {
         let exact = s.spawn(|| {
@@ -177,7 +177,7 @@ struct Small<'a> {
 
 /// Values near those that each param of `g` starts from, but for no value at
 /// 0 or 1, where a gradient may have a kink and a wrong factor may not show.
-fn roots(g: &Graph) -> Vec<Option<Tensor<f64>>> {
+fn roots(g: &Graph) -> Check<Vec<Option<Tensor<f64>>>> {
     let mut rng = Rng::new(1);
     let value = |p: &frugl_ir::ParamInfo| match &p.source {
         ParamSource::Init(init) => {
@@ -188,12 +188,45 @@ fn roots(g: &Graph) -> Vec<Option<Tensor<f64>>> {
                 t.data.iter_mut().for_each(|x| *x += 0.1 * rng.normal());
             }
             // As the step stores them, in f64 as in f32.
-            let f32s = t.data.iter().map(|&x| x as f32 as f64).collect();
-            Some(Tensor::new(t.shape, round_values(p.ty.dtype, f32s)))
+            let f32s: Vec<f64> = t.data.iter().map(|&x| x as f32 as f64).collect();
+            let stored = round_values(p.ty.dtype, f32s.clone());
+            nearest(&p.name, p.ty.dtype, &f32s, &stored)?;
+            Ok(Some(Tensor::new(t.shape, stored)))
         }
-        ParamSource::Slice { .. } => None,
+        ParamSource::Slice { .. } => Ok(None),
     };
     g.params.iter().map(value).collect()
+}
+
+/// Fails unless each of `stored` is a nearest value to that of `given` which
+/// `dtype` can hold.
+fn nearest(name: &str, dtype: DType, given: &[f64], stored: &[f64]) -> Check<()> {
+    let size = if dtype.is_quantized() { QBLOCK } else { 1 };
+    for (given, stored) in given.chunks(size).zip(stored.chunks(size)) {
+        // The value of the largest size sets the scale of a block.
+        let top = given
+            .iter()
+            .fold(0.0f64, |m, &x| if x.abs() > m.abs() { x } else { m });
+        for (&x, &y) in given.iter().zip(stored) {
+            let far = match dtype {
+                DType::BF16 => x.abs() / 256.0,
+                DType::F16 => x.abs() / 2048.0 + 3e-8,
+                DType::Q8 => top.abs() / 254.0,
+                // The codes go from -8 to 7, so one end is a whole code off.
+                DType::Q4 if x * top < 0.0 => top.abs() / 8.0,
+                DType::Q4 => top.abs() / 16.0,
+                _ => 0.0,
+            };
+            // The scale is rounded too.
+            if (x - y).abs() > 1.02 * far {
+                return Err(Wrong::Update {
+                    param: name.into(),
+                    what: format!("`{name}` holds {y:?} in {dtype} for {x:?}"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Random batches that `g` can read.
@@ -439,35 +472,40 @@ impl Small<'_> {
             }
         }
 
-        // The limit of the program may never clip the first gradients.
         let (first, _) = self.probed(&probe, &start, &self.feeds[..n])?;
         let norm_of = |grads: &[Tensor<f64>]| {
             let sum: f64 = grads.iter().map(|g| norm(g).powi(2)).sum();
             sum.sqrt()
         };
-        let clip = (self.options.clip_grad_norm).map(|c| c.min(0.5 * norm_of(&first)));
-        let o = StepOptions {
-            clip_grad_norm: clip,
-            ..self.options.clone()
+        // One limit that clips the first gradients and one that does not.
+        let limits = match self.options.clip_grad_norm {
+            Some(_) => vec![Some(0.5 * norm_of(&first)), Some(2.0 * norm_of(&first))],
+            None => vec![None],
         };
         let (template, groups) = templates(self.opt);
-        let step = build_template_step_with(self.fwd, "loss", template, &groups, &o);
-        let step = widened(&step.map_err(unchecked)?.graph);
-        let mut env = self.env::<f64>(&step);
-        for feeds in self.feeds.chunks(n) {
-            let (mut grads, _) = self.probed(&probe, &env, feeds)?;
-            if let Some(c) = clip {
-                let scale = (c / (norm_of(&grads) + 1e-6)).min(1.0);
-                (grads.iter_mut().flat_map(|g| &mut g.data)).for_each(|g| *g *= scale);
-            }
-            let old = env.clone();
-            for f in feeds {
-                run(&step, &mut env, f)?;
-            }
-            let mut at = Env::<f64>::new(&step, 0);
-            at.params = grads.into_iter().map(Some).collect();
-            for (i, p) in step.params.iter().enumerate() {
-                self.update(&step, i as u32, &p.name, [&old, &at, &env], &feeds[0])?;
+        for clip in limits {
+            let o = StepOptions {
+                clip_grad_norm: clip,
+                ..self.options.clone()
+            };
+            let step = build_template_step_with(self.fwd, "loss", template, &groups, &o);
+            let step = widened(&step.map_err(unchecked)?.graph);
+            let mut env = self.env::<f64>(&step);
+            for feeds in self.feeds.chunks(n) {
+                let (mut grads, _) = self.probed(&probe, &env, feeds)?;
+                if let Some(c) = clip {
+                    let scale = (c / (norm_of(&grads) + 1e-6)).min(1.0);
+                    (grads.iter_mut().flat_map(|g| &mut g.data)).for_each(|g| *g *= scale);
+                }
+                let old = env.clone();
+                for f in feeds {
+                    run(&step, &mut env, f)?;
+                }
+                let mut at = Env::<f64>::new(&step, 0);
+                at.params = grads.into_iter().map(Some).collect();
+                for (i, p) in step.params.iter().enumerate() {
+                    self.update(&step, i as u32, &p.name, [&old, &at, &env], &feeds[0])?;
+                }
             }
         }
         Ok(())
@@ -590,8 +628,10 @@ impl Small<'_> {
         let fit = plan(step).map_err(unchecked)?;
         let run_c = || {
             // The kernels of a Metal plan give the same bits as C. Those of a
-            // CUDA plan add in the order that is best for cuBLAS.
-            let Some(opts) = native.filter(|_| !fit.target.cuda()) else {
+            // CUDA plan add in the order that is best for cuBLAS. On Windows
+            // `expf` of Rust and of the C compiler may differ.
+            let exact = !fit.target.cuda() && !cfg!(windows);
+            let Some(opts) = native.filter(|_| exact) else {
                 return Ok(None);
             };
             let start = persistent_values(&fit.graph, &self.env::<f32>(&fit.graph));
@@ -688,6 +728,12 @@ impl Small<'_> {
         let (wide, whole);
         let (got, expect) = match fit.lowered {
             Some(_) => {
+                // Only the backward pass reads the values in fewer bits.
+                let (mut a, mut b) = (self.env(&fit.graph), self.env(step));
+                let feed = &self.feeds[0];
+                let (x, y): (Vec<Tensor<f32>>, Vec<_>) =
+                    (run(&fit.graph, &mut a, feed)?, run(step, &mut b, feed)?);
+                self.same("loss", &x[loss(&fit.graph)?].data, &y[loss(step)?].data)?;
                 (wide, whole) = (widened(&fit.graph), widened(step));
                 (&wide, &whole)
             }
