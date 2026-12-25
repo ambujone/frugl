@@ -517,7 +517,7 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         };
         let late = || w.until.get().is_some_and(|t| Instant::now() > t);
-        if w.fuel.get().is_multiple_of(256) && late() {
+        if late() {
             w.fuel.set(0);
         }
         match w.fuel.get() {
