@@ -287,6 +287,7 @@ impl Trainer {
             kv: None,
             text: None,
             rows: None,
+            live: Vec::new(),
             step_arena_bytes,
             arena_bytes: first.2,
             host_bytes: 0,

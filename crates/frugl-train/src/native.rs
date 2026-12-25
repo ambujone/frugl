@@ -462,6 +462,9 @@ pub struct Compiled {
     /// The graphs and the prefill and step models of [`Kv::rows`], if
     /// [`Trainer::build_with_rows`] built them.
     rows: Option<(Kv, [KernelProgram; 2])>,
+    /// The step models for fewer rows on the first of the same caches, each
+    /// with its rows, the fewest first.
+    live: Vec<(usize, KernelProgram)>,
     /// Bytes of the step's arena: a header, the params and optimizer state,
     /// and the planned transient memory.
     pub step_arena_bytes: usize,
@@ -622,6 +625,17 @@ impl RunPlan {
 /// A scheduled model and its memory plan.
 type Planned = (KernelProgram, frugl_plan::Plan);
 
+/// Where the memory that `l` lays out ends.
+fn rows_end(l: &Layout) -> u64 {
+    l.persistent_bytes.next_multiple_of(ALIGN) + l.transient_bytes
+}
+
+/// The numbers of rows below `rows` that get a step model of their own.
+fn narrower(rows: usize) -> Vec<usize> {
+    let part = rows.div_ceil(LIVE_ROWS.len() + 1);
+    (1..).map(|k| k * part).take_while(|&n| n < rows).collect()
+}
+
 /// The models that run in the arena of a training step on its params.
 struct Models {
     fwd: Planned,
@@ -661,6 +675,17 @@ const SHORT: &str = "frugl_train_short";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
 const SHORT_ROWS: &str = "frugl_train_short_rows";
+/// The step models of [`Kv::rows`] for fewer rows than are drawn at once,
+/// for when that many replies have ended (see [`narrower`]).
+const LIVE_ROWS: [&str; 7] = [
+    "frugl_train_live1",
+    "frugl_train_live2",
+    "frugl_train_live3",
+    "frugl_train_live4",
+    "frugl_train_live5",
+    "frugl_train_live6",
+    "frugl_train_live7",
+];
 const ONCE: &str = "frugl_train_once";
 /// The update of a step that trains on several devices, which reads the
 /// sums of the gradients of all batches (see
@@ -854,6 +879,15 @@ impl Trainer {
             rows,
             !self.no_text,
         )?;
+        // They fit in the memory that the run takes without them.
+        let mut live = match &rows {
+            Some((kv, [_, wide])) => {
+                let room = rows_end(&step_plan.layout).max(rows_end(&wide.1.layout));
+                let rows = kv.step.inputs[0].ty.shape[0];
+                self.live_programs(wide, rows, room, device.target())?
+            }
+            None => Vec::new(),
+        };
         // Weights that wait in host memory lie after what any model has on
         // the GPU, at one place for all.
         let mut step_end = 0;
@@ -862,6 +896,7 @@ impl Trainer {
             all.extend((short.iter_mut().chain(&mut update)).map(|(p, plan)| (&*p, plan)));
             all.extend(kv.iter_mut().flatten().map(|(p, plan)| (&*p, plan)));
             all.extend((rows.iter_mut()).flat_map(|r| r.1.iter_mut().map(|(p, l)| (&*p, l))));
+            all.extend(live.iter_mut().map(|(_, (p, l))| (&*p, l)));
             let ends = all.iter().map(|(p, plan)| {
                 frugl_codegen_c::arena_bytes(p, &plan.layout) - plan.layout.host_bytes
             });
@@ -890,6 +925,7 @@ impl Trainer {
             .chain(update_model)
             .chain(kv_models.filter(|_| !later))
             .chain(row_models)
+            .chain((LIVE_ROWS.iter().zip(&live)).map(|(&n, (_, (p, plan)))| (n, p, plan)))
             .map(|(n, p, plan)| (n, p, &plan.layout));
         let copies = self.devices - 1;
         let sums = (persistents(&self.step).enumerate())
@@ -958,6 +994,7 @@ impl Trainer {
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             text,
             rows: rows.map(|(kv, [(a, _), (b, _)])| (kv, [a, b])),
+            live: live.into_iter().map(|(n, (p, _))| (n, p)).collect(),
             step_arena_bytes,
             arena_bytes,
             host_bytes,
@@ -1203,6 +1240,40 @@ impl Trainer {
         let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
         same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
         Ok((kv, [pre, next]))
+    }
+
+    /// The step models for each of [`narrower`]`(rows)` rows, which read and
+    /// write the caches of the first rows of `wide`, the step model for `rows`
+    /// rows. A model whose memory ends after `room` bytes is left out, so
+    /// the memory of a run stays as planned.
+    fn live_programs(
+        &self,
+        wide: &Planned,
+        rows: usize,
+        room: u64,
+        target: Target,
+    ) -> Result<Vec<(usize, Planned)>, String> {
+        let mut live = Vec::new();
+        for n in narrower(rows) {
+            let kv = self.row_graphs(n)?;
+            let (p, mut plan) = planned(&kv.step, target, &self.waiting)?;
+            let same = p.persistent.len() == wide.0.persistent.len();
+            for (&b, &w) in p.persistent.iter().zip(&wide.0.persistent) {
+                let (b, of) = (p.buffer(b), wide.0.buffer(w));
+                if !same || b.name != of.name || b.dtype != of.dtype || b.bytes() > of.bytes() {
+                    return Err("internal error: the step models on rows differ".into());
+                }
+            }
+            for (&b, &w) in p.persistent.iter().zip(&wide.0.persistent) {
+                plan.layout.place[b.index()] = wide.1.layout.of(w);
+            }
+            plan.layout.persistent_bytes = wide.1.layout.persistent_bytes;
+            frugl_plan::verify(&p, &plan.layout).map_err(|e| format!("internal error: {}", e.0))?;
+            if rows_end(&plan.layout) <= room {
+                live.push((n, (p, plan)));
+            }
+        }
+        Ok(live)
     }
 
     /// Compiles the models that sample, for `device`, to run on their own
@@ -1857,9 +1928,13 @@ impl Compiled {
         };
         let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
         let rows = kv.step.inputs[0].ty.shape[0];
-        on_rows(&self.lib, self.device, kv, models, arena, |logits| {
-            t.decode_rows(s, rows, logits, each)
-        })
+        let mut models = RowModels::new(&self.lib, self.device, kv, &models, arena)?;
+        for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&self.live) {
+            let m = Model::new(&self.lib, self.device, name, p, arena, TOKENS)?;
+            let logits = m.logits()?;
+            models.live.push((*n, m, logits));
+        }
+        t.decode_rows(s, rows, &mut |feeds| models.logits(feeds), each)
     }
 
     /// Generates text with the models of [`Kv`], or with the forward model
@@ -1938,6 +2013,14 @@ pub struct RowModels<'a> {
     /// The step model of one row in the same arena, if the caches can be
     /// copied, and the caches.
     one: Option<(Model<'a>, Vec<Shared>)>,
+    /// The step models for fewer rows, which read the caches of the first of
+    /// them: the rows, the model and where it gives its logits, the fewest
+    /// rows first.
+    live: Vec<(usize, Model<'a>, usize)>,
+    /// The tensors of the caches among the persistent ones of the step.
+    caches: std::ops::Range<usize>,
+    /// Where the cache of each row is, among those of all rows.
+    at: Vec<usize>,
 }
 
 /// A cache with its place among the persistent tensors of the step of one
@@ -1983,10 +2066,17 @@ impl<'a> RowModels<'a> {
             out.push((m, logits));
         }
         out[0].0.clear_states(models[0].1);
+        let next = models[1].1;
+        let params = (next.persistent.iter())
+            .filter(|&&b| next.buffer(b).kind == BufKind::Param)
+            .count();
         Ok(RowModels {
             kv,
             models: out,
             one: None,
+            live: Vec::new(),
+            caches: params..next.persistent.len(),
+            at: Vec::new(),
         })
     }
 
@@ -2077,6 +2167,10 @@ impl<'a> RowModels<'a> {
     /// once. A prefill with one row for all replies to a prompt reads the
     /// window of the first, which has to be that of the others.
     pub fn logits(&mut self, feeds: Feeds) -> Result<Vec<f64>, String> {
+        if let Feeds::Live(l) = feeds {
+            return self.live_logits(l);
+        }
+        self.at.clear();
         let mut each = 1;
         let k = match feeds {
             Feeds::Windows(w) => {
@@ -2100,6 +2194,7 @@ impl<'a> RowModels<'a> {
                 self.models[1].0.run_tokens(&idx, &pos, 0, None, &[])?;
                 1
             }
+            Feeds::Live(_) => unreachable!("returned above"),
         };
         let (m, out) = &self.models[k];
         let out = m.output_data(*out);
@@ -2110,6 +2205,55 @@ impl<'a> RowModels<'a> {
             }
         }
         Ok(all)
+    }
+
+    /// The logits of the rows `l` (see [`Feeds::Live`]) with the step model of
+    /// the fewest rows that holds them. A row whose cache lies after those
+    /// that the model reads first moves to the place of a row that ended.
+    fn live_logits(&mut self, l: &[(usize, u32, usize)]) -> Result<Vec<f64>, String> {
+        let all = self.rows();
+        if self.at.is_empty() {
+            self.at = (0..all).collect();
+        }
+        let k = self.live.iter().position(|m| m.0 >= l.len());
+        let rows = k.map_or(all, |k| self.live[k].0);
+        let mut free = vec![true; rows];
+        for &(r, ..) in l {
+            if let Some(f) = free.get_mut(self.at[r]) {
+                *f = false;
+            }
+        }
+        let mut free = (0..rows).filter(|&i| free[i]);
+        for &(r, ..) in l {
+            if self.at[r] >= rows {
+                let to = free.next().expect("the model holds the rows");
+                let next = &mut self.models[1].0;
+                for i in self.caches.clone() {
+                    next.move_part(i, all, to, self.at[r])?;
+                }
+                self.at[r] = to;
+            }
+        }
+        // The place of a row that ended reads token 0 at position 0.
+        let (mut idx, mut pos) = (vec![0; rows], vec![0; rows]);
+        for &(r, token, p) in l {
+            (idx[self.at[r]], pos[self.at[r]]) = (token as i32, p as i32);
+        }
+        let (m, out) = match k {
+            Some(k) => {
+                let (_, m, out) = &mut self.live[k];
+                (m, *out)
+            }
+            None => {
+                let (m, out) = &mut self.models[1];
+                (m, *out)
+            }
+        };
+        m.run_tokens(&idx, &pos, 0, None, &[])?;
+        let out = m.output_data(out);
+        let width = out.len() / rows;
+        let of = |&(r, ..): &(usize, u32, usize)| &out[self.at[r] * width..][..width];
+        Ok(l.iter().flat_map(of).map(|&v| v as f64).collect())
     }
 }
 
@@ -4771,6 +4915,7 @@ type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type SetWatchFn = unsafe extern "C" fn(WatchFn, *mut c_void);
+type MoveFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize, usize) -> c_int;
 type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
@@ -4816,6 +4961,8 @@ struct Reads {
 struct Model<'a> {
     arena: Rc<Arena>,
     code: Code<'a>,
+    /// Copies within a tensor of a CUDA model on the GPU.
+    moves: Option<MoveFn>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
@@ -4928,6 +5075,10 @@ impl<'a> Model<'a> {
             Ok(Model {
                 arena: Rc::clone(arena),
                 code,
+                moves: match device {
+                    Device::Cuda | Device::CudaEmulated => Some(lib.sym(name, "move")?),
+                    _ => None,
+                },
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -5020,6 +5171,24 @@ impl<'a> Model<'a> {
         // as long as the model. The models of an arena run one at a time. No
         // caller keeps a slice of one while another runs.
         unsafe { std::slice::from_raw_parts_mut(p.cast(), self.persistent[i]) }
+    }
+
+    /// Copies part `from` of the `parts` equal parts of persistent tensor `i`
+    /// over part `to`, on the GPU if the tensor is there.
+    fn move_part(&mut self, i: usize, parts: usize, to: usize, from: usize) -> Result<(), String> {
+        let bytes = self.persistent[i] / parts;
+        assert!(to < parts && from < parts && to != from);
+        let Some(moves) = self.moves else {
+            let part = from * bytes..(from + 1) * bytes;
+            self.persistent(i).copy_within(part, to * bytes);
+            return Ok(());
+        };
+        // SAFETY: the function is one of the model's, whose arena this is, and
+        // both parts lie in the tensor and do not overlap.
+        failure(unsafe {
+            let m = self.arena.ptr.cast();
+            moves(m, i as c_int, to * bytes, from * bytes, bytes)
+        })
     }
 
     /// The values of the persistent tensors of program `p`, as f32. The
@@ -6507,6 +6676,67 @@ mod tests {
         assert_eq!(vector_flags(false), ["-march=native"]);
         let windows = ["-march=native", "-mprefer-vector-width=256"];
         assert_eq!(vector_flags(true), windows);
+    }
+
+    /// Rows that end one after another leave the rest to the models for fewer
+    /// rows, whose logits are those of the model for all rows, bit for bit,
+    /// also for rows whose cache moves to the place of one that ended.
+    #[test]
+    fn rows_that_go_on_get_the_logits_of_all_rows() {
+        if std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped, no `cc` found");
+            return;
+        }
+        assert_eq!(narrower(32), [4, 8, 12, 16, 20, 24, 28]);
+        assert_eq!(narrower(3), [1, 2]);
+        assert_eq!(narrower(1), [0; 0]);
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let env = Env::<f32>::new(&t.step, 1);
+        for device in [Device::Cpu, Device::CudaEmulated] {
+            let c = t.build_with_rows(&opts, device, 8, || {}).unwrap();
+            assert!(!c.live.is_empty(), "{device:?}");
+            let (kv, [pre, next]) = c.rows.as_ref().unwrap();
+            let run = |left: &[&[usize]], narrow: bool| -> Vec<Vec<f64>> {
+                let arena = Rc::new(Arena::new(c.arena_bytes).unwrap());
+                let mut step = Model::new(&c.lib, device, FWD, &c.fwd, &arena, BATCH).unwrap();
+                step.write_params(&c.fwd, &env).unwrap();
+                let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
+                let mut m = RowModels::new(&c.lib, device, kv, &models, &arena).unwrap();
+                for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&c.live).filter(|_| narrow) {
+                    let model = Model::new(&c.lib, device, name, p, &arena, TOKENS).unwrap();
+                    let logits = model.logits().unwrap();
+                    m.live.push((*n, model, logits));
+                }
+                let prompts: Vec<Vec<u32>> = (0..8).map(|r| vec![r, r + 1]).collect();
+                let windows: Vec<(&[u32], usize)> = prompts.iter().map(|p| (&p[..], 0)).collect();
+                m.logits(Feeds::Windows(&windows)).unwrap();
+                let step = |(i, rows): (usize, &&[usize])| {
+                    let feeds: Vec<_> = (rows.iter())
+                        .map(|&r| (r, ((3 * r + i) % 20) as u32, 2 + i))
+                        .collect();
+                    m.logits(Feeds::Live(&feeds)).unwrap()
+                };
+                left.iter().enumerate().map(step).collect()
+            };
+            let left: [&[usize]; 5] = [
+                &[0, 1, 2, 3, 4, 5, 6, 7],
+                &[0, 2, 3, 5, 6, 7],
+                &[2, 5, 7],
+                &[2, 7],
+                &[7],
+            ];
+            assert_eq!(run(&left, true), run(&left, false), "{device:?}");
+        }
     }
 
     #[test]
