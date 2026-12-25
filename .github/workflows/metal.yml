@@ -33,6 +33,7 @@ jobs:
   metal:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
+    timeout-minutes: 40
     env:
       CCACHE_DIR: ${{ github.workspace }}/target/ccache
     steps:
