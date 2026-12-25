@@ -953,8 +953,8 @@ fn a_run_saves_where_no_rename_replaces_a_file() {
     assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
 
     // As a kill between the renames leaves it.
-    std::fs::rename(dir.join("a.ck"), dir.join("a.ck.tmp-12.old")).unwrap();
-    std::fs::write(dir.join("a.ck.tmp-12"), "new").unwrap();
+    std::fs::write(dir.join("a.ck.tmp-12.old"), "old").unwrap();
+    std::fs::rename(dir.join("a.ck"), dir.join("a.ck.tmp-12")).unwrap();
     let mut c = command(&dir, &train("tiny.frugl", "9", &["--save", "a.ck"]));
     c.env("LD_PRELOAD", dir.join("faults.so"));
     // The model is there again before anything trains.
@@ -1053,4 +1053,46 @@ fn a_run_without_its_lock_file_knows_its_model() {
 #[test]
 fn a_run_in_a_folder_without_locks_knows_its_model() {
     keeps_its_place("nolocks");
+}
+
+/// A kill between the two renames of a file system that cannot replace a file
+/// leaves the new one whole under another name. The next command gives it its
+/// own name, whatever wrote it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kill_between_two_renames_keeps_the_new_file() {
+    if !have_cc() {
+        return;
+    }
+    let dir = folder("between");
+    faults(&dir, &["norename", "kill"]);
+    let half = |name: &str| {
+        let files = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path());
+        let start = format!("{name}.tmp-");
+        let of = |f: &PathBuf| f.file_name().unwrap().to_str().unwrap().starts_with(&start);
+        let new = files.filter(of).find(|f| f.extension().unwrap() != "old");
+        assert!(!dir.join(name).exists());
+        std::fs::read(new.unwrap()).unwrap()
+    };
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+
+    let program = text(&read("tiny.frugl"));
+    std::fs::write(dir.join("tiny.frugl"), program.replace("    ", "      ")).unwrap();
+    let killed = faulty(&dir, &["fmt", "tiny.frugl"]).output().unwrap();
+    assert!(!killed.status.success(), "{killed:?}");
+    let new = half("tiny.frugl");
+    good(&dir, &["fmt", "--check", "tiny.frugl"]);
+    assert!(read("tiny.frugl") == new);
+
+    let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+    let killed = faulty(&dir, &[&args[..], &OFTEN].concat())
+        .output()
+        .unwrap();
+    assert!(!killed.status.success(), "{killed:?}");
+    let new = half("a.ck");
+    assert!(status(&dir, "a.ck").contains(" a.ck has step "));
+    assert!(read("a.ck") == new);
+    let left = |d: std::fs::DirEntry| d.file_name().to_str().unwrap().contains(".tmp-");
+    assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
