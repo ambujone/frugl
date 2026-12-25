@@ -16,7 +16,7 @@
 //! and the matrix library that the step calls are not part of the copy.
 
 use crate::encoder::Values;
-use crate::native::run_alone;
+use crate::native::{compilers, run_alone};
 use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
     LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
@@ -187,6 +187,19 @@ impl Checking {
                 }
             }))
         })
+    }
+}
+
+impl Drop for Checking {
+    /// A run that ends before its first step ends the check too and gives it a
+    /// moment to end its compiler and remove its files.
+    fn drop(&mut self) {
+        let past = Instant::now().checked_sub(LIMIT);
+        if self.ready.set(past.unwrap_or_else(Instant::now)).is_ok()
+            && let Ok(done) = &self.done
+        {
+            let _ = done.recv_timeout(Duration::from_secs(1));
+        }
     }
 }
 
@@ -883,9 +896,13 @@ impl Small<'_> {
                 .map(|f| native_feed(&fit.graph, f))
                 .collect();
             let layout = &fit.plan.layout;
-            run_alone(opts, &fit.program, layout, &start, &feeds)
-                .map(Some)
-                .map_err(unchecked)
+            let clock = self.clock.clone();
+            let late = Arc::new(move || clock.late());
+            let ran = compilers::until(late, || {
+                run_alone(opts, &fit.program, layout, &start, &feeds)
+            });
+            self.clock.in_time()?;
+            ran.map(Some).map_err(unchecked)
         };
         std::thread::scope(|s| {
             let job = s.spawn(run_c);
