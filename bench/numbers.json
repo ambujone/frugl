@@ -70,6 +70,7 @@
   "how": "5 steps under /usr/bin/time -l. frugl with --budget 3.1GiB. PyTorch with bench/torch_budget.py in a later session, the same in 3 runs. frugl peaked at 3.14 GiB in that session.",
   "values": {"frugl": "3.13 GiB", "torch": "3.82 GiB"},
   "pages": {
+    "docs/how-it-works.md": ["You train GPT-2 124M in {frugl} GiB of memory where PyTorch tuned by hand takes {torch}"],
     "README.md": [
       "on a GPU and {frugl<torch}% less on a Mac",
       "GPT-2 124M trained in {frugl} GiB at batch 16x256",
