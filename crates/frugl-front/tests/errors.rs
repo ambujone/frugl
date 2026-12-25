@@ -2719,6 +2719,7 @@ fn hints_say_what_to_write_for_this_call() {
         ("clamp(x, 0, 1)", "min(max(x, 0.0), 1.0)"),
         ("x.clamp(min = 0)", "max(x, 0.0)"),
         ("clamp(x, max = 2.0)", "min(x, 2.0)"),
+        ("clamp(x, min = None, max = 2.0)", "min(x, 2.0)"),
         ("f32(i)", "i as f32"),
         ("argmax(x, -1)", "topk(x, 1).indices"),
         ("(x + x).t()", "(x + x).T"),
