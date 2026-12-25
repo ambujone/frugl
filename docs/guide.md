@@ -627,8 +627,9 @@ too large for the browser, so use `frugl fit` for them.
 ## Commands
 
 `frugl build` output and the default `frugl train` need a C99 compiler.
-Without one, `train` and `sample` run in the slower interpreter. There are no
-other dependencies.
+Without one, `train` and `sample` run on kernels that come with frugl. A model
+trained there has the same bits as one trained with `--portable-gemm`. There
+are no other dependencies.
 
 ```
 frugl check examples/mlp.fgir
