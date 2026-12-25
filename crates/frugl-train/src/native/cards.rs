@@ -200,8 +200,8 @@ impl Trainer {
 
     /// Plans the `step` of a card that evaluates with `fwd`, with all its
     /// weights on the GPU, as [`Trainer::build_split`] runs it. The budget
-    /// counts what CUDA matmuls take outside the arena, as
-    /// [`Trainer::outside`] says.
+    /// counts the evaluation, which runs in the memory of the step, and what
+    /// CUDA matmuls take outside the arena, as [`Trainer::outside`] says.
     fn plan_card(
         &self,
         step: &Graph,
@@ -219,12 +219,20 @@ impl Trainer {
             optimizer: None,
             ..self.allow
         };
-        let fwd = frugl_sched::schedule_for(fwd, target).map_err(|e| FitError::Schedule(e.0))?;
-        let least = wide(&fwd, FWD);
-        Planner::new(Cow::Borrowed(step), target)
+        // Only a step rounds the operands of its matmuls to f16.
+        let on = match target.cuda() {
+            true => Target::Cuda,
+            false => target,
+        };
+        let whole = planned(fwd, on, &[]).map_err(FitError::Schedule)?;
+        let least = wide(&whole.0, FWD);
+        let evaluation = in_room(whole, fwd, on, 0).map_err(FitError::Schedule)?;
+        let others = evaluation.1.layout.transient_bytes;
+        let mut planner = Planner::new(Cow::Borrowed(step), target)
             .counting(move |p| wide(p, STEP).max(least))
-            .on_gpu()
-            .fit_as_allowed(budget, allow)
+            .on_gpu();
+        planner.beside(others, others);
+        planner.fit_as_allowed(budget, allow)
     }
 
     /// Compiles the models of both cards into one library.
@@ -237,21 +245,12 @@ impl Trainer {
     ) -> Result<Compiled, String> {
         self.check_devices(device)?;
         let f16 = self.f16_matmuls;
-        let prepare = |g: &Graph, target| match frugl_plan::prepare(g, target) {
-            Ok((p, _, plan)) => Ok((p, plan)),
-            Err(e) => Err(e.to_string()),
-        };
         let fwds = self.fwd_on_cards(split.at, &split.held)?;
         let card = |card: usize| {
-            let (step, plan) = prepare(&split.steps[card], device.step_target(f16))?;
-            let (mut fwd, mut fwd_plan) = prepare(&fwds[card], device.target())?;
-            // As on one card, whole logits may not fit where the step
-            // computes them in pieces.
-            if fwd_plan.layout.transient_bytes > plan.layout.transient_bytes
-                && let Some((g, _)) = frugl_plan::pieces(&fwds[card])
-            {
-                (fwd, fwd_plan) = prepare(&g, device.target())?;
-            }
+            let (step, plan) = planned(&split.steps[card], device.step_target(f16), &[])?;
+            let whole = planned(&fwds[card], device.target(), &[])?;
+            let room = plan.layout.transient_bytes;
+            let (fwd, mut fwd_plan) = in_room(whole, &fwds[card], device.target(), room)?;
             share(&step, &plan.layout, &fwd, &mut fwd_plan.layout)?;
             let bytes = frugl_codegen_c::arena_bytes(&step, &plan.layout);
             let bytes = bytes.max(frugl_codegen_c::arena_bytes(&fwd, &fwd_plan.layout));
@@ -316,6 +315,22 @@ impl Trainer {
         });
         spots.collect()
     }
+}
+
+/// The evaluation `whole` of the graph `g`, or the one with its logits in
+/// pieces if `whole` needs more than `room` bytes of working memory and the
+/// pieces need less.
+fn in_room(whole: Planned, g: &Graph, target: Target, room: u64) -> Result<Planned, String> {
+    let bytes = |p: &Planned| p.1.layout.transient_bytes;
+    if bytes(&whole) > room
+        && let Some((g, _)) = frugl_plan::pieces(g)
+    {
+        let cut = planned(&g, target, &[])?;
+        if bytes(&cut) < bytes(&whole) {
+            return Ok(cut);
+        }
+    }
+    Ok(whole)
 }
 
 /// The forward graph `g` with its params in f32, as it was before
