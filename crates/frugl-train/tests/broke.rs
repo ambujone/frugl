@@ -1,4 +1,4 @@
-//! Ten programs whose loss breaks, as people write them. A run of each
+//! Eleven programs whose loss breaks, as people write them. A run of each
 //! stops at the first loss that is not finite, the steps before it give the
 //! same bits when they run again, and [`Trainer::explain`] names the line to
 //! change and the row of data that broke it. On the C step and on the CUDA
@@ -213,6 +213,22 @@ fn forward(m: M, x: f32[B, F]) -> f32[B] {
             row: Some(BAD),
         },
         Case {
+            name: "a pick from a table with other infinities",
+            src: program(
+                "model M { param b: f32 = zeros; }
+fn forward(m: M, x: f32[B, F], n: i32[B]) -> f32[B] {
+  let lp = log(max(x, 0.0));
+  return reshape(lp, B * F)[(arange(B) * F + n as f32) as i32] + m.b;
+}",
+                "picks.safetensors",
+                "x: f32[B, F], n: i32[B], y: f32[B]",
+                "mean((forward(model, batch.x, batch.n) - batch.y) ** 2)",
+                "AdamW(lr = 1e-2)",
+            ),
+            line: "log(max(x, 0.0))",
+            row: Some(BAD),
+        },
+        Case {
             name: CHANNELS,
             src: program(
                 "model M { param a: f32[F, B] = zeros; param out: f32[B, 1] = normal(0.1); }
@@ -281,6 +297,13 @@ fn write_data(dir: &Path) {
     for (name, columns) in files {
         write(&dir.join(format!("{name}.safetensors")), &columns, &[]);
     }
+    // The picked value of a row is 1, and 0 in the bad one.
+    let mut x = x;
+    let n: Vec<i64> = (0..ROWS).map(|r| (r % F) as i64).collect();
+    for r in 0..ROWS {
+        x[r * F + r % F] = if r == BAD { 0.0 } else { 1.0 };
+    }
+    write(&dir.join("picks.safetensors"), &xy(&x, &y), &[("n", n)]);
     let t = 4;
     let seq = normal(ROWS * t * F, 3);
     let n: Vec<i64> = (0..ROWS)
@@ -399,7 +422,7 @@ fn check(case: &Case, dir: &Path, device: Device) {
 }
 
 #[test]
-fn ten_broken_programs_name_their_line() {
+fn eleven_broken_programs_name_their_line() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;

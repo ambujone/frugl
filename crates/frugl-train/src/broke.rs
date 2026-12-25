@@ -565,6 +565,10 @@ fn origin<F: Float>(
             match node.op {
                 // A step number or a mask with fewer elements stands for all.
                 _ if same && data.len() == node.ty.elems() => is(v(a, at)).then_some(at),
+                Op::Gather { axis } if a == node.args[0] => {
+                    let i = gathered(g, n, axis, at, |j| v(node.args[1], j) as usize);
+                    is(v(a, i)).then_some(i)
+                }
                 Op::Softmax => {
                     let from = at / last * last;
                     (from..from + last).find(|&i| is(v(a, i)))
@@ -590,6 +594,15 @@ fn origin<F: Float>(
             None => return (n, at),
         }
     }
+}
+
+/// The element of the table that element `at` of the gather `n` over `axis`
+/// read, where `index` gives the elements of its indices.
+fn gathered(g: &Graph, n: NodeId, axis: usize, at: usize, index: impl Fn(usize) -> usize) -> usize {
+    let [table, idx] = [0, 1].map(|i| g.ty(g.node(n).args[i]));
+    let after: usize = table.shape[axis + 1..].iter().product();
+    let (outer, each) = (at / after, idx.elems());
+    (outer / each * table.shape[axis] + index(outer % each)) * after + at % after
 }
 
 /// Whether each of the first nodes of `g`, with the values `vals`, is
