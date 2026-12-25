@@ -591,9 +591,12 @@ impl Tokenizer {
             (start, [end].into_iter().chain(turns).collect())
         } else if let (Some(start), Some(end)) = (added_id("<s>"), added_id("</s>")) {
             (start, vec![end])
+        } else if let Some(eot) = added_id("<|end_of_text|>") {
+            // Granite's, which both starts and ends a document.
+            (eot, vec![eot])
         } else {
             return Err(unsupported(
-                "no added token `<|endoftext|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
+                "no added token `<|endoftext|>`, `<|end_of_text|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
                  `<s>` and `</s>`, or `<bos>` and `<eos>`",
             ));
         };
@@ -3014,6 +3017,15 @@ mod tests {
         );
     }
 
+    /// Granite's tokenizer has one token that starts and ends a document.
+    #[test]
+    fn a_tokenizer_json_may_have_only_an_end_of_text_token() {
+        let text = json("bytes").replace("<|endoftext|>", "<|end_of_text|>");
+        let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
+        assert_eq!((tk.start, &tk.stops[..]), (0, &[0][..]));
+        assert_eq!(tk.encoder().encode("ab<|end_of_text|>"), Ok(vec![7, 0]));
+    }
+
     #[test]
     fn other_tokenizer_json_files_are_rejected() {
         let good = json("bytes");
@@ -3051,7 +3063,7 @@ mod tests {
             (
                 r#""content": "<|endoftext|>""#,
                 r#""content": "<s>""#,
-                "no added token `<|endoftext|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
+                "no added token `<|endoftext|>`, `<|end_of_text|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
                  `<s>` and `</s>`, or `<bos>` and `<eos>`",
             ),
             (
