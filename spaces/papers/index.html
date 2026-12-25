@@ -65,7 +65,7 @@ const SYSTEM = "Sort the medical paper by kind of study. Answer with one of: ran
 const $ = (id) => document.getElementById(id);
 const ai = new Wllama({ default: "./wllama/wllama.wasm" }, { suppressNativeLog: true, logger: LoggerWithoutDebug, allowOffline: true });
 ai.setCompat({ wasm: "./wllama/compat.wasm" });
-let ready = false, asked = false;
+let ready = false, asked = false, busy = false;
 
 const say = (text) => { $("line").textContent = text; };
 const label = (text) => { $("go").textContent = text; };
@@ -107,6 +107,8 @@ async function answer() {
 }
 
 $("go").onclick = async () => {
+  if (busy) return;
+  busy = true;
   $("answer").hidden = true;
   try {
     if (!ready && !asked) {
@@ -114,8 +116,10 @@ $("go").onclick = async () => {
       if (!here.some((m) => m.url === MODEL)) {
         asked = true;
         $("no").hidden = false;
+        say(`The AI is a download of about ${MB} MB. It stays in this browser, so the next time it is here at once.`);
         label(`Download ${MB} MB and sort it`);
-        return say(`The AI is a download of about ${MB} MB. It stays in this browser, so the next time it is here at once.`);
+        await new Promise((r) => setTimeout(r, 700)); // the second press of a double click is not a yes
+        return;
       }
     }
     $("no").hidden = true;
@@ -125,6 +129,8 @@ $("go").onclick = async () => {
   } catch (e) {
     $("bar").hidden = true;
     say(`That did not work: ${e.message} Press the button to try again.`);
+  } finally {
+    busy = false;
   }
   $("go").disabled = false;
   label("What kind of study is this?");
