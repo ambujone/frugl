@@ -12,12 +12,11 @@ from score import report, right, rows
 
 QWEN = "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca"
 PORT = 8099
-RULES = SYSTEM + """
+EXAMPLES = SYSTEM + """
 - Copy a value from the request as the user wrote it. If the argument has an enum, use the value of the enum that means the same.
 - Never invent a value. A call without arguments is right when the user gave none.
 - Do not ask questions back. Call the tool even if details are missing.
-- Reply none when every tool in the list is for another job."""
-EXAMPLES = RULES + """
+- Reply none when every tool in the list is for another job.
 
 Examples with tools that you may not have:
 Request: Can you find me a dentist? -> {"name": "FindDentist", "arguments": {}}
@@ -26,8 +25,7 @@ Request: What is the tallest mountain? (the tools only book courts and find dent
 NONE = {"name": "none", "description": "Take this if no other tool in the list does what the user asks", "parameters": {"type": "object", "properties": {}}}
 # The prompt and whether the model has to call a tool. Then it also gets a tool for "none". "taught" is what the
 # model learned with.
-STYLES = {"plain": ("", False), "taught": (SYSTEM, False), "rules": (RULES, False), "examples": (EXAMPLES, False),
-          "forced": (EXAMPLES, True)}
+STYLES = {"plain": ("", False), "taught": (SYSTEM, False), "examples": (EXAMPLES, False), "forced": (EXAMPLES, True)}
 
 
 def sh(*command):
@@ -125,8 +123,6 @@ def main():
         sh(args.frugl, "train", "pick-a-tool.frugl", "--backend", args.backend, "--budget", "13GiB", *steps, "--sample", "0",
            "--tokenizer", "base/tokenizer.json", "--save", "runs/pick-a-tool.safetensors")
         os.makedirs("runs/tuned", exist_ok=True)
-        for name in ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"):
-            shutil.copy(f"base/{name}", f"runs/tuned/{name}")
         sh(args.frugl, "export", "pick-a-tool.frugl", "--load", "runs/pick-a-tool.safetensors", "--merge-lora",
            "-o", "runs/tuned/model.safetensors")
     with serve(args, "runs/tuned", "runs/serve-tuned.log"):

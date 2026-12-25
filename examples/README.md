@@ -15,6 +15,9 @@ put your own rows in. Your data stays on your computer and you pay nothing for a
 - [how-many](how-many): how many examples do you need? SmolLM2-135M learns three jobs
   from 50 to 3,000 examples. **About 300 are enough to sort messages or read receipts.**
   Each result stands next to the best simple rule.
+- [pick-a-tool](pick-a-tool): Qwen3-0.6B learns to pick the right tool from a list and fill in
+  what the user said. It learns from 20,563 requests that people wrote and is tested on
+  tools that it never saw. One command makes the data, trains it and scores it.
 - [requests](requests): 254 requests to a home assistant and the kind of each.
   It is the first example on the page of `frugl app`.
 - [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
