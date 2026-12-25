@@ -171,7 +171,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
-      CCACHE_MAXSIZE: &size 400M
+      CCACHE_MAXSIZE: &size 150M
     steps:
       - uses: actions/checkout@v4
       # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
@@ -190,7 +190,8 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Most of the test time is `cc` compiling the generated C. ccache keeps
       # what it compiled from the same C with the same compiler and flags. With
-      # -march=native it is kept for a processor with the same features.
+      # -march=native it is kept for a processor with the same features. One run
+      # fills 15 MB for each kind of processor that GitHub has.
       - &get-ccache
         name: Get what cc compiled
         uses: actions/cache/restore@v4
