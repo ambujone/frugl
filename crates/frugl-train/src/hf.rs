@@ -10,7 +10,8 @@
 //! experts for an MLP, and `Qwen2MoeForCausalLM`, whose mixtures also have a
 //! shared expert that every token goes through. `NanbeigeForCausalLM` runs
 //! its layers more than once with the same weights. [`granite`] has the
-//! multipliers of `GraniteForCausalLM`. Heads may be wider than the
+//! multipliers of `GraniteForCausalLM` and [`smollm3`] the layers without RoPE
+//! of `SmolLM3ForCausalLM`. Heads may be wider than the
 //! hidden size over the heads, as a config's `head_dim` says. RoPE may be
 //! scaled as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
@@ -49,6 +50,7 @@ mod multimodal;
 mod muse_glimmer;
 mod qwen3_5;
 mod qwen3_5_vision;
+mod smollm3;
 
 pub(crate) use gemma4::unread_key;
 pub(crate) use gguf::{Block, Small, known_gguf, write_gguf};
@@ -360,10 +362,11 @@ enum Arch {
     Qwen2Moe,
     Nanbeige,
     Granite,
+    SmolLm3,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 8] = [
+    const ALL: [(&str, Arch); 9] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
@@ -372,6 +375,7 @@ impl Arch {
         ("Qwen2MoeForCausalLM", Arch::Qwen2Moe),
         ("NanbeigeForCausalLM", Arch::Nanbeige),
         ("GraniteForCausalLM", Arch::Granite),
+        ("SmolLM3ForCausalLM", Arch::SmolLm3),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -388,6 +392,7 @@ impl Arch {
             Arch::Qwen2Moe => "Qwen2Moe",
             Arch::Nanbeige => "Nanbeige",
             Arch::Granite => "Granite",
+            Arch::SmolLm3 => "SmolLM3",
         }
     }
 }
@@ -419,6 +424,8 @@ struct Config {
     window: Option<u64>,
     /// Those of a Granite.
     multipliers: Option<granite::Multipliers>,
+    /// Which layers of a SmolLM3 have no RoPE.
+    no_rope: Option<u64>,
 }
 
 /// A mixture of experts as transformers' `Qwen3MoeSparseMoeBlock` computes
@@ -737,8 +744,8 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     NanbeigeForCausalLM, GraniteForCausalLM, Lfm3ForCausalLM, Dory2ForCausalLM, \
-                     GPT2LMHeadModel, \
+                     NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, \
+                     Lfm3ForCausalLM, Dory2ForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
@@ -905,7 +912,10 @@ fn read(j: &Json) -> Result<Config, String> {
     if number(j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
         return Err(refused("partial_rotary_factor", "is not 1"));
     }
-    let theta = theta.unwrap_or(10000.0);
+    let theta = theta.unwrap_or(match arch {
+        Arch::SmolLm3 => smollm3::THETA,
+        _ => 10000.0,
+    });
     if theta <= 1.0 {
         return Err(refused("rope_theta", "is not above 1"));
     }
@@ -927,7 +937,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let sliding = match arch {
         Arch::Llama | Arch::Nanbeige | Arch::Granite => false,
         Arch::Mistral => true,
-        Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe => {
+        Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe | Arch::SmolLm3 => {
             let layer_types = match j.get("layer_types") {
                 Some(Json::Arr(a)) => a.iter().any(|t| t.as_str() == Some("sliding_attention")),
                 _ => false,
@@ -973,10 +983,18 @@ fn read(j: &Json) -> Result<Config, String> {
         theta,
         llama3,
         eps,
-        tied: flag("tie_word_embeddings")?,
+        // transformers ties those of a SmolLM3 unless the config says not to.
+        tied: match j.get("tie_word_embeddings") {
+            None => arch == Arch::SmolLm3,
+            Some(_) => flag("tie_word_embeddings")?,
+        },
         window,
         multipliers: match arch {
             Arch::Granite => Some(granite::read(j)?),
+            _ => None,
+        },
+        no_rope: match arch {
+            Arch::SmolLm3 => Some(smollm3::read(j, layers)?),
             _ => None,
         },
     })
@@ -1163,6 +1181,10 @@ fn program(c: &Config, o: &NewOptions) -> String {
             c.theta, r.factor
         ),
     };
+    let rope = match c.no_rope {
+        Some(n) => format!("{rope} except in every layer whose number divides by {n}"),
+        None => rope,
+    };
     let loops = match c.loops {
         1 => String::new(),
         n => format!(" that every token goes through {n} times"),
@@ -1242,6 +1264,9 @@ fn program(c: &Config, o: &NewOptions) -> String {
     }
     if let Some(m) = c.multipliers {
         s += &m.consts();
+    }
+    if let Some(n) = c.no_rope {
+        s += &format!("const NO_ROPE = {n};   // layers NO_ROPE, 2 NO_ROPE, ... have no RoPE\n");
     }
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
     if let Some(lora) = lora {
@@ -1461,14 +1486,18 @@ fn rope_freq() -> f32[R] {
         });
         qkv.join(", ")
     };
+    let (angles, pick, turn) = match c.no_rope {
+        Some(_) => (smollm3::ANGLES, smollm3::PICK, "c, s"),
+        None => ("", "", "ct, st"),
+    };
     let times = |op: &str, name: &str| c.multipliers.map_or(String::new(), |m| m.term(op, name));
     let residual = times("*", "RESIDUAL");
     attention += &match adapts("o") {
         true => format!(
-            "    let a = attention({qkv}, ct, st);\n    x = x + ({}){residual};",
+            "    let a = attention({qkv}, {turn});\n    x = x + ({}){residual};",
             linear(lora, "o", "a")
         ),
-        false => format!("    x = x + attention({qkv}, ct, st) @ m.o_w[l].T{residual};"),
+        false => format!("    x = x + attention({qkv}, {turn}) @ m.o_w[l].T{residual};"),
     };
     let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
     let mlp = match EXPERT.iter().any(|t| adapts(t)) {
@@ -1487,7 +1516,7 @@ fn rope_freq() -> f32[R] {
     };
     let layers = format!(
         "  for l in 0..L {{
-    let h = rmsnorm(x, m.attn_norm[l]);
+{pick}    let h = rmsnorm(x, m.attn_norm[l]);
 {attention}
     let h = rmsnorm(x, m.mlp_norm[l]);
 {mlp}
@@ -1520,7 +1549,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
   let angle = arange(T).reshape(T, 1) * {freq};   // [T, R]
   let ct = cos(angle);
   let st = sin(angle);
-  var x = m.wte[idx]{embedding};
+{angles}  var x = m.wte[idx]{embedding};
 {layers}{logits}
 }}
 "
