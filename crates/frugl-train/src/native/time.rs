@@ -603,22 +603,19 @@ impl<'a> Clock<'a> {
 
     /// The seconds that writing `values` to a checkpoint takes.
     fn saving(&mut self, values: u64) -> Result<f64, String> {
-        let Some(dir) = &self.opts.cache else {
-            return Ok(0.0);
-        };
-        let path = dir.join(format!("saved-{}", std::process::id()));
+        let dirs = [self.opts.cache.clone(), Some(std::env::temp_dir())];
         let write = || {
             let x = vec![1.0; VALUES];
-            let written = write_parts(
-                &path,
-                0,
-                &None,
-                None,
-                &[(true, "x", &[VALUES])],
-                |_, out| out(&x),
-            );
-            let _ = std::fs::remove_file(&path);
-            written
+            let to = |dir: PathBuf| {
+                let path = dir.join(format!("frugl-saved-{}", std::process::id()));
+                let head: (bool, &str, &[usize]) = (true, "x", &[VALUES]);
+                let written = write_parts(&path, 0, &None, None, &[head], |_, out| out(&x));
+                let _ = std::fs::remove_file(&path);
+                written
+            };
+            // A cache folder that cannot be written is no reason to give no time.
+            let mut written = dirs.into_iter().flatten().map(to);
+            written.find(|w| w.is_ok()).unwrap_or(Ok(()))
         };
         Ok(self.once("saving", write)? / VALUES as f64 * values as f64)
     }
@@ -928,6 +925,18 @@ mod tests {
         assert!(!version(CC).is_empty() && has(&cpu, &version(CC)));
         assert!(has(&cpu, frugl_codegen_c::RUNTIME) && has(&cpu, GEMM_FILE.1));
         assert!(has(&on(Device::CudaEmulated), frugl_codegen_cuda::HOST));
+    }
+
+    /// A cache folder that cannot be written keeps no times, and the run
+    /// still has one.
+    #[test]
+    fn a_run_has_a_time_without_a_cache_folder() {
+        let dir = frugl_codegen_c::new_temp_dir("no-cache").unwrap();
+        std::fs::write(dir.join("file"), "").unwrap();
+        let opts = options(&dir.join("file"));
+        let time = tiny(2).predict(&opts, Device::Cpu, &RUN).unwrap();
+        assert!(time.step > 0.0 && time.saving > 0.0, "{time:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Without room for the arena nothing is measured, and times that are
