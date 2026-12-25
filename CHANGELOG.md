@@ -97,7 +97,8 @@ User-visible changes in each release. A pull request that changes what users see
 - The guide says how to answer in 4 bits after a q4 run and shows what each way scores.
 - Fine-tune with a smaller `--budget`. When a training step does not fit, frugl can compute the last layer and the loss for a few rows of tokens at a time. The smallest plan for a LoRA of Qwen3-0.6B at batch 4x512 is now 1.78 GiB instead of 2.62 GiB. These are planned sizes.
 - LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
-- GRPO: a step whose groups all tie now keeps the model and the optimizer as they are, so a run with such steps gives other numbers than before. A part of the loss without `batch.adv` still trains in every step. The speeds count only the steps that trained.
+- `--budget` with `--backend cuda` now counts the whole run: the training step, the evaluation, the replies of GRPO and the text at the end.
+- GRPO: when almost no reply scores, the run says that the task is too hard for the model.
 - The GRPO example trains at a learning rate of 3e-4 and the guide shows three seeds.
 - `frugl new --grpo --lora` writes a learning rate of 3e-4 instead of 1e-3.
 - The guide compares the GRPO example with shuffled rewards.
