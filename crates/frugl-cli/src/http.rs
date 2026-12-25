@@ -38,10 +38,9 @@ impl Request {
     /// sent it, if anything does. The name in `Host` is enough to stop a
     /// website whose name was pointed at this computer, so any port is ours
     /// there, as a forwarded one is. A program sends no `Origin`, so only a
-    /// wrong one counts. An app in a Docker container calls this computer
-    /// `host.docker.internal`. No website can have that name, as no public
-    /// name ends in `.internal`.
-    pub fn foreign(&self, port: u16) -> Option<Foreign> {
+    /// wrong one counts. `more` are other names that a program may call this
+    /// computer by. A page of such a name is still another website.
+    pub fn foreign(&self, port: u16, more: &[&str]) -> Option<Foreign> {
         let names = ["127.0.0.1", "localhost", "[::1]"];
         let named = |host: &str| {
             let name = match host.rsplit_once(':') {
@@ -51,7 +50,7 @@ impl Request {
                 Some(_) => return false,
                 None => host,
             };
-            (names.iter().chain(&["host.docker.internal"])).any(|n| n.eq_ignore_ascii_case(name))
+            (names.iter().chain(more)).any(|n| n.eq_ignore_ascii_case(name))
         };
         let ours = |host: &str| {
             names.iter().any(|name| {
@@ -424,7 +423,7 @@ mod tests {
     fn tells_a_request_from_elsewhere() {
         let foreign = |headers: &str, port: u16| {
             let (r, _) = read(&format!("GET / HTTP/1.1\r\n{headers}\r\n"));
-            r.unwrap().foreign(port)
+            r.unwrap().foreign(port, &["host.docker.internal"])
         };
         for host in ["127.0.0.1", "localhost", "[::1]", "LocalHost"] {
             let own = format!("HOST: {host}:8080\r\n");
@@ -444,6 +443,9 @@ mod tests {
         assert_eq!(foreign(docker, 8080), None);
         let page = format!("{docker}Origin: http://host.docker.internal:8080\r\n");
         assert_eq!(foreign(&page, 8080), Some(Foreign::Origin));
+        // A server that does not give the name refuses it.
+        let (r, _) = read(&format!("GET / HTTP/1.1\r\n{docker}\r\n"));
+        assert_eq!(r.unwrap().foreign(8080, &[]), Some(Foreign::Host));
         let own = "Host: 127.0.0.1:8080\r\n";
         for bad in [
             "",

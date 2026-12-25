@@ -556,9 +556,12 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
 
 /// Refuses a request that a web page may have sent to the server on `port`.
 /// The model may have learned private data, and a page that reached it could
-/// ask for that.
+/// ask for that. An app in a Docker container calls this computer
+/// `host.docker.internal`. No public name ends in `.internal`. In a network
+/// that gives it to a website anyway, a page could read the names of the
+/// models and ask nothing, as a browser sends an `Origin` with each POST.
 fn check_origin(r: &Request, port: u16) -> Result<(), ApiError> {
-    let e = match r.foreign(port) {
+    let e = match r.foreign(port, &["host.docker.internal"]) {
         None => return Ok(()),
         Some(Foreign::Host) => format!(
             "frugl serve answers only at its own address. Use the base URL \
