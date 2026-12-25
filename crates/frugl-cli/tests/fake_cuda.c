@@ -246,10 +246,14 @@ int cuMemGetInfo_v2(size_t *free, size_t *total)
     *free = gpu() == 1 && getenv("FAKE_FULL") ? 1 << 20 : bytes ? strtoull(bytes, 0, 10) : 15 * room;
     return 0;
 }
+/* No allocation gets more than FAKE_MOST bytes. */
 int cuMemAlloc_v2(ptr *p, size_t bytes)
 {
+    const char *most = getenv("FAKE_MOST");
     if (!current)
         return 201;
+    if (most && bytes > strtoull(most, NULL, 10))
+        return 2;
     size_t at = __sync_fetch_and_add(&taken[gpu()], (bytes + 255) / 256 * 256);
     *p = (ptr)memory + gpu() * room + at;
     if (n_starts[gpu()] < 64) {

@@ -2052,6 +2052,48 @@ fn each_gpu_has_its_own_times() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A plan in a budget keeps its time if the step without the budget does not
+/// fit on the GPU, whether the driver says so before or fails. That step
+/// then has its memory alone, and a failure is reported once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_budget_keeps_its_time_where_the_step_without_it_does_not_fit() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-whole-{}", std::process::id()));
+    fake_cuda(&dir);
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    // What CUDA keeps for itself and 1 MiB.
+    let free = (513 << 20).to_string();
+    for (name, value, why, errors) in [
+        (
+            "FAKE_FREE",
+            free.as_str(),
+            "timing it takes 1015.44 KiB of memory",
+            0,
+        ),
+        ("FAKE_MOST", "900000", "the C step failed on the GPU", 1),
+    ] {
+        let env = [(name, value), ("FAKE_NAME", name)];
+        let (text, notes) = plan_on_fake_cuda(&dir, &[tiny, "--budget", "800KiB"], &env);
+        let (first, last) = text.trim_end().rsplit_once('\n').unwrap();
+        let time = first.lines().last().unwrap();
+        assert!(
+            time.contains(" KiB on this computer: 200 steps of "),
+            "{text}{notes}"
+        );
+        let says = format!("without the budget 1015.38 KiB, whose time is not known: {why}");
+        assert!(last.starts_with(&says), "{text}{notes}");
+        assert_eq!(notes.matches("cannot allocate").count(), errors, "{notes}");
+        assert!(!notes.contains("note:"), "{notes}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--devices 2` with a driver of two GPUs that computes nothing, without the
 /// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
 /// the cache cannot hold the step. A run that cannot use both GPUs says why

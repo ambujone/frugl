@@ -203,7 +203,8 @@ struct Time<'a> {
 
 impl Time<'_> {
     /// The time and the memory of `run` with its step as `fit` plans it, and
-    /// without a budget if that plan is another one. Empty for a run whose
+    /// without a budget if that plan is another one. That one may not fit in
+    /// the memory that is free, and then has its memory alone. Empty for a run whose
     /// time is not known before, as the replies that GRPO draws are not.
     fn text(&self, fit: &frugl_plan::Fit, run: &Run) -> Result<String, String> {
         let (src, m) = program::compile_source(self.path)?;
@@ -219,13 +220,19 @@ impl Time<'_> {
         if fit.describe().is_some() {
             let t = self.trainer;
             let whole = t.plan_for(&t.step, None, fit.target);
-            let whole = whole.map_err(|e| e.to_string())?;
-            let run = fit_run(self.path, None, t, &whole, false)?;
-            let total = run.plan.total_bytes();
-            if memory.is_none_or(|n| train::too_large(total, n).is_none()) {
-                let line = self.line(&src, &m, &whole, &run)?;
-                text += &format!("without the budget {line}");
-            }
+            let whole = whole.map_err(|e| e.to_string());
+            let planned = whole.and_then(|w| Ok((fit_run(self.path, None, t, &w, false)?, w)));
+            text += &match planned {
+                Ok((run, whole)) => match self.line(&src, &m, &whole, &run) {
+                    Ok(line) => format!("without the budget {line}"),
+                    Err(e) => format!(
+                        "without the budget {}, whose time is not known: {}\n",
+                        frugl_plan::fmt_bytes(run.plan.total_bytes()),
+                        e.trim_end()
+                    ),
+                },
+                Err(e) => format!("without the budget there is no plan: {}\n", e.trim_end()),
+            };
         }
         Ok(text)
     }
