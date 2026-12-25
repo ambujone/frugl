@@ -321,11 +321,11 @@ pub(crate) mod os {
         // The action is that of the whole process, so one at a time.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: `signal` takes no pointers here, and the second call gives
-        // back what the first one replaced.
+        // SAFETY: `SIG_IGN` is an action that `signal` takes for SIGPIPE.
         let old = unsafe { signal(SIGPIPE, SIG_IGN) };
         let out = write();
         if old != SIG_ERR {
+            // SAFETY: `old` is the action that the call above gave.
             unsafe { signal(SIGPIPE, old) };
         }
         out
