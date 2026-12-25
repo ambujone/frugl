@@ -1,5 +1,6 @@
 //! A training step split by layers over two cards gives the losses, params,
-//! optimizer state and saved checkpoint of one card bit for bit.
+//! optimizer state and saved checkpoint of one card bit for bit, unless it
+//! says that it rounds otherwise.
 //!
 //! Here the cards are two arenas on one CPU, for the C step and for the CUDA
 //! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
@@ -49,6 +50,16 @@ fn tiny(edits: &[(&str, &str)]) -> Trainer {
     let edits: Vec<_> = layers.iter().chain(edits).copied().collect();
     example("tiny/tiny.frugl", &edits, Weights::F32)
 }
+
+/// Gives the tiny example a head of its own. Only one card then has a gradient
+/// for the token table.
+const HEAD: [(&str, &str); 2] = [
+    (
+        "  param wpe: ",
+        "  param head:   f32[Vp, C]      = normal(0.02);\n  param wpe: ",
+    ),
+    ("@ m.wte.T; ", "@ m.head.T; "),
+];
 
 /// Batches that a step adds up, a clipped gradient, a loss weighed by its
 /// targets and dropout before the layers and in the last one.
@@ -177,9 +188,18 @@ fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
     assert_eq!(a.1.env.states, b.1.env.states, "{what}: states");
 }
 
+/// Asserts that the losses of two runs differ by less than 1e-4.
+fn close(what: &str, a: &[Log], b: &[Log]) {
+    assert_eq!(a.len(), b.len(), "{what}: steps");
+    for (a, b) in a.iter().zip(b) {
+        let (a, b) = (a.val.unwrap_or(a.loss), b.val.unwrap_or(b.loss));
+        assert!((a - b).abs() < 1e-4, "{what}: {a} {b}");
+    }
+}
+
 /// Asserts that the trainer `t` makes trains on two cards as on one, and
 /// that the model changes. Returns whether the split says that it rounds
-/// otherwise, which the cuBLAS of a GPU may do.
+/// otherwise. On a GPU only the losses have to be close then.
 fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) -> bool {
     let o = RunOptions {
         eval_first: true,
@@ -188,23 +208,37 @@ fn as_one(what: &str, t: impl Fn() -> Trainer, device: Device) -> bool {
     let one = train(&t(), device, &o);
     let two = split(t(), None, device);
     let at = two.split_at().unwrap();
-    same(what, &one, &train(&two, device, &o));
+    let run = train(&two, device, &o);
+    if device == Device::Cuda && two.split_rounds() {
+        close(what, &one.0, &run.0);
+    } else {
+        same(what, &one, &run);
+    }
     let bits = |i: usize| one.0[i].loss.to_bits();
     assert!(bits(1) != bits(2), "{what}: the loss stays the same");
     println!("{what}: cut before layer {at} of {}", two.layers());
     two.split_rounds()
 }
 
-/// The models that every device trains.
+/// The models that every device trains. A tied head and the token table share
+/// a gradient. On one card a GEMM adds the part of the table to that of the
+/// head. In a split the head is on the other card and a loop adds the rows one
+/// by one, which cuBLAS rounds otherwise.
 fn on_two_cards(device: Device) {
-    as_one("tied embedding", || tiny(&[]), device);
-    as_one("accumulate, clip, dropout", || tiny(&ALL), device);
+    let tied = [
+        as_one("tied embedding", || tiny(&[]), device),
+        as_one("accumulate, clip, dropout", || tiny(&ALL), device),
+    ];
+    assert_eq!(tied, [device != Device::Cpu; 2]);
+    let all: Vec<_> = HEAD.iter().chain(&ALL).copied().collect();
     let rounds = [
+        as_one("own head", || tiny(&HEAD), device),
+        as_one("own head, accumulate, clip, dropout", || tiny(&all), device),
         as_one("LoRA on bf16", || lora(Weights::Bf16), device),
         as_one("LoRA on q4", || lora(Weights::Q4), device),
         as_one("LoRA on experts", mixture, device),
     ];
-    assert_eq!(rounds, [false; 3]);
+    assert_eq!(rounds, [false; 5]);
 }
 
 /// The gradient of a matrix that layers on both cards read is a sum over the
@@ -226,9 +260,7 @@ fn a_split_says_when_it_rounds_otherwise() {
         let o = RunOptions::new(4, 2);
         let (one, two) = (train(&shared(), device, &o), train(&two, device, &o));
         assert_eq!(one.1.env.params != two.1.env.params, rounds);
-        for (a, b) in one.0.iter().zip(&two.0) {
-            assert!((a.loss - b.loss).abs() < 1e-4, "{} {}", a.loss, b.loss);
-        }
+        close("shared matrix", &one.0, &two.0);
     }
 }
 
