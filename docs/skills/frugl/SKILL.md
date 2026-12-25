@@ -45,7 +45,10 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
   an object on each line. `tiny` also takes a `.txt` file with `question > answer`
   on each line.
 - If frugl picks the wrong columns name them: `--text COLUMN --label COLUMN`. For
-  `fields` give `--label` once for each field.
+  `fields` give `--label` once for each field. If frugl cannot
+  tell which column is the label, such as a queue or a priority, it lists them. Ask the
+  person which one.
+- `--text` takes one column. To use a subject and a body join them in one first.
 - The first three jobs teach SmolLM2-135M-Instruct and download it once (269 MB).
   `tiny` downloads nothing. It knows the lines of its file and nothing else.
 - 10 rows are the least for the first three. A few hundred work better. If the
@@ -109,9 +112,9 @@ For `fields` each field gets a count too.
 right answers together with the counts below it, in the same message. Then say
 where it is still wrong.
 
-- If `frugl score` says that it is no better, has not learned the job yet or that
-  its lead can be luck, say so in those words. A run that ended or a low loss is no
-  proof.
+- If `frugl score` says that it is no better, has not learned the job yet, that its
+  lead can be luck or that counting words does as well, say so in those words. A run
+  that ended or a low loss is no proof.
 - For `tiny` with questions and answers the count shows how much of its own file
   it learned. Say that it is no test on other questions.
 - If the right answers are sentences read the ones that it shows. The same answer in
@@ -121,12 +124,13 @@ where it is still wrong.
 
 **6. If the score is not better** do one of these and then train and score again:
 
-- Look at what it gets wrong: `-o answers.jsonl` after `frugl score` writes every
+- Look at what it gets wrong: `-o scored.jsonl` after `frugl score` writes every
   question with the right and the given answer.
 - Ask for more rows, most of all like those it gets wrong. If it mixes up two
   labels that mean about the same, ask the person if they can be one.
-- Train longer: the first command below with about twice the steps that `frugl new`
-  printed. The rows kept back stay the same if the file does.
+- Train longer: the `frugl new` command that you ran, with its `--text` and `--label`,
+  a new folder and `--steps` with about twice the steps that it printed. The rows kept
+  back stay the same if the file does.
 - Take a bigger model: check that it fits with the second command and then make the
   folder with the third. It downloads 1.5 GB, so ask first.
 
@@ -141,6 +145,12 @@ raise the score. If it is still no better after two or three tries stop. Tell th
 person the counts and what data would help.
 
 ## Use the model
+
+A text longer than the `T` on top of `job.frugl` does not fit. Set `T` there to a
+larger number and ask again. The model needs no new training for that.
+
+It gives every text one of its labels, also a text that fits none. If such texts
+come, train with a label for them, such as `other`.
 
 Every command that frugl prints after `Then ask it` or `talk to it` runs as it is.
 The model learned with the instruction in `system.txt` of its folder, so always
