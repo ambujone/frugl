@@ -351,6 +351,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         path,
         src,
         check: &check,
+        load: o.load,
         check_step,
         warmup,
         log,
@@ -364,9 +365,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             let job = scope.spawn(|| o.build_for(&t, run.rows));
             Built { job, start }
         });
-        let from = match file {
+        let from = match &file {
             Some(file) => {
-                let mut params = t.open_from(&file)?;
+                let mut params = t.open_from(file)?;
                 saves = what(Some(&mut params))?;
                 println!("starting from {}", file.display());
                 if let Some(line) = missing_line(&t, &params) {
@@ -428,9 +429,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         status::checked(done, done + steps);
         // A run whose loss breaks runs again from where it started.
         let start = || -> Result<Start, String> {
-            let from = file.map(|f| t.open_from(&program_dir(path).join(f)));
-            let resume = o.load.map(|p| t.open_checkpoint(p)).transpose()?;
-            if let (Some(r), Some(p)) = (&resume, o.load)
+            let from = file.as_ref().map(|f| t.open_from(f));
+            let resume = resumed.map(|p| t.open_checkpoint(p)).transpose()?;
+            if let (Some(r), Some(p)) = (&resume, resumed)
                 && r.step != done
             {
                 return Err(format!("{} now holds step {}", p.display(), r.step));
@@ -695,6 +696,8 @@ struct Report<'a> {
     /// The command that checks every value of a step, from the checkpoint
     /// that it gets if there is one.
     check: &'a dyn Fn(u64, Option<&Path>) -> String,
+    /// The file that the run starts from.
+    load: Option<&'a Path>,
     /// The step that --check-step names.
     check_step: Option<u64>,
     /// The steps before those whose time it prints on its own.
@@ -1199,10 +1202,23 @@ fn train_with(
         )
     };
     let seed = o.seed;
-    // The last save is nearer to the break than the start of the run.
+    // The last save is nearer to the break than the start of the run. The
+    // save at the end of the run is past the break.
+    let saved_end = Cell::new(false);
     let check = |k: u64| {
-        let saved = (save.as_ref()).filter(|s| s.on.is_some() && kept.get().is_some_and(|n| n < k));
-        (report.check)(k, saved.map(|s| s.path))
+        let near = |n| n < k && !saved_end.get();
+        let saved = (save.as_ref()).filter(|s| s.on.is_some() && kept.get().is_some_and(near));
+        let over = (save.as_ref()).filter(|s| {
+            (saved_end.get() || kept.get().is_some())
+                && (report.load).is_some_and(|l| frugl_train::same_file(l, s.path))
+        });
+        match (saved, over) {
+            (None, Some(s)) => format!(
+                "start again from a copy of {} from before this run, which saved over it",
+                s.path.display()
+            ),
+            _ => (report.check)(k, saved.map(|s| s.path)),
+        }
     };
     let broke = Broke {
         seed,
@@ -1253,6 +1269,7 @@ fn train_with(
                 save.at_end(last, end, failed.as_deref(), || {
                     run.save_as(&save.saves, save.path, last)
                 })?;
+                saved_end.set(true);
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
@@ -1287,6 +1304,7 @@ fn train_with(
                 save.at_end(last, end, run.failed.as_deref(), || {
                     t.save_env(run.env.clone(), &save.saves, save.path, last)
                 })?;
+                saved_end.set(true);
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
@@ -1319,6 +1337,7 @@ fn train_with(
                 save.at_end(last, end, run.failed.as_deref(), || {
                     t.save_env(run.env.clone(), &save.saves, save.path, last)
                 })?;
+                saved_end.set(true);
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
@@ -1453,11 +1472,12 @@ struct Found {
     says: String,
 }
 
-/// Finds where the first step of `run` whose loss is not finite broke, if
-/// that takes less than [`LOOK`]. If not it says what the losses and the data
-/// tell and which command finds the line. `again` runs the first steps of the
-/// run with the options it gets, from where the run started, and gives their
-/// losses and the params and optimizer state they end with.
+/// Finds where the first step of `run` whose loss is not finite broke, or the
+/// last step of a run that broke its params with a finite loss, if that takes
+/// less than [`LOOK`]. If not it says what the losses and the data tell and
+/// which command finds the line. `again` runs the first steps of the run with
+/// the options it gets, from where the run started, and gives their losses and
+/// the params and optimizer state they end with.
 fn find_break<'a, F: frugl_interp::Float>(
     t: &frugl_train::Trainer,
     run: &Broke<'a>,
@@ -1468,7 +1488,9 @@ fn find_break<'a, F: frugl_interp::Float>(
     let only = |says: String| Found { place: None, says };
     // A GRPO step whose groups all tied has a NaN loss.
     let first = run.losses.iter().position(|l| !l.is_finite());
-    let Some(n) = first.filter(|_| t.grpo.is_none()) else {
+    let what = if first.is_some() { "loss" } else { "model" };
+    let last = || run.losses.len().checked_sub(1);
+    let Some(n) = first.or_else(last).filter(|_| t.grpo.is_none()) else {
         return only(TRY.into());
     };
     let losses = &run.losses[..=n];
@@ -1496,13 +1518,13 @@ fn find_break<'a, F: frugl_interp::Float>(
     let whole = run.wall.mul_f64(share) + check;
     if whole > LOOK || bytes > LOOK_BYTES {
         return without(format!(
-            "The loss broke at step {k}, and to look for the line in it takes {}",
+            "The {what} broke at step {k}, and to look for the line in it takes {}",
             about(whole)
         ));
     }
     if whole > Duration::from_secs(5) {
         interrupt::tell(&format!(
-            "the loss broke at step {k}, looking for the line that did it, which takes {}",
+            "the {what} broke at step {k}, looking for the line that did it, which takes {}",
             about(whole)
         ));
     }
@@ -1881,6 +1903,7 @@ mod tests {
             path: "nan.frugl",
             src,
             check: &command,
+            load: None,
             check_step: None,
             warmup: 0,
             log: None,
@@ -1917,6 +1940,56 @@ mod tests {
             assert!(found.says.contains(why), "{}", found.says);
             assert!(found.says.ends_with("--check-step 25"), "{}", found.says);
         }
+    }
+
+    /// A step can break the params while its loss is finite, and an infinity
+    /// that `where` leaves out is not to blame.
+    #[test]
+    fn a_gradient_that_breaks_the_params_names_its_line() {
+        let src = "const V = 30;  const B = 8;  const T = 16;
+model M { param emb: f32[V, V] = normal(0.1); param s: f32 = zeros; }
+fn bonus(s: f32) -> f32 { return where(s > 0.0, log(s), 0.0); }
+train m {
+  model     M;
+  data      train = tokens(\"../tiny/rhymes.txt\", B, T);
+  loss      mean(cross_entropy(model.emb[batch.idx], batch.tgt)) + bonus(model.s);
+  optimizer AdamW(lr = 0.1);
+  steps     1;
+}
+";
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/nan");
+        let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+        let t = frugl_train::Trainer::new(&m, Path::new(dir), None).unwrap();
+        let ran = t
+            .run::<f32>(frugl_train::RunOptions::new(1, 0), |_| {})
+            .unwrap();
+        assert!(ran.losses[0].is_finite() && t.is_broken(&ran.env));
+        let report = Report {
+            path: "m.frugl",
+            src,
+            check: &|k, _| format!("--check-step {k}"),
+            load: None,
+            check_step: None,
+            warmup: 0,
+            log: None,
+            last_val: Cell::new(None),
+        };
+        let run = Broke {
+            seed: 0,
+            done: 0,
+            losses: &ran.losses,
+            wall: Duration::from_millis(1),
+            stop: None,
+            check: &|k| format!("--check-step {k}"),
+        };
+        let found = find_break::<f32>(&t, &run, &report, |o| {
+            let run = t.run::<f32>(o, |_| {})?;
+            Ok((run.losses, run.env))
+        });
+        let place = found.place.unwrap_or_else(|| panic!("{}", found.says));
+        let says = "step 1: the gradient of `log` at 0 divides by 0";
+        assert_eq!(place.message, says);
+        assert_eq!(place.span.text(src), "log(s)");
     }
 
     /// Only a program whose rate stays at 0 after its last step teaches
