@@ -1411,8 +1411,10 @@ struct Kept {
 }
 
 impl Kept {
-    /// The most names it keeps, so that a client cannot fill the memory.
+    /// The most names it keeps and the most characters of each, so that a
+    /// client cannot fill the memory.
     const MOST_NAMED: usize = 256;
+    const LONGEST_NAME: usize = 100;
 
     fn new(seed: u64) -> Kept {
         Kept {
@@ -1428,13 +1430,14 @@ impl Kept {
     /// named before.
     fn name(&mut self, unread: &[String], n: usize) {
         for name in unread {
-            if self.named.len() < Kept::MOST_NAMED && !self.named.contains(name) {
+            let name: String = name.chars().take(Kept::LONGEST_NAME).collect();
+            if self.named.len() < Kept::MOST_NAMED && !self.named.contains(&name) {
                 // Quoted, as a name may hold what moves a terminal's cursor.
                 eprintln!(
                     "request {n}: frugl does not read the member {name:?} of a request and \
                      answers without it. This is said once"
                 );
-                self.named.push(name.clone());
+                self.named.push(name);
             }
         }
     }
