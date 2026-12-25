@@ -62,7 +62,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use support::{Rng, cblas, have_cc, parse_dump, push_values};
+use support::{Rng, cblas, have_cc, parse_dump, push_values, step_flags};
 
 /// What the checks of some programs covered.
 #[derive(Default)]
@@ -351,11 +351,7 @@ fn run_c(dir: &Path, native: bool, gemm: &[String], seed: u64) -> Result<Vec<u8>
         "-O2",
     ]);
     if native {
-        // The flags of `frugl train`.
-        cc.args(["-ffp-contract=off", "-march=native"]);
-        if cfg!(target_arch = "x86_64") {
-            cc.arg("-mprefer-vector-width=256");
-        }
+        cc.args(step_flags());
     }
     cc.args(["m.c", "m_main.c", "-o", "m", "-lm", "-pthread"]);
     let mut run = Command::new(dir.join("m"));
@@ -416,7 +412,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
         }
     };
     let native = rng.one_in(2);
-    *how += &format!("{build:?}{}", if native { ", -march=native" } else { "" });
+    *how += &format!("{build:?}{}", if native { ", as in a step" } else { "" });
     let (built, kernels, layout) = compile(&g, build)?;
     let expect = interpret(p, &built)?;
     if !matches!(build, Build::Budget(_, a) if a != Allow::default()) {
@@ -716,11 +712,8 @@ fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<(), Failure> {
     let c = &src.files.iter().find(|f| f.0 == "m.c").unwrap().1;
     let lines = |s: &str| c.lines().filter(|l| l.contains(s)).count();
     let on_threads = lines("frugl_parallel(") + lines("_split(");
-    // The flags of `frugl train` with the chunks of a step.
-    let mut step = vec!["-DFRUGL_CHUNK=64", "-ffp-contract=off", "-march=native"];
-    if cfg!(target_arch = "x86_64") {
-        step.push("-mprefer-vector-width=256");
-    }
+    // Not every system uses the chunks of 64 in a step.
+    let step = [&["-DFRUGL_CHUNK=64"], &step_flags()[..]].concat();
     for flags in [&["-DFRUGL_CHUNK=1"][..], &["-DFRUGL_CHUNK=16"], &step] {
         let mut cc = Command::new(frugl_codegen_c::CC);
         cc.current_dir(dir);
