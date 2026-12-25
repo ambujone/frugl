@@ -126,8 +126,8 @@ const MAX_JOBS: usize = 6;
 const DRAWN_AT_ONCE: usize = 1 << 22;
 
 /// The most compiled libraries a cache directory keeps, up to two for a
-/// program: its step and the models that write text. Keeping another
-/// removes the ones used least recently.
+/// program: its step and the models that write text, and the most steps of
+/// checks. Keeping another removes the ones used least recently.
 const CACHE_KEEP: usize = 64;
 
 /// The environment variable that names the user's home directory.
@@ -3013,7 +3013,7 @@ fn load<'p>(
             None,
         )?
         .key;
-        let path = kept(dir, key);
+        let path = kept(dir, kind(&models), key);
         if path.exists()
             && let Ok(mut lib) = Loaded::open_with(&path, copies)
         {
@@ -3054,7 +3054,7 @@ fn load<'p>(
             &flags,
             nvrtc,
         )?;
-        let kept = opts.cache.as_ref().map(|d| kept(d, key));
+        let kept = opts.cache.as_ref().map(|d| kept(d, kind(&models), key));
         // One that does not load compiles again: an update of cuBLAS or of a
         // CBLAS library can remove the file that it links to.
         let old = (kept.as_ref().filter(|path| path.exists() && found()))
@@ -3089,7 +3089,7 @@ fn load<'p>(
                     }
                 });
                 if let Some(dir) = &opts.cache {
-                    prune(dir, "step-", ".so", CACHE_KEEP);
+                    prune(dir, kind(&models), ".so", CACHE_KEEP);
                 }
                 lib.map(|lib| (lib, false))
             }
@@ -3125,9 +3125,19 @@ fn old_toolkit() -> Option<String> {
 /// How the error of a library starts that compiled and does not load.
 const NOT_LOADED: &str = "cannot load the C step";
 
-/// Where the cache `dir` keeps the step with the key `key`.
-fn kept(dir: &Path, key: u64) -> PathBuf {
-    dir.join(format!("step-{key:016x}.so"))
+/// How the names of the libraries of `models` start in the cache. The step of
+/// a check takes no place of a program there.
+fn kind(models: &[(&'static str, &KernelProgram, &Layout)]) -> &'static str {
+    match models.iter().all(|m| m.0 == CHECK) {
+        true => "check-",
+        false => "step-",
+    }
+}
+
+/// Where the cache `dir` keeps the library of the kind `kind` with the key
+/// `key`.
+fn kept(dir: &Path, kind: &str, key: u64) -> PathBuf {
+    dir.join(format!("{kind}{key:016x}.so"))
 }
 
 /// What a library of models compiles from.
@@ -3161,7 +3171,7 @@ fn sources<'a>(
     } else {
         opts.gpu_gemm
     };
-    let check = models.iter().all(|m| m.0 == CHECK);
+    let check = kind(models) == "check-";
     let models = models.iter().map(|&(name, p, layout)| {
         let opts = Options {
             name: name.to_string(),
