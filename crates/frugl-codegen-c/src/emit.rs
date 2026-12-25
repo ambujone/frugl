@@ -134,6 +134,9 @@ pub struct Model<'a> {
     pub watched: bool,
     persistent_base: u64,
     transient_base: u64,
+    /// Split every kernel over the thread pool that can be split, however
+    /// little work it has.
+    pub threads: bool,
 }
 
 fn dtype_enum(d: DType) -> &'static str {
@@ -189,6 +192,7 @@ impl<'a> Model<'a> {
             watched: false,
             persistent_base,
             transient_base,
+            threads: false,
         }
     }
 
@@ -263,14 +267,31 @@ impl<'a> Model<'a> {
                         .map(|p| p.inner.iter().product::<usize>())
                         .sum::<usize>();
                 let (_, rows) = self.split_loop(l)?;
-                (work >= PARALLEL_MIN_WORK).then_some(rows)
+                (self.threads || work >= PARALLEL_MIN_WORK).then_some(rows)
             }
             KernelBody::Gemm(g) => {
-                (g.batch > 1 && g.work() >= PARALLEL_MIN_FLOPS).then_some(g.batch)
+                let enough = self.threads || g.work() >= PARALLEL_MIN_FLOPS;
+                (g.batch > 1 && enough).then_some(g.batch)
             }
             // It splits its own work.
             KernelBody::Conv(_) | KernelBody::Fetch(_) => None,
         }
+    }
+
+    /// Whether `g` is a single GEMM, not a batch of them, with enough work to
+    /// split its tiles over the thread pool.
+    fn parallel_tiles(&self, g: &Gemm) -> bool {
+        let min = match g.b.dtype {
+            DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
+            _ if few_rows(g) => PARALLEL_MIN_BF16,
+            _ => PARALLEL_MIN_FLOPS,
+        };
+        g.batch == 1 && g.pick.is_none() && (self.threads || g.work() >= min)
+    }
+
+    /// Whether `c` has enough work to split it over the thread pool.
+    fn parallel_conv(&self, c: &Conv) -> bool {
+        self.threads || c.work() >= PARALLEL_MIN_FLOPS
     }
 
     /// Parameter names of the typed step function, one per input then one
@@ -440,8 +461,8 @@ impl<'a> Model<'a> {
         let needs_pool = (self.p.kernels.iter().zip(self.external)).any(|(k, external)| {
             !external
                 && (self.parallel_rows(k).is_some()
-                    || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
-                    || matches!(&k.body, KernelBody::Conv(c) if c.work() >= PARALLEL_MIN_FLOPS))
+                    || matches!(&k.body, KernelBody::Gemm(g) if self.parallel_tiles(g))
+                    || matches!(&k.body, KernelBody::Conv(c) if self.parallel_conv(c)))
         });
         let own_pool = format!("{n}_pool");
         let pool = match &mut shared {
@@ -857,7 +878,7 @@ impl<'a> Model<'a> {
         };
         let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
         // A bf16, q8 or q4 B has a GEMM of its own.
-        let split = parallel_tiles(g);
+        let split = self.parallel_tiles(g);
         let pool = format!("&{pool}, ");
         let callee = match q {
             DType::BF16 if split => format!("frugl_sgemm_bf16_split({pool}"),
@@ -957,7 +978,7 @@ impl<'a> Model<'a> {
             ConvOf::Input => "frugl_conv2d_input",
             ConvOf::Weight => "frugl_conv2d_weight",
         };
-        let pool = match c.work() >= PARALLEL_MIN_FLOPS {
+        let pool = match self.parallel_conv(c) {
             true => format!("&{pool}"),
             false => "NULL".into(),
         };
@@ -1778,17 +1799,6 @@ fn stops_at_limit(p: &KernelProgram, pass: &Pass) -> bool {
 /// slower than dot products: `frugl_sgemm_few` of `frugl_rt.h` computes it.
 fn few_rows(g: &Gemm) -> bool {
     g.m <= FEW_ROWS && !g.ta && g.tb
-}
-
-/// Whether `g` is a single GEMM, not a batch of them, with enough work to
-/// split its tiles over the thread pool.
-fn parallel_tiles(g: &Gemm) -> bool {
-    let min = match g.b.dtype {
-        DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
-        _ if few_rows(g) => PARALLEL_MIN_BF16,
-        _ => PARALLEL_MIN_FLOPS,
-    };
-    g.batch == 1 && g.pick.is_none() && g.work() >= min
 }
 
 /// The C statement that adds `value` to the accumulator of `red`.

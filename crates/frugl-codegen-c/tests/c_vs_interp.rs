@@ -3572,3 +3572,24 @@ fn a_matmul_of_2_pow_66_multiply_adds_is_emitted() {
     };
     emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
 }
+
+/// With [`frugl_codegen_c::emit_on_threads`] a small step runs on threads too.
+#[test]
+fn a_small_step_on_threads() {
+    let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+    let p = schedule(&m.graph).unwrap();
+    let layout = Layout::no_reuse(&p);
+    let opts = Options {
+        name: "m".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let split = |s: frugl_codegen_c::CSource| {
+        let text: String = s.files.iter().map(|f| f.1.as_str()).collect();
+        text.matches("_pool, ").count()
+    };
+    let few = split(emit_library(&[(&p, &layout, opts.clone())], |_| false).unwrap());
+    let all = split(frugl_codegen_c::emit_on_threads(&p, &layout, &opts).unwrap());
+    assert!(all > few, "{all} and {few} splits");
+}
