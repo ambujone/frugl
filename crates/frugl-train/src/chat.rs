@@ -349,7 +349,8 @@ impl Template {
                  such as that of Mistral 7B Instruct v0.1 or v0.2. {KNOWN}"
             ));
         }
-        if has(qwen4::MARK) {
+        // Qwen 3.8's names an effort too, in a longer text.
+        if lit(qwen4::MARK) {
             if has("reasoning_effort != 'off'") && qwen4::LITERALS.iter().all(|s| lit(s)) {
                 return Ok(Template::Qwen4);
             }
@@ -2876,6 +2877,9 @@ mod tests {
         for version in [&apart, &joined] {
             let keeps = format!("{version}{{%- if preserve_thinking is undefined %}}");
             assert_eq!(parse(&keeps), Ok(Template::Qwen3_8));
+            // It names an effort as Qwen 4's does, in a longer text.
+            let effort = "{%- set r = 'Reasoning effort is set to low. Keep it brief.' %}";
+            assert_eq!(parse(&format!("{effort}{keeps}")), Ok(Template::Qwen3_8));
             let drops = format!(
                 "{version}{{%- if preserve_thinking is defined and preserve_thinking is true %}}\
                  {{%- set v = v | string if args_value is string else args_value | tojson %}}"
