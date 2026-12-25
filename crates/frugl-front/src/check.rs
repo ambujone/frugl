@@ -1266,6 +1266,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 "None" => ", `reshape` adds an axis of size 1".into(),
                 "True" | "False" => format!(", write `{}`", n.to_lowercase()),
                 "keep" => ", `keep` comes last, as in `mean(x, -1, keep)`".into(),
+                "inf" => ", write `-1e9` for the scores that a mask hides from `softmax`".into(),
                 "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
                 "not" => ", write `not (...)` around a condition that starts with `-`, as in \
                           `not (-1 < l)`"
