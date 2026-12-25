@@ -5665,12 +5665,13 @@ The two copies of this step take 32.24 GiB of host memory. On a computer with
 less than 42.99 GiB, such as a Kaggle notebook, `frugl train` splits the
 layers and `frugl plan` prints that split below the copies:
 13.71 GiB on GPU 0 with layers 0 to 24 and 13.71 GiB on GPU 1 with layers 25
-to 47, with what CUDA keeps for itself. A split trains to the bit as one GPU
-does, with the same losses and the same checkpoint, which loads on one GPU or
-on two. The losses can differ in their last digits with
+to 47, with what CUDA keeps for itself. This split trains to the bit as one GPU
+does, with the same losses and the same checkpoint. The checkpoint of a split
+loads on one GPU or on two. The losses can differ in their last digits with
 `allow store bf16 for activations` or `--matmul f16`, since a split may store
-other values in fewer bits than one GPU does. The same can happen if layers on
-both GPUs train one matrix or multiply a value that no norm comes before.
+other values in fewer bits than one GPU does. The same can happen if both GPUs
+train one matrix, such as a token table that is also the head, or multiply a
+value that no norm comes before. In a long run such differences grow.
 `frugl plan` and `frugl train` print a note then. A split ignores
 `allow store int8 for optimizer` and says so. The model needs a loop over its
 layers, `for l in 0..L`. Write text from the checkpoint with `frugl sample`
