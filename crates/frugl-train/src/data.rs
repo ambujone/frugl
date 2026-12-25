@@ -524,14 +524,30 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
         }
         // nanoGPT writes its tokens without a header.
         [m, _] => {
+            if len / 2 > u32::MAX.into() {
+                return Err(format!(
+                    "not an llm.c token file (magic {m}). If it holds uint16 tokens and no header, \
+                     as nanoGPT writes them, split it: a file with a header has at most {} tokens",
+                    u32::MAX
+                ));
+            }
+            let quoted = |p: &Path| match cfg!(windows) {
+                true => format!("\"{}\"", p.display()),
+                false => format!("'{}'", p.display().to_string().replace('\'', "'\\''")),
+            };
+            // A name of its own, since train.bin comes with a val.bin.
+            let new = path.with_extension("tokens.bin");
             return Err(format!(
                 "not an llm.c token file (magic {m}). If it holds uint16 tokens and no header, as \
-                 nanoGPT writes them, this adds the header:\n  python3 -c \"import struct; d = \
-                 open('{}', 'rb').read(); open('tokens.bin', 'wb').write(struct.pack('<256i', \
-                 {}, {}, len(d) // 2, *[0] * 253) + d)\"",
-                path.display(),
+                 nanoGPT writes them, this writes {} with the header, for your program to read:\n  \
+                 python3 -c \"import os, shutil, struct, sys; a, b = sys.argv[1:]; o = open(b, \
+                 'wb'); o.write(struct.pack('<256I', {}, {}, os.path.getsize(a) // 2, *[0] * \
+                 253)); shutil.copyfileobj(open(a, 'rb'), o)\" {} {}",
+                new.file_name().unwrap_or_default().display(),
                 SHORT[0],
-                SHORT[1]
+                SHORT[1],
+                quoted(path),
+                quoted(&new)
             ));
         }
     };
