@@ -22,6 +22,7 @@
 extern crate self as frugl_train;
 
 mod adapter;
+mod agent;
 mod answers;
 mod broke;
 mod chat;
@@ -64,6 +65,7 @@ mod sys;
 mod tokenizer;
 
 pub use adapter::{Adapter, is_adapter};
+pub use agent::{AgentCalls, AgentProcess, AgentRow, AgentRun, Agents};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
@@ -996,6 +998,8 @@ pub struct RunOptions<'a> {
     pub stop: Option<&'a AtomicBool>,
     /// Save the run while it goes on.
     pub keep: Option<Keep<'a>>,
+    /// Runs the agent of an `agent` clause.
+    pub agents: Option<Agents<'a>>,
 }
 
 impl RunOptions<'_> {
@@ -1177,7 +1181,12 @@ impl Trainer {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
-        let (fwd, classes, kv) = forward_model(module, None, DType::F32)?;
+        // What an agent sends next is short, as its last reply is in the
+        // cache, and in a wider prefill every row reads as much.
+        let agent = (module.train.as_ref().and_then(|t| t.grpo.as_ref()))
+            .is_some_and(|g| g.agent.is_some());
+        let chunk = agent.then_some(kv::SHORT);
+        let (fwd, classes, kv) = forward_model(module, chunk, DType::F32)?;
         // The models that evaluate and sample read the step's params, so
         // every graph stores each frozen param in the same dtype.
         let mut graphs = vec![&step, &fwd];
@@ -1683,10 +1692,10 @@ impl Trainer {
                     self.name_rows(e, k, &at)
                 })
             } else {
-                self.step_on(|j| {
+                self.step_on(self.accumulate, |j, micro| {
                     let batch = batch(j, &mut batches);
                     let start = Instant::now();
-                    let loss = engine.step(k, j, &batch);
+                    let loss = engine.step(k, j, micro, &batch);
                     let loss = loss.map_err(|e| self.name_rows(e, k, &batches));
                     time += start.elapsed();
                     loss
@@ -1711,23 +1720,24 @@ impl Trainer {
     }
 
     /// The graph that runs `batch`, batch `j` of step `k` of a run with
-    /// `seed`, with the step number, the seed and the batch bound in `env`.
+    /// `seed`, with the step number, the seed, [`MICRO`] and the batch bound
+    /// in `env`.
     fn bind<'g, F: Float>(
         &'g self,
         env: &mut Env<F>,
         seed: u64,
         k: u64,
-        j: usize,
+        (j, micro): (usize, f64),
         batch: &Inputs,
     ) -> Result<&'g Graph, String> {
         let cut = match batch {
-            Inputs::Tokens(b) => self.cut_of(b, j),
+            Inputs::Tokens(b) => self.cut_of(b, micro),
             Inputs::Columns(_) => None,
         };
         let g = cut.map_or(&self.step, |i| &self.short[i].1);
         set_scalar(g, env, &self.t, k as f64)?;
         if self.accumulate > 1 {
-            set_scalar(g, env, MICRO, j as f64)?;
+            set_scalar(g, env, MICRO, micro)?;
             let seed = Trainer::batch_seed(seed, j);
             set_scalar(g, env, dropout::SEED, seed.into())?;
         }
@@ -1747,17 +1757,49 @@ impl Trainer {
         format!("step {k} on {}", rows_of(rows, name, &e))
     }
 
-    /// Runs one optimizer step: `run` for each of its batches, numbered
-    /// from 1. Returns the loss of all of them: the last one that `run`
-    /// returns if the step sums the losses itself and their mean if not.
-    fn step_on(&self, run: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
-        let losses = (1..=self.accumulate)
-            .map(run)
+    /// Runs one optimizer step on `n` batches: `run` for each of them,
+    /// numbered from 1, with its [`MICRO`]. The step starts its sums at 1 and
+    /// updates the params at `accumulate`, so between them there may be any
+    /// number of batches. Returns the loss of all of them: the last one that
+    /// `run` returns if the step sums the losses itself and their mean if not.
+    fn step_on(
+        &self,
+        n: usize,
+        mut run: impl FnMut(usize, f64) -> Result<f64, String>,
+    ) -> Result<f64, String> {
+        let micro = |j: usize| match n == self.accumulate {
+            true => j as f64,
+            false if j == 1 => 1.0,
+            false if j == n => self.accumulate as f64,
+            false => 1.5,
+        };
+        let losses = (1..=n)
+            .map(|j| run(j, micro(j)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(match self.sums_losses() {
             true => losses[losses.len() - 1],
             false => self.mean_loss(&losses),
         })
+    }
+
+    /// The replies that a GRPO step draws at once: a group to each of its
+    /// prompts.
+    pub fn rows_at_once(&self) -> Replies {
+        let all = Replies {
+            prompts: self.accumulate,
+            each: (self.grpo.as_ref()).map_or(self.shape[0], |g| g.group as usize),
+        };
+        // Each run of an agent has messages of its own, so no two rows share
+        // a prompt.
+        match self.runs_agent() {
+            true => all.rows().into(),
+            false => all,
+        }
+    }
+
+    /// Whether GRPO trains on the runs of an agent.
+    pub fn runs_agent(&self) -> bool {
+        self.grpo.as_ref().is_some_and(|g| g.agent.is_some())
     }
 
     /// Whether the step sums the losses of its batches itself (see
@@ -1971,22 +2013,23 @@ impl Trainer {
         }
     }
 
-    /// The step of [`Trainer::short`] that runs `batch` as batch `j` of an
-    /// optimizer step, or `None` for the step of the program. The last batch
-    /// updates the params, so it never runs in the one that only counts.
-    fn cut_of(&self, batch: &Batch, j: usize) -> Option<usize> {
+    /// The step of [`Trainer::short`] that runs `batch` with [`MICRO`] at
+    /// `micro`, or `None` for the step of the program. The last batch updates
+    /// the params, so it never runs in the one that only counts.
+    fn cut_of(&self, batch: &Batch, micro: f64) -> Option<usize> {
         let mut row = batch.idx.len() / self.shape[0];
-        let counts = self.counts_ties() && j < self.accumulate && row == self.shape[1];
+        let counts = self.counts_ties() && micro < self.accumulate as f64 && row == self.shape[1];
         if counts && batch.teaches_nothing() {
             row = 0;
         }
         self.short.iter().position(|s| s.0 == row)
     }
 
-    /// Whether `batch` as batch `j` of an optimizer step only has its targets
-    /// counted, so no model reads its tokens.
-    fn only_counts(&self, batch: &Batch, j: usize) -> bool {
-        self.cut_of(batch, j).is_some_and(|i| self.short[i].0 == 0)
+    /// Whether `batch` with [`MICRO`] at `micro` only has its targets counted,
+    /// so no model reads its tokens.
+    fn only_counts(&self, batch: &Batch, micro: f64) -> bool {
+        self.cut_of(batch, micro)
+            .is_some_and(|i| self.short[i].0 == 0)
     }
 
     /// Whether a group whose replies all score the same only has its targets
@@ -2658,11 +2701,16 @@ enum Inputs {
     Columns(Vec<encoder::Values>),
 }
 
+/// What reads and writes with a model of several rows.
+type OnRows<'a> = dyn FnMut((usize, Widths), &mut RowLogits) -> Result<(), String> + 'a;
+
 /// Runs training steps and evaluations for [`Trainer::train`].
 trait Engine {
     /// Runs the step graph on `batch`, batch `j` (1-based) of optimizer
-    /// step `k` (1-based), and returns its loss.
-    fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String>;
+    /// step `k` (1-based), and returns its loss. The step reads `micro` as
+    /// [`MICRO`]: 1 for the first batch, `accumulate` for the last one and a
+    /// number between them for the others.
+    fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String>;
     /// The mean forward loss over `batches` with the current params.
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String>;
     /// Text generated with the current params.
@@ -2671,6 +2719,9 @@ trait Engine {
     /// `each` a group of rows at a time, as [`Trainer::sample_tokens`]
     /// gives them.
     fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String>;
+    /// Runs `f` with a model of several rows on the current params, how many
+    /// rows it has and what its prefills read at once.
+    fn with_rows(&mut self, f: &mut OnRows) -> Result<(), String>;
     /// The devices that the engine trains on at once.
     fn devices(&self) -> usize {
         1
@@ -2736,10 +2787,10 @@ impl<F: Float> Session<F> {
             seed: self.seed,
         };
         let mut tokens = 0;
-        let loss = t.step_on(|j| {
+        let loss = t.step_on(t.accumulate, |j, micro| {
             let batch = t.next_batch(&mut self.batches);
             tokens += t.read_by(&batch);
-            engine.step(k, j, &batch)
+            engine.step(k, j, micro, &batch)
         })?;
         let (val, _) = t.evaluate(&mut engine, k, None)?;
         self.done = k;
@@ -2775,9 +2826,9 @@ impl<F: Float> Engine for Interp<'_, F> {
         self.t.save_env(self.env.clone(), saves, path, step)
     }
 
-    fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String> {
+    fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String> {
         let env = &mut *self.env;
-        let g = self.t.bind(env, self.seed, k, j, batch)?;
+        let g = self.t.bind(env, self.seed, k, (j, micro), batch)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[self.t.loss].data[0].to_f64())
     }
@@ -2800,6 +2851,15 @@ impl<F: Float> Engine for Interp<'_, F> {
 
     fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String> {
         self.t.sample_tokens(self.env, s, s.len().max(1), each)
+    }
+
+    fn with_rows(&mut self, f: &mut OnRows) -> Result<(), String> {
+        let rows = self.t.rows_at_once().rows();
+        let widths = Widths {
+            short: None,
+            chunk: self.t.kv.as_ref().map_or(1, |kv| kv.chunk),
+        };
+        (self.t).with_rows_env(self.env, rows, |logits| f((rows, widths), logits))
     }
 }
 

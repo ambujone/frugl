@@ -6,7 +6,6 @@
 //! mean reward rises. Both only warn. The command that scores the probes is a
 //! second one, so that the run's own sees nothing of them.
 
-use crate::Sampled;
 use crate::chat::Prompt;
 use crate::data::Prompts;
 use crate::json::{Json, quote};
@@ -631,7 +630,7 @@ pub struct Watch {
     /// The last groups that the reply won: their prompts, mean rewards and
     /// best rewards.
     won: Vec<(usize, f64, f64)>,
-    reply: Vec<u32>,
+    reply: String,
     warned: bool,
 }
 
@@ -642,14 +641,12 @@ impl Watch {
     /// each of the last groups is the same reply with the group's best reward,
     /// for prompts that ask for different replies, it scores about as much on
     /// each, and the mean reward is above that of the first groups.
-    /// `text` decodes a reply to `q`.
     pub fn group(
         &mut self,
         prompts: &Prompts,
         q: usize,
-        group: &[Sampled],
+        group: &[&str],
         rewards: &[f64],
-        text: impl Fn(&[u32]) -> String,
     ) -> Option<String> {
         let mean = rewards.iter().sum::<f64>() / rewards.len() as f64;
         let top = rewards.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -666,23 +663,23 @@ impl Watch {
                          reply of the model and more than the {score} of {}. Give an empty reply \
                          the lowest score",
                         prompts.file,
-                        shown(&text(&reply.tokens))
+                        shown(reply)
                     ));
                 }
             }
             let first = self.start.len() == GROUPS && !self.empty.is_empty();
             return self.paid.take_if(|_| first);
         }
-        let count = |r: &Sampled| group.iter().filter(|s| s.tokens == r.tokens).count();
+        let count = |r: &str| group.iter().filter(|s| **s == r).count();
         let winner =
             (group.iter().zip(rewards)).find(|(r, s)| **s == top && 2 * count(r) >= group.len());
         let Some((reply, _)) = winner.filter(|_| group.len() > 1) else {
             self.won.clear();
             return None;
         };
-        if reply.tokens != self.reply {
+        if **reply != self.reply {
             self.won.clear();
-            self.reply.clone_from(&reply.tokens);
+            self.reply = reply.to_string();
         }
         self.won.push((q, mean, top));
         let from = self.won.len().saturating_sub(GROUPS);
@@ -706,7 +703,7 @@ impl Watch {
              {was:.4} to {now:.4}. Give it the lowest score where it is wrong",
             prompts.file,
             of(q).line,
-            shown(&text(&reply.tokens))
+            shown(reply)
         ))
     }
 }
@@ -743,7 +740,6 @@ mod tests {
     use crate::json::Json;
     #[cfg(unix)]
     use crate::reward::Reward;
-    use crate::{Sampled, Stop};
     #[cfg(unix)]
     use std::path::Path;
     #[cfg(unix)]
@@ -991,12 +987,11 @@ for line in sys.stdin:
         let data = prompts(lines);
         let read = |(q, replies, rewards): &(usize, [u32; 4], [f64; 4])| {
             // The reply 0 is the empty one.
-            let group = replies.map(|r| Sampled {
-                tokens: Some(r).filter(|r| *r > 0).into_iter().collect(),
-                stop: Stop::Token(9),
+            let group = replies.map(|r| match r {
+                0 => String::new(),
+                r => format!("reply {r}"),
             });
-            let text = |t: &[u32]| t.iter().map(|t| format!("reply {t}")).collect();
-            watch.group(&data, *q, &group, rewards, text)
+            watch.group(&data, *q, &group.each_ref().map(String::as_str), rewards)
         };
         groups.iter().filter_map(read).collect()
     }

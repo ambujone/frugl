@@ -95,7 +95,8 @@ impl Trainer {
     /// its targets, unless the program has dropout, whose masks go by the
     /// number of the batch.
     ///
-    /// Nothing changes for other data. Rows of nearly the same length and
+    /// Nothing changes for other data and for the runs of an agent, whose rows
+    /// hold any number of replies. Rows of nearly the same length and
     /// a program that needs all `T` positions (see [`first`]) get no steps
     /// for short rows.
     pub fn add_short_steps(
@@ -116,7 +117,7 @@ impl Trainer {
                     Box::new(move |s| replies::most(rows, b, s)),
                     &[MASK],
                 ),
-                (Source::Prompts(p), Some(g)) => {
+                (Source::Prompts(p), Some(g)) if g.agent.is_none() => {
                     // The tokens of each prompt and the most of a reply to it.
                     let rows: Vec<(usize, usize)> = (p.tokens.iter())
                         .map(|p| (p.len(), reply_budget(g.tokens, p.len(), t)))

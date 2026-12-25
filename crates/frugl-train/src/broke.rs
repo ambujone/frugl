@@ -76,7 +76,7 @@ impl Trainer {
             for j in 1..=self.accumulate {
                 let before = at.clone();
                 let batch = self.next_batch(&mut at);
-                let g = self.bind(env, seed, step, j, &batch)?;
+                let g = self.bind(env, seed, step, (j, j as f64), &batch)?;
                 let ends = ends(g);
                 let mut found = None;
                 let vals = eval_while(g, env, |vals| {
