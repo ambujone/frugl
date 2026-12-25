@@ -2949,7 +2949,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 
 Web pages get a 403 error, so a site that you visit cannot question your
 model. The same goes for a request whose `Host` header does not name
-`127.0.0.1`, `localhost` or `[::1]`. A forwarded port works, as in
+`127.0.0.1`, `localhost`, `[::1]` or `host.docker.internal`, the name that
+Docker Desktop gives your computer in a container. A forwarded port works, as in
 `ssh -L 9000:127.0.0.1:8080 MACHINE`. A proxy in front of `frugl serve` must
 send `Host: 127.0.0.1`.
 
