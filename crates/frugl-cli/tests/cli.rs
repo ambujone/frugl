@@ -6660,6 +6660,18 @@ fn export_writes_a_model_for_ollama() {
     assert!(out.contains(&load), "{out}");
     let text = std::fs::read_to_string(dir.join("b")).unwrap();
     assert!(text.contains("\nSYSTEM \"\"\"Hi.\"\"\"\n"), "{text}");
+    // A program of `frugl new --job` has its instruction next to it.
+    std::fs::copy(dir.join("export.frugl"), dir.join("job.frugl")).unwrap();
+    std::fs::write(dir.join("system.txt"), "Sort it.").unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .current_dir(&dir)
+        .args(["export", "job.frugl", "--load", "tiny.ck", "--ollama"])
+        .args(["-o", "job.gguf"])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let text = std::fs::read_to_string(dir.join("job.Modelfile")).unwrap();
+    assert!(text.contains("\nSYSTEM \"\"\"Sort it.\"\"\"\n"), "{text}");
     // A line that cannot be asked leaves the others.
     let val = dir.join("val.jsonl");
     let long = format!(

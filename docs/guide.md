@@ -3574,7 +3574,8 @@ python3 scripts/check-gguf.py same smol smollm2-135m.gguf
 The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
 reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
 another place, also with `--gguf`. `--system TEXT` adds a system message for
-every chat that has none. For Gemma 3 it goes in the first message of the user,
+every chat that has none. A model of `frugl new --job` gets the one in its
+`system.txt` without that. For Gemma 3 it goes in the first message of the user,
 as in the model's own template. With only a `FROM` line Ollama picks the format
 itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2

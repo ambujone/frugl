@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -2198,14 +2198,18 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
 /// wrote next to a system.txt. A client that sends other words gets wrong
 /// answers and no error.
 fn system_line(program: &Path) -> Option<String> {
+    let file = job_system(program)?;
+    Some(format!(
+        "the model learned with the system message in {}, so send that text as the \
+         system message of each request",
+        file.display()
+    ))
+}
+
+/// The system.txt next to a program that `frugl new` wrote.
+pub fn job_system(program: &Path) -> Option<PathBuf> {
     let file = program.with_file_name("system.txt");
-    (program.ends_with("job.frugl") && file.is_file()).then(|| {
-        format!(
-            "the model learned with the system message in {}, so send that text as the \
-             system message of each request",
-            file.display()
-        )
-    })
+    (program.ends_with("job.frugl") && file.is_file()).then_some(file)
 }
 
 /// Ends this process when stdin closes. A program that holds the other end
