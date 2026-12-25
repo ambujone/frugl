@@ -8,6 +8,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_ir::DType;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
 use frugl_train::{
@@ -350,8 +351,8 @@ fn a_model_too_large_for_one_card_fits_on_two() {
     assert!(fits.iter().all(|f| f.total_bytes() <= budget));
     let c = two.build_native(&portable(), Device::Cpu, || {}).unwrap();
     // An arena holds a 64-byte header before the planned memory.
-    assert_eq!(c.step_arena_bytes as u64, fits[0].total_bytes() + 64);
-    assert!(c.device_bytes as u64 >= fits[1].total_bytes() + 64);
+    let arenas = [c.arena_bytes, c.device_bytes].map(|b| b as u64);
+    assert_eq!(arenas, [0, 1].map(|i| fits[i].total_bytes() + 64));
     let o = RunOptions::new(3, 2);
     let one = train(&t(), Device::Cpu, &o);
     same("budget", &one, &train(&two, Device::Cpu, &o));
@@ -360,13 +361,52 @@ fn a_model_too_large_for_one_card_fits_on_two() {
     assert!(e.contains("split over two GPUs with layer"), "{e}");
     assert!(e.contains("smallest plan"), "{e}");
     // The budget that the error names is enough and a byte less is not.
-    let (_, least) = e.split_once("smallest budget that fits is ").unwrap();
-    let least = least
-        .split(['(', ' '])
-        .find_map(|w| w.parse::<u64>().ok().filter(|b| *b > 9999));
-    let least = least.expect(&e);
+    let least = named(&e);
     assert!(t().split_for(Some(least), Target::Cpu).is_ok());
     assert!(t().split_for(Some(least - 1), Target::Cpu).is_err());
+}
+
+/// The bytes of the smallest budget that the refusal `e` names.
+fn named(e: &str) -> u64 {
+    let (_, least) = e.split_once("smallest budget that fits is ").expect(e);
+    let mut words = least.split(['(', ' ']);
+    let bytes = words.find_map(|w| w.parse::<u64>().ok().filter(|b| *b > 9999));
+    bytes.expect(e)
+}
+
+/// The evaluation of each card runs in the memory of its step, which can need
+/// less than the evaluation. Both keep to the smallest budget.
+#[test]
+fn a_split_counts_its_evaluation() {
+    if !cc() {
+        return;
+    }
+    let stored = Allow {
+        activations: Some(DType::BF16),
+        optimizer: None,
+    };
+    for allow in [Allow::default(), stored] {
+        for (name, trainer) in [
+            ("tiny", (|| tiny(&[])) as fn() -> Trainer),
+            ("lora", || lora(Weights::Q4)),
+        ] {
+            for device in [Device::Cpu, Device::CudaEmulated] {
+                let t = || {
+                    let mut t = trainer();
+                    t.allow = allow;
+                    t
+                };
+                let e = t().split_for(Some(1), target(device)).err().unwrap();
+                let budget = named(&e);
+                let two = split(t(), Some(budget), device);
+                let c = two.build_native(&portable(), device, || {}).unwrap();
+                for arena in [c.arena_bytes, c.device_bytes] {
+                    let what = format!("{name} {allow:?} {device:?}");
+                    assert!(arena as u64 <= budget + 64, "{what}: {arena} of {budget}");
+                }
+            }
+        }
+    }
 }
 
 /// A program without two layers says what a split needs.
