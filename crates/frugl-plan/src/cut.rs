@@ -1,7 +1,7 @@
 //! Which forward values to recompute: a minimum cut between the forward
 //! and the backward pass.
 
-use crate::remat::{forward, is_costly, is_given, is_view};
+use crate::remat::{forward, is_costly, is_given, is_view, node_flops};
 use frugl_ir::Graph;
 use std::collections::VecDeque;
 
@@ -16,6 +16,10 @@ pub enum Tier {
     /// elementwise arithmetic, reductions such as a layernorm's mean and
     /// variance, masks and ops that move data.
     Cheap,
+    /// The ops whose values cost more to keep than to compute again, when a
+    /// byte kept costs as much as this many FLOPs. So a group recomputes
+    /// a GEMM over a short inner axis long before one over a long axis.
+    Worth(u64),
     /// Every op, from the values the group reads from other groups.
     All,
 }
@@ -32,7 +36,9 @@ pub enum Tier {
 /// since they share their argument's memory. Leaves and constants are
 /// always available. Values another group reads, and outputs, are always
 /// kept, so recomputing one group never recomputes another. Among the
-/// cheapest cuts this takes the one that recomputes the fewest nodes.
+/// cheapest cuts this takes the one that recomputes the fewest nodes. In a
+/// group of [`Tier::Worth`] a value kept costs its bytes times the price and
+/// a node recomputed costs its FLOPs, so the cut weighs memory against work.
 pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
     let fwd = forward(g);
     let n = g.nodes.len();
@@ -73,15 +79,20 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
         } else {
             let t = tier(group(i));
             let pinned = exit[i] || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
-            let bytes = node.ty.bytes();
+            let price = match t {
+                Tier::Worth(price) => Some(price),
+                _ => None,
+            };
             let cost = if is_view(&node.op) && !pinned {
                 INF
             } else {
-                bytes
+                node.ty.bytes().saturating_mul(price.unwrap_or(1)).min(INF)
             };
             net.edge(vin(i), vout(i), cost);
             if pinned {
                 net.edge(src, vin(i), INF);
+            } else if price.is_some() {
+                net.edge(src, vin(i), node_flops(g, node).min(INF));
             }
         }
         for a in &node.args {
