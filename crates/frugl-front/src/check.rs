@@ -573,8 +573,51 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
         )),
         _ => Err(Diagnostic::new(
             e.span,
-            "expected an initializer: `zeros`, `ones` or `normal(std)`",
+            format!(
+                "expected an initializer: `zeros`, `ones` or `normal(std)`{}",
+                start_hint(e)
+            ),
         )),
+    }
+}
+
+/// What to write for the initializer `e` of another framework.
+fn start_hint(e: &Expr) -> String {
+    let (name, value) = match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Neg(_) => ("full", Some(e)),
+        ExprKind::Name(n) => (n.as_str(), None),
+        // `full(shape, c)` ends with the value.
+        ExprKind::Call(f, a) | ExprKind::Method(_, f, a) => {
+            (f.name.as_str(), a.last().map(|a| &a.value))
+        }
+        _ => return String::new(),
+    };
+    let number = value.and_then(|v| match &v.kind {
+        ExprKind::Int(v) => Some(*v as f64),
+        ExprKind::Float(v) => Some(*v),
+        _ => None,
+    });
+    match name {
+        "zeros_like" | "zeros_" | "zero" => ", write `zeros`".into(),
+        "ones_like" | "ones_" | "one" => ", write `ones`".into(),
+        "full" | "constant" | "constant_" | "fill" | "const" => match (number, value) {
+            (Some(0.0), _) => ", write `zeros`".into(),
+            (Some(1.0), _) => ", write `ones`".into(),
+            (_, Some(v)) => format!(
+                ", to start at {0} write `zeros` and add `{0}` where the param is read",
+                crate::print::expr(v)
+            ),
+            _ => String::new(),
+        },
+        "randn" | "gaussian" | "trunc_normal" | "truncated_normal" | "normal_" => match number {
+            Some(std) if std > 0.0 => format!(", write `normal({std:?})`"),
+            _ => ", write `normal(0.02)`".into(),
+        },
+        // A uniform distribution over [-a, a] has the deviation a / sqrt(3).
+        "uniform" | "uniform_" | "rand" => {
+            ", the random one is `normal(std)`, as in `normal(0.02)`".into()
+        }
+        _ => String::new(),
     }
 }
 
