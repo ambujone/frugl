@@ -298,7 +298,10 @@ fn bad_token_files_are_rejected() {
     let tokens = pattern(20);
     let n = tokens.len() as i32;
     let cases = [
-        ([1234, 1, n], "not an llm.c token file (magic 1234)"),
+        (
+            [1234, 1, n],
+            "not an llm.c token file (magic 1234). If it holds uint16 tokens and no header",
+        ),
         ([20240520, 2, n], "unknown token file version 2"),
         ([20240801, 1, n], "unknown token file version 1"),
         (
