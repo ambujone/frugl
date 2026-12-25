@@ -23,14 +23,17 @@ pub(super) const LITERALS: [&str; 11] = [
     "<tool_response>\n",
     "\n</tool_response>\n",
 ];
-/// How it writes past replies, that it leaves their reasoning out and that it
-/// has no system message of its own. Nemotron Cascade 3 keeps the reasoning and
-/// Cascade 2 writes a system message.
-pub(super) const RULES: [&str; 3] = [
-    "truncate_history_thinking and loop.index0 < ns.last_user_idx",
-    "truncate_history_thinking is defined else True",
-    "set system_message = \"\"",
-];
+/// How it writes past replies.
+pub(super) const PAST: &str = "truncate_history_thinking and loop.index0 < ns.last_user_idx";
+/// The system message of a conversation without one.
+pub(super) const NO_SYSTEM: &str = "set system_message = \"\"";
+/// Whether past replies lose their reasoning.
+pub(super) const DROPS: &str = "truncate_history_thinking is defined else True";
+pub(super) const KEEPS: &str = "truncate_history_thinking is defined else False";
+/// Cascade 3's head of the results of tools.
+pub(super) const TOOL: &str = "render_tool_as_user is defined else False";
+/// Nano's and Cascade 3's text of a past reply with calls.
+pub(super) const TRIMS: &str = "\"<think></think>\" ~ c | trim";
 
 /// The system message, which the template writes for every conversation,
 /// with `tools` after its content.
@@ -108,10 +111,11 @@ fn string(v: &Json) -> String {
 }
 
 /// The pieces of the reply `m`, as [`super::Template::message`] marks them.
-/// One in the `past`, before the last user message, loses its reasoning. The
+/// One in the `past`, before the last user message, loses its reasoning, and
+/// with calls also the whitespace around its text if the template `trims`. The
 /// empty think block is the end of the start of a reply, which the model
 /// reads but does not write. The arguments of its calls are objects.
-pub(super) fn reply(m: &Message, past: bool) -> Vec<(String, bool)> {
+pub(super) fn reply(m: &Message, past: bool, trims: bool) -> Vec<(String, bool)> {
     let content = &m.content;
     let calls = !m.tool_calls.is_empty();
     let (open, close) = (content.contains("<think>"), content.contains("</think>"));
@@ -127,6 +131,8 @@ pub(super) fn reply(m: &Message, past: bool) -> Vec<(String, bool)> {
     };
     if !(past && calls) {
         text = strip(&text).to_string();
+    } else if trims {
+        text = format!("{EMPTY}{}", strip(&text[EMPTY.len()..]));
     }
     for c in &m.tool_calls {
         text += "\n";
@@ -147,25 +153,36 @@ pub(super) fn reply(m: &Message, past: bool) -> Vec<(String, bool)> {
 }
 
 /// The result `content` of a tool. The results of tools in a row are one
-/// user message, which the first one `open`s and the last one `close`s.
-pub(super) fn tool_response(content: &str, open: bool, close: bool) -> String {
-    let open = if open { "<|im_start|>user\n" } else { "" };
+/// message, of the role `tool` or else `user`, which the first one `open`s
+/// and the last one `close`s.
+pub(super) fn tool_response(content: &str, tool: bool, open: bool, close: bool) -> String {
+    let open = match (open, tool) {
+        (true, true) => "<|im_start|>tool\n",
+        (true, false) => "<|im_start|>user\n",
+        (false, _) => "",
+    };
     let close = if close { "<|im_end|>\n" } else { "" };
     format!("{open}<tool_response>\n{content}\n</tool_response>\n{close}")
 }
 
 /// The pieces of `messages`, those after the first system message.
-pub(super) fn messages(messages: &[Message]) -> Vec<(String, bool)> {
+pub(super) fn messages(messages: &[Message], trims: bool, keeps: bool) -> Vec<(String, bool)> {
     let last = messages.iter().rposition(|m| m.role == Role::User);
     let mut pieces = Vec::new();
     for (i, m) in messages.iter().enumerate() {
         match m.role {
-            Role::Assistant => pieces.extend(reply(m, last.is_some_and(|l| i < l))),
+            Role::Assistant => {
+                let past = !keeps && last.is_some_and(|l| i < l);
+                pieces.extend(reply(m, past, trims));
+            }
             Role::Tool => {
                 let result = |i: usize| messages.get(i).is_some_and(|m| m.role == Role::Tool);
                 // The template opens no message for a result that comes first.
                 let open = i > 0 && !result(i - 1);
-                pieces.push((tool_response(&m.content, open, !result(i + 1)), false));
+                pieces.push((
+                    tool_response(&m.content, keeps, open, !result(i + 1)),
+                    false,
+                ));
             }
             _ => pieces.push((
                 format!("<|im_start|>{}\n{}<|im_end|>\n", m.role.name(), m.content),
