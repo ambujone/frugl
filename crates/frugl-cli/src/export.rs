@@ -432,9 +432,6 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
     let mut copied = Vec::new();
     for f in MODEL_META {
         let (from, to) = (src.join(f), dst.join(f));
-        if from.is_file() && to.is_symlink() {
-            std::fs::remove_file(&to).map_err(|e| file_error(&to, &e))?;
-        }
         let bytes = if let ("config.json", Some(text)) = (f, &text) {
             text.clone().into_bytes()
         } else if from.is_file() {
@@ -445,7 +442,13 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         };
         // A new file, since the old one may be a second name of one that
         // another model has.
-        frugl_train::write_bytes(&to, &bytes)?;
+        if to.is_symlink() {
+            let new = dst.join(format!("{f}.tmp-{}", std::process::id()));
+            frugl_train::write_bytes(&new, &bytes)?;
+            frugl_train::replace(&new, &to).map_err(|e| file_error(&to, &e))?;
+        } else {
+            frugl_train::write_bytes(&to, &bytes)?;
+        }
     }
     Ok((copied, text.is_some()))
 }
@@ -502,6 +505,34 @@ mod tests {
         copy_model_files(&src, &dst).unwrap();
         assert_eq!(std::fs::read_to_string(file(&dst)).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(file(&other)).unwrap(), "old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A copy that fails leaves the link that it was about to replace.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_until_its_copy_is_whole() {
+        let dir = std::env::temp_dir().join(format!("frugl-link-{}", std::process::id()));
+        let [src, dst] = ["src", "dst"].map(|d| dir.join(d));
+        // No new file can have the name that a copy gets first.
+        let blocked = dst.join(format!("tokenizer.json.tmp-{}", std::process::id()));
+        for d in [&src, &blocked] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(src.join("tokenizer.json"), "new").unwrap();
+        std::fs::write(dir.join("other.json"), "old").unwrap();
+        let link = dst.join("tokenizer.json");
+        std::os::unix::fs::symlink("../other.json", &link).unwrap();
+        assert!(copy_model_files(&src, &dst).is_err());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "old");
+        std::fs::remove_dir(&blocked).unwrap();
+        copy_model_files(&src, &dst).unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("other.json")).unwrap(),
+            "old"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
