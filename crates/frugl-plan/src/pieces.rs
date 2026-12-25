@@ -66,14 +66,25 @@ impl fmt::Display for Pieces {
 /// Gives `None` if the logits are small, something else reads them or the
 /// gradient of the losses depends on their values, as in DPO.
 pub fn pieces(g: &Graph) -> Option<(Graph, Pieces)> {
+    pieces_of(g, LEAST, |rows| rows.div_ceil(PIECES).max(ROWS))
+}
+
+/// As [`pieces`], for logits of at least `least` bytes and with the rows of a
+/// piece that `step` gives for all rows.
+pub(crate) fn pieces_of(
+    g: &Graph,
+    least: u64,
+    step: impl Fn(usize) -> usize,
+) -> Option<(Graph, Pieces)> {
     let is_loss = |n: &&Node| matches!(n.op, Op::SoftmaxXent { .. } | Op::SoftmaxXentBwd { .. });
     let bytes = |n: NodeId| g.ty(n).bytes();
     let logits = (g.nodes.iter().filter(is_loss).map(|n| n.args[0]))
         .reduce(|a, b| if bytes(b) > bytes(a) { b } else { a })
-        .filter(|&n| bytes(n) >= LEAST)?;
+        .filter(|&n| bytes(n) >= least)?;
     let wide = *g.ty(logits).shape.last()?;
     let rows = g.ty(logits).elems() / wide;
-    if rows <= ROWS {
+    let step = step(rows);
+    if rows <= step {
         return None;
     }
     let mut cut = Cut {
@@ -85,7 +96,6 @@ pub fn pieces(g: &Graph) -> Option<(Graph, Pieces)> {
     cut.back(logits)?;
     cut.on()?;
     let at = cut.place()?;
-    let step = rows.div_ceil(PIECES).max(ROWS);
     let row = bytes(logits) / rows as u64;
     let info = Pieces {
         count: rows.div_ceil(step),

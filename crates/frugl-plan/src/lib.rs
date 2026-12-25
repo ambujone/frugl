@@ -43,8 +43,8 @@ mod verify;
 
 pub use cut::{Tier, choose};
 pub use fit::{
-    Allow, Fit, FitError, Lowered, Planner, Quantized, Recompute, each, fit, fit_for, fmt_flops,
-    prepare, prepare_waiting,
+    Allow, Fit, FitError, Lowered, Planner, Quantized, Recompute, each, fit, fit_for, fit_like,
+    fmt_flops, prepare, prepare_waiting,
 };
 pub use host::{Hosted, waits};
 pub use inline::inline;

@@ -5,8 +5,8 @@ use frugl_autodiff::{Optimizer, StepOptions, Template, build_step, build_templat
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{
-    Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fmt_bytes, inline, liveness,
-    prepare, rewrite, verify,
+    Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fit_like, fmt_bytes, inline,
+    liveness, prepare, rewrite, verify,
 };
 use frugl_sched::{BufKind, Kernel, KernelBody, KernelProgram, Target, schedule};
 use std::borrow::Cow;
@@ -1267,4 +1267,35 @@ fn every_example_has_a_plan_that_verifies() {
             });
         }
     });
+}
+
+/// The plan of a small copy recomputes, cuts and stores what the plan of the
+/// program does.
+#[test]
+fn a_small_copy_is_planned_like_the_program() {
+    let src = include_str!("../../../examples/tinystories/stories.frugl");
+    let whole = example_step(src);
+    let small = frugl_front::shrink(src, 300_000).unwrap();
+    let small = frugl_autodiff::build_template_step(
+        &small.graph,
+        "loss",
+        &small.step.as_ref().unwrap().graph,
+    );
+    let small = small.unwrap().graph;
+    let allow = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    let least = match fit(&whole, Some(1), allow) {
+        Err(FitError::TooBig { best, .. }) => *best,
+        other => panic!("{other:?}"),
+    };
+    let like = fit_like(&small, &least).unwrap();
+    assert!(least.pieces.is_some() && least.lowered.is_some() && least.quantized.is_some());
+    assert!(like.pieces.is_some() && like.lowered.is_some() && like.quantized.is_some());
+    assert_eq!(like.recompute, least.recompute);
+    // Without a budget nothing is recomputed, cut or lowered.
+    let plain = fit(&whole, None, Allow::default()).unwrap();
+    let like = fit_like(&small, &plain).unwrap();
+    assert!(like.pieces.is_none() && like.lowered.is_none() && like.quantized.is_none());
 }
