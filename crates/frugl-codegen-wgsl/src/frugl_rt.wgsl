@@ -1,6 +1,6 @@
 // Helpers of the kernels. A browser may compute as if there were no
-// infinities, so the largest f32 stands for one, and its exp, log, pow and
-// tanh may be many units off, so these are frugl's own.
+// infinities, so the largest f32 stands for one, and its exp, log, pow, tanh,
+// sin and cos may be many units off, so these are frugl's own.
 
 @group(0) @binding(0) var<storage, read_write> mem: array<u32>;
 @group(0) @binding(0) var<storage, read_write> mem4: array<vec4<f32>>;
@@ -52,6 +52,52 @@ fn frugl_tanh(x: f32) -> f32 {
     + z * (-0.008081051f + z * 0.002015633f))));
   let high = 1.0f - 2.0f / (frugl_exp(c + c) + 1.0f);
   return sign(x) * select(high, c + c * (z * q), c < 0.625f);
+}
+
+// The sine of x + quarters * pi / 2. An angle of a rotary embedding can be a
+// hundred thousand, where pi / 2 in a few floats leaves no digits. So a large
+// x, which is m * 2^e, is multiplied by the bits of 2 / pi from the ones on
+// that count: those before them only add whole turns. Of the product, 2 bits
+// are the quarter of the turn and 62 the way from there to the next.
+fn frugl_sin(x: f32, quarters: u32) -> f32 {
+  let bits = bitcast<u32>(x) & 0x7fffffffu;
+  if (bits >= 0x7f800000u) { return bitcast<f32>(bits | 0x7fc00000u); }
+  var q = 0u;
+  var r = abs(x);
+  if (r > 0.7853981f) {
+    var inverse = array<u32, 8>(0u, 0xa2f9836eu, 0x4e441529u, 0xfc2757d1u,
+      0xf534ddc0u, 0xdb629599u, 0x3c439041u, 0xfe5163abu);
+    let m = (bits & 0x7fffffu) | 0x800000u;
+    let skip = (bits >> 23u) - 120u;
+    let i = skip / 32u;
+    let s = skip % 32u;
+    let a = (inverse[i] << s) | ((inverse[i + 1u] >> 1u) >> (31u - s));
+    let b = (inverse[i + 1u] << s) | ((inverse[i + 2u] >> 1u) >> (31u - s));
+    let c = (inverse[i + 2u] << s) | ((inverse[i + 3u] >> 1u) >> (31u - s));
+    var low = m * b + mulhi(m, c);
+    var high = m * a + mulhi(m, b) + select(0u, 1u, low < m * b);
+    q = (high + 0x20000000u) >> 30u;
+    high -= q << 30u;
+    let below = high >= 0x80000000u;
+    if (below) {
+      low = ~low + 1u;
+      high = ~high + select(0u, 1u, low == 0u);
+    }
+    r = (f32(high) + f32(low) * 0x1p-32f) * 0x1p-30f * 1.5707964f;
+    r = select(r, -r, below);
+  }
+  if (x < 0.0f) {
+    q = 0u - q;
+    r = -r;
+  }
+  q += quarters;
+  let z = r * r;
+  let odd = 1.0f + z * (-0.5f + z * (0.041666668f + z * (-0.0013888889f
+    + z * (0.000024801588f - z * 2.755732e-7f))));
+  let even = r + r * z * (-0.16666667f + z * (0.008333334f + z * (-0.0001984127f
+    + z * 0.0000027557319f)));
+  let y = select(even, odd, (q & 1u) == 1u);
+  return select(y, -y, (q & 2u) == 2u);
 }
 
 // An index that is out of range sets the first word of the memory, which

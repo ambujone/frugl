@@ -103,12 +103,62 @@ async function full(name) {
   GPUAdapter.prototype.requestDevice = requestDevice;
   if (!(await model.trainOnGpu(rows) > 0)) throw new Error("no step after the errors");
 }
+
+// The functions of frugl_rt.wgsl against those of JavaScript, which has doubles.
+async function helpers(prelude) {
+  const f = Math.fround, cases = [];
+  // [the call, x, y, the exact result, how far it may be off, relative to it]
+  const add = (call, x, y, want, far) => cases.push([call, f(x), f(y), want, far]);
+  // Angles as in rotary embeddings, far ones and those closest to a multiple of pi / 2.
+  const angles = [0, 1e-3, 0.5, 0.7853982, 1, 3, 1.5707964, 3.1415927, 6.2831855, 100, 4095, 32767, 131071, 1e6, 16367173, 1e10, 3e38];
+  for (let i = 1; i < 64; i++) angles.push(i * 131071 / 64, 8191 * 10000 ** (-i / 64));
+  for (const x of angles.flatMap((x) => [x, -x])) {
+    add("frugl_sin(x, 0u)", x, 0, Math.sin(f(x)), 3e-7);
+    add("frugl_sin(x, 1u)", x, 0, Math.cos(f(x)), 3e-7);
+  }
+  const calls = [...new Set(cases.map(([call]) => call))];
+  const code = `${prelude}
+fn call(i: i32, x: f32, y: f32) -> f32 {
+  switch i {
+${calls.map((call, i) => `    case ${i}: { return ${call}; }`).join("\n")}
+    default: { return 0.0f; }
+  }
+}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let k = id.x * 4u + at_[0].x;
+  mem[k + 3u] = bitcast<u32>(call(i32(mem[k]), bitcast<f32>(mem[k + 1u]), bitcast<f32>(mem[k + 2u])));
+}`;
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+  const words = new Uint32Array(4 * cases.length), floats = new Float32Array(words.buffer);
+  cases.forEach(([call, x, y], i) => { words[4 * i] = calls.indexOf(call); floats[4 * i + 1] = x; floats[4 * i + 2] = y; });
+  const { STORAGE, UNIFORM, COPY_SRC, COPY_DST, MAP_READ } = GPUBufferUsage, size = words.byteLength;
+  const mem = device.createBuffer({ size, usage: STORAGE | COPY_SRC | COPY_DST });
+  const at = device.createBuffer({ size: 16, usage: UNIFORM }), out = device.createBuffer({ size, usage: COPY_DST | MAP_READ });
+  device.queue.writeBuffer(mem, 0, words);
+  const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code }) } });
+  const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: mem } }, { binding: 1, resource: { buffer: at } }] }));
+  pass.dispatchWorkgroups(cases.length);
+  pass.end();
+  encoder.copyBufferToBuffer(mem, 0, out, 0, size);
+  device.queue.submit([encoder.finish()]);
+  await out.mapAsync(GPUMapMode.READ);
+  const got = new Float32Array(out.getMappedRange()).filter((_, i) => i % 4 === 3);
+  const wrong = cases.flatMap(([call, x, y, want, far], i) =>
+    Object.is(got[i], f(want)) || Math.abs(got[i] - want) <= far * Math.abs(want) ? [] : [`${call} for ${x}, ${y} is ${got[i]}, not ${f(want)}`]);
+  device.destroy();
+  if (wrong.length) throw new Error(`${wrong.length} of ${cases.length}: ${wrong.slice(0, 12).join("; ")}`);
+}
 try {
   const page = await browser.newPage();
   page.on("console", (m) => console.error(m.text()));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   for (const name of names)
     console.log(`${name}: the losses of 20 steps are within ${(await page.evaluate(`(${check})("${name}")`)).toExponential(1)}`);
+  const prelude = readFileSync(new URL("../../frugl-codegen-wgsl/src/frugl_rt.wgsl", import.meta.url), "utf8");
+  await page.evaluate(`(${helpers})(${JSON.stringify(prelude.replace("SLOTS", "1"))})`);
   await page.evaluate(`(${full})("${names[0]}")`);
 } finally {
   await browser.close();
