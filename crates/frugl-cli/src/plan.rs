@@ -1,7 +1,9 @@
 //! `frugl plan` and the fitting of a step in a budget, which `train` and `build` do too.
 
 use crate::help::unknown_option;
-use crate::options::{Common, MATMUL_NEEDS_CUDA, count, parse_budget, parse_matmul, parse_weights};
+use crate::options::{
+    Common, MATMUL_NEEDS_CUDA, count, have_cc, parse_budget, parse_matmul, parse_weights,
+};
 use crate::program::{program_dir, step_weights, training_step};
 use crate::status::in_words;
 use crate::{kinds, program, serve, train};
@@ -213,6 +215,9 @@ impl Time<'_> {
         let train = m.train.as_ref().ok_or("the program has no train block")?;
         if train.grpo.is_some() {
             return Ok(String::new());
+        }
+        if self.device == Device::Cpu && !have_cc() {
+            return Err("it takes a C compiler to time the step".into());
         }
         let memory = serve::memory_bytes().filter(|_| self.device == Device::Cpu);
         if let Some(note) = memory.and_then(|n| train::too_large(run.plan.total_bytes(), n)) {

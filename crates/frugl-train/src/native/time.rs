@@ -432,7 +432,7 @@ impl<'a> Clock<'a> {
     /// each.
     fn probe(
         &self,
-        lib: &Library,
+        lib: &Loaded,
         arena: &Arena,
         (name, p, layout): InLibrary,
         run: &[bool],
