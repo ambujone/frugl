@@ -9,6 +9,19 @@ async function openGpu({ bytes, keeps, kept, inputs, scalars, loss, slots, prelu
     throw new Error(`a step needs ${bytes} bytes and WebGPU has room for ${most}: call train or use a smaller model`);
   const device = await adapter.requestDevice({
     requiredLimits: { maxBufferSize: bytes, maxStorageBufferBindingSize: bytes } });
+  // WebGPU throws nothing when the chip has no memory left. What needs it then
+  // does nothing and reads as zeros. A scope catches the error, so `verify`
+  // comes before each look at a result. The last scope pushed is the first
+  // popped.
+  const watch = () => ["internal", "validation", "out-of-memory"].forEach((kind) => device.pushErrorScope(kind));
+  const verify = async () => {
+    const [memory, ...others] = await Promise.all([1, 2, 3].map(() => device.popErrorScope()));
+    if (memory) throw new Error("the graphics chip has no memory left: call train or use a smaller model");
+    const other = others.find(Boolean);
+    if (other) throw new Error(`the graphics chip cannot run this step, call train: ${other.message}`);
+    watch();
+  };
+  watch();
   const { queue } = device, { STORAGE, UNIFORM, COPY_SRC, COPY_DST, MAP_READ } = GPUBufferUsage;
   const buffer = (size, usage) => device.createBuffer({ size, usage });
   const arena = buffer(bytes, STORAGE | COPY_SRC | COPY_DST);
@@ -35,11 +48,13 @@ async function openGpu({ bytes, keeps, kept, inputs, scalars, loss, slots, prelu
   const room = 32, seen = buffer(8 * room, COPY_DST | MAP_READ);
   let steps = 0;
   const read = async (from, size) => {
+    await verify();
     await from.mapAsync(GPUMapMode.READ, 0, size);
     const copy = from.getMappedRange(0, size).slice();
     from.unmap();
     return copy;
   };
+  await verify();
   return {
     kept, inputs, scalars, room,
     write: (at, data) => queue.writeBuffer(arena, at, data),

@@ -65,12 +65,41 @@ async function check(name) {
   must(Math.abs(a - b) / a < 1e-4, `a step on the processor after those gives ${b}, not ${a}`);
   return far;
 }
+
+// A chip without room gives buffers that hold nothing and no exception. The
+// biggest buffer that a device can ask for is more than SwiftShader has.
+async function full(name) {
+  const { create } = await import(`/${name}.js`);
+  const { requestDevice } = GPUAdapter.prototype, { createBuffer } = GPUDevice.prototype;
+  GPUAdapter.prototype.requestDevice = function () {
+    const { maxBufferSize, maxStorageBufferBindingSize } = this.limits;
+    return requestDevice.call(this, { requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
+  };
+  const model = await create(3), before = model.save();
+  const rows = [Array.from({ length: model.context + 1 }, (_, t) => t % model.vocab)];
+  // The arena, the table, the losses and the copy of the params.
+  for (let fails = 0; fails < 4; fails++) {
+    let made = 0;
+    GPUDevice.prototype.createBuffer = function (about) {
+      return createBuffer.call(this, made++ === fails ? { ...about, size: this.limits.maxBufferSize } : about);
+    };
+    const got = await model.trainOnGpu(rows).catch((e) => e);
+    if (made <= fails) throw new Error(`only ${made} buffers`);
+    if (!(got instanceof Error && got.message.includes("no memory left")))
+      throw new Error(`without room for buffer ${fails} trainOnGpu gave ${got}`);
+    if (model.save().some((v, i) => v !== before[i])) throw new Error(`buffer ${fails} changed the model`);
+  }
+  Object.assign(GPUDevice.prototype, { createBuffer });
+  GPUAdapter.prototype.requestDevice = requestDevice;
+  if (!(await model.trainOnGpu(rows) > 0)) throw new Error("no step after the errors");
+}
 try {
   const page = await browser.newPage();
   page.on("console", (m) => console.error(m.text()));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   for (const name of names)
     console.log(`${name}: the losses of 20 steps are within ${(await page.evaluate(`(${check})("${name}")`)).toExponential(1)}`);
+  await page.evaluate(`(${full})("${names[0]}")`);
 } finally {
   await browser.close();
   server.close();
