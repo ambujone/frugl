@@ -5193,6 +5193,8 @@ frugl chat dory/tune.frugl --load dory/tune.ck --tokenizer dory/tokenizer.json -
 This step plans 13.83 GiB on a CUDA GPU with 2 loops. `const K` in the program
 is the number of loops, 1 to 4. `frugl export --merge-lora` writes the tuned
 model back into a directory that `frugl chat` reads, with that number of loops.
+If you save an adapter instead, use it with a folder of the model whose
+config.json has the same number.
 
 `crates/frugl-train/tests/dory2.rs` compares a small model with random weights
 with `dory2_reference.py`, a second program of it in PyTorch, at 1, 2 and 3

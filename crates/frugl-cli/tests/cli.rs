@@ -4822,6 +4822,36 @@ fn an_export_has_the_loops_of_the_program() {
     let err = String::from_utf8(run.stderr).unwrap();
     assert!(err.contains("another number of loops"), "{err}");
     assert!(read("config.json") == config && !dir.join("once.safetensors").exists());
+
+    // An adapter has no place for the number, so its run says so.
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::copy(dir.join(file), dir.join("model").join(file)).unwrap();
+    }
+    let program = path("model/lora.frugl");
+    let new = ["new", &path("model/config.json"), "--chat", "--lora", "2"];
+    let run = frugl(&[&new[..], &["-o", &program, "--context", "64"]].concat());
+    assert!(run.status.success(), "{run:?}");
+    let src = read("model/lora.frugl");
+    for loops in [2, 1] {
+        let now = format!("const LOOPS = {loops};");
+        std::fs::write(&program, src.replace("const LOOPS = 2;", &now)).unwrap();
+        let run = frugl(&[
+            "train",
+            &program,
+            "--tokenizer",
+            &path("model/tokenizer.json"),
+            "--backend",
+            "interp",
+            "--f32",
+            "--steps",
+            "1",
+            "--save",
+            &path("adapter/adapter_model.safetensors"),
+        ]);
+        assert!(run.status.success(), "{run:?}");
+        let out = String::from_utf8(run.stdout).unwrap();
+        assert_eq!(out.contains("another number of loops"), loops == 1, "{out}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
