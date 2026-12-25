@@ -126,13 +126,23 @@ fn train(p: &Program, rng: &mut Rng, how: &mut String) -> Result<Graph, Failure>
             if rng.one_in(3) {
                 frozen.push(p.graph.params[0].name.clone());
             }
-            let o = StepOptions {
+            let mut o = StepOptions {
                 frozen,
                 clip_grad_norm: (!p.exact && rng.one_in(2)).then_some(0.5),
                 accumulate: 1 + rng.pick(2) as u64,
             };
+            let template = Template::Each(&templates[k]);
+            let build =
+                |o: &StepOptions| build_template_step_with(&p.graph, "loss", template, &[], o);
+            let mut step = build(&o);
+            // `accumulate` refuses a loss that divides by most numbers of the
+            // batch. Such a program trains on one batch.
+            if matches!(&step, Err(e) if e.to_string().contains("with `accumulate`, ")) {
+                o.accumulate = 1;
+                step = build(&o);
+            }
             *how += &format!("{} with {o:?}, ", ["SGD", "AdamW"][k]);
-            build_template_step_with(&p.graph, "loss", Template::Each(&templates[k]), &[], &o)
+            step
         }
     };
     let mut g = step.map_err(bad)?.graph;
@@ -623,6 +633,20 @@ fn random_programs() {
     }
     let end = Instant::now() + Duration::from_secs(600);
     let (failures, counts) = search(0..60, end, threads(4));
+    report(&failures, &counts);
+}
+
+/// The loss of this program divides by the largest number of a batch, which
+/// `accumulate` refuses.
+#[test]
+#[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
+fn a_loss_that_accumulate_refuses_trains_on_one_batch() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(600);
+    let (failures, counts) = search(800_000_754..800_000_755, end, 1);
     report(&failures, &counts);
 }
 
