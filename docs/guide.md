@@ -5521,6 +5521,9 @@ it needs no other one. With `nvcc` from the CUDA toolkit on the `PATH` frugl
 uses the toolkit and needs no Python. If something is missing or damaged
 the command stops and says what to install.
 
+frugl supports the CUDA toolkit from version 13.0 and NVIDIA GPUs from the Turing
+generation, such as the Tesla T4. A patch for older ones is welcome.
+
 The step's kernels and the code that starts them compile in several parts.
 They run one per CPU and at most 6 at once, or as many as
 `FRUGL_JOBS` says. After an edit of the program only the kernels that the

@@ -2881,6 +2881,13 @@ fn load<'p>(
                     cc.halves = None;
                     compile(&files, &cc, kept.as_deref(), copies, &found)
                 });
+                let lib = lib.map_err(|e| {
+                    let nvcc = cc.program == "nvcc" && !e.starts_with(NOT_LOADED);
+                    match nvcc.then(old_toolkit).flatten() {
+                        Some(old) => format!("{old} The error was: {e}"),
+                        None => e,
+                    }
+                });
                 if let Some(dir) = &opts.cache {
                     prune(dir, "step-", ".so", CACHE_KEEP);
                 }
@@ -2897,6 +2904,22 @@ fn load<'p>(
     }
     built.0.find_pools(&names);
     Ok((Library::Loaded(built.0), built.1, gemm_lib))
+}
+
+/// What to do about the `nvcc` on the `PATH` if it is older than the oldest
+/// one that frugl was tested with, for a step that it did not compile.
+fn old_toolkit() -> Option<String> {
+    let out = Command::new("nvcc").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text.split("release ").nth(1)?.split(',').next()?;
+    let major: u32 = version.split('.').next()?.parse().ok()?;
+    (major < 13).then(|| {
+        format!(
+            "frugl supports the CUDA toolkit from version 13.0 and the `nvcc` on the PATH is \
+             {version}. Install a newer toolkit or take this one off the PATH. Without a toolkit \
+             frugl uses NVIDIA's Python packages, which the guide shows how to install."
+        )
+    })
 }
 
 /// How the error of a library starts that compiled and does not load.
