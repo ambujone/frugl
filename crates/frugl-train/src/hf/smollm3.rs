@@ -8,6 +8,8 @@ use crate::json::Json;
 /// The `rope_theta` of a config that gives none, as in transformers'
 /// `SmolLM3Config`.
 pub(super) const THETA: f64 = 2_000_000.0;
+/// Its `num_key_value_heads`.
+pub(super) const KV_HEADS: u64 = 4;
 
 /// Which of `layers` layers have no RoPE: number `n` counted from 1 if this
 /// divides `n`. `no_rope_layers` lists a 0 for each of them and a 1 for the
@@ -76,7 +78,12 @@ mod tests {
         assert_eq!(param_count(&compile(&src)), 3_075_098_624);
         assert_eq!(hf_longest(smollm3(&list).as_bytes()), Ok(Some(65_536)));
         // Without the list the interval says the same.
-        assert_eq!(hf_program(smollm3("null").as_bytes(), &opts()), Ok(src));
+        assert_eq!(
+            hf_program(smollm3("null").as_bytes(), &opts()),
+            Ok(src.clone())
+        );
+        let short = smollm3("null").replace(r#""num_key_value_heads": 4, "#, "");
+        assert_eq!(hf_program(short.as_bytes(), &opts()), Ok(src));
     }
 
     #[test]

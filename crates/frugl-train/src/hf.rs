@@ -847,6 +847,7 @@ fn read(j: &Json) -> Result<Config, String> {
     // transformers gives each head a key/value head when the config does
     // not say otherwise.
     let kv_heads = match j.get("num_key_value_heads") {
+        None if arch == Arch::SmolLm3 => smollm3::KV_HEADS,
         None => heads,
         Some(_) => count("num_key_value_heads")?,
     };
@@ -1062,18 +1063,25 @@ fn not_quantized(j: &Json) -> Result<(), String> {
 fn nearest(config: &Json) -> String {
     let text = config.get("text_config").unwrap_or(config);
     let has = |names: &[&str]| {
-        let set = |n: &&str| text.get(n).is_some_and(|v| *v != Json::Null);
+        // Granite 4.0 writes 0 experts.
+        let set =
+            |n: &&str| (text.get(n)).is_some_and(|v| *v != Json::Null && v.as_u64() != Some(0));
         names.iter().any(set)
     };
+    // Granite 4.0 Micro has the fields of Mamba and no such layer.
+    let attends = matches!(text.get("layer_types"), Some(Json::Arr(layers))
+        if layers.iter().all(|l| l.as_str() == Some("attention")));
     let (design, model) = if has(&["num_experts", "num_local_experts", "n_routed_experts"]) {
         ("a mixture of experts", "google/gemma-4-26B-A4B-it")
-    } else if has(&[
-        "mamba_d_conv",
-        "mamba_d_state",
-        "state_size",
-        "conv_L_cache",
-        "linear_conv_kernel_dim",
-    ]) {
+    } else if !attends
+        && has(&[
+            "mamba_d_conv",
+            "mamba_d_state",
+            "state_size",
+            "conv_L_cache",
+            "linear_conv_kernel_dim",
+        ])
+    {
         ("layers that have no attention", "LiquidAI/LFM3-1.7B")
     } else if has(&["n_positions", "word_embed_proj_dim"]) {
         ("an embedding for each position", "openai-community/gpt2")
@@ -1084,6 +1092,10 @@ fn nearest(config: &Json) -> String {
         )
     } else {
         ("attention and an MLP in every layer", "Qwen/Qwen3-4B")
+    };
+    let model = match config.get("model_type").and_then(Json::as_str) {
+        Some("granitemoehybrid") => "ibm-granite/granite-4.2-3b",
+        _ => model,
     };
     let stored = (config.get("quantization_config"))
         .and_then(|q| q.get("quant_method")?.as_str())
@@ -2904,6 +2916,12 @@ mod tests {
                 r#""architectures": ["Phi3ForCausalLM"], "num_experts": null"#,
                 "attention and an MLP in every layer, for which frugl has no program yet. The \
                  nearest model that works is Qwen/Qwen3-4B.",
+            ),
+            (
+                r#""architectures": ["GraniteMoeHybridForCausalLM"], "num_local_experts": 0,
+                "model_type": "granitemoehybrid", "mamba_d_conv": 4, "layer_types": ["attention"]"#,
+                "attention and an MLP in every layer, for which frugl has no program yet. The \
+                 nearest model that works is ibm-granite/granite-4.2-3b.",
             ),
         ] {
             let e = hf_program(format!("{{{config}}}").as_bytes(), &opts()).unwrap_err();
