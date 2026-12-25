@@ -1595,7 +1595,16 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
         frozen.push("lm_head");
     }
     let frozen = lora.map(|l| (frozen.join(", "), l.weights));
-    s += &train_block(m, w.weights, frozen, o.tune, ["", ""]);
+    let lora = frozen.is_some();
+    let train = train_block(m, w.weights, frozen, o.tune, ["", ""]);
+    s += &match c.multipliers {
+        // At 1e-3 the loss of granite-4.2-3b falls and then jumps up again.
+        Some(_) if lora => {
+            let usual = format!("lr = {}", lora_rate(o.tune));
+            train.replacen(&usual, "lr = 2e-4", 1)
+        }
+        _ => train,
+    };
     s
 }
 

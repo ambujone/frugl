@@ -65,7 +65,7 @@ impl Multipliers {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{compile, opts, param_count};
-    use super::super::{grouped, hf_longest, hf_program};
+    use super::super::{Lora, NewOptions, grouped, hf_longest, hf_program};
 
     /// The fields of granite-3.3-2b-instruct's config.json that the program
     /// reads.
@@ -104,6 +104,25 @@ mod tests {
             }
             assert_eq!(hf_longest(config.as_bytes()), Ok(Some(131_072)));
         }
+    }
+
+    /// The loss of a LoRA jumps up at the rate that a Llama learns at.
+    #[test]
+    fn a_lora_starts_at_a_lower_rate() {
+        for tune in [crate::Tune::Text, crate::Tune::Chat, crate::Tune::Grpo] {
+            let lora = Some(Lora::new(16, Lora::targets("all").unwrap()));
+            let o = NewOptions {
+                lora,
+                tune,
+                ..opts()
+            };
+            for config in [GRANITE_3_3_2B, GRANITE_4_2_3B] {
+                let src = hf_program(config.as_bytes(), &o).unwrap();
+                assert!(src.contains("AdamW(lr = 2e-4);"), "{src}");
+            }
+        }
+        let src = hf_program(GRANITE_4_2_3B.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("AdamW(lr = 1e-5);"), "{src}");
     }
 
     #[test]
