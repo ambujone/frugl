@@ -8999,6 +8999,18 @@ fn new_job_labels_says_what_it_leaves_out() {
     let said = run("a.csv", &text, "out");
     assert!(said.contains("Left out 1 row (line 50)"), "{said}");
     assert!(said.contains("so shorten them."), "{said}");
+    // A missing quote takes good rows into one, also with the right number of
+    // cells, and the lines of each are printed.
+    let good = "good,dog\n".repeat(100);
+    let text = format!(
+        "text,label\n{}\"open,cat\n{good}a pipe of 5\",\n\"open,cat\ngood,dog\nx\",y,dog\n",
+        two_labels(24)
+    );
+    let skip = [&args[..], &["skipped", "--skip-bad"]].concat();
+    let said = stdout(new_job(&dir, "a.csv", text.as_bytes(), &skip));
+    let lost = "Left out 2 rows (lines 50 and 152) with a problem. If a quote is missing, good \
+                rows went with these: lines 50 to 151 and lines 152 to 154.";
+    assert!(said.contains(lost), "{said}");
     assert!(!said.contains("This reads"), "{said}");
     let system = std::fs::read_to_string(dir.join("out/system.txt")).unwrap();
     assert!(system.ends_with("The labels: cat, dog."), "{system}");

@@ -8,7 +8,7 @@ mod tiny;
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
 use crate::{hub, shell_arg, tune};
 use frugl_train::json::Json;
-use rows::{Bad, Found, Row};
+use rows::{Bad, Found, Over, Row};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -280,6 +280,22 @@ fn rows_on(at: &[usize]) -> String {
     format!("{} row{s} ({})", at.len(), lines(at))
 }
 
+/// The lines of each of the rows left out `at` these lines that takes several,
+/// all of them, so that nobody loses the good rows in one without seeing it.
+fn whole_lines(at: &[usize], over: &Over) -> String {
+    let long: Vec<String> = (at.iter())
+        .filter_map(|l| Some(format!("lines {l} to {}", over.get(l)?)))
+        .collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    match long.is_empty() {
+        true => String::new(),
+        false => format!(
+            " If a quote is missing, good rows went with these: {}.",
+            crate::list(&long)
+        ),
+    }
+}
+
 /// What to print once the folder is there, and the commands that come next.
 struct Next {
     say: Vec<String>,
@@ -495,16 +511,17 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     if found.bad.is_empty() {
         return Ok(say);
     }
-    say.push(left_out(o, &found.bad)?);
+    say.push(left_out(o, &found.bad, &found.over)?);
     Ok(say)
 }
 
 /// What to say of the rows `bad` that --skip-bad leaves out. Without it they
 /// are an error.
-fn left_out(o: &Options, bad: &[Bad]) -> Result<String, String> {
+fn left_out(o: &Options, bad: &[Bad], over: &Over) -> Result<String, String> {
     let at: Vec<usize> = bad.iter().map(|b| b.line).collect();
     if o.skip {
-        return Ok(format!("Left out {} with a problem.", rows_on(&at)));
+        let long = whole_lines(&at, over);
+        return Ok(format!("Left out {} with a problem.{long}", rows_on(&at)));
     }
     let problems = (bad.iter())
         .map(|b| format!("Line {}: {}.", b.line, b.what))
@@ -829,7 +846,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
                 o.data, unread[0].what
             ));
         }
-        say.push(left_out(o, &unread)?);
+        say.push(left_out(o, &unread, &found.over)?);
         let mut reads = read.iter().map(|n| n.is_ok());
         found.rows.retain(|_| reads.next() == Some(true));
     }
@@ -857,7 +874,11 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     if !long.is_empty() {
         let need = (longest - 1).next_power_of_two();
         let need = reads.map_or(need, |most| need.min(most));
-        left = format!("Left out {} longer than {context} tokens.", rows_on(&long));
+        left = format!(
+            "Left out {} longer than {context} tokens.{}",
+            rows_on(&long),
+            whole_lines(&long, &found.over)
+        );
         // What was just written is in the way of the same command.
         let out = match found.rows.len() {
             FEWEST.. => o.beside(&need.to_string()),
@@ -970,7 +991,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
         Some(mut found) => {
             let mut say = clean(o, &mut found)?;
             enough(o, &found.rows, 2)?;
-            let tiny = tiny::answers(o, &mut found.rows)?;
+            let tiny = tiny::answers(o, &mut found.rows, &found.over)?;
             let plain = |r: &&Row| !r.question.contains(['\'', '\\']);
             let ask = found.rows.iter().find(plain).map(|r| r.question.clone());
             say.extend(tiny.notes.iter().cloned());
