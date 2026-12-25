@@ -1744,7 +1744,21 @@ impl<'a> Lowerer<'a> {
                     (Some(_), Some(a)) => return err(a.span, "the axis is given twice"),
                     (Some(a), None) | (None, Some(&a)) => a,
                     (None, None) => {
-                        return err(span, "`shift` needs an axis, as in `shift(x, 1, axis = 0)`");
+                        let last = args.last().map_or(span, |a| a.value.span);
+                        let call = self
+                            .cx
+                            .text(Span {
+                                hi: last.hi,
+                                ..span
+                            })
+                            .to_string();
+                        return err(
+                            span,
+                            format!(
+                                "`shift` needs an axis, write `{call}, axis = 1)` to move along the \
+                                 places of a text in `[B, T, C]`"
+                            ),
+                        );
                     }
                 };
                 let ty = self.ty(x).clone();
@@ -1806,6 +1820,21 @@ impl<'a> Lowerer<'a> {
             }
             "conv2d" => self.conv2d(f, args, span),
             "arange" => {
+                if let [from, to] = pos[..]
+                    && args.len() == 2
+                {
+                    let n = self.cx.text(to.span);
+                    let write = match crate::idiom::int(from) {
+                        Some(0) => format!("arange({n})"),
+                        _ => format!("(arange({n} - {0}) + {0})", crate::idiom::receiver(from)),
+                    };
+                    return err(
+                        f.span,
+                        format!(
+                            "`arange` takes the number of values and starts at 0, write `{write}`"
+                        ),
+                    );
+                }
                 self.arity(f, args, 1, 1, &[])?;
                 let n = self.dim(pos[0])?;
                 let ty = TensorType::new(DType::F32, vec![n]);
@@ -2141,6 +2170,16 @@ impl<'a> Lowerer<'a> {
     /// types, lowers the body and checks the result against the signature.
     fn call_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, span: Span) -> R<Val> {
         let name = &f.name.name;
+        if name == "linear"
+            && f.name.span.in_part()
+            && let [x, w, b] = &args[..]
+        {
+            let [x, w, b] = [x, w, b].map(|a| self.cx.text(a.1));
+            return err(
+                span,
+                format!("`linear` has no bias, write `linear({x}, {w}) + {b}`"),
+            );
+        }
         if args.len() != f.params.len() {
             let s = if f.params.len() == 1 { "" } else { "s" };
             return err(

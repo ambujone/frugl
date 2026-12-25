@@ -380,7 +380,7 @@ fn shift_and_decay_arguments() {
     fails(
         &f("shift(x, 1)"),
         "shift",
-        "`shift` needs an axis, as in `shift(x, 1, axis = 0)`",
+        "`shift` needs an axis, write `shift(x, 1, axis = 1)`",
     );
     fails(
         &f("shift(x, 1, 1, axis = 1)"),
@@ -1928,7 +1928,7 @@ fn syntax_from_python() {
         (
             f("return x[..., 0];"),
             "...",
-            "there is no `...` in an index, write `:` for each axis to keep whole",
+            "there is no `...` in an index, write `x[:, :, 0]` for 3 axes or `x[:, :, :, 0]` for 4",
         ),
         (
             f("return x[0:2:1];"),
@@ -2734,4 +2734,27 @@ fn hints_say_what_to_write_for_this_call() {
     hints("x.view(2, -1)", "write `reshape(x, ...)` with every size");
     hints("clamp(x)", "write `min(max(x, lo), hi)`");
     hints("x.detach()", "leave it out");
+}
+
+#[test]
+fn hints_for_lists_ranges_and_dots() {
+    for (body, write) in [
+        (
+            "cat([x, x * 2.0], dim = -1)",
+            "concat(x, x * 2.0, axis = -1)",
+        ),
+        ("concat((x, x), 1)", "concat(x, x, axis = 1)"),
+        ("cat([x, x])", "concat(x, x, axis = 0)"),
+        ("arange(0, T)", "arange(T)"),
+        ("arange(1, T)", "(arange(T - 1) + 1)"),
+        ("linear(x, w, b)", "linear(x, w) + b"),
+        ("shift(x, 1)", "shift(x, 1, axis = 1)"),
+    ] {
+        says(body, write);
+    }
+    hints("x[0, ...]", "write `:` for each axis to keep whole");
+    hints(
+        "x[..., 0:2]",
+        "write `x[:, :, 0:2]` for 3 axes or `x[:, :, :, 0:2]` for 4",
+    );
 }
