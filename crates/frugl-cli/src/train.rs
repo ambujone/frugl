@@ -2098,7 +2098,7 @@ train m {
         // params after step 8, so the search has to go back.
         let src = &src.replace(
             "return where(s > 0.0, log(s), 0.0);",
-            "let d = max(0.35 - s, 0.0); return where(d > 0.0, log(d), 0.0);",
+            "let d = max(0.35 - s, 0.0) * (1.0 + s); return where(d > 0.0, log(d), 0.0);",
         );
         let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
         let t = frugl_train::Trainer::new(&m, Path::new(dir), None).unwrap();
