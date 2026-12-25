@@ -8607,9 +8607,11 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         ),
         (
             "a.jsonl",
-            format!("{chat}\n{{\"messages\": []}}\n{{\"text\": 1}}\n").into(),
+            format!("{chat}\n{{\"messages\": []}}\n{{\"text\": 1}}\n{}", chat.replace("\"b\"", "\"\""))
+                .into(),
             "answers",
             &[
+                "Line 4: the answer is empty.",
                 "Line 2: the last message must be an answer",
                 "Line 3: there is no list called \"messages\"",
             ],
