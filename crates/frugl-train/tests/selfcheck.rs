@@ -26,6 +26,7 @@ use frugl_front::Step;
 use frugl_ir::{DType, Graph, Op};
 use frugl_plan::{Allow, Fit, FitError, fit};
 use frugl_train::{COptions, Checked, Weights, Wrong, build_step, check_program, check_step};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -93,7 +94,10 @@ fn examples_pass() {
         for like in [fit(&step, None, Allow::default()).unwrap(), least] {
             let done = check_program(&src, Weights::Bf16, &like, c.as_ref());
             let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(done.gradients > 0 && done.rough == 0, "{name}: {done:?}");
+            assert!(
+                done.gradients > 0 && done.gradients == done.trained,
+                "{name}: {done:?}"
+            );
             assert_eq!(done.compiled, c.is_some());
         }
     });
@@ -165,61 +169,59 @@ fn check(
     Some(check_step(&fwd, opt, &o, weights, c, plan))
 }
 
-/// Checks the random programs of `seeds` and fails if one raises an alarm.
-fn quiet(first: u64, count: u64) {
+/// Checks the random programs of `seeds` that train and fails if one raises an
+/// alarm. Gives how many it checked.
+fn quiet(seeds: Range<u64>) -> u64 {
     let c = COptions::default();
     let c = have_cc().then_some(&c);
     let optimizers = optimizers();
-    let [at, checked, slopes, rough] = [0; 4].map(AtomicU64::new);
+    let [checked, infinite, slopes, trained] = [0; 4].map(AtomicU64::new);
     let wrong = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    each(threads, |_| {
-        while checked.load(Relaxed) < count {
-            let seed = first + at.fetch_add(1, Relaxed);
-            match check(seed, &optimizers, c) {
-                None => {}
-                Some(Ok(done)) => {
-                    checked.fetch_add(1, Relaxed);
-                    slopes.fetch_add(done.gradients as u64, Relaxed);
-                    rough.fetch_add(done.rough as u64, Relaxed);
-                }
-                Some(Err(e)) => {
-                    checked.fetch_add(1, Relaxed);
-                    let mut wrong = wrong.lock().unwrap();
-                    wrong.push(format!("seed {seed}: {e:?}"));
-                }
+    each((seeds.end - seeds.start) as usize, |i| {
+        let seed = seeds.start + i as u64;
+        match check(seed, &optimizers, c) {
+            None => return,
+            Some(Ok(done)) => {
+                slopes.fetch_add(done.gradients as u64, Relaxed);
+                trained.fetch_add(done.trained as u64, Relaxed);
             }
+            Some(Err(Wrong::Unchecked(e))) if e.contains("not a finite number") => {
+                infinite.fetch_add(1, Relaxed);
+                return;
+            }
+            Some(Err(e)) => wrong.lock().unwrap().push(format!("seed {seed}: {e:?}")),
         }
+        checked.fetch_add(1, Relaxed);
     });
     let wrong = wrong.into_inner().unwrap();
     println!(
-        "{checked:?} random programs, {slopes:?} gradients, {rough:?} too rough, {} alarms",
+        "{checked:?} random programs, {slopes:?} of {trained:?} gradients, {} alarms, \
+         {infinite:?} more without a finite loss",
         wrong.len()
     );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    checked.into_inner()
 }
 
 #[test]
 fn random_programs_raise_no_alarm() {
-    quiet(0, 40);
+    assert!(quiet(0..60) >= 40);
 }
 
-/// `FRUGL_FUZZ_COUNT` random programs, or 1000.
+/// The random programs of `FRUGL_FUZZ_COUNT` seeds, or of 1000.
 #[test]
 #[ignore = "takes minutes, see the module docs"]
 fn more_random_programs_raise_no_alarm() {
     let var = |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
-    quiet(
-        var("FRUGL_FUZZ_SEED", 1_000_000),
-        var("FRUGL_FUZZ_COUNT", 1000),
-    );
+    let first = var("FRUGL_FUZZ_SEED", 1_000_000);
+    assert!(quiet(first..first + var("FRUGL_FUZZ_COUNT", 1000)) > 0);
 }
 
 /// The loss of this program is so large that its own digits hide the slope of
 /// a small param.
 #[test]
 fn a_large_loss_raises_no_alarm() {
-    quiet(5_004_850, 1);
+    assert_eq!(quiet(5_004_850..5_004_851), 1);
 }
 
 /// A large number that is added to the logits rounds the loss away, also in

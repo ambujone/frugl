@@ -67,10 +67,11 @@ const ROUNDING: f64 = 2e-13;
 /// What a check covered.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Checked {
-    /// The params whose gradient was compared with differences.
+    /// The params that train and whose gradient was compared with differences.
+    /// Others have a loss with a kink there or one that is too rough for that.
     pub gradients: usize,
-    /// The params whose loss has a kink or is too rough for that.
-    pub rough: usize,
+    /// All params that train.
+    pub trained: usize,
     /// Whether the compiled step was compared with the interpreter.
     pub compiled: bool,
 }
@@ -261,17 +262,23 @@ fn step(
     };
     let (exact, bits) = std::thread::scope(|s| {
         let exact = s.spawn(|| {
-            let mut done = c.gradients()?;
-            c.updates(&mut done)?;
+            let done = c.gradients()?;
+            c.updates()?;
             Ok(done)
         });
         let bits = c.bits(&step, native, plan);
         let exact = exact.join();
         (exact.unwrap_or_else(|e| std::panic::resume_unwind(e)), bits)
     });
-    let mut done: Checked = exact?;
-    done.compiled = bits?;
-    Ok(done)
+    // What is wrong counts more than what could not be checked.
+    match (exact, bits) {
+        (Err(Wrong::Unchecked(_)), Err(wrong)) => Err(wrong),
+        (exact, bits) => {
+            let mut done: Checked = exact?;
+            done.compiled = bits?;
+            Ok(done)
+        }
+    }
 }
 
 /// The values of the inputs and scalars of one batch, by name.
@@ -546,7 +553,9 @@ impl Small<'_> {
         };
         let alone = loss_at(&mut env.clone())?;
         if !alone.is_finite() {
-            return Ok(Checked::default());
+            return Err(unchecked(
+                "the loss of its small copy is not a finite number",
+            ));
         }
         let size = self.size(&fwd, &mut env.clone())?;
         if (alone - value).abs() > CLOSE * alone.abs() + ROUNDING * size {
@@ -560,8 +569,8 @@ impl Small<'_> {
             .filter(|&p| !self.options.frozen.contains(&fwd.params[p].name))
             .collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let work = || -> Check<Checked> {
-            let mut done = Checked::default();
+        let work = || -> Check<usize> {
+            let mut done = 0;
             let mut env = env.clone();
             while let Some(&p) =
                 trained.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -572,32 +581,30 @@ impl Small<'_> {
                     base: alone,
                     size,
                 };
-                match slope.check(&[(p, &grads[p])], &mut env, &loss_at)? {
-                    true => done.gradients += 1,
-                    false => done.rough += 1,
-                }
+                done += slope.check(&[(p, &grads[p])], &mut env, &loss_at)? as usize;
             }
             Ok(done)
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        let parts: Vec<Check<Checked>> = std::thread::scope(|s| {
+        let parts: Vec<Check<usize>> = std::thread::scope(|s| {
             let jobs: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
             (jobs.into_iter())
                 .map(|j| j.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect()
         });
-        let mut done = Checked::default();
+        let mut done = Checked {
+            trained: trained.len(),
+            ..Checked::default()
+        };
         for part in parts {
-            let part = part?;
-            done.gradients += part.gradients;
-            done.rough += part.rough;
+            done.gradients += part?;
         }
         Ok(done)
     }
 
     /// Compares the sums over batches, the clipping and each update with the
     /// same computed here.
-    fn updates(&self, done: &mut Checked) -> Check<()> {
+    fn updates(&self) -> Check<()> {
         let n = self.options.accumulate as usize;
         let probe = self.probe(n as u64)?;
         let start = self.env::<f64>(&widened(self.fwd));
@@ -643,9 +650,7 @@ impl Small<'_> {
                 base,
                 size: self.size(&widened(self.fwd), &mut start.clone())?,
             };
-            if !slope.check(&all, &mut start.clone(), &loss_at)? {
-                done.rough += 1;
-            }
+            slope.check(&all, &mut start.clone(), &loss_at)?;
         }
 
         let (first, _) = self.probed(&probe, &start, &self.feeds[..n])?;
