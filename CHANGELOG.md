@@ -9,6 +9,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train ... | head` ends quietly on a Mac. In some runs it printed the message of a crash.
 - `frugl app` and `--backend c` train without a C compiler too, and frugl then uses OpenBLAS or Accelerate for its matrix products if your computer has it.
 - `frugl score` names test questions that are nearly the same as one in the training file and the score without them. It also tells you if your model fills in fields that should be empty, which label it is much worse on and how many more test questions you need.
+- [Build an AI that you own](docs/own-your-ai.md) takes you from 60 examples to an AI in a folder that you can chat with, call from your app and run in Ollama. `frugl train` says about how long a run takes, `frugl serve` prints a request that you can paste and `frugl export --ollama` adds the instruction that the model learned with.
 
 ## 0.5.14 (2026-12-25)
 
