@@ -16,6 +16,7 @@ mod axes;
 mod check;
 mod diag;
 mod fmt;
+mod idiom;
 mod lex;
 mod lower;
 mod near;

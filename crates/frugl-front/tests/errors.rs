@@ -229,7 +229,7 @@ fn hints_for_functions_from_other_frameworks() {
     fails(
         &f("x.transpose(0, 1)"),
         "transpose",
-        "unknown function `transpose`, use `x.T` to swap the last two axes, or `permute`",
+        "unknown function `transpose`, write `x.permute(1, 0, 2)` for 3 axes or `x.T` for 2",
     );
     fails(
         &f("cat(x, x)"),
@@ -239,7 +239,7 @@ fn hints_for_functions_from_other_frameworks() {
     fails(
         &f("maximum(x, x)"),
         "maximum",
-        "unknown function `maximum`, write `max(a, b)`",
+        "unknown function `maximum`, write `max(x, x)`",
     );
 }
 
@@ -1833,7 +1833,7 @@ fn calls_from_pytorch() {
         fails(&f(body), at, msg);
     }
     for (name, hint) in [
-        ("t", "use `x.T` to swap the last two axes, or `permute`"),
+        ("t", "write `x.T`"),
         (
             "swapaxes",
             "use `x.T` to swap the last two axes, or `permute`",
@@ -2583,12 +2583,12 @@ fn python_habits() {
         (
             "h = tan(h);",
             "tan(",
-            "unknown function `tan`, write `sin(x) / cos(x)`",
+            "unknown function `tan`, write `sin(h) / cos(h)`",
         ),
         (
             "h = log2(h);",
             "log2",
-            "unknown function `log2`, write `log(x) / log(2.0)`",
+            "unknown function `log2`, write `log(h) / log(2.0)`",
         ),
         ("h = atan(h);", "atan", "unknown function `atan`"),
         (
@@ -2679,4 +2679,59 @@ fn the_place_and_the_advice_are_right() {
     assert!(out.ends_with("| \t           ^^^\n"), "{out}");
     // The name of a library that the program gave to a value.
     compile("fn f(x: f32[2]) -> f32 { let F = tanh(x); return F.sum(); }").unwrap();
+}
+
+/// The errors of `body` in a function start with one that says to write
+/// `write`, which compiles.
+fn says(body: &str, write: &str) {
+    let msg = &compile(&with_body(body)).unwrap_err()[0].message;
+    assert!(msg.contains(&format!("write `{write}`")), "{body}: {msg}");
+    compile(&with_body(write)).unwrap_or_else(|e| panic!("{write}: {}", e[0].message));
+}
+
+fn with_body(body: &str) -> String {
+    format!(
+        "const T = 3; fn f(x: f32[2, T], w: f32[T, T], b: f32[T], i: i32[2, T]) -> f32 {{ \
+         let y = {body}; return sum(y as f32); }}"
+    )
+}
+
+fn hints(body: &str, hint: &str) {
+    let msg = &compile(&with_body(body)).unwrap_err()[0].message;
+    assert!(msg.contains(hint), "{body}: {msg}");
+}
+
+/// A hint quotes the caller's own arguments, so the line can be copied.
+#[test]
+fn hints_say_what_to_write_for_this_call() {
+    for (body, write) in [
+        ("relu(x @ w)", "max(x @ w, 0.0)"),
+        ("F.relu(x + 1.0)", "max(x + 1.0, 0.0)"),
+        ("(x @ w).sigmoid()", "1.0 / (1.0 + exp(-(x @ w)))"),
+        ("matmul(x + 1.0, w)", "(x + 1.0) @ w"),
+        ("pow(x + b, 2)", "(x + b) ** 2"),
+        ("square(x + b)", "(x + b) ** 2"),
+        ("softplus(x)", "log(1.0 + exp(x))"),
+        ("maximum(x, b)", "max(x, b)"),
+        ("clamp(x, 0, 1)", "min(max(x, 0.0), 1.0)"),
+        ("x.clamp(min = 0)", "max(x, 0.0)"),
+        ("clamp(x, max = 2.0)", "min(x, 2.0)"),
+        ("f32(i)", "i as f32"),
+        ("argmax(x, -1)", "topk(x, 1).indices"),
+        ("(x + x).t()", "(x + x).T"),
+        ("x.transpose(-2, -1)", "x.T"),
+        ("x.view(3, 2)", "reshape(x, 3, 2)"),
+        ("cat(x, x, 1)", "concat(x, x, axis = 1)"),
+        (
+            "x.reshape(2, 1, 3, 1).transpose(1, 2)",
+            "x.reshape(2, 1, 3, 1).permute(0, 2, 1, 3)",
+        ),
+    ] {
+        says(body, write);
+    }
+    // Nothing is made up when the call does not say enough.
+    hints("relu()", "write `max(x, 0.0)`");
+    hints("x.view(2, -1)", "write `reshape(x, ...)` with every size");
+    hints("clamp(x)", "write `min(max(x, lo), hi)`");
+    hints("x.detach()", "leave it out");
 }

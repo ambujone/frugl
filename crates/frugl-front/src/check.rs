@@ -9,6 +9,7 @@
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
+use crate::idiom;
 use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch};
 use crate::near::did_you_mean;
 use crate::num::{MATH, math_fn};
@@ -942,7 +943,16 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
 
 /// The message for a call of an unknown function, with a hint for common
 /// functions from other frameworks.
-pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> String {
+///
+/// The hint is about the call as it is written if its `args` allow it.
+pub(crate) fn unknown_fn<'a>(
+    name: &str,
+    args: &idiom::Args,
+    known: impl Iterator<Item = &'a str>,
+) -> String {
+    if let Some(write) = idiom::call(name, args) {
+        return format!("unknown function `{name}`, {write}");
+    }
     let hint = match name {
         "relu" => ", write `max(x, 0.0)`",
         "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
@@ -960,8 +970,14 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "tril" | "triu" | "masked_fill" => {
             ", `causal_mask(scores)` hides the later tokens, `where` does any other mask"
         }
-        "to" | "float" | "type" => ", write `x as f32`",
-        "long" | "int" => ", write `x as i32`",
+        "square" => ", write `x ** 2`",
+        "softplus" => ", write `log(1.0 + exp(x))`",
+        "argmax" => ", write `topk(x, 1).indices`, which keeps the last axis with size 1",
+        "detach" | "stop_gradient" => {
+            ", leave it out: the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
+        }
+        "to" | "float" | "type" | "f32" => ", write `x as f32`",
+        "long" | "int" | "i32" => ", write `x as i32`",
         "zeros_like" => ", write the number `0.0`, it broadcasts",
         "ones_like" => ", write the number `1.0`, it broadcasts",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
@@ -983,6 +999,13 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "minimum" => ", write `min(a, b)`",
         _ => &did_you_mean(name, known.chain(BUILTINS).chain(MATH)),
     };
+    // The pattern of the hint with the arguments of this call in it.
+    if let Some((before, rest)) = hint.split_once("write `")
+        && let Some((template, after)) = rest.split_once('`')
+        && let Some(write) = idiom::fill(template, args)
+    {
+        return format!("unknown function `{name}`{before}{write}{after}");
+    }
     format!("unknown function `{name}`{hint}")
 }
 
@@ -1278,7 +1301,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
         errs.push(Diagnostic::new(span, msg));
     }
 
-    fn callee(&self, f: &Ident, errs: &mut Vec<Diagnostic>) {
+    /// Reports a call of an unknown function. `x` is the receiver of a method.
+    fn callee(&self, f: &Ident, x: Option<&Expr>, args: &[Arg], errs: &mut Vec<Diagnostic>) {
         if !self.cx.fns.contains_key(f.name.as_str()) && !is_builtin(&f.name) {
             let msg = match f.name.as_str() {
                 "model" if self.known("model") => {
@@ -1286,7 +1310,14 @@ impl<'c, 'a> Resolver<'c, 'a> {
                         .into()
                 }
                 n if self.known(n) => format!("`{n}` is a value, not a function"),
-                n => unknown_fn(n, self.cx.fns.keys().copied()),
+                n => {
+                    let given = args.iter().map(|a| {
+                        let name = a.name.as_ref().map(|n| n.name.as_str());
+                        (name, &a.value)
+                    });
+                    let args: Vec<_> = x.map(|x| (None, x)).into_iter().chain(given).collect();
+                    unknown_fn(n, &args, self.cx.fns.keys().copied())
+                }
             };
             errs.push(Diagnostic::new(f.span, msg));
         }
@@ -1332,7 +1363,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 self.expr(r, errs);
             }
             ExprKind::Call(f, args) => {
-                self.callee(f, errs);
+                self.callee(f, None, args, errs);
                 self.own_call(f, 0, args, e.span, errs);
                 self.args(f, args, errs);
             }
@@ -1345,7 +1376,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     let msg = format!("there is no `{lib}`, write `{f}(...)`");
                     errs.push(Diagnostic::new(x.span, msg));
                 }
-                self.callee(f, errs);
+                self.callee(f, library.is_none().then_some(&**x), args, errs);
                 self.own_call(f, 1, args, e.span, errs);
                 self.args(f, args, errs);
             }

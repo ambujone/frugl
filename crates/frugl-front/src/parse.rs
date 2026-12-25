@@ -64,6 +64,11 @@ pub fn parse(src: &str) -> Result<Program, Diagnostic> {
     parse_at(src, 0)
 }
 
+/// Parses `src` as one expression.
+pub(crate) fn parse_expr(src: &str) -> Option<Expr> {
+    Parser::new(lex(src).ok()?).expr().ok()
+}
+
 /// Parses `src` with `at` added to every span.
 pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
     let mut toks = lex(src)?;
