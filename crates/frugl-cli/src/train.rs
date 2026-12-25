@@ -144,7 +144,13 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if matmul.is_some() && o.backend != Some(Backend::Cuda) {
         return Err(MATMUL_NEEDS_CUDA.into());
     }
-    if o.profile && (o.backend != Some(Backend::C) || o.own_kernels) {
+    if o.profile && o.own_kernels {
+        return Err(format!(
+            "--profile times the compiled step. {}",
+            frugl_train::CC_HINT
+        ));
+    }
+    if o.profile && o.backend != Some(Backend::C) {
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
     let scaled;

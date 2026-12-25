@@ -254,7 +254,9 @@ options for train:
                                GPU's reference GEMM instead of the tiled
                                one. $FRUGL_BLAS picks the library: auto
                                (default), portable, accelerate or a name
-                               to link, such as openblas
+                               to link, such as openblas. Without a C
+                               compiler it can be auto or portable, and
+                               accelerate on macOS or openblas on Linux
   --gemm tiled|mps             with --backend metal, run the GPU's GEMMs
                                with frugl's tiled kernel (default) or with
                                Metal Performance Shaders (MPS). MPS adds
