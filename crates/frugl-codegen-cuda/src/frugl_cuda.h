@@ -90,8 +90,7 @@ typedef long ptrdiff_t;
 #define FRUGL_NO_THREADS
 #include "frugl_rt.h"
 
-/* A failed call, a value too large for a matmul in f16 and a step that
- * stopped since one on another GPU failed. */
+/* A failed call, and a value too large for a matmul in f16. */
 enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
 
 /* Threads per block of the kernels that run one thread per element or per
