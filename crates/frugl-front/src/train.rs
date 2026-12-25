@@ -630,11 +630,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }
         _ => None,
     };
-    let mut count = |e: &Expr, what: &str| -> R<u64> {
-        lw.num(e)?
-            .positive_int()
-            .ok_or_else(|| Diagnostic::new(e.span, format!("{what} must be a positive integer")))
-    };
+    let mut count = |e: &Expr, what: &str| -> R<u64> { positive(lw.num(e)?, e.span, what) };
     let accumulate = match find("accumulate").map(|c| &c.kind) {
         Some(ClauseKind::Accumulate(e)) => count(e, "`accumulate`")?,
         _ => 1,
@@ -1061,6 +1057,19 @@ fn size_bytes(v: f64, scale: u64) -> Result<u64, String> {
     Ok((v * scale as f64).round() as u64)
 }
 
+/// The count `n`, which `what` takes.
+fn positive(n: Num, span: Span, what: &str) -> R<u64> {
+    n.positive_int().ok_or_else(|| {
+        let end = match n {
+            Num::Float(v) if (1.0..1e15).contains(&v) && v.fract() == 0.0 => {
+                format!("write `{v}` for {n}")
+            }
+            _ => format!("got {n}"),
+        };
+        Diagnostic::new(span, format!("{what} must be a positive integer, {end}"))
+    })
+}
+
 /// The bytes in one `unit` of a memory size: `B`, the SI units `KB`, `MB`
 /// and `GB`, or the binary units `KiB`, `MiB` and `GiB`. A bare `K`, `M` or
 /// `G` could mean either, so it is an error. Case does not matter.
@@ -1473,13 +1482,11 @@ fn source(
     }
     let mut shape = Vec::new();
     for d in dims {
-        match lw.num(&d.value)?.positive_int() {
-            Some(n) => shape.push(n as usize),
-            None if d.name.is_some() => {
-                return err(d.value.span, "`image` must be a positive integer");
-            }
-            None => return err(d.value.span, "batch dims must be positive integers"),
-        }
+        let what = match d.name {
+            Some(_) => "`image`",
+            None => "each size of the batch",
+        };
+        shape.push(positive(lw.num(&d.value)?, d.value.span, what)? as usize);
     }
     Ok((path.clone(), shape, after, grams))
 }

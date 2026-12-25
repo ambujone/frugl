@@ -24,7 +24,7 @@ const G: &str = "fn g(x: f32[4]) -> f32[4] { return x; }\n";
 
 #[test]
 fn a_missing_brace_is_named_where_it_belongs() {
-    // The `}` of the loop, which the last `}` closes, and then of the `fn`.
+    // The `}` of the loop, which the last `}` closes and then of the `fn`.
     let src = format!(
         "fn f(x: f32[4]) -> f32[4] {{\n  var h = x;\n  for l in 0..2 {{\n    h = h + x;\n  return h;\n}}\n\n{G}"
     );
@@ -327,6 +327,128 @@ fn signatures_from_other_languages_say_what_to_write() {
             "fn h(x: f32[3]): f32[3] { return x; }",
             16,
             "the type of the result comes after `->`, as in `-> f32[B, C] {`",
+        ),
+    ]);
+}
+
+#[test]
+fn numbers_of_other_languages_say_what_to_write() {
+    let cases = [
+        ("1_000", 11, "invalid number `1_000`, write `1000`"),
+        ("0x10", 11, "invalid number `0x10`, write `16`"),
+        ("3e-4f", 11, "invalid number `3e-4f`, write `3e-4`"),
+        ("2f", 11, "invalid number `2f`, write `2.0`"),
+        (
+            "2x",
+            11,
+            "invalid number `2x`, a product needs its `*`, as in `2 * x`",
+        ),
+        ("10K", 11, "write `10000`"),
+        ("2M", 11, "write `2000000`"),
+        ("1,000,000", 11, "a number has no commas, write `1000000`"),
+        (
+            "0.1%",
+            11,
+            "`%` is the rest of a division, write `0.1 / 100.0` for a percentage",
+        ),
+        ("\"3e-4\"", 11, "a number has no quotes, write `3e-4`"),
+        (
+            "\"small\"",
+            11,
+            "a string is not a value, it only names a file in `train`, as in \
+             `tokens(\"file\", B, T)`",
+        ),
+    ];
+    for (n, col, msg) in cases {
+        says(&format!("const N = {n};\n{G}"), (1, col), msg);
+    }
+}
+
+#[test]
+fn signs_of_a_page_say_which_key_to_press() {
+    let cases = [
+        ("1 − 2", 13, "`−`, write the `-` of the keyboard"),
+        ("1 × 2", 13, "`×`, write `*`"),
+        ("2 ÷ 1", 13, "`÷`, write `/`"),
+        ("“a”", 11, "`“`, write the `\"` of the keyboard"),
+        ("2² ", 12, "`²`, write `** 2`"),
+        (
+            "1 +\u{a0}2",
+            14,
+            "U+00A0, which looks like a space or like nothing, write a space",
+        ),
+        ("（1)", 11, "`（`, write `(`"),
+        (
+            "1 ? 2 : 3",
+            13,
+            "`?`, write `where(c, a, b)` to pick a value",
+        ),
+        (
+            "1 + \\",
+            15,
+            "`\\`, a line goes on without it, up to its `;`",
+        ),
+        (
+            "größe",
+            13,
+            "`ö`, a name has only the letters a to z, digits and `_`",
+        ),
+    ];
+    for (n, col, msg) in cases {
+        let msg = format!("unexpected character {msg}");
+        says(&format!("const N = {n};\n{G}"), (1, col), &msg);
+    }
+}
+
+/// A whole program whose only unknown part is `clauses`, the last line of
+/// its `train` block.
+fn train(clauses: &str) -> String {
+    format!(
+        "model M {{\n  param w: f32[8, 8] = zeros;\n}}\n{F}train t {{\n  model M;\n  \
+         data d = tokens(\"d.bin\", 2, 4), val = tokens(\"v.bin\", 2, 4);\n  {clauses}\n}}\n"
+    )
+}
+
+/// The function that [`train`] calls, which is three lines.
+const F: &str = "fn forward(m: M, idx: i32[2, 4]) -> f32[2, 4, 8] {\n  return m.w[idx];\n}\n";
+
+/// The clauses that [`train`] leaves out.
+const LOSS: &str = "loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));";
+
+/// The error of each last line of the `train` block, as (clause, column,
+/// message), with a loss and an optimizer above it.
+fn clauses(cases: &[(&str, usize, &str)]) {
+    for (clause, col, msg) in cases {
+        let src = train(&format!(
+            "{LOSS}\n  optimizer AdamW(lr = 1e-3);\n  {clause}"
+        ));
+        says(&src, (12, *col), msg);
+    }
+}
+
+#[test]
+fn a_count_says_what_it_got() {
+    let whole = "must be a positive integer";
+    clauses(&[
+        (
+            "steps 1e4;",
+            9,
+            &format!("`steps` {whole}, write `10000` for 10000.0"),
+        ),
+        ("steps 0;", 9, &format!("`steps` {whole}, got 0")),
+        ("steps 2.5;", 9, &format!("`steps` {whole}, got 2.5")),
+        ("steps \"100\";", 9, "a number has no quotes, write `100`"),
+        ("steps 10,000;", 9, "a number has no commas, write `10000`"),
+        (
+            "budget 24TB;",
+            10,
+            "invalid number `24TB`, a size is in B, KB, MB, GB, KiB, MiB or GiB and a product \
+             needs its `*`",
+        ),
+        (
+            "accumulate -1;",
+            14,
+            &format!("`accumulate` {whole}, got -1"),
         ),
     ]);
 }

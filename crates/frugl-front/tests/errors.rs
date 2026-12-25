@@ -1068,7 +1068,7 @@ fn train_blocks() {
             "tokens(\"d.bin\", B, T, image = 0.5)",
         ),
         "0.5",
-        "`image` must be a positive integer",
+        "`image` must be a positive integer, got 0",
     );
     fails(
         &train("batch.tgt", "batch.image"),

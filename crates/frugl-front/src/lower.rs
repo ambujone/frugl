@@ -573,7 +573,7 @@ impl<'a> Lowerer<'a> {
         match &e.kind {
             ExprKind::Int(v) => Ok(Val::Num(Num::Int(*v))),
             ExprKind::Float(v) => Ok(Val::Num(Num::Float(*v))),
-            ExprKind::Str(_) => err(e.span, "strings are only allowed in `train` clauses"),
+            ExprKind::Str(s) => err(e.span, no_string(s)),
             ExprKind::Name(n) => self.lookup(n, e.span),
             ExprKind::Neg(x) => match self.expr(x)? {
                 Val::Num(n) => Ok(Val::Num(fold_unary(UnaryOp::Neg, n))),
@@ -2845,4 +2845,14 @@ pub(crate) fn broadcast_shapes(
             (p, q) => Err((k, p, q)),
         })
         .collect()
+}
+
+/// The error for the string `s` where a value belongs.
+fn no_string(s: &str) -> String {
+    match s.parse::<f64>() {
+        Ok(_) => format!("a number has no quotes, write `{s}`"),
+        Err(_) => "a string is not a value, it only names a file in `train`, as in \
+                   `tokens(\"file\", B, T)`"
+            .into(),
+    }
 }
