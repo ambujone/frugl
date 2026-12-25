@@ -1,6 +1,7 @@
 //! What the chat template of Nemotron 3 writes in another way than Qwen's:
 //! the list of tools, think blocks without newlines and the text of replies.
-//! The rest of its text about tools is that of Qwen 3.5's.
+//! The rest of its text about tools is that of Qwen 3.5's. Granite 4.2's is
+//! this template with the tools as JSON.
 
 use super::{Message, Role, qwen3_5, strip};
 use crate::json::Json;
@@ -9,20 +10,22 @@ use crate::json::Json;
 pub(super) const EMPTY: &str = "<think></think>";
 const HEAD: &str = "<|im_start|>assistant\n";
 
-/// What only this template writes.
-pub(super) const LITERALS: [&str; 11] = [
+/// What only these templates write.
+pub(super) const LITERALS: [&str; 9] = [
     EMPTY,
     "<|im_start|>assistant\n<think></think>",
     "\n</tools>",
     qwen3_5::TOOLS_TAIL,
-    "\n<function>\n<name>",
-    "\n<required>",
     "<tool_call>\n<function=",
     "\n</parameter>\n",
     "</function>\n</tool_call>\n",
     "<tool_response>\n",
     "\n</tool_response>\n",
 ];
+/// What Nemotron 3's list of tools writes.
+pub(super) const TAGS: [&str; 2] = ["\n<function>\n<name>", "\n<required>"];
+/// How Granite 4.2's writes the list.
+pub(super) const JSON: &str = "k != 'defer_loading' and k != 'strict'";
 /// What a user turns thinking off with in the templates of Nemotron 3 Nano Omni
 /// and its fine-tunes, which take it out of the text. frugl refuses those.
 pub(super) const SWITCH: &str = "/no_think";
@@ -35,12 +38,19 @@ pub(super) const DROPS: &str = "truncate_history_thinking is defined else True";
 pub(super) const KEEPS: &str = "truncate_history_thinking is defined else False";
 /// Cascade 3's head of the results of tools.
 pub(super) const TOOL: &str = "render_tool_as_user is defined else False";
-/// Nano's and Cascade 3's text of a past reply with calls.
+/// The text of a past reply with calls of Nano's, Cascade 3's and Granite 4.2's.
 pub(super) const TRIMS: &str = "\"<think></think>\" ~ c | trim";
+
+/// Whether a template lists the tools as JSON, or `None` if it writes them
+/// neither as Nemotron 3's nor as Granite 4.2's.
+pub(super) fn json(has: impl Fn(&str) -> bool, lit: impl Fn(&str) -> bool) -> Option<bool> {
+    let json = has(JSON);
+    (json || TAGS.iter().all(|s| lit(s))).then_some(json)
+}
 
 /// The system message, which the template writes for every conversation,
 /// with `tools` after its content.
-pub(super) fn system(content: &str, tools: &[String]) -> String {
+pub(super) fn system(content: &str, tools: &[String], json: bool) -> String {
     let mut text = format!("<|im_start|>system\n{content}");
     if !tools.is_empty() {
         if !content.is_empty() {
@@ -48,10 +58,27 @@ pub(super) fn system(content: &str, tools: &[String]) -> String {
         }
         text += qwen3_5::TOOLS_HEAD;
         let read = |t: &String| Json::parse(t.as_bytes()).unwrap_or(Json::Null);
-        text.extend(tools.iter().map(|t| tool(&read(t))));
+        text.extend(tools.iter().map(|t| match json {
+            true => json_tool(&read(t)),
+            false => tool(&read(t)),
+        }));
         text = text + qwen3_5::TOOLS_END + qwen3_5::TOOLS_TAIL;
     }
     text + "<|im_end|>\n"
+}
+
+/// The tool as JSON without `strict`. One to load later is not listed.
+fn json_tool(v: &Json) -> String {
+    let f = v.get("function").unwrap_or(v);
+    let later = f.get("defer_loading") == Some(&Json::Bool(true));
+    match f {
+        Json::Obj(members) if !later => {
+            let mut members = members.clone();
+            members.retain(|(k, _)| k != "defer_loading" && k != "strict");
+            format!("\n{}", Json::Obj(members).tojson())
+        }
+        _ => String::new(),
+    }
 }
 
 fn tool(v: &Json) -> String {

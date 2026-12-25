@@ -10,6 +10,7 @@ use crate::{Rows, Tokenizer};
 use std::path::Path;
 use std::sync::Arc;
 
+mod granite;
 mod muse_glimmer;
 mod nemotron3;
 mod qwen3_5;
@@ -104,8 +105,9 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
-                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3 and \
-                     Nemotron 3 with thinking off, the headers of Llama 3 Instruct, \
+                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3, \
+                     Nemotron 3 and Granite 4.2 with thinking off, the roles of \
+                     Granite 3.3, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -183,8 +185,18 @@ pub enum Template {
     /// are those of Qwen 3.5. The template of Nemotron-3-Nano-4B `trims` the
     /// text of a past reply with calls and Dory 2.0's does not. Nemotron
     /// Cascade 3's also `keeps` the reasoning of past replies and heads the
-    /// results of tools with `tool` in place of `user`.
-    Nemotron3 { trims: bool, keeps: bool },
+    /// results of tools with `tool` in place of `user`. Granite 4.2's trims
+    /// too and lists each tool as `json`.
+    Nemotron3 {
+        trims: bool,
+        keeps: bool,
+        json: bool,
+    },
+    /// The roles of Granite 3.3. Each message is
+    /// `<|start_of_role|>ROLE<|end_of_role|>CONTENT<|end_of_text|>\n`. A
+    /// conversation that does not start with a system message gets one with
+    /// the date of the model's release.
+    Granite3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -271,6 +283,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
+            Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
                 "<|begin_of_text|>",
@@ -290,6 +303,9 @@ impl Template {
         let has = |s: &str| text.contains(s);
         let literals = literals(text);
         let lit = |s: &str| literals.iter().any(|l| l == s);
+        if granite::is(text, &literals) {
+            return Ok(Template::Granite3);
+        }
         if has("<start_of_turn>") || has("<end_of_turn>") {
             // Gemma 3 puts the system message at the start of the first
             // user message, where Gemma 2 refuses it.
@@ -425,12 +441,13 @@ impl Template {
                 && has(nemotron3::PAST)
                 && !has(nemotron3::SWITCH)
                 && nemotron3::LITERALS.iter().all(|s| lit(s))
+                && let Some(json) = nemotron3::json(has, lit)
             {
                 let trims = has(nemotron3::TRIMS);
                 let keeps = has(nemotron3::KEEPS) && has(nemotron3::TOOL);
                 // Nemotron Cascade 2's has a system message of its own.
                 if has(nemotron3::NO_SYSTEM) && (keeps || has(nemotron3::DROPS)) {
-                    return Ok(Template::Nemotron3 { trims, keeps });
+                    return Ok(Template::Nemotron3 { trims, keeps, json });
                 }
             }
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
@@ -530,6 +547,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::Qwen4
             | Template::Nemotron3 { .. } => "<|im_end|>",
+            Template::Granite3 => "<|end_of_text|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 { .. } => "<turn|>",
@@ -550,6 +568,7 @@ impl Template {
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 => qwen4::REPLY,
+            Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => GEMMA4_MODEL,
@@ -614,6 +633,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::Nemotron3 { .. } => "<|im_end|>\n",
             Template::Qwen4 => qwen4::CLOSE,
+            Template::Granite3 => "<|end_of_text|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
             Template::Gemma4 { .. } => "<turn|>\n",
@@ -646,6 +666,10 @@ impl Template {
                 text + TOOLS_TAIL + "<|im_end|>\n"
             }
             Template::Qwen3 | Template::Qwen3Vl => chatml(system),
+            Template::Granite3 => format!(
+                "<|start_of_role|>system<|end_of_role|>{}<|end_of_text|>\n",
+                system.map_or_else(granite::system, str::to_string)
+            ),
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
@@ -664,7 +688,9 @@ impl Template {
             Template::Qwen3_5 { .. } => chatml(system.map(strip)),
             Template::Qwen3_8 => chatml(system.map(strip).filter(|s| !s.is_empty())),
             Template::Qwen4 => qwen4::start(tools).text().0 + &chatml(system),
-            Template::Nemotron3 { .. } => nemotron3::system(system.unwrap_or(""), tools),
+            &Template::Nemotron3 { json, .. } => {
+                nemotron3::system(system.unwrap_or(""), tools, json)
+            }
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
                  Cutting Knowledge Date: December 2023\nToday Date: {date}\n\n{}<|eot_id|>",
@@ -702,7 +728,7 @@ impl Template {
     fn turn(&self, m: &Message, prefix: &str) -> Vec<(String, bool)> {
         let role = m.role;
         match (self, role) {
-            (&Template::Nemotron3 { trims, keeps }, Role::Assistant) => {
+            (&Template::Nemotron3 { trims, keeps, .. }, Role::Assistant) => {
                 return nemotron3::reply(m, !keeps, trims);
             }
             (&Template::Nemotron3 { keeps, .. }, Role::Tool) => {
@@ -723,6 +749,10 @@ impl Template {
         }
         let spoken;
         let (head, content) = match self {
+            Template::Granite3 => (
+                format!("<|start_of_role|>{}<|end_of_role|>", role.name()),
+                &m.content[..],
+            ),
             Template::ChatMl { .. } | Template::Qwen3Vl | Template::Nemotron3 { .. } => {
                 (format!("<|im_start|>{}\n", role.name()), &m.content[..])
             }
@@ -910,7 +940,7 @@ impl Template {
         if !messages.is_empty() || !tools.is_empty() {
             pieces.push((self.start(system, tools), false));
         }
-        if let &Template::Nemotron3 { trims, keeps } = self {
+        if let &Template::Nemotron3 { trims, keeps, .. } = self {
             pieces.extend(nemotron3::messages(rest, trims, keeps));
             if reply {
                 pieces.push((self.reply().to_string(), false));
@@ -1023,8 +1053,8 @@ impl Template {
     }
 
     /// Whether the template writes tools, tool calls and the results of
-    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and
-    /// Nemotron 3 do.
+    /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4,
+    /// Nemotron 3 and Granite 4.2 do.
     pub fn writes_tools(&self) -> bool {
         *self == Template::Qwen3 || self.tags().is_some()
     }
@@ -2429,10 +2459,11 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 3] = [
+    const GOLDEN: [&str; 4] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
+        include_str!("../tests/chat_golden_granite.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2467,20 +2498,29 @@ mod tests {
                 system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
             },
             "LFM3-1.7B" => Template::Lfm3,
+            "granite-3.3-2b-instruct" => Template::Granite3,
+            "granite-4.2-3b" => Template::Nemotron3 {
+                trims: true,
+                keeps: false,
+                json: true,
+            },
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
             "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16" => Template::Nemotron3 {
                 trims: false,
                 keeps: false,
+                json: false,
             },
             "NVIDIA-Nemotron-3-Nano-4B-BF16" => Template::Nemotron3 {
                 trims: true,
                 keeps: false,
+                json: false,
             },
             "Nemotron-Labs-Cascade-3-30B-A3B" => Template::Nemotron3 {
                 trims: true,
                 keeps: true,
+                json: false,
             },
             m => panic!("no template for {m}"),
         }
@@ -2550,7 +2590,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 21);
+        assert_eq!(models.len(), 23);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2727,6 +2767,9 @@ mod tests {
             "<|message|>",
             "<|eot|>",
             "<|startoftext|>",
+            "<|start_of_role|>",
+            "<|end_of_role|>",
+            "<|end_of_text|>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -2896,22 +2939,30 @@ mod tests {
         assert_eq!(parse(&unsloth), Ok(Template::Qwen3_5 { json: false }));
         assert!(parse(&apart).unwrap_err().contains("<think>"));
         let literals = ["<|im_start|>", qwen3_5::TOOLS_END];
-        let nemotron: String = (literals.iter().chain(&nemotron3::LITERALS))
-            .map(|l| format!("{{{{- {} }}}}", crate::json::quote(l)))
-            .collect();
+        let write = |literals: &[&str]| -> String {
+            let quoted = literals.iter().map(|l| crate::json::quote(l));
+            quoted.map(|l| format!("{{{{- {l} }}}}")).collect()
+        };
+        let tags = write(&nemotron3::TAGS);
+        let nemotron = write(&literals) + &write(&nemotron3::LITERALS) + &tags;
         let past = format!("{nemotron}{{%- if {} %}}", nemotron3::PAST);
         // Nemotron Cascade 2's, which has a system message of its own.
         assert!(parse(&past).unwrap_err().contains("<think>"));
         let empty = format!("{past}{{%- {} %}}", nemotron3::NO_SYSTEM);
         let drops = format!("{empty}{{%- set {} %}}", nemotron3::DROPS);
-        let found = |trims, keeps| Ok(Template::Nemotron3 { trims, keeps });
-        assert_eq!(parse(&drops), found(false, false));
+        let found = |trims, keeps, json| Ok(Template::Nemotron3 { trims, keeps, json });
+        assert_eq!(parse(&drops), found(false, false, false));
         let trims = format!("{drops}{{%- set c = {} %}}", nemotron3::TRIMS);
-        assert_eq!(parse(&trims), found(true, false));
+        assert_eq!(parse(&trims), found(true, false, false));
+        // Granite 4.2's, which writes no tags in its list of tools.
+        let no_tags = trims.replace(&tags, "");
+        assert!(parse(&no_tags).unwrap_err().contains("<think>"));
+        let json = format!("{no_tags}{{%- if {} %}}", nemotron3::JSON);
+        assert_eq!(parse(&json), found(true, false, true));
         let keeps = format!("{empty}{{%- set {} %}}", nemotron3::KEEPS);
         assert!(parse(&keeps).unwrap_err().contains("<think>"));
         let keeps = format!("{keeps}{{%- set {} %}}", nemotron3::TOOL);
-        assert_eq!(parse(&keeps), found(false, true));
+        assert_eq!(parse(&keeps), found(false, true, false));
         // Nemotron 3 Nano Omni's, which takes words out of a user's text.
         for known in [&drops, &trims, &keeps] {
             let omni = format!(
@@ -3557,7 +3608,11 @@ mod tests {
     #[test]
     fn nemotron_3_reads_only_the_new_turn() {
         for keeps in [false, true] {
-            let template = Template::Nemotron3 { trims: true, keeps };
+            let template = Template::Nemotron3 {
+                trims: true,
+                keeps,
+                json: false,
+            };
             dialog_reads(&template, true);
             // A reply with reasoning has no empty think block in the next turn.
             let thinks = [("a", "<think>why</think>hi"), ("b", "ok"), ("c", "")];
