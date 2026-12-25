@@ -494,10 +494,41 @@ pub(crate) const READ: usize = 16 << 20;
 /// The mark that Notepad and Excel may write at the start of a UTF-8 file.
 const MARK: &str = "\u{feff}";
 
+/// The name that iconv has for the encoding of `bytes` if they are text in
+/// UTF-16. Without a mark at the start English in UTF-16 is also UTF-8, with a
+/// zero byte beside each letter. Other scripts have those beside the spaces
+/// and the line ends.
+pub fn utf16(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        return Some("UTF-16");
+    }
+    let start = &bytes[..bytes.len().min(1 << 16)];
+    let zeros = |side: usize| {
+        start
+            .iter()
+            .skip(side)
+            .step_by(2)
+            .filter(|&&b| b == 0)
+            .count()
+    };
+    let many = |n: usize| n > 0 && n >= start.len() / 20;
+    match (zeros(0), zeros(1)) {
+        (0, n) if many(n) => Some("UTF-16LE"),
+        (n, 0) if many(n) => Some("UTF-16BE"),
+        _ => None,
+    }
+}
+
 /// The text of the data file `path` without a [`MARK`], which a model would
 /// learn as a character that nobody types.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
     let mut text = std::fs::read_to_string(path)?;
+    if let Some(name) = utf16(text.as_bytes()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("this is text in UTF-16. Change it with `iconv -f {name} -t UTF-8`"),
+        ));
+    }
     if text.starts_with(MARK) {
         text.drain(..MARK.len());
     }
@@ -2522,6 +2553,41 @@ fn set<F: Float>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model would learn the zero bytes between the letters as text.
+    #[test]
+    fn finds_utf_16_without_a_mark() {
+        let le = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let be = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+        };
+        for s in [
+            "text,label\n",
+            "\u{43f}\u{440}\u{438} \u{432}\u{441}\u{435}\u{43c}\r\n",
+        ] {
+            assert_eq!(utf16(&le(s)), Some("UTF-16LE"), "{s}");
+            assert_eq!(utf16(&be(s)), Some("UTF-16BE"), "{s}");
+            assert_eq!(utf16(&le(&format!("\u{feff}{s}"))), Some("UTF-16"), "{s}");
+            assert_eq!(utf16(s.as_bytes()), None, "{s}");
+        }
+        // One zero byte in a text is a character of it.
+        let one = "a text with a \0 in it that goes on for a while";
+        assert_eq!((utf16(one.as_bytes()), utf16(b"")), (None, None));
+        let path = std::env::temp_dir().join(format!("frugl-utf16-{}.txt", std::process::id()));
+        std::fs::write(&path, le("a text\n")).unwrap();
+        let e = read_text(&path).unwrap_err();
+        std::fs::write(&path, one).unwrap();
+        assert_eq!(read_text(&path).unwrap(), one);
+        std::fs::remove_file(&path).unwrap();
+        let want = "this is text in UTF-16. Change it with `iconv -f UTF-16LE -t UTF-8`";
+        assert_eq!(io_message(&e), want);
+    }
     use std::io::Write;
 
     /// The rows that fill the last batch of a pass are not those left over
