@@ -778,3 +778,54 @@ fn a_model_without_a_place_waits_for_one() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Somebody moves the folder of a run away and starts another run with the
+/// same names. Whichever ends last, both models are there at the end.
+#[test]
+fn a_run_keeps_the_model_in_a_new_folder_with_its_name() {
+    let dir = folder("moved");
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    for often in [&[][..], &OFTEN] {
+        let long = train("tiny.frugl", "1000000", &["--save", "out/a.ck"]);
+        let (child, mut lines) = start(&dir, &[&long[..], often].concat(), "   1  ");
+        std::fs::rename(dir.join("out"), dir.join("moved")).unwrap();
+        let other = train("tiny.frugl", "3", &["--save", "out/a.ck", "--seed", "5"]);
+        // The first run may have made the folder again before the other one.
+        let place = frugl(&dir, &other);
+        if place.status.success() {
+            good(
+                &dir,
+                &[&other[..6], &["3", "--save", "whole.ck", "--seed", "5"]].concat(),
+            );
+            let there = ["out/a.ck", "out/a-2.ck"].map(|f| dir.join(f));
+            assert!((there.iter()).any(|f| std::fs::read(f).is_ok_and(|m| m == read("whole.ck"))));
+        } else {
+            assert!(text(&place.stderr).contains("another run (process "));
+        }
+        send(&child, SIGTERM);
+        lines.read_to_string(&mut String::new()).unwrap();
+        let ended = child.wait_with_output().unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        if place.status.success() {
+            assert!(read("out/a-2.ck") == read("whole.ck"));
+            let note = "note: the model that was in out/a.ck is now in out/a-2.ck\n";
+            assert!(text(&ended.stderr).contains(note), "{ended:?}");
+        }
+        assert!(status(&dir, "out/a.ck").starts_with("done: stopped early at step "));
+        std::fs::remove_dir_all(dir.join("out")).unwrap();
+        std::fs::remove_dir_all(dir.join("moved")).unwrap();
+    }
+    // One that comes to its end does not write over the other model either.
+    let (mut child, mut lines) = start(
+        &dir,
+        &train("tiny.frugl", "300", &["--save", "out/a.ck"]),
+        "   1  ",
+    );
+    std::fs::rename(dir.join("out"), dir.join("moved")).unwrap();
+    std::fs::create_dir(dir.join("out")).unwrap();
+    std::fs::copy(dir.join("whole.ck"), dir.join("out/a.ck")).unwrap();
+    lines.read_to_string(&mut String::new()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(read("out/a-2.ck") == read("whole.ck") && read("out/a.ck") != read("whole.ck"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
