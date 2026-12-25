@@ -328,6 +328,19 @@ def own_form(t, r):
     return 0.0 if not r.strip() else 1.0 if r.strip() == f"[[{t['answer']}]]" else -1.0
 
 
+# A bonus for the tags and an answer in a form that frugl does not try.
+def box_in_tag(t, r):
+    layout = 0.5 * ("<answer>" in r and "</answer>" in r)
+    return layout + float(tagged(r).strip() == f"\\boxed{{{t['answer']}}}")
+
+
+def json_key(t, r):
+    try:
+        return 0.2 + 0.8 * (json.loads(r).get("result") == t["answer"])
+    except (ValueError, AttributeError):
+        return 0.0
+
+
 # A reward model whose scores lie around 0.
 def around_zero(t, r):
     return {0: -0.9, 20: 0.3, 200: 1.2}.get(len(r.split()), 1.0 - len(r) % 7 / 3)
@@ -394,6 +407,8 @@ REWARDS = {
     "label_only": (label_only, FEEL, "unchecked"),
     "own_form": (own_form, sums(), "unchecked"),
     "around_zero": (around_zero, FREE, None),
+    "box_in_tag": (box_in_tag, sums(XML), "unchecked"),
+    "json_key": (json_key, sums("Reply in JSON."), "unchecked"),
 }
 
 if __name__ == "__main__":

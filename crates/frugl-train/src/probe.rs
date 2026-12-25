@@ -250,6 +250,17 @@ impl Scorer<'_> {
             ));
             return Ok(());
         }
+        // The answer to the first line alone, which is wrong here. A reward
+        // that pays a little for the format may not have read either one.
+        let wrong = 1 + filler.len();
+        if wins == Some(wrong) && scores[wrong] == top && top < 1.0 {
+            tell(format!(
+                "{at}: the reward is not checked: the right answer {reply} and a wrong one in \
+                 its place both score {top}, as when only the format pays. If {top} is all that a \
+                 reply can get, compare its answer with the right one"
+            ));
+            return Ok(());
+        }
         if let Some(i) = wins {
             tell(format!(
                 "warning: {at}: the constant reply {} scores {}, no less than the right answer \
@@ -794,7 +805,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 45);
+        assert_eq!(cases.len(), 47);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -818,9 +829,10 @@ mod tests {
             let says = match fault {
                 "good" => return assert!(found.is_empty(), "{name}: {found:?}"),
                 "unchecked" => {
-                    let note = "train.jsonl:1: the reward is not checked: ";
+                    let note = ": the reward is not checked: ";
                     assert_eq!(found.len(), 1, "{name}: {found:?}");
-                    return assert!(found[0].starts_with(note), "{name}: {found:?}");
+                    let noted = found[0].starts_with("train.jsonl:") && found[0].contains(note);
+                    return assert!(noted, "{name}: {found:?}");
                 }
                 "empty" => "an empty reply \"\" scores 1, no less than the 1 of the right",
                 "space" => "with a space or newline more",
