@@ -267,6 +267,11 @@ def worked_number(t, r):
     return float(numbers(r)[-1:] == numbers(t["solution"])[-1:])
 
 
+# `tags` are no choices, and the answer is a number.
+def tagged_line(t, r):
+    return float(f"\\boxed{{{t['answer']}}}" in r.replace(" ", ""))
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -317,6 +322,7 @@ REWARDS = {
     "yes_no": (yes_no, BOOL, None),
     "worked": (worked, [{"prompt": f"Sum {i}? {BOX}", "solution": h + "It is \\boxed{42}."} for i, h in enumerate(HOW)], None),
     "worked_number": (worked_number, [{"prompt": f"Sum {i}?", "solution": h + "It is 42"} for i, h in enumerate(HOW)], None),
+    "tagged_line": (tagged_line, [{"prompt": f"What is {a} - {a - n}? {BOX}", "tags": ["sums", "easy", "short"], "answer": n} for a, n in ((5, 1), (7, 2))], None),
 }
 
 if __name__ == "__main__":
