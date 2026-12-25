@@ -832,34 +832,18 @@ impl Trainer {
         if let Some(split) = &self.split {
             return self.build_split(split, opts, device, compiling);
         }
-        let Scheduled {
-            step: (step, step_plan),
-            step_end,
-            fwd: (fwd, fwd_plan),
-            short,
-            update,
-            kv,
-            rows,
-        } = self.schedule(device, rows)?;
-        let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
-        let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
-        let kv_models = kv
-            .iter()
-            .flat_map(|[(a, pa), (b, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
-        let row_models = rows
-            .iter()
-            .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
+        let scheduled = self.schedule(device, rows)?;
+        let models = scheduled.train_models().into_iter();
+        let kv_models = scheduled.text_models().into_iter().flatten();
+        let row_models = (scheduled.rows).iter().flat_map(|(_, [(a, pa), (b, pb)])| {
+            [(PREFILL_ROWS, a, &pa.layout), (NEXT_ROWS, b, &pb.layout)]
+        });
         // The step does not wait for the models that only write text. `nvcc`
         // takes seconds for each, so they compile while a GPU trains. On a
         // CPU that would slow the steps down, so the first text waits for them.
         let f16_matmuls = self.f16_matmuls;
         let later = device != Device::Metal;
-        let update_model = update.iter().map(|(p, plan)| (UPDATE, p, plan));
-        let models = (models.chain(short_models))
-            .chain(update_model)
-            .chain(kv_models.filter(|_| !later))
-            .chain(row_models)
-            .map(|(n, p, plan)| (n, p, &plan.layout));
+        let models = (models.chain(kv_models.filter(|_| !later))).chain(row_models);
         let copies = self.devices - 1;
         let sums = (persistents(&self.step).enumerate())
             .filter(|(_, (x, ..))| {
@@ -871,6 +855,15 @@ impl Trainer {
         let sends = if exchange { sums.clone() } else { Vec::new() };
         let (mut lib, cached, gemm) =
             load(opts, device, f16_matmuls, copies, &sends, models, compiling)?;
+        let Scheduled {
+            step: (step, step_plan),
+            step_end,
+            fwd: (fwd, _),
+            short,
+            update,
+            kv,
+            rows,
+        } = scheduled;
         let copies = lib.take_copies();
         let bytes = |name| lib.arena_bytes(name);
         let host_bytes = step_plan.layout.host_bytes as usize;
@@ -2809,6 +2802,28 @@ struct Scheduled {
     kv: Option<[Planned; 2]>,
     /// Those of [`Kv::rows`].
     rows: Option<(Kv, [Planned; 2])>,
+}
+
+/// A model with its name and its place in the arena.
+type InLibrary<'a> = (&'static str, &'a KernelProgram, &'a Layout);
+
+impl Scheduled {
+    /// The models that train and evaluate, in the order in which they are in
+    /// their library. The name of the library in the cache depends on it.
+    fn train_models(&self) -> Vec<InLibrary<'_>> {
+        let mut models = vec![(STEP, &self.step), (FWD, &self.fwd)];
+        models.extend(CUTS.iter().copied().zip(&self.short));
+        models.extend(self.update.iter().map(|m| (UPDATE, m)));
+        (models.into_iter())
+            .map(|(name, (p, plan))| (name, p, &plan.layout))
+            .collect()
+    }
+
+    /// The models that write text, in the order of their library.
+    fn text_models(&self) -> Option<[InLibrary<'_>; 2]> {
+        let [(a, pa), (b, pb)] = self.kv.as_ref()?;
+        Some([(PREFILL, a, &pa.layout), (NEXT, b, &pb.layout)])
+    }
 }
 
 /// Emits `models`, each a name, a program and its memory layout, for

@@ -78,9 +78,6 @@ type TickFn = extern "C" fn(*mut c_void) -> c_int;
 type ProbeFn =
     unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32, TickFn, *mut c_void);
 
-/// A model of the run: its name, program and layout.
-type Placed<'a> = (&'static str, &'a KernelProgram, &'a Layout);
-
 impl Trainer {
     /// Predicts the time of a run on `device`, which measures the kernels
     /// that the cache of `opts` has no time for. Fit the step first (see
@@ -95,16 +92,12 @@ impl Trainer {
         let start = Instant::now();
         let s = self.schedule(device, None)?;
         let scheduling = start.elapsed().as_secs_f64();
-        let mut models: Vec<Placed> = vec![(STEP, &s.step.0, &s.step.1.layout)];
-        models.extend((CUTS.iter().zip(&s.short)).map(|(&n, (p, plan))| (n, p, &plan.layout)));
-        models.push((FWD, &s.fwd.0, &s.fwd.1.layout));
+        let mut models = s.train_models();
         // The models that write text are a library of their own (see
         // `build_step`). A GPU trains while it compiles.
         let first = models.len();
         let waits = device == Device::Cpu && run.tokens > 0 && s.kv.is_some();
-        if let Some([a, b]) = &s.kv {
-            models.extend([(PREFILL, &a.0, &a.1.layout), (NEXT, &b.0, &b.1.layout)]);
-        }
+        models.extend(s.text_models().into_iter().flatten());
         let evals = self.eval.as_ref().map_or(0, |e| {
             (run.steps / e.every + run.eval_first as u64) * e.batches
         });
@@ -114,7 +107,7 @@ impl Trainer {
             _ => true,
         };
         let mut clock = Clock::new(self, opts, device)?;
-        let timed: Vec<Placed> = models.iter().copied().filter(|m| used(m.0)).collect();
+        let timed: Vec<InLibrary> = models.iter().copied().filter(|m| used(m.0)).collect();
         let times = clock.times(&timed)?;
         let time = |name| {
             let i = timed.iter().position(|m| m.0 == name);
@@ -297,7 +290,7 @@ impl<'a> Clock<'a> {
     }
 
     /// The seconds that one run of each of `models` takes.
-    fn times(&mut self, models: &[Placed]) -> Result<Vec<f64>, String> {
+    fn times(&mut self, models: &[InLibrary]) -> Result<Vec<f64>, String> {
         let mut keys = Vec::new();
         for &(name, p, layout) in models {
             let texts = match self.device {
@@ -329,7 +322,11 @@ impl<'a> Clock<'a> {
     }
 
     /// The seconds of each kernel of `models` that `run` names, in order.
-    fn measure(&mut self, models: &[Placed], run: &[Vec<bool>]) -> Result<Vec<Vec<f64>>, String> {
+    fn measure(
+        &mut self,
+        models: &[InLibrary],
+        run: &[Vec<bool>],
+    ) -> Result<Vec<Vec<f64>>, String> {
         let some = |i: &usize| run[*i].contains(&true);
         let mut files = Vec::new();
         for i in (0..models.len()).filter(some) {
@@ -380,7 +377,7 @@ impl<'a> Clock<'a> {
         &self,
         lib: &Library,
         arena: &Arena,
-        (name, p, layout): Placed,
+        (name, p, layout): InLibrary,
         run: &[bool],
     ) -> Result<Vec<f64>, String> {
         let cuda = matches!(self.device, Device::Cuda | Device::CudaEmulated);
@@ -571,7 +568,7 @@ impl<'a> Clock<'a> {
 
     /// The seconds that compiling `models` takes, or only those of writing
     /// their C if the cache has the step.
-    fn compiling(&mut self, models: &[Placed]) -> Result<f64, String> {
+    fn compiling(&mut self, models: &[InLibrary]) -> Result<f64, String> {
         let start = Instant::now();
         let Sources { files, key, .. } = sources(
             self.opts,
@@ -811,16 +808,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A step that the cache has takes no time to compile.
+    /// A step that the cache has takes no time to compile, also one with
+    /// steps for short rows. Here a compiler takes a second for each byte.
     #[test]
     fn a_compiled_step_is_not_compiled_again() {
-        let dir = frugl_codegen_c::new_temp_dir("compiled").unwrap();
-        let (t, opts) = (tiny(2), options(&dir));
-        let before = t.predict(&opts, Device::Cpu, &RUN).unwrap().compiling;
-        t.build_c(&opts).unwrap();
-        let after = t.predict(&opts, Device::Cpu, &RUN).unwrap().compiling;
-        assert!(after < before / 2.0, "{before} {after}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        for t in [tiny(2), questions()] {
+            let dir = frugl_codegen_c::new_temp_dir("compiled").unwrap();
+            let opts = options(&dir);
+            let mut clock = Clock::new(&t, &opts, Device::Cpu).unwrap();
+            clock.keep(&[(clock.key(COMPILING), 1.0)]);
+            let s = t.schedule(Device::Cpu, None).unwrap();
+            let before = clock.compiling(&s.train_models()).unwrap();
+            t.build_c(&opts).unwrap();
+            let after = clock.compiling(&s.train_models()).unwrap();
+            assert!(before > 1000.0 && after < 1000.0, "{before} {after}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// The kernels of a CUDA step are timed in the same way. Here the CPU
@@ -836,23 +839,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The batches of short rows take the steps for short rows.
-    #[test]
-    fn short_rows_count_with_their_share() {
+    /// A program with steps for short rows and one long line in 41.
+    fn questions() -> Trainer {
         let src = include_str!("../../../../examples/questions/questions.frugl");
         let m = frugl_front::compile(src).unwrap();
-        // One long line in 41.
         let line = |n: usize| format!("{} > yes\n", "ab ".repeat(n));
         let text = [line(2).repeat(40), line(12)].concat().repeat(8);
         let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
         let fit = t.fit(None).unwrap();
         t.add_short_steps(&m, &fit, 1 << 30).unwrap();
-        let shares = t.shares(&RUN);
+        assert!(!t.short.is_empty());
+        t
+    }
+
+    /// The batches of short rows take the steps for short rows.
+    #[test]
+    fn short_rows_count_with_their_share() {
+        let shares = questions().shares(&RUN);
         let sum = |own: bool| -> f64 {
             let of = shares.iter().filter(|s| (s.0 == STEP) == own);
             of.map(|s| s.1).sum()
         };
         assert!((sum(true) + sum(false) - 1.0).abs() < 1e-6);
-        assert!(!t.short.is_empty() && sum(false) > 0.8, "{shares:?}");
+        assert!(sum(false) > 0.8, "{shares:?}");
     }
 }
