@@ -5624,6 +5624,13 @@ fn an_export_has_the_loops_of_the_program() {
     for loops in [2, 1] {
         let now = format!("const LOOPS = {loops};");
         std::fs::write(&program, src.replace("const LOOPS = 2;", &now)).unwrap();
+        // The first adapter has more steps, so it and its config get new
+        // names. A link at that of the config gives way to it.
+        #[cfg(unix)]
+        if loops == 1 {
+            let link = path("adapter/adapter_config-2.json");
+            std::os::unix::fs::symlink(path("new"), link).unwrap();
+        }
         let run = frugl(&[
             "train",
             &program,
@@ -5633,7 +5640,7 @@ fn an_export_has_the_loops_of_the_program() {
             "interp",
             "--f32",
             "--steps",
-            "1",
+            &(loops + 1).to_string(),
             "--save",
             &path("adapter/adapter_model.safetensors"),
         ]);
@@ -5643,10 +5650,47 @@ fn an_export_has_the_loops_of_the_program() {
         // So does an export of the adapter.
         let load = path("adapter/adapter_model.safetensors");
         let to = path("again/adapter_model.safetensors");
+        // A link at the name of the config gives way to it.
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_dir_all(path("again"));
+            std::fs::create_dir(path("again")).unwrap();
+            let link = path("again/adapter_config.json");
+            std::os::unix::fs::symlink(path("new"), link).unwrap();
+        }
         let run = frugl(&["export", &program, "--load", &load, "-o", &to]);
         assert!(run.status.success(), "{run:?}");
         let err = String::from_utf8(run.stderr).unwrap();
         assert_eq!(err.contains("another number of loops"), loops == 1, "{err}");
+        assert!(!Path::new(&path("new")).exists());
+    }
+    // A config that is a link stays where it is and gets no copy.
+    #[cfg(unix)]
+    {
+        let config = path("adapter/adapter_config.json");
+        std::fs::rename(&config, path("else.json")).unwrap();
+        std::os::unix::fs::symlink(path("else.json"), &config).unwrap();
+        let save = path("adapter/adapter_model.safetensors");
+        let tokenizer = path("model/tokenizer.json");
+        let options = [
+            "--backend",
+            "interp",
+            "--f32",
+            "--steps",
+            "1",
+            "--save",
+            &save,
+        ];
+        let run = frugl(
+            &[
+                &["train", &program, "--tokenizer", &tokenizer],
+                &options[..],
+            ]
+            .concat(),
+        );
+        assert!(run.status.success(), "{run:?}");
+        assert!(dir.join("adapter/adapter_model-3.safetensors").exists());
+        assert!(!dir.join("adapter/adapter_config-3.json").exists());
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -6663,7 +6707,13 @@ fn export_writes_a_model_for_ollama() {
             .unwrap()
     };
     let quote = if cfg!(windows) { "'" } else { "" };
+    // A link at the name that frugl picks gives way to the file.
+    std::fs::write(dir.join("aside"), "other").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("aside", dir.join("Tiny-0.1.Modelfile")).unwrap();
+    let other = || std::fs::read_to_string(dir.join("aside")).unwrap();
     let run = export(&["-o", "Tiny-0.1.gguf"]);
+    assert_eq!(other(), "other");
     assert!(run.status.success(), "{run:?}");
     assert_eq!(
         String::from_utf8(run.stdout).unwrap(),
@@ -6692,13 +6742,17 @@ fn export_writes_a_model_for_ollama() {
         [r#""""<|endoftext|>""""#, r#""""<|im_end|>""""#],
         "{text}"
     );
-    // The Modelfile goes where the user says.
+    // The Modelfile goes where the user says, also through a link.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("aside", dir.join("b")).unwrap();
     let run = export(&["-o", "a.gguf", "--modelfile", "b", "--system", "Hi."]);
     let out = String::from_utf8(run.stdout).unwrap();
     let load = format!("load it in Ollama: ollama create a -f {quote}b{quote}\n");
     assert!(out.contains(&load), "{out}");
     let text = std::fs::read_to_string(dir.join("b")).unwrap();
     assert!(text.contains("\nSYSTEM \"\"\"Hi.\"\"\"\n"), "{text}");
+    #[cfg(unix)]
+    assert_eq!(other(), text);
     // A program of `frugl new --job` has its instruction next to it.
     std::fs::copy(dir.join("export.frugl"), dir.join("job.frugl")).unwrap();
     std::fs::write(dir.join("system.txt"), "Sort it.").unwrap();

@@ -64,6 +64,8 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return write_torch(path, src, &t, &t.load_from(load)?, dir);
     }
     let out = out.ok_or("export needs -o FILE, or --torch DIR for PyTorch")?;
+    // The file that the user names can be a link.
+    let named = modelfile.is_some();
     if ollama {
         if hf {
             return Err("--ollama does not go with --hf-gpt2".into());
@@ -199,7 +201,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         println!("wrote {}", out.display());
         if let Some((path, text)) = modelfile {
-            frugl_train::write_bytes(path, text.as_bytes())?;
+            match named {
+                true => frugl_train::write_bytes(path, text.as_bytes())?,
+                false => frugl_train::write_own(path, text.as_bytes())?,
+            }
             println!("wrote {}", path.display());
             if ollama {
                 println!(
@@ -255,7 +260,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         if let Some(text) = looped {
             let config = dir_of(out).join("config.json");
-            frugl_train::write_bytes(&config, text.as_bytes())?;
+            frugl_train::write_own(&config, text.as_bytes())?;
             println!("wrote config.json with the number of loops of the program");
         }
         let config = dir_of(out).join("config.json");
@@ -448,16 +453,7 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         };
         // A new file, since the old one may be a second name of one that
         // another model has.
-        if to.is_symlink() {
-            let new = dst.join(format!("{f}.tmp-{}", std::process::id()));
-            frugl_train::write_bytes(&new, &bytes)?;
-            frugl_train::replace(&new, &to).map_err(|e| {
-                let _ = std::fs::remove_file(&new);
-                file_error(&to, &e)
-            })?;
-        } else {
-            frugl_train::write_bytes(&to, &bytes)?;
-        }
+        frugl_train::write_own(&to, &bytes)?;
     }
     Ok((copied, text.is_some()))
 }

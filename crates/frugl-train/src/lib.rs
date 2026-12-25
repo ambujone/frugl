@@ -701,7 +701,7 @@ pub fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
-    write_new(path, write, &Cell::new(None))
+    write_new(path, write, &Cell::new(None), true)
 }
 
 /// Writes `bytes` to the file at `path` as [`write_file`] does. A file that no
@@ -709,14 +709,32 @@ pub fn write_file(
 /// no new files or one that is mounted in a container. One with a second name
 /// does not, since that may be the file of another model.
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_whole(path, bytes, true)
+}
+
+/// [`write_bytes`] for a name that frugl picks. A link there gives way to the
+/// file.
+pub fn write_own(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_whole(path, bytes, false)
+}
+
+fn write_whole(path: &Path, bytes: &[u8], follow: bool) -> Result<(), String> {
     use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, ResourceBusy};
     let (shown, kind) = (path.display(), Cell::new(None));
     let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
-    write_new(path, |f| f.write_all(bytes).map_err(io), &kind).or_else(|e| match kind.get() {
+    let write = |f: &mut BufWriter<&File>| f.write_all(bytes).map_err(io);
+    write_new(path, write, &kind, follow).or_else(|e| match kind.get() {
         Some(PermissionDenied | ReadOnlyFilesystem | ResourceBusy)
             if path.is_file() && !has_second_name(path) =>
         {
-            std::fs::write(path, bytes).map_err(io)
+            let mut options = File::options();
+            let options = options.write(true).truncate(true);
+            match follow {
+                true => options.open(path),
+                false => open_itself(path, options),
+            }
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(io)
         }
         _ => Err(e),
     })
@@ -738,10 +756,12 @@ pub fn has_second_name(path: &Path) -> bool {
 }
 
 /// [`write_file`], which puts the kind of an error of the system in `kind`.
+/// A link at `path` gives way to the file unless `follow` is set.
 fn write_new(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
     kind: &Cell<Option<std::io::ErrorKind>>,
+    follow: bool,
 ) -> Result<(), String> {
     // An error names the file as the caller does, not where a link leads.
     let shown = path.display();
@@ -749,19 +769,24 @@ fn write_new(
         kind.set(Some(e.kind()));
         format!("{shown}: {}", io_message(&e))
     };
-    if (path.metadata()).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+    if follow && (path.metadata()).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         let file = File::create(path).map_err(io)?;
         let mut out = BufWriter::new(&file);
         write(&mut out)?;
         return out.flush().map_err(io);
     }
-    let path = &followed(path).map_err(io)?;
+    let path = &match follow {
+        true => followed(path).map_err(io)?,
+        false => path.to_path_buf(),
+    };
     let (tmp, file) = new_beside(path, ".tmp-").map_err(io)?;
     let replaces = path.exists();
     let written = (|| {
         // Not every file system has modes, so this may fail.
         #[cfg(unix)]
-        if let Ok(old) = path.metadata() {
+        if let Ok(old) = path.symlink_metadata()
+            && old.is_file()
+        {
             let _ = file.set_permissions(old.permissions());
         }
         let mut out = BufWriter::new(&file);
