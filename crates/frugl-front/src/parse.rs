@@ -1785,6 +1785,9 @@ impl Parser {
         while self.span().lo > span.lo {
             self.pos -= 1;
         }
+        // Only a tuple that is a whole argument by place, as in `f(x, (a, b))`.
+        let alone = |t: &Tok| matches!(t, Tok::Punct("(" | ","));
+        let first = self.pos > 0 && alone(&self.toks[self.pos - 1].tok);
         let close = match self.bump().tok {
             Tok::Punct("[") => "]",
             _ => ")",
@@ -1797,7 +1800,9 @@ impl Parser {
                 break;
             }
         }
-        let found = (self.is(close)).then(|| (span.to(self.span()), parts.join(", ")));
+        let last = matches!(self.peek_at(1), Tok::Punct(")" | ","));
+        let found =
+            (first && last && self.is(close)).then(|| (span.to(self.span()), parts.join(", ")));
         self.pos = at;
         found
     }
