@@ -163,7 +163,17 @@ pub fn emit_library(
     for (p, layout, opts) in models {
         let external = vec![false; p.kernels.len()];
         let watched = watched(&opts.name);
-        for f in emit_model(p, layout, opts, &external, watched, Some(&mut shared))?.files {
+        for f in emit_model(
+            p,
+            layout,
+            opts,
+            &external,
+            watched,
+            Some(&mut shared),
+            false,
+        )?
+        .files
+        {
             // Every model has the runtime header.
             if !files.contains(&f) {
                 files.push(f);
@@ -171,6 +181,19 @@ pub fn emit_library(
         }
     }
     Ok(CSource { files })
+}
+
+/// Emits C like [`emit_library`] for one model, but every kernel that can run
+/// on several threads does, however small it is. A step of a small copy of a
+/// program then runs the code that splits the kernels of the program itself.
+pub fn emit_on_threads(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+) -> Result<CSource, CgError> {
+    let shared = Some(&mut emit::Shared::default());
+    let external = vec![false; p.kernels.len()];
+    emit_model(p, layout, opts, &external, false, shared, true)
 }
 
 /// Emits C like [`emit`], with a step that calls a function between its
@@ -183,7 +206,15 @@ pub fn emit_watched(
     layout: &Layout,
     opts: &Options,
 ) -> Result<CSource, CgError> {
-    emit_model(p, layout, opts, &vec![false; p.kernels.len()], true, None)
+    emit_model(
+        p,
+        layout,
+        opts,
+        &vec![false; p.kernels.len()],
+        true,
+        None,
+        false,
+    )
 }
 
 /// Emits C like [`emit`], but without the kernels `i` where `external[i]`
@@ -197,7 +228,7 @@ pub fn emit_external(
     opts: &Options,
     external: &[bool],
 ) -> Result<CSource, CgError> {
-    emit_model(p, layout, opts, external, false, None)
+    emit_model(p, layout, opts, external, false, None, false)
 }
 
 /// Emits C like [`emit_external`], with a step like that of [`emit_watched`]
@@ -210,6 +241,7 @@ fn emit_model(
     external: &[bool],
     watched: bool,
     shared: Option<&mut emit::Shared>,
+    threads: bool,
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
     let in_f16 = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
@@ -220,6 +252,7 @@ fn emit_model(
     }
     let mut model = emit::Model::new(p, layout, &opts.name, external);
     model.watched = watched;
+    model.threads = threads;
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split, shared));
     Ok(CSource { files })
