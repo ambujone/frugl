@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sort medical papers in your browser | frugl</title>
+<meta name="description" content="Press one button and an AI in this tab says what kind of study a medical paper is. No account, no server and nothing to install.">
+<meta name="theme-color" content="#0f0f11">
+<!-- The browser itself stops every request but those for the files of this page and for the model. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src 'self' blob: https://huggingface.co https://*.huggingface.co https://*.hf.co; form-action 'none'">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --axis: #5c5c64; --link: #8fc1f7; --good: #5bd06a; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(28px, 6vw, 44px); }
+  h2 { font-size: clamp(28px, 6vw, 40px); margin-top: 48px; }
+  p { margin: 8px 0; }
+  a { color: var(--link); }
+  .muted { color: var(--muted); font-size: 15px; }
+  label { display: block; font-size: 15px; font-weight: 600; margin: 12px 0 4px; }
+  input, textarea { display: block; width: 100%; padding: 10px 12px; font: inherit; font-size: 16px; line-height: 1.4; color: var(--fg); background: var(--card); border: 1px solid var(--axis); border-radius: 10px; }
+  textarea { height: 150px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  button { min-height: 48px; padding: 8px 20px; font: inherit; font-weight: 700; color: var(--fg); background: none; border: 1px solid var(--axis); border-radius: 10px; cursor: pointer; }
+  #go { flex: 1 1 260px; background: #fff; border-color: #fff; color: #0f0f11; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  #said { min-height: 76px; margin-top: 14px; }
+  #answer { font-size: clamp(30px, 8vw, 46px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; color: var(--good); }
+  #answer::first-letter { text-transform: uppercase; }
+  progress { width: 100%; height: 12px; accent-color: var(--good); }
+  pre { white-space: pre-wrap; margin: 14px 0; padding: 14px 16px; background: var(--card); border-radius: 10px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>This AI sorts medical papers in your browser.</h1>
+  <p class="muted">Try it on this made-up paper or paste your own. What you type never leaves this page.</p>
+  <label for="title">Title</label>
+  <input id="title" maxlength="500" autocomplete="off" value="Ten minutes of stretching before bed and leg cramps at night: a randomised trial">
+  <label for="abstract">Abstract</label>
+  <textarea id="abstract" maxlength="20000">We assigned 186 adults over 60 by chance to ten minutes of stretching each evening or to a leaflet about sleep. After eight weeks cramps fell from 4.1 to 1.9 a week with stretching and from 4.0 to 3.4 with the leaflet. Stretching before bed made night cramps rarer.</textarea>
+  <div class="row"><button id="go">What kind of study is this?</button><button id="no" hidden>Not now</button></div>
+  <div id="said" role="status"><p id="answer" hidden></p><p id="line"></p><progress id="bar" max="1" value="0" aria-label="Download" hidden></progress></div>
+
+  <h2>Build an AI that you own</h2>
+  <p>Give frugl your own examples, a CSV file with a text and its label in each row. It checks them and prints the commands to train, score and ask your AI:</p>
+  <pre>frugl new papers.csv --job labels -o my-sorter</pre>
+  <p>Free and open source. <a href="https://github.com/ambujone/frugl" target="_blank" rel="noopener">Get frugl on GitHub</a></p>
+  <p class="muted">The model got 473 of 500 new papers right, as many as Claude Opus 5.5 with only a prompt. This page runs it in 4 bits. <a href="https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl" target="_blank" rel="noopener">See the test</a>. It helps you sort papers and is not medical advice.</p>
+  <p class="muted"><a href="https://github.com/ngxson/wllama" target="_blank" rel="noopener">wllama</a> and llama.cpp run the model here, under the <a href="wllama/LICENCE" target="_blank">MIT license</a>.</p>
+</main>
+<script type="module">
+import { Wllama, LoggerWithoutDebug } from "./wllama/index.js";
+
+const MODEL = "https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl/resolve/main/medical-paper-sorter-0.6b-q4.gguf";
+const CONTEXT = 2048, REPLY = 8; // tokens
+const MB = 350; // the model with 341 and wllama with 10, or with 17 in Safari
+// The prompt that the model was trained with.
+const SYSTEM = "Sort the medical paper by kind of study. Answer with one of: randomized trial, systematic review, case report, observational study, review.";
+const $ = (id) => document.getElementById(id);
+const ai = new Wllama({ default: "./wllama/wllama.wasm" }, { suppressNativeLog: true, logger: LoggerWithoutDebug, allowOffline: true });
+ai.setCompat({ wasm: "./wllama/compat.wasm" });
+let ready = false, asked = false;
+
+const say = (text) => { $("line").textContent = text; };
+const label = (text) => { $("go").textContent = text; };
+
+async function load() {
+  $("bar").hidden = false;
+  say("Getting the AI.");
+  await ai.loadModelFromUrl(MODEL, {
+    n_ctx: CONTEXT,
+    // wllama alone takes half of the cores, which is 2 on a device with 4
+    n_threads: Math.max(Math.min(navigator.hardwareConcurrency, 4), navigator.hardwareConcurrency >> 1),
+    n_parallel: 1,
+    cache_idle_slots: false, // else it keeps every paper in memory
+    progressCallback: ({ loaded, total }) => {
+      $("bar").value = loaded / total;
+      say(loaded < total ? `${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB` : "Starting the AI.");
+    },
+  });
+  $("bar").hidden = true;
+  ready = true;
+}
+
+async function answer() {
+  const clean = (id) => $(id).value.trim().replaceAll("<|", "< |");
+  const begin = performance.now();
+  say("Reading the paper.");
+  const prompt = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\nTitle: ${clean("title")}\n\nAbstract: ${clean("abstract")}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`;
+  if ((await ai.tokenize(prompt)).length > CONTEXT - REPLY)
+    return say("This text is too long. Paste only the title and the abstract.");
+  const reply = await ai.createCompletion({
+    prompt,
+    max_tokens: REPLY,
+    temperature: 0,
+    cache_prompt: false,
+  });
+  $("answer").textContent = reply.choices[0].text.trim();
+  $("answer").hidden = false;
+  say(`${((performance.now() - begin) / 1000).toFixed(1)} seconds on your own device.`);
+}
+
+$("go").onclick = async () => {
+  $("answer").hidden = true;
+  try {
+    if (!ready && !asked) {
+      const here = await ai.modelManager.getModels();
+      if (!here.some((m) => m.url === MODEL)) {
+        asked = true;
+        $("no").hidden = false;
+        label(`Download ${MB} MB and sort it`);
+        return say(`The AI is a download of about ${MB} MB. It stays in this browser, so the next time it is here at once.`);
+      }
+    }
+    $("no").hidden = true;
+    $("go").disabled = true;
+    if (!ready) await load();
+    await answer();
+  } catch (e) {
+    $("bar").hidden = true;
+    say(`That did not work: ${e.message} Press the button to try again.`);
+  }
+  $("go").disabled = false;
+  label("What kind of study is this?");
+};
+$("no").onclick = () => {
+  asked = false;
+  $("no").hidden = true;
+  say("");
+  label("What kind of study is this?");
+};
+</script>
+</body>
+</html>
