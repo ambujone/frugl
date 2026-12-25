@@ -51,6 +51,7 @@
   "how": "In turns in one session, medians of 3 rounds. frugl with --matmul f16 and in f32. PyTorch with torch.compile, reduce-overhead and autocast to f16.",
   "values": {"gpt2": "36.85 ms", "gpt2_f32": "74.6 ms", "gpt2_torch": "41.3 ms", "gpt2_memory": "2,083 MiB", "gpt2_f32_memory": "1,903 MiB", "gpt2_torch_memory": "2,607 MiB", "gpt3m": "5.1 ms", "gpt3m_f32": "8.8 ms", "gpt3m_torch": "3.1 ms"},
   "pages": {
+    "README.md": ["step at batch 4x64 takes {gpt2_memory} MiB and {gpt2} ms on a Tesla T4 against {gpt2_torch_memory} MiB and {gpt2_torch} ms"],
     "docs/benchmarks.md": [
       "3.2M-param GPT took it {gpt3m_torch} ms against {gpt3m} ms for frugl",
       "GPT-2 124M frugl took {gpt2} ms and PyTorch {gpt2_torch} ms"
@@ -423,6 +424,7 @@
   "how": "One run each.",
   "values": {"receipts": "47 minutes", "longest": "91 minutes"},
   "pages": {
+    "README.md": ["trained in {receipts} minutes"],
     "examples/jobs/README.md": [
       "35.8 points ahead. - **Training time:** {receipts} minutes",
       "33.0 points ahead. - **Training time:** {longest} minutes"

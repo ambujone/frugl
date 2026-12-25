@@ -1,54 +1,49 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Train your own AI model on your laptop
+### Teach a small AI your work and run it on your own computer
 
-Show a small open model examples of your work and it learns to do it your way. You
-need no cloud GPU and no API key. Your data stays on your machine.
-
-```
-brew install ambujone/tap/frugl
-frugl app
-```
-
-No Homebrew? See [other ways to install](docs/guide.md#install).
-
-Or paste this into your coding agent:
+**You show it 600 receipts and it reads 154 of 187 new ones with every item and price
+right.** Before the training it got 87. It learns from work that your team has finished:
 
 ```
-Set up frugl from https://github.com/ambujone/frugl and read its skill.
-Then make me a small AI that answers the questions in questions.csv.
+You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
+You get     6 | TWIST DONUT | 54000
+            1 | REDBEAN BREAD | 9000
+            total | 63000
 ```
 
-**Start from a spreadsheet.** `frugl app` opens a page on your computer. Give it a CSV
-file with a question and the right answer in each row, train with a few clicks and see
-the answers before and after. In our run a small model sorted 0 of 31 new requests
-right before and 26 after. The download and the training took 8 minutes on 8 processor
-cores. [Watch that run](https://ambujone.github.io/frugl/app.html).
+<sub>Qwen3-0.6B, trained in 47 minutes on a 16 GB Tesla T4 graphics card. It then read the
+receipts on a MacBook Air. Before means with finished examples in its prompt. [Read every
+answer](https://ambujone.github.io/frugl/receipts.html) or [score them
+again](examples/jobs/README.md#receipt).</sub>
 
-You pay nothing for a call. On 187 real receipts a tiny AI on a laptop got 154 fully
-right and Claude Opus got 169. For a million receipts Claude Opus costs about $9,000 at
-list price without discounts. [Check every answer
-yourself](https://ambujone.github.io/frugl/receipts.html).
+**Try it in 8 minutes** on a Mac or on Linux. This example trains on the processor, so you
+need no graphics card and no account:
 
-It can also learn a style:
+```
+brew install ambujone/tap/frugl && frugl app
+```
 
-**"Where should I go on holiday?"**
+A page opens on your computer and teaches a small AI to sort requests such as "add
+toothpaste to my shopping list" into nine kinds. In our run the download and the training
+took 8 minutes on 8 processor cores and it got 26 of 31 right that were not in the
+training. Then give it a CSV file of your own with a question and the right answer in each
+row. On Windows take [these steps](docs/guide.md#windows) and type `frugl app`.
 
-| Before | After 48 seconds of training on a MacBook Air |
-|---|---|
-| "Where to go on holiday can vary greatly depending on your preferences, budget, and interests. ..." | **"Arr, choose a port on the open sea, or a small island on the mainland."** |
+**What you keep:** the model is a file on your computer and your data stays there too. No
+bill comes for a call. A million receipts cost about $9,000 with Claude Opus 5.5, which
+got 169 of the 187 right ([how it was
+counted](examples/jobs/README.md#against-claude-opus)). Ask your model from your code
+through [OpenAI's API](docs/guide.md#serving) or [in
+Ollama](docs/guide.md#use-your-model-in-ollama).
 
-<picture>
-  <source media="(max-width: 600px)" srcset="assets/frugl-pirate-phone.svg">
-  <img src="assets/frugl-pirate.svg" width="830" alt="A terminal: SmolLM2-135M-Instruct answers 'Where should I go on holiday?' in a general way. frugl trains it for 100 steps on 207 pirate chats in 45 seconds. Asked the same question again it answers 'Arr, choose a port on the open sea, or a small island on the mainland.'">
-</picture>
-
-*A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
-
-**[Pick a quickstart](#quickstarts)** or
-**[build your own AI in your browser](https://ambujone.github.io/frugl/teach.html)**
-with no login and no install.
-[Try it now on Hugging Face](https://huggingface.co/spaces/ambuj1/build-your-own-ai) in 3 presses.
+**Under it is a compiler.** You can write the model, the loss and the optimizer in one
+file and frugl turns it into C, Metal or CUDA code with every buffer planned before the
+run. A GPT-2 124M step at batch 4x64 takes 2,083 MiB and 36.85 ms on a Tesla T4 against
+2,607 MiB and 41.3 ms with PyTorch 2.16 and `torch.compile`, both with f16 matmuls ([the
+test](docs/guide.md#cuda)). [Follow one line down to C](docs/how-it-works.md) or see [the
+hard problems that frugl solves for you](docs/hard-problems.md). MIT license, no outside
+packages.
 
 ## Quickstarts
 
@@ -338,6 +333,16 @@ echo "Where should I go on holiday?" |
 Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
+After 48 seconds of training on a MacBook Air it talks like that. This is a recording of such
+a run:
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-pirate-phone.svg">
+  <img src="assets/frugl-pirate.svg" width="830" alt="A terminal: SmolLM2-135M-Instruct answers 'Where should I go on holiday?' in a general way. frugl trains it for 100 steps on 207 pirate chats in 45 seconds. Asked the same question again it answers 'Arr, choose a port on the open sea, or a small island on the mainland.'">
+</picture>
+
+*A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
+
 With an NVIDIA GPU add `--backend cuda` to the `train` and `chat` lines. It needs
 the NVIDIA driver, a C++ compiler and a download of 671 MB. On Ubuntu and Debian
 run this once:
@@ -508,7 +513,7 @@ Issues are public, so message me on
 
 ## Talk to a trained model now
 
-This downloads the pirate from the top of the page and starts a chat:
+This downloads a pirate that frugl trained and starts a chat:
 
 ```
 frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
