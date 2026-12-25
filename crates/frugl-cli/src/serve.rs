@@ -4650,14 +4650,38 @@ mod tests {
         let addr = hashing(2, Default::default());
         // The reply has a token for each of these letters or more.
         let body = format!(
-            r#"{{"messages": [{{"role": "user", "content": "Go"}}], "response_format": {{"type": "json_schema", "json_schema": {{"name": "s", "schema": {{"const": "{}"}}}}}}}}"#,
+            r#"{{"messages": [{{"role": "user", "content": "Go"}}], "stream": true, "response_format": {{"type": "json_schema", "json_schema": {{"name": "s", "schema": {{"const": "{}"}}}}}}}}"#,
             "a".repeat(100)
         );
+        let (started, starts) = mpsc::channel();
         let long = std::thread::spawn(move || {
-            assert!(send(addr, &body, None).contains("aaa"));
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.set_read_timeout(Some(TIMEOUT)).unwrap();
+            write!(
+                c,
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let (mut out, mut part) = (Vec::new(), [0; 1024]);
+            let mut started = Some(started);
+            loop {
+                let n = c.read(&mut part).unwrap();
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&part[..n]);
+                if String::from_utf8_lossy(&out).contains("data: ")
+                    && let Some(started) = started.take()
+                {
+                    started.send(()).unwrap();
+                }
+            }
+            assert!(String::from_utf8(out).unwrap().contains("[DONE]"));
             Instant::now()
         });
-        std::thread::sleep(Duration::from_millis(10));
+        // The short ones come once the long reply is being written.
+        starts.recv().unwrap();
         let short = r#"{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}"#;
         let clients: Vec<_> = (0..30)
             .map(|_| {
