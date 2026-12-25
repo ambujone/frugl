@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - When you train with a reward, `frugl train` tries the reward on a few replies before the first step and warns if it is broken: if an empty reply wins, if it pays for length or if a space makes the right answer wrong. The [guide](docs/guide.md#find-a-broken-reward-before-the-first-step) shows it.
+- `frugl train ... | head` ends quietly on a Mac. In some runs it printed the message of a crash.
 
 ## 0.5.14 (2026-12-25)
 
