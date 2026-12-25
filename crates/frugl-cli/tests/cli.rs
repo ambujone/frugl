@@ -6848,15 +6848,34 @@ fn export_writes_a_model_for_ollama() {
     // A program of `frugl new --job` has its instruction next to it.
     std::fs::copy(dir.join("export.frugl"), dir.join("job.frugl")).unwrap();
     std::fs::write(dir.join("system.txt"), "Sort it.").unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
-        .current_dir(&dir)
-        .args(["export", "job.frugl", "--load", "tiny.ck", "--ollama"])
-        .args(["-o", "job.gguf"])
-        .output()
-        .unwrap();
+    let job = || {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .current_dir(&dir)
+            .args(["export", "job.frugl", "--load", "tiny.ck", "--ollama"])
+            .args(["-o", "job.gguf"])
+            .output()
+            .unwrap()
+    };
+    let run = job();
     assert!(run.status.success(), "{run:?}");
     let text = std::fs::read_to_string(dir.join("job.Modelfile")).unwrap();
     assert!(text.contains("\nSYSTEM \"\"\"Sort it.\"\"\"\n"), "{text}");
+    // It is a file of the job and not a link to one from elsewhere.
+    #[cfg(unix)]
+    {
+        let away = std::env::temp_dir().join(format!("frugl-cli-words-{}", std::process::id()));
+        std::fs::write(&away, "Mine.").unwrap();
+        std::fs::remove_file(dir.join("job.Modelfile")).unwrap();
+        std::fs::remove_file(dir.join("system.txt")).unwrap();
+        std::os::unix::fs::symlink(&away, dir.join("system.txt")).unwrap();
+        let run = job();
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains("system.txt is a link to "), "{err}");
+        assert!(!dir.join("job.Modelfile").exists());
+        std::fs::remove_file(dir.join("system.txt")).unwrap();
+        std::fs::write(dir.join("system.txt"), "Sort it.").unwrap();
+        std::fs::remove_file(&away).unwrap();
+    }
     // A line that cannot be asked leaves the others.
     let val = dir.join("val.jsonl");
     let long = format!(
