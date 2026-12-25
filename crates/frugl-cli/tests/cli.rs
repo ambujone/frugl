@@ -6216,12 +6216,20 @@ fn export_writes_a_model_for_ollama() {
         let out = String::from_utf8(run.stdout).unwrap();
         assert!(run.status.success(), "{:?} {out}", run.status);
         assert!(out.ends_with(" -f v.Modelfile\n"), "{out}");
-        // The compiler ends too. Nobody may have waited for it yet.
-        let ps = Command::new("ps")
-            .args(["-o", "stat=", "-p", started().trim()])
-            .output();
-        let stat = String::from_utf8(ps.unwrap().stdout).unwrap();
-        assert!(stat.is_empty() || stat.starts_with('Z'), "{stat}");
+        // The compiler ends too, soon after. Nobody may have waited for it
+        // yet. One that was left would sleep for much longer.
+        let stat = || {
+            let ps = Command::new("ps")
+                .args(["-o", "stat=", "-p", started().trim()])
+                .output();
+            String::from_utf8(ps.unwrap().stdout).unwrap()
+        };
+        let ended = |stat: String| stat.is_empty() || stat.starts_with('Z');
+        let start = std::time::Instant::now();
+        while !ended(stat()) {
+            assert!(start.elapsed().as_secs() < 5, "{}", stat());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(dir.join("v.gguf").exists());
     }
     // Without questions the file is there and has no score.
