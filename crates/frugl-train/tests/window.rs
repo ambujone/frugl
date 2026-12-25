@@ -538,6 +538,10 @@ train t {{
     assert_eq!(caches(&kv(&shared(window, T))), [vec![86; 2], vec![]]);
     let whole = "causal_mask((k @ m.q) @ k.T)";
     assert_eq!(caches(&kv(&shared(whole, T))), [vec![], vec![T; 2]]);
+    // Weights moved to later positions read keys before the window.
+    let near = "softmax(causal_mask((x @ m.q) @ k.T, window = 4), -1)";
+    let moved = shared(window, T).replace(near, &format!("shift({near}, 100, axis = 1)"));
+    assert!(moved.contains("shift") && caches(&kv(&moved))[0].is_empty());
     assert_eq!(caches(&kv(&shared(window, 86))), [vec![], vec![86; 2]]);
     assert!(!kv(&shared(window, 86)).window && kv(&shared(window, T)).window);
 }

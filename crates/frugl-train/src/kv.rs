@@ -740,8 +740,10 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 // The zeros in front are no part of a mask, whose keys are
                 // `-inf`. They are fine for weights.
                 Some((x, _, _)) => {
+                    // They move a window along, so it is one no more.
                     let masked = |&x: &Ax| match x {
                         Ax::Key(Key::Masked(_)) => raw(x),
+                        Ax::Key(Key::Zero(_)) => Ax::Key(Key::Zero(None)),
                         x => x,
                     };
                     ax[x.index()].iter().map(masked).collect()
