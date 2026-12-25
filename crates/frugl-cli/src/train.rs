@@ -894,6 +894,27 @@ fn train_with(
                 first_lines(&c.cut)
             );
         }
+        // The rejected reply of a pair may be empty.
+        let good = c.conversations.iter().step_by(if c.paired { 2 } else { 1 });
+        let silent = |m: &frugl_train::Message| {
+            m.role == frugl_train::Role::Assistant
+                && m.learned
+                && m.content.trim().is_empty()
+                && m.tool_calls.is_empty()
+        };
+        let empty: Vec<usize> = good
+            .filter(|c| c.messages.iter().any(silent))
+            .map(|c| c.line)
+            .collect();
+        if !empty.is_empty() {
+            say!(
+                "{}: {} of {all} {what} teach an empty reply (lines {}). Take them out if the \
+                 model has to answer",
+                c.file,
+                empty.len(),
+                first_lines(&empty)
+            );
+        }
         if !c.dropped.is_empty() {
             say!(
                 "{}: {} of {all} {what} have no reply in their first {} tokens and are left out (lines {})",
