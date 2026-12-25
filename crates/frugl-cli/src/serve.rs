@@ -2317,8 +2317,7 @@ pub fn fit_serving(
     let eyes = first.eyes.ok();
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
     let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
-    let bytes =
-        |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.total_bytes() + seeing(t));
+    let bytes = |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.chat_bytes() + seeing(t));
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
         None if dir => {
@@ -2337,7 +2336,7 @@ pub fn fit_serving(
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
     let p = plan(&m, weights, chunk)?;
-    let (mut summary, total) = (p.summary(), p.total_bytes() + seeing(t));
+    let (mut summary, total) = (p.summary(), p.chat_bytes() + seeing(t));
     if seeing(t) > 0 {
         let sizes = [seeing(t), total].map(frugl_plan::fmt_bytes);
         summary += &format!(". With {} to read pictures it takes {}", sizes[0], sizes[1]);
@@ -2350,10 +2349,10 @@ pub fn fit_serving(
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
         // Each row of the calls that run at once takes about the memory
-        // that one row takes besides the weights. The copies that a cut chat
-        // makes of the windows come before them.
-        let row = total - p.report(0).params_bytes;
-        let spare = limit.map(|b| b.saturating_sub(total + p.window_bytes()));
+        // that one row takes besides the weights. The copies of the windows
+        // are there once, for a request that runs alone.
+        let row = p.total_bytes() + seeing(t) - p.report(0).params_bytes;
+        let spare = limit.map(|b| b.saturating_sub(total));
         let rows = match spare {
             Some(spare) => rows.min((spare / row.max(1)) as usize),
             None => rows,
