@@ -1,7 +1,7 @@
 //! A step that is built to be watched is the normal step with calls between
 //! its kernels.
 
-use frugl_codegen_c::{Options, emit, emit_watched};
+use frugl_codegen_c::{Options, emit, emit_library, emit_watched};
 use frugl_ir::text;
 use frugl_sched::{Layout, schedule};
 
@@ -51,4 +51,33 @@ fn only_a_watched_step_has_calls_between_its_kernels() {
         .map(|i| format!("watch_(on_, {i});"))
         .collect();
     assert_eq!(calls, want);
+}
+
+/// The models of a library run their kernels from a table. A watched one
+/// calls them one by one, with a call of `watch` after each.
+#[test]
+fn a_watched_step_of_a_library_has_a_call_after_each_kernel() {
+    let g = text::parse(GRAPH).unwrap();
+    let p = schedule(&g).unwrap();
+    let layout = Layout::no_reuse(&p);
+    let models = ["step", "other"].map(|name| {
+        let opts = Options {
+            name: name.into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split: None,
+        };
+        (&p, &layout, opts)
+    });
+    let files = emit_library(&models, |name| name == "step").unwrap().files;
+    let text = |name: &str| &files.iter().find(|f| f.0 == format!("{name}.c")).unwrap().1;
+    let calls: Vec<&str> = (text("step").lines().map(str::trim))
+        .filter(|l| l.starts_with("watch_(on_, "))
+        .collect();
+    let want: Vec<String> = (0..=p.kernels.len())
+        .map(|i| format!("watch_(on_, {i});"))
+        .collect();
+    assert_eq!(calls, want);
+    assert!(!text("step").contains("step_[]"));
+    assert!(text("other").contains("step_[]") && !text("other").contains("watch"));
 }
