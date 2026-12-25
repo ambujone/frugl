@@ -2815,6 +2815,12 @@ fn hints_for_eval() {
             "eval mean(model) every 5;",
             "eval every 5 on val batches 4;",
         ),
+        // The writer's own constant, data and batches.
+        ("eval every V on val;", "eval every V on val batches 4;"),
+        (
+            "eval every 50 on val batch 8;",
+            "eval every 50 on val batches 8;",
+        ),
     ] {
         let msg = &compile(&TINY.replace(clause, eval)).unwrap_err()[0].message;
         assert!(msg.contains(&format!("write `{write}`")), "{eval}: {msg}");
