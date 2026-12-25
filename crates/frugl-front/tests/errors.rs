@@ -2925,6 +2925,10 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         // A tuple that is not a whole argument by place.
         "reshape(x, shape = (4, 4))",
         "reshape(x, (4,) + (4,))",
+        "torch.einsum(\"ij->ji\", x)",
+        "x * float(\"-inf\")",
+        // Two calls of `dropout` drop different elements.
+        "F.silu(dropout(x, 0.1))",
         // The gradient would flow.
         "x + (x * x).detach()",
         "np.clip(x, 0, a_max = 1)",
