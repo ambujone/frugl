@@ -525,18 +525,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         });
         // So is the check of what frugl made of the program.
         let weights = step_weights(o.weights, m, o.device());
-        let checked = scope.spawn({
-            let (o, fit) = (&o, &fit);
-            move || {
-                let c = native.then(|| o.c_options());
-                frugl_train::check_program(src, weights, fit, c.as_ref())
-            }
-        });
-        let check = || {
-            let checked = checked.join();
-            let checked = checked.unwrap_or_else(|e| std::panic::resume_unwind(e));
-            say_checked(path, src, &fit, checked)
-        };
+        let c = native.then(|| o.c_options());
+        let checking = frugl_train::Checking::start(src, weights, &fit, c);
+        let check = || say_checked(path, src, &fit, checking.wait());
         let from = match &file {
             Some(file) => {
                 let mut params = t.open_from(file)?;
