@@ -670,11 +670,22 @@ pub fn create(path: &Path) -> std::io::Result<File> {
     open_itself(path, options.write(true).create(true).truncate(true))
 }
 
-/// The temporary file that becomes `path`.
-fn temporary(path: &Path) -> PathBuf {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    PathBuf::from(tmp)
+/// Creates a file with the name of `path`, `end` and a number, which is that of
+/// this process or the first after it that no file has.
+pub(crate) fn new_beside(path: &Path, end: &str) -> std::io::Result<(PathBuf, File)> {
+    let mut more = 0;
+    loop {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!("{end}{}", std::process::id().wrapping_add(more)));
+        if more == 0 {
+            // What a killed process with this number left, which can be a model.
+            let _ = std::fs::remove_file(&tmp);
+        }
+        match File::create_new(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && more < 15 => more += 1,
+            made => return made.map(|file| (PathBuf::from(tmp), file)),
+        }
+    }
 }
 
 /// Writes the file at `path`, or the one that a link there names, with
@@ -745,10 +756,9 @@ fn write_new(
         return out.flush().map_err(io);
     }
     let path = &followed(path).map_err(io)?;
-    let tmp = temporary(path);
+    let (tmp, file) = new_beside(path, ".tmp-").map_err(io)?;
     let replaces = path.exists();
     let written = (|| {
-        let file = File::create(&tmp).map_err(io)?;
         // Not every file system has modes, so this may fail.
         #[cfg(unix)]
         if let Ok(old) = path.metadata() {
@@ -2918,6 +2928,32 @@ mod tests {
             assert!(dir.join(link).is_symlink(), "{link}");
         }
         assert_eq!(std::fs::read_dir(dir.join("disk")).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link that has the name of the temporary file goes. If that cannot go
+    /// the write takes another name.
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_is_new() {
+        let dir = std::env::temp_dir().join(format!("frugl-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, other) = (dir.join("a.ck"), dir.join("other"));
+        std::fs::write(&other, "other").unwrap();
+        let id = std::process::id();
+        let link = |to, name| std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+        link("other", format!("a.ck.tmp-{id}"));
+        link("other", format!("b.ck.try-{id}"));
+        std::fs::create_dir(dir.join(format!("a.ck.try-{id}"))).unwrap();
+        link("new", format!("a.ck.try-{}", id + 1));
+        write_file(&path, |f| f.write_all(b"model").map_err(|e| e.to_string())).unwrap();
+        check_save(&dir.join("b.ck")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        check_save(&path).unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        assert!(!dir.join("new").exists());
+        // The other file, the folder and the link after it.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

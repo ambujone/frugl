@@ -2,7 +2,7 @@
 //! worth a file.
 
 use crate::checkpoint::is_model;
-use crate::{Base, Engine, Learned, RunOptions, Trainer, followed, io_message};
+use crate::{Base, Engine, Learned, RunOptions, Trainer, followed, io_message, new_beside};
 use frugl_interp::{Env, Float};
 use frugl_ir::{DType, Graph, Leaf, Persistent};
 use std::fs::File;
@@ -133,11 +133,12 @@ pub fn check_save(path: &Path) -> Result<(), String> {
     let file = followed(path).map_err(io)?;
     // Not the name of half a model, which a run that begins at the same time
     // would remove.
-    let mut tmp = file.clone().into_os_string();
-    tmp.push(format!(".try-{}", std::process::id()));
     (file.parent().map_or(Ok(()), std::fs::create_dir_all))
-        .and_then(|()| File::create(&tmp))
-        .and_then(|_| std::fs::remove_file(&tmp))
+        .and_then(|()| new_beside(&file, ".try-"))
+        .and_then(|(tmp, file)| {
+            drop(file);
+            std::fs::remove_file(tmp)
+        })
         .map_err(|e| {
             format!(
                 "cannot write to the folder of --save {shown}: {}. Name a file in another folder",
@@ -209,7 +210,6 @@ impl Trainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::temporary;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Another run that begins at the same time removes what it takes for half
@@ -220,11 +220,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("frugl-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (save, done) = (dir.join("a.ck"), AtomicBool::new(false));
+        let half = dir.join(format!("a.ck.tmp-{}", std::process::id()));
         let all = std::thread::scope(|s| {
             let other = s.spawn(|| {
                 let mut found = 0;
                 while !done.load(Ordering::Relaxed) {
-                    found += u32::from(std::fs::remove_file(temporary(&save)).is_ok());
+                    found += u32::from(std::fs::remove_file(&half).is_ok());
                 }
                 found
             });
