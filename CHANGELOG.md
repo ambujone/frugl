@@ -8,6 +8,9 @@ User-visible changes in each release. A pull request that changes what users see
 - Bring your files from Unsloth and TRL: `frugl train` and `frugl new --job` print the command that turns ShareGPT, Alpaca and prompt and completion files into conversations, with their system prompts and tools. If it would lose something on a line, frugl names the line and stops. Before, `--job answers` could train an Alpaca file from the answers to the questions without an error. The [guide](docs/guide.md#fine-tuning-on-conversations) says where your other settings go.
 - Give your LoRA to PEFT: `frugl export my.frugl --load my.ck -o adapter/adapter_model.safetensors` writes the adapter and its `adapter_config.json`. Before, it wrote the whole model.
 - `frugl new --job labels` lists a command for each column that can be the label and `--job` refuses a second `--text`. Before, it could take the wrong column.
+- Your CSV files are learned as you wrote them. frugl names the line of a quote that is not written twice and of a header that is there again after two files were joined. It keeps to the separator in a first line such as `sep=;` and names a file in UTF-16 with the command that changes it. Before, it could learn joined or wrongly cut rows without a word.
+- `frugl train` says which conversations teach an empty reply and `frugl app` refuses them.
+- With Nanbeige 4.3 a question that has `</think>` in it is no longer learned as a reply.
 - frugl says what to write when you use a token file of nanoGPT, `--lr`, `--budget 12` or `1e-3f`.
 - frugl refuses to run a plan that would compute something else: every plan is now checked against the order in which your step was scheduled.
 - frugl checks the order of the work in a plan before it runs and stops if a value would come out different.
