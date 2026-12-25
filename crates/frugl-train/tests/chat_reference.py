@@ -23,7 +23,7 @@ text.
     python chat_reference.py OUT.json DIR...
 
 The directory's name names the model in OUT.json. chat_golden_nemotron3.json
-holds the last model below and chat_golden.json the others. They are
+holds the last three models below and chat_golden.json the others. They are
 HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
@@ -35,8 +35,10 @@ google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
 meta-models/Muse-Glimmer-1.5-30B, in chat_golden.json, and
 Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen3-VL-2B-Instruct,
 google/gemma-4-12B-it, Nanbeige/Nanbeige4.3-3B and LiquidAI/LFM3-1.7B, in
-chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, whose
-template is Nemotron 3's, is in chat_golden_nemotron3.json.
+chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16,
+nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 and
+nvidia/Nemotron-Labs-Cascade-3-30B-A3B, whose templates are Nemotron 3's, are
+in chat_golden_nemotron3.json.
 """
 
 import importlib.util

@@ -2963,7 +2963,14 @@ mod tests {
             (qwen3_5, "\n\n", tags),
             (Template::Qwen3_8, "\n\n", tags),
             (Template::Qwen4, "", tags),
-            (Template::Nemotron3, "\n", tags),
+            (
+                Template::Nemotron3 {
+                    trims: false,
+                    keeps: false,
+                },
+                "\n",
+                tags,
+            ),
         ] {
             let model = Model {
                 id: "m".into(),
