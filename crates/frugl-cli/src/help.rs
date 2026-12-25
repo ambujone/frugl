@@ -287,8 +287,9 @@ options for train:
                                elsewhere)
   --warmup N                   also report the time of the steps after the
                                first N
-  --profile                    with the C backend, also print the lines of
-                               the program that take most of a step
+  --profile                    with the C backend and a C compiler, also
+                               print the lines of the program that take most
+                               of a step
   --check-step N               run the steps before step N and then check
                                every value of it in the interpreter, to name
                                the line of the program that turns the loss
