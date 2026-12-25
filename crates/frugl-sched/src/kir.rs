@@ -447,12 +447,27 @@ impl Conv {
 
 /// Copies elements of a param that waits in host memory (see
 /// [`KernelProgram::host`]) to the GPU, in the dtype they are stored in: as
-/// many as `to` has, from element `first` of `from` on.
+/// many as `to` has, from element `first` of `from` on. The copy starts at
+/// the place of the kernel in the step and ends before the first kernel that
+/// reads `to`, so kernels between the two run while it goes on.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fetch {
     pub from: BufferId,
     pub first: usize,
     pub to: BufferId,
+    /// If set, `to` gets the rows of `from` that an input picks, one after
+    /// another, and `first` is 0.
+    pub rows: Option<Rows>,
+}
+
+/// The rows of a param that the elements of the i32 input `at` pick, such as
+/// the tokens of a batch those of an embedding. `from` has `bound` rows. The
+/// host reads the input where the caller has it. A backend reports an
+/// element outside `0..bound` as a step error.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Rows {
+    pub at: BufferId,
+    pub bound: usize,
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -1094,11 +1094,18 @@ impl Trainer {
             share(step, at, &p, &mut plan.layout)?;
             Ok::<_, String>((p, plan))
         };
-        let waiting = waiting_in(step);
+        let waiting = waiting_in(step, at);
+        let beside_cache = beside_cache(step);
         let kv = self.kv.as_ref().ok().filter(|_| text);
         let mut graphs = vec![&self.fwd];
         graphs.extend(kv.iter().flat_map(|kv| [&kv.prefill, &kv.step]));
-        let plans = frugl_plan::each(&graphs, |g| planned(g, target, &waiting));
+        let plans = frugl_plan::each(&graphs, |&g| {
+            let room = match std::ptr::eq(g, &self.fwd) {
+                true => &waiting,
+                false => &beside_cache,
+            };
+            planned(g, target, room)
+        });
         let mut plans = plans.into_iter();
         let mut next = || plans.next().transpose();
         let mut fwd = next()?.expect("the forward model has a plan");
@@ -1172,7 +1179,7 @@ impl Trainer {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
             _ => self.row_graphs(rows)?,
         };
-        let waiting = waiting_in(step);
+        let waiting = beside_cache(step);
         let program = |g| {
             let (p, mut plan) = planned(g, target, &waiting)?;
             share(step, at, &p, &mut plan.layout)?;
@@ -3106,18 +3113,31 @@ fn sources<'a>(
     })
 }
 
-/// `g` scheduled for `target` and its memory plan.
-fn planned(g: &Graph, target: Target, waiting: &[String]) -> Result<Planned, String> {
+/// `g` scheduled for `target` and its memory plan, with the frozen weights
+/// that wait in host memory and the transient bytes that copies of them may
+/// take (see [`frugl_plan::prepare_waiting`]).
+fn planned(
+    g: &Graph,
+    target: Target,
+    (names, room): &(Vec<String>, u64),
+) -> Result<Planned, String> {
     let (p, _, plan) =
-        frugl_plan::prepare_waiting(g, target, waiting).map_err(|e| e.to_string())?;
+        frugl_plan::prepare_waiting(g, target, names, *room).map_err(|e| e.to_string())?;
     Ok((p, plan))
 }
 
-/// The frozen weights that wait in host memory in the training step `step`.
-fn waiting_in(step: &KernelProgram) -> Vec<String> {
-    (step.host.iter())
-        .map(|&b| step.buffer(b).name.clone())
-        .collect()
+/// The frozen weights that wait in host memory in the training step `step`,
+/// which `at` lays out, and its transient bytes.
+fn waiting_in(step: &KernelProgram, at: &Layout) -> (Vec<String>, u64) {
+    let names = (step.host.iter()).map(|&b| step.buffer(b).name.clone());
+    (names.collect(), at.transient_bytes)
+}
+
+/// As [`waiting_in`] for a model with a KV cache. The cache takes part of the
+/// step's transient bytes, so copies take no more than the model needs anyway.
+fn beside_cache(step: &KernelProgram) -> (Vec<String>, u64) {
+    let names = (step.host.iter()).map(|&b| step.buffer(b).name.clone());
+    (names.collect(), 0)
 }
 
 /// Places the params of program `p`, which are the first persistent

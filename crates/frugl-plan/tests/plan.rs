@@ -847,7 +847,7 @@ fn only_copies_read_host_memory() {
                %b = reshape(%a) : bf16[64,64]\n%c = cast(%b) : f32[64,64]\n\
                %y = matmul(%x, %c) : f32[32,64]\noutput y = %y\n";
     let g = text::parse(src).unwrap();
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &["w".into()]).unwrap();
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &["w".into()], 0).unwrap();
     let copy = (p.kernels.iter())
         .position(|k| matches!(k.body, KernelBody::Fetch(_)))
         .unwrap();
@@ -915,6 +915,56 @@ fn an_order_with_other_values_than_the_schedule_is_refused() {
     let p = schedule(&text::parse(sum).unwrap()).unwrap();
     let read = p.kernels.len() - 1;
     misordered(&p, &p, read, read - 1);
+}
+
+/// Of a table in host memory the step copies the rows that the batch picks and
+/// reads them in order. That is the schedule's value, but not with a row of
+/// another size, the row after, the rows of another input or a late copy.
+#[test]
+fn rows_copied_from_host_memory_are_those_of_the_schedule() {
+    let src = "param e: bf16[40,64] = normal(0.5)\ninput idx: i32[3,5]\ninput other: i32[3,5]\n\
+               %e = param(e) : bf16[40,64]\n%idx = input(idx) : i32[3,5]\n\
+               %o = input(other) : i32[3,5]\n%o1 = cast(%o) : f32[3,5]\n\
+               %e1 = cast(%e) : f32[40,64]\n%x = gather(%e1, %idx, axis=0) : f32[3,5,64]\n\
+               output x = %x\noutput o = %o1\n";
+    let g = text::parse(src).unwrap();
+    let (from, ..) = prepare(&g, Target::Cuda).unwrap();
+    let (p, ..) = prepare_waiting(&g, Target::Cuda, &["e".into()], 0).unwrap();
+    verify_order(&p, &from).unwrap();
+    let copy = |k: &Kernel| matches!(&k.body, KernelBody::Fetch(f) if f.rows.is_some());
+    let at = p.kernels.iter().position(copy).unwrap();
+    let KernelBody::Fetch(fetch) = &p.kernels[at].body else {
+        unreachable!()
+    };
+    let (to, rows) = (fetch.to, fetch.rows.unwrap());
+    let refused = |what: &str, change: &dyn Fn(&mut KernelProgram)| {
+        let mut q = p.clone();
+        change(&mut q);
+        assert!(verify_order(&q, &from).is_err(), "{what}");
+    };
+    let with = |change: &dyn Fn(&mut frugl_sched::Rows)| {
+        let mut r = rows;
+        change(&mut r);
+        move |q: &mut KernelProgram| {
+            let KernelBody::Fetch(f) = &mut q.kernels[at].body else {
+                unreachable!()
+            };
+            f.rows = Some(r);
+        }
+    };
+    refused("a row of another size", &with(&|r| r.bound /= 2));
+    let other = |b: &&BufferId| **b != rows.at;
+    let other = *p.inputs.iter().find(other).unwrap();
+    refused("the rows of another input", &with(&|r| r.at = other));
+    let reader = next(&p, at, to, false);
+    refused("the row after", &|q| {
+        let KernelBody::Loop(l) = &mut q.kernels[reader].body else {
+            unreachable!()
+        };
+        let mut reads = l.passes.iter_mut().flat_map(Pass::accesses_mut);
+        reads.find(|a| a.buf == to).unwrap().offset += 64;
+    });
+    refused("a copy after its reader", &|q| q.kernels.swap(at, reader));
 }
 
 /// An update in place can leave a copy of a state to itself.

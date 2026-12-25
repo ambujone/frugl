@@ -224,8 +224,9 @@ pub struct Trainer {
     optimizer_at: Option<frugl_front::Span>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
-    /// The frozen weights that wait in host memory for the budget.
-    waiting: Vec<String>,
+    /// The frozen weights that wait in host memory for the budget and the
+    /// transient bytes of that plan.
+    waiting: (Vec<String>, u64),
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
     /// The tokens that end a reply: the line break of `lines` data, or
@@ -860,9 +861,11 @@ pub fn finish_replacing(dir: &Path) {
 /// The end of the name that [`replace`] gives the old file for a moment.
 pub const OLD: &str = ".old";
 
-/// The frozen weights that wait in host memory in the plan `fit`.
-fn waiting(fit: &frugl_plan::Fit) -> Vec<String> {
-    (fit.hosted.iter()).flat_map(|h| h.names.clone()).collect()
+/// The frozen weights that wait in host memory in the plan `fit` and its
+/// transient bytes.
+fn waiting(fit: &frugl_plan::Fit) -> (Vec<String>, u64) {
+    let names = (fit.hosted.iter()).flat_map(|h| h.names.clone());
+    (names.collect(), fit.plan.layout.transient_bytes)
 }
 
 /// How the gradients of `train` reach its optimizer step.
@@ -1376,7 +1379,7 @@ impl Trainer {
             stored: Vec::new(),
             optimizer_at: module.optimizer_at,
             fitted: None,
-            waiting: Vec::new(),
+            waiting: (Vec::new(), 0),
             grpo: train.grpo.clone(),
             stops,
             answer_after: train.answer_after.clone(),

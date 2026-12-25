@@ -64,7 +64,7 @@ use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_h
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass,
-    Store,
+    Rows, Store,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -402,8 +402,22 @@ pub fn emit_sending(
             .unwrap();
         }
     };
+    // The copies on their way, oldest first, with their slots.
+    let mut on_way: Vec<(frugl_sched::BufferId, usize)> = Vec::new();
     for (i, k) in p.kernels.iter().enumerate() {
         cross(&mut body, i);
+        let reads = if on_way.is_empty() {
+            Vec::new()
+        } else {
+            k.reads()
+        };
+        on_way.retain(|&(to, slot)| {
+            let needed = reads.contains(&to);
+            if needed {
+                writeln!(body, "    frugl_cuda_arrive(m_, {slot});").unwrap();
+            }
+            !needed
+        });
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
         // A kernel that checks a runtime index reports a bad one in the
         // step status. No later kernel may then write params or state.
@@ -439,10 +453,26 @@ pub fn emit_sending(
         let k = match &k.body {
             KernelBody::Fetch(f) => {
                 fetches += 1;
-                for line in fetch(p, &addr, f) {
-                    writeln!(body, "    {line}").unwrap();
-                }
                 launches_only = false;
+                if let Some(r) = f.rows {
+                    unchecked = true;
+                    writeln!(body, "    {}", rows(p, &addr, f, r)).unwrap();
+                    continue;
+                }
+                for (to, from, n) in fetch(p, &addr, f) {
+                    if on_way.len() == COPIES {
+                        let (_, slot) = on_way.remove(0);
+                        writeln!(body, "    frugl_cuda_arrive(m_, {slot});").unwrap();
+                    }
+                    let free = |s: &usize| on_way.iter().all(|(_, taken)| taken != s);
+                    let slot = (0..COPIES).find(free).expect("a slot is free");
+                    on_way.push((f.to, slot));
+                    writeln!(
+                        body,
+                        "    frugl_cuda_start(m_, {slot}, {to}, H_ + {from}, {n});"
+                    )
+                    .unwrap();
+                }
                 continue;
             }
             KernelBody::Loop(l) => {
@@ -831,12 +861,17 @@ fn header(text: &str, waiting: bool) -> String {
     lines.collect()
 }
 
-/// The calls that run `f`. The scales of quantized values lie after all the
-/// codes of a buffer, so they are a copy of their own.
-fn fetch(p: &KernelProgram, addr: &[u64], f: &Fetch) -> Vec<String> {
+/// Most copies from host memory on their way at once, `FRUGL_CUDA_COPIES` in
+/// the host.
+const COPIES: usize = 16;
+
+/// The copies of `f`: where to, where from and how many bytes. The scales of
+/// quantized values lie after all the codes of a buffer, so they are a copy of
+/// their own.
+fn fetch(p: &KernelProgram, addr: &[u64], f: &Fetch) -> Vec<(u64, u64, u64)> {
     let (from, to) = (p.buffer(f.from), p.buffer(f.to));
     let (src, dst, q) = (addr[f.from.index()], addr[f.to.index()], to.dtype);
-    let parts = if q.is_quantized() {
+    if q.is_quantized() {
         let codes = q.code_bytes(to.elems);
         let scales = src + q.code_bytes(from.elems) + 2 * (f.first / QBLOCK) as u64;
         vec![
@@ -845,10 +880,25 @@ fn fetch(p: &KernelProgram, addr: &[u64], f: &Fetch) -> Vec<String> {
         ]
     } else {
         vec![(dst, src + (f.first * q.size()) as u64, to.bytes())]
+    }
+}
+
+/// The call that copies the rows `r` that `f` fetches.
+fn rows(p: &KernelProgram, addr: &[u64], f: &Fetch, r: Rows) -> String {
+    let (from, to) = (p.buffer(f.from), addr[f.to.index()]);
+    let (src, q, row) = (addr[f.from.index()], from.dtype, from.elems / r.bound);
+    let (codes, scales) = match q.is_quantized() {
+        true => (q.code_bytes(row), 2 * (row / QBLOCK) as u64),
+        false => (q.bytes(row), 0),
     };
-    (parts.into_iter())
-        .map(|(to, from, n)| format!("frugl_cuda_upload(m_, {to}, H_ + {from}, {n});"))
-        .collect()
+    let by = src + r.bound as u64 * codes;
+    let input = p.inputs.iter().position(|&b| b == r.at);
+    let input = input.expect("the planner checked that it is an input");
+    format!(
+        "frugl_cuda_rows(m_, {to}, H_ + {src}, {codes}, H_ + {by}, {scales}, (const int32_t *)inputs[{input}], {}, {});",
+        p.buffer(r.at).elems,
+        r.bound
+    )
 }
 
 /// The call that runs `g`, with its operands as byte offsets in the arena.

@@ -3,13 +3,22 @@
 //! The host holds every param from the start, since it reads the weights file
 //! there. So a frozen weight need not be on the GPU for the whole step: a
 //! [`Fetch`] copies the part that a kernel reads, such as one layer of a
-//! stack, just before that kernel, and nothing is ever copied back.
+//! stack, before that kernel, and nothing is ever copied back.
+//!
+//! The order of the reads is known before the run. So a copy starts as soon
+//! as the plan has memory for it and goes on while earlier kernels run. Of an
+//! embedding only the rows that the batch picks are copied.
 
 use crate::fit::Fit;
-use crate::inplace::spans;
+use crate::inplace::{span, spans};
+use crate::live::{aligned, liveness};
 use crate::report::fmt_bytes;
-use frugl_ir::{DType, QBLOCK};
-use frugl_sched::{BufKind, Buffer, BufferId, Fetch, Kernel, KernelBody, KernelProgram, Pass};
+use frugl_ir::{CROSS, DType, QBLOCK};
+use frugl_sched::{
+    Access, BufKind, Buffer, BufferId, Fetch, Inst, Kernel, KernelBody, KernelProgram, LoopNest,
+    Pass, Rows,
+};
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -21,7 +30,19 @@ pub struct Hosted {
     pub bytes: u64,
     /// The bytes that a step copies to the GPU.
     pub copied: u64,
+    /// The bytes that it would copy if each embedding came whole.
+    pub whole: u64,
+    /// The seconds that the GPU waits for them (see [`waits`]).
+    pub waits: f64,
 }
+
+/// Bytes a second that a GPU copies from pinned host memory over PCIe 3 x16
+/// or PCIe 4 x8.
+const BUS: f64 = 12e9;
+
+/// Operations a second of the matmuls. A Tesla T4 runs a whole LoRA step at
+/// about this rate.
+const GPU: f64 = 8e12;
 
 impl Hosted {
     pub(crate) fn of(p: &KernelProgram) -> Hosted {
@@ -29,17 +50,34 @@ impl Hosted {
             KernelBody::Fetch(f) => p.buffer(f.to).bytes(),
             _ => 0,
         });
+        // A kernel that reads all of an embedding, such as the head of the
+        // model, leaves it there for the others.
+        let all_of = |b: BufferId| {
+            p.kernels.iter().any(|k| {
+                matches!(&k.body, KernelBody::Fetch(f) if f.from == b
+                    && f.rows.is_none()
+                    && p.buffer(f.to).elems == p.buffer(b).elems)
+            })
+        };
+        let whole = p.kernels.iter().map(|k| match &k.body {
+            KernelBody::Fetch(f) if f.rows.is_none() => p.buffer(f.to).bytes(),
+            KernelBody::Fetch(f) if !all_of(f.from) => p.buffer(f.from).bytes(),
+            _ => 0,
+        });
         Hosted {
             names: p.host.iter().map(|&b| p.buffer(b).name.clone()).collect(),
             bytes: p.host.iter().map(|&b| p.buffer(b).bytes()).sum(),
             copied: copied.sum(),
+            whole: whole.sum(),
+            waits: waits(p, BUS, GPU),
         }
     }
 
-    /// The seconds that the copies of a step take at 12 GB/s, which PCIe 3.0
-    /// x16 gives a GPU.
+    /// The seconds that the copies would take one after another with each
+    /// embedding whole. Two GPUs choose by this whether they split a step,
+    /// as that is what was measured on two.
     pub fn seconds(&self) -> f64 {
-        self.copied as f64 / 12e9
+        self.whole as f64 / BUS
     }
 }
 
@@ -48,12 +86,43 @@ impl fmt::Display for Hosted {
         write!(
             f,
             "frozen weights in host memory: {} of {}\n  \
-             {} copied to the GPU per step, which takes {:.2} s at 12 GB/s",
+             {} copied to the GPU per step. At 12 GB/s that takes {:.0} ms and the GPU waits for {:.1} ms of it",
             fmt_bytes(self.bytes),
             self.names.join(", "),
             fmt_bytes(self.copied),
-            self.seconds()
+            self.copied as f64 / BUS * 1e3,
+            self.waits * 1e3
         )
+    }
+}
+
+/// The seconds that the kernels of `p` wait for copies from host memory at
+/// `bus` bytes a second. The copies run one after another. A matmul takes its
+/// operations at `gpu` a second. Any other kernel counts as no time, so a real
+/// step gives the copies more time than this.
+pub fn waits(p: &KernelProgram, bus: f64, gpu: f64) -> f64 {
+    let (mut now, mut free, mut waited) = (0.0f64, 0.0f64, 0.0);
+    let mut arrives: HashMap<BufferId, f64> = HashMap::new();
+    for k in &p.kernels {
+        if let KernelBody::Fetch(f) = &k.body {
+            free = free.max(now) + p.buffer(f.to).bytes() as f64 / bus;
+            arrives.insert(f.to, free);
+            continue;
+        }
+        for b in k.reads() {
+            let late = arrives.remove(&b).map_or(0.0, |at| (at - now).max(0.0));
+            (now, waited) = (now + late, waited + late);
+        }
+        now += operations(k) / gpu;
+    }
+    waited
+}
+
+/// The operations of a matmul and 0 for any other kernel.
+fn operations(k: &Kernel) -> f64 {
+    match &k.body {
+        KernelBody::Gemm(g) => 2.0 * g.work() as f64,
+        _ => 0.0,
     }
 }
 
@@ -104,21 +173,28 @@ pub(crate) fn may_wait(p: &KernelProgram) -> Vec<BufferId> {
 
 /// Lets the params `names` of `p` wait in host memory. Each has one window on
 /// the GPU at a time, a temp with the elements that a kernel reads. Kernels
-/// that read the same elements one after another share it.
+/// that read the same elements one after another share it. Each copy comes
+/// just before the first of them. [`start_early`] moves it up.
 pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
     let mut host = may_wait(p);
     host.retain(|&b| names.contains(&p.buffer(b).name));
-    // The elements in the window of each param and the temp that holds them.
-    let mut windows: Vec<Option<(Range<usize>, BufferId)>> = vec![None; host.len()];
+    // The elements or the rows in the window of each param and the temp that
+    // holds them.
+    type Window = (Range<usize>, Option<Rows>, BufferId);
+    let mut windows: Vec<Option<Window>> = vec![None; host.len()];
     for mut k in std::mem::take(&mut p.kernels) {
         let reads = k.reads();
         for (&b, window) in host.iter().zip(&mut windows) {
             if !reads.contains(&b) {
                 continue;
             }
-            let read = elems(p, &k, b);
+            let rows = picked(p, &k, b);
+            let read = match rows {
+                Some(r) => 0..p.buffer(b).elems / r.bound * p.buffer(r.at).elems,
+                None => elems(p, &k, b),
+            };
             let holds =
-                |(w, _): &(Range<usize>, BufferId)| w.start <= read.start && read.end <= w.end;
+                |(w, r, _): &Window| *r == rows && w.start <= read.start && read.end <= w.end;
             if !window.as_ref().is_some_and(holds) {
                 let to = BufferId(p.buffers.len() as u32);
                 let from = &p.buffers[b.index()];
@@ -135,19 +211,122 @@ pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
                         from: b,
                         first: read.start,
                         to,
+                        rows,
                     }),
                     origin: k.origin.clone(),
                     nodes: Vec::new(),
                 });
-                *window = Some((read, to));
+                *window = Some((read, rows, to));
             }
-            let (w, to) = window.as_ref().unwrap();
-            shift(&mut k, b, w.start);
+            let (w, _, to) = window.as_ref().unwrap();
+            match (&mut k.body, rows) {
+                (KernelBody::Loop(l), Some(r)) => read_in_order(l, b, r.at),
+                _ => shift(&mut k, b, w.start),
+            }
             k.rename(b, *to);
         }
         p.kernels.push(k);
     }
     p.host = host;
+}
+
+/// Moves each copy of whole elements up until the matmuls after it take
+/// `lead` times as long as the copy at [`BUS`] and [`GPU`], as long as `p` has
+/// at most `room` transient bytes live with the memory of the copy. The
+/// copies keep their order, so none waits for one that is needed later.
+pub(crate) fn start_early(p: &KernelProgram, room: u64, lead: f64) -> KernelProgram {
+    let mut live = liveness(p).bytes(p);
+    // The copies that start before each kernel.
+    let mut starts: Vec<Vec<usize>> = vec![Vec::new(); p.kernels.len()];
+    let mut earliest = 0;
+    for (i, k) in p.kernels.iter().enumerate() {
+        let mut at = i;
+        if let KernelBody::Fetch(Fetch { to, rows: None, .. }) = k.body {
+            let bytes = aligned(p.buffer(to).bytes());
+            let mut left = lead * bytes as f64 / BUS * GPU;
+            // Kernel `at` runs at time `at + 1`.
+            while left > 0.0 && at > earliest && live[at] + bytes <= room {
+                at -= 1;
+                left -= operations(&p.kernels[at]);
+                live[at + 1] += bytes;
+            }
+            earliest = at;
+        }
+        starts[at].push(i);
+    }
+    let order = starts.into_iter().enumerate().flat_map(|(i, mut s)| {
+        // The kernel itself comes after the copies that start before it.
+        s.sort_by_key(|&k| (k == i, k));
+        s
+    });
+    KernelProgram {
+        kernels: order.map(|k| p.kernels[k].clone()).collect(),
+        ..p.clone()
+    }
+}
+
+/// The rows of `b` that `k` reads if it reads nothing else of it: those that
+/// the elements of one input pick, if they are fewer than all.
+fn picked(p: &KernelProgram, k: &Kernel, b: BufferId) -> Option<Rows> {
+    let KernelBody::Loop(l) = &k.body else {
+        return None;
+    };
+    let mut rows = None;
+    for pass in &l.passes {
+        let inner = [&l.outer[..], &pass.inner[..]].concat();
+        for a in pass.accesses().filter(|a| a.buf == b) {
+            let ix = a.index.as_ref()?;
+            let at = index_load(pass, a)?;
+            let input = p.buffer(at.buf);
+            let stays = Access {
+                index: None,
+                ..a.clone()
+            };
+            let (lo, hi) = span(&stays, &inner, 0);
+            // The host does not hold a value that another card passes.
+            let ok = p.inputs.contains(&at.buf)
+                && !input.name.starts_with(CROSS)
+                && ix.stride as usize * ix.bound == p.buffer(b).elems
+                && (ix.stride as usize).is_multiple_of(QBLOCK)
+                && (0 <= lo && hi <= ix.stride)
+                && input.elems < ix.bound;
+            let this = Rows {
+                at: at.buf,
+                bound: ix.bound,
+            };
+            if !ok || rows.is_some_and(|r| r != this) {
+                return None;
+            }
+            rows = Some(this);
+        }
+    }
+    rows
+}
+
+/// The load of the index of `a` in its pass, unless it has an index too.
+fn index_load<'a>(pass: &'a Pass, a: &Access) -> Option<&'a Access> {
+    let reg = a.index.as_ref()?.reg;
+    pass.insts.iter().find_map(|(r, i)| match i {
+        Inst::Load(at) if *r == reg && at.index.is_none() => Some(at),
+        _ => None,
+    })
+}
+
+/// Makes `l` read row `i` of `b` where it read the row that element `i` of
+/// the input `at` picks.
+fn read_in_order(l: &mut LoopNest, b: BufferId, at: BufferId) {
+    for pass in &mut l.passes {
+        let old = pass.clone();
+        for a in pass.accesses_mut().filter(|a| a.buf == b) {
+            let from = index_load(&old, a).expect("`picked` found it");
+            debug_assert_eq!(from.buf, at);
+            let row = a.index.take().expect("`picked` found it").stride;
+            a.offset += from.offset * row;
+            for (s, i) in a.strides.iter_mut().zip(&from.strides) {
+                *s += i * row;
+            }
+        }
+    }
 }
 
 /// The elements of param `b` that `k` reads, up to whole blocks of

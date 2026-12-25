@@ -224,7 +224,7 @@ impl Trainer {
             true => Target::Cuda,
             false => target,
         };
-        let whole = planned(fwd, on, &[]).map_err(FitError::Schedule)?;
+        let whole = planned(fwd, on, &(vec![], 0)).map_err(FitError::Schedule)?;
         let least = wide(&whole.0, FWD);
         let evaluation = in_room(whole, fwd, on, 0).map_err(FitError::Schedule)?;
         let others = evaluation.1.layout.transient_bytes;
@@ -247,8 +247,8 @@ impl Trainer {
         let f16 = self.f16_matmuls;
         let fwds = self.fwd_on_cards(split.at, &split.held)?;
         let card = |card: usize| {
-            let (step, plan) = planned(&split.steps[card], device.step_target(f16), &[])?;
-            let whole = planned(&fwds[card], device.target(), &[])?;
+            let (step, plan) = planned(&split.steps[card], device.step_target(f16), &(vec![], 0))?;
+            let whole = planned(&fwds[card], device.target(), &(vec![], 0))?;
             let room = plan.layout.transient_bytes;
             let (fwd, mut fwd_plan) = in_room(whole, &fwds[card], device.target(), room)?;
             share(&step, &plan.layout, &fwd, &mut fwd_plan.layout)?;
@@ -323,7 +323,7 @@ fn in_room(whole: Planned, g: &Graph, target: Target, room: u64) -> Result<Plann
     if bytes(&whole) > room
         && let Some((g, _)) = frugl_plan::pieces(g)
     {
-        let cut = planned(&g, target, &[])?;
+        let cut = planned(&g, target, &(vec![], 0))?;
         if bytes(&cut) < bytes(&whole) {
             return Ok(cut);
         }

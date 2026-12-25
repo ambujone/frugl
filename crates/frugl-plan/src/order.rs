@@ -3,10 +3,10 @@
 
 use crate::VerifyError;
 use frugl_sched::{
-    Access, BufKind, BufferId, Conv, Gemm, Inst, Kernel, KernelBody, KernelProgram, Limit,
-    LoopNest, Matrix, Pass, Reduction, Store, one_to_one,
+    Access, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
+    Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, one_to_one,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Checks that `p` computes what the schedule `from` does, where `p` is
@@ -55,6 +55,9 @@ struct Names {
     buffers: Vec<Vec<Part>>,
     /// The name of what each kernel computes.
     kernels: Vec<u64>,
+    /// The temps that hold rows of a param, one after another, with the param
+    /// and what picks the rows.
+    rows: HashMap<BufferId, (BufferId, Rows)>,
 }
 
 impl Names {
@@ -73,6 +76,7 @@ impl Names {
         let mut names = Names {
             buffers: buffers.collect(),
             kernels: Vec::with_capacity(p.kernels.len()),
+            rows: HashMap::new(),
         };
         for k in &p.kernels {
             names.run(p, k);
@@ -141,7 +145,96 @@ impl Names {
         parts.splice(first..last, new);
     }
 
+    /// The name of the rows of `from` that `rows` picks, as both are now.
+    fn picked(&self, p: &KernelProgram, from: BufferId, rows: Rows) -> u64 {
+        let all = |b: BufferId| self.read(b, 0, p.buffer(b).elems as isize);
+        hash(&("rows", from, all(from), rows, all(rows.at)))
+    }
+
+    /// `l` with each read of rows that a copy put one after another as the
+    /// read of the param that it stands for. Element `j * row + r` of such a
+    /// temp is element `r` of the row that element `j` of the input picks. So
+    /// a read of it is one of the param if the same pass loads element `j` and
+    /// `r` stays inside the row. Any other read stays as it is.
+    fn of_params(&self, p: &KernelProgram, l: &LoopNest) -> LoopNest {
+        let mut l = l.clone();
+        for pass in &mut l.passes {
+            let extents = [&l.outer[..], &pass.inner[..]].concat();
+            let loads = pass.insts.clone();
+            for (_, inst) in &mut pass.insts {
+                let Inst::Load(a) = inst else { continue };
+                let Some(&(from, rows)) = self.rows.get(&a.buf) else {
+                    continue;
+                };
+                // Neither the temp nor what it was made from has changed.
+                let same = match &self.buffers[a.buf.index()][..] {
+                    [all] => all.name == self.picked(p, from, rows),
+                    _ => false,
+                };
+                if !same || a.index.is_some() {
+                    continue;
+                }
+                let row = (p.buffer(from).elems / rows.bound) as isize;
+                let read = loads.iter().find_map(|(reg, inst)| {
+                    let Inst::Load(at) = inst else { return None };
+                    if at.buf != rows.at || at.index.is_some() {
+                        return None;
+                    }
+                    let strides = a.strides.iter().zip(&at.strides);
+                    let strides: Vec<isize> = strides.map(|(s, i)| s - i * row).collect();
+                    let offset = a.offset - at.offset * row;
+                    let r = Range::new(from, offset, &strides, &extents);
+                    (0 <= r.start && r.end <= row).then_some((*reg, offset, strides))
+                });
+                if let Some((reg, offset, strides)) = read {
+                    let index = Indexed {
+                        reg,
+                        stride: row,
+                        bound: rows.bound,
+                    };
+                    *a = Access {
+                        buf: from,
+                        offset,
+                        strides,
+                        index: Some(index),
+                    };
+                }
+            }
+        }
+        l
+    }
+
     fn run(&mut self, p: &KernelProgram, k: &Kernel) {
+        if let KernelBody::Fetch(Fetch {
+            from,
+            to,
+            rows: Some(rows),
+            ..
+        }) = k.body
+        {
+            let name = self.picked(p, from, rows);
+            self.kernels.push(name);
+            self.rows.insert(to, (from, rows));
+            let end = p.buffer(to).elems as isize;
+            let all = Part {
+                start: 0,
+                end,
+                origin: 0,
+                name,
+            };
+            return self.write(to, 0, end, vec![all]);
+        }
+        let plain;
+        let k = match &k.body {
+            KernelBody::Loop(l) if !self.rows.is_empty() => {
+                plain = Kernel {
+                    body: KernelBody::Loop(self.of_params(p, l)),
+                    ..k.clone()
+                };
+                &plain
+            }
+            _ => k,
+        };
         if let Some((a, b)) = copy(p, k) {
             let new = self.parts(a.buf, a.start, a.end).collect();
             self.kernels.push(self.read(a.buf, a.start, a.end));

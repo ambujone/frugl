@@ -86,7 +86,7 @@ fn waiting() -> (KernelProgram, Layout) {
                output v = %v\nupdate t = %s\n";
     let g = text::parse(src).unwrap();
     let names = ["w", "t"].map(String::from);
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names).unwrap();
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 0).unwrap();
     (p, plan.layout)
 }
 
@@ -164,11 +164,15 @@ fn host_code_compiles_without_the_cuda_toolkit() {
 }
 
 /// A frozen weight of two layers waits in host memory. One copy brings each
-/// layer to the GPU for the two matmuls that read it, just before the first,
-/// and the GPU holds no more than the memory in front of the weight. The
-/// param that the step trains stays there.
+/// layer to the GPU for the two matmuls that read it, and the first of them
+/// waits for it. The second copy starts before the matmuls of the first layer.
+/// The GPU holds no more than the memory in front of the weight. The param
+/// that the step trains stays there.
 #[test]
 fn weights_in_host_memory_come_one_layer_at_a_time() {
+    let want = [
+        "start", "start", "arrive", "gemm", "gemm", "arrive", "gemm", "gemm",
+    ];
     let (p, layout) = waiting();
     let host: Vec<&str> = p.host.iter().map(|&b| &*p.buffer(b).name).collect();
     assert_eq!(host, ["w"]);
@@ -182,16 +186,13 @@ fn weights_in_host_memory_come_one_layer_at_a_time() {
     let step = &source[source.find("frugl_cuda_begin(H_, ").unwrap()..];
     let calls: Vec<&str> = (step.lines().map(str::trim))
         .filter_map(|l| match l {
-            l if l.contains("frugl_cuda_upload(") && l.contains("H_ +") => Some("fetch"),
+            l if l.starts_with("frugl_cuda_start(") => Some("start"),
+            l if l.starts_with("frugl_cuda_arrive(") => Some("arrive"),
             l if l.contains("frugl_cuda_gemm") => Some("gemm"),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        calls,
-        ["fetch", "gemm", "gemm", "fetch", "gemm", "gemm"],
-        "{step}"
-    );
+    assert_eq!(calls, want, "{step}");
     for at in [on_gpu, on_gpu + layer] {
         let copy = format!("H_ + {at}, {layer});");
         assert_eq!(step.matches(&copy).count(), 1, "{step}");

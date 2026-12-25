@@ -707,7 +707,7 @@ mod tests {
         }
         // Copying for an hour takes longer than the two halves.
         let hosted = copy.as_mut().unwrap().hosted.as_mut().unwrap();
-        hosted.copied = 12_000_000_000 * 3600;
+        hosted.whole = 12_000_000_000 * 3600;
         let (split, why) = run(&copy, None, false);
         assert!(split && why.contains(" as a copy on each"), "{why}");
         assert!(!run(&copy, None, true).0);

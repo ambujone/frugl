@@ -354,6 +354,41 @@ fn resuming_continues_the_run_exactly() {
     assert_eq!(rest.1.env.states, whole.1.env.states);
 }
 
+/// A run whose frozen weights wait in host memory stops and goes on with the
+/// bits of one that never stopped. It can also start with all weights on the
+/// GPU and go on with less memory free. That plan runs other kernels, which
+/// round differently, so the losses are only close.
+#[test]
+fn a_run_with_weights_in_host_memory_stops_and_goes_on() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let fitted = |budget| {
+        let mut t = lora(&LARGE, Weights::Q4);
+        let f = t.fit_for(budget, Target::Cuda).unwrap();
+        (t, f.hosted.is_some())
+    };
+    let least = smallest(&mut lora(&LARGE, Weights::Q4), Target::Cuda);
+    let ((roomy, waits), (small, less)) = (fitted(None), fitted(Some(least)));
+    assert!(!waits && less);
+    let want = cuda(&small, &RunOptions::new(12, 4));
+    for (start, exact) in [(&small, true), (&roomy, false)] {
+        let first = cuda(start, &RunOptions::new(7, 4));
+        let o = RunOptions {
+            resume: Some(start.checkpoint(first.1.env, 7).unwrap()),
+            ..RunOptions::new(5, 4)
+        };
+        let rest = cuda(&small, &o);
+        close("resumed", &rest.0, &want.0[7..], 1e-3);
+        if exact {
+            assert_eq!(rest.0[..], want.0[7..]);
+            assert_eq!(rest.1.env.params, want.1.env.params);
+            assert_eq!(rest.1.env.states, want.1.env.states);
+        }
+    }
+}
+
 /// A step with dropout drops the elements the C step drops, evaluates
 /// without dropout, and its forward model gives the C model's loss, logits
 /// and, with the KV cache, text. So do the models that sample on their
@@ -1219,6 +1254,16 @@ fn weights_wait_to_make_room_for_text() {
     silent.write_no_text();
     let step = silent.fit_for(Some(budget), Target::Cuda).unwrap();
     assert!(needs(&new(), &step) > budget, "the text fits anyway");
+    // Copies that start early take no memory from the caches, however much a
+    // step has.
+    let mut large = step.clone();
+    large.plan.layout.transient_bytes += 1 << 30;
+    for rows in [None, Some(4)] {
+        let plan = |f| new().plan_run(f, rows, true).unwrap();
+        let (a, b) = (plan(&step), plan(&large));
+        assert_eq!(a.text_bytes, b.text_bytes);
+        assert_eq!(a.rows_bytes, b.rows_bytes);
+    }
     let both = t.fit_for(Some(budget), Target::Cuda).unwrap();
     let text = needs(&t, &both);
     assert!(text <= budget && hosted(&both) > hosted(&step));

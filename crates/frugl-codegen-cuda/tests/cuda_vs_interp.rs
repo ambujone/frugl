@@ -29,6 +29,7 @@ use frugl_codegen_cuda::{
     wide_bytes,
 };
 use frugl_ir::{DType, Graph, text};
+use frugl_plan::prepare_waiting;
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
@@ -230,23 +231,35 @@ fn check_with(case: Case, target: Target, tol: f64, widen: Widen) -> Counts {
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan_for(&p, target).layout;
     frugl_plan::verify(&p, &layout).unwrap();
-    let counts = counts(&p, &layout);
+    check_program(case, &g, &p, &layout, tol, widen)
+}
+
+/// As [`check_with`], with the step `g` scheduled as `p` and laid out.
+fn check_program(
+    case: Case,
+    g: &Graph,
+    p: &KernelProgram,
+    layout: &Layout,
+    tol: f64,
+    widen: Widen,
+) -> Counts {
+    let counts = counts(p, layout);
     if !have_cc() {
         eprintln!("{}: not run, no `cc` found", case.name);
         return counts;
     }
-    let src = emit_with(&p, &layout, &options(case.name), widen).unwrap();
+    let src = emit_with(p, layout, &options(case.name), widen).unwrap();
 
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
     let feeds: Vec<Feed> = (0..case.steps)
-        .map(|_| gen_feed(&g, &case, &mut rng))
+        .map(|_| gen_feed(g, &case, &mut rng))
         .collect();
-    let expect = reference(&g, &case, &feeds);
+    let expect = reference(g, &case, &feeds);
     let n = case.name;
     let dir = scratch(n);
-    std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
+    std::fs::write(dir.join("feed.bin"), feed_bytes(g, &case, &feeds)).unwrap();
     let bytes = build_and_dump(&dir, n, &src.files, case.steps, case.seed, case.scalars);
-    let got = parse_dump(&p, &bytes, case.steps);
+    let got = parse_dump(p, &bytes, case.steps);
     let err = errors(&got, &expect, |what, i, cv, rv, e| {
         assert!(
             e.norm <= tol,
@@ -1917,6 +1930,106 @@ int main(void)
     if ({n}_error(m) != FRUGL_OK)
         return 4;
     return memcmp(before, {n}_persistent_data(m, 0), sizeof before) ? 0 : 5;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _slot = slot();
+    for (exe, other) in [("one", false), ("other", true)] {
+        build(&dir, n, &files, exe, other);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A step that picks rows of the frozen table `e` and multiplies them by the
+/// two layers of the frozen `w`, all stored as `d`. It trains `t`.
+fn frozen_step(d: &str) -> String {
+    format!(
+        "param e: {d}[40,64] = normal(0.5)\nparam w: {d}[2,64,64] = normal(0.1)\n\
+         param t: f32[64] = zeros\ninput idx: i32[3,5]\nscalar lr\n\
+         %e = param(e) : {d}[40,64]\n%idx = input(idx) : i32[3,5]\n\
+         %e1 = cast(%e) : f32[40,64]\n%x1 = gather(%e1, %idx, axis=0) : f32[3,5,64]\n\
+         %x2 = reshape(%x1) : f32[15,64]\n%w = param(w) : {d}[2,64,64]\n%w1 = cast(%w) : f32[2,64,64]\n\
+         %a = slice(%w1, start=[0,0,0], end=[1,64,64]) : f32[1,64,64]\n\
+         %a1 = reshape(%a) : f32[64,64]\n\
+         %b = slice(%w1, start=[1,0,0], end=[2,64,64]) : f32[1,64,64]\n\
+         %b1 = reshape(%b) : f32[64,64]\n\
+         %y = matmul(%x2, %a1, tb) : f32[15,64]\n%z = matmul(%y, %b1, tb) : f32[15,64]\n\
+         %s = reduce_sum(%z, axes=[0]) : f32[64]\n%lr = scalar(lr) : f32[]\n\
+         %lr1 = broadcast(%lr) : f32[64]\n%g = mul(%s, %lr1) : f32[64]\n\
+         %t = param(t) : f32[64]\n%u = add(%t, %g) : f32[64]\n\
+         output z = %z\nupdate t = %u\n"
+    )
+}
+
+/// Frozen weights in host memory: of a table the step copies the rows that
+/// the batch picks and of a stack a layer at a time, while kernels run. The
+/// second build ends each copy as late as a GPU may, with NaNs until then.
+#[test]
+fn copies_from_host_memory_arrive_in_time() {
+    for (d, name) in [("bf16", "wait_bf16"), ("q8", "wait_q8"), ("q4", "wait_q4")] {
+        let src: &'static str = Box::leak(frozen_step(d).into_boxed_str());
+        let g = text::parse(src).unwrap();
+        let names = ["e", "w"].map(String::from);
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 1 << 20).unwrap();
+        let rows = |k: &Kernel| match &k.body {
+            KernelBody::Fetch(f) => f.rows.map(|r| (r.bound, p.buffer(f.to).elems)),
+            _ => None,
+        };
+        let rows: Vec<_> = p.kernels.iter().filter_map(rows).collect();
+        assert_eq!(rows, [(40, 15 * 64)]);
+        let case = Case {
+            name,
+            src,
+            steps: 3,
+            seed: 5,
+            int_bounds: &[("idx", 40)],
+            scalars: &[("lr", 0.01)],
+        };
+        check_program(case, &g, &p, &plan.layout, tol(), Widen::F32);
+    }
+}
+
+/// The host finds a row that the table in its memory does not have. The step
+/// fails as it does when a kernel finds it, and the next one runs.
+#[test]
+fn a_bad_row_of_a_table_in_host_memory_fails_the_step() {
+    if !have_cc() {
+        eprintln!("bad_row: skipped, no `cc` found");
+        return;
+    }
+    let n = "bad_row";
+    let g = text::parse(&frozen_step("q4")).unwrap();
+    let names = ["e", "w"].map(String::from);
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 0).unwrap();
+    let mut files = emit(&p, &plan.layout, &options(n)).unwrap().files;
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+int main(void)
+{{
+    {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
+    int32_t idx[15] = {{0}};
+    float before[64], lr = 0.25f;
+    const void *in[1] = {{idx}};
+    const int32_t bad[2] = {{40, -1}};
+    int i;
+    memcpy(before, {n}_persistent_data(m, 2), sizeof before);
+    for (i = 0; i < 2; i++) {{
+        idx[14] = bad[i];
+        {n}_step_v(m, in, &lr);
+        if ({n}_error(m) != FRUGL_ERR_INDEX)
+            return 2;
+        if (memcmp(before, {n}_persistent_data(m, 2), sizeof before))
+            return 3;
+    }}
+    idx[14] = 39;
+    {n}_step_v(m, in, &lr);
+    if ({n}_error(m) != FRUGL_OK)
+        return 4;
+    return memcmp(before, {n}_persistent_data(m, 2), sizeof before) ? 0 : 5;
 }}
 "
     );
