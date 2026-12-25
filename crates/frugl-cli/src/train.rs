@@ -909,6 +909,7 @@ fn train_with(
         let empty: Vec<usize> = good
             .filter(|c| c.messages.iter().any(silent))
             .map(|c| c.line)
+            .filter(|l| c.dropped.binary_search(l).is_err())
             .collect();
         if !empty.is_empty() {
             say!(
