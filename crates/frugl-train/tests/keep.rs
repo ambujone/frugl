@@ -30,7 +30,7 @@ fn saves_on_the_way_are_whole_runs() {
             _ => Target::Cpu,
         };
         // The state is in int8, which a save must not round once more.
-        let fit = t.fit_for(Some(700 << 10), target).unwrap();
+        let fit = t.fit_for(Some(650 << 10), target).unwrap();
         assert!(fit.quantized.is_some());
         let o = COptions {
             portable_gemm: true,

@@ -199,7 +199,12 @@ fn smaller_budgets_recompute_more() {
             "nothing",
             "cheap ops in layer 0",
             "cheap ops in layers 0-1",
+            "cheap ops in layer 1 and outside the layers, ops that cost up to 16 FLOP a byte \
+             freed in layer 0",
+            "cheap ops outside the layers, ops that cost up to 16 FLOP a byte freed in layers 0-1",
             "cheap ops in layer 1 and outside the layers, every op in layer 0",
+            "ops that cost up to 16 FLOP a byte freed in layer 1 and outside the layers, ops that \
+             cost up to 256 FLOP a byte freed in layer 0",
         ]
     );
 }
@@ -222,7 +227,10 @@ fn the_smallest_plan_is_reported() {
         first.starts_with("training step does not fit: budget 512.00 KiB, smallest plan "),
         "{msg}"
     );
-    assert!(msg.contains("\n  recomputing cheap ops"), "{msg}");
+    assert!(
+        msg.contains("\n  recomputing ops that cost up to "),
+        "{msg}"
+    );
     assert!(msg.contains("\n  live at the peak:"), "{msg}");
 }
 
@@ -664,8 +672,9 @@ fn plans_that_keep_the_scores_of_a_layer_are_tried() {
     }
     let g = step(&src);
     let f = fit_for(&g, Some(208_030_976), Allow::default(), Target::Cuda).unwrap();
-    assert!(!f.recompute.all.is_empty());
-    assert!(f.recompute.scores.is_empty(), "{}", f.recompute);
+    let r = &f.recompute;
+    assert!(!r.all.is_empty() || !r.worth.is_empty(), "{r}");
+    assert!(r.scores.is_empty(), "{r}");
 }
 
 /// The update of a param of more than 16 MiB is not split into parts and
@@ -692,12 +701,13 @@ fn a_llama_step_keeps_its_plans() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), both) else {
         panic!("a 1-byte budget fits")
     };
-    assert_eq!(best.total_bytes(), 1597056);
+    assert_eq!(best.total_bytes(), 1590144);
     assert_eq!(
         best.recompute.to_string(),
-        "cheap ops in layer 3 and outside the layers, every op in layers 0-2"
+        "ops that cost up to 16 FLOP a byte freed in layers 2-3 and outside the layers, \
+         ops that cost up to 256 FLOP a byte freed in layers 0-1"
     );
-    assert_eq!(best.lowered.as_ref().unwrap().values, 19);
+    assert_eq!(best.lowered.as_ref().unwrap().values, 31);
     assert_eq!(best.quantized.as_ref().unwrap().states.len(), 76);
     let fit = fit(&g, Some(1700000), both).unwrap();
     assert_eq!(fit.total_bytes(), 1626752);

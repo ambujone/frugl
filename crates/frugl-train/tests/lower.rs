@@ -44,7 +44,11 @@ fn lowered(dtype: DType) -> [Trainer; 2] {
     };
     let f = least.fit(Some(smallest)).unwrap();
     assert_eq!(f.lowered.unwrap().dtype, dtype);
-    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert!(
+        !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+        "{}",
+        f.recompute
+    );
     [first, least]
 }
 

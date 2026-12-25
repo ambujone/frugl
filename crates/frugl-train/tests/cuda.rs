@@ -1040,7 +1040,11 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     let mut least = tiny(Allow::default());
     let budget = smallest(&mut least, gpu);
     let f = least.fit_for(Some(budget), gpu).unwrap();
-    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert!(
+        !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+        "{}",
+        f.recompute
+    );
     let c = least.build_native(&portable(), device(), || {}).unwrap();
     // The arena holds a 64-byte header before the planned memory.
     assert_eq!(c.step_arena_bytes as u64, f.total_bytes() + 64);
