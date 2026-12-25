@@ -3140,9 +3140,10 @@ its cache holds the bytes that it held at its last turn. The copies take the
 memory that the plan leaves within the limit, and the server prints how much
 that is. The copies used longest ago go first when it is full. A request belongs
 to another conversation when its messages differ from those of the last request
-and at least 64 tokens of the cache go. On a GPU, with `--backend interp`, with
-a Qwen 3.5, Qwen 4 or Dory 2.0 model and with pictures such a conversation is
-read again.
+and at least 64 tokens of the cache go. Such a conversation is read again on a
+GPU, with `--backend interp`, with pictures and with a model that keeps a running
+state, such as Qwen 3.5, Qwen 4, Dory 2.0 or LFM3. With `--rows N` it is read
+again once other requests took all rows.
 
 A Qwen 3.5, Qwen 4 or Dory 2.0 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
