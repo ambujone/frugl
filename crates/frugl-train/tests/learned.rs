@@ -330,6 +330,17 @@ fn an_adapter_with_two_scales_is_refused() {
     let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
     let e = t.learned(&file, Some(&mut from)).unwrap_err();
     assert!(e.contains("only LoRA of one rank and scale"), "{e}");
+    // Another name is fine, for a program with the same scale of each update.
+    let file = dir.join("learned.safetensors");
+    let learned = t.learned(&file, Some(&mut from)).unwrap();
+    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &learned, &file, 0)
+        .unwrap();
+    t.load_from(&file).unwrap();
+    let swapped = src.replace("ALPHA = 6.0", "ALPHA = 12.0");
+    let swapped = swapped.replace("m.v_lora_b[l]) * 2.0", "m.v_lora_b[l]) * 0.5");
+    let e = trainer(&dir, &swapped, Weights::Bf16).load_from(&file);
+    assert!(e.unwrap_err().contains("and the program scales it by"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
