@@ -270,6 +270,17 @@ fn hf_hub(home: PathBuf) -> PathBuf {
     var("HF_HUB_CACHE").map_or(home.join("hub"), PathBuf::from)
 }
 
+/// Whether `file`, without a link in its path, is one that Hugging Face's
+/// library downloaded to its cache. The folder of a model there can be a link
+/// to another disk.
+pub fn in_hf_cache(file: &Path) -> bool {
+    let models = hf_home().and_then(|home| std::fs::read_dir(hf_hub(home)).ok());
+    (models.into_iter().flatten().flatten())
+        .filter(|d| d.file_name().to_string_lossy().starts_with("models--"))
+        .filter_map(|d| d.path().join("blobs").canonicalize().ok())
+        .any(|blobs| file.starts_with(blobs))
+}
+
 /// A directory of model `id` in `hub`, the cache of Hugging Face's library,
 /// with every file of the model that frugl reads: that of the commit the
 /// library last downloaded from the main branch, or another. The library

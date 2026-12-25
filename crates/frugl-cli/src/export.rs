@@ -5,6 +5,7 @@ mod llama;
 
 use crate::chat::CHAT_TEMPERATURE;
 use crate::help::unknown_option;
+use crate::hub;
 use crate::options::{Common, check_output, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
@@ -169,6 +170,8 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             .map(|file| std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e)));
         let own = own.transpose()?;
         let system = system.or(own.as_deref());
+        // The file for Ollama holds what they say.
+        check_links(&model)?;
         let modelfile = modelfile.as_deref().map(|path| {
             // Ollama looks for it from the folder of the Modelfile. `./`
             // works on every system, so the Modelfile can move with the
@@ -239,6 +242,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     let mut looped = None;
     if let Some(model) = &model {
+        if !same_file(model, dir_of(out)) {
+            check_links(model)?;
+        }
         check_config(dir_of(out))?;
         looped = looped_config(model, src, dir_of(out))?;
     }
@@ -280,7 +286,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
 pub fn loops_note(path: &str, src: &str, m: &Module) -> Option<&'static str> {
     let from = m.train.as_ref()?.checkpoint.as_ref()?;
     let config = dir_of(&program_dir(path).join(from)).join("config.json");
-    let same = frugl_train::hf_config_of(&std::fs::read(config).ok()?, src) == Ok(None);
+    // A pipe or a device has no end.
+    let config = std::fs::read(Some(config).filter(|c| c.is_file())?).ok()?;
+    let same = frugl_train::hf_config_of(&config, src) == Ok(None);
     (!same).then_some(
         "note: the config.json of the model has another number of loops than the program and an \
          adapter does not say it. Use the adapter with a copy of the model whose config.json has \
@@ -292,9 +300,10 @@ pub fn loops_note(path: &str, src: &str, m: &Module) -> Option<&'static str> {
 /// looped model in `model` another number of times than its config says.
 fn looped_config(model: &Path, src: &str, dst: &Path) -> Result<Option<String>, String> {
     let file = model.join("config.json");
-    let Ok(config) = std::fs::read(&file) else {
+    if !file.is_file() {
         return Ok(None);
-    };
+    }
+    let config = std::fs::read(&file).map_err(|e| file_error(&file, &e))?;
     let text =
         frugl_train::hf_config_of(&config, src).map_err(|e| format!("{}: {e}", file.display()))?;
     if text.is_some() && same_file(model, dst) {
@@ -429,6 +438,43 @@ fn check_config(dst: &Path) -> Result<(), String> {
     }
 }
 
+/// Fails if one of [`MODEL_META`] in `src` is a link that leads out of that
+/// folder, because an export takes only files of the model. The library of
+/// Hugging Face links to the folder `blobs` of the model in its cache.
+fn check_links(src: &Path) -> Result<(), String> {
+    let dir = src.canonicalize().map_err(|e| file_error(src, &e))?;
+    let repo = (dir.ancestors())
+        .find(|d| d.file_name().is_some_and(|n| n == "snapshots"))
+        .and_then(Path::parent)
+        .filter(|d| (d.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("models--")));
+    let blobs = repo.map(|d| d.join("blobs"));
+    for link in MODEL_META.map(|f| src.join(f)) {
+        let Ok(file) = link.canonicalize() else {
+            continue;
+        };
+        if ![Some(&dir), blobs.as_ref()]
+            .iter()
+            .flatten()
+            .any(|d| file.starts_with(d))
+            && !hub::in_hf_cache(&file)
+        {
+            return Err(format!(
+                "{} is a link to {}, which is not in the folder of the model. If that is the file \
+                 of this model, copy it into the folder in place of the link",
+                link.display(),
+                file.display()
+            ));
+        }
+        if !file.is_file() && !file.is_dir() {
+            return Err(format!(
+                "{} is not a file. Put the one of the model there or remove it",
+                link.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Copies those of [`MODEL_META`] that `src` has to `dst`, unless the two
 /// are the same directory, and returns their names. A link in `dst` gives way
 /// to a file, so that the one it leads to stays as it is. The weights that frugl
@@ -438,6 +484,7 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
     if same_file(src, dst) {
         return Ok((Vec::new(), false));
     }
+    check_links(src)?;
     let config = src.join("config.json");
     let text = match std::fs::read(&config) {
         Ok(bytes) => {
@@ -515,6 +562,77 @@ mod tests {
         copy_model_files(&src, &dst).unwrap();
         assert_eq!(std::fs::read_to_string(file(&dst)).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(file(&other)).unwrap(), "old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link of a model is copied if it leads to a file in its folder or in
+    /// the `blobs` of its place in the cache of Hugging Face.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_takes_only_files_of_the_model() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("frugl-own-{}", std::process::id()));
+        let repo = dir.join("models--o--m");
+        let (src, blobs) = (repo.join("snapshots/1a"), repo.join("blobs"));
+        for d in [&src.join("more"), &blobs, &dir.join("else")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let config = "{\"model_type\": \"m\"}";
+        for f in [
+            src.join("more/t.json"),
+            blobs.join("b"),
+            dir.join("else/config.json"),
+        ] {
+            std::fs::write(f, config).unwrap();
+        }
+        // Whoever names the folder can do so through a link.
+        symlink(&src, dir.join("typed")).unwrap();
+        let mut copies = 0;
+        let mut copy = |to: &Path, name: &str| {
+            let link = src.join(name);
+            symlink(to, &link).unwrap();
+            copies += 1;
+            let dst = dir.join(format!("dst{copies}"));
+            std::fs::create_dir(&dst).unwrap();
+            let done = copy_model_files(&dir.join("typed"), &dst);
+            let there = std::fs::read_dir(&dst).unwrap().count();
+            std::fs::remove_file(link).unwrap();
+            (done.map(|(names, _)| names), there)
+        };
+        let whole = (Ok(vec!["tokenizer.json"]), 1);
+        assert_eq!(copy(Path::new("more/t.json"), "tokenizer.json"), whole);
+        assert_eq!(copy(Path::new("../../blobs/b"), "tokenizer.json"), whole);
+        let refused = |(done, there): (Result<_, String>, usize), name: &str, to: &str| {
+            let (link, to) = (dir.join("typed").join(name), dir.join(to));
+            let to = to.canonicalize().unwrap();
+            let e = done.unwrap_err();
+            let want = format!("{} is a link to {}, which", link.display(), to.display());
+            assert!(
+                e.starts_with(&want) && e.contains("copy it into the folder"),
+                "{e}"
+            );
+            assert_eq!(there, 0);
+        };
+        // The same name does not make it a file of the model.
+        let other = "else/config.json";
+        refused(copy(&dir.join(other), "config.json"), "config.json", other);
+        // Nor does a folder in between that is a link.
+        symlink(dir.join("else"), src.join("sub")).unwrap();
+        let through = copy(Path::new("sub/config.json"), "config.json");
+        refused(through, "config.json", other);
+        // A pipe has no end to read to.
+        let pipe = src.join("config.json");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let e = copy(Path::new("more/t.json"), "tokenizer.json")
+            .0
+            .unwrap_err();
+        assert!(e.contains("config.json is not a file. Put"), "{e}");
+        std::fs::remove_file(&pipe).unwrap();
+        std::fs::rename(&blobs, dir.join("away")).unwrap();
+        symlink(dir.join("else"), &blobs).unwrap();
+        let through = copy(Path::new("../../blobs/config.json"), "config.json");
+        refused(through, "config.json", other);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
