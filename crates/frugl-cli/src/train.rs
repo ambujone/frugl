@@ -11,6 +11,8 @@ use crate::plan::{
     sums_in_host,
 };
 use crate::program::{program_dir, warn};
+use crate::right::question;
+use crate::score::same_question;
 use crate::{
     detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg, status,
 };
@@ -19,6 +21,7 @@ use frugl_front::Module;
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_train::{Device, Saves};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -232,6 +235,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         warn(path, src, m);
         if let Some(note) = train.unused_data() {
             interrupt::tell(&format!("note: {note}"));
+        }
+        if let Some(warning) = tested_on_training(path, src, train, &t) {
+            // The run goes on when nobody reads this any more.
+            let _ = frugl_train::tell(&warning);
         }
     }
     // The budget holds for the program that runs: the Metal and CUDA
@@ -2149,6 +2156,63 @@ pub fn on_devices(
         })?;
     }
     Ok(scaled)
+}
+
+/// The questions of the source `s` with their lines, or none if it holds
+/// no questions.
+fn questions_of(s: &frugl_train::Source) -> (&str, Vec<(usize, String)>) {
+    let same = |m: &[frugl_train::Message]| same_question(&question(m));
+    match s {
+        frugl_train::Source::Chats(c) if !c.paired => {
+            let asked = c.conversations.iter().filter_map(|c| {
+                let (_, asked) = frugl_train::last_learned(&c.messages)?;
+                Some((c.line, same(asked)))
+            });
+            (&c.file, asked.collect())
+        }
+        frugl_train::Source::Prompts(p) => {
+            let asked = p.prompts.iter().map(|p| (p.line, same(&p.messages)));
+            (&p.file, asked.collect())
+        }
+        _ => ("", Vec::new()),
+    }
+}
+
+/// The warning for an `eval` clause that asks questions which the model also
+/// trains on, at the place of the clause.
+fn tested_on_training(
+    path: &str,
+    src: &str,
+    train: &frugl_front::Train,
+    t: &frugl_train::Trainer,
+) -> Option<String> {
+    let on = &train.eval.as_ref()?.on;
+    let at = t
+        .sources
+        .iter()
+        .position(|s| s.0 == *on)
+        .filter(|&i| i > 0)?;
+    let (learned_file, learned) = questions_of(&t.sources[0].1);
+    let (asked_file, asked) = questions_of(&t.sources[at].1);
+    let learned: HashSet<String> = learned.into_iter().map(|q| q.1).collect();
+    let both: Vec<usize> = (asked.iter())
+        .filter(|q| learned.contains(&q.1))
+        .map(|q| q.0)
+        .collect();
+    if both.is_empty() {
+        return None;
+    }
+    let place = clause_place(path, src, |k| {
+        matches!(k, frugl_front::ClauseKind::Eval { .. })
+    });
+    Some(format!(
+        "{place}: warning: {} of the {} questions of {asked_file} are also in {learned_file} \
+         (lines {}), so `{on}` will look better than your model is\n  = note: take them out of \
+         {learned_file}, then `{on}` asks only what the model has not seen",
+        both.len(),
+        asked.len(),
+        first_lines(&both)
+    ))
 }
 
 /// `path:line:col` of the first clause of the train block for which `is`

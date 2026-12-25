@@ -1206,6 +1206,17 @@ count optimizer steps, and each batch has its own dropout masks.
 batches of one `SOURCE` after every `N`th step. The batches are spread evenly
 over the source and are the same each time.
 
+A good score should mean a good model. So before the first step `frugl train`
+names the questions of `SOURCE` that are also in the training file:
+
+```
+grpo.frugl:141:3: warning: 3 of the 20 questions of val.jsonl are also in train.jsonl (lines 2, 7, 11), so `val` will look better than your model is
+  = note: take them out of train.jsonl, then `val` asks only what the model has not seen
+```
+
+It compares conversations and the prompts of a `reward`. Capitals and spaces do
+not make a question another one.
+
 **`budget 64 MiB;`** limits the memory of one training step: params,
 optimizer state, activations and gradients. The size is a number, a
 constant or an expression such as `2 * 8`, then a unit: `B`, `KB`, `MB`,

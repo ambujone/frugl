@@ -4839,6 +4839,67 @@ const PING_CHATS: &str = r#"{"messages": [{"role": "user", "content": "ping"}, {
 {"messages": [{"role": "user", "content": "sea"}, {"role": "assistant", "content": "salt"}]}
 "#;
 
+/// `frugl train` names the questions of the `eval` clause that the model also
+/// trains on, before it trains. Only a program with `reward` never gets a
+/// `frugl score`, so there nothing else would tell.
+#[test]
+fn train_warns_of_questions_that_it_also_trains_on() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-both-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, tokenizer) = (path("tiny.frugl"), path("tokenizer.json"));
+    let src = std::fs::read_to_string(&prog).unwrap();
+    let train = |src: &str, val: &str| {
+        std::fs::write(&prog, src).unwrap();
+        std::fs::write(path("val.jsonl"), val).unwrap();
+        let args = ["--tokenizer", &tokenizer, "--steps", "1", "--sample", "0"];
+        let args = [&["train", &prog, "--backend", "interp"][..], &args].concat();
+        let out = frugl(&args);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let chat = |q: &str| {
+        format!(
+            "{{\"messages\": [{{\"role\": \"user\", \"content\": \"{q}\"}}, \
+             {{\"role\": \"assistant\", \"content\": \"pong\"}}]}}\n"
+        )
+    };
+    let line = src
+        .lines()
+        .position(|l| l.trim().starts_with("eval "))
+        .unwrap()
+        + 1;
+    let warning = |of: usize, lines: &str| {
+        let (val, train) = (path("val.jsonl"), path("train.jsonl"));
+        format!(
+            "{prog}:{line}:3: warning: 1 of the {of} questions of {val} are also in {train} \
+             (lines {lines}), so `val` will look better than your model is\n  = note: take them \
+             out of {train}, then `val` asks only what the model has not seen\n"
+        )
+    };
+    // Capitals and spaces do not make it another question.
+    let said = train(&src, &[chat("lake"), chat(" PING ")].concat());
+    assert!(said.contains(&warning(2, "2")), "{said}");
+    let said = train(&src, &chat("lake"));
+    assert!(!said.contains("are also in"), "{said}");
+
+    std::fs::write(
+        path("score.sh"),
+        "while read -r l; do echo '{\"rewards\": [1, 0]}'; done\n",
+    )
+    .unwrap();
+    let grpo = src
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace(
+            "AdamW(lr = 1e-2);",
+            "AdamW(lr = 1e-2); reward \"sh score.sh\"; sample group 2, tokens 6, temperature 1.0;",
+        );
+    std::fs::write(path("train.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    let said = train(&grpo, "{\"prompt\": \"ping\"}\n{\"prompt\": \"lake\"}\n");
+    assert!(said.contains(&warning(2, "1")), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` with `reward` and `sample` draws a group of replies to
 /// each prompt, scores them with the reward command and trains on them
 /// weighted by their advantage. The interpreter and the C step draw and

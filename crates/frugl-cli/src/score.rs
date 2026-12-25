@@ -212,7 +212,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
 
 /// `question` without what does not make it another one: capitals and
 /// how many spaces it has where.
-fn same_question(question: &str) -> String {
+pub fn same_question(question: &str) -> String {
     one_line(&question.to_lowercase())
 }
 
