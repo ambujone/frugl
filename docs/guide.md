@@ -580,6 +580,49 @@ The sizes of the `.wasm` for some programs, with both builds in it:
 They are from clang 18. The size follows the number of layers and params tables,
 not how large they are. A server that compresses files sends about a third.
 
+## A web page that trains on the graphics chip
+
+A GPT with 3.2 million params trains on the graphics chip of whoever opens your
+page, from a file of 322 KB and with nothing to install. The page needs a browser
+with WebGPU. Build a model for it from the program you have:
+
+```
+frugl build examples/shakespeare/shakespeare.frugl --target webgpu -o build/web
+node scripts/webgpu-page.mjs build/web/shakespeare.js > speed.html
+```
+
+Open `speed.html`. It trains the model on the processor and on the graphics chip,
+side by side, and shows the steps per second of both.
+
+`--target webgpu` writes the two files of
+[`--target web`](#a-model-that-learns-in-your-web-page) and all of that section
+holds for them. The model has one more function:
+
+```js
+import { create } from "./shakespeare.js";
+
+const model = await create();
+const loss = await model.trainOnGpu(rows, 100);
+```
+
+- `trainOnGpu(rows, steps)` does what `train` does and gives a promise of the last
+  loss. The page stays usable while it runs. Ask for many steps in one call,
+  since the model moves to the graphics chip and back once per call.
+- Then `predict`, `save` and `load` work as always, and `train` goes on from there on
+  the processor. A model saved by either loads in the other.
+- If the browser has no WebGPU, or its memory is too small, the promise fails and
+  the model is as it was. So a page for everybody reads:
+
+```js
+const loss = await model.trainOnGpu(rows, 100).catch(() => model.train(rows, 100));
+```
+
+The losses of both are close. Over 50 steps of `examples/shakespeare` they were within
+1.1e-6 of those of the C step with the portable GEMM, relative to them, in
+Chromium with the software driver SwiftShader. Two runs gave the same bits. The
+kernels use no extension of WebGPU. If a program needs something that they lack,
+`frugl build` names the line and what to write instead.
+
 ## Will training fit?
 
 Training repeats one step many times: read some text and update the weights.
