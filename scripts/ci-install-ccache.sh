@@ -10,12 +10,17 @@ release=https://github.com/ccache/ccache/releases/download/v$version
 case "$RUNNER_OS" in
   Linux)
     # Ubuntu's ccache is too old to ask the compiler what -march=native means.
-    name=ccache-$version-linux-x86_64-glibc
+    cpu=$(uname -m)
+    case "$cpu" in
+      x86_64) sum=dbc51b98cf6813a9c46b410d1859a010043a20e161f762e483079f87af6f34ba ;;
+      aarch64) sum=c39dee23d2c9f65d1cfff62d44d93511d7f618978b4b436da806b137fe9799b4 ;;
+    esac
+    name=ccache-$version-linux-$cpu-glibc
     bin=$RUNNER_TEMP/ccache
     mkdir -p "$bin"
     cd "$bin"
     curl -fsSLO --retry 3 "$release/$name.tar.xz"
-    echo "dbc51b98cf6813a9c46b410d1859a010043a20e161f762e483079f87af6f34ba  $name.tar.xz" | sha256sum -c
+    echo "$sum  $name.tar.xz" | sha256sum -c
     tar -xJf "$name.tar.xz" --strip-components=1 "$name/ccache"
     ln -sf ccache cc
     ;;

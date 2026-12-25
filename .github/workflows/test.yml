@@ -598,12 +598,23 @@ jobs:
     if: github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    env:
+      CCACHE_DIR: *ccache
+      CCACHE_MAXSIZE: 400M
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenBLAS
         run: scripts/ci-install-openblas.sh
       - name: Allow unshare
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Without what the last push compiled the tests take 15 to 20 minutes, and
+      # the next push to main waits for them.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc2-arm-newest
+          restore-keys: cc2-arm-
+      - *ccache-tool
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
@@ -616,3 +627,9 @@ jobs:
       - run: cargo nextest run --profile ci --workspace --no-fail-fast
         env:
           FRUGL_REQUIRE_TOOLS: 1
+      - *count
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cc.outputs.new > 300 }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc2-arm-${{ github.run_id }}-${{ github.run_attempt }}
