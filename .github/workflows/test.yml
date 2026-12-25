@@ -122,8 +122,7 @@ jobs:
         run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
 
   # The tests with Metal. Free macOS runners are scarce, so other pull requests
-  # do not wait for one. The job at the end does not wait for it either and says
-  # if it was needed.
+  # do not wait for one.
   metal:
     needs: plan
     if: needs.plan.outputs.metal == 'true'
@@ -268,7 +267,8 @@ jobs:
           name: tests-${{ runner.os }}
           path: ${{ runner.temp }}/tests
           compression-level: 0
-          retention-days: 1
+          # A failed test on main can run again a day later.
+          retention-days: ${{ github.event_name == 'push' && 3 || 1 }}
           overwrite: true
       - if: github.event_name == 'push'
         shell: bash
@@ -561,7 +561,7 @@ jobs:
   # so a list of green checks alone does not say that they ran.
   passed:
     name: all tests passed
-    needs: [plan, tested, build, build-windows, test, test-windows, checks, checks-windows]
+    needs: [plan, metal, tested, build, build-windows, test, test-windows, checks, checks-windows]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -572,11 +572,7 @@ jobs:
       - name: Look at the other jobs
         env:
           NEEDS: ${{ toJSON(needs) }}
-          METAL: ${{ needs.plan.outputs.metal }}
-        run: |
-          python3 scripts/ci-plan.py --gate "$GITHUB_EVENT_NAME"
-          # Whoever merges looks for this and for the job metal.
-          echo "::notice title=metal needed::${METAL:-false}"
+        run: python3 scripts/ci-plan.py --gate "$GITHUB_EVENT_NAME"
       # A pull request is tested as merged with main. This says with which main.
       - name: Name the main that was tested
         if: github.event_name == 'pull_request'
