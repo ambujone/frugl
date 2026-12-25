@@ -517,7 +517,7 @@ impl Parser {
         if RESERVED.contains(&id.name.as_str()) {
             return Err(Diagnostic::new(
                 id.span,
-                format!("`{}` is a reserved word", id.name),
+                format!("`{}` is a reserved word, pick another name", id.name),
             ));
         }
         Ok(id)
@@ -707,7 +707,11 @@ impl Parser {
         let params = self.list("(", ")", |p| {
             let name = p.binder()?;
             if !p.eat(":") {
-                let msg = format!("`{0}` needs a type, as in `{0}: f32[B, T, C]`", name.name);
+                let msg = format!(
+                    "`{0}` needs a type, as in `{0}: f32[B, T, C]` for a tensor, `{0}: f32` for \
+                     one value or `{0}: int` for a number known before training, such as a layer",
+                    name.name
+                );
                 return Err(Diagnostic::new(name.span, msg));
             }
             let ty = p.ty()?;
@@ -1794,6 +1798,13 @@ impl Parser {
                 return Ok(e);
             }
             Tok::Punct("[") => return Err(self.no_tuples(span)),
+            Tok::Ident(s) if s == "step" => {
+                return Err(Diagnostic::new(
+                    span,
+                    "`step` is a reserved word and not a value, the number of the step is the \
+                     `t` of `step(p, g, t)` in an optimizer",
+                ));
+            }
             _ => return self.error("an expression"),
         };
         self.bump();

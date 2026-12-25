@@ -2758,3 +2758,14 @@ fn hints_for_lists_ranges_and_dots() {
         "write `x[:, :, 0:2]` for 3 axes or `x[:, :, :, 0:2]` for 4",
     );
 }
+
+#[test]
+fn hints_for_reserved_words_and_types() {
+    hints("step + 1", "`step` is a reserved word and not a value");
+    let src = "fn f(x: f32[2], l) -> f32[2] { return x; }";
+    fails(
+        src,
+        "l)",
+        "`l` needs a type, as in `l: f32[B, T, C]` for a tensor",
+    );
+}
