@@ -6447,21 +6447,25 @@ fn serve_answers_chat_completions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// OpenAI's Python client gets what it asks of `frugl serve`: replies,
-/// streams, JSON of a schema and tool calls. `FRUGL_PYTHON` names a Python
-/// that has the package `openai`, as in CI. Without it the test takes
-/// `python3` and passes with a note if that has none.
-#[test]
-fn openai_client_talks_to_serve() {
+/// Runs `tests/PACKAGE_client.py`, an app with the Python client `package`,
+/// against `frugl serve`, for each of its parts "chat" and "tools".
+/// `FRUGL_PYTHON` names a Python that has the package, as in CI. Without it
+/// the test takes `python3` and passes with a note if that has none.
+fn client_talks_to_serve(package: &str) {
     let named = std::env::var_os("FRUGL_PYTHON");
     let python = named.clone().unwrap_or("python3".into());
-    let has = Command::new(&python).args(["-c", "import openai"]).output();
+    let has = Command::new(&python)
+        .args(["-c", &format!("import {package}")])
+        .output();
     if !has.as_ref().is_ok_and(|out| out.status.success()) {
-        assert!(named.is_none(), "{python:?} has no package openai: {has:?}");
-        eprintln!("skipped: python3 has no package openai");
+        assert!(
+            named.is_none(),
+            "{python:?} has no package {package}: {has:?}"
+        );
+        eprintln!("skipped: python3 has no package {package}");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-openai-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-cli-{package}-{}", std::process::id()));
     tiny_chat_model(&dir);
     let model = dir.join("model");
     // What Qwen3's template writes, by which frugl knows it.
@@ -6490,9 +6494,10 @@ fn openai_client_talks_to_serve() {
             std::fs::write(model.join("tokenizer_config.json"), &qwen3).unwrap();
         }
         let (mut child, port, _log) = server(&[model.to_str().unwrap(), "--context", "2048"]);
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/openai_client.py");
+        let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+        let script = format!("{tests}/{package}_client.py");
         let run = Command::new(&python)
-            .args([script, &port.to_string(), part])
+            .args([&script, &port.to_string(), part])
             .output();
         child.kill().unwrap();
         child.wait().unwrap();
@@ -6501,6 +6506,19 @@ fn openai_client_talks_to_serve() {
         assert!(run.status.success(), "{part}: {err}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// OpenAI's Python client gets what it asks of `frugl serve`: replies,
+/// streams, JSON of a schema and tool calls.
+#[test]
+fn openai_client_talks_to_serve() {
+    client_talks_to_serve("openai");
+}
+
+/// So does Anthropic's.
+#[test]
+fn anthropic_client_talks_to_serve() {
+    client_talks_to_serve("anthropic");
 }
 
 /// Without `--context`, `frugl serve` picks one that fits the model and the
