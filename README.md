@@ -526,6 +526,7 @@ and I will add it to this list.
 - [Language](docs/language.md): how to write a model and its training run
 - [How it works](docs/how-it-works.md): one line followed from source to C
 - [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it
+- [Claude Code on your own model](docs/claude-code.md): or any app with Anthropic's SDK
 - [Check frugl before you bring it in](docs/air-gapped.md): where it comes from,
   what is inside and what it connects to
 - [Sealed runs](docs/sealed.md): let a program improve your model overnight
