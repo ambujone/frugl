@@ -397,9 +397,10 @@ and q4 weights widened a slice at a time to f32. When the model reads a
 prompt or trains it gets them and the other operand in f16, but for the q8
 weights of a training step (`Widen`). `nvcc` builds it with
 `--fmad=false` so the kernels round like the C backend's. The `.cu` files
-of a step compile at the same time, like the parts of a C step. Without
-`nvcc` the library NVRTC compiles the kernels in frugl's own process
-(`crates/frugl-train/src/nvrtc.rs`) and `cc` the host code, which then calls the
+of a step compile at the same time, like the parts of a C step. The library
+NVRTC of the toolkit or of a Python package compiles the kernels in frugl's
+own process (`crates/frugl-train/src/nvrtc.rs`), which takes less time than
+`nvcc`, and `cc` the host code, which then calls the
 NVIDIA driver through `frugl_driver.h`. A kernel is
 named by a hash of its text, so a changed model finds the kernels it has
 in common with earlier ones in the cache

@@ -1,11 +1,13 @@
-//! Compiling the kernels of a CUDA step without the CUDA toolkit: NVIDIA
-//! publishes its compiler NVRTC and cuBLAS as the Python packages that
-//! PyTorch installs too. frugl finds them where pip put them and loads
-//! NVRTC at run time.
+//! Compiling the kernels of a CUDA step with NVIDIA's library NVRTC. The CUDA
+//! toolkit has it beside `nvcc`. Without the toolkit frugl uses the Python
+//! packages of NVRTC and cuBLAS that NVIDIA publishes and PyTorch installs
+//! too. frugl finds them where pip put them and loads NVRTC at run time.
 //!
 //! For `sm_75` the kernels of the tests in `frugl-codegen-cuda`, of tiny, of
 //! `bench/gpt_3m.frugl` and of a LoRA had the same machine code from NVRTC
-//! 13.5 and `nvcc` 13.5. No other version or GPU was compared.
+//! 13.5 and `nvcc` 13.5. From NVRTC 13.0 and `nvcc` 13.0 those of GPT-2 124M
+//! had the same float instructions and other ones for some addresses. No
+//! other version or GPU was compared.
 
 use crate::sys;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -36,6 +38,11 @@ const CUDA13: [&str; 2] = [
     "nvidia/cu13/lib/libcublas.so.13",
 ];
 
+/// How the names of the libraries start that NVRTC and cuBLAS need beside
+/// them.
+const BUILTINS: &str = "libnvrtc-builtins.so.";
+const CUBLAS_LT: &str = "libcublasLt.so.";
+
 type Program = *mut c_void;
 
 impl Nvrtc {
@@ -46,8 +53,26 @@ impl Nvrtc {
         let (lib, cublas) = packages(&package_dirs(), driver, gpu, &load, &|lib| {
             Ok(archs(lib)?.contains(&gpu))
         })?;
+        Nvrtc::new(lib, &cublas, gpu)
+    }
+
+    /// NVRTC and cuBLAS of the CUDA toolkit that has the program `nvcc`, for
+    /// `driver` and `gpu` as in [`Nvrtc::find`]. `None` if it lacks one of
+    /// them or they do not run here, so that `nvcc` has to build the step.
+    pub(crate) fn of_toolkit(nvcc: &Path, driver: c_int, gpu: c_int) -> Option<Nvrtc> {
+        let (lib, cublas) = toolkit(nvcc, driver)?;
+        // Each library finds the one that it needs once that is loaded.
+        for (lib, part) in [(&lib, BUILTINS), (&cublas, CUBLAS_LT)] {
+            load(&beside(lib, part)?).and_then(|()| load(lib)).ok()?;
+        }
+        let compiles = archs(&lib).is_ok_and(|a| a.contains(&gpu));
+        compiles.then(|| Nvrtc::new(lib, &cublas, gpu).ok())?
+    }
+
+    /// Builds steps for `gpu` with the NVRTC `lib` and with `cublas`.
+    fn new(lib: PathBuf, cublas: &Path, gpu: c_int) -> Result<Nvrtc, String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        let mut link = vec![text(&cublas)];
+        let mut link = vec![text(cublas)];
         // Where the step finds cuBLAS when it is loaded. `-Wl` would split a
         // path at its commas.
         for arg in ["-rpath", &text(cublas.parent().unwrap())] {
@@ -265,6 +290,31 @@ fn python_path(python: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// `libnvrtc.so.N` and `libcublas.so.N` of the toolkit that has the program
+/// `nvcc`, for CUDA 12 or a later one that `driver` runs.
+fn toolkit(nvcc: &Path, driver: c_int) -> Option<(PathBuf, PathBuf)> {
+    // A link such as /usr/local/cuda/bin/nvcc can be on the PATH.
+    let nvcc = nvcc.canonicalize().ok()?;
+    let root = nvcc.parent()?.parent()?;
+    let versions = [13, 12].into_iter().filter(|v| driver >= v * 1000);
+    let dirs = versions.flat_map(|v| ["lib64", "lib"].map(|lib| (v, root.join(lib))));
+    dirs.map(|(v, dir)| {
+        (
+            dir.join(format!("libnvrtc.so.{v}")),
+            dir.join(format!("libcublas.so.{v}")),
+        )
+    })
+    .find(|(nvrtc, cublas)| {
+        let parts = [
+            (nvrtc, "libnvrtc-builtins.so."),
+            (cublas, "libcublasLt.so."),
+        ];
+        parts
+            .iter()
+            .all(|(lib, part)| lib.exists() && beside(lib, part).is_some())
+    })
+}
+
 /// The file whose name starts with `name` in the directory of `file`.
 fn beside(file: &Path, name: &str) -> Option<PathBuf> {
     let dir = file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
@@ -433,6 +483,32 @@ mod tests {
             let e = find(dirs, driver, 75).unwrap_err();
             assert!(e.contains("pip install nvidia-cublas-cu12"), "{e}");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A toolkit builds a step with its own NVRTC and cuBLAS, also if the
+    /// `nvcc` on the `PATH` is a link into it. One that lacks a file or that
+    /// is newer than the driver does not.
+    #[test]
+    fn a_toolkit_has_nvrtc_beside_nvcc() {
+        let root = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let [bin, lib] = ["cuda/bin", "cuda/lib64"].map(|d| root.join(d));
+        let files = ["libnvrtc.so.13", "libcublas.so.13"].map(|f| lib.join(f));
+        install(&files);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("nvcc"), "").unwrap();
+        let link = root.join("nvcc");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(bin.join("nvcc"), &link).unwrap();
+        #[cfg(not(unix))]
+        let link = bin.join("nvcc");
+        let real = |p: &PathBuf| p.canonicalize().unwrap();
+        let found = toolkit(&link, 13000).map(|(a, b)| [real(&a), real(&b)]);
+        assert_eq!(found, Some([real(&files[0]), real(&files[1])]));
+        assert_eq!(toolkit(&link, 12080), None);
+        assert_eq!(toolkit(&root.join("none"), 13000), None);
+        std::fs::remove_file(lib.join("libnvrtc-builtins.so.12.9")).unwrap();
+        assert_eq!(toolkit(&link, 13000), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

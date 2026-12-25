@@ -5885,8 +5885,8 @@ frugl looks for the packages in the `python3` next to the `frugl` command, as in
 a virtual environment, then in `~/.frugl-cuda` and then in the `python3` on the
 `PATH`. PyTorch for CUDA installs the same packages, so an environment that has
 it needs no other one. With `nvcc` from the CUDA toolkit on the `PATH` frugl
-uses the toolkit and needs no Python. If something is missing or damaged
-the command stops and says what to install.
+uses the toolkit, whose NVRTC compiles the kernels, and needs no Python. If
+something is missing or damaged the command stops and says what to install.
 
 frugl supports the CUDA toolkit from version 13.0 and NVIDIA GPUs from the Turing
 generation, such as the Tesla T4. A patch for older ones is welcome.
