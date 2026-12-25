@@ -211,6 +211,12 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
     }
     if gpu.is_some() {
         // Its values are words of 32 bits, and both steps keep the same ones.
+        if allow != Default::default() {
+            println!(
+                "`{}` does nothing with --target webgpu, which stores activations and optimizer state in f32",
+                allow.line()
+            );
+        }
         allow = Default::default();
     }
     let step = crate::plan::noting_slow_plan(train.budget, || {
