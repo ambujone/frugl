@@ -8587,7 +8587,13 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "a.csv",
             (good.clone() + "\"open,cat\ngood,dog\n\"next, x\",cat\n").into(),
             "labels",
-            &["line 22: a quoted text ends", "Lines 22 to 24 are read as one row"],
+            &["line 22: a quoted text ends", "Lines 22 to 24 are one row until then"],
+        ),
+        (
+            "a.csv",
+            (good.clone() + "\"open,cat\ngood,dog\na pipe of 5\",x,dog\n").into(),
+            "labels",
+            &["Line 22: there are 3 cells", "This row goes on to line 24, so look for a missing \""],
         ),
         (
             "a.csv",

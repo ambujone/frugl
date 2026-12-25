@@ -435,6 +435,7 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
     });
     let mut lines = records(text, sep);
     let (first, names, quotes) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
+    let first = *first.start();
     let quoted = |line: usize| {
         format!(
             "{} line {line}: a quoted text starts here and never ends. Add the missing \" at its \
@@ -450,8 +451,8 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
     match quotes {
         Quotes::Good => {}
         Quotes::Open => return Err(quoted(first)),
-        Quotes::Inside(_) if book => return Err(no_table(o, "is a text and no table")),
-        Quotes::Inside(_) => return Err(format!("{} line {first}: {INSIDE}", o.data)),
+        Quotes::Inside if book => return Err(no_table(o, "is a text and no table")),
+        Quotes::Inside => return Err(format!("{} line {first}: {INSIDE}", o.data)),
     }
     if names.len() == 1 {
         return Err(no_table(o, "has one column"));
@@ -466,21 +467,24 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
     }
     let mut rows = Vec::new();
     let mut stop = None;
-    for (line, cells, quotes) in lines {
+    for (at, cells, quotes) in lines {
+        let (line, last) = (*at.start(), *at.end());
         match quotes {
             Quotes::Good => {}
             // All lines after it are in this text, so there is no row to skip.
             Quotes::Open => return Err(quoted(line)),
-            // Good rows may be in it, so it is not one row to skip.
-            Quotes::Inside(last) if last > line => {
-                stop = Some(format!(
-                    "{} line {line}: {INSIDE}. Lines {line} to {last} are read as one row until \
-                     then",
-                    o.data
-                ));
-                break;
-            }
-            Quotes::Inside(_) => {
+            Quotes::Inside => {
+                // Good rows may be in it, so it is not one row to skip.
+                if last > line {
+                    stop.get_or_insert_with(|| {
+                        format!(
+                            "{} line {line}: {INSIDE}. Lines {line} to {last} are one row until \
+                             then, so --skip-bad would lose the good ones among them. If the file \
+                             has \\\" for a quote in a text, write each as \"\"",
+                            o.data
+                        )
+                    });
+                }
                 bad.push(Bad {
                     line,
                     what: INSIDE.into(),
@@ -489,16 +493,18 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             }
         }
         if cells.len() != names.len() {
-            bad.push(Bad {
-                line,
-                what: format!(
-                    "there are {} cells and line {first} names {} columns. Put double quotes \
-                     around a text that has {} in it",
-                    cells.len(),
-                    names.len(),
-                    datafile::called(sep)
-                ),
-            });
+            let mut what = format!(
+                "there are {} cells and line {first} names {} columns. Put double quotes around \
+                 a text that has {} in it",
+                cells.len(),
+                names.len(),
+                datafile::called(sep)
+            );
+            // A quote that is missing in its first line takes good rows in.
+            if last > line {
+                what += &format!(". This row goes on to line {last}, so look for a missing \"");
+            }
+            bad.push(Bad { line, what });
             continue;
         }
         match names_again(&names, &cells) {
@@ -518,7 +524,7 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             .collect();
         rows.push((line, cells));
     }
-    if book && bad.len() + usize::from(stop.is_some()) > rows.len() {
+    if book && bad.len() > rows.len() {
         return Err(no_table(o, "is a text and no table"));
     }
     if let Some(e) = stop {
