@@ -22,8 +22,10 @@ const LEAST: i64 = 4;
 ///
 /// The params of the small copy name no tensors of a model file.
 ///
-/// Gives `None` if `src` does not compile.
-pub fn shrink(src: &str, work: u64) -> Option<Module> {
+/// Sizes that are written out in the types stay, so the copy may take more than
+/// `work` operations. Gives `None` if `src` does not compile or `go_on`, which
+/// it asks before each attempt, gives false.
+pub fn shrink(src: &str, work: u64, go_on: impl Fn() -> bool) -> Option<Module> {
     let mut prog = parse(src).ok()?;
     // The names of tensors in a model file may number the layers.
     for item in &mut prog.items {
@@ -47,6 +49,9 @@ pub fn shrink(src: &str, work: u64) -> Option<Module> {
         let now = literal(&prog.items[i])?;
         let fewer = |m: &Module, best: &Module| m.graph.nodes.len() < best.graph.nodes.len();
         for value in 1..now.min(9) {
+            if !go_on() {
+                return None;
+            }
             set(&mut prog, i, value);
             let Some(m) = same(&prog) else {
                 set(&mut prog, i, now);
@@ -81,6 +86,9 @@ pub fn shrink(src: &str, work: u64) -> Option<Module> {
         for value in [far, now / 2, now / 3, now / 5, now * 3 / 4, now - 1] {
             if value < LEAST.min(now) || value >= now {
                 continue;
+            }
+            if !go_on() {
+                return None;
             }
             // Numbers that are equal may have to stay so, such as the length
             // of the text and that of the table of its positions.
@@ -187,7 +195,7 @@ mod tests {
     #[test]
     fn a_small_copy_has_the_same_kinds_of_nodes() {
         let whole = crate::compile(GPT2).unwrap().graph;
-        let small = shrink(GPT2, 1_000_000).unwrap().graph;
+        let small = shrink(GPT2, 1_000_000, || true).unwrap().graph;
         assert!(work(&whole) > 1_000_000_000 && work(&small) <= 1_000_000);
         // Three layers are left: the first, one between and the last.
         let layers = |g: &Graph| g.nodes.iter().filter_map(|n| n.origin.layer).max();
@@ -201,7 +209,7 @@ mod tests {
     fn numbers_of_layers_in_a_model_file_do_not_hold_the_layers() {
         let src = include_str!("../../../examples/nemotron/cascade-3.frugl");
         let whole = crate::compile(src).unwrap().graph;
-        let small = shrink(src, 300_000).unwrap().graph;
+        let small = shrink(src, 300_000, || true).unwrap().graph;
         assert_eq!(kinds(&whole), kinds(&small));
         assert!(small.nodes.len() * 5 < whole.nodes.len());
     }
@@ -209,12 +217,13 @@ mod tests {
     #[test]
     fn a_small_program_keeps_its_sizes() {
         let whole = crate::compile(GPT2).unwrap().graph;
-        let same = shrink(GPT2, u64::MAX).unwrap().graph;
+        let same = shrink(GPT2, u64::MAX, || true).unwrap().graph;
         // Only the layers that repeat are left out.
         let shape = |g: &Graph| g.output("loss").map(|n| g.ty(n).clone());
         assert_eq!(shape(&whole), shape(&same));
         let wte = |g: &Graph| g.params[0].ty.clone();
         assert_eq!(wte(&whole), wte(&same));
-        assert!(shrink("model M {", 1).is_none());
+        assert!(shrink("model M {", 1, || true).is_none());
+        assert!(shrink(GPT2, 1, || false).is_none());
     }
 }

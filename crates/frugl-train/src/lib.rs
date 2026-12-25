@@ -112,7 +112,7 @@ pub use sample::{
 use save::Keeper;
 pub use save::{Keep, Saves, check_save};
 pub use schema::{Choice, Shape};
-pub use selfcheck::{Checked, Wrong, check_program, check_step};
+pub use selfcheck::{Checked, Checking, Wrong, check_program, check_step};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{

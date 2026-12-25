@@ -28,10 +28,20 @@ use frugl_ir::{
 };
 use frugl_plan::{Fit, FitError, fit_like};
 use std::fmt;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The operations that one pass of the small copy may take: a few
 /// milliseconds in the interpreter.
 const WORK: u64 = 300_000;
+
+/// The most that a pass of a copy may take and the most numbers that its
+/// params and inputs may hold. Some programs have sizes that do not shrink.
+const MOST: u64 = 8 * WORK;
+
+/// How long a run that is ready waits for its check.
+const LIMIT: Duration = Duration::from_secs(5);
 
 /// Optimizer steps that are compared. The second reads the state that the
 /// first wrote.
@@ -107,6 +117,70 @@ fn unchecked(e: impl ToString) -> Wrong {
     Wrong::Unchecked(e.to_string())
 }
 
+/// When the run is ready for its first step, which gives a check [`LIMIT`] from
+/// then on. A check of its own has no such run and all the time it needs.
+#[derive(Clone, Default)]
+struct Clock(Option<Arc<OnceLock<Instant>>>);
+
+impl Clock {
+    fn late(&self) -> bool {
+        let ready = self.0.as_ref().and_then(|c| c.get());
+        ready.is_some_and(|t| t.elapsed() >= LIMIT)
+    }
+
+    fn in_time(&self) -> Check<()> {
+        match self.late() {
+            true => Err(unchecked(TOO_LONG)),
+            false => Ok(()),
+        }
+    }
+}
+
+const TOO_LONG: &str = "it would take more than a few seconds";
+
+/// A check that runs next to the preparations of a run.
+pub struct Checking {
+    ready: Arc<OnceLock<Instant>>,
+    done: std::io::Result<Receiver<Check<Checked>>>,
+}
+
+impl Checking {
+    /// Starts [`check_program`] on a thread of its own. An error of the run
+    /// can end the process meanwhile.
+    pub fn start(src: &str, weights: Weights, like: &Fit, native: Option<COptions>) -> Checking {
+        let ready = Arc::new(OnceLock::new());
+        let clock = Clock(Some(ready.clone()));
+        let (src, like) = (src.to_string(), like.clone());
+        let (send, done) = sync_channel(1);
+        // The small copy nests as deep as the program.
+        let thread = std::thread::Builder::new()
+            .name("check".into())
+            .stack_size(frugl_front::STACK);
+        let started = thread.spawn(move || {
+            let _ = send.send(program(&src, weights, &like, native.as_ref(), &clock));
+        });
+        Checking {
+            ready,
+            done: started.map(|_| done),
+        }
+    }
+
+    /// What the check found, once the run is ready for its first step. Waits a
+    /// few seconds at most.
+    pub fn wait(self) -> Result<Checked, Wrong> {
+        let done = self.done.map_err(unchecked)?;
+        let _ = self.ready.set(Instant::now());
+        done.recv_timeout(LIMIT).unwrap_or_else(|e| {
+            Err(unchecked(match e {
+                RecvTimeoutError::Timeout => TOO_LONG,
+                RecvTimeoutError::Disconnected => {
+                    "the check itself failed, which is a bug in frugl"
+                }
+            }))
+        })
+    }
+}
+
 /// Checks the compiler on a small copy of the program `src`, whose step is
 /// planned as `like` with frozen params stored as `weights`. `native` says how
 /// its C compiles, unless it runs in the interpreter.
@@ -116,14 +190,34 @@ pub fn check_program(
     like: &Fit,
     native: Option<&COptions>,
 ) -> Check<Checked> {
-    let m = frugl_front::shrink(src, WORK).ok_or_else(|| unchecked("no small copy"))?;
+    program(src, weights, like, native, &Clock::default())
+}
+
+fn program(
+    src: &str,
+    weights: Weights,
+    like: &Fit,
+    native: Option<&COptions>,
+    clock: &Clock,
+) -> Check<Checked> {
+    let small = frugl_front::shrink(src, WORK, || !clock.late());
+    clock.in_time()?;
+    let m = small.ok_or_else(|| unchecked("it has no small copy"))?;
+    let g = &m.graph;
+    let numbers = (g.params.iter().map(|p| &p.ty)).chain(g.inputs.iter().map(|i| &i.ty));
+    let numbers = numbers.fold(0u64, |n, ty| n.saturating_add(ty.elems() as u64));
+    if frugl_front::work(g).max(numbers) > MOST {
+        return Err(unchecked(
+            "its smallest copy is too large. Write the sizes as numbers in `const` lines, such \
+             as `const C = 768;`, so that frugl can make them smaller",
+        ));
+    }
     let (Some(train), Some(opt)) = (&m.train, &m.step) else {
-        return Err(unchecked("the program does not train"));
+        return Err(unchecked("it does not train"));
     };
     let options = step_options(train);
-    check_step(&m.graph, opt, &options, weights, native, |g| {
-        fit_like(g, like)
-    })
+    let plan = |g: &Graph| fit_like(g, like);
+    step(&m.graph, opt, &options, weights, native, plan, clock)
 }
 
 /// Checks the training step of the forward graph `fwd` with the optimizer
@@ -136,6 +230,18 @@ pub fn check_step(
     weights: Weights,
     native: Option<&COptions>,
     plan: impl Fn(&Graph) -> Result<Fit, FitError>,
+) -> Check<Checked> {
+    step(fwd, opt, options, weights, native, plan, &Clock::default())
+}
+
+fn step(
+    fwd: &Graph,
+    opt: &Step,
+    options: &StepOptions,
+    weights: Weights,
+    native: Option<&COptions>,
+    plan: impl Fn(&Graph) -> Result<Fit, FitError>,
+    clock: &Clock,
 ) -> Check<Checked> {
     let options = StepOptions {
         accumulate: options.accumulate.min(BATCHES),
@@ -151,6 +257,7 @@ pub fn check_step(
         options: &options,
         feeds: feeds(fwd, opt, STEPS, options.accumulate),
         roots: roots(&step),
+        clock,
     };
     let (exact, bits) = std::thread::scope(|s| {
         let exact = s.spawn(|| {
@@ -182,6 +289,7 @@ struct Small<'a> {
     feeds: Vec<Feed>,
     /// The values that each root param starts from.
     roots: Vec<Option<Tensor<f64>>>,
+    clock: &'a Clock,
 }
 
 /// Values near those that each param of `g` starts from, but for no value at
@@ -313,6 +421,25 @@ fn declared(fwd: &Graph, name: &str) -> String {
 }
 
 impl Small<'_> {
+    /// Gives `env` the inputs and scalars of `f`, if there is time for a run.
+    fn bind<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
+        self.clock.in_time()?;
+        for (i, (_, t)) in f.inputs.iter().enumerate() {
+            let data = t.data.iter().map(|&v| F::from_f64(v)).collect();
+            env.inputs[i] = Some(Tensor::new(t.shape.clone(), data));
+        }
+        for (i, s) in g.scalars.iter().enumerate() {
+            env.scalars[i] = Some(F::from_f64(scalar(&s.name, f)?));
+        }
+        Ok(())
+    }
+
+    /// Runs `g` once on `f` and gives its outputs.
+    fn run<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<Vec<Tensor<F>>> {
+        self.bind(g, env, f)?;
+        eval_graph(g, env).map_err(unchecked)
+    }
+
     fn env<F: Float>(&self, g: &Graph) -> Env<F> {
         let mut env = Env::<F>::new(g, 0);
         for (p, t) in env.params.iter_mut().zip(&self.roots) {
@@ -351,7 +478,7 @@ impl Small<'_> {
         at.params.clone_from(&env.params);
         let mut losses = Vec::new();
         for f in feeds {
-            let out = run(probe, &mut at, f)?;
+            let out = self.run(probe, &mut at, f)?;
             losses.push(out[loss(probe)?].data[0]);
         }
         // A param that no update writes still has its value.
@@ -379,7 +506,7 @@ impl Small<'_> {
     /// `fwd`: those that a sum or a difference takes away from each other, and
     /// logits that are all large, of which a softmax takes the largest away.
     fn size(&self, fwd: &Graph, env: &mut Env<f64>) -> Check<f64> {
-        bind(fwd, env, &self.feeds[0])?;
+        self.bind(fwd, env, &self.feeds[0])?;
         let values = eval_nodes(fwd, env).map_err(unchecked)?;
         let mut size = 1.0f64;
         let mut lost = |v: f64| size = size.max(if v.is_finite() { v } else { 0.0 });
@@ -413,7 +540,7 @@ impl Small<'_> {
         let feed = &self.feeds[..1];
         let (grads, value) = self.probed(&probe, &env, feed)?;
         let loss_at = |env: &mut Env<f64>| -> Check<f64> {
-            bind(&fwd, env, &feed[0])?;
+            self.bind(&fwd, env, &feed[0])?;
             let node = fwd.output("loss").ok_or_else(|| unchecked("no loss"))?;
             Ok(eval_nodes(&fwd, env).map_err(unchecked)?[node.index()].data[0])
         };
@@ -547,7 +674,7 @@ impl Small<'_> {
                 }
                 let old = env.clone();
                 for f in feeds {
-                    run(&step, &mut env, f)?;
+                    self.run(&step, &mut env, f)?;
                 }
                 let mut at = Env::<f64>::new(&step, 0);
                 at.params = grads.into_iter().map(Some).collect();
@@ -699,7 +826,7 @@ impl Small<'_> {
             let (g, mut env) = (&fit.graph, self.env::<f32>(&fit.graph));
             let mut expect = Vec::new();
             for f in &self.feeds {
-                let outs = run(g, &mut env, f)?;
+                let outs = self.run(g, &mut env, f)?;
                 let outs = (outs.into_iter().zip(&g.outputs))
                     .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
                     .map(|(t, _)| t.data);
@@ -753,7 +880,7 @@ impl Small<'_> {
         let (mut a, mut b) = (self.env::<f32>(got), self.env::<f32>(expect));
         let names = names(expect);
         for f in &self.feeds {
-            let (x, y) = (run(got, &mut a, f)?, run(expect, &mut b, f)?);
+            let (x, y) = (self.run(got, &mut a, f)?, self.run(expect, &mut b, f)?);
             let of = |g: &Graph, env: &Env<f32>, outs: Vec<Tensor<f32>>| -> Vec<Vec<f32>> {
                 (outs.into_iter().zip(&g.outputs))
                     .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
@@ -778,8 +905,10 @@ impl Small<'_> {
                 // Only the backward pass reads the values in fewer bits.
                 let (mut a, mut b) = (self.env(&fit.graph), self.env(step));
                 let feed = &self.feeds[0];
-                let (x, y): (Vec<Tensor<f32>>, Vec<_>) =
-                    (run(&fit.graph, &mut a, feed)?, run(step, &mut b, feed)?);
+                let (x, y): (Vec<Tensor<f32>>, Vec<_>) = (
+                    self.run(&fit.graph, &mut a, feed)?,
+                    self.run(step, &mut b, feed)?,
+                );
                 self.same("loss", &x[loss(&fit.graph)?].data, &y[loss(step)?].data)?;
                 (wide, whole) = (widened(&fit.graph), widened(step));
                 (&wide, &whole)
@@ -805,8 +934,8 @@ impl Small<'_> {
                     None => env.states[k].clone(),
                 };
             }
-            run(got, &mut env, f)?;
-            run(expect, &mut plain, f)?;
+            self.run(got, &mut env, f)?;
+            self.run(expect, &mut plain, f)?;
             for (p, (a, b)) in (env.params.iter().zip(&plain.params)).enumerate() {
                 if let (Some(a), Some(b)) = (a, b) {
                     self.same(&expect.params[p].name, &a.data, &b.data)?;
@@ -1001,23 +1130,6 @@ fn scalar(name: &str, f: &Feed) -> Check<f64> {
     v.ok_or_else(|| unchecked(format!("no value for the scalar `{name}`")))
 }
 
-fn bind<F: Float>(g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
-    for (i, (_, t)) in f.inputs.iter().enumerate() {
-        let data = t.data.iter().map(|&v| F::from_f64(v)).collect();
-        env.inputs[i] = Some(Tensor::new(t.shape.clone(), data));
-    }
-    for (i, s) in g.scalars.iter().enumerate() {
-        env.scalars[i] = Some(F::from_f64(scalar(&s.name, f)?));
-    }
-    Ok(())
-}
-
-/// Runs `g` once on `f` and gives its outputs.
-fn run<F: Float>(g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<Vec<Tensor<F>>> {
-    bind(g, env, f)?;
-    eval_graph(g, env).map_err(unchecked)
-}
-
 /// What the compiled step of `g` reads for `f`.
 fn native_feed(g: &Graph, f: &Feed) -> (Vec<Values>, Vec<f32>) {
     let one = |(t, i): (&(String, Tensor<f64>), &frugl_ir::InputInfo)| match i.ty.dtype {
@@ -1041,6 +1153,36 @@ mod tests {
         for dtype in [DType::F32, DType::BF16, DType::F16, DType::Q8, DType::Q4] {
             assert_eq!(nearest("w", dtype), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_run_does_not_wait_for_a_check_that_hangs_or_panics() {
+        let ready = || Arc::new(OnceLock::new());
+        let (send, done) = sync_channel(1);
+        let hangs = Checking {
+            ready: ready(),
+            done: Ok(done),
+        };
+        assert_eq!(hangs.wait().unwrap_err(), unchecked(TOO_LONG));
+        // Its thread stops too, wherever it is.
+        let past = Instant::now().checked_sub(LIMIT).unwrap();
+        let clock = Clock(Some(Arc::new(past.into())));
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let like = frugl_plan::fit(&Graph::default(), None, Default::default()).unwrap();
+        let late = program(src, Weights::F32, &like, None, &clock);
+        assert_eq!(late.unwrap_err(), unchecked(TOO_LONG));
+        let (panics, done) = sync_channel(1);
+        drop(panics);
+        let panics = Checking {
+            ready: ready(),
+            done: Ok(done),
+        };
+        let e = panics.wait().unwrap_err();
+        assert!(
+            matches!(&e, Wrong::Unchecked(e) if e.contains("bug in frugl")),
+            "{e}"
+        );
+        drop(send);
     }
 
     #[test]

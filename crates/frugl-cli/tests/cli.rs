@@ -105,6 +105,36 @@ fn a_loss_that_breaks_names_its_line() {
     assert!(err.contains("leave out --save"), "{err}");
 }
 
+/// The check of the compiler goes as deep into a program as the compiler. A
+/// file of weights that is missing ends the run without it.
+#[test]
+fn a_nested_program_trains() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-nested-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for data in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(data), dir.join(data)).unwrap();
+    }
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    let nested = format!("const V = {}30{};", "(".repeat(20_000), ")".repeat(20_000));
+    let path = dir.join("nested.frugl");
+    std::fs::write(&path, src.replace("const V = 30;", &nested)).unwrap();
+    let path = path.to_str().unwrap();
+    let run = ["train", path, "--backend", "interp", "--steps", "1"];
+    let out = frugl(&[&run[..], &["--sample", "0"]].concat());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("checked on a small copy"),
+        "{text} {:?}",
+        out.stderr
+    );
+    let out = frugl(&[&run[..], &["--load", "none.ckpt"]].concat());
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("checked on a small copy"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A program with long and nested expressions, as a script may write it,
 /// checks like any other.
 #[test]

@@ -1275,7 +1275,7 @@ fn every_example_has_a_plan_that_verifies() {
 fn a_small_copy_is_planned_like_the_program() {
     let src = include_str!("../../../examples/tinystories/stories.frugl");
     let whole = example_step(src);
-    let small = frugl_front::shrink(src, 300_000).unwrap();
+    let small = frugl_front::shrink(src, 300_000, || true).unwrap();
     let small = frugl_autodiff::build_template_step(
         &small.graph,
         "loss",

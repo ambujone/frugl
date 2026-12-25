@@ -303,6 +303,38 @@ fn the_sign_of_a_tiny_gradient_raises_no_alarm() {
     }
 }
 
+/// Sizes that no `const` line names stay in the small copy. The check of such
+/// a program would take long and much memory, so there is none.
+#[test]
+fn a_program_that_stays_large_is_not_checked() {
+    let gpt2 = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+    let wte = "param wte:    f32[Vp, C]";
+    assert!(gpt2.contains(wte), "{gpt2}");
+    // Sizes as sums, and the sizes of one param in its type.
+    let literal = |line: &str| {
+        let value = |c: &str| line.contains(&format!("const {c}"));
+        value("C ") || value("Vp") || value("T ")
+    };
+    let sums = gpt2.lines().map(|l| match literal(l) {
+        true => l.replace(";", " + 0;"),
+        false => l.to_string(),
+    });
+    let sums = sums.collect::<Vec<_>>().join("\n");
+    let like = {
+        let m = frugl_front::compile(TINY).unwrap();
+        fit(&m.graph, None, Allow::default()).unwrap()
+    };
+    for src in [&sums, &gpt2.replace(wte, "param wte: f32[50304, 768]")] {
+        assert_ne!(src, gpt2);
+        frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+        let start = std::time::Instant::now();
+        let e = check_program(src, Weights::F32, &like, None).unwrap_err();
+        assert!(matches!(e, Wrong::Unchecked(_)), "{e:?}");
+        assert!(e.to_string().contains("in `const` lines"), "{e}");
+        assert!(start.elapsed().as_secs() < 60);
+    }
+}
+
 /// The check of `src` with a plan that has no budget.
 fn check_alone(src: &str) -> Result<Checked, Wrong> {
     let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
@@ -315,7 +347,7 @@ fn check_alone(src: &str) -> Result<Checked, Wrong> {
 
 /// The check of tiny with the plan that `plan` makes.
 fn tiny(plan: impl Fn(&Graph) -> Result<Fit, FitError>) -> Result<Checked, Wrong> {
-    let m = frugl_front::shrink(TINY, 100_000).unwrap();
+    let m = frugl_front::shrink(TINY, 100_000, || true).unwrap();
     let options = frugl_train::step_options(m.train.as_ref().unwrap());
     let (c, opt) = (COptions::default(), m.step.as_ref().unwrap());
     let c = have_cc().then_some(&c);
