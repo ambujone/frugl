@@ -680,6 +680,7 @@ fn show(save: &Path, found: &Found) -> bool {
                 }
                 (Some(_), None) => format!("{}, time left not known yet", s.progress()),
                 (Some(n), _) if s.step >= n => format!("{}, saving", s.progress()),
+                (Some(_), Some(t)) if t - age < 1.0 => format!("{}, finishing", s.progress()),
                 (Some(_), Some(t)) => {
                     format!("{}, about {} left", s.progress(), in_words(t - age))
                 }

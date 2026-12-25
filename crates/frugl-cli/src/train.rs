@@ -1566,7 +1566,10 @@ fn train_with(
                     true => format!("all {all} params"),
                     false => format!("the {n} of {all} params that trained"),
                 };
-                say!("saved {what} to {path}. No run can resume from this file");
+                say!(
+                    "saved {what} to {path}. The model is ready to use, but no run can resume \
+                     from this file"
+                );
             }
         }
     }

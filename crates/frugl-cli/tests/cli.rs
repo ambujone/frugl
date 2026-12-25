@@ -3393,7 +3393,8 @@ fn lora_params_start_from_their_init_and_plan_less() {
         .find_map(|l| l.strip_prefix("saved the 2 of "));
     assert!(
         n.is_some_and(|n| n.ends_with(&format!(
-            " params that trained to {small}. No run can resume from this file"
+            " params that trained to {small}. The model is ready to use, but no run can resume \
+             from this file"
         ))),
         "{stdout}"
     );
