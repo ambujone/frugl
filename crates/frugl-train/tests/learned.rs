@@ -286,6 +286,13 @@ fn check_adapter(src: &str) {
     ] {
         assert!(config.contains(line), "{config}");
     }
+    // The file has no scale, so a program with another one asks its config.
+    t.open_from(&file).unwrap();
+    let other = src.replace("ALPHA = 6.0", "ALPHA = 3.0");
+    assert!(other != src, "{src}");
+    let t = trainer(&dir, &other, Weights::Q4);
+    let e = t.load_from(&file).unwrap_err();
+    assert!(e.contains("`const RANK = 2;  const ALPHA = 6.0;`"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
