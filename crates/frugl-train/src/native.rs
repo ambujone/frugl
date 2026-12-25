@@ -68,10 +68,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cards;
+mod time;
 
 pub(crate) use cards::Split;
 pub use cards::layers_on;
 use cards::{Second, Wire};
+pub use time::{RunTime, RunWork};
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]

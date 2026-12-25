@@ -93,9 +93,9 @@ pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RunPlan, Sampler, Widths,
-    check_cuda, check_metal, compilers, cuda_compiler, cuda_memory, default_cache, exchange_bytes,
-    layers_on, metal_max_buffer,
+    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RunPlan, RunTime, RunWork,
+    Sampler, Widths, check_cuda, check_metal, compilers, cuda_compiler, cuda_memory, default_cache,
+    exchange_bytes, layers_on, metal_max_buffer,
 };
 pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
@@ -1324,13 +1324,18 @@ impl Trainer {
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let fit = self.plan_for(&self.step, budget, target)?;
-        self.fitted = Some(target);
-        self.waiting = waiting(&fit);
+        self.run_as(&fit);
+        Ok(fit)
+    }
+
+    /// Makes both backends run the step as `fit` plans it.
+    pub fn run_as(&mut self, fit: &frugl_plan::Fit) {
+        self.fitted = Some(fit.target);
+        self.waiting = waiting(fit);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
             self.stored.extend(q.states.iter().cloned());
         }
-        Ok(fit)
     }
 
     /// The plan that [`Trainer::fit_for`] makes for `step`, the training step
