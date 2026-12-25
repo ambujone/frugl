@@ -2812,7 +2812,7 @@ are a fall, and an evaluation of 160 replies follows ten times finer.
 most 16 replies it finds all 15 broken rewards of
 [its test](../crates/frugl-train/tests/rewards.py), which are written after
 tutorials and bug reports: 13 get a warning and 2, which pay for no reply, a
-note. None of the 29 good ones there gets a warning. No warning does not prove
+note. None of the 30 good ones there gets a warning. No warning does not prove
 that a reward is right. Try it on a reward that looks for the answer anywhere in
 the reply, with the model from above:
 
