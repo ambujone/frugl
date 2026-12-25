@@ -31,6 +31,9 @@ use small::{
     steps_give_the_forward_logits, top, with_lora,
 };
 
+#[path = "common/two.rs"]
+mod two;
+
 const CONFIG: &str = include_str!("dory2_config.json");
 const GOLDEN: &str = include_str!("dory2_golden.json");
 
@@ -305,4 +308,35 @@ fn lora_gradients_match_the_reference() {
         grads(&m, &t, &run.env.states),
         1e-3,
     );
+}
+
+/// LoRA with 1 and 2 loops trains with a copy on each of two devices as on
+/// one. The loops read the same params, so no cut gives each device its own
+/// and a split says what to do.
+#[test]
+fn loops_train_on_two_devices_as_on_one() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let dir = dir("dory2-two");
+    let tokens: Vec<u32> = (0..640).map(|i| i * i % 61).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
+    }
+    for (loops, refused) in [
+        (1, "needs a `for l in 0..L` loop with two layers or more"),
+        (2, "Make the batch or the context smaller"),
+    ] {
+        let lora = Lora::new(2, Lora::targets("all").unwrap());
+        let mut m = program(loops, Some(lora));
+        m.train.as_mut().unwrap().accumulate = 2;
+        let params = with_lora(&m, model(&m, &dir).1);
+        two::two_devices_train_as_one(
+            &format!("{loops} loops"),
+            &|| Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap(),
+            &|_| params.clone().into(),
+            Some(refused),
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
