@@ -1896,8 +1896,9 @@ fn two_gpus_train_or_the_run_says_why_not() {
     // Whether the run worked and all that it printed.
     let run = |args: &[&str], cache: &Path, fake: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", "--steps", "4", "--backend", "cuda"])
+            .arg("train")
             .args(args)
+            .args(["--steps", "4", "--backend", "cuda"])
             .envs(vars.clone())
             .env("XDG_CACHE_HOME", cache)
             .env(fake, "1")
@@ -2081,7 +2082,10 @@ fn two_gpus_choose_between_host_memory_and_a_split() {
     let train = [&two[..], &["--steps", "4"]].concat();
     let (ran, text) = said("train", &[&train[..], &["--sample", "0"]].concat());
     assert!(ran && text.contains(copies), "{text}");
-    assert!(text.contains(" 0 calls on the wrong GPU, "), "{text}");
+    assert!(
+        text.contains(" 0 calls on the wrong GPU, 0 races in "),
+        "{text}"
+    );
     // A copy can write text and a split cannot.
     let (ran, text) = said("train", &[&train[..], &["--sample", "9"]].concat());
     assert!(ran && text.contains("a copy of it with weights"), "{text}");
