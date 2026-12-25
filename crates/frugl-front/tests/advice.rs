@@ -865,3 +865,21 @@ fn a_clause_that_is_missing_is_shown() {
         "unknown model `N`, the program has `M`",
     );
 }
+
+#[test]
+fn a_name_with_other_capitals_is_the_nearest() {
+    for (from, to) in [("m.wte", "m.WTE"), ("[idx]", "[IDX]")] {
+        let src = body("m: GPT, idx: i32[4]", "m.wte[idx]").replace(from, to);
+        let msg = &compile(&src).unwrap_err()[0].message;
+        let right = from.trim_matches(['m', '.', '[', ']']);
+        assert!(
+            msg.ends_with(&format!(", did you mean `{right}`?")),
+            "{msg}"
+        );
+    }
+    says(
+        "const L = 4;\nfn f(x: f32[L]) -> f32[l] {\n  return x;\n}\n",
+        (2, 24),
+        "unknown name `l`, did you mean `L`?",
+    );
+}

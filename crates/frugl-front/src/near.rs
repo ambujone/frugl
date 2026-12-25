@@ -1,9 +1,13 @@
 //! Hints for words that are close to a known one.
 
-/// The word of `known` that `word` was probably meant to be.
+/// The word of `known` that `word` was probably meant to be. One that
+/// differs only in its capitals is the nearest.
 pub(crate) fn nearest<'a>(word: &str, known: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     (known.into_iter())
-        .map(|k| (edit_distance(word, k), k))
+        .map(|k| match k.eq_ignore_ascii_case(word) {
+            true => (0, k),
+            false => (edit_distance(word, k), k),
+        })
         .filter(|(d, _)| *d <= (word.len() / 2).min(2))
         .min()
         .map(|(_, k)| k)
