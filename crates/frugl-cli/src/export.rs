@@ -370,7 +370,10 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
             std::fs::remove_file(&to).map_err(|e| file_error(&to, &e))?;
         }
         if let ("config.json", Some(text)) = (f, &text) {
-            std::fs::write(&to, text).map_err(|e| file_error(&to, &e))?;
+            // A new file, since this one may be a second name of the model's.
+            frugl_train::write_file(&to, |f| {
+                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(&to, &e))
+            })?;
         } else if from.is_file() {
             // A copy of a file to a second name of itself would empty it.
             if !same_file(&from, &to) {
@@ -385,6 +388,24 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `config.json` in the folder of the export is a hard link to that of the
+    /// multimodal model. The export writes the text model's in its place.
+    #[test]
+    fn the_config_of_the_model_stays_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("frugl-export-link-{}", std::process::id()));
+        let (src, dst) = (dir.join("src"), dir.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let config = include_str!("../../frugl-train/tests/qwen3_5_images_config.json");
+        let (from, to) = (src.join("config.json"), dst.join("config.json"));
+        std::fs::write(&from, config).unwrap();
+        std::fs::hard_link(&from, &to).unwrap();
+        assert_eq!(copy_model_files(&src, &dst), Ok((Vec::new(), true)));
+        assert!(std::fs::read_to_string(&from).unwrap() == config);
+        assert!(std::fs::read_to_string(&to).unwrap() != config);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_model_keeps_its_chat_template() {
