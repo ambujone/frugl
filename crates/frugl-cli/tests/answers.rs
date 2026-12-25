@@ -493,7 +493,7 @@ fn score_of_running_text_is_a_loss() {
     let text = stdout(score(&prog, &ck, &["--test", &other]));
     assert!(text.contains("train for fewer steps"), "{text}");
     assert!(!text.contains("twice the steps"), "{text}");
-    let err = stderr(score(&prog, &ck, &["-o", "x.jsonl"]));
+    let err = stderr(score(&prog, &ck, &["-o", &d.path("x.jsonl")]));
     assert!(err.contains("is running text"), "{err}");
     let alone = d.tiny("alone.frugl", r#"train = tokens("rhymes.txt", B, T)"#);
     let err = stderr(score(&alone, &ck, &[]));
