@@ -3800,16 +3800,17 @@ fn compile_in(
                 let p = Pieces::write(dir, cache, files, &version).map_err(|e| io(dir, e))?;
                 objects.push("kernels.c".into());
                 let split = |args: &str| args.split(' ').map(String::from).collect();
-                compiles.extend(p.new_names().map(|n| match halves {
-                    Halves::Nvcc => Compile::Run(split(&frugl_codegen_cuda::halves(n)[0])),
-                    Halves::Nvrtc(nvrtc) => Compile::Kernels(nvrtc, n.to_string()),
-                }));
                 let hosts = sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
+                // The code that starts the kernels of the step takes the longest.
                 compiles.extend(hosts.map(|n| {
                     Compile::Run(split(&match halves {
                         Halves::Nvcc => frugl_codegen_cuda::halves(n)[1].clone(),
                         Halves::Nvrtc(_) => frugl_codegen_cuda::host_half(n),
                     }))
+                }));
+                compiles.extend(p.new_names().map(|n| match halves {
+                    Halves::Nvcc => Compile::Run(split(&frugl_codegen_cuda::halves(n)[0])),
+                    Halves::Nvrtc(nvrtc) => Compile::Kernels(nvrtc, n.to_string()),
                 }));
                 pieces = Some((p, cache));
             } else {
@@ -3919,7 +3920,7 @@ fn split_bytes(device: Device, linux: bool) -> usize {
 /// How many `cc` or `nvcc` compile the parts of a step at once:
 /// `$FRUGL_JOBS` if it is a positive number, or one per performance core,
 /// at most [`MAX_JOBS`].
-fn jobs() -> usize {
+pub(crate) fn jobs() -> usize {
     let given = std::env::var("FRUGL_JOBS")
         .ok()
         .and_then(|s| s.parse().ok());

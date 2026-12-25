@@ -16,7 +16,7 @@
 //! compiler, which only the driver of the GPU looks into. [`find`] and
 //! [`keep`] do not care what compiled them.
 
-use crate::native::{Fnv, prune};
+use crate::native::{Fnv, jobs, prune};
 use crate::sys;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,8 +25,12 @@ use std::path::{Path, PathBuf};
 /// ones used least recently.
 const KEEP: usize = 64;
 
-/// The bytes of C in a large batch.
+/// The most bytes of C in a batch, about.
 const BATCH_BYTES: usize = 128 << 10;
+
+/// The bytes of C in a batch if cores would idle without it. A smaller one
+/// takes as long as the headers that each batch reads.
+const SMALL_BATCH_BYTES: usize = 32 << 10;
 
 /// Stands for the kernels of `frugl_cuda.h` in the names of a batch.
 const HEADER: &str = "frugl_cuda.h";
@@ -79,7 +83,7 @@ impl Pieces {
             std::fs::write(dir.join(format!("kept{i}.fatbin")), code)?;
         }
         let mut new = Vec::new();
-        for (i, batch) in batches(&kernels).into_iter().enumerate() {
+        for (i, batch) in batches(&kernels, jobs()).into_iter().enumerate() {
             let text = frugl_codegen_cuda::kernels_file(batch.iter().map(|k| k.1));
             std::fs::write(dir.join(format!("new{i}.cu")), text)?;
             new.push((
@@ -111,11 +115,13 @@ impl Pieces {
     }
 }
 
-/// Splits `kernels`, each a name and a text, into as few batches of about
-/// equal size as [`BATCH_BYTES`] allows.
-fn batches<'a>(kernels: &[(&'a str, &'a str)]) -> Vec<Vec<(&'a str, &'a str)>> {
+/// Splits `kernels`, each a name and a text, into batches of about equal
+/// size for `jobs` compilers at once: one for each if that leaves
+/// [`SMALL_BATCH_BYTES`] and more if [`BATCH_BYTES`] asks for it.
+fn batches<'a>(kernels: &[(&'a str, &'a str)], jobs: usize) -> Vec<Vec<(&'a str, &'a str)>> {
     let bytes: usize = kernels.iter().map(|k| k.1.len()).sum();
-    let mut out = vec![Vec::new(); bytes.div_ceil(BATCH_BYTES).max(1)];
+    let small = bytes.div_ceil(SMALL_BATCH_BYTES).min(jobs);
+    let mut out = vec![Vec::new(); bytes.div_ceil(BATCH_BYTES).max(small).max(1)];
     let mut before = 0;
     for &k in kernels {
         // An empty text can come after all others.
@@ -302,12 +308,17 @@ mod tests {
 
     #[test]
     fn batches_hold_every_kernel_once_in_equal_parts() {
-        assert!(batches(&[]).is_empty());
-        assert_eq!(batches(&[(HEADER, "")]), [[(HEADER, "")]]);
+        assert!(batches(&[], 4).is_empty());
+        assert_eq!(batches(&[(HEADER, "")], 4), [[(HEADER, "")]]);
         let text = "x".repeat(BATCH_BYTES / 4 + 1);
         let kernels = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|n| (n, text.as_str()));
-        let split = batches(&kernels);
+        let split = batches(&kernels, 1);
         assert_eq!(split.concat(), kernels);
         assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 2]);
+        // Every core has work if the batches are not too small for that.
+        assert_eq!(batches(&kernels, 4).len(), 4);
+        assert_eq!(batches(&kernels[..2], 4).len(), 2);
+        let small = kernels.map(|k| (k.0, &k.1[..SMALL_BATCH_BYTES / 2]));
+        assert_eq!(batches(&small[..2], 4).len(), 1);
     }
 }
