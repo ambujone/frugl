@@ -223,6 +223,27 @@ fn an_adapter_of_some_layers_runs_as_in_peft() {
     matches(&Case::new("qwen3", "qwen3"));
 }
 
+/// What a run learns from an adapter names the same base model, also when the
+/// run started from an adapter that frugl saved.
+#[test]
+fn an_adapter_that_frugl_saved_keeps_its_base_model() {
+    let case = Case::new("again", "qwen3");
+    let t = case.trainer(|s| s);
+    let mut from = case.adapter().join("adapter_model.safetensors");
+    for round in ["first", "second"] {
+        let dir = case.dir.join(round);
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("adapter_model.safetensors");
+        let mut params = t.open_from(&from).unwrap();
+        let learned = t.learned(&to, Some(&mut params)).unwrap();
+        t.write_learned(&params.read().unwrap(), &learned, &to, 0)
+            .unwrap();
+        let saved = Adapter::find(&dir).unwrap().unwrap();
+        assert_eq!(saved.base, "owner/tiny", "{round}");
+        from = to;
+    }
+}
+
 /// Some tools call the head `model.unembed_tokens` and write a config with just
 /// the rank, the alpha and the base model.
 #[test]
