@@ -341,6 +341,20 @@ fn an_adapter_needs_its_program_and_model() {
     let e = case.open(&t).unwrap_err();
     assert!(e.contains("`const RANK = 4;  const ALPHA = 12.0;`"), "{e}");
 
+    // One that a run put aside has its own config next to that of the new one.
+    let aside = |name: &str| case.adapter().join(name);
+    for (from, to) in [
+        ("adapter_model.safetensors", "adapter_model-2.safetensors"),
+        ("adapter_config.json", "adapter_config-2.json"),
+    ] {
+        std::fs::copy(aside(from), aside(to)).unwrap();
+    }
+    case.config(|c| c.replace("\"lora_alpha\": 6", "\"lora_alpha\": 7"));
+    let t = case.trainer(|s| s.replace("ALPHA = 14.0", "ALPHA = 12.0"));
+    t.load_from(&aside("adapter_model-2.safetensors")).unwrap();
+    assert!(case.open(&t).is_err());
+    case.config(|c| c);
+
     // A part of the adapter is missing.
     let t = case.trainer(|s| s);
     let mut tensors = case.tensors.clone();
