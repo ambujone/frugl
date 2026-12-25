@@ -15,6 +15,7 @@ use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
 };
 use frugl_front::{Eval, Grpo};
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 /// How long the reward command may take to score one group.
@@ -68,7 +69,7 @@ impl Trainer {
                 .collect();
             let (found, probed) = probe(&g.reward, &self.dir, prompts, &picks, b);
             for w in found {
-                eprintln!("warning: {w}");
+                tell(&format!("warning: {w}"));
             }
             watch = probed;
         }
@@ -170,7 +171,7 @@ impl Trainer {
                 None => String::new(),
             };
             if let Some(w) = watch.group(prompts, q, group, &rewards, text) {
-                eprintln!("warning: {w}");
+                tell(&format!("warning: {w}"));
             }
             sum += rewards.iter().sum::<f64>();
             length += group.iter().map(reply_len).sum::<usize>();
@@ -277,6 +278,12 @@ impl Trainer {
         }
         Ok(sum / replies.len() as f64)
     }
+}
+
+/// Writes `line` to stderr. The run goes on without it when nobody reads that
+/// any more, as after its terminal has closed.
+fn tell(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// The seed of draw `i` of step `k` of a run with `seed`.

@@ -5262,6 +5262,44 @@ fn a_reward_that_fails_keeps_the_steps_before() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The check of the reward tells what it does on stderr. A run goes on when
+/// nobody reads that any more, as after its terminal has closed.
+#[cfg(unix)]
+#[test]
+fn a_warning_about_a_reward_never_ends_the_run() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-reward-told-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::write(path(file), "{\"prompt\": \"ping\"}\n").unwrap();
+    }
+    // The first command, which is the one that checks, fails.
+    let score = "[ -e checked ] || { touch checked; echo oops >&2; exit 3; }\n\
+                 while read -r l; do echo '{\"rewards\": [1, 0]}'; done\n";
+    std::fs::write(path("score.sh"), score).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  \
+                   sample    group 2, tokens 6, temperature 1.0;";
+    let src = (std::fs::read_to_string(path("export.frugl")).unwrap())
+        .replace(r#"Llama from "model.safetensors""#, "Llama")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-5);", clauses);
+    let (prog, tokenizer) = (path("told.frugl"), path("tokenizer.json"));
+    std::fs::write(&prog, src).unwrap();
+    let a = path("a.ck");
+    let args = ["train", &prog, "--tokenizer", &tokenizer, "--steps", "1"];
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(args)
+        .args(["--save", &a])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(run.stderr.take());
+    assert_eq!(run.wait().unwrap().code(), Some(0));
+    assert!(std::path::Path::new(&a).is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The `frugl sample MODEL --prompts FILE` that a tied run offers runs on
 /// that run's own model and prompts, and draws a group of replies to each
 /// prompt for the reward command to score by hand.
