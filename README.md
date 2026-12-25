@@ -125,6 +125,10 @@ texts such as invoices and `answers` learns questions with answers, chats or a v
 have a folder of sorted texts, such as mail, give `frugl new` the folder. It prints the
 line that makes the file.
 
+**Do you come from Unsloth, TRL or PyTorch?** Bring [your chats and LoRA
+settings](docs/guide.md#fine-tuning-on-conversations) or [a model of your
+own](docs/guide.md#a-model-of-your-own-from-pytorch).
+
 ### Stop paying for each call
 
 **About $9,000 for a million receipts with Claude Opus and no bill for a call with your
