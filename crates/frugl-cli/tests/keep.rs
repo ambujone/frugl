@@ -687,7 +687,6 @@ fn a_wait_for_room_can_end() {
     assert!(err.any(|l| l.unwrap().contains("only in memory now")));
     send(&child, SIGINT);
     assert!(err.any(|l| l.unwrap().contains("Ctrl-C again quits")));
-    std::thread::sleep(Duration::from_millis(1500));
     send(&child, SIGTERM);
     assert_eq!(end(child).signal(), Some(SIGTERM));
     // Nobody reads the errors, from before the end or from the wait on.
