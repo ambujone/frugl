@@ -5412,6 +5412,13 @@ fn an_adapter_folder_runs_on_its_model() {
     assert!(ok && out == "pong\n", "{out}{err}");
 
     // What does not fit says so.
+    std::fs::copy(
+        dir.join("model/model.safetensors"),
+        dir.join("large/model.safetensors"),
+    )
+    .unwrap();
+    let (ok, _, err) = chat(&path("large"), &[]);
+    assert!(!ok && err.contains("To run the adapter move it"), "{err}");
     let (_, _, err) = chat(&none, &["--load", &saved]);
     assert!(err.contains("Leave out --load"), "{err}");
     let away = config.replace(&base, r#""/root/of/another/computer""#);
