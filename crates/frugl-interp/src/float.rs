@@ -1,4 +1,4 @@
-use frugl_ir::{DType, bf16_bits, f16_round};
+use frugl_ir::{DType, bf16_bits};
 use std::fmt::{Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -181,27 +181,30 @@ pub fn to_bf16(x: f32) -> u16 {
 /// The bits of `x` rounded to f16, to nearest even. Values beyond the f16
 /// range become infinity and a NaN stays a NaN, made quiet.
 pub fn to_f16(x: f32) -> u16 {
-    let r = f16_round(x);
-    let sign = (r.is_sign_negative() as u16) << 15;
-    let a = r.abs();
-    if a.is_nan() {
-        return sign | 0x7E00;
-    }
-    if a.is_infinite() {
-        return sign | 0x7C00;
-    }
-    // Below 2^-14 an f16 is a whole number of 2^-24, which `r` holds.
-    if a < 2f32.powi(-14) {
-        return sign | (a * 2f32.powi(24)) as u16;
-    }
-    let b = a.to_bits();
-    let exp = (b >> 23) as u16 + 15 - 127;
-    sign | (exp << 10) | ((b >> 13) & 0x3FF) as u16
+    let bits = x.to_bits();
+    let sign = (bits >> 16) as u16 & 0x8000;
+    let a = bits & 0x7FFF_FFFF;
+    let half = match f32::from_bits(a) {
+        v if v.is_nan() => 0x7E00,
+        // The middle of 65504, the largest f16, and 65536 rounds up.
+        v if v >= 65520.0 => 0x7C00,
+        // Below 2^-14 an f16 is a whole number of 2^-24, which is also the
+        // spacing of f32 from 0.5 to 1.
+        v if v < f32::from_bits(0x3880_0000) => (v + 0.5).to_bits() - 0.5f32.to_bits(),
+        // The exponent counts from -15 in place of -127. Rounding up the
+        // largest fraction carries into it.
+        _ => {
+            let b = a - ((127 - 15) << 23);
+            (b + 0xFFF + ((b >> 13) & 1)) >> 13
+        }
+    };
+    sign | half as u16
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frugl_ir::f16_round;
 
     /// The f32 tanh against the f64 one: at most 1.4 ulp away, odd,
     /// monotonic and exact at the ends.
@@ -353,5 +356,20 @@ mod tests {
             assert_eq!(to_f16(x), bits, "{x}");
         }
         assert_eq!(to_f16(f32::NAN) & 0x7E00, 0x7E00);
+        // Against the rounding of `round_to`, which scales and rounds.
+        for bits in (0..u32::MAX).step_by(9973) {
+            let x = f32::from_bits(bits);
+            let r = f16_round(x);
+            let h = to_f16(x);
+            let (e, m) = (i32::from(h >> 10 & 31), f32::from(h & 0x3FF));
+            let v = match e {
+                0 => m * 2f32.powi(-24),
+                31 if m > 0.0 => f32::NAN,
+                31 => f32::INFINITY,
+                _ => (1024.0 + m) * 2f32.powi(e - 25),
+            };
+            assert!(v == r.abs() || v.is_nan() && r.is_nan(), "{x:e} {h:x}");
+            assert_eq!(h >> 15 == 1, x.is_sign_negative(), "{x:e}");
+        }
     }
 }
