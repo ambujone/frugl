@@ -12,6 +12,9 @@ put your own rows in. Your data stays on your computer and you pay nothing for a
   assistant or work out numbers from company reports. **It got 2 of 187 receipts right
   before and 154 after.** With the best prompt it got 87. One command runs a job from
   the download to the score.
+- [agent](agent): an agent that looks up answers in a database gets better at its own
+  work, without a change to its code. **It got 61 of 173 new questions right before and
+  118 after.** One command runs it from the download to the score.
 - [how-many](how-many): how many examples do you need? SmolLM2-135M learns three jobs
   from 50 to 3,000 examples. **About 300 are enough to sort messages or read receipts.**
   Each result stands next to the best simple rule.
