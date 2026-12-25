@@ -30,7 +30,7 @@ SLOW = 4  # seconds
 def read_times(system):
     column = ["linux", "windows"].index(system)
     times = {}
-    for line in TIMES.read_text().splitlines():
+    for line in TIMES.read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
             *seconds, binary, test = line.split()
             times[binary, test] = int(seconds[column])
@@ -51,6 +51,7 @@ def quick(system, out):
 
 def split(system, parts, out):
     times = read_times(system)
+    sys.stdin.reconfigure(encoding="utf-8")  # not so by itself on Windows
     text = sys.stdin.read()
     suites = json.loads(text[text.index("{"):])["rust-suites"]
     tests = [
@@ -77,7 +78,7 @@ def split(system, parts, out):
             chosen = [t for t in mine if least <= times.get(t, 0) < most]
             if chosen:
                 config += f"\n[[profile.ci.overrides]]\nfilter = '{filter_of(chosen)}'\npriority = {priority}\n"
-        (out / f"{part + 1}.toml").write_text(config)
+        (out / f"{part + 1}.toml").write_text(config, encoding="utf-8")
         print(f"part {part + 1}: {len(mine)} tests, the slow ones take {load[part]} s")
     assert count == len(tests)
     print(f"{count} tests in all")
