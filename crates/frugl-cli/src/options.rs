@@ -689,3 +689,5 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+// Measures what a change of this crate alone costs. Not for main.
