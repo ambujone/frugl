@@ -3038,53 +3038,109 @@ fn compile(
 pub mod compilers {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Output, Stdio};
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
 
     static OWN: AtomicBool = AtomicBool::new(false);
+    /// Whether [`end`] was called, after which no compiler starts.
+    static ENDED: AtomicBool = AtomicBool::new(false);
     /// The process group of each, or 0.
     static GROUPS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
+    /// Held by the thread that starts a compiler.
+    static START: Mutex<()> = Mutex::new(());
+    /// That thread, or 0. Until it has written down the group, [`end`] cannot
+    /// find the compiler.
+    static STARTER: AtomicUsize = AtomicUsize::new(0);
+    /// The signal that came to that thread meanwhile, or 0.
+    static LATER: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn pthread_self() -> usize;
+        fn raise(sig: i32) -> i32;
+    }
 
     /// From now on each compiler starts in a group of its own with all that
     /// it starts, so that [`end`] finds them. Ctrl-C in a terminal does not
     /// reach such a group, so the process has to call [`end`] then.
     pub fn own() {
-        OWN.store(true, Ordering::SeqCst);
+        OWN.store(true, SeqCst);
     }
 
-    /// Ends the compilers that started since [`own`]. A signal handler may
-    /// call this.
-    pub fn end() {
-        unsafe extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
+    /// Ends the compilers that started since [`own`], for a process that ends
+    /// right after. No other one starts. The handler of a signal `sig` may
+    /// call this. If it interrupted the start of a compiler this gives false
+    /// and the handler has to return: the signal comes again after the start.
+    pub fn end(sig: Option<i32>) -> bool {
         const SIGKILL: i32 = 9;
+        ENDED.store(true, SeqCst);
+        // SAFETY: `pthread_self` is the C library's and only reads.
+        let me = unsafe { pthread_self() };
+        // A start takes about a millisecond. This does not wait for ever.
+        for _ in 0..1000 {
+            match STARTER.load(SeqCst) {
+                0 => break,
+                s if s == me => {
+                    LATER.store(sig.unwrap_or(0), SeqCst);
+                    return false;
+                }
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
         for g in &GROUPS {
-            let group = g.load(Ordering::SeqCst);
+            let group = g.load(SeqCst);
             if group > 0 {
                 // SAFETY: `kill` is the C library's. The number is that of a
                 // compiler that this process has not waited for yet.
                 unsafe { kill(-group, SIGKILL) };
             }
         }
+        true
+    }
+
+    /// Stops this thread if the process is about to end.
+    fn stop_if_ended() {
+        while ENDED.load(SeqCst) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     pub(super) fn output(cc: &mut Command) -> std::io::Result<Output> {
-        if !OWN.load(Ordering::SeqCst) {
+        if !OWN.load(SeqCst) {
             return cc.output();
         }
         cc.process_group(0).stdin(Stdio::null());
         cc.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = cc.spawn()?;
-        let group = child.id() as i32;
-        let free = |g: &&AtomicI32| {
-            let taken = g.compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst);
-            taken.is_ok()
-        };
-        let place = GROUPS.iter().find(free);
-        let out = child.wait_with_output();
-        if let Some(g) = place {
-            g.store(0, Ordering::SeqCst);
+        let one = START.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: as in `end`.
+        STARTER.store(unsafe { pthread_self() }, SeqCst);
+        // `end` sets the flag before it looks for a starter, so it sees this
+        // one or this one sees the flag.
+        let child = (!ENDED.load(SeqCst)).then(|| cc.spawn());
+        let mut place = None;
+        if let Some(Ok(child)) = &child {
+            let group = child.id() as i32;
+            let free = |g: &&AtomicI32| g.compare_exchange(0, group, SeqCst, SeqCst).is_ok();
+            place = GROUPS.iter().find(free);
         }
+        STARTER.store(0, SeqCst);
+        drop(one);
+        let later = LATER.swap(0, SeqCst);
+        if later != 0 {
+            // SAFETY: `raise` is the C library's.
+            unsafe { raise(later) };
+        }
+        let Some(child) = child else {
+            stop_if_ended();
+            unreachable!("the process ends");
+        };
+        let out = child?.wait_with_output();
+        if let Some(g) = place {
+            g.store(0, SeqCst);
+        }
+        // Not an error of the compiler, which `end` stopped.
+        stop_if_ended();
         out
     }
 }
@@ -3093,7 +3149,9 @@ pub mod compilers {
 #[cfg(not(unix))]
 pub mod compilers {
     pub fn own() {}
-    pub fn end() {}
+    pub fn end(_: Option<i32>) -> bool {
+        true
+    }
     pub(super) fn output(cc: &mut std::process::Command) -> std::io::Result<std::process::Output> {
         cc.output()
     }

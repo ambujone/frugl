@@ -139,7 +139,12 @@ pub fn catch() -> &'static AtomicBool {
 /// Ends the process and its compilers at once with success, whatever its
 /// threads do.
 pub fn exit_well() -> ! {
-    frugl_train::compilers::end();
+    frugl_train::compilers::end(None);
+    exit_now()
+}
+
+/// Ends the process at once with success.
+fn exit_now() -> ! {
     #[cfg(unix)]
     // SAFETY: `_exit` is the C library's and ends the process.
     unsafe {
@@ -156,10 +161,13 @@ pub fn exit_well() -> ! {
 pub fn end_well() {
     use sys::*;
     extern "C" fn pressed(sig: i32) {
-        if sig == SIGINT {
-            exit_well()
+        // If not, this signal comes again.
+        if !frugl_train::compilers::end(Some(sig)) {
+            return;
         }
-        frugl_train::compilers::end();
+        if sig == SIGINT {
+            exit_now()
+        }
         // SAFETY: a signal handler may call both, which are the C library's.
         unsafe {
             signal(sig, SIG_DFL);
