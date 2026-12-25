@@ -207,8 +207,9 @@ pub fn cuda_compiler() -> &'static str {
     }
 }
 
-/// The libraries that build a CUDA step without the toolkit, or `None` if
-/// there is `nvcc`. Looks once, since it runs `nvcc` or Python.
+/// The libraries that build a CUDA step, or `None` if `nvcc` does. NVRTC of
+/// its toolkit compiles the same kernels in less time, but for one kind of
+/// GPU. Looks once, since it runs `nvcc` or Python.
 fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
     static TOOLS: OnceLock<Result<Option<Nvrtc>, String>> = OnceLock::new();
     let find = || {
@@ -222,7 +223,13 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
         let (driver, gpus) = cuda_gpus()?;
         let nvcc = Command::new("nvcc").arg("--version").output();
         if nvcc.is_ok_and(|o| o.status.success()) {
-            return Ok(None);
+            let same = gpus.iter().all(|g| *g == gpus[0]);
+            let dirs = std::env::var_os("PATH")
+                .filter(|_| same)
+                .unwrap_or_default();
+            let nvcc = std::env::split_paths(&dirs).map(|dir| dir.join("nvcc"));
+            let nvcc = nvcc.into_iter().find(|p| p.is_file());
+            return Ok(nvcc.and_then(|nvcc| Nvrtc::of_toolkit(&nvcc, driver, gpus[0])));
         }
         Nvrtc::find(driver, gpus[0]).map(Some)
     };
