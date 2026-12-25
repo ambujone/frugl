@@ -8,8 +8,9 @@
       checkRows(rows, steps);
       busy = true;
       const run = new BigUint64Array(memory, c.piece(1), 2), [seed, before] = run;
+      let g;
       try {
-        const g = await (gpu ??= openGpu(JSON.parse(new TextDecoder().decode(section("gpu")))));
+        g = await (gpu ??= openGpu(JSON.parse(new TextDecoder().decode(section("gpu")))));
         const inputs = { idx, tgt, mask }, params = pieces.slice(2);
         const scalars = { seed: () => Number(seed & 0xffffffn), step: () => Number(run[1]) };
         params.forEach((p, i) => g.write(g.kept[i], p));
@@ -28,6 +29,7 @@
       } catch (e) {
         run[1] = before;
         gpu = null;
+        g?.close();
         throw e;
       } finally {
         busy = false;

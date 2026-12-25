@@ -78,9 +78,10 @@ async function check(name) {
 async function full(name) {
   const { create } = await import(`/${name}.js`);
   const { requestDevice } = GPUAdapter.prototype, { createBuffer } = GPUDevice.prototype;
-  GPUAdapter.prototype.requestDevice = function () {
+  let device;
+  GPUAdapter.prototype.requestDevice = async function () {
     const { maxBufferSize, maxStorageBufferBindingSize } = this.limits;
-    return requestDevice.call(this, { requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
+    return device = await requestDevice.call(this, { requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
   };
   const model = await create(3), before = model.save();
   const rows = [Array.from({ length: model.context + 1 }, (_, t) => t % model.vocab)];
@@ -94,6 +95,8 @@ async function full(name) {
     if (made <= fails) throw new Error(`only ${made} buffers`);
     if (!(got instanceof Error && got.message.includes("no memory left")))
       throw new Error(`without room for buffer ${fails} trainOnGpu gave ${got}`);
+    const freed = await Promise.race([device.lost, new Promise((ok) => setTimeout(ok, 5000))]);
+    if (freed?.reason !== "destroyed") throw new Error(`the device lives on after buffer ${fails} failed`);
     if (model.save().some((v, i) => v !== before[i])) throw new Error(`buffer ${fails} changed the model`);
   }
   Object.assign(GPUDevice.prototype, { createBuffer });
