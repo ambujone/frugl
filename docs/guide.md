@@ -260,9 +260,9 @@ has the separator or a line end in it and write a double quote inside it twice:
 
 **The checks.** Each problem comes with its line: an empty text, a broken line, a
 cell too many, a quote that is not written twice, the names of the columns again
-where two files were joined, the same text with two labels. Repair the file or add `--skip-bad`
-to leave those rows out. frugl leaves out repeated rows and writes labels that
-differ only in capitals, spaces or a hyphen or underscore between two letters the
+where two files were joined, the same text with two labels. Repair the file or
+add `--skip-bad` to leave those rows out. frugl leaves out repeated rows and
+writes labels that differ only in capitals, spaces or a hyphen or underscore between two letters the
 same way. For `labels` it prints how many
 rows each label has. The share of the most common one is the score to beat.
 
