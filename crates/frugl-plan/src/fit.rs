@@ -6,12 +6,12 @@ use crate::host::{self, Hosted};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
-use crate::pieces::{Pieces, pieces};
+use crate::pieces::{Pieces, pieces, pieces_of};
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_order};
-use frugl_ir::{DType, Graph, ParamSource, Phase};
+use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{BufferId, KernelProgram, Target, gather, in_parts, schedule_for, scores, split};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -595,6 +595,62 @@ pub fn fit_for(
     target: Target,
 ) -> Result<Fit, FitError> {
     Planner::new(Cow::Borrowed(g), target).fit(budget, allow)
+}
+
+/// Plans `g`, the step of a small copy of the program that `like` is the plan
+/// of, in the way of `like`: it recomputes the same kinds of ops in the same
+/// share of the layers, cuts the logits in pieces if `like` does and stores
+/// the same values in lower precision, however little memory that saves.
+pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
+    let layers = |g: &Graph| {
+        let layers = g.nodes.iter().filter_map(|n| n.origin.layer);
+        layers.max().map_or(1, |l| l as usize + 1)
+    };
+    let (few, all) = (layers(g), layers(&like.graph));
+    let theirs = |l: Option<u16>| l.map(|l| (l as usize * all / few) as u16);
+    // Three pieces have a first, a middle and a last one.
+    let cut = (like.pieces).and_then(|p| pieces_of(g, 0, |rows| rows.div_ceil(p.count.min(3))));
+    let (g, cut) = match &cut {
+        Some((g, p)) => (g, Some(*p)),
+        None => (g, None),
+    };
+    let r = &like.recompute;
+    let inline = inline(g, like.target);
+    let scores = match like.target.cuda() && !r.scores.is_empty() {
+        true => scores(g),
+        false => vec![false; g.nodes.len()],
+    };
+    let mut marks = choose(g, |l| r.tier(theirs(l)));
+    for (i, m) in marks.iter_mut().enumerate() {
+        let layer = theirs(g.nodes[i].origin.layer);
+        *m |= match r.tier(layer) {
+            Tier::Keep => inline[i],
+            Tier::Cheap => scores[i] && r.scores.contains(&layer),
+            Tier::All => false,
+        };
+    }
+    let store = Store {
+        activations: like.lowered.as_ref().map(|l| l.dtype),
+        int8: like.quantized.is_some(),
+    };
+    // The scores of attention that a layer computes twice come from products
+    // of two batches of matrices.
+    let score = |i: usize| {
+        let n = &g.nodes[i];
+        matches!(n.op, Op::MatMul { .. }) && g.ty(n.args[1]).shape.len() > 2
+    };
+    let again = |i: usize| r.twice.contains(&theirs(g.nodes[i].origin.layer));
+    let twice = (0..marks.len()).map(|i| marks[i] && score(i) && again(i));
+    let known = Known {
+        pieces: cut.is_some(),
+        recompute: r.clone(),
+        twice: twice.collect(),
+        marks,
+        extra: 0,
+    };
+    let mut fit = make(g, &known, store, like.target)?;
+    fit.pieces = cut;
+    Ok(fit)
 }
 
 /// How a plan stores what may be lowered.
