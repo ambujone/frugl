@@ -675,7 +675,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     let Ok(addr) = conn.local_addr() else { return };
     let old = request.old;
     let api = Api::of(&request.path);
-    if let Err(e) = check_origin(&request, addr.port()) {
+    if let Err(e) = check_origin(&request, addr.port(), api) {
         return reply_error(&mut conn, &e, api);
     }
     match (request.method.as_str(), request.path.as_str()) {
@@ -724,11 +724,16 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             reply_error(&mut conn, &e, api)
         }
         (_, path) => {
+            // Anthropic's clients add the `/v1` themselves.
+            let twice = match path.starts_with("/v1/v1/") {
+                true => ". Leave out the `/v1` at the end of your base URL",
+                false => "",
+            };
             let e = ApiError::new(
                 404,
                 format!(
                     "no such path `{path}`: frugl serves GET /v1/models, POST /v1/chat/completions \
-                     and POST /v1/messages"
+                     and POST /v1/messages{twice}"
                 ),
             );
             reply_error(&mut conn, &e, api)
@@ -742,12 +747,14 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
 /// `host.docker.internal`. No public name ends in `.internal`. In a network
 /// that gives it to a website anyway, a page could read the names of the
 /// models and ask nothing, as a browser sends an `Origin` with each POST.
-fn check_origin(r: &Request, port: u16) -> Result<(), ApiError> {
+fn check_origin(r: &Request, port: u16, api: Api) -> Result<(), ApiError> {
+    // Anthropic's clients add the `/v1` themselves.
+    let v1 = if api == Api::OpenAi { "/v1" } else { "" };
     let e = match r.foreign(port, &["host.docker.internal"]) {
         None => return Ok(()),
         Some(Foreign::Host) => format!(
             "frugl serve answers only at its own address. Use the base URL \
-             http://127.0.0.1:{port}/v1. A proxy must send the header `Host: 127.0.0.1`"
+             http://127.0.0.1:{port}{v1}. A proxy must send the header `Host: 127.0.0.1`"
         ),
         Some(Foreign::Origin) => "frugl serve does not answer web pages. Send the request from a \
                                   program, such as the server of your website, without an \
