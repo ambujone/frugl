@@ -279,6 +279,12 @@ options for train:
                                first N
   --profile                    with the C backend, also print the lines of
                                the program that take most of a step
+  --check-step N               run the steps before step N and then check
+                               every value of it in the interpreter, to name
+                               the line of the program that turns the loss
+                               NaN. A run whose loss breaks does this itself
+                               if it takes less than two minutes, and prints
+                               this command if not
   --save FILE                  write the trained params and optimizer state
                                to a checkpoint, which --load goes on from.
                                Frozen params that the program's model file
