@@ -604,19 +604,25 @@ impl<'a> Clock<'a> {
 
     /// The seconds that writing `values` to a checkpoint takes.
     fn saving(&mut self, values: u64) -> Result<f64, String> {
-        let dirs = [self.opts.cache.clone(), Some(std::env::temp_dir())];
+        let cache = self.opts.cache.as_deref();
         let write = || {
             let x = vec![1.0; VALUES];
-            let to = |dir: PathBuf| {
-                let path = dir.join(format!("frugl-saved-{}", std::process::id()));
+            let to = |dir: &Path| {
+                let path = dir.join(format!("saved-{}", std::process::id()));
                 let head: (bool, &str, &[usize]) = (true, "x", &[VALUES]);
                 let written = write_parts(&path, 0, &None, None, &[head], |_, out| out(&x));
                 let _ = std::fs::remove_file(&path);
                 written
             };
+            if cache.is_some_and(|dir| to(dir).is_ok()) {
+                return Ok(());
+            }
             // A cache folder that cannot be written is no reason to give no time.
-            let mut written = dirs.into_iter().flatten().map(to);
-            written.find(|w| w.is_ok()).unwrap_or(Ok(()))
+            if let Ok(dir) = frugl_codegen_c::new_temp_dir("saved") {
+                let _ = to(&dir);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            Ok(())
         };
         Ok(self.once("saving", write)? / VALUES as f64 * values as f64)
     }
