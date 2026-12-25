@@ -4,8 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- Train a model that is too large for one GPU on two: `frugl train FILE.frugl --backend cuda --devices 2` puts the first layers on one NVIDIA GPU and the others on the second if a step does not fit on one. LoRA on Qwen3-14B took 9,283 and 9,255 MiB on two T4 cards with 16 GB each and 13,937 MiB on one, with the same losses and the same checkpoint. Qwen3-30B-A3B in q4 with LoRA of rank 8 on the attention and every expert and one row of 1,024 tokens used 13,887 and 13,909 MiB there and took 7.99 s a step. The [guide](docs/guide.md#several-gpus) has the details.
-- `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and which layers go on each.
+- Train a model that is too large for one GPU on two: `frugl train FILE.frugl --backend cuda --devices 2` trains a copy on each NVIDIA GPU with frozen weights in host memory or puts the first layers on one GPU and the others on the second. It takes the way that it estimates to be faster and says which. Two T4s with 16 GB each train LoRA on Qwen3-30B-A3B in q4, with rank 8 on the attention and every expert and one row of 1,024 tokens, in 7.99 s a step and 13,909 MiB on a GPU. The [guide](docs/guide.md#several-gpus) has the details.
+- `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and what each of them holds.
 - LoRA on the experts of Qwen3Moe and Qwen2Moe models: `frugl new --lora 4 --lora-targets all` gives each expert a LoRA of its own and `frugl export --merge-lora` merges them. Start with the default, LoRA on the attention. In one run each on a small mixture LoRA on the experts too got 401 of 500 test questions right against 392 and a step took 1.4 times as long. The [guide](docs/guide.md#lora-on-the-experts) has the details.
 - `frugl new` reads the mixture-of-experts configs that transformers 5 saves.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
