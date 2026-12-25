@@ -452,3 +452,254 @@ fn a_count_says_what_it_got() {
         ),
     ]);
 }
+
+/// A function on a line of its own that is `body`, with a model `GPT` that
+/// has a param `wte` above it.
+fn body(params: &str, body: &str) -> String {
+    format!(
+        "model GPT {{\n  param wte: f32[8, 4] = zeros;\n}}\nfn f({params}) -> f32[4, 4] {{\n  \
+         return {body};\n}}\n"
+    )
+}
+
+#[test]
+fn a_param_without_its_model_says_where_it_is() {
+    let m = "m: GPT, idx: i32[4]";
+    says(
+        &body(m, "wte[idx]"),
+        (5, 10),
+        "unknown name `wte`, write `m.wte`",
+    );
+    says(
+        &body(m, "self.wte[idx]"),
+        (5, 10),
+        "unknown name `self`, write `m`, the model of this function",
+    );
+    says(
+        &body(m, "GPT.wte[idx]"),
+        (5, 10),
+        "unknown name `GPT`, write `m`, the model of this function",
+    );
+    says(
+        &body("idx: i32[4]", "wte[idx]"),
+        (5, 10),
+        "unknown name `wte`, it is a param of `GPT`, take the model as an argument `m: GPT` and \
+         write `m.wte`",
+    );
+    compile(&body(m, "m.wte[idx]")).unwrap();
+}
+
+#[test]
+fn a_param_is_not_a_layer() {
+    let m = "m: GPT, idx: i32[4]";
+    says(
+        &body(m, "m.wte(idx)"),
+        (5, 12),
+        "`m.wte` is a tensor and not a function, write `m.wte[idx]` for its rows or \
+         `x @ m.wte.T` for a layer",
+    );
+    says(
+        &body(m, "m.wte.weight[idx]"),
+        (5, 10),
+        "f32[8,4] has no field `weight`, it is the tensor itself, leave this out",
+    );
+    says(
+        &body("x: f32[4, 4]", "nn.Linear(4, 4)(x)"),
+        (5, 13),
+        "unknown function `Linear`, write `param w: f32[O, I] = normal(0.02);` in the model and \
+         `linear(x, m.w)` here",
+    );
+}
+
+#[test]
+fn a_name_that_is_nowhere_says_how_to_declare_it() {
+    says(
+        &body("x: f32[4, 4]", "x * gain"),
+        (5, 14),
+        "unknown name `gain`, write `let gain = ...;` above to give it a value",
+    );
+    says(
+        "const N = WIDTH;\n",
+        (1, 11),
+        "unknown name `WIDTH`, write `const WIDTH = ...;` above to give it a value",
+    );
+    says(
+        &body("x: f32[4, 4]", "zap(x)"),
+        (5, 10),
+        "unknown function `zap`, write it as `fn zap(...) -> ... { ... }`",
+    );
+}
+
+#[test]
+fn values_of_libraries_say_what_to_write() {
+    let x = "x: f32[4, 4]";
+    for (value, msg) in [
+        ("np.pi", "there is no `np`, write `pi`"),
+        ("math.pi", "there is no `math`, write `pi`"),
+        (
+            "torch.inf",
+            "there is no `torch`, write `-1e9` for the scores that a mask hides from `softmax`",
+        ),
+        (
+            "torch.float32",
+            "there is no `torch`, write `x as f32` to convert",
+        ),
+        (
+            "torch.strided",
+            "there is no `torch`, frugl has its own functions and imports none",
+        ),
+    ] {
+        says(&body(x, &format!("x * {value}")), (5, 14), msg);
+    }
+}
+
+#[test]
+fn types_of_pytorch_say_what_to_write() {
+    let sizes = "a tensor has its sizes as in `f32[B, T]` and a number is `f32`";
+    for (ty, msg) in [
+        ("Tensor", format!("unknown type `Tensor`, {sizes}")),
+        ("float", format!("unknown type `float`, {sizes}")),
+        ("float32[4]", "unknown dtype `float32`, write `f32`".into()),
+        (
+            "bfloat16[4]",
+            "unknown dtype `bfloat16`, write `bf16`".into(),
+        ),
+        ("long[4]", "unknown dtype `long`, write `i32`".into()),
+        (
+            "Config",
+            "unknown type `Config`, write a tensor such as `f32[B, T]`, a model such as `GPT` \
+             or `int`"
+                .into(),
+        ),
+        ("GTP", "unknown type `GTP`, did you mean `GPT`?".into()),
+    ] {
+        says(&body(&format!("x: {ty}"), "x"), (4, 9), &msg);
+    }
+}
+
+#[test]
+fn the_loss_says_what_it_reads() {
+    let loss = |forward: &str, tgt: &str| {
+        train(&format!(
+            "loss mean(cross_entropy(forward({forward}), {tgt}));\n  optimizer AdamW(lr = 1e-3);"
+        ))
+    };
+    let model = "the loss calls the model `model`";
+    for (forward, tgt, col, msg) in [
+        (
+            "m, batch.idx",
+            "batch.tgt",
+            35,
+            &*format!("unknown name `m`, {model}"),
+        ),
+        (
+            "M, batch.idx",
+            "batch.tgt",
+            35,
+            &format!("unknown name `M`, {model}"),
+        ),
+        (
+            "model, idx",
+            "batch.tgt",
+            42,
+            "unknown name `idx`, write `batch.idx`",
+        ),
+        (
+            "model, batch.idx",
+            "targets",
+            54,
+            "unknown name `targets`, write `batch.tgt`",
+        ),
+        (
+            "model, prompt",
+            "batch.tgt",
+            42,
+            "unknown name `prompt`, the loss reads `model`, `batch` and constants, as in \
+             `forward(model, batch.idx)`",
+        ),
+        (
+            "model, batch.idx",
+            "batch",
+            54,
+            "expected a tensor, got a batch, write one of its tensors, as in `batch.idx`",
+        ),
+    ] {
+        says(&loss(forward, tgt), (10, col), msg);
+    }
+    compile(&loss("model, batch.idx", "batch.tgt")).unwrap();
+}
+
+/// Each name that PyTorch has and frugl does not, with the code that the
+/// message gives for it.
+#[test]
+fn functions_of_pytorch_say_code_that_compiles() {
+    let f = |code: &str| {
+        format!(
+            "fn f(x: f32[4, 4], y: f32[4, 4], a: f32[4, 4], b: f32[4, 4], w: f32[4, 4], \
+             idx: i32[4], table: f32[9, 4]) -> f32[] {{\n  let n = 4;\n  let o = {code};\n  \
+             return mean(o as f32);\n}}\n"
+        )
+    };
+    for (name, code) in [
+        ("std", "sqrt(mean((x - mean(x, -1, keep)) ** 2, -1, keep))"),
+        ("var", "mean((x - mean(x, -1, keep)) ** 2, -1, keep)"),
+        ("argmax", "topk(x, 1).indices"),
+        ("sort", "topk(x, n).values"),
+        ("argsort", "topk(x, n).indices"),
+        ("lerp", "a + (b - a) * w"),
+        ("leaky_relu", "where(x > 0.0, x, 0.01 * x)"),
+        ("elu", "where(x > 0.0, x, exp(x) - 1.0)"),
+        ("softplus", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
+        ("mish", "x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))"),
+        ("swish", "x / (1.0 + exp(-x))"),
+        ("erf", "gelu(x)"),
+        ("one_hot", "table[idx]"),
+        ("index_select", "table[idx]"),
+        ("mse_loss", "mean((x - y) ** 2)"),
+        ("l1_loss", "mean(abs(x - y))"),
+        (
+            "binary_cross_entropy_with_logits",
+            "mean(max(x, 0.0) - x * y + log(1.0 + exp(-abs(x))))",
+        ),
+        ("square", "x ** 2"),
+        ("logsumexp", "log(sum(exp(x), -1))"),
+        ("Dropout", "dropout(x, 0.1)"),
+    ] {
+        let errs = compile(&f(&format!("{name}(x)"))).unwrap_err();
+        let msg = &errs[0].message;
+        assert!(
+            msg.starts_with(&format!("unknown function `{name}`")),
+            "{msg}"
+        );
+        assert!(msg.contains(&format!("`{code}`")), "{msg}");
+        if let Err(e) = compile(&f(code)) {
+            panic!("{name}: {code}: {e:?}");
+        }
+    }
+    says(
+        &f("f32(x)"),
+        (3, 11),
+        "`f32` is a type, write `x as f32` to convert",
+    );
+}
+
+#[test]
+fn a_wrong_number_of_arguments_shows_a_call() {
+    for (call, takes, write) in [
+        ("dropout(x)", "2 arguments, got 1", "dropout(x, 0.1)"),
+        ("arange(0, 4, 1)", "1 argument, got 3", "arange(n)"),
+        ("tanh(x, 1)", "1 argument, got 2", "tanh(x)"),
+        (
+            "where(x > 0.0)",
+            "3 arguments, got 1",
+            "where(x > 0.0, a, b)",
+        ),
+    ] {
+        let name = call.split('(').next().unwrap();
+        says(
+            &body("x: f32[4, 4]", call),
+            (5, 10),
+            &format!("`{name}` takes {takes}, write `{write}`"),
+        );
+    }
+}

@@ -2019,9 +2019,17 @@ impl<'a> Parser<'a> {
             self.part()?;
             if self.is("(") {
                 let ExprKind::Name(name) = &e.kind else {
+                    // `nn.Linear(4, 4)(x)`, a layer of PyTorch.
+                    if let ExprKind::Method(_, f, _) | ExprKind::Call(f, _) = &e.kind
+                        && f.name.starts_with(|c: char| c.is_ascii_uppercase())
+                    {
+                        let known = std::iter::empty();
+                        return Err(crate::check::unknown_fn(f, e.span, &[], known));
+                    }
                     return Err(Diagnostic::new(
                         self.span(),
-                        "only named functions can be called",
+                        "only a function has arguments, write `x * (...)` for a product or \
+                         `x[...]` for a part of a tensor",
                     ));
                 };
                 let callee = Ident {
@@ -2377,6 +2385,10 @@ fn unknown_dtype(id: &Ident) -> Diagnostic {
         .filter(|d| !d.is_quantized())
         .map(|d| d.name())
         .collect();
+    if let Some(d) = crate::check::dtype_for(&id.name) {
+        let msg = format!("unknown dtype `{}`, write `{d}`", id.name);
+        return Diagnostic::new(id.span, msg);
+    }
     let (last, rest) = names.split_last().unwrap();
     Diagnostic::new(
         id.span,
