@@ -171,6 +171,13 @@ fn saved_config(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(format!("adapter_config{number}.json")))
 }
 
+/// The base model that the config of the adapter in the file `path` names.
+pub(crate) fn saved_base(path: &Path) -> Option<String> {
+    let j = Json::parse(&std::fs::read(saved_config(path)?).ok()?).ok()?;
+    let base = j.get("base_model_name_or_path")?.as_str()?;
+    (!base.is_empty()).then(|| base.to_string())
+}
+
 pub(crate) fn is_peft(st: &SafeTensors<File>) -> bool {
     (st.tensors.iter()).any(|t| t.name.starts_with(PEFT_PREFIX) && t.name.contains(".lora_"))
 }

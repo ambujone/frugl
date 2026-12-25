@@ -458,6 +458,7 @@ impl Trainer {
         let names: Vec<String> = learned.names().into_iter().map(String::from).collect();
         let rest = self.open_rest(base, path, ONLY, hash, |p| names.iter().any(|n| n == p))?;
         learned.append(rest);
+        learned.base_model = crate::adapter::saved_base(path);
         Ok(learned)
     }
 
