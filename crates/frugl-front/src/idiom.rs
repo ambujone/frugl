@@ -17,6 +17,12 @@ pub(crate) fn call(name: &str, args: &Args) -> Option<String> {
     let x = at(0)?;
     let text = match name {
         "t" => format!("{}.T", receiver(x)),
+        // All axes in their new order, as NumPy and JAX write it.
+        "transpose" if args.len() > 3 => {
+            let axes: Option<Vec<_>> = args[1..].iter().map(|a| int(a.1)).collect();
+            let axes: Vec<_> = axes?.iter().map(i64::to_string).collect();
+            format!("{}.permute({})", receiver(x), axes.join(", "))
+        }
         "transpose" | "swapaxes" => return transposed(x, int(at(1)?)?, int(at(2)?)?),
         "clamp" | "clip" => clamped(args)?,
         "view" if args.len() > 1 && !args.iter().any(|a| int(a.1) == Some(-1)) => {
