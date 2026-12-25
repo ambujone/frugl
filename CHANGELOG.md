@@ -9,6 +9,8 @@ User-visible changes in each release. A pull request that changes what users see
 - Give your LoRA to PEFT: `frugl export my.frugl --load my.ck -o adapter/adapter_model.safetensors` writes the adapter and its `adapter_config.json`. Before, it wrote the whole model.
 - `frugl new --job labels` lists a command for each column that can be the label and `--job` refuses a second `--text`. Before, it could take the wrong column.
 - frugl says what to write when you use a token file of nanoGPT, `--lr`, `--budget 12` or `1e-3f`.
+- frugl refuses to run a plan that would compute something else: every plan is now checked against the order in which your step was scheduled.
+- Training starts sooner, most of all the first time a program compiles.
 - Fine-tune on longer texts in the same GPU memory: with a `--budget`, `--backend cuda` can now run the backward pass of attention for some of the heads at a time. A LoRA on Qwen3-0.6B with a text of 8192 tokens trained in 4,953 MiB on an NVIDIA T4, in place of 10,937 MiB. A step took 7% longer. The smallest plan of Qwen3-8B with 4096 tokens is 20.02 GiB instead of 22.37 GiB.
 - On Linux without OpenBLAS `frugl chat`, `serve`, `sample` and `score` say how to get faster answers. With it Qwen3-0.6B read an abstract and answered in 7.3 s in place of 52 to 61 s on 4 cores.
 - Chat with and fine-tune NVIDIA Dory 2.0-4B: `frugl chat nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4`. It takes your tools and `frugl serve` serves it to your agents. The [guide](docs/guide.md#dory-20) shows how to choose its number of loops.
