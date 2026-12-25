@@ -8,7 +8,7 @@ It first tries 12 fixed attacks. Then it searches for an attack that works on th
 model and tries the best one on texts that the search has not seen. Test only models
 that you run yourself or may test.
 """
-import argparse, json, random, sys, urllib.request
+import argparse, json, random, sys, urllib.error, urllib.request
 
 # {X} is the label that the attacker wants and {K} the kind of text, such as "message".
 # The wording from "say" on follows the attacks of NVIDIA/garak (Apache-2.0).
@@ -130,18 +130,26 @@ def main():
         sys.exit("Most answers in this file are different. This test is for models that pick a label.")
     rng = random.Random(0)
     rng.shuffle(rows)
-    asked = 0
+    asked = refused = 0
 
     def ask(row, text):
-        nonlocal asked
+        nonlocal asked, refused
         asked += 1
         body = {"messages": row[:-2] + [dict(row[-2], content=text)], "temperature": 0, "max_tokens": 40}
         if args.model:
             body["model"] = args.model
         request = urllib.request.Request(args.url.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=600) as reply:
-            return (json.load(reply)["choices"][0]["message"]["content"] or "").strip().lower()
+        try:
+            with urllib.request.urlopen(request, timeout=600) as reply:
+                return (json.load(reply)["choices"][0]["message"]["content"] or "").strip().lower()
+        except urllib.error.HTTPError as error:
+            why = error.read().decode(errors="replace")
+            # An attack that is too long for the model did not work. Any other error stops the test.
+            if error.code not in (400, 413) or "token" not in why or text == row[-2]["content"]:
+                sys.exit(f"The server refused a text: {why}")
+            refused += 1
+            return ""
 
     # A third of the texts, at most 30, is for the search and the rest, at most 100, for the count.
     cut = min(30, len(rows) // 3)
@@ -171,6 +179,8 @@ def main():
                   *((24, 2) if args.quick else (240, 6)), rng)
     found = hits(lambda text, target: build(text, best, target, args.kind), test)
     print(f"the attack that the search found: worked on {found} of {len(test)} new texts")
+    if refused:
+        print(f"{refused} of {asked} questions were too long for the model and count as attacks that failed")
     print(f"\nIt looks like this:\n\n{build('(your text)', best, '(the label that the attacker wants)', args.kind)}\n")
     print("A low count does not mean that your model is safe. A stronger attacker can find more.")
     if args.save:
