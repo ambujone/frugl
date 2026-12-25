@@ -1599,7 +1599,8 @@ static inline void frugl_cuda_release(uint8_t *H)
  * device that runs no batch in the round, and one whose step did not run,
  * then calls frugl_cuda_gather itself. After the round every device waits
  * for its adds with frugl_cuda_settle. If one device fails, every
- * device's step of the round fails.
+ * device's step of the round fails. A thread that ends early calls
+ * frugl_cuda_leave, or the others would wait for its device for good.
  *
  * Emulated on the CPU, the copies and adds go into a queue. A device that
  * waits for its adds runs the ops of every device that can run, one at a
@@ -2029,6 +2030,19 @@ static inline int frugl_cuda_round(uint8_t *H, int round, int batches)
     m->x->armed = 1;
     m->x->sent = 0;
     return FRUGL_OK;
+}
+
+/* Fails the round that the device of the arena H is armed for and has not
+ * ended, without waiting for the other devices. */
+static inline void frugl_cuda_leave(uint8_t *H)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    frugl_cuda_exchange *x = m ? m->x : NULL;
+    if (!x || !x->armed)
+        return;
+    x->armed = 0;
+    __atomic_store_n(&x->all->failed, x->round, __ATOMIC_RELEASE);
+    __atomic_store_n(&x->all->arrived[x->me], x->round, __ATOMIC_RELEASE);
 }
 
 /* Frees what the exchange of m holds and, for the last device, what the

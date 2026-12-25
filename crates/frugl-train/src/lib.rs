@@ -193,8 +193,8 @@ pub struct Trainer {
     /// that accumulates gradients up to as many as it reads batches. Each
     /// device runs one batch at a time with its own copy of the params and
     /// the optimizer state. The sums of the gradients of the batches are
-    /// added on the host in the order of the batches, so the run has the
-    /// bits of one device. Every device then makes the same update. Set it
+    /// added in the order of the batches, so the run has the bits of one
+    /// device. Every device then makes the same update. Set it
     /// before [`Trainer::build_native`].
     pub devices: usize,
     /// The optimizer whose `step` declares its param's type, as Muon's

@@ -3167,6 +3167,7 @@ type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
 type ExchangeFn = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int) -> *mut c_void;
 type RoundFn = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
 type GatherFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+type LeaveFn = unsafe extern "C" fn(*mut c_void);
 
 /// The functions of a CUDA step through which a device exchanges the sums
 /// of the gradients with the others (see `frugl_cuda.h`).
@@ -3174,6 +3175,24 @@ type GatherFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 struct Sharing {
     round: RoundFn,
     gather: GatherFn,
+    leave: LeaveFn,
+}
+
+/// The part of a device in a round. If it is dropped before the device ended
+/// the round, as by a panic, the round fails on every device. Without it the
+/// others would wait for this one for good.
+struct Armed {
+    leave: LeaveFn,
+    arena: usize,
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        // SAFETY: the function is the step's, whose arena this is. It only
+        // sets fields of the exchange, which outlives the round, and needs no
+        // GPU.
+        unsafe { (self.leave)(self.arena as *mut c_void) }
+    }
 }
 
 impl Sharing {
@@ -3184,16 +3203,20 @@ impl Sharing {
             Ok(Sharing {
                 round: lib.sym(STEP, "round")?,
                 gather: lib.sym(STEP, "gather")?,
+                leave: lib.sym(STEP, "leave")?,
             })
         }
     }
 
     /// Arms the exchange of `m`'s arena for round `round`, in which the
     /// first `batches` devices run a batch.
-    fn arm(&self, m: &Model, round: c_int, batches: usize) -> Result<(), String> {
+    fn arm(&self, m: &Model, round: c_int, batches: usize) -> Result<Armed, String> {
         // SAFETY: the function only sets fields of the arena's exchange.
         match unsafe { (self.round)(m.arena.ptr.cast(), round, batches as c_int) } {
-            0 => Ok(()),
+            0 => Ok(Armed {
+                leave: self.leave,
+                arena: m.arena.ptr as usize,
+            }),
             _ => Err("internal error: the GPU has no exchange of the gradients".into()),
         }
     }
@@ -3601,18 +3624,23 @@ impl Native<'_> {
             // a batch is the update's.
             let j = |i: usize| if i < round.len() { r * n + i + 1 } else { 0 };
             let micro = |i: usize| if i == 0 && r > 0 { 2 } else { 1 };
-            own.arm(step, id, round.len()).map_err(|e| (0, e))?;
-            for o in &others.0 {
-                let sharing = o.sharing.ok_or((0, "internal error: no exchange".into()))?;
-                sharing.arm(&o.step, id, round.len()).map_err(|e| (0, e))?;
-            }
+            let mine = own.arm(step, id, round.len()).map_err(|e| (0, e))?;
+            let arm = |o: &Replica| {
+                let sharing = o.sharing.ok_or("internal error: no exchange")?;
+                sharing.arm(&o.step, id, round.len())
+            };
+            let theirs: Result<Vec<Armed>, String> = others.0.iter().map(arm).collect();
+            let theirs = theirs.map_err(|e| (0, e))?;
             // Each device's result and when its batch was done: a step
             // ends before its adds do.
             let got: Vec<(Result<Option<f64>, String>, Instant)> = std::thread::scope(|s| {
-                let jobs: Vec<_> = (others.0.iter_mut().enumerate())
-                    .map(|(i, o)| {
+                // Dropped before the scope waits for the threads.
+                let _mine = mine;
+                let jobs: Vec<_> = (others.0.iter_mut().zip(theirs).enumerate())
+                    .map(|(i, (o, armed))| {
                         let (d, batch) = (i + 1, round.get(i + 1));
                         s.spawn(move || {
+                            let _armed = armed;
                             let ran = select(o.gpu).and_then(|()| {
                                 let (step, short) = (&mut o.step, &mut o.short);
                                 let tokens = &mut o.tokens;
@@ -5057,6 +5085,53 @@ mod tests {
             p.cast::<f32>().write(f32::NAN);
         }
         assert!(!run.is_broken());
+    }
+
+    /// A panic on the thread of one device ends the round of the others,
+    /// which would wait for that device for good.
+    #[test]
+    fn a_panic_on_one_device_ends_the_round() {
+        if Command::new(CC).arg("--version").output().is_err() {
+            eprintln!("skipped, no `cc` found");
+            return;
+        }
+        for d in 0..2 {
+            let (tell, told) = std::sync::mpsc::channel();
+            // A round that never ends fails the test in place of hanging it.
+            std::thread::spawn(move || {
+                let src = include_str!("../../../examples/tiny/tiny.frugl");
+                let src = src.replace("  steps ", "  accumulate 2;\n  steps ");
+                let text = include_str!("../../../examples/tiny/rhymes.txt");
+                let ir = frugl_front::compile(&src).unwrap();
+                let mut t = Trainer::from_texts(&ir, &[text, text]).unwrap();
+                t.devices = 2;
+                let c = t
+                    .build_native(&COptions::default(), Device::CudaEmulated, || {})
+                    .unwrap();
+                let mut native = t.native(&c, 7).unwrap();
+                assert!(native.sharing.is_some());
+                let n = t.shape[0] * t.shape[1];
+                let batches = [(); 2].map(|()| {
+                    Inputs::Tokens(Batch {
+                        idx: vec![0.0; n],
+                        tgt: vec![0.0; n],
+                        mask: None,
+                        adv: None,
+                    })
+                });
+                // Without room for the values of its step the device panics.
+                match d {
+                    0 => native.step.scalars.clear(),
+                    _ => native.others.0[d - 1].step.scalars.clear(),
+                }
+                let round = std::panic::AssertUnwindSafe(|| {
+                    let _ = native.step_rounds(1, &batches);
+                });
+                tell.send(std::panic::catch_unwind(round).is_err()).unwrap();
+            });
+            let panicked = told.recv_timeout(Duration::from_secs(120));
+            assert_eq!(panicked, Ok(true), "device {d}");
+        }
     }
 
     /// `--matmul f16` rounds what the step multiplies. The held-out loss is
