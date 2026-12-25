@@ -454,7 +454,9 @@ fn check_config(dst: &Path) -> Result<(), String> {
 
 /// Fails if one of the files `names` of the model in `src` is a link that leads
 /// out of that folder, unless it leads into the cache where the library of
-/// Hugging Face keeps models. Weights that an export only reads can be anywhere.
+/// Hugging Face keeps models or, for one of [`MODEL_META`], to the file of that
+/// name in the folder of another model. Weights that an export only reads can be
+/// anywhere.
 pub fn check_links<'a>(src: &Path, names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let dir = src.canonicalize().map_err(|e| file_error(src, &e))?;
     let repo = (dir.ancestors())
@@ -462,6 +464,13 @@ pub fn check_links<'a>(src: &Path, names: impl IntoIterator<Item = &'a str>) -> 
         .and_then(Path::parent)
         .filter(|d| (d.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("models--")));
     let blobs = repo.map(|d| d.join("blobs"));
+    let of_a_model = |file: &Path, name: &str| {
+        let dir = dir_of(file);
+        MODEL_META.contains(&name)
+            && file.file_name().is_some_and(|n| n == name)
+            && dir.join("config.json").is_file()
+            && !other_config(dir)
+    };
     for name in names {
         let link = src.join(name);
         let Ok(file) = link.canonicalize() else {
@@ -472,6 +481,7 @@ pub fn check_links<'a>(src: &Path, names: impl IntoIterator<Item = &'a str>) -> 
             .flatten()
             .any(|d| file.starts_with(d))
             && !hub::in_hf_cache(&file)
+            && !of_a_model(&file, name)
         {
             return Err(format!(
                 "{} is a link to {}, which is not in the folder of the model. If that is the file \
@@ -581,8 +591,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A link of a model is copied if it leads to a file in its folder or in
-    /// the `blobs` of its place in the cache of Hugging Face.
+    /// A link of a model is copied if it leads to a file in its folder, in the
+    /// `blobs` of its place in the cache of Hugging Face or to the file of the
+    /// same name in the folder of another model.
     #[cfg(unix)]
     #[test]
     fn a_copy_takes_only_files_of_the_model() {
@@ -590,17 +601,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("frugl-own-{}", std::process::id()));
         let repo = dir.join("models--o--m");
         let (src, blobs) = (repo.join("snapshots/1a"), repo.join("blobs"));
-        for d in [&src.join("more"), &blobs, &dir.join("else")] {
+        for d in [
+            &src.join("more"),
+            &blobs,
+            &dir.join("else"),
+            &dir.join("base"),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         let config = "{\"model_type\": \"m\"}";
         for f in [
             src.join("more/t.json"),
             blobs.join("b"),
-            dir.join("else/config.json"),
+            dir.join("else/tokenizer.json"),
+            dir.join("base/tokenizer.json"),
+            dir.join("base/config.json"),
         ] {
             std::fs::write(f, config).unwrap();
         }
+        std::fs::write(dir.join("else/config.json"), "{\"auths\": {}}").unwrap();
         // Whoever names the folder can do so through a link.
         symlink(&src, dir.join("typed")).unwrap();
         let mut copies = 0;
@@ -618,6 +637,11 @@ mod tests {
         let whole = (Ok(vec!["tokenizer.json"]), 1);
         assert_eq!(copy(Path::new("more/t.json"), "tokenizer.json"), whole);
         assert_eq!(copy(Path::new("../../blobs/b"), "tokenizer.json"), whole);
+        // promptjit links the files of the model that it starts from.
+        let base = dir.join("base");
+        assert_eq!(copy(&base.join("tokenizer.json"), "tokenizer.json"), whole);
+        let config = (Ok(vec!["config.json"]), 1);
+        assert_eq!(copy(&base.join("config.json"), "config.json"), config);
         let refused = |(done, there): (Result<_, String>, usize), name: &str, to: &str| {
             let (link, to) = (dir.join("typed").join(name), dir.join(to));
             let to = to.canonicalize().unwrap();
@@ -629,13 +653,17 @@ mod tests {
             );
             assert_eq!(there, 0);
         };
-        // The same name does not make it a file of the model.
-        let other = "else/config.json";
-        refused(copy(&dir.join(other), "config.json"), "config.json", other);
+        // The same name does not make it a file of a model, nor does its folder.
+        let (other, name) = ("else/tokenizer.json", "tokenizer.json");
+        refused(copy(&dir.join(other), name), name, other);
+        refused(
+            copy(&base.join("config.json"), name),
+            name,
+            "base/config.json",
+        );
         // Nor does a folder in between that is a link.
         symlink(dir.join("else"), src.join("sub")).unwrap();
-        let through = copy(Path::new("sub/config.json"), "config.json");
-        refused(through, "config.json", other);
+        refused(copy(Path::new("sub/tokenizer.json"), name), name, other);
         // A pipe has no end to read to.
         let pipe = src.join("config.json");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
@@ -647,8 +675,8 @@ mod tests {
         std::fs::remove_file(&pipe).unwrap();
         std::fs::rename(&blobs, dir.join("away")).unwrap();
         symlink(dir.join("else"), &blobs).unwrap();
-        let through = copy(Path::new("../../blobs/config.json"), "config.json");
-        refused(through, "config.json", other);
+        let through = copy(Path::new("../../blobs/tokenizer.json"), name);
+        refused(through, name, other);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
