@@ -187,7 +187,7 @@ Files for Ollama, if the model is a Llama (SmolLM2 is one) or a Qwen3:
 
 ```
 frugl export tickets/job.frugl --load tickets/learned.safetensors --merge-lora --ollama \
-  -o tickets.gguf
+  -o tickets.gguf --system "$(cat tickets/system.txt)"
 ollama create tickets -f tickets.Modelfile
 ```
 
