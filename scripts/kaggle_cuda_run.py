@@ -37,9 +37,10 @@ and STAGES, the checks to run:
     overlap `--devices 2` against one GPU with `accumulate 2` for GPT-2 124M
             and SmolLM2-135M with all weights trained and a LoRA of
             SmolLM2-135M: the same losses, params and optimizer state to
-            the bit, and two GPUs at least 1.2, 1.5 and 1.75 times as fast
-            as one. The two T4s share one link to the host, over which the
-            sums of GPT-2 take at least 90 ms.
+            the bit. Two GPUs train the LoRA at least 1.75 times as fast as
+            one. With all weights trained the link to the host decides how
+            much the second GPU gains, so there the median of three turns
+            may not be slower than that of BASE on the same machine.
     free    `frugl train` while another program holds memory of a GPU: it
             stops before it compiles and the `--budget` it names trains.
             Also the memory that CUDA takes besides the plan.
@@ -72,6 +73,7 @@ import lzma
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -82,6 +84,8 @@ START = time.time()
 REPO = "https://github.com/ambujone/frugl"
 WORK = "/tmp/frugl"
 TRAIN = "target/release/examples/cuda_train"
+# The same of BASE, for the stage overlap.
+TRAIN_BASE = "/tmp/cuda_train_base"
 TIMES = "target/release/examples/cuda_times"
 RHYMES = "examples/tiny/rhymes.txt"
 TINY = "examples/tiny/tiny.frugl"
@@ -299,27 +303,40 @@ def devices(said, download):
         raise RuntimeError(f"the line after the third step is wrong for {' and '.join(wrong)}")
 
 
-# What two GPUs have to reach against one: all weights and a LoRA.
-MARKS = [
-    ("GPT-2", "examples/gpt2-124m/gpt2.frugl", 1.2),
-    ("SmolLM2", "examples/smollm2/smollm2.frugl", 1.5),
-    ("SmolLM2 LoRA", "examples/lora/lora.frugl", 1.75),
-]
+def on_two(train, program):
+    """The ms per step on two GPUs and on one, how many times as fast two are
+    and how their step spends its time."""
+    # It fails if a bit differs.
+    text = output(f"{train} {program} --text {RHYMES} --steps 12 --devices 2")
+    found = re.search(r"([\d.]+) ms per step against ([\d.]+) on one \(([\d.]+)x\)", text)
+    spent = re.search(r"took [\d.]+ ms: (.*?)(\. One GPU|$)", text, re.M)[1]
+    return *map(float, found.groups()), spent
 
 
 def overlap(said):
-    """Two GPUs train as one to the bit and at least as fast as MARKS says."""
+    """Two GPUs train as one to the bit, with all weights no slower than BASE
+    and a LoRA at least 1.75 times as fast as one GPU."""
     slow = []
-    for name, program, mark in MARKS:
-        # It fails if a bit differs.
-        text = output(f"{TRAIN} {program} --text {RHYMES} --steps 12 --devices 2")
-        two, one, times = map(float, re.search(r"([\d.]+) ms per step against ([\d.]+) on one \(([\d.]+)x\)", text).groups())
-        spent = re.search(r"took [\d.]+ ms: (.*?)(\. One GPU|$)", text, re.M)[1]
-        said.append(f"{name} {two} ms on two and {one} on one ({times}x, mark {mark}x; {spent})")
-        if times < mark:
+    two, one, times, spent = on_two(TRAIN, "examples/lora/lora.frugl")
+    said.append(f"SmolLM2 LoRA {two} ms on two and {one} on one ({times}x, mark 1.75x; {spent})")
+    if times < 1.75:
+        slow.append("SmolLM2 LoRA")
+    for name, program in [
+        ("GPT-2", "examples/gpt2-124m/gpt2.frugl"),
+        ("SmolLM2", "examples/smollm2/smollm2.frugl"),
+    ]:
+        base, new, one = [], [], []
+        for turn in range(3):
+            builds = [(TRAIN_BASE, base), (TRAIN, new)]
+            for train, got in builds[:: -1 if turn % 2 else 1]:
+                ms, alone, _, _ = on_two(train, program)
+                got.append(ms)
+                one.append(alone)
+        said.append(f"{name} {new} ms on two, {base} with BASE and {one} on one")
+        if statistics.median(new) > statistics.median(base):
             slow.append(name)
     if slow:
-        raise RuntimeError(f"below the mark: {' and '.join(slow)}")
+        raise RuntimeError(f"too slow: {' and '.join(slow)}")
 
 
 # Holds all but argv[2] MiB of the memory of GPU argv[1] until it is killed.
@@ -497,10 +514,14 @@ def download_moe():
 
 
 def unpack():
-    """Puts the source in WORK."""
+    """Puts the source of BASE in WORK."""
     print(f"commit {SHA}", flush=True)
     os.makedirs(WORK)
     sh(f"git init -q && git fetch -q --depth 1 {REPO} {BASE} && git checkout -q FETCH_HEAD")
+
+
+def change():
+    """Makes the source in WORK that of SHA."""
     changes = lzma.decompress(base64.b64decode(CHANGES))
     if changes:
         subprocess.run(["git", "apply"], input=changes, cwd=WORK, check=True)
@@ -568,6 +589,10 @@ def main():
         os.environ["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"]
     # With OpenBLAS the C step runs its default GEMM on Linux.
     sh("apt-get install -y -q libopenblas-dev > /dev/null 2>&1", check=False)
+    if "overlap" in stages:
+        sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
+        shutil.copy(f"{WORK}/{TRAIN}", TRAIN_BASE)
+    change()
     if stages != ["moe"]:
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
     if "test" in stages:
