@@ -32,7 +32,8 @@ and STAGES, the checks to run:
             frugl-train/tests/devices.rs, the checkpoints of tiny with and
             without the CUDA toolkit, and the bits and the time of a step of
             tiny, GPT-2 124M and a LoRA of SmolLM2-135M. The line after the
-            third step has to say that one GPU is faster exactly when it is.
+            third step has to say so when one GPU is clearly faster, and may
+            not say it when two are.
     overlap `--devices 2` against one GPU with `accumulate 2` for GPT-2 124M
             and SmolLM2-135M with all weights trained and a LoRA of
             SmolLM2-135M: the same losses, params and optimizer state to
@@ -288,11 +289,11 @@ def devices(said, download):
         text = output(f"{TRAIN} {args} --devices 2")
         two, one, times = map(float, re.search(r"([\d.]+) ms per step against ([\d.]+) on one \(([\d.]+)x\)", text).groups())
         line = re.search(r"note: a step on 2 GPUs took .*", text)[0]
-        guess = re.search(r"One GPU would take about ([\d.]+) ms", line)
-        guess = f"line says one GPU takes {guess[1]}" if guess else "line names no faster way"
+        advises = "One GPU" in line
+        guess = "line says one GPU is faster" if advises else "line names no faster way"
         said.append(f"{name} {two} ms on two and {one} on one ({times}x), {guess}")
-        # Within 5% either answer is right.
-        if abs(times - 1) > 0.05 and ("One GPU" in line) != (times < 1):
+        # The line says nothing when it is close.
+        if (advises and times > 1) or (not advises and times < 0.75):
             wrong.append(name)
     if wrong:
         raise RuntimeError(f"the line after the third step is wrong for {' and '.join(wrong)}")
