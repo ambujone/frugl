@@ -209,7 +209,8 @@ impl<'a> Finder<'a> {
                 | ClauseKind::Budget(None)
                 | ClauseKind::Allow(_)
                 | ClauseKind::Store(_)
-                | ClauseKind::Reward(_) => {}
+                | ClauseKind::Reward(_)
+                | ClauseKind::Agent(_) => {}
             }
         }
     }

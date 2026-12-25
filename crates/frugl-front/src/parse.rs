@@ -31,7 +31,7 @@ pub const RESERVED: [&str; 13] = [
 ];
 
 /// The words that start a clause of a `train` block.
-const CLAUSES: [&str; 15] = [
+const CLAUSES: [&str; 16] = [
     "model",
     "data",
     "batch",
@@ -46,6 +46,7 @@ const CLAUSES: [&str; 15] = [
     "allow",
     "store",
     "reward",
+    "agent",
     "sample",
 ];
 
@@ -1317,6 +1318,7 @@ impl<'a> Parser<'a> {
                 ClauseKind::Allow(v)
             }
             "reward" => ClauseKind::Reward(self.string()?),
+            "agent" => ClauseKind::Agent(self.string()?),
             "sample" => {
                 let mut v = Vec::new();
                 loop {

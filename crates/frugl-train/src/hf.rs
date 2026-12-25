@@ -2330,6 +2330,7 @@ mod tests {
         assert_eq!(files, ["train.jsonl", "val.jsonl"]);
         let sample = frugl_front::Grpo {
             reward: "python3 reward.py".into(),
+            agent: None,
             group: 8,
             tokens: 64,
             temperature: 1.0,
