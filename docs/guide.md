@@ -3057,7 +3057,8 @@ with open("arc_easy.jsonl", "w") as f:
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
 coding agent or any OpenAI client can use a model on your computer, such
-as a fine-tune. It takes a model as `frugl chat` does:
+as a fine-tune. [Claude Code and apps with Anthropic's SDK](claude-code.md) can
+use it too. It takes a model as `frugl chat` does:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal
