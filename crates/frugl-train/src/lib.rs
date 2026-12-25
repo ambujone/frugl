@@ -1203,9 +1203,10 @@ impl Trainer {
             return Ok(fit);
         };
         // Writing text may need more than a step with weights in host memory.
-        // A few more of them wait if that makes room for it.
+        // More of them wait if that makes room for it. One or two tries do in
+        // most cases.
         let mut more = fit.clone();
-        for _ in 0..4 {
+        for _ in 0..40 {
             let text = self.text_bytes(&more, Target::Cuda);
             let text = text.map_err(frugl_plan::FitError::Schedule)?.unwrap_or(0);
             let over = text.saturating_add(more.outside).saturating_sub(budget);
