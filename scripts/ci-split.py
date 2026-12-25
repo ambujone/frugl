@@ -67,8 +67,24 @@ def filter_of(chosen):
     return " + ".join(f"(binary_id(={b}) & ({' + '.join(t)}))" for b, t in by_binary.items())
 
 
+def is_here(binary):
+    """Whether this branch has the test program, as nextest names it."""
+    crate, _, name = binary.partition("::")
+    crate = TIMES.parent.parent / "crates" / crate
+    if not name:
+        return (crate / "src/lib.rs").exists()
+    kind, _, own = name.rpartition("/")
+    if kind == "bin":
+        return (crate / "src/main.rs").exists() or (crate / f"src/bin/{own}.rs").exists()
+    folder = crate / {"": "tests", "example": "examples"}.get(kind, "no such kind")
+    return (folder / f"{own}.rs").exists() or (folder / own / "main.rs").exists()
+
+
 def quick(system, out):
     slow = {t for t, seconds in read_times(system).items() if seconds >= SLOW} | after_merge()
+    # nextest takes no filter with a program that it does not have. The times
+    # can name one that another branch adds or that this one removes.
+    slow = {t for t in slow if is_here(t[0])}
     out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(sorted(slow))})'\n")
 
 
