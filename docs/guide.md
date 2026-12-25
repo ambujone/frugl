@@ -614,13 +614,17 @@ const loss = await model.trainOnGpu(rows, 100);
   `train`, `save`, `load` and a second `trainOnGpu` fail with an error that says so.
 - If the browser has no WebGPU, or its memory is too small, the promise fails and
   the model is as it was. So a page for everybody turns its button off, trains on
-  the graphics chip or else on the processor and turns it on again:
+  the graphics chip or else on the processor and turns it on again. If the loss
+  breaks, the error is called `LossError` and the processor would break it too:
 
 ```js
 button.onclick = async () => {
   button.disabled = true;
   try {
-    const loss = await model.trainOnGpu(rows, 100).catch(() => model.train(rows, 100));
+    const loss = await model.trainOnGpu(rows, 100).catch((error) => {
+      if (error.name === "LossError") throw error;
+      return model.train(rows, 100);
+    });
     button.textContent = `Train more, the loss is ${loss.toFixed(3)}`;
   } finally {
     button.disabled = false;
@@ -631,7 +635,8 @@ button.onclick = async () => {
 The losses of both are close. Over 50 steps of `examples/shakespeare` they were within
 1.1e-6 of those of the C step with the portable GEMM, relative to them, in
 Chromium with the software driver SwiftShader. Two runs gave the same bits. The
-kernels use no extension of WebGPU. If a program needs something that they lack,
+kernels use no extension of WebGPU. `decay_mul` and `decay_solve` run on one
+thread of the chip, so a program that uses them may train slower there. If a program needs something that they lack,
 `frugl build` names the line and what to write instead.
 
 ## Will training fit?

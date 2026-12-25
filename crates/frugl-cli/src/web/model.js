@@ -37,9 +37,10 @@ function customSections(bytes) {
 }
 
 function checkLoss(loss) {
-  if (!Number.isFinite(loss))
-    throw new Error("the loss is not a finite number: load a saved model and use a smaller lr in the program");
-  return loss;
+  if (Number.isFinite(loss)) return loss;
+  const error = new Error("the loss is not a finite number: load a saved model and use a smaller lr in the program");
+  error.name = "LossError";
+  throw error;
 }
 GPU_OPEN
 /** Loads the model. The seed, a whole number, draws the params that come from
