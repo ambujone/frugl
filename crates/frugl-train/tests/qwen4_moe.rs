@@ -35,6 +35,9 @@ use small::{dir, grads, largest_diff, lists, norm, prompts_give, top, with_lora}
 mod table;
 use table::{Raw, f32s, i64s};
 
+#[path = "common/two.rs"]
+mod two;
+
 const CONFIG: &str = include_str!("qwen4_moe_config.json");
 const GOLDEN: &str = include_str!("qwen4_moe_golden.json");
 
@@ -343,6 +346,33 @@ fn loss_and_gradients_match_transformers() {
             );
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two devices read the rows of the n-gram embeddings that their batches
+/// need from the file and train LoRA as one does.
+#[test]
+fn grams_train_on_two_devices_as_on_one() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-two");
+    let (_, params) = model(&golden, &dir);
+    let tokens: Vec<u32> = (0..640).map(|i| i * i % 61).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
+    }
+    let lora = Lora::new(2, Lora::targets("q,k,v,o").unwrap());
+    let mut m = program(Some(lora), true);
+    m.train.as_mut().unwrap().accumulate = 2;
+    let params = with_lora(&m, params);
+    two::two_devices_train_as_one(
+        "Qwen 4",
+        &|| Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap(),
+        &|_| params.clone().into(),
+        None,
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
