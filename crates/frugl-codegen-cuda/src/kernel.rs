@@ -681,9 +681,10 @@ fn scatter(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, rows: u
 }
 
 /// One thread per iteration of the first `split` outer loops, in blocks of
-/// `block`. A thread runs the other outer loops, the passes and their inner
-/// loops in order, as C does, so it may accumulate into memory and store
-/// through a runtime index.
+/// `block`, or the first thread of the block for all of it if there are none.
+/// A thread runs the other outer loops, the passes and their inner loops in
+/// order, as C does, so it may accumulate into memory and store through a
+/// runtime index.
 fn in_order(
     w: &mut String,
     p: &KernelProgram,
@@ -694,7 +695,7 @@ fn in_order(
 ) {
     let mut depth = 1;
     let ind = |d: usize| "    ".repeat(d);
-    if split > 0 {
+    if block > 1 {
         let threads = &l.outer[..split];
         let sfx = thread(w, threads.iter().product(), block);
         digits(w, "    ", "t_", threads, 0, sfx);
