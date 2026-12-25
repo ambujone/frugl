@@ -90,18 +90,18 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
             shape.schema = Some(schema.ok_or_else(|| bad(e.into()))?.clone());
         }
     }
-    let mut tools = match root.get("tools") {
+    let tools = match root.get("tools") {
         None => Vec::new(),
         Some(Json::Arr(list)) => (list.iter().enumerate())
             .map(|(i, t)| tool(t, &mut odd).map_err(|e| bad(format!("tools[{i}]: {e}"))))
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(bad("`tools` must be a list of tools".into())),
     };
+    let mut none = false;
     if let Some(choice) = root.get("tool_choice") {
         match choice.get("type").and_then(Json::as_str) {
             Some("auto") => {}
-            // A model that is not told of the tools writes a message.
-            Some("none") => tools.clear(),
+            Some("none") => none = true,
             Some("any") => shape.choice = Choice::Required,
             Some("tool") => {
                 let name = choice.get("name").and_then(Json::as_str);
@@ -125,7 +125,7 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
             "`tool_choice` asks for a call and there are no `tools`".into(),
         ));
     }
-    if !accepts.tools && !tools.is_empty() {
+    if !(accepts.tools || none || tools.is_empty()) {
         return Err(no_tools("tools"));
     }
     let Some(Json::Arr(list)) = root.get("messages") else {
@@ -194,8 +194,19 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
     // The tools that the prompt starts with, then those that a result named.
     let (later, mut tools): (Vec<Tool>, Vec<Tool>) =
         talk.tools.into_iter().partition(|t| t.deferred);
-    let listed = tools.len();
+    let mut listed = tools.len();
     tools.extend(later.into_iter().filter(|t| t.loaded));
+    if none {
+        // A model that is not told of the tools writes a message.
+        (tools, listed) = (Vec::new(), 0);
+    }
+    if tools.is_empty() && shape.choice != Choice::Auto {
+        return Err(bad(
+            "`tool_choice` asks for a call and each of the `tools` has `defer_loading`: no \
+             result has named one yet"
+                .into(),
+        ));
+    }
     Ok(ChatRequest {
         api: Api::Anthropic,
         count,
@@ -927,6 +938,9 @@ mod tests {
         assert_eq!((r.tools.len(), r.listed), (2, 1));
         assert!(r.tools[0].contains("Read") && r.tools[1].contains("Later"));
         assert_eq!(r.messages[2].content, r.tools[1]);
+        let none = format!(r#"{tools}, "tool_choice": {{"type": "none"}}"#);
+        let r = ask(&[HI, CALL, result].join(","), &none).unwrap();
+        assert_eq!((r.tools.len(), r.listed), (0, 0));
         // The definition comes once.
         let name = r#"{"type": "tool_reference", "tool_name": "Later"}"#;
         let twice = result.replace(name, &[name, name].join(","));
@@ -992,6 +1006,11 @@ mod tests {
                 HI,
                 r#", "tool_choice": "any""#,
                 "the `type` of `tool_choice`",
+            ),
+            (
+                HI,
+                r#", "tool_choice": {"type": "any"}, "tools": [{"name": "w", "defer_loading": true, "input_schema": {}}]"#,
+                "no result has named one yet",
             ),
             (HI, r#", "mcp_servers": [{"name": "m"}]"#, "no MCP servers"),
             (HI, r#", "container": "c""#, "leave out `container`"),
