@@ -285,10 +285,9 @@ jobs:
 
   test-windows:
     name: test (windows-latest, ${{ matrix.part }}, 6)
-    # Linux finds most errors, so a red pull request takes no runner here. The
-    # Windows build takes longer than the Linux tests, so a green one hardly waits.
-    needs: [build-windows, test]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.test.result == 'success' }}
+    # These tests end last, so they do not wait for the Linux tests.
+    needs: [build-windows, tested]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.tested.outputs.tested != 'true' }}
     strategy: *parts
     runs-on: windows-latest
     timeout-minutes: 20
