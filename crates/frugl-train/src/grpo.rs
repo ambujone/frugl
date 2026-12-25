@@ -245,6 +245,16 @@ impl Trainer {
         zero[loss.index()]
     }
 
+    /// The tokens of the longest prompt of any data source, or `None` if the
+    /// sources hold no prompts or these are not made into tokens yet.
+    pub(crate) fn longest_prompt(&self) -> Option<usize> {
+        let of = |s: &(String, Source)| match &s.1 {
+            Source::Prompts(p) => p.tokens.iter().map(Vec::len).max(),
+            _ => None,
+        };
+        self.sources.iter().filter_map(of).max()
+    }
+
     /// The prompts of `s`, made into tokens.
     fn prompts<'a>(&self, s: &'a Source) -> Result<&'a Prompts, String> {
         match s {
