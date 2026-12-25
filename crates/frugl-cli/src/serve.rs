@@ -4608,12 +4608,7 @@ mod tests {
         let (_queue, jobs) = mpsc::channel();
         let (mut held, mut n) = (vec![Vec::new(); ROWS], 0);
         let mut tops = vec![0; ROWS];
-        let mut kept = Kept {
-            rng: Rng(0),
-            seen: Vec::new(),
-            pieces: None,
-            guide: None,
-        };
+        let mut kept = Kept::new(0);
         let long: String = (0..3000)
             .map(|i| char::from(b'b' + (i * i % 23) as u8))
             .collect();
@@ -5560,7 +5555,7 @@ mod tests {
     #[test]
     fn anthropics_clients_get_the_same_in_a_queue_and_in_rows() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let own = hashing(1, Default::default());
+        let own = hashing(1, false, Default::default());
         let format = |text: &str| {
             format!(
                 r#""output_config": {{"format": {{"type": "json_schema", "schema": {{"const": "{text}"}}}}}}"#
@@ -5585,7 +5580,7 @@ mod tests {
         let long = ask(true, 1500, &format(&"a".repeat(1000)));
         for rows in [1, 2] {
             let steps: Arc<[AtomicUsize; 5]> = Default::default();
-            let shared = hashing(rows, steps.clone());
+            let shared = hashing(rows, false, steps.clone());
             let check = move |reason: &str, body: &str| {
                 let got = send_to("/v1/messages", shared, body, None);
                 let ended = Instant::now();
