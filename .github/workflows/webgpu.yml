@@ -1,0 +1,57 @@
+name: webgpu
+
+# The kernels for web pages in Chromium, which runs them on the processor, for
+# a pull request that changes code they depend on. The jobs of test.yml have
+# no Playwright and pass these tests with a note. A draft waits until it is
+# marked ready.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "crates/frugl-codegen-wgsl/**"
+      - "crates/frugl-cli/src/web.rs"
+      - "crates/frugl-cli/src/web/**"
+      - "crates/frugl-cli/tests/web.rs"
+      - "crates/frugl-cli/tests/webgpu.mjs"
+      - "crates/frugl-codegen-c/src/**"
+      - "crates/frugl-autodiff/src/**"
+      - "crates/frugl-ir/src/**"
+      - "crates/frugl-plan/src/**"
+      - "crates/frugl-sched/src/**"
+      - "examples/tiny/tiny.frugl"
+      - ".github/workflows/webgpu.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # As in test.yml, so that what main built fits.
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  webgpu:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get what main built
+        uses: actions/cache/restore@v4
+        with:
+          path: target
+          key: target-${{ runner.os }}-newest
+          restore-keys: target-${{ runner.os }}-
+      - run: python3 scripts/ci-target.py load
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Chromium and a compiler for WebAssembly
+        run: |
+          command -v wasm-ld || { sudo apt-get update -q; sudo apt-get install -yq clang lld; }
+          npm install --prefix "$RUNNER_TEMP/browser" --silent playwright@1.63.0
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+          echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
+      # Fail instead of skipping the tests if the browser cannot run them.
+      - run: cargo test -p frugl-cli --test web -- webgpu graphics_chip browser_fails
+        env:
+          FRUGL_REQUIRE_WEBGPU: 1

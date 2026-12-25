@@ -3,8 +3,9 @@
 //
 //   node webgpu.mjs DIR NAME...
 //
-// It needs Playwright and ends with status 77 without it. Chromium runs the
-// kernels on the processor with SwiftShader, so no graphics chip is needed.
+// It needs Playwright and ends with status 77 without it, or with 1 if
+// FRUGL_REQUIRE_WEBGPU=1. Chromium runs the kernels on the processor with
+// SwiftShader, so no graphics chip is needed.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -17,7 +18,7 @@ try {
   browser = await chromium.launch({ args: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"] });
 } catch (e) {
   console.error(`no Chromium: ${e.message.split("\n")[0]}`);
-  process.exit(77);
+  process.exit(process.env.FRUGL_REQUIRE_WEBGPU === "1" ? 1 : 77);
 }
 const types = { js: "text/javascript", wasm: "application/wasm" };
 const server = createServer((request, reply) => {
