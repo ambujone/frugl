@@ -584,6 +584,44 @@ pub fn hf_text_config(config: &[u8]) -> Result<Option<String>, String> {
     Ok(alone.map(|text| text.tojson() + "\n"))
 }
 
+/// The `config.json` for the weights of the program `src`, which `frugl new`
+/// wrote from `config`, if the program now runs the layers of a looped model
+/// another number of times. `None` if `config` is right as it is.
+pub fn hf_config_of(config: &[u8], src: &str) -> Result<Option<String>, String> {
+    use frugl_front::{ExprKind, Item};
+    let mut j = Json::parse(config)?;
+    let nanbeige = matches!(j.get("architectures"), Some(Json::Arr(a))
+        if matches!(&a[..], [n] if n.as_str() == Some("NanbeigeForCausalLM")));
+    let (name, field, default) = match (dory2::is_dory2(&j), nanbeige) {
+        (true, _) => ("K", "n_recurrent_loops", Some(dory2::LOOPS)),
+        (_, true) => ("LOOPS", "num_loops", None),
+        _ => return Ok(None),
+    };
+    let program = frugl_front::parse(src).map_err(|e| e.message)?;
+    let value = program.items.into_iter().find_map(|i| match i {
+        Item::Const(c) if c.name.name == name => Some(c.value.kind),
+        _ => None,
+    });
+    let loops = match value {
+        Some(ExprKind::Int(n)) => n as u64,
+        Some(_) => {
+            return Err(format!(
+                "write the number of loops in the program as one number, such as \
+                 `const {name} = 2;`, since it goes into `{field}` of config.json"
+            ));
+        }
+        None => return Ok(None),
+    };
+    if j.get(field).and_then(Json::as_u64).or(default) == Some(loops) {
+        return Ok(None);
+    }
+    if let Json::Obj(members) = &mut j {
+        members.retain(|m| m.0 != field);
+        members.push((field.into(), Json::Num(loops.to_string())));
+    }
+    Ok(Some(j.tojson() + "\n"))
+}
+
 /// Refuses a context longer than the sliding window. One as long as the
 /// context changes nothing: every query sees every earlier key either way.
 fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
