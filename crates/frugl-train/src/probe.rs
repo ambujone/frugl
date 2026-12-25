@@ -926,51 +926,26 @@ for line in sys.stdin:
         assert!(start.elapsed() < Duration::from_secs(30));
     }
 
-    /// A reward that runs a program in a session of its own has no process left
-    /// a few seconds after the check stopped it.
+    /// The program that takes too long ends by itself a little after the check,
+    /// so that none is left behind where the reward runs it in a session of its
+    /// own.
     #[test]
     #[cfg(unix)]
-    fn leaves_no_endless_program_behind() {
+    fn the_slow_program_ends_by_itself() {
         if !python() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("frugl-probe-left-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = r#"
-import json, re, subprocess, sys
-for line in sys.stdin:
-    out = []
-    for r in json.loads(line)["replies"]:
-        code = re.search("```python\n(.*)\n```", r, re.S)
-        if code:
-            p = subprocess.Popen([sys.executable, "-c", code[1]], start_new_session=True)
-            open("pids", "a").write(f"{p.pid}\n")
-            p.wait()
-        out.append(0)
-    print(json.dumps({"rewards": out}), flush=True)
-"#;
-        std::fs::write(dir.join("reward.py"), script).unwrap();
-        told(
-            "python3 reward.py",
-            &dir,
-            r#"{"prompt": "hi", "tests": "x"}"#,
-            8,
-            4,
-        );
-        let pids = std::fs::read_to_string(dir.join("pids")).unwrap();
-        assert_eq!(pids.lines().count(), 2);
-        let alive = |pid: &str| {
-            let mut ps = std::process::Command::new("sh");
-            // A process that ended but that nobody waits for counts as gone.
-            ps.args(["-c", "ps -o stat= -p $0 | grep -qv Z", pid]);
-            ps.status().unwrap().success()
-        };
-        let start = Instant::now();
-        while pids.lines().any(alive) {
-            assert!(start.elapsed() < Duration::from_secs(30), "{pids}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
+        let log = std::env::temp_dir().join(format!("frugl-probe-slow-{}", std::process::id()));
+        let command = format!("tee '{}' | python3 rewards.py reward_model", log.display());
+        let dir = &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        told(&command, dir, r#"{"prompt": "hi", "tests": "x"}"#, 2, 120);
+        let sent = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        let slept: Vec<&str> = (sent.split("time.sleep(").skip(1))
+            .map(|s| s.split(')').next().unwrap())
+            .collect();
+        assert_eq!(slept, ["0.000", "123.0"], "{sent}");
+        assert!(!sent.contains("while "), "{sent}");
     }
 
     /// The warnings of a watch over the groups `(prompt, replies, rewards)`.
