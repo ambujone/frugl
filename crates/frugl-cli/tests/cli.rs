@@ -8779,6 +8779,27 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "--skip-bad",
             ],
         ),
+        // One that ends in a later line may have good rows in it, which
+        // --skip-bad would lose.
+        (
+            "a.csv",
+            (good.clone() + "\"open,cat\ngood,dog\n\"next, x\",cat\n").into(),
+            "labels",
+            &["line 22: a quoted text ends", "Lines 22 to 24 are read as one row"],
+        ),
+        (
+            "a.csv",
+            (good.clone() + "\"Hello\" she said,\"cat\ngood,dog\n").into(),
+            "labels",
+            &["line 22: a quoted text starts here and never ends"],
+        ),
+        // Leaving out the names alone would swap the rows below them.
+        (
+            "a.csv",
+            (good.clone() + "label,text\ncat,a\n").into(),
+            "labels",
+            &["line 22: this line names the columns in another order"],
+        ),
         // The first line names the separator, so the commas cut nothing.
         (
             "a.csv",
@@ -9020,6 +9041,13 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "has to name its columns and looks like a row",
                 "\n  (echo 'text,label' && cat a.csv) > named.csv\n",
             ],
+        ),
+        (
+            "a.csv",
+            ("sep=|\nwhere is it?|delivery\n".to_string() + &two_labels(10).replace(',', "|"))
+                .into(),
+            "labels",
+            &["\n  (echo 'sep=|' && echo 'text|label' && tail -n +2 a.csv) > named.csv\n"],
         ),
         (
             "a.csv",

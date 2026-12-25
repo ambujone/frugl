@@ -2,7 +2,7 @@
 //! saying in plain words what is wrong with it, and keeping some aside.
 
 use crate::datafile::{
-    self, AGAIN, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few,
+    self, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few, names_again,
     object, records,
 };
 use frugl_train::{Conversation, Message, Role, last_learned};
@@ -113,7 +113,7 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
             Quotes::Open => {
                 Some("a quoted text starts here and never ends. Add the missing \" at its end")
             }
-            Quotes::Inside => Some(INSIDE),
+            Quotes::Inside(_) => Some(INSIDE),
         };
         if let Some(what) = wrong {
             problems.push(say(what));
@@ -137,8 +137,8 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
                 continue;
             }
         }
-        if names.as_ref() == Some(&cells) {
-            problems.push(say(AGAIN));
+        if let Some(what) = names.as_ref().and_then(|n| names_again(n, &cells)) {
+            problems.push(say(what));
             continue;
         }
         let (question, answer) = match swapped {
@@ -446,6 +446,12 @@ mod tests {
                 "{row}: {p:?}"
             );
         }
+        // One that never ends takes the rest of the file with it.
+        let p = problems(&(csv("question,answer\n", 12) + "\"Hello\" she said,\"a\nq,b\n"));
+        assert!(
+            p[0].starts_with("Line 14: a quoted text starts here and never"),
+            "{p:?}"
+        );
         // A quoted path may end in a backslash, and space around it is fine.
         let text = csv("\"in C:\\\" ,a\n \"b\"\"c\" , \"d\"\n", 12);
         let e = read("f", text.as_bytes()).unwrap();
@@ -460,6 +466,17 @@ mod tests {
         let chat = |q: &str, a: &str| chat_line(Some(""), q, a) + "\n";
         let good: String = (0..12).map(|i| chat(&format!("q{i}"), "a")).collect();
         assert!(read("f", good.as_bytes()).is_ok());
+        // One that is only context is not learned.
+        let context = r#"{"messages": [{"role": "user", "content": "q"},
+            {"role": "assistant", "content": "", "weight": 0}, {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a"}]}"#;
+        assert!(
+            read(
+                "f",
+                (good.clone() + &context.replace('\n', "") + "\n").as_bytes()
+            )
+            .is_ok()
+        );
         let p = problems(&(good + &chat("q", " ") + &chat("", "a")));
         assert_eq!(
             p,
@@ -476,7 +493,17 @@ mod tests {
     fn files_joined_into_one_name_their_columns_once() {
         let text = csv("question,answer\n", 12);
         let p = problems(&format!("{text}\u{feff}{text}"));
-        assert_eq!(p, [format!("Line 14: {AGAIN}.")]);
+        assert_eq!(p, [format!("Line 14: {}.", datafile::AGAIN)]);
+        // Its names may have other capitals or another order, and a line that
+        // names the separator is no row.
+        let two = |second: &str| problems(&format!("{text}{second}"));
+        let p = two("Question, Answer\nq,a\n");
+        assert_eq!(p, [format!("Line 14: {}.", datafile::AGAIN)]);
+        let p = two("answer,question\na,q\n");
+        assert_eq!(p, [format!("Line 14: {}.", datafile::ORDER)]);
+        let sep = format!("sep=,\n{}", csv("", 12));
+        let e = read("f", format!("{sep}{sep}").as_bytes()).unwrap();
+        assert_eq!(e.repeated, 12);
         let more = "\u{feff}\"x, y\",b\n";
         let e = read("f", format!("{more}{more}{}", csv("", 12)).as_bytes()).unwrap();
         assert_eq!((&e.preview[0].0[..], e.repeated), ("x, y", 1));

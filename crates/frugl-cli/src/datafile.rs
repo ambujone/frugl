@@ -82,7 +82,8 @@ pub fn object(json: &str) -> Result<Json, String> {
 }
 
 /// The messages of the conversation `value`, which end with an answer. The
-/// model learns at least one of its answers. No question or answer is empty.
+/// model learns at least one of its answers. No question is empty and no answer
+/// that it learns.
 pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     let plain = |e: String| e.replace('`', "\"");
     let Some(Json::Arr(list)) = value.get("messages") else {
@@ -100,9 +101,9 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     for m in &messages {
         if m.content.trim().is_empty() && m.tool_calls.is_empty() {
             match m.role {
-                Role::Assistant => return Err("the answer is empty".into()),
+                Role::Assistant if m.learned => return Err("the answer is empty".into()),
                 Role::User => return Err("a message of the user is empty".into()),
-                Role::System | Role::Tool => {}
+                Role::Assistant | Role::System | Role::Tool => {}
             }
         }
     }
@@ -154,8 +155,9 @@ pub enum Quotes {
     /// A quoted text never ends.
     Open,
     /// More text follows a quoted text in its cell, so the quote before it may
-    /// be one of the text. Some programs write that one as `\"`.
-    Inside,
+    /// be one of the text. Some programs write that one as `\"`. The record
+    /// ends in this line. If that is not its first one, rows may be in it.
+    Inside(usize),
 }
 
 /// What is wrong with a record of [`Quotes::Inside`].
@@ -163,9 +165,29 @@ pub const INSIDE: &str = "a quoted text ends and more text follows it in the sam
                           quotes around the whole cell and write each one inside it twice, such as \
                           \"say \"\"hi\"\" now\"";
 
-/// What is wrong with a row that is the same as the first line.
+/// What is wrong with a row that names the columns as the first line does.
 pub const AGAIN: &str = "this line names the columns again, as files joined into one do. Take it \
                          out";
+
+/// What is wrong with a row that names the columns of the first line in
+/// another order.
+pub const ORDER: &str = "this line names the columns in another order than the first line, as files \
+                         joined into one do. Write the rows below it in the order of the first \
+                         line and take it out";
+
+/// [`AGAIN`] or [`ORDER`] if `cells` are the `names` of the columns, also in
+/// other capitals.
+pub fn names_again(names: &[String], cells: &[String]) -> Option<&'static str> {
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    if names.len() != cells.len() {
+        return None;
+    }
+    if names.iter().zip(cells).all(|(n, c)| same(n, c)) {
+        return Some(AGAIN);
+    }
+    let within = |a: &[String], b: &[String]| a.iter().all(|x| b.iter().any(|y| same(x, y)));
+    (within(names, cells) && within(cells, names)).then_some(ORDER)
+}
 
 /// The separator that the first line of a CSV `text` names for Excel, such as
 /// `sep=;`.
@@ -201,11 +223,13 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
             while chars.next_if_eq(&'\u{feff}').is_some() {}
             chars.peek()?;
             let start = line;
+            let mut last = line;
             let (mut cells, mut cell) = (Vec::new(), String::new());
             // Whether the text is inside quotes, and whether the cell had
             // them.
             let (mut quoted, mut had, mut inside) = (false, false, false);
             while let Some(c) = chars.next() {
+                last = line;
                 if c == '\n' {
                     line += 1;
                 }
@@ -240,9 +264,13 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
                 continue;
             }
             cells.push(cell);
+            // The same first line of a file that was added.
+            if cells == ["sep=", ""] {
+                continue;
+            }
             let quotes = match (quoted, inside) {
-                (_, true) => Quotes::Inside,
-                (true, false) => Quotes::Open,
+                (true, _) => Quotes::Open,
+                (false, true) => Quotes::Inside(last),
                 (false, false) => Quotes::Good,
             };
             return Some((start, cells, quotes));
