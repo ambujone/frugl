@@ -1331,7 +1331,9 @@ fn find_break<F: frugl_interp::Float>(
     report: &Report,
     again: impl FnOnce(frugl_train::RunOptions<'static>) -> Result<(Vec<f64>, Env<F>), String>,
 ) -> Result<(frugl_front::Diagnostic, String), String> {
-    let Some(n) = losses.iter().position(|l| !l.is_finite()) else {
+    // A GRPO step whose groups all tied has a NaN loss.
+    let first = losses.iter().position(|l| !l.is_finite());
+    let Some(n) = first.filter(|_| t.grpo.is_none()) else {
         return Err(TRY.into());
     };
     let losses = &losses[..=n];
