@@ -280,14 +280,33 @@ pub fn eval_while<F: Float>(
 /// Runs one step: evaluates the graph, applies its updates to `env` and
 /// returns the outputs in declaration order.
 pub fn eval_graph<F: Float>(g: &Graph, env: &mut Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
-    let vals = eval_nodes(g, env)?;
+    eval_graph_while(g, env, || true).map(|outs| outs.expect("an evaluation that goes on ends"))
+}
+
+/// As [`eval_graph`], but asks `go` after each node whether to go on. Gives
+/// `None` and changes nothing in `env` once it says no.
+pub fn eval_graph_while<F: Float>(
+    g: &Graph,
+    env: &mut Env<F>,
+    mut go: impl FnMut() -> bool,
+) -> Result<Option<Vec<Tensor<F>>>, EvalError> {
+    let mut stopped = false;
+    let vals = eval_while(g, env, |_| {
+        stopped = !go();
+        Ok(!stopped)
+    })?;
+    if stopped {
+        return Ok(None);
+    }
     for u in &g.updates {
         write_param(g, env, u.target, vals[u.value.index()].clone());
     }
-    Ok(g.outputs
-        .iter()
-        .map(|o| vals[o.node.index()].clone())
-        .collect())
+    Ok(Some(
+        g.outputs
+            .iter()
+            .map(|o| vals[o.node.index()].clone())
+            .collect(),
+    ))
 }
 
 /// A tensor of type `ty` with the values of `init`. `Normal` draws from a
