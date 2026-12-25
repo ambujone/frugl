@@ -460,6 +460,31 @@ impl Context {
         Ok(())
     }
 
+    /// Makes `tokens` those that the cache holds, for a caller that wrote
+    /// the cache itself. Not for a [`Kv::recurrent`] model.
+    pub fn holds(&mut self, tokens: &[u32]) {
+        self.reset();
+        self.append(tokens);
+        self.fed = tokens.len();
+    }
+
+    /// Reads the tokens that the cache does not hold with `logits`, which
+    /// keeps a KV cache, as [`Context::generate`] reads them before a
+    /// reply. Returns the logits after them and how it read them. There
+    /// has to be such a token.
+    pub fn read_new(&mut self, logits: &mut Logits) -> Result<(Vec<f64>, Read), String> {
+        let new = self.tokens.len() - self.fed;
+        match self.read(logits, true, self.tokens.len()) {
+            Ok((row, true)) => Ok((row, Read::Steps(new))),
+            Ok((row, false)) => Ok((row, Read::Prefill(new))),
+            Err(e) => {
+                // A step that failed may have changed the cache.
+                self.forget();
+                Err(e)
+            }
+        }
+    }
+
     /// Generates a reply after the tokens with `logits`, which keeps a KV
     /// cache if `cache` is set, drawing with `draw` and `rng`. The reply
     /// ends at a token of `stops`, which it leaves out, at `draw.max`

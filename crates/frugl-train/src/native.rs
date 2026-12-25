@@ -55,6 +55,7 @@ use std::cell::{Cell, OnceCell};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -1375,6 +1376,11 @@ impl Trainer {
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
         let models: Vec<_> = ROWS.iter().copied().zip(models).collect();
         let mut rows = RowModels::new(&sampler.lib, sampler.device, kv, &models, &arena)?;
+        if let ([_, next, ..], Ok(one), Device::Cpu) =
+            (&sampler.models[..], &self.kv, sampler.device)
+        {
+            rows.beside_one(&sampler.lib, one, next, models[1].1, &arena)?;
+        }
         let models = sampler.feeding_models();
         with_models(
             &sampler.lib,
@@ -1814,7 +1820,14 @@ pub struct RowModels<'a> {
     /// Each model and where it gives its logits: the prefill, the step and
     /// the short prefill, if there is one.
     models: Vec<(Model<'a>, usize)>,
+    /// The step model of one row in the same arena, if the caches can be
+    /// copied, and the caches.
+    one: Option<(Model<'a>, Vec<Shared>)>,
 }
+
+/// A cache with its place among the persistent tensors of the step of one
+/// row and of the step on rows.
+type Shared = (usize, usize, Cache);
 
 /// The tokens of each row that a call of the short prefill on rows, if
 /// there is one, and of the prefill computes.
@@ -1855,7 +1868,73 @@ impl<'a> RowModels<'a> {
             out.push((m, logits));
         }
         out[0].0.clear_states(models[0].1);
-        Ok(RowModels { kv, models: out })
+        Ok(RowModels {
+            kv,
+            models: out,
+            one: None,
+        })
+    }
+
+    /// Lets [`RowModels::copy`] copy between the rows, whose step is `many`,
+    /// and the cache of the models of one row of `kv`, whose step is `next`.
+    /// It copies nothing if a cache does not lie as its graph has it.
+    fn beside_one(
+        &mut self,
+        lib: &'a Library,
+        kv: &Kv,
+        next: &KernelProgram,
+        many: &KernelProgram,
+        arena: &Rc<Arena>,
+    ) -> Result<(), String> {
+        let rows = self.rows();
+        let find = |p: &KernelProgram, c: &Cache, rows: usize| {
+            let bytes = (rows * c.blocks * c.positions * c.bytes) as u64;
+            (p.persistent.iter()).position(|&b| {
+                let b = p.buffer(b);
+                b.name == c.name && b.bytes() == bytes
+            })
+        };
+        let caches = kv.caches().into_iter();
+        let places: Option<Vec<_>> = caches
+            .map(|c| Some((find(next, &c, 1)?, find(many, &c, rows)?, c)))
+            .collect();
+        let states = |p: &KernelProgram| {
+            let state = |b: &&_| p.buffer(**b).kind != BufKind::Param;
+            p.persistent.iter().filter(state).count()
+        };
+        if let Some(places) = places
+            && [next, many].iter().all(|p| states(p) == places.len())
+        {
+            let one = Model::new(lib, Device::Cpu, NEXT, next, arena, TOKENS)?;
+            self.one = Some((one, places));
+        }
+        Ok(())
+    }
+
+    /// Whether [`RowModels::copy`] copies the caches: on the CPU.
+    pub fn copies(&self) -> bool {
+        self.one.is_some()
+    }
+
+    /// Copies what the cache of row `r` holds at the positions `at` to the
+    /// cache of the models of one row, or with `to_row` the other way. The
+    /// bytes stay the same.
+    pub fn copy(&mut self, r: usize, at: Range<usize>, to_row: bool) {
+        let Some((one, places)) = &mut self.one else {
+            return;
+        };
+        let many = &mut self.models[1].0;
+        for (i, k, c) in places {
+            let block = c.positions * c.bytes;
+            let row = &mut many.persistent(*k)[r * c.blocks * block..][..c.blocks * block];
+            let at = at.start * c.bytes..at.end * c.bytes;
+            for (a, b) in (one.persistent(*i).chunks_mut(block)).zip(row.chunks_mut(block)) {
+                match to_row {
+                    true => b[at.clone()].copy_from_slice(&a[at.clone()]),
+                    false => a[at.clone()].copy_from_slice(&b[at.clone()]),
+                }
+            }
+        }
     }
 
     /// The rows that run at once.
