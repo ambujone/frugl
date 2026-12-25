@@ -676,15 +676,12 @@ const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
 const SHORT_ROWS: &str = "frugl_train_short_rows";
 /// The step models of [`Kv::rows`] for fewer rows than are drawn at once,
-/// for when that many replies have ended (see [`narrower`]).
-const LIVE_ROWS: [&str; 7] = [
+/// for when that many replies have ended (see [`narrower`]). Each one more
+/// makes the first start of a run longer, which compiles them all.
+const LIVE_ROWS: [&str; 3] = [
     "frugl_train_live1",
     "frugl_train_live2",
     "frugl_train_live3",
-    "frugl_train_live4",
-    "frugl_train_live5",
-    "frugl_train_live6",
-    "frugl_train_live7",
 ];
 const ONCE: &str = "frugl_train_once";
 /// The update of a step that trains on several devices, which reads the
@@ -6727,7 +6724,7 @@ mod tests {
             eprintln!("skipped, no `cc` found");
             return;
         }
-        assert_eq!(narrower(32), [4, 8, 12, 16, 20, 24, 28]);
+        assert_eq!(narrower(32), [8, 16, 24]);
         assert_eq!(narrower(3), [1, 2]);
         assert_eq!(narrower(1), [0; 0]);
         let src = include_str!("../../../examples/tiny/tiny.frugl");
