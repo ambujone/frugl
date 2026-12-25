@@ -3177,7 +3177,8 @@ fn sources<'a>(
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
-            split: Some(split_bytes(device, cfg!(target_os = "linux"))),
+            // Without -O2 the headers take longest, so one file is fastest.
+            split: (!check).then(|| split_bytes(device, cfg!(target_os = "linux"))),
         };
         (p, layout, opts)
     });
@@ -3210,7 +3211,7 @@ fn sources<'a>(
             }
         }
     }
-    let shared_gemms = shares_gemms(device, gemm_lib);
+    let shared_gemms = !check && shares_gemms(device, gemm_lib);
     if shared_gemms {
         files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
     }
