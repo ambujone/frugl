@@ -65,22 +65,6 @@ fn build_and_dump(
     build_and_dump_with(dir, n, steps, seed, scalars, feed, gemm, &[])
 }
 
-/// The flags that `frugl train` adds for a step on this machine's CPU.
-fn step_flags() -> Vec<&'static str> {
-    let mut flags = vec!["-ffp-contract=off"];
-    if cfg!(target_arch = "x86_64") {
-        flags.push("-march=native");
-    }
-    flags.extend(frugl_codegen_c::LOOP_FLAGS);
-    if frugl_codegen_c::cc_is_gcc() {
-        flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
-    }
-    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        flags.push(frugl_codegen_c::CHUNK_FLAG);
-    }
-    flags
-}
-
 /// As [`build_and_dump`], compiled with the flags `more` too.
 #[allow(clippy::too_many_arguments)]
 fn build_and_dump_with(
