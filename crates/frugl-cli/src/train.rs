@@ -48,6 +48,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let (mut sealed, mut test) = (None, None);
     let mut check_step = None;
+    let mut no_check = false;
     // Where each option starts, since a value can look like an option.
     let mut starts = Vec::new();
     let mut rest = args.iter();
@@ -68,6 +69,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             },
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
+            "--no-check" => no_check = true,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
@@ -526,8 +528,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         // So is the check of what frugl made of the program.
         let weights = step_weights(o.weights, m, o.device());
         let c = native.then(|| o.c_options());
-        let checking = frugl_train::Checking::start(src, weights, &fit, c);
-        let check = || say_checked(path, src, &fit, checking.wait());
+        let checking = (!no_check).then(|| frugl_train::Checking::start(src, weights, &fit, c));
+        let check = || match checking {
+            Some(c) => say_checked(path, src, &fit, what_ran(&o, devices), c.wait()),
+            None => Ok(()),
+        };
         let from = match &file {
             Some(file) => {
                 let mut params = t.open_from(file)?;
@@ -1107,24 +1112,41 @@ enum Engine<'a> {
     Native(&'a Common<'a>, Option<frugl_train::Replies>),
 }
 
+/// What the check of a step with `o` on `devices` GPUs runs of the plan, and
+/// what of the step it does not run.
+fn what_ran(o: &Common, devices: usize) -> &'static str {
+    match o.device() {
+        _ if o.backend == Some(Backend::Interp) => " and the plan",
+        Device::Cpu if cfg!(windows) => " and the plan, but not the C code",
+        Device::Cpu if o.own_kernels => ", the plan and frugl's own kernels",
+        Device::Cpu => ", the plan and its C code at -O0 with the portable GEMM",
+        Device::Metal => {
+            ", the plan and its C code at -O0 with the portable GEMM, but not the Metal kernels"
+        }
+        _ if devices > 1 => {
+            " and the plan, but not the CUDA kernels and what the GPUs send each other"
+        }
+        _ => " and the plan, but not the CUDA kernels",
+    }
+}
+
 /// Prints what the check of the program `src` at `path`, planned as `fit`,
-/// covered. A step that is wrong is an error, so that no run trains with it.
+/// covered, which `ran` ends. A step that is wrong is an error, so that no run
+/// trains with it.
 fn say_checked(
     path: &str,
     src: &str,
     fit: &frugl_plan::Fit,
+    ran: &str,
     checked: Result<frugl_train::Checked, frugl_train::Wrong>,
 ) -> Result<(), String> {
     use frugl_train::Wrong;
     let wrong = match checked {
         Ok(c) => {
-            let how = match c.compiled {
-                true => " and the compiled step bit for bit",
-                false => " and the planned step bit for bit",
-            };
             say!(
-                "checked on a small copy of the program: {} gradients{how}",
-                c.gradients
+                "checked on a small copy of the program: {} of {} gradients, the updates{ran}",
+                c.gradients,
+                c.trained
             );
             return Ok(());
         }
@@ -1139,16 +1161,16 @@ fn say_checked(
         format!("{path}:{line}:{col}")
     });
     let instead = match &wrong {
-        Wrong::Compiled { .. } => "To train without the C code use --backend interp. ",
+        Wrong::Compiled { .. } => "To train in the interpreter use --backend interp. ",
         Wrong::Planned { .. } if fit.describe().is_some() => {
             "To train without the plan that saves memory use --budget none. "
         }
         _ => "",
     };
     Err(format!(
-        "{at}: frugl compiled this program wrong, so it did not train: {wrong}. {instead}This is \
-         a bug in frugl and not in your program. Please report it with the program at \
-         https://github.com/ambujone/frugl/issues"
+        "{at}: frugl compiled this program wrong, so it did not train: {wrong}. {instead}To train \
+         without this check use --no-check. This is a bug in frugl and not in your program. \
+         Please report it with the program at https://github.com/ambujone/frugl/issues"
     ))
 }
 

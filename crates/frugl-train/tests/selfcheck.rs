@@ -5,11 +5,12 @@
 //! For a longer search run
 //!
 //! ```sh
-//! FRUGL_FUZZ_COUNT=5000 cargo test --release -p frugl-train \
+//! FRUGL_FUZZ_COUNT=6300 cargo test --release -p frugl-train \
 //!     --test selfcheck -- --ignored --nocapture
 //! ```
 //!
-//! `FRUGL_FUZZ_SEED` sets the first seed.
+//! `FRUGL_FUZZ_SEED` sets the first seed and `FRUGL_FUZZ_COUNT` how many there
+//! are. About four of five give a program that trains.
 
 #![cfg(not(windows))]
 
@@ -24,7 +25,8 @@ mod program;
 use frugl_autodiff::StepOptions;
 use frugl_front::Step;
 use frugl_ir::{DType, Graph, Op};
-use frugl_plan::{Allow, Fit, FitError, fit};
+use frugl_plan::{Allow, Fit, FitError, fit, fit_for};
+use frugl_sched::Target;
 use frugl_train::{COptions, Checked, Weights, Wrong, build_step, check_program, check_step};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -354,6 +356,34 @@ fn tiny(plan: impl Fn(&Graph) -> Result<Fit, FitError>) -> Result<Checked, Wrong
     let (c, opt) = (COptions::default(), m.step.as_ref().unwrap());
     let c = have_cc().then_some(&c);
     check_step(&m.graph, opt, &options, Weights::F32, c, plan)
+}
+
+/// Plans for a GPU, with and without a budget. The kernels of a Metal plan are
+/// compared as C and those of a CUDA plan are left out.
+#[test]
+fn plans_for_a_gpu_raise_no_alarm() {
+    let m = frugl_front::compile(TINY).unwrap();
+    let options = frugl_train::step_options(m.train.as_ref().unwrap());
+    let opt = m.step.as_ref().unwrap();
+    let step = build_step(&m.graph, "loss", opt, &options, Weights::F32).unwrap();
+    let c = have_cc().then(COptions::default);
+    for target in [Target::Gpu, Target::Cuda] {
+        let whole = fit_for(&step, None, Allow::default(), target).unwrap();
+        let allow = Allow {
+            activations: Some(DType::BF16),
+            optimizer: Some(DType::I8),
+        };
+        let least = match fit_for(&step, Some(1), allow, target) {
+            Err(FitError::TooBig { best, .. }) => *best,
+            other => panic!("{other:?}"),
+        };
+        for like in [whole, least] {
+            let done = check_program(TINY, Weights::F32, &like, c.as_ref());
+            let done = done.unwrap_or_else(|e| panic!("{target:?}: {e}"));
+            assert_eq!((done.gradients, done.trained), (16, 16));
+            assert_eq!(done.compiled, c.is_some() && target == Target::Gpu);
+        }
+    }
 }
 
 /// `g` with the first `gelu` or division by a constant made a bit wrong.
