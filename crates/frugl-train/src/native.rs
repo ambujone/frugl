@@ -830,40 +830,15 @@ impl Trainer {
         if let Some(split) = &self.split {
             return self.build_split(split, opts, device, compiling);
         }
-        // The same function made the program that `fit_for` sized.
-        let batch = self.batch_part(&self.step, target)?;
-        let (step, mut step_plan) = planned(&batch, target, &self.waiting)?;
-        self.check_devices(device)?;
-        let Models {
-            fwd: (fwd, mut fwd_plan),
-            mut short,
-            mut update,
-            mut kv,
-            mut rows,
-        } = self.others(
-            (&self.step, &step, &step_plan.layout),
-            target,
+        let Scheduled {
+            step: (step, step_plan),
+            step_end,
+            fwd: (fwd, fwd_plan),
+            short,
+            update,
+            kv,
             rows,
-            !self.no_text,
-        )?;
-        // Weights that wait in host memory lie after what any model has on
-        // the GPU, at one place for all.
-        let mut step_end = 0;
-        if !step.host.is_empty() {
-            let mut all = vec![(&step, &mut step_plan), (&fwd, &mut fwd_plan)];
-            all.extend((short.iter_mut().chain(&mut update)).map(|(p, plan)| (&*p, plan)));
-            all.extend(kv.iter_mut().flatten().map(|(p, plan)| (&*p, plan)));
-            all.extend((rows.iter_mut()).flat_map(|r| r.1.iter_mut().map(|(p, l)| (&*p, l))));
-            let ends = all.iter().map(|(p, plan)| {
-                frugl_codegen_c::arena_bytes(p, &plan.layout) - plan.layout.host_bytes
-            });
-            let ends: Vec<u64> = ends.collect();
-            step_end = ends[0];
-            let at = ends.into_iter().max().unwrap_or(0);
-            for (_, plan) in all {
-                plan.layout.host_at = at;
-            }
-        }
+        } = self.schedule(device, rows)?;
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
@@ -947,7 +922,7 @@ impl Trainer {
             copies,
             second: None,
             fwd,
-            kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
+            kv: kv.map(|[(a, _), (b, _)]| [a, b]),
             text,
             rows: rows.map(|(kv, [(a, _), (b, _)])| (kv, [a, b])),
             step_arena_bytes,
@@ -957,6 +932,56 @@ impl Trainer {
             gemm,
             device,
             lib,
+        })
+    }
+
+    /// Schedules the models of a run on `device` and lays them out to run in
+    /// the arena of the training step, with those that sample `rows` rows at
+    /// once.
+    fn schedule(&self, device: Device, rows: Option<usize>) -> Result<Scheduled, String> {
+        let target = device.step_target(self.f16_matmuls);
+        // The same function made the program that `fit_for` sized.
+        let batch = self.batch_part(&self.step, target)?;
+        let (step, mut step_plan) = planned(&batch, target, &self.waiting)?;
+        self.check_devices(device)?;
+        let Models {
+            fwd: (fwd, mut fwd_plan),
+            mut short,
+            mut update,
+            mut kv,
+            mut rows,
+        } = self.others(
+            (&self.step, &step, &step_plan.layout),
+            target,
+            rows,
+            !self.no_text,
+        )?;
+        // Weights that wait in host memory lie after what any model has on
+        // the GPU, at one place for all.
+        let mut step_end = 0;
+        if !step.host.is_empty() {
+            let mut all = vec![(&step, &mut step_plan), (&fwd, &mut fwd_plan)];
+            all.extend((short.iter_mut().chain(&mut update)).map(|(p, plan)| (&*p, plan)));
+            all.extend(kv.iter_mut().flatten().map(|(p, plan)| (&*p, plan)));
+            all.extend((rows.iter_mut()).flat_map(|r| r.1.iter_mut().map(|(p, l)| (&*p, l))));
+            let ends = all.iter().map(|(p, plan)| {
+                frugl_codegen_c::arena_bytes(p, &plan.layout) - plan.layout.host_bytes
+            });
+            let ends: Vec<u64> = ends.collect();
+            step_end = ends[0];
+            let at = ends.into_iter().max().unwrap_or(0);
+            for (_, plan) in all {
+                plan.layout.host_at = at;
+            }
+        }
+        Ok(Scheduled {
+            step: (step, step_plan),
+            step_end,
+            fwd: (fwd, fwd_plan),
+            short,
+            update,
+            kv,
+            rows,
         })
     }
 
@@ -2766,6 +2791,24 @@ pub(crate) fn run_once(
     Ok(m.output_data(0).to_vec())
 }
 
+/// The models of a run on one row or batch at a time, each a program with
+/// its plan, as [`Trainer::schedule`] gives them.
+struct Scheduled {
+    step: Planned,
+    /// Where the memory of the step on the GPU ends if weights wait in host
+    /// memory, or 0.
+    step_end: u64,
+    fwd: Planned,
+    /// The steps for short rows, in the order of [`Trainer::short`].
+    short: Vec<Planned>,
+    /// The update of a run on several devices.
+    update: Option<Planned>,
+    /// The prefill and the step model of [`Kv`].
+    kv: Option<[Planned; 2]>,
+    /// Those of [`Kv::rows`].
+    rows: Option<(Kv, [Planned; 2])>,
+}
+
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the
 /// cache, with `copies` copies of it (see [`Loaded::open_with`]). With
@@ -2999,8 +3042,29 @@ fn sources<'a>(
     if shared_gemms {
         files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
     }
+    let cc = compiler(device, gemm_flags, shared_gemms, nvrtc);
+    let mut key = cc.key();
+    for (name, text) in &files {
+        key.write(name.as_bytes());
+        key.write(text.as_bytes());
+    }
+    Ok(Sources {
+        files,
+        cc,
+        key: key.0,
+    })
+}
+
+/// The compiler of the files of [`sources`] and its flags. With
+/// `shared_gemms` one of the files defines the GEMMs of all.
+fn compiler<'a>(
+    device: Device,
+    gemm_flags: &'a (Vec<String>, Vec<String>),
+    shared_gemms: bool,
+    nvrtc: Option<&'static Nvrtc>,
+) -> Compiler<'a> {
     let (gemm_compile, gemm_link) = gemm_flags;
-    let cc = if device == Device::Cuda {
+    if device == Device::Cuda {
         match nvrtc {
             None => Compiler {
                 program: "nvcc",
@@ -3057,34 +3121,7 @@ fn sources<'a>(
             link,
             halves: None,
         }
-    };
-
-    let mut key = Fnv::default();
-    key.write(cc.program.as_bytes());
-    for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
-        key.write(f.as_bytes());
     }
-    match cc.halves {
-        None => {}
-        Some(Halves::Nvcc) => {
-            for args in frugl_codegen_cuda::halves("") {
-                key.write(args.as_bytes());
-            }
-        }
-        Some(Halves::Nvrtc(nvrtc)) => {
-            key.write(frugl_codegen_cuda::host_half("").as_bytes());
-            key.write(nvrtc.id.as_bytes());
-        }
-    }
-    for (name, text) in &files {
-        key.write(name.as_bytes());
-        key.write(text.as_bytes());
-    }
-    Ok(Sources {
-        files,
-        cc,
-        key: key.0,
-    })
 }
 
 /// `g` scheduled for `target` and its memory plan.
@@ -3173,6 +3210,30 @@ struct Compiler<'a> {
     /// What compiles the kernels and the host code of a `.cu` file on their
     /// own, next to each other, if they do.
     halves: Option<Halves>,
+}
+
+impl Compiler<'_> {
+    /// A hash of the compiler and its flags.
+    fn key(&self) -> Fnv {
+        let mut key = Fnv::default();
+        key.write(self.program.as_bytes());
+        for f in self.first.iter().chain(&self.compile).chain(&self.link) {
+            key.write(f.as_bytes());
+        }
+        match self.halves {
+            None => {}
+            Some(Halves::Nvcc) => {
+                for args in frugl_codegen_cuda::halves("") {
+                    key.write(args.as_bytes());
+                }
+            }
+            Some(Halves::Nvrtc(nvrtc)) => {
+                key.write(frugl_codegen_cuda::host_half("").as_bytes());
+                key.write(nvrtc.id.as_bytes());
+            }
+        }
+        key
+    }
 }
 
 /// How the two halves of a `.cu` file compile.
