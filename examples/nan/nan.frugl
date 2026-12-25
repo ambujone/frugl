@@ -1,0 +1,28 @@
+// A character model with an entropy bonus that keeps its guesses spread out.
+// After 25 steps a probability rounds to 0 and `p * log(p)` turns NaN.
+// `frugl train` stops there and names the line to change.
+const V = 30;                          // distinct characters in the data
+const C = 32;                          // channels
+const B = 8;  const T = 16;            // batch rows and tokens per row
+
+model Chars {
+  param emb:   f32[V, C] = normal(0.1);
+  param out_w: f32[V, C] = normal(0.1);
+}
+
+fn forward(m: Chars, idx: i32[B, T]) -> f32[B, T, V] {
+  return tanh(m.emb[idx]) @ m.out_w.T;
+}
+
+fn entropy(z: f32[B, T, V]) -> f32 {
+  let p = softmax(z);
+  return mean(-sum(p * log(p), -1));
+}
+
+train chars {
+  model     Chars;
+  data      train = tokens("../tiny/rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt)) - 0.01 * entropy(forward(model, batch.idx));
+  optimizer AdamW(lr = 1.0);
+  steps     500;
+}
