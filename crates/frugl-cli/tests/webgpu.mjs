@@ -59,6 +59,13 @@ async function check(name) {
   }
   const running = rest.trainOnGpu(rows);
   must((await rest.trainOnGpu(rows).catch((e) => e)).message.includes("still runs"), "ran twice at a time");
+  // What would be lost when the result comes is refused too.
+  for (const [call, arg] of [["train", rows], ["load", whole.save()], ["save"]]) {
+    let error;
+    try { rest[call](arg); } catch (e) { error = e; }
+    must(error?.message === `trainOnGpu still runs: wait for its promise before you call ${call}`, `${call} gave ${error}`);
+  }
+  must(rest.predict(rows[0].slice(1)).length === cpu.vocab, "predict works while it runs");
   await running;
   cpu.train(rows);
   const [a, b] = [cpu.train(rows), rest.train(rows)];

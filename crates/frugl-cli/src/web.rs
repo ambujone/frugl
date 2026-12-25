@@ -34,6 +34,13 @@ const MODEL_JS: &str = include_str!("web/model.js");
 const GPU_JS: &str = include_str!("web/gpu.js");
 const OPEN_GPU_JS: &str = include_str!("web/open_gpu.js");
 
+const GPU_STATE: &str = "
+  let gpu = null, busy = false;
+  // What trainOnGpu copies back would go over what these calls do.
+  const idle = (call) => {
+    if (busy) throw new Error(`trainOnGpu still runs: wait for its promise before you call ${call}`);
+  };";
+
 /// The name of the custom section that holds the build with relaxed SIMD.
 const FAST: &str = "fast";
 
@@ -77,14 +84,17 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         false => "",
     };
     let (train, open, state) = match gpu {
-        true => (GPU_JS, OPEN_GPU_JS, "\n  let gpu = null, busy = false;"),
+        true => (GPU_JS, OPEN_GPU_JS, GPU_STATE),
         false => ("", "", ""),
     };
     let js = (MODEL_JS.replace("GPU_TRAIN\n", &format!("{train}\n")))
         .replace("GPU_OPEN\n", &format!("{open}\n"))
-        .replace("GPU_STATE", state)
-        .replace("NAME", &name)
-        .replace("SHORT_ROWS", short);
+        .replace("GPU_STATE", state);
+    // Only a module with trainOnGpu can be busy.
+    let js: String = (js.split_inclusive('\n'))
+        .filter(|line| gpu || !line.starts_with("      idle("))
+        .collect();
+    let js = js.replace("NAME", &name).replace("SHORT_ROWS", short);
     std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
     for (file, bytes) in [
         (format!("{name}.wasm"), &wasm[..]),

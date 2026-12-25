@@ -116,6 +116,7 @@ export async function create(seed = 0) {
      * one. Each step reads the next rows, as many as the batch of the program
      * has. After the last row comes the first again. */
     train(rows, steps = 1) {
+      idle("train");
       checkRows(rows, steps);
       let loss;
       for (let s = 0; s < steps; s++) {
@@ -142,6 +143,7 @@ GPU_TRAIN
     /** The model as a Uint8Array: the params that learn, the state of the
      * optimizer, the seed and the number of steps. */
     save() {
+      idle("save");
       const bytes = new Uint8Array(size);
       let at = 0;
       for (const p of kept) bytes.set(p, at), at += p.length;
@@ -151,6 +153,7 @@ GPU_TRAIN
     /** Goes on from what `save` gave. Refuses anything else and then
      * leaves the model as it is. */
     load(bytes) {
+      idle("load");
       const from = ArrayBuffer.isView(bytes)
         ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
       const id = pieces[0], same = (n) => id.subarray(0, n).every((x, i) => x === from[i]);

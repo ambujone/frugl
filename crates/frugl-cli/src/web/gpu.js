@@ -1,10 +1,10 @@
 
     /** As `train`, on the graphics chip through WebGPU. It gives a promise.
-     * Wait for it before you use the model again. Then `predict`, `save` and
-     * `load` work as after `train`. If it fails, for example because the
+     * Until it is done, `train`, `save`, `load` and a second `trainOnGpu` fail
+     * and `predict` gives the scores from before. If it fails, for example because the
      * browser has no WebGPU, the model is as before and `train` still works. */
     async trainOnGpu(rows, steps = 1) {
-      if (busy) throw new Error("trainOnGpu still runs: wait for its promise before you call it again");
+      idle("it again");
       checkRows(rows, steps);
       busy = true;
       const run = new BigUint64Array(memory, c.piece(1), 2), [seed, before] = run;

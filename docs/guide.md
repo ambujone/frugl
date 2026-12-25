@@ -610,11 +610,22 @@ const loss = await model.trainOnGpu(rows, 100);
   since the model moves to the graphics chip and back once per call.
 - Then `predict`, `save` and `load` work as always, and `train` goes on from there on
   the processor. A model saved by either loads in the other.
+- Until the promise is done, `predict` gives the scores from before the call, and
+  `train`, `save`, `load` and a second `trainOnGpu` fail with an error that says so.
 - If the browser has no WebGPU, or its memory is too small, the promise fails and
-  the model is as it was. So a page for everybody reads:
+  the model is as it was. So a page for everybody turns its button off, trains on
+  the graphics chip or else on the processor and turns it on again:
 
 ```js
-const loss = await model.trainOnGpu(rows, 100).catch(() => model.train(rows, 100));
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    const loss = await model.trainOnGpu(rows, 100).catch(() => model.train(rows, 100));
+    button.textContent = `Train more, the loss is ${loss.toFixed(3)}`;
+  } finally {
+    button.disabled = false;
+  }
+};
 ```
 
 The losses of both are close. Over 50 steps of `examples/shakespeare` they were within
