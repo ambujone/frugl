@@ -1629,6 +1629,9 @@ impl Parser {
                     };
                 }
             } else if self.is("[") {
+                if matches!(self.peek_at(1), Tok::Punct("..")) {
+                    return Err(self.no_ellipsis(&e));
+                }
                 let items = self.list("[", "]", |p| p.index_item())?;
                 e = Expr {
                     span: e.span.to(self.last()),
@@ -1638,6 +1641,32 @@ impl Parser {
                 return Ok(e);
             }
         }
+    }
+
+    /// The error for `x[..., a:b]`, at the `[`.
+    fn no_ellipsis(&mut self, x: &Expr) -> Diagnostic {
+        self.bump();
+        let at = self.bump().span;
+        self.eat(".");
+        let msg = "there is no `...` in an index, write";
+        // `x[..., 0]` and `x[..., 0:n]` index the last axis.
+        let last = match self.eat(",") {
+            true => self.index_item().ok().filter(|_| self.is("]")),
+            false => None,
+        };
+        let Some(last) = last else {
+            return Diagnostic::new(at, format!("{msg} `:` for each axis to keep whole"));
+        };
+        let index = |axes: usize| {
+            let mut items = vec![IndexItem::Range(None, None); axes - 1];
+            items.push(last.clone());
+            crate::print::expr(&Expr {
+                span: at,
+                kind: ExprKind::Index(Box::new(x.clone()), items),
+            })
+        };
+        let msg = format!("{msg} `{}` for 3 axes or `{}` for 4", index(3), index(4));
+        Diagnostic::new(at, msg)
     }
 
     fn index_item(&mut self) -> Result<IndexItem, Diagnostic> {
@@ -1687,8 +1716,51 @@ impl Parser {
         args
     }
 
+    /// The error for `cat([a, b], dim = 1)`, at the bracket of the list.
+    fn no_list(&mut self) -> Option<String> {
+        let close = match self.bump().tok {
+            Tok::Punct("[") => "]",
+            _ => ")",
+        };
+        let mut parts = Vec::new();
+        while !self.eat(close) {
+            parts.push(self.expr().ok()?);
+            if !self.eat(",") && !self.is(close) {
+                return None;
+            }
+        }
+        // Without an axis PyTorch joins along the first one.
+        let mut axis = Expr {
+            span: self.span(),
+            kind: ExprKind::Int(0),
+        };
+        if self.eat(",") {
+            if matches!(self.peek_at(1), Tok::Punct("=")) {
+                self.bump();
+                self.bump();
+            }
+            axis = self.expr().ok()?;
+        }
+        if parts.len() < 2 || !self.is(")") {
+            return None;
+        }
+        let write = crate::idiom::concat(parts.iter().map(crate::print::expr), &axis);
+        Some(format!("there are no lists, write `{write}`"))
+    }
+
     /// The error for a tuple or a list, which starts at `span`.
-    fn no_tuples(&self, span: Span) -> Diagnostic {
+    fn no_tuples(&mut self, span: Span) -> Diagnostic {
+        if matches!(
+            self.callee.as_deref(),
+            Some("concat" | "cat" | "concatenate")
+        ) {
+            while self.span().lo > span.lo {
+                self.pos -= 1;
+            }
+            if let Some(msg) = self.no_list() {
+                return Diagnostic::new(span, msg);
+            }
+        }
         let msg = match self.callee.as_deref() {
             Some("sum" | "mean" | "max" | "min") => {
                 "there are no tuples, reduce one axis and then the next"
