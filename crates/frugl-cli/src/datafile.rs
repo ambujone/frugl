@@ -82,7 +82,7 @@ pub fn object(json: &str) -> Result<Json, String> {
 }
 
 /// The messages of the conversation `value`, which end with an answer. The
-/// model learns at least one of its answers.
+/// model learns at least one of its answers. No question or answer is empty.
 pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     let plain = |e: String| e.replace('`', "\"");
     let Some(Json::Arr(list)) = value.get("messages") else {
@@ -96,6 +96,15 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(tools) = value.get("tools") {
         tools_of(tools).map_err(plain)?;
+    }
+    for m in &messages {
+        if m.content.trim().is_empty() && m.tool_calls.is_empty() {
+            match m.role {
+                Role::Assistant => return Err("the answer is empty".into()),
+                Role::User => return Err("a message of the user is empty".into()),
+                Role::System | Role::Tool => {}
+            }
+        }
     }
     match messages.last() {
         Some(m) if m.role == Role::Assistant && last_learned(&messages).is_none() => {

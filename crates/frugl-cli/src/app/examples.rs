@@ -453,6 +453,23 @@ mod tests {
         assert_eq!(e.preview[1], ("b\"c".into(), "d".into()));
     }
 
+    /// An empty answer teaches the model to say nothing, as in a table. An
+    /// empty system message or result of a tool says nothing wrong.
+    #[test]
+    fn a_conversation_without_a_question_or_an_answer_is_a_problem() {
+        let chat = |q: &str, a: &str| chat_line(Some(""), q, a) + "\n";
+        let good: String = (0..12).map(|i| chat(&format!("q{i}"), "a")).collect();
+        assert!(read("f", good.as_bytes()).is_ok());
+        let p = problems(&(good + &chat("q", " ") + &chat("", "a")));
+        assert_eq!(
+            p,
+            [
+                "Line 13: the answer is empty.",
+                "Line 14: a message of the user is empty."
+            ]
+        );
+    }
+
     /// `cat a.csv b.csv` leaves the names of the columns and the mark of the
     /// second file between the rows.
     #[test]
