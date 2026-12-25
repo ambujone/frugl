@@ -357,6 +357,152 @@ fn queued_steps_leave_the_window_whole() {
     }
 }
 
+/// The logits that `m` gives for a reply of 5 tokens after the tokens of
+/// `ctx`, as bits.
+fn reply(ctx: &mut Context, m: &mut frugl_train::Logits) -> Result<Vec<u64>, String> {
+    let draw = Draw {
+        logits: true,
+        ..Draw::new(0.0, 5)
+    };
+    let mut bits = Vec::new();
+    ctx.generate(m, true, &draw, &[], &mut Rng(0), &mut |_, row| {
+        bits.extend(row.unwrap().iter().map(|v| v.to_bits()));
+        true
+    })?;
+    Ok(bits)
+}
+
+/// Conversations that take turns, go on, start again and are cut back
+/// anywhere get the bits of a model that read only their prompt, with room
+/// for all their caches, for one and for none.
+#[test]
+fn conversations_take_turns_around_the_cache() {
+    if !tools::have_cc() {
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (t, params) = trainer(&source(config));
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+            let one = m.parks(180, 180);
+            // The windows take the same memory from where they are full.
+            assert!(m.parks(200, 200) - one < one / 8);
+            for (room, comes_back) in [(1 << 30, true), (one * 3 / 2, true), (0, false)] {
+                let mut ctx = t.context(Device::Cpu).with_room(room);
+                let mut talks: Vec<Vec<u32>> = (1..4).map(|k| text(110 + 20 * k, k)).collect();
+                let mut turns = Vec::new();
+                let (mut rng, mut last, mut back) = (7, 0, 0);
+                for turn in 0..40 {
+                    rng = (rng * 1103515245 + 12345) % (1usize << 31);
+                    let k = (rng >> 8) % 3;
+                    let talk = &mut talks[k];
+                    let kept = match (rng >> 12) % 4 {
+                        // Cut back anywhere, or a little.
+                        0 => (rng >> 16) % talk.len(),
+                        1 => talk.len() - 10,
+                        _ => talk.len(),
+                    };
+                    let kept = if kept > 200 { 130 } else { kept };
+                    talk.truncate(kept);
+                    talk.extend(text(20, turn + 5));
+                    let held = ctx.turn(m, talk, 0, Vec::new())?;
+                    // Only a copy holds that much of another conversation.
+                    back += usize::from(turn > 0 && k != last && held > 100);
+                    last = k;
+                    let bits = reply(&mut ctx, m)?;
+                    turns.push((talk.clone(), bits));
+                    *talk = ctx.tokens().to_vec();
+                }
+                assert_eq!(back > 0, comes_back, "{back} with room for {room}");
+                for (i, (prompt, bits)) in turns.iter().enumerate() {
+                    let mut alone = t.context(Device::Cpu);
+                    alone.append(prompt);
+                    assert!(*bits == reply(&mut alone, m)?, "turn {i}, room for {room}");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// A conversation joins one that runs alone, as in `frugl serve`: the cache
+/// of the first moves to a row, the second is read and moves to the other,
+/// both go on in rows, and then each goes on alone. All the while each gets
+/// the bits that it gets alone.
+#[test]
+fn a_conversation_joins_another_around_the_cache() {
+    if !tools::have_cc() {
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let bits = |row: &[f64]| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (t, params) = trainer(&source(config));
+        let sampler = t
+            .build_serving_sampler(&opts, Device::Cpu, Weights::F32, 2, || {})
+            .unwrap();
+        // They share their first 10 tokens.
+        let start = text(10, 9);
+        let [a, b] = [1, 2].map(|k| [&start[..], &text(220, k)].concat());
+        t.with_rows(&sampler, params.clone(), 0, |one, _, rows| {
+            let rows = rows.expect("the model runs on rows");
+            assert!(rows.copies());
+            let mut want = Vec::new();
+            for text in [&a, &b] {
+                let mut all = Vec::new();
+                for (pos, &k) in text.iter().enumerate() {
+                    all.push(bits(&one.logits(Feed::Next(k, pos))?));
+                }
+                want.push(all);
+            }
+            // The first runs alone, long enough to go around.
+            let row = one.logits(Feed::Window(&a[..120], 0))?;
+            assert!(bits(&row) == want[0][119]);
+            for pos in 120..140 {
+                let row = one.logits(Feed::Next(a[pos], pos))?;
+                assert!(bits(&row) == want[0][pos]);
+            }
+            rows.copy(0, 0..140, true);
+            let row = one.logits(Feed::Window(&b[..100], 0))?;
+            assert!(bits(&row) == want[1][99]);
+            rows.copy(1, 0..100, true);
+            for i in 0..40 {
+                let out =
+                    rows.logits(Feeds::Next(&[(a[140 + i], 140 + i), (b[100 + i], 100 + i)]))?;
+                let (x, y) = out.split_at(out.len() / 2);
+                assert!(bits(x) == want[0][140 + i], "the first at {}", 140 + i);
+                assert!(bits(y) == want[1][100 + i], "the second at {}", 100 + i);
+            }
+            // The second ends and the first goes on alone. The start that
+            // they share is in the cache.
+            rows.copy(0, 10..180, false);
+            for pos in 180..230 {
+                let row = one.logits(Feed::Next(a[pos], pos))?;
+                assert!(bits(&row) == want[0][pos], "the first at {pos}");
+            }
+            rows.copy(0, 180..230, true);
+            // The next turn of the second.
+            rows.copy(1, 10..140, false);
+            let row = one.logits(Feed::Window(&b[..200], 140))?;
+            assert!(bits(&row) == want[1][199]);
+            let row = one.logits(Feed::Next(b[200], 200))?;
+            assert!(bits(&row) == want[1][200]);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
 /// Attention with a window over keys and values that another attention
 /// reads whole keeps all of them, as does a cache that would not be shorter
 /// than the context.

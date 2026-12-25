@@ -2358,7 +2358,6 @@ pub fn fit_serving(
             Some(spare) => rows.min((spare / row.max(1)) as usize),
             None => rows,
         };
-        let spare = limit.map(|b| b.saturating_sub(total));
         return Ok((m, chunk, notes, (rows.max(1), row, spare)));
     };
     let even = match longest {
@@ -5192,14 +5191,19 @@ mod tests {
 
     /// Serves with a model whose logits depend on every token that its cache
     /// holds, in `rows` rows if that is above 1. Each call of the model adds
-    /// 1 to the number of the requests that it ran for.
+    /// 1 to the number of the requests that it ran for. With `window` it also
+    /// reads the last tokens from a cache that holds only those, as a layer
+    /// with a sliding window does.
     fn hashing(
         rows: usize,
+        window: bool,
         shared: Arc<[std::sync::atomic::AtomicUsize; 5]>,
     ) -> std::net::SocketAddr {
         use std::cell::RefCell;
         use std::sync::atomic::Ordering;
         const SIZE: usize = 2000;
+        const KEYS: usize = 20;
+        const SLOTS: usize = KEYS + 256 + 66;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         // The server runs until the test's process ends.
@@ -5218,8 +5222,12 @@ mod tests {
                 longest: usize::MAX,
                 eyes: Err("no pictures".into()),
             };
-            let row = |cache: &[u32]| {
-                let mut h = cache.iter().fold(7u64, |h, &k| {
+            // The logits after `n` tokens, from the cache of every token
+            // and that of the last ones, which follows it.
+            let row = |cache: &[u32], n: usize| {
+                let keys = if window { n.min(KEYS) } else { 0 };
+                let last = (n - keys..n).map(|p| &cache[SIZE + p % SLOTS]);
+                let mut h = cache[..n].iter().chain(last).fold(7u64, |h, &k| {
                     (h ^ u64::from(k))
                         .wrapping_mul(0x100_0000_01b3)
                         .rotate_left(23)
@@ -5232,8 +5240,8 @@ mod tests {
                 row[end] -= 2.0;
                 row
             };
-            let one = RefCell::new(vec![0u32; SIZE]);
-            let many = RefCell::new(vec![vec![0u32; SIZE]; rows]);
+            let one = RefCell::new(vec![0u32; SIZE + SLOTS]);
+            let many = RefCell::new(vec![vec![0u32; SIZE + SLOTS]; rows]);
             let mut alone = |feed: frugl_train::Feed| {
                 std::thread::sleep(Duration::from_micros(200));
                 shared[1].fetch_add(1, Ordering::SeqCst);
@@ -5244,35 +5252,45 @@ mod tests {
                         // A prefill also writes after the tokens.
                         let after = (w.len() + 50).min(SIZE);
                         cache[w.len()..after].fill(0);
+                        for (width, start, _) in Kv::reads(256, Some(64), None, from, w.len()) {
+                            for p in start..start + width {
+                                cache[SIZE + p % SLOTS] = w.get(p).copied().unwrap_or(0);
+                            }
+                        }
                         w.len()
                     }
                     frugl_train::Feed::Next(k, pos) => {
                         cache[pos] = k;
+                        cache[SIZE + pos % SLOTS] = k;
                         pos + 1
                     }
                 };
-                Ok(row(&cache[..n]))
+                Ok(row(&cache, n))
             };
             let mut run = |feeds: Feeds| {
                 std::thread::sleep(Duration::from_micros(200));
                 let Feeds::Next(n) = feeds else {
                     panic!("the model of one row reads the prompts");
                 };
-                // A row without a request is at its start.
+                // A row without a request is at its start, or with a window
+                // at its end.
                 let busy = n.iter().filter(|x| x.1 > 0).count();
                 shared[busy].fetch_add(1, Ordering::SeqCst);
                 let mut out = Vec::new();
                 for (cache, &(k, pos)) in many.borrow_mut().iter_mut().zip(n) {
                     cache[pos] = k;
-                    out.extend(row(&cache[..=pos]));
+                    cache[SIZE + pos % SLOTS] = k;
+                    out.extend(row(cache, pos + 1));
                 }
                 Ok(out)
             };
             let mut copy = |r: usize, at: Range<usize>, to_row: bool| {
                 let (mut one, mut many) = (one.borrow_mut(), many.borrow_mut());
-                match to_row {
-                    true => many[r][at.clone()].copy_from_slice(&one[at]),
-                    false => one[at.clone()].copy_from_slice(&many[r][at]),
+                for at in [at, SIZE..SIZE + SLOTS] {
+                    match to_row {
+                        true => many[r][at.clone()].copy_from_slice(&one[at]),
+                        false => one[at.clone()].copy_from_slice(&many[r][at]),
+                    }
                 }
             };
             let widths = Widths {
@@ -5280,6 +5298,9 @@ mod tests {
                 chunk: 256,
             };
             let mut context = Context::new(SIZE, 256, tk.len(), Device::Cpu);
+            if window {
+                context = context.window();
+            }
             let rows = (rows > 1).then_some((
                 rows,
                 widths,
@@ -5342,10 +5363,21 @@ mod tests {
     /// the reply that they get from a server of their own.
     #[test]
     fn random_clients_get_the_replies_of_a_server_of_their_own() {
+        random_clients(false);
+    }
+
+    /// So they do from a model whose cache holds only the last tokens of
+    /// some layers, in slots that long prompts go around.
+    #[test]
+    fn random_clients_share_a_model_with_a_window() {
+        random_clients(true);
+    }
+
+    fn random_clients(window: bool) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let steps: [Arc<[AtomicUsize; 5]>; 2] = Default::default();
-        let own = hashing(1, steps[0].clone());
-        let shared = hashing(4, steps[1].clone());
+        let own = hashing(1, window, steps[0].clone());
+        let shared = hashing(4, window, steps[1].clone());
         let clients: Vec<_> = (0..7)
             .map(|c| {
                 std::thread::spawn(move || {
@@ -5405,11 +5437,34 @@ mod tests {
         assert!(ran[1..].iter().all(|&n| n > 0), "{ran:?}");
     }
 
+    /// A row that goes on alone takes its windows along if the cache of one
+    /// row has read far past the same tokens, and else what is new.
+    #[test]
+    fn a_row_goes_on_alone_with_its_window() {
+        let text = [5; 500];
+        let mut copied = Vec::new();
+        for (window, read) in [(true, 500), (true, 210), (false, 500), (true, 150)] {
+            let mut context = Context::new(1000, 256, 300, Device::Cpu);
+            if window {
+                context = context.window();
+            }
+            context.holds(&text[..read], read);
+            let mut one = One {
+                context: &mut context,
+                logits: &mut |_: frugl_train::Feed| Err("reads nothing".into()),
+                copy: &mut |r, at, to_row| copied.push((r, at, to_row)),
+            };
+            one.fetch(1, &text[..200], 205);
+            assert!(context.goes_back(200));
+        }
+        assert_eq!(copied, [(1, 200..200, false), (1, 150..200, false)]);
+    }
+
     /// A reply goes on while a queue of requests that end at their first
     /// token waits.
     #[test]
     fn short_requests_do_not_hold_up_a_reply() {
-        let addr = hashing(2, Default::default());
+        let addr = hashing(2, false, Default::default());
         // The reply has a token for each of these letters or more.
         let body = format!(
             r#"{{"messages": [{{"role": "user", "content": "Go"}}], "stream": true, "response_format": {{"type": "json_schema", "json_schema": {{"name": "s", "schema": {{"const": "{}"}}}}}}}}"#,
@@ -5463,7 +5518,7 @@ mod tests {
     /// that one ends.
     #[test]
     fn a_request_joins_one_that_runs_alone() {
-        let addr = hashing(2, Default::default());
+        let addr = hashing(2, false, Default::default());
         let long = std::thread::spawn(move || {
             // The schema makes the reply long.
             let long = "a".repeat(1000);
