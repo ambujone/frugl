@@ -206,28 +206,36 @@ validation losses.
 
 ## Frozen weights in host memory
 
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.22 GiB with q4 weights and
+`--budget 6.5GiB`:
+
+```
+frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 6.5GiB
+...
+frozen weights in host memory: 667.69 MiB of wte, lm_head
+  338.34 MiB copied to the GPU per step. At 12 GB/s that takes 30 ms and the GPU waits for 0.4 ms of it
+on a CUDA GPU 6.72 GiB in all, with 56.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
 On an NVIDIA GPU, the frozen weights of a LoRA can wait in the memory of the
-computer. A step then copies one layer of a weight to the GPU just before
-the kernels that read it and reuses that memory for the next layer. Nothing
-is copied back, since a frozen weight never changes. The computer holds the
-weights in its own memory anyway, from the time it reads their file.
+computer. A step copies one layer of a weight at a time to the GPU and
+reuses that memory for the next layer. Nothing is copied back, since a frozen
+weight never changes. The computer holds the weights in its own memory
+anyway, from the time it reads their file.
+
+frugl knows the order of all reads before the run. So each copy starts
+while the GPU still computes with earlier weights, as soon as the budget has
+memory for it. Of the token embedding only the rows of the tokens in the
+batch are copied. `frugl plan` estimates how long the GPU waits for the
+copies, for the speed of a Tesla T4 and 12 GB/s to the GPU.
 
 The planner does this by itself when no plan with all weights on the GPU
 fits the budget. It starts with all of them in host memory and brings back
 each one that the budget has room for. The last to come back are those that
 free the most for each byte copied. What stays free goes to less
-recomputation. `frugl plan` and `frugl train` name the weights and give the
-bytes that each step copies. This is a rank-16 LoRA of Qwen3-8B
-in q4 on a card with 6 GB:
-
-```
-frugl new qwen3-8b/config.json --lora 16 --weights q4 --batch 1 --context 512 -o lora.frugl
-frugl plan lora.frugl --backend cuda --budget 5GiB
-...
-frozen weights in host memory: 414.84 MiB of wte, k_w
-  493.59 MiB copied to the GPU per step, which takes 0.04 s at 12 GB/s
-on a CUDA GPU 5.49 GiB in all, with 45.09 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
-```
+recomputation. With `--batch 1` the same LoRA plans 5.49 GiB in all with
+`--budget 5GiB`.
 
 Weights stored in f16, bf16, q8 or q4 can wait. Tests check that the step
 gives the bits of the same step with all weights on the GPU, for the
