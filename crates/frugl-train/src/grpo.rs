@@ -118,7 +118,7 @@ impl Trainer {
             let loss = self.step_on(|j| engine.step(k, j, &batches[j - 1]))?;
             let time = start.elapsed();
             let read = |(j, b): (usize, &Inputs)| match b {
-                Inputs::Tokens(b) if self.cut_of(b, j + 1) == Some(0) => 0,
+                Inputs::Tokens(b) if self.only_counts(b, j + 1) => 0,
                 _ => self.read_by(b),
             };
             let tokens = batches.iter().enumerate().map(read).sum();
