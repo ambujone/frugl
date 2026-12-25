@@ -28,6 +28,12 @@ and STAGES, the checks to run:
             the time of a step at 1x512 with all weights on the GPU and with
             most of them in host memory. It reads no weights and ends within
             27 minutes of the start of the kernel.
+    waits   the time that the GPU waits for copies from host memory in a step
+            of a rank-16 LoRA of Qwen3-8B at 4x512 in q4 with a budget of 6.5
+            GiB, against the commit that waited for the whole of each copy,
+            and the time of the step of both. Then the tests that weights in
+            host memory change no bit. It reads no weights and ends within 27
+            minutes of the start.
     devices `--devices 2` against one GPU with `accumulate 2`: the tests of
             frugl-train/tests/devices.rs, the checkpoints of tiny with and
             without the CUDA toolkit, and the bits and the time of a step of
@@ -87,6 +93,8 @@ TRAIN = "target/release/examples/cuda_train"
 # The same of BASE, for the stage overlap.
 TRAIN_BASE = "/tmp/cuda_train_base"
 TIMES = "target/release/examples/cuda_times"
+# The last commit whose steps wait for the whole of each copy from host memory.
+BLOCKING = "c74b2b9800babb7cd4cd37150ef0185e5c90ddf6"
 RHYMES = "examples/tiny/rhymes.txt"
 TINY = "examples/tiny/tiny.frugl"
 FRUGL = "target/release/frugl"
@@ -185,9 +193,15 @@ def driver_only():
         stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
 
 
-def lora_times(model, batch, context, options, within=""):
-    """Times a step of a rank-16 LoRA and returns what that prints. `within`
-    goes in front of the command."""
+def left():
+    """What stops a command 27 minutes after the start. Kaggle stops the
+    kernel after 30."""
+    return f"timeout {max(1, int(START + 27 * 60 - time.time()))} "
+
+
+def lora_times(model, batch, context, options, within="", times=TIMES):
+    """Times a step of a rank-16 LoRA with the example `times` and returns
+    what that prints. `within` goes in front of the command."""
     name = f"{model}-{batch}x{context}"
     program = f"/tmp/qwen3-{name}.frugl"
     shape = f"--batch {batch} --context {context}"
@@ -197,19 +211,14 @@ def lora_times(model, batch, context, options, within=""):
     sh("nvidia-smi --query-gpu=memory.used,memory.free --format=csv", check=False)
     sh("nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv", check=False)
     log = f"{program}.log"
-    cmd = f"set -o pipefail; {within}{TIMES} {program} {options} 2>&1 | tee {log}"
+    cmd = f"set -o pipefail; {within}{times} {program} {options} 2>&1 | tee {log}"
     stage(f"lora {name} {options}", f"bash -c '{cmd}'")
     with open(log) as f:
         return f.read()
 
 
 def host():
-    """Checks steps with frozen weights in host memory. Kaggle stops the
-    kernel after 30 minutes, so each command gets the time that is left."""
-
-    def left():
-        return f"timeout {max(1, int(START + 27 * 60 - time.time()))} "
-
+    """Checks steps with frozen weights in host memory."""
     out = lora_times("8B", 1, 2048, "--weights q4 --budget 6656 --steps 1 --top 5", left())
     # A card with 8 GB has about 7.2 GiB free.
     used = re.search(r"with (\d+) MiB of GPU memory in use", out)
@@ -217,11 +226,46 @@ def host():
     print(f"RESULT host memory: {'ok' if ok else 'FAILED'}", flush=True)
     if not ok:
         failed.append("host memory")
+    host_test()
+    for budget in ["", "--budget 3072 "]:
+        lora_times("8B", 1, 512, f"--weights q4 {budget}--steps 2 --top 20", left())
+
+
+def host_test():
     env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
     test = "cargo test --release -q -p frugl-train --test cuda weights_in_host_memory"
     stage("host test", f"{left()}{test} -- --test-threads=1 --nocapture", env)
-    for budget in ["", "--budget 3072 "]:
-        lora_times("8B", 1, 512, f"--weights q4 {budget}--steps 2 --top 20", left())
+
+
+def waits():
+    """Compares the wait for copies from host memory and the time of a step
+    with those of BLOCKING."""
+    old = "/tmp/frugl-blocking"
+    get = f"git fetch -q --depth 1 {REPO} {BLOCKING} && git checkout -q FETCH_HEAD"
+    build = "cargo build --release -q -p frugl-codegen-cuda --example cuda_times"
+    sh(f"git init -q {old} && cd {old} && {get} && {build}")
+    # A GPU gets slower as it warms up. The first run only does that, and the
+    # order of the others gives both versions the same share of the rest.
+    ms, steps = {"new": [], "old": []}, {"new": [], "old": []}
+    for i, name in enumerate(["new", "old", "new", "new", "old"]):
+        times = TIMES if name == "new" else f"{old}/{TIMES}"
+        options = "--weights q4 --budget 6656 --steps 3 --top 9999"
+        out = lora_times("8B", 4, 512, options, left(), times)
+        rows = re.findall(r"^ *([\d.]+) .*  (?:fetch |wait for copies)", out, re.M)
+        step = re.search(r"([\d.]+) ms a step, the median", out)
+        if i > 0 and rows and step:
+            ms[name].append(sum(map(float, rows)))
+            steps[name].append(float(step[1]))
+    ok = all(len(x) == 2 for x in ms.values()) and 0 < min(ms["old"]) / 2 >= max(ms["new"])
+    print(f"RESULT waits: {'ok' if ok else 'FAILED'}, ms a step: {ms}", flush=True)
+    if not ok:
+        failed.append("waits")
+    # One in a hundred is within what two runs of one version differ by.
+    ok = all(len(x) == 2 for x in steps.values()) and sum(steps["new"]) <= 1.01 * sum(steps["old"])
+    print(f"RESULT step: {'ok' if ok else 'FAILED'}, ms: {steps}", flush=True)
+    if not ok:
+        failed.append("step")
+    host_test()
 
 
 def output(cmd, env=None, code=0):
@@ -622,11 +666,13 @@ def main():
         stage("torch 124m", "python bench/torch_gpt.py --device cuda --config gpt2-4x64 --steps 12 --warmup 2 --eval-every 10")
     if "driver" in stages:
         driver_only()
-    if {"lora", "8gb", "host"} & set(stages):
+    if {"lora", "8gb", "host", "waits"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_times")
     if "host" in stages:
         host()
+    if "waits" in stages:
+        waits()
     if "lora" in stages:
         lora_times("0.6B", 4, 128, "--weights f16 --steps 20")
         lora_times("0.6B", 4, 128, "--weights q4 --steps 20")

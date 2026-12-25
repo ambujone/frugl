@@ -268,6 +268,9 @@ fn run(a: &Args) -> Result<(), String> {
         a.weights,
         fit.outside >> 20
     );
+    if let Some(h) = &fit.hosted {
+        println!("{h}");
+    }
     let opts = Options {
         name: "step".into(),
         emit_main: false,
@@ -294,6 +297,8 @@ fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
     };
     // Each kernel comes after a comment with its number and label.
     let mut kernels: Vec<(String, String)> = Vec::new();
+    // Those that only wait for copies from host memory have no number.
+    let mut waits = 0;
     for (name, text) in &step.files {
         if name != "step.cu" {
             write(name, text)?;
@@ -302,9 +307,15 @@ fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
         let mut body = String::new();
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
+            if line.trim_start().starts_with("frugl_cuda_arrive(") {
+                writeln!(body, "    mark({});\n{line}", kernels.len()).unwrap();
+                kernels.push(("wait for copies from host memory".into(), String::new()));
+                waits += 1;
+                continue;
+            }
             let label = (line.strip_prefix("    /* k"))
                 .and_then(|l| l.split_once(": "))
-                .filter(|(i, _)| i.parse() == Ok(kernels.len()));
+                .filter(|(i, _)| i.parse() == Ok(kernels.len() - waits));
             if let Some((_, label)) = label {
                 let call = lines.next().unwrap_or_default();
                 writeln!(body, "    mark({});\n{call}", kernels.len()).unwrap();
