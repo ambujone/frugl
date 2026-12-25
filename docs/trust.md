@@ -52,9 +52,11 @@ what you can rely on:
 - **CUDA.** Our CI has no NVIDIA GPU. It compiles the CUDA code as C and runs
   it on the CPU. The same tests on a real GPU are started by hand.
 - **The browser.** The trainer of the web page gives the same losses as
-  `frugl train` in the interpreter when both run as native code. No test
-  compares training inside WebAssembly. CI builds the WebAssembly file and
-  checks the memory plans of the published one against stored answers.
+  `frugl train` in the interpreter when both run as native code. A model that
+  `frugl build --target web` makes trains 5 steps in WebAssembly in Node and its
+  losses stay within 1e-5 of those of the native C step and its params within
+  1e-4. CI builds the WebAssembly file of the web page and checks the memory
+  plans of the published one against stored answers.
 - **Real models.** CI compares small made-up models with stored answers from
   Hugging Face transformers. It also fine-tunes a small Qwen3, Llama, Qwen2,
   Gemma 3 and Qwen3 mixture of experts for 300 steps. With LoRA the losses stay
