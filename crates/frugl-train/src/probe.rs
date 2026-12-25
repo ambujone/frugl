@@ -363,7 +363,8 @@ impl Scorer<'_> {
         };
         let (at, mut said) = (format!("{}:{}", self.file, p.line), why(e));
         if self.scored == 0 {
-            let wait = (took + Duration::from_secs(1)).min(self.limit);
+            let rest = self.limit.saturating_sub(self.began.elapsed());
+            let wait = (took + Duration::from_secs(1)).min(rest);
             if (self.start)().is_ok_and(|mut r| r.ends_unasked(wait)) {
                 return format!(
                     "the reward command `{}` ends before it gets a reply. It {said}. Run it by \
@@ -873,6 +874,20 @@ for line in sys.stdin:
             "{found:?}"
         );
         assert!(sent <= REPLIES, "{sent} replies");
+    }
+
+    /// Looking for a command that ends by itself waits no longer than the
+    /// check may take.
+    #[test]
+    #[cfg(unix)]
+    fn a_slow_failure_does_not_double_the_wait() {
+        let command = "read -r l; sleep 6; echo bad >&2; exit 3";
+        let start = Instant::now();
+        let found = told(command, Path::new(""), r#"{"prompt": "hi"}"#, 2, 9);
+        let took = start.elapsed();
+        assert_eq!(found.len(), 1, "{found:?}");
+        // The second wait was once the 7 seconds that the first took and one.
+        assert!(took < Duration::from_secs(12), "{took:?}");
     }
 
     /// What went wrong is not always what the command wrote last.
