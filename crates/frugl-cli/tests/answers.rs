@@ -448,6 +448,17 @@ fn score_counts_a_right_answer_that_fills_the_context() {
     assert!(text.starts_with("0 of 1 right\n"), "{text}");
     let rows = std::fs::read_to_string(&out).unwrap();
     assert!(rows.contains(r#""given":"beaches ...""#), "{rows}");
+    // A full disk, on which no file can have a byte, leaves the old answers.
+    #[cfg(unix)]
+    {
+        let full = "trap '' 25; ulimit -f 0; exec \"$0\" \"$@\"";
+        let mut c = Command::new("sh");
+        c.args(["-c", full, env!("CARGO_BIN_EXE_frugl"), "score", &prog]);
+        c.args(["--load", &ck, "--backend", "interp"]);
+        let run = c.args(["--test", &test, "-o", &out]).output().unwrap();
+        assert!(!run.status.success(), "{run:?}");
+        assert!(std::fs::read_to_string(&out).unwrap() == rows);
+    }
 }
 
 /// Running text has no right answers, so `frugl score` prints the loss on the
