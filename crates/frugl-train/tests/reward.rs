@@ -108,7 +108,13 @@ fn fails_closed_with_the_commands_stderr() {
     ];
     for (command, want) in cases {
         let start = Instant::now();
-        let mut reward = Reward::start(command, Path::new(""), Duration::from_millis(300)).unwrap();
+        // Only the last command runs into its limit, even where a shell takes
+        // long to start.
+        let limit = match command.ends_with("l; sleep 30") {
+            true => Duration::from_millis(300),
+            false => Duration::from_secs(60),
+        };
+        let mut reward = Reward::start(command, Path::new(""), limit).unwrap();
         let e = reward.score("{}", &["a", "b"]).unwrap_err();
         assert!(
             e.starts_with(&format!("the reward command `{command}` ")),
@@ -151,7 +157,10 @@ fn stopping_stops_the_processes_it_started() {
         let mut kill = std::process::Command::new("kill");
         kill.args(["-0", pid.trim()])
             .stderr(std::process::Stdio::null());
-        kill.status().unwrap().success()
+        // Where the first process is no init, as in a container, one that
+        // ended stays as a zombie.
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        kill.status().unwrap().success() && !stat.is_ok_and(|s| s.contains(") Z "))
     };
     assert!(alive());
     drop(reward);
