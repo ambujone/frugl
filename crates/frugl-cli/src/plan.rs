@@ -116,12 +116,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             match Trainer::for_plan(&m, weights(&m)) {
                 Ok(mut t) => {
                     t.f16_matmuls = f16;
-                    // A model that learns to answer writes no text after a run.
-                    let data = m.train.iter().flat_map(|t| &t.data);
-                    let chats = data.into_iter().any(|d| d.1.ends_with(".jsonl"));
-                    if t.grpo.is_none() && (chats || t.check_logits().is_err()) {
-                        t.write_no_text();
-                    }
+                    leave_out_text(&mut t, &m);
                     Some(t)
                 }
                 Err(e) if device == Device::Cuda || rows.is_some() => {
@@ -137,24 +132,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         None => frugl_plan::fit_for(&g, budget, allow, target),
     })?;
     print!("{}", fit.plan_text(budget));
-    let run = match &trainer {
-        Some(t) => Some(fit_run(at, budget, t, &fit, false)?),
-        None => None,
+    let (total, outside) = match &trainer {
+        Some(t) => print_run(at, budget, t, &fit)?,
+        None => (fit.total_bytes(), fit.outside),
     };
-    let of_run = (fit.total_bytes(), fit.outside);
-    let (total, outside) =
-        (run.as_ref()).map_or(of_run, |r| (r.plan.total_bytes(), r.plan.outside));
-    if let Some(run) = &run {
-        if let Some(what) = run.most() {
-            println!(
-                "a training run takes {} in all, for {what}",
-                frugl_plan::fmt_bytes(total)
-            );
-        }
-        if let Some(note) = &run.note {
-            println!("{note}");
-        }
-    }
     if device == Device::Cuda {
         println!("{}", on_cuda(total, outside));
     }
@@ -178,6 +159,34 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Leaves the text out of the plan of a run of `m` that writes none: a model
+/// that learns to answer writes no text after a run.
+fn leave_out_text(t: &mut Trainer, m: &Module) {
+    let data = m.train.iter().flat_map(|t| &t.data);
+    let chats = data.into_iter().any(|d| d.1.ends_with(".jsonl"));
+    if t.grpo.is_none() && (chats || t.check_logits().is_err()) {
+        t.write_no_text();
+    }
+}
+
+/// Plans the run of `t` whose step `fit` planned, as [`fit_run`] does, and says
+/// what takes more than the step. Gives the bytes that the run takes in all and
+/// those of them outside the arena.
+fn print_run(at: &str, budget: Option<u64>, t: &Trainer, fit: &Fit) -> Result<(u64, u64), String> {
+    let run = fit_run(at, budget, t, fit, false)?;
+    let total = run.plan.total_bytes();
+    if let Some(what) = run.most() {
+        println!(
+            "a training run takes {} in all, for {what}",
+            frugl_plan::fmt_bytes(total)
+        );
+    }
+    if let Some(note) = &run.note {
+        println!("{note}");
+    }
+    Ok((total, run.plan.outside))
 }
 
 /// The plan of a step that trains on `devices` GPUs: that of the copy on each,
@@ -210,6 +219,7 @@ fn plan_devices(
     };
     let target = device.step_target(f16);
     let mut t = trainer(&m)?;
+    leave_out_text(&mut t, &m);
     let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
     let two = match budget.filter(|_| devices == 2) {
         Some(room) => on_two(&at, &whole, room, (None, false), target, || trainer(&given))?,
@@ -228,11 +238,8 @@ fn plan_devices(
             let fit = whole.map_err(|e| format!("{at}: {e}"))?;
             println!("{path}: a copy of the step on each of {devices} GPUs");
             print!("{}", fit.plan_text(budget));
-            println!(
-                "{}{}",
-                on_cuda(fit.total_bytes(), fit.outside),
-                sums_in_host(&fit, devices)
-            );
+            let (total, outside) = print_run(&at, budget, &t, &fit)?;
+            println!("{}{}", on_cuda(total, outside), sums_in_host(&fit, devices));
             if !why.is_empty() {
                 println!("{why}");
             }
