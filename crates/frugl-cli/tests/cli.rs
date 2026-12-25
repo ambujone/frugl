@@ -9760,3 +9760,59 @@ train mean {
     assert!(out.status.success(), "{out:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `--profile` prints a table of lines after the run, which trains as it
+/// does without. Only the C backend has one.
+#[test]
+fn train_shows_the_lines_that_take_the_time() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-profile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "one two three four five six seven\n").unwrap();
+    let file = dir.join("m.frugl");
+    let src = "model M { param w: f32[32, 32] = normal(1.0); }
+fn forward(x: f32[2, 4, 32]) -> f32[2, 4, 32] {
+  return gelu(x * 2.0);
+}
+train t {
+  model M;
+  data train = tokens(\"a.txt\", 2, 4);
+  loss mean(cross_entropy(forward(model.w[batch.idx]), batch.tgt));
+  optimizer AdamW(lr = 0.1);
+  steps 4;
+}
+";
+    std::fs::write(&file, src).unwrap();
+    let train = |args: &[&str]| {
+        let all = ["train", file.to_str().unwrap(), "--sample", "0"];
+        frugl(&[&all, args].concat())
+    };
+    let out = train(&["--backend", "interp", "--profile"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let want = "error: --profile times the step of the C backend, write --backend c\n";
+    assert_eq!(stderr, want);
+    if have_cc() {
+        let cc = ["--backend", "c", "--portable-gemm"];
+        let stdout = |out: Output| {
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let plain = stdout(train(&cc));
+        let timed = stdout(train(&[&cc[..], &["--profile"]].concat()));
+        assert!(!plain.contains("of a training step go"), "{plain}");
+        let table = &timed[timed.find("where the ").expect(&timed)..];
+        for part in [
+            "  line 3, forward: return gelu(x * 2.0);\n",
+            "  line 9, t: optimizer AdamW(lr = 0.1);\n",
+            "  everything else\n",
+        ] {
+            assert!(table.contains(part), "{part:?} in {timed}");
+        }
+        let losses = |s: &str| {
+            let end = s.find("4 steps in").unwrap();
+            s[s.find("step  loss").unwrap()..end].to_string()
+        };
+        assert_eq!(losses(&plain), losses(&timed));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

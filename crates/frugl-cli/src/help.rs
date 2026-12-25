@@ -277,6 +277,8 @@ options for train:
                                elsewhere)
   --warmup N                   also report the time of the steps after the
                                first N
+  --profile                    with the C backend, also print the lines of
+                               the program that take most of a step
   --save FILE                  write the trained params and optimizer state
                                to a checkpoint, which --load goes on from.
                                Frozen params that the program's model file
