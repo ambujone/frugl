@@ -8,6 +8,10 @@ tests of one part, the slowest first. The tests in .config/test-times.txt go to
 the part with the least to do. The others are quick and go by their name, so
 that a new test moves no other one and the parts keep what ccache has for them.
 
+    ci-split.py --quick linux FILE
+
+writes a config that leaves out the slow tests.
+
     ci-split.py --times LOG...
 
 prints a new .config/test-times.txt from the logs of runs on GitHub.
@@ -23,13 +27,30 @@ TIMES = pathlib.Path(__file__).parent.parent / ".config/test-times.txt"
 SLOW = 4  # seconds
 
 
-def split(system, parts, out):
+def read_times(system):
     column = ["linux", "windows"].index(system)
     times = {}
     for line in TIMES.read_text().splitlines():
         if line and not line.startswith("#"):
             *seconds, binary, test = line.split()
             times[binary, test] = int(seconds[column])
+    return times
+
+
+def filter_of(chosen):
+    by_binary = collections.defaultdict(list)
+    for binary, test in chosen:
+        by_binary[binary].append(f"test(={test})")
+    return " + ".join(f"(binary_id(={b}) & ({' + '.join(t)}))" for b, t in by_binary.items())
+
+
+def quick(system, out):
+    slow = [t for t, seconds in read_times(system).items() if seconds >= SLOW]
+    out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(slow)})'\n")
+
+
+def split(system, parts, out):
+    times = read_times(system)
     text = sys.stdin.read()
     suites = json.loads(text[text.index("{"):])["rust-suites"]
     tests = [
@@ -45,12 +66,6 @@ def split(system, parts, out):
         load[part_of[t]] += times[t]
     for t in tests:
         part_of.setdefault(t, zlib.crc32(" ".join(t).encode()) % parts)
-
-    def filter_of(chosen):
-        by_binary = collections.defaultdict(list)
-        for binary, test in chosen:
-            by_binary[binary].append(f"test(={test})")
-        return " + ".join(f"(binary_id(={b}) & ({' + '.join(t)}))" for b, t in by_binary.items())
 
     out.mkdir(parents=True, exist_ok=True)
     count = 0
@@ -95,5 +110,7 @@ def measure(logs):
 
 if sys.argv[1] == "--times":
     measure(sys.argv[2:])
+elif sys.argv[1] == "--quick":
+    quick(sys.argv[2], pathlib.Path(sys.argv[3]))
 else:
     split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]))

@@ -97,24 +97,26 @@ jobs:
           key: cc-macos-latest-1-1-${{ github.run_id }}-${{ github.run_attempt }}
 
   # Linux and Windows build all tests once. The jobs below unpack them and run
-  # a share each. A draft runs on Linux alone, which leaves the runners to the
-  # pull requests that are ready. Marking it ready runs the rest.
+  # a share each. A draft has a quick job of its own and marking it ready runs
+  # these.
   build:
     name: build (ubuntu-latest)
-    if: &tests github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag'
+    if: &full github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps: &build
       - uses: actions/checkout@v4
       # What main built last, so that a pull request builds what it changes. A
       # push to main builds everything from nothing.
-      - name: Get what main built
+      - &get-target
+        name: Get what main built
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v4
         with:
           path: target
           key: target-${{ runner.os }}-newest
           restore-keys: target-${{ runner.os }}-
-      - if: github.event_name == 'pull_request'
+      - &load-target
+        if: github.event_name == 'pull_request'
         shell: bash
         run: python3 scripts/ci-target.py load
       - uses: dtolnay/rust-toolchain@stable
@@ -151,7 +153,7 @@ jobs:
 
   build-windows:
     name: build (windows-latest)
-    if: &full github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag'
+    if: *full
     runs-on: windows-latest
     steps: *build
 
@@ -291,7 +293,7 @@ jobs:
       - *keep-ccache
 
   lint:
-    if: *tests
+    if: *full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -314,12 +316,39 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --doc
 
+  # GitHub gives this repository 20 runners at a time. A draft takes one of them
+  # for the quick tests of the crates that it changes.
+  draft:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      # With the commit before the merge, to see what changed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - *get-target
+      - *load-target
+      - *openblas
+      - *install-openblas
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - *nextest
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run the quick tests of the changed crates
+        run: |
+          crates=$(git diff --name-only HEAD^1 HEAD | sed -nE 's#^crates/([^/]+)/.*#-p \1#p' | sort -u)
+          [ -n "$crates" ] || exit 0
+          python3 scripts/ci-split.py --quick linux "$RUNNER_TEMP/quick.toml"
+          cargo nextest run --profile ci --no-fail-fast --no-tests pass --tool-config-file "split:$RUNNER_TEMP/quick.toml" $crates
+
   # One check to look for. The tests appear as checks only after their build,
   # so a list of green checks alone does not say that they ran.
   passed:
-    name: ${{ github.event.pull_request.draft && 'draft passed' || 'all tests passed' }}
+    name: all tests passed
     needs: [build, build-windows, test, test-windows, lint, lint-windows, portable-gemm, export-torch]
-    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag') }}
+    if: ${{ always() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -327,11 +356,9 @@ jobs:
       - name: Look at the other jobs
         env:
           NEEDS: ${{ toJSON(needs) }}
-          DRAFT: ${{ github.event.pull_request.draft || false }}
         run: |
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"
-          jq -e --argjson draft "$DRAFT" 'to_entries | all(.value.result == "success" or
-            ($draft and .value.result == "skipped" and (.key | endswith("-windows"))))' <<<"$NEEDS"
+          jq -e 'all(.result == "success")' <<<"$NEEDS"
       # A pull request is tested as merged with main. This says with which main.
       - name: Name the main that was tested
         if: github.event_name == 'pull_request'
@@ -342,7 +369,7 @@ jobs:
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
   portable-gemm:
-    if: *tests
+    if: *full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -366,7 +393,7 @@ jobs:
 
   # What `frugl export --torch` writes has to give frugl's numbers in PyTorch.
   export-torch:
-    if: *tests
+    if: *full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
