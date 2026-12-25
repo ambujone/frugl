@@ -1835,10 +1835,15 @@ impl<'a> Lowerer<'a> {
                  of the last axis and `topk(x, k).indices` for their places",
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
-            _ => err(
-                f.span,
-                crate::check::unknown_fn(name, self.cx.fns.keys().copied()),
-            ),
+            _ => {
+                let args: Vec<_> = (args.iter())
+                    .map(|a| (a.name.map(|n| n.name.as_str()), a.value))
+                    .collect();
+                err(
+                    f.span,
+                    crate::check::unknown_fn(name, &args, self.cx.fns.keys().copied()),
+                )
+            }
         }
     }
 
