@@ -1151,7 +1151,9 @@ fn say_checked(
             return Ok(());
         }
         Err(Wrong::Unchecked(e)) => {
-            eprintln!("note: frugl could not check its work on this program: {e}");
+            interrupt::tell(&format!(
+                "note: frugl could not check its work on this program: {e}"
+            ));
             return Ok(());
         }
         Err(wrong) => wrong,
