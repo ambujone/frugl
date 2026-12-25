@@ -121,6 +121,7 @@ use frugl_plan::{Planner, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -633,9 +634,36 @@ pub fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
+    write_new(path, write, &Cell::new(None))
+}
+
+/// Writes `bytes` to the file at `path` as [`write_file`] does. A file that no
+/// new one can replace takes the bytes itself, as one in a folder that takes
+/// no new files or one that is mounted in a container.
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, ResourceBusy};
+    let (shown, kind) = (path.display(), Cell::new(None));
+    let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
+    write_new(path, |f| f.write_all(bytes).map_err(io), &kind).or_else(|e| match kind.get() {
+        Some(PermissionDenied | ReadOnlyFilesystem | ResourceBusy) if path.is_file() => {
+            std::fs::write(path, bytes).map_err(io)
+        }
+        _ => Err(e),
+    })
+}
+
+/// [`write_file`], which puts the kind of an error of the system in `kind`.
+fn write_new(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
+    kind: &Cell<Option<std::io::ErrorKind>>,
+) -> Result<(), String> {
     // An error names the file as the caller does, not where a link leads.
     let shown = path.display();
-    let io = |e: std::io::Error| format!("{shown}: {}", io_message(&e));
+    let io = |e: std::io::Error| {
+        kind.set(Some(e.kind()));
+        format!("{shown}: {}", io_message(&e))
+    };
     if (path.metadata()).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         let file = File::create(path).map_err(io)?;
         let mut out = BufWriter::new(&file);
