@@ -82,7 +82,7 @@ label if you have several and a few hundred for fields and answers.
 
 **Too low?** Do the first of these that fits, then make a new folder, train and score again:
 
-1. `counting words` is as good: you need no AI. Rules, as in a mail filter, can do the job.
+1. `counting words` is about as good: you need no AI. Rules, as in a mail filter, can do the job.
 2. Your file has the same case filled in two ways: make those rows alike or join the labels.
 3. You have few examples: add rows like the ones that it got wrong.
 4. Take a bigger model: `--model HuggingFaceTB/SmolLM2-360M-Instruct` after `frugl new`.
