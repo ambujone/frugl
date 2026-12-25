@@ -45,19 +45,20 @@ mod support;
 #[path = "../support/own.rs"]
 mod own;
 
+mod cut;
 mod program;
 mod run;
+mod step;
 mod sums;
 
-use frugl_autodiff::{
-    Optimizer, StepOptions, Template, build_step, build_template_step_with, grad,
-};
+use cut::cut_down;
+use frugl_autodiff::grad;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_interp::{Env, eval_nodes};
-use frugl_ir::{DType, Graph, Leaf, NodeId, Op, TensorType, text};
+use frugl_ir::{DType, Graph, Leaf, Op, TensorType, text};
 use frugl_plan::{Allow, FitError};
 use frugl_sched::{KernelProgram, Layout, Target, schedule};
-use program::{Program, STEPS, generate, without_unused};
+use program::{Program, STEPS, generate};
 use run::{Failure, bind, compare, fail, interpret, scalar, sums_are_exact};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -65,6 +66,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use step::train;
 use support::{Rng, cblas, have_cc, parse_dump, push_values, step_flags};
 
 /// What the checks of some programs covered.
@@ -91,77 +93,6 @@ enum Build {
     /// With this many percent of the memory of [`Build::Fit`] and the
     /// values that a program may store in fewer bits.
     Budget(u64, Allow),
-}
-
-/// The step of a program with an optimizer that `rng` picks: SGD, AdamW or
-/// one with frozen params, clipped gradients and gradients of two batches.
-fn train(p: &Program, rng: &mut Rng, how: &mut String) -> Result<Graph, Failure> {
-    const SGD: &str = "param p: f32[] = zeros\ninput g: f32[]\nscalar lr\n\
-        %p = param(p) : f32[]\n%g = input(g) : f32[]\n%lr = scalar(lr) : f32[]\n\
-        %d = mul(%lr, %g) : f32[]\n%q = sub(%p, %d) : f32[]\nupdate p = %q\n";
-    static TEMPLATES: OnceLock<[Graph; 2]> = OnceLock::new();
-    let bad = |e: frugl_autodiff::AdError| Failure {
-        kind: "autodiff",
-        detail: e.to_string(),
-    };
-    // Only a param that no update writes may be stored in bf16 or f16.
-    let mut frozen: Vec<String> = (p.graph.params.iter())
-        .filter(|q| matches!(q.ty.dtype, DType::BF16 | DType::F16))
-        .map(|q| q.name.clone())
-        .collect();
-    let choice = match (p.exact, frozen.is_empty()) {
-        (true, _) => 0,
-        (_, true) => rng.pick(4),
-        (_, false) => rng.pick(2),
-    };
-    let step = match choice {
-        2 | 3 => {
-            let optimizer = [Optimizer::Sgd, Optimizer::adamw()][choice - 2];
-            *how += &format!("{optimizer:?}, ");
-            build_step(&p.graph, "loss", optimizer)
-        }
-        k => {
-            let templates = TEMPLATES.get_or_init(|| {
-                let src = include_str!("../../../../examples/tiny/tiny.frugl");
-                let adamw = frugl_front::compile(src).unwrap().step.unwrap().graph;
-                [text::parse(SGD).unwrap(), adamw]
-            });
-            if rng.one_in(3) {
-                frozen.push(p.graph.params[0].name.clone());
-            }
-            let mut o = StepOptions {
-                frozen,
-                clip_grad_norm: (!p.exact && rng.one_in(2)).then_some(0.5),
-                accumulate: 1 + rng.pick(2) as u64,
-            };
-            let template = Template::Each(&templates[k]);
-            let build =
-                |o: &StepOptions| build_template_step_with(&p.graph, "loss", template, &[], o);
-            let mut step = build(&o);
-            // `accumulate` refuses a loss that divides by most numbers of the
-            // batch. Such a program trains on one batch.
-            if matches!(&step, Err(e) if e.to_string().contains("with `accumulate`, ")) {
-                o.accumulate = 1;
-                step = build(&o);
-            }
-            *how += &format!("{} with {o:?}, ", ["SGD", "AdamW"][k]);
-            step
-        }
-    };
-    let mut g = step.map_err(bad)?.graph;
-    // A gradient that is wrong shows here before Adam scales it away.
-    if choice == 2 {
-        for u in g.updates.clone() {
-            if let Op::Param(_) = g
-                .node(g.node(u.value).args.first().copied().unwrap_or(u.value))
-                .op
-            {
-                let name = format!("new{}", g.outputs.len());
-                g.add_output(&name, u.value);
-            }
-        }
-    }
-    Ok(g)
 }
 
 /// `g` with bf16 and f16 values kept in f32.
@@ -495,89 +426,6 @@ fn check_caught(p: &Program, dir: &Path, counts: &Counts) -> Result<(), Failure>
     })
 }
 
-/// Cuts `p` down while it fails in the way `f` says: drops outputs and
-/// updates, puts an argument or a constant in the place of a node and drops
-/// what nothing reads any more.
-fn cut_down(p: &Program, f: Failure, dir: &Path) -> (Program, Failure) {
-    let end = Instant::now() + Duration::from_secs(60);
-    let (mut p, mut f) = (p.clone(), f);
-    let counts = Counts::default();
-    let attempt = |p: &mut Program, f: &mut Failure, q: Program| {
-        let q = without_unused(&q);
-        let smaller = q.graph != p.graph && Instant::now() < end;
-        match smaller.then(|| check_caught(&q, dir, &counts)) {
-            Some(Err(g)) if g.kind == f.kind => {
-                (*p, *f) = (q, g);
-                true
-            }
-            _ => false,
-        }
-    };
-    let first = p.clone();
-    attempt(&mut p, &mut f, first);
-    loop {
-        let size = |p: &Program| {
-            let g = &p.graph;
-            let leaves = g.params.len() + g.inputs.len();
-            (g.nodes.len(), g.outputs.len() + g.updates.len(), leaves)
-        };
-        let before = size(&p);
-        for k in (0..p.graph.updates.len()).rev() {
-            let mut q = p.clone();
-            q.graph.updates.remove(k);
-            attempt(&mut p, &mut f, q);
-        }
-        for k in (0..p.graph.outputs.len()).rev() {
-            if p.graph.outputs[k].name != "loss" && p.graph.outputs.len() > 1 {
-                let mut q = p.clone();
-                q.graph.outputs.remove(k);
-                attempt(&mut p, &mut f, q);
-            }
-        }
-        let mut i = p.graph.nodes.len();
-        while i > 0 {
-            i = (i - 1).min(p.graph.nodes.len() - 1);
-            let n = &p.graph.nodes[i];
-            let reads_param = matches!(n.op, Op::Param(_));
-            let args = n.args.iter().filter(|a| p.graph.ty(**a) == &n.ty);
-            let mut with: Vec<Option<NodeId>> = args.map(|&a| Some(a)).collect();
-            let narrow = !matches!(n.ty.dtype, DType::F32 | DType::I32 | DType::Bool);
-            if !reads_param && !narrow && !matches!(n.op, Op::Const(_)) {
-                with.push(None);
-            }
-            for by in with {
-                let mut q = p.clone();
-                match by {
-                    Some(a) => {
-                        let swap = |x: &mut NodeId| {
-                            if x.index() == i {
-                                *x = a;
-                            }
-                        };
-                        q.graph
-                            .nodes
-                            .iter_mut()
-                            .flat_map(|n| &mut n.args)
-                            .for_each(swap);
-                        q.graph.outputs.iter_mut().for_each(|o| swap(&mut o.node));
-                        q.graph.updates.iter_mut().for_each(|u| swap(&mut u.value));
-                    }
-                    None => {
-                        q.graph.nodes[i].op = Op::Const(1.0);
-                        q.graph.nodes[i].args.clear();
-                    }
-                }
-                if attempt(&mut p, &mut f, q) {
-                    break;
-                }
-            }
-        }
-        if size(&p) == before {
-            return (p, f);
-        }
-    }
-}
-
 /// Checks the programs of `seeds` until `end` on `threads` threads and
 /// returns the text of each failure.
 fn search(seeds: std::ops::Range<u64>, end: Instant, threads: usize) -> (Vec<String>, Counts) {
@@ -596,7 +444,7 @@ fn search(seeds: std::ops::Range<u64>, end: Instant, threads: usize) -> (Vec<Str
             let Err(f) = check_caught(&p, &dir, &counts) else {
                 continue;
             };
-            let (small, f) = cut_down(&p, f, &dir);
+            let (small, f) = cut_down(&p, f, |q| check_caught(q, &dir, &Counts::default()));
             let text = format!(
                 "seed {seed}: {}: {}\n{}",
                 f.kind,
