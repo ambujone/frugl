@@ -141,8 +141,10 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
         places,
         messages: Vec::new(),
         pictures: Vec::new(),
-        ids: Vec::new(),
-        told: 0,
+        ids: HashMap::new(),
+        results: Vec::new(),
+        told: String::new(),
+        said: None,
         odd,
     };
     if let Some(system) = root.get("system") {
@@ -157,6 +159,7 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
         talk.read(m)
             .map_err(|e| bad(format!("messages[{i}]: {e}")))?;
     }
+    talk.close().map_err(|e| bad(format!("`messages`: {e}")))?;
     if !accepts.tools
         && (talk.messages.iter()).any(|m| m.role == Role::Tool || !m.tool_calls.is_empty())
     {
@@ -312,11 +315,13 @@ struct Conversation<'a> {
     places: HashMap<String, usize>,
     messages: Vec<Message>,
     pictures: Vec<Vec<u8>>,
-    /// The ids of the calls of the last reply.
-    ids: Vec<String>,
-    /// The bytes of the last message, one of the user, that came as system
-    /// messages.
-    told: usize,
+    /// The ids of the calls of the last reply, each with its place.
+    ids: HashMap<String, usize>,
+    /// The turn of the user that is being read: the result of each of those
+    /// calls, the text of system messages and what the user said.
+    results: Vec<Option<String>>,
+    told: String,
+    said: Option<String>,
     /// The names of the members that frugl does not read.
     odd: Vec<String>,
 }
@@ -348,33 +353,44 @@ impl Conversation<'_> {
     /// last. Not every chat template has a place for one after the first
     /// message, and there it would change the start of the prompt.
     fn tell(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+        if !(text.is_empty() || self.told.is_empty()) {
+            self.told.push('\n');
         }
-        self.turn();
-        let (told, turn) = (self.told, self.messages.last_mut().unwrap());
-        let piece = match (told, turn.content.is_empty()) {
-            (0, true) => text.to_string(),
-            (0, false) => format!("{text}\n"),
-            _ => format!("\n{text}"),
+        self.told += text;
+    }
+
+    /// Ends the turn of the user, if one began: the results of tools in the
+    /// order of their calls, which is how the chat templates tell them apart,
+    /// then the rest. Each call needs its result for that.
+    fn close(&mut self) -> Result<(), String> {
+        let told = std::mem::take(&mut self.told);
+        let said = self.said.take();
+        if told.is_empty() && said.is_none() && self.results.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        for (call, result) in std::mem::take(&mut self.results).into_iter().enumerate() {
+            let Some(text) = result else {
+                let id = self.ids.iter().find(|(_, at)| **at == call);
+                let id = id.map_or("", |(id, _)| id);
+                return Err(format!(
+                    "the `tool_use` {id:?} has no `tool_result` in the turn after it"
+                ));
+            };
+            self.messages.push(Message::new(Role::Tool, &text));
+        }
+        self.ids.clear();
+        let said = match (told.is_empty(), said) {
+            (true, None) => return Ok(()),
+            (true, Some(said)) => said,
+            (false, Some(said)) if !said.is_empty() => told + "\n" + &said,
+            (false, _) => told,
         };
-        turn.content.insert_str(told, &piece);
-        self.told = told + text.len() + usize::from(told > 0);
+        self.messages.push(Message::new(Role::User, &said));
+        Ok(())
     }
 
-    /// The turn of the user that the messages end with, begun if they do not.
-    fn turn(&mut self) -> &mut Message {
-        if self.messages.last().is_none_or(|m| m.role != Role::User) {
-            self.messages.push(Message::new(Role::User, ""));
-            self.told = 0;
-        }
-        self.messages.last_mut().unwrap()
-    }
-
-    /// Adds `content` of the user: the results of tools in the order of their
-    /// calls, which is how the chat templates tell them apart, then the rest.
+    /// Adds `content` of the user to the turn.
     fn user(&mut self, content: &Json) -> Result<(), String> {
-        let mut results = Vec::new();
         // The text, or what stands for a picture.
         let mut rest: Vec<(String, bool)> = Vec::new();
         for block in blocks(content)? {
@@ -392,13 +408,16 @@ impl Conversation<'_> {
                     self.odd.extend(unread(&block, &known, "messages.content."));
                     let id = block.get("tool_use_id").and_then(Json::as_str);
                     let id = id.ok_or("the `tool_result` has no `tool_use_id` string")?;
-                    let call = self.ids.iter().position(|x| x == id).ok_or_else(|| {
+                    let call = *self.ids.get(id).ok_or_else(|| {
                         format!(
                             "the `tool_use_id` {id:?} of a `tool_result` is not the `id` of a \
                              `tool_use` in the reply before it"
                         )
                     })?;
-                    results.push((call, self.result(&block, &mut rest)?));
+                    let text = self.result(&block, &mut rest)?;
+                    if self.results[call].replace(text).is_some() {
+                        return Err(format!("the `tool_use` {id:?} has two results"));
+                    }
                 }
                 other => {
                     return Err(format!(
@@ -408,13 +427,9 @@ impl Conversation<'_> {
                 }
             }
         }
-        results.sort_by_key(|r| r.0);
-        for (_, text) in results {
-            self.messages.push(Message::new(Role::Tool, &text));
-        }
         for (text, picture) in rest {
             let mark = self.accepts.pictures.unwrap_or_default();
-            let to = &mut self.turn().content;
+            let to = self.said.get_or_insert_default();
             let after_picture = !mark.is_empty() && to.ends_with(mark);
             if !(to.is_empty() || picture || after_picture) {
                 to.push('\n');
@@ -471,9 +486,9 @@ impl Conversation<'_> {
     /// Adds `content` of a reply. Thinking in it is left out: another model
     /// wrote it, and Anthropic's API leaves out what a model cannot read.
     fn assistant(&mut self, content: &Json) -> Result<(), String> {
+        self.close()?;
         if (self.messages.last()).is_none_or(|m| m.role != Role::Assistant) {
             self.messages.push(Message::new(Role::Assistant, ""));
-            self.ids.clear();
         }
         for block in blocks(content)? {
             match kind(&block)? {
@@ -492,7 +507,11 @@ impl Conversation<'_> {
                     let Some(input @ Json::Obj(_)) = block.get("input") else {
                         return Err("the `input` of a `tool_use` must be an object".into());
                     };
-                    self.ids.push(word("id")?.to_string());
+                    let id = word("id")?;
+                    if (self.ids.insert(id.to_string(), self.results.len())).is_some() {
+                        return Err(format!("two blocks `tool_use` have the `id` {id:?}"));
+                    }
+                    self.results.push(None);
                     // In the form that the model wrote it in, which the KV
                     // cache holds.
                     self.messages.last_mut().unwrap().tool_calls.push(ToolCall {
@@ -748,6 +767,8 @@ mod tests {
         {"type": "text", "text": "Let me look."},
         {"type": "tool_use", "id": "a", "name": "Read", "input": {"path":"x","n":1}},
         {"type": "tool_use", "id": "b", "name": "Read", "input": {}}]}"#;
+    const CALL: &str = r#"{"role": "assistant", "content": [
+        {"type": "tool_use", "id": "a", "name": "Read", "input": {}}]}"#;
 
     /// The members that Claude Code 2.1.358 sends with a question, and a
     /// stop sequence.
@@ -837,9 +858,42 @@ mod tests {
         // A tool may give nothing.
         let empty = r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}]}"#;
         assert_eq!(
-            talk(&[HI, CALLS, empty].join(","))[2],
+            talk(&[HI, CALL, empty].join(","))[2],
             (Role::Tool, String::new())
         );
+        // Results in messages of their own are in the order of the calls too.
+        let result = |id: &str| {
+            format!(
+                r#"{{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "{id}", "content": "{id}"}}]}}"#
+            )
+        };
+        let split = [
+            HI,
+            CALLS,
+            &result("b"),
+            HI,
+            &result("a"),
+            CALL,
+            &result("a"),
+        ]
+        .join(",");
+        let tool = |id: &str| (Role::Tool, id.to_string());
+        let hi = (Role::User, "hi".to_string());
+        assert_eq!(talk(&split)[2..5], [tool("a"), tool("b"), hi]);
+        assert_eq!(talk(&split)[6..], [tool("a")]);
+        // The model could not tell which call a lone result answers.
+        for (more, want) in [
+            (
+                vec![result("b")],
+                "the `tool_use` \"a\" has no `tool_result`",
+            ),
+            (vec![HI.into(), CALL.into()], "\"a\" has no `tool_result`"),
+            (vec![result("a"), result("a")], "\"a\" has two results"),
+            (vec![CALL.into()], "have the `id` \"a\""),
+        ] {
+            let e = ask(&[HI, CALLS, &more.join(",")].join(","), "").unwrap_err();
+            assert!(e.message.contains(want), "{}", e.message);
+        }
     }
 
     /// A system message in the conversation comes before the words of the
@@ -850,7 +904,7 @@ mod tests {
         let first = [HI.to_string(), system("one"), system("two")].join(",");
         let user = |t: &str| (Role::User, t.to_string());
         assert_eq!(talk(&first), [user("one\ntwo\nhi")]);
-        let more = [first, CALLS.into(), r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "1"}]}"#.into(), system("three")];
+        let more = [first, CALL.into(), r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "1"}]}"#.into(), system("three")];
         let more = talk(&more.join(","));
         assert_eq!(more[0], user("one\ntwo\nhi"));
         assert_eq!(more[2..], [(Role::Tool, "1".into()), user("three")]);
@@ -869,16 +923,16 @@ mod tests {
         assert_eq!((r.tools.len(), r.listed), (1, 1));
         let result = r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a",
             "content": [{"type": "tool_reference", "tool_name": "Later"}]}]}"#;
-        let r = ask(&[HI, CALLS, result].join(","), tools).unwrap();
+        let r = ask(&[HI, CALL, result].join(","), tools).unwrap();
         assert_eq!((r.tools.len(), r.listed), (2, 1));
         assert!(r.tools[0].contains("Read") && r.tools[1].contains("Later"));
         assert_eq!(r.messages[2].content, r.tools[1]);
         // The definition comes once.
         let name = r#"{"type": "tool_reference", "tool_name": "Later"}"#;
         let twice = result.replace(name, &[name, name].join(","));
-        let r = ask(&[HI, CALLS, &twice].join(","), tools).unwrap();
+        let r = ask(&[HI, CALL, &twice].join(","), tools).unwrap();
         assert_eq!(r.messages[2].content, format!("{}\nLater", r.tools[1]));
-        let e = ask(&[HI, CALLS, result].join(","), "").unwrap_err();
+        let e = ask(&[HI, CALL, result].join(","), "").unwrap_err();
         assert!(
             e.message.contains("\"Later\", which is not in `tools`"),
             "{}",
@@ -902,7 +956,7 @@ mod tests {
             r#"{{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "a", "content": [{}]}}]}}"#,
             picture("Yg==")
         );
-        let r = ask(&[&see, CALLS, &shot].join(","), "").unwrap();
+        let r = ask(&[&see, CALL, &shot].join(","), "").unwrap();
         assert_eq!(r.pictures, [b"a".to_vec(), b"b".to_vec()]);
         assert_eq!(r.messages[0].content, "<P>What?");
         assert_eq!(
