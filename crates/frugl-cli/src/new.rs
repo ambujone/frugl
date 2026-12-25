@@ -99,11 +99,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
     let id = path;
     let model = adapter.as_ref().map_or(Ok(path), |a| base_model(path, a))?;
-    let mut path = hub::local(model, hub::Need::Config)?;
-    if adapter.is_some() && Path::new(&path).is_dir() {
-        path += "/config.json";
-    }
-    let path = &path;
+    let path = &hub::config(model)?;
     // Larger models split their weights across several files with an
     // index. The config's directory says which this model does.
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));

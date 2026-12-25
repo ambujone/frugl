@@ -63,8 +63,8 @@ pub use adapter::{Adapter, is_adapter};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
-    Template, ToolCall, Utf8, last_learned, message_of, parse_chats, parse_pairs, parse_prompts,
-    read_chats, read_conversations, read_prompts, template_text, tools_of,
+    Template, ToolCall, Utf8, last_learned, message_of, other_format, parse_chats, parse_pairs,
+    parse_prompts, read_chats, read_conversations, read_prompts, template_text, tools_of,
 };
 use checkpoint::Start;
 pub use checkpoint::{

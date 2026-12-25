@@ -1392,6 +1392,173 @@ pub const PREFERENCE: &str = "`preferred_output` is of a preference (DPO) file. 
                               conversations, so write `messages` that end with the preferred \
                               reply. A program's `tokens` source reads preference files for DPO";
 
+/// How another trainer writes a conversation in a row.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// ShareGPT: a list of turns.
+    Share,
+    /// Alpaca: an instruction, maybe its input, and the output.
+    Alpaca,
+    /// TRL: a list of messages for the prompt and one for the completion.
+    Lists,
+    /// TRL: two texts.
+    Texts,
+}
+
+impl Form {
+    fn of(row: &Json) -> Option<Form> {
+        let list = |name| match row.get(name) {
+            Some(Json::Arr(all)) => all.first(),
+            _ => None,
+        };
+        // Two texts, or one and a null for the other. `get` passes over a null.
+        let texts = |a, b| {
+            let null = |name| matches!(row, Json::Obj(all) if all.iter().any(|m| m.0 == name && m.1 == Json::Null));
+            let text = |name| matches!(row.get(name), Some(Json::Str(_)));
+            text(a) && (text(b) || null(b)) || null(a) && text(b)
+        };
+        let has = |turn: &Json, a, b| turn.get(a).is_some() && turn.get(b).is_some();
+        let said = |t: &Json| has(t, "role", "content");
+        if list("conversations").is_some_and(|t| has(t, "from", "value") || said(t)) {
+            Some(Form::Share)
+        } else if texts("instruction", "output") {
+            Some(Form::Alpaca)
+        } else if list("prompt").is_some_and(said) && list("completion").is_some_and(said) {
+            Some(Form::Lists)
+        } else {
+            texts("prompt", "completion").then_some(Form::Texts)
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Form::Share => "\"conversations\"",
+            Form::Alpaca => "\"instruction\" and \"output\"",
+            Form::Lists => "lists in \"prompt\" and \"completion\"",
+            Form::Texts => "\"prompt\" and \"completion\"",
+        }
+    }
+
+    /// The `jq` filter that writes a row as `messages`. A system message among
+    /// the turns stands for the one next to them.
+    fn filter(self) -> String {
+        let (unless, turns) = match self {
+            Form::Share => (
+                "select((.conversations[0] | .from // .role) != \"system\") | ",
+                "(.conversations[] | (.from // .role) as $r | {role: ({human: \"user\", gpt: \
+                 \"assistant\", chatgpt: \"assistant\"}[$r] // $r), content: (.value // \
+                 .content)})",
+            ),
+            Form::Alpaca => (
+                "",
+                "(.history | arrays | .[] | {role: \"user\", content: .[0]}, {role: \
+                 \"assistant\", content: .[1]}), {role: \"user\", content: ([.instruction, .input \
+                 // \"\"] | map(select(. != \"\")) | join(\"\\n\\n\"))}, {role: \"assistant\", \
+                 content: .output}",
+            ),
+            Form::Lists => (
+                "select(.prompt[0].role != \"system\") | ",
+                ".prompt[], .completion[]",
+            ),
+            Form::Texts => (
+                "",
+                "{role: \"user\", content: .prompt}, {role: \"assistant\", content: .completion}",
+            ),
+        };
+        format!(
+            "{{messages: [({unless}.system // \"\" | select(. != \"\") | {{role: \"system\", \
+             content: .}}), {turns}], tools: (.tools | fromjson? // .)}} | del(.[] | select(. == \
+             null or . == \"\"))"
+        )
+    }
+
+    /// What of `row` the filter would lose or write wrongly.
+    fn odd(self, row: &Json) -> Option<String> {
+        let blank = |v: &Json| match v {
+            Json::Null => true,
+            Json::Str(s) => s.is_empty(),
+            Json::Arr(all) => all.is_empty(),
+            _ => false,
+        };
+        let filled = |name| row.get(name).filter(|v| !blank(v));
+        if let (Form::Share, Some(Json::Arr(turns))) = (self, row.get("conversations")) {
+            let known = ["from", "value", "role", "content"];
+            for turn in turns {
+                let Json::Obj(members) = turn else { continue };
+                let other = |m: &&(String, Json)| !known.contains(&&m.0[..]) && !blank(&m.1);
+                if let Some((name, _)) = members.iter().find(other) {
+                    return Some(format!("a turn has {name:?}, which the command would lose"));
+                }
+            }
+        }
+        if matches!(self, Form::Lists | Form::Texts) {
+            for name in ["input", "history"] {
+                if filled(name).is_some() {
+                    return Some(format!(
+                        "it has \"{name}\" next to {}, and frugl cannot tell where that goes",
+                        self.name()
+                    ));
+                }
+            }
+        }
+        let text = |v: &Json| matches!(v, Json::Str(_));
+        if self == Form::Alpaca {
+            if filled("input").is_some_and(|v| !text(v)) {
+                return Some("\"input\" is not a text".into());
+            }
+            let pair = |p: &Json| matches!(p, Json::Arr(p) if p.len() == 2 && p.iter().all(text));
+            if filled("history")
+                .is_some_and(|v| !matches!(v, Json::Arr(all) if all.iter().all(pair)))
+            {
+                return Some("\"history\" is not a list of [question, answer]".into());
+            }
+        }
+        let tools = |v: &Json| match v {
+            Json::Str(s) => matches!(Json::parse(s.as_bytes()), Ok(Json::Arr(_))),
+            v => matches!(v, Json::Arr(_)),
+        };
+        if filled("tools").is_some_and(|v| !tools(v)) {
+            return Some("\"tools\" is not a list".into());
+        }
+        let system = match row.get("system") {
+            None | Some(Json::Null) => return None,
+            Some(Json::Str(s)) if s.is_empty() => return None,
+            Some(Json::Str(s)) if !s.trim().is_empty() => s,
+            _ => return Some("\"system\" is blank or not a text".into()),
+        };
+        let first = match (self, row.get("conversations"), row.get("prompt")) {
+            (Form::Share, Some(Json::Arr(all)), _) | (Form::Lists, _, Some(Json::Arr(all))) => {
+                all.first()?
+            }
+            _ => return None,
+        };
+        let get = |a, b| first.get(a).or_else(|| first.get(b)).and_then(Json::as_str);
+        (get("from", "role") == Some("system") && get("value", "content") != Some(system))
+            .then(|| "it has two system messages that differ".into())
+    }
+}
+
+/// The number of a line and what is wrong with it.
+type OddLine = (usize, String);
+
+/// What the rows of chats for another trainer have in place of `messages` and
+/// the `jq` filter that writes them as `messages`, or the first line that it
+/// would write wrongly and why. `None` if they are not all in one such format.
+pub fn other_format<'a>(
+    rows: impl IntoIterator<Item = (usize, &'a Json)>,
+) -> Option<(&'static str, Result<String, OddLine>)> {
+    let (mut form, mut odd) = (None, None);
+    for (line, row) in rows {
+        let this = Form::of(row)?;
+        if *form.get_or_insert(this) != this {
+            return None;
+        }
+        odd = odd.or_else(|| this.odd(row).map(|e| (line, e)));
+    }
+    let form = form?;
+    Some((form.name(), odd.map_or_else(|| Ok(form.filter()), Err)))
+}
+
 /// Why a conversation whose replies all have weight 0 is refused.
 pub const ALL_CONTEXT: &str = "every reply has `weight` 0, so there is nothing to learn. Give the \
                                reply to learn `weight` 1 or leave this conversation out";
@@ -1432,9 +1599,22 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
             if v.get("preferred_output").is_some() {
                 return Err(err(PREFERENCE.into()));
             }
-            return Err(err(
-                "expected an object with `messages`, a list of messages".into(),
-            ));
+            let mut what = "expected an object with `messages`, a list of messages".to_string();
+            let lines = bytes.split(|&b| b == b'\n').enumerate();
+            let rows: Vec<(usize, Json)> = lines
+                .filter_map(|(i, line)| Some((i + 1, Json::parse(line).ok()?)))
+                .collect();
+            match other_format(rows.iter().map(|(line, row)| (*line, row))) {
+                Some((has, Ok(filter))) => {
+                    what += &format!(
+                        ". This one has {has}. This writes such a file as `messages`:\n  \
+                         jq -c '{filter}' OLD.jsonl > NEW.jsonl"
+                    );
+                }
+                Some((_, Err((line, odd)))) => what += &format!(". On line {line} {odd}"),
+                None => {}
+            }
+            return Err(err(what));
         };
         let tools = v.get("tools").map_or(Ok(Vec::new()), tools_of);
         let tools = tools.map_err(err)?;

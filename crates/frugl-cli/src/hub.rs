@@ -128,6 +128,16 @@ pub fn local(path: &str, need: Need) -> Result<String, String> {
     local_checked(path, need, |_| Ok(()))
 }
 
+/// The config.json of the model `path`: an id, whose config.json downloads if
+/// it has to, a directory or the file itself.
+pub fn config(path: &str) -> Result<String, String> {
+    let file = local(path, Need::Config)?;
+    match Path::new(&file).is_dir() {
+        true => Ok(Path::new(&file).join("config.json").display().to_string()),
+        false => Ok(file),
+    }
+}
+
 /// As [`local`], but a download runs `fits` on the model's directory once
 /// it has every file but the weights, and stops if `fits` fails. So a
 /// model that does not fit is refused before its weights download.
