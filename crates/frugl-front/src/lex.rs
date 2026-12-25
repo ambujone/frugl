@@ -60,6 +60,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
         if c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
             let digits = src[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
             let text = &src[i..i + 1 + digits];
+            let end = i + 1 + digits;
+            if src[..i].ends_with("..") {
+                let msg = format!("a range has two points, write `..{}`", &text[1..]);
+                return Err(Diagnostic::new(Span::new(i - 2, end), msg));
+            }
+            if src[..i].ends_with(|c: char| c.is_ascii_digit()) {
+                let msg = format!("a number has one point, `{text}` is one too many");
+                return Err(Diagnostic::new(Span::new(i, end), msg));
+            }
             return Err(Diagnostic::new(
                 Span::new(i, i + 1 + digits),
                 format!("a float needs a digit before the point, write `0{text}`"),
@@ -193,6 +202,6 @@ fn string(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
     }
     Err(Diagnostic::new(
         Span::new(start, start + 1),
-        "unterminated string",
+        "this string has no `\"` at its end",
     ))
 }

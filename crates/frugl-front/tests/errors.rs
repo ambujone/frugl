@@ -89,7 +89,7 @@ fn lexing() {
     fails(
         "train t { model M from \"a.bin; }",
         "\"a",
-        "unterminated string",
+        "this string has no `\"` at its end",
     );
 }
 
@@ -1877,7 +1877,11 @@ fn syntax_from_python() {
             "while",
             "there is no `while`, repeat with `for i in 0..N { ... }`",
         ),
-        (f("print(x); return x;"), "print", "there is no `print`"),
+        (
+            f("print(x); return x;"),
+            "print",
+            "there is no `print`, to check a shape write it down, as in `let y: f32[B, C] = x;`",
+        ),
         (
             f("for i in range(2) { } return x;"),
             "range",

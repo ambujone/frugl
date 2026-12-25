@@ -51,6 +51,10 @@ const CLAUSES: [&str; 15] = [
 
 /// What an item starts with.
 const ITEM: &str = "`const`, `model`, `fn`, `optimizer` or `train`";
+const ITEMS: [&str; 5] = ["const", "model", "fn", "optimizer", "train"];
+
+const NO_IMPORT: &str = "there is nothing to import, `frugl parts` lists what comes with frugl";
+const FOR: &str = "a `for` counts through whole numbers, as in `for l in 0..L { ... }`";
 
 /// Parses a memory size on its own, such as a `--budget` value, the same
 /// way as in a `budget` clause.
@@ -609,6 +613,16 @@ impl<'a> Parser<'a> {
         self.pos > 0 && (self.peek() == &Tok::Eof || self.text(gap).contains('\n'))
     }
 
+    /// Whether token `k` from here starts a new line.
+    fn line_ends_at(&self, k: usize) -> bool {
+        let at = |k| self.toks.get(self.pos + k).map(|t: &Token| t.span);
+        let (Some(a), Some(b)) = (at(k - 1), at(k)) else {
+            return true;
+        };
+        let gap = Span { lo: a.hi, hi: b.lo };
+        self.text(gap).contains('\n')
+    }
+
     /// Whether the next token is on this line and starts a value, so that an
     /// operator or a `,` may be missing before it.
     fn value_follows(&self) -> bool {
@@ -823,12 +837,27 @@ impl<'a> Parser<'a> {
     fn item(&mut self) -> Result<Item, Diagnostic> {
         let kw = match self.peek() {
             Tok::Ident(s) => s.clone(),
+            Tok::Str(_) => {
+                let msg = "a text on its own does nothing, a comment starts with `//`";
+                return Err(Diagnostic::new(self.span(), msg));
+            }
+            Tok::Punct(";") => {
+                let msg = "no `;` belongs here, remove it";
+                return Err(Diagnostic::new(self.span(), msg));
+            }
             _ => return self.unexpected(ITEM),
         };
         match kw.as_str() {
             "const" => {
                 self.bump();
                 let name = self.binder()?;
+                if self.is(":") {
+                    let msg = format!(
+                        "a constant takes no type, write `const {} = ...;`",
+                        name.name
+                    );
+                    return Err(Diagnostic::new(self.span(), msg));
+                }
                 self.expect("=")?;
                 let value = self.expr()?;
                 self.expect(";")?;
@@ -837,6 +866,13 @@ impl<'a> Parser<'a> {
             "model" => {
                 self.bump();
                 let name = self.ident()?;
+                if self.is("(") {
+                    let msg = format!(
+                        "a model takes nothing in `()`, write `model {} {{`",
+                        name.name
+                    );
+                    return Err(Diagnostic::new(self.span(), msg));
+                }
                 self.expect("{")?;
                 let mut params = Vec::new();
                 while !self.unclosed() && !self.eat("}") {
@@ -860,19 +896,37 @@ impl<'a> Parser<'a> {
                 self.train().map(Item::Train)
             }
             _ => {
-                let hint = match kw.as_str() {
-                    "def" => "a function starts with `fn`".into(),
-                    "class" => "a model starts with `model`".into(),
-                    "import" | "from" => {
-                        "there is nothing to import, `frugl parts` lists what comes with frugl"
-                            .into()
+                let next = self.peek_at(1);
+                let hint = match (kw.as_str(), next) {
+                    ("def" | "function" | "func", _) => "a function starts with `fn`".into(),
+                    ("class", _) => "a model starts with `model`".into(),
+                    ("import" | "from" | "use" | "include", _) => NO_IMPORT.into(),
+                    ("param", _) => "a `param` goes in the braces of a `model`".into(),
+                    ("let" | "var" | "int" | "float", Tok::Ident(name)) => {
+                        format!("a constant starts with `const`, as in `const {name} = ...;`")
                     }
-                    _ if matches!(self.peek_at(1), Tok::Punct("=")) => {
+                    (_, Tok::Punct("=" | ":")) => {
                         format!("a constant starts with `const`, as in `const {kw} = ...;`")
                     }
-                    _ => {
-                        return self.unexpected(ITEM);
+                    ("return" | "for" | "if" | "print" | "assert" | "with", _) => {
+                        format!("`{kw}` goes in the braces of a `fn`")
                     }
+                    (_, Tok::Punct("[")) => {
+                        format!("a function starts with `fn`, as in `fn {kw}[...](...)`")
+                    }
+                    (_, Tok::Punct("{")) => {
+                        format!("write `model {kw} {{` for a model or `train {kw} {{` to train one")
+                    }
+                    (_, Tok::Ident(fun)) if fun == "fn" => {
+                        format!("a function starts with `fn`, leave out `{kw}`")
+                    }
+                    (_, Tok::Ident(name)) => match nearest(&kw, ITEMS) {
+                        Some(near) => {
+                            format!("`{kw}` starts nothing, did you mean `{near} {name}`?")
+                        }
+                        None => return self.unexpected(ITEM),
+                    },
+                    _ => return self.unexpected(ITEM),
                 };
                 Err(Diagnostic::new(self.span(), hint))
             }
@@ -880,10 +934,35 @@ impl<'a> Parser<'a> {
     }
 
     fn param(&mut self) -> Result<ParamDecl, Diagnostic> {
+        if let (Tok::Ident(w), false) = (self.peek(), self.is_kw("param")) {
+            let msg = match (w.as_str(), self.peek_at(1)) {
+                ("fn" | "def" | "const" | "state", _) => format!(
+                    "a model holds only `param` lines, write the `{w}` outside of its braces"
+                ),
+                (_, Tok::Punct(":")) => {
+                    format!("a param starts with `param`, as in `param {w}: f32[2, 3] = zeros;`")
+                }
+                _ => return self.unexpected("`param`"),
+            };
+            return Err(Diagnostic::new(self.span(), msg));
+        }
         self.expect_kw("param")?;
         let name = self.binder()?;
+        if self.is("=") {
+            let msg = format!(
+                "a param needs its type, as in `param {}: f32[2, 3] = zeros;`",
+                name.name
+            );
+            return Err(Diagnostic::new(name.span, msg));
+        }
         self.expect(":")?;
         let ty = self.ty()?;
+        if self.is(";") {
+            let msg = "a param needs its first values, write `= zeros`, `= ones` or \
+                       `= normal(0.02)` here";
+            let end = self.last().hi;
+            return Err(Diagnostic::new(Span { lo: end, hi: end }, msg));
+        }
         self.expect("=")?;
         let init = self.expr()?;
         let from = if self.eat_kw("from") {
@@ -903,6 +982,13 @@ impl<'a> Parser<'a> {
 
     fn function(&mut self) -> Result<FnDecl, Diagnostic> {
         let name = self.binder()?;
+        if self.is("<") {
+            let msg = format!(
+                "shape variables go in `[]`, as in `fn {}[N](x: f32[N])`",
+                name.name
+            );
+            return Err(Diagnostic::new(self.span(), msg));
+        }
         let generics = self.generics()?;
         let params = self.list("(", ")", |p| {
             let name = p.binder()?;
@@ -935,6 +1021,9 @@ impl<'a> Parser<'a> {
                 return Err(Diagnostic::new(self.span(), msg));
             }
             Some(self.ty()?)
+        } else if self.is(":") {
+            let msg = "the type of the result comes after `->`, as in `-> f32[B, C] {`";
+            return Err(Diagnostic::new(self.span(), msg));
         } else {
             None
         };
@@ -1268,6 +1357,24 @@ impl<'a> Parser<'a> {
                     format!("`{word}` takes one name, write a line for each value"),
                 ));
             }
+            if name.name == "mut"
+                && let Tok::Ident(x) = self.peek()
+            {
+                let msg = format!("write `var {x} = ...;` for a value that changes");
+                return Err(Diagnostic::new(name.span, msg));
+            }
+            if self.is(";") {
+                let msg = format!(
+                    "`{word}` gives a name to a value, write `{word} {} = ...;`",
+                    name.name
+                );
+                return Err(Diagnostic::new(name.span, msg));
+            }
+            let walrus = self.is(":") && self.peek_at(1) == &Tok::Punct("=");
+            if walrus || self.is("==") {
+                let msg = format!("write `=` to give `{}` its value", name.name);
+                return Err(Diagnostic::new(self.span(), msg));
+            }
             let ty = if self.eat(":") {
                 Some(self.ty()?)
             } else {
@@ -1303,7 +1410,13 @@ impl<'a> Parser<'a> {
             self.expect(";")?;
             StmtKind::Return(e)
         } else if self.eat_kw("for") {
+            if self.is("(") {
+                return Err(Diagnostic::new(self.span(), FOR));
+            }
             let var = self.binder()?;
+            if self.is(",") || self.is("=") {
+                return Err(Diagnostic::new(self.span(), FOR));
+            }
             self.expect_kw("in")?;
             let lo = self.expr()?;
             if !self.is("..")
@@ -1319,7 +1432,38 @@ impl<'a> Parser<'a> {
                 let msg = format!("there is no `range`, write `{write}`");
                 return Err(Diagnostic::new(lo.span, msg));
             }
+            if self.is("{") || self.is(":") {
+                let n = crate::print::expr(&lo);
+                let msg = match (&lo.kind, self.peek_at(1)) {
+                    (ExprKind::Name(_) | ExprKind::Int(_), Tok::Int(_) | Tok::Ident(_))
+                        if self.is(":") && !self.line_ends_at(1) =>
+                    {
+                        let end = self.text(self.toks[self.pos + 1].span);
+                        format!("a range has two points, write `{n}..{end}`")
+                    }
+                    (ExprKind::Name(_) | ExprKind::Int(_), _) => {
+                        format!("a `for` needs both ends of its range, write `0..{n}`")
+                    }
+                    _ => FOR.into(),
+                };
+                return Err(Diagnostic::new(lo.span, msg));
+            }
             self.expect("..")?;
+            if self.is("=") {
+                let at = self.last().to(self.bump().span);
+                let msg = match self.expr() {
+                    Ok(Expr {
+                        kind: ExprKind::Int(n),
+                        ..
+                    }) if n < i64::MAX => format!("`..` stops before its end, write `..{}`", n + 1),
+                    Ok(e) => format!(
+                        "`..` stops before its end, write `..{} + 1`",
+                        crate::print::expr(&e)
+                    ),
+                    Err(_) => "`..` stops before its end, write `..` and one more".into(),
+                };
+                return Err(Diagnostic::new(at, msg));
+            }
             let hi = self.expr()?;
             if self.is(":") {
                 let msg = "a `for` takes its statements in braces, as in `for l in 0..L { ... }`";
@@ -1344,7 +1488,7 @@ impl<'a> Parser<'a> {
             self.if_rest()?
         } else if let (
             Tok::Ident(x),
-            Tok::Punct(op @ ("+" | "-" | "*" | "/" | "%")),
+            Tok::Punct(op @ ("+" | "-" | "*" | "/" | "%" | "**" | "@")),
             Tok::Punct("="),
         ) = (self.peek(), self.peek_at(1), self.peek_at(2))
         {
@@ -1368,10 +1512,17 @@ impl<'a> Parser<'a> {
             if let Ok(e) = self.expr() {
                 let msg = match &e.kind {
                     _ if self.is("}") || self.is(";") => {
+                        let last = self.is("}") || self.peek_at(1) == &Tok::Punct("}");
                         let e = crate::print::expr(&e);
-                        Some(format!(
-                            "expected a statement, found `{e}`, write `return {e};` to return it"
-                        ))
+                        Some(match last {
+                            true => format!(
+                                "expected a statement, found `{e}`, write `return {e};` to return it"
+                            ),
+                            false => format!(
+                                "expected a statement, found `{e}`, write `let y = {e};` to use \
+                                 its value or leave it out"
+                            ),
+                        })
                     }
                     ExprKind::Index(x, _) if self.is("=") => {
                         let x = crate::print::expr(x);
@@ -1580,12 +1731,45 @@ impl<'a> Parser<'a> {
         let Tok::Ident(word) = self.peek() else {
             return None;
         };
+        let next = self.peek_at(1);
         let msg = match word.as_str() {
             "state" => return Some(self.late_state()),
             "elif" => "write `else if`",
-            "while" => "there is no `while`, repeat with `for i in 0..N { ... }`",
-            "print" => "there is no `print`",
-            _ => return None,
+            "else" => "an `else` comes right after the `}` of its `if`",
+            "while" | "loop" => "there is no `while`, repeat with `for i in 0..N { ... }`",
+            "break" | "continue" => {
+                "a loop runs all its turns, write `if l < 3 { ... }` around what only some of them do"
+            }
+            "print" => {
+                "there is no `print`, to check a shape write it down, as in `let y: f32[B, C] = x;`"
+            }
+            "assert" => "to check a shape write it down, as in `let y: f32[B, C] = x;`",
+            "pass" => "there is no `pass`, a block may be empty",
+            "with" | "try" | "raise" | "global" | "del" => {
+                return Some(Diagnostic::new(
+                    self.span(),
+                    format!("there is no `{word}`, leave it out"),
+                ));
+            }
+            "import" | "from" => NO_IMPORT,
+            "const" => "a `const` goes outside of the function, write `let` here",
+            "fn" | "def" => "a function goes outside of the braces of another one",
+            "loss" | "optimizer" if next == &Tok::Punct(".") => {
+                "frugl takes the gradients and the optimizer's step itself, leave this out"
+            }
+            _ => match (next, self.peek_at(2)) {
+                (Tok::Punct(a @ ("+" | "-")), Tok::Punct(b)) if a == b => {
+                    let msg = format!("`{a}{a}` is not supported, write `{word} = {word} {a} 1;`");
+                    return Some(Diagnostic::new(self.span(), msg));
+                }
+                // Two names in a row start with a word of the language.
+                (Tok::Ident(name), _) if !self.line_ends_at(1) => {
+                    let near = nearest(word, ["let", "var", "return", "for", "if"])?;
+                    let msg = format!("`{word}` starts nothing, did you mean `{near} {name}`?");
+                    return Some(Diagnostic::new(self.span(), msg));
+                }
+                _ => return None,
+            },
         };
         Some(Diagnostic::new(self.span(), msg))
     }
