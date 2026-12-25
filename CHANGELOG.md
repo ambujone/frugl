@@ -7,6 +7,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Training starts sooner, most of all the first time a program compiles.
 - Fine-tune on longer texts in the same GPU memory: with a `--budget`, `--backend cuda` can now run the backward pass of attention for some of the heads at a time. A LoRA on Qwen3-0.6B with a text of 8192 tokens trained in 4,953 MiB on an NVIDIA T4, in place of 10,937 MiB. A step took 7% longer. The smallest plan of Qwen3-8B with 4096 tokens is 20.02 GiB instead of 22.37 GiB.
 - On Linux without OpenBLAS `frugl chat`, `serve`, `sample` and `score` say how to get faster answers. With it Qwen3-0.6B answered in 7.3 s in place of 52 to 61 s on 4 cores.
+- On Linux without OpenBLAS `frugl chat`, `serve`, `sample` and `score` say how to get faster answers. With it Qwen3-0.6B read an abstract and answered in 7.3 s in place of 52 to 61 s on 4 cores.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.

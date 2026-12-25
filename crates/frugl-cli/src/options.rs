@@ -309,14 +309,14 @@ impl<'a> Common<'a> {
     }
 
     /// Says once how to get faster answers from such a model. The factor is
-    /// from Qwen3-0.6B on 4 cores.
+    /// from Qwen3-0.6B, which sorted an abstract with a short answer.
     pub fn say_no_blas(&self, device: Device, gemm: &GemmLib) {
         static SAID: std::sync::Once = std::sync::Once::new();
         if cfg!(target_os = "linux") && self.misses_blas(device, gemm) {
             SAID.call_once(|| {
                 eprintln!(
-                    "note: no OpenBLAS found. With it Qwen3-0.6B answered 7 times faster on 4 \
-                     cores. On Debian and Ubuntu: sudo apt install libopenblas-dev"
+                    "note: no OpenBLAS found. With it Qwen3-0.6B read a text and answered 7 times \
+                     faster on 4 cores. On Debian and Ubuntu: sudo apt install libopenblas-dev"
                 );
             });
         }
