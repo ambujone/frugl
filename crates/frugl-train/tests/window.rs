@@ -5,6 +5,7 @@
 //! and a wrong key would change it by far more.
 
 use frugl_ir::DType;
+use frugl_sched::Target;
 use frugl_train::{
     Batch, COptions, Context, Device, Draw, Feed, Feeds, Kv, NewOptions, Read, Rng, RunOptions,
     Saved, SavedData, Trainer, Tune, Weights, hf_program,
@@ -246,6 +247,30 @@ fn c_gives_the_bits_of_the_interpreter() {
         });
         let both = both.unwrap();
         assert!(diff(&both[both.len() / 2..], &want[T - 170]) < 1e-5);
+    }
+}
+
+/// The plan names the copy of the windows, which has the bytes of their
+/// states, and a model without a window has none.
+#[test]
+fn the_plan_names_the_copy_of_the_windows() {
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let m = frugl_front::compile(&source(config)).ok().unwrap();
+        let plan = |chunk| {
+            frugl_train::plan_sampling_by(&m, Target::Cpu, Weights::F32, chunk, DType::F32).unwrap()
+        };
+        let (t, _) = trainer(&source(config));
+        let step = &t.kv.as_ref().unwrap().step;
+        let windows = (step.states.iter()).filter(|s| s.name.starts_with("window"));
+        let bytes: usize = windows.map(|s| 4 * s.ty.elems()).sum();
+        let p = plan(CHUNK);
+        assert!(bytes > 0 && p.window_bytes() == bytes as u64);
+        let text = p.text(None).unwrap();
+        assert!(text.contains(&format!("({bytes} bytes)  once a chat goes back far")));
+        // With this chunk a window would not be shorter than the context.
+        let p = plan(T);
+        assert_eq!(p.window_bytes(), 0);
+        assert!(!p.text(None).unwrap().contains("on top"));
     }
 }
 

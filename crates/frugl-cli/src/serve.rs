@@ -2350,10 +2350,12 @@ pub fn fit_serving(
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
         // Each row of the calls that run at once takes about the memory
-        // that one row takes besides the weights.
+        // that one row takes besides the weights. The copy that a cut chat
+        // makes of the windows comes before them.
         let row = total - p.report(0).params_bytes;
-        let rows = match limit {
-            Some(b) => rows.min((b.saturating_sub(total) / row.max(1)) as usize),
+        let spare = limit.map(|b| b.saturating_sub(total + p.window_bytes()));
+        let rows = match spare {
+            Some(spare) => rows.min((spare / row.max(1)) as usize),
             None => rows,
         };
         let spare = limit.map(|b| b.saturating_sub(total));
