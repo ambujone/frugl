@@ -34,6 +34,9 @@ const ARCH: &str = "Dory2ForCausalLM";
 /// The `max_position_embeddings` of a config that has none.
 pub(super) const POSITIONS: u64 = 262_144;
 
+/// The `n_recurrent_loops` of a config that has none.
+pub(super) const LOOPS: u64 = 4;
+
 /// Whether `config` is a JSON object whose `architectures` is Dory 2.0's.
 pub(super) fn is_dory2(config: &Json) -> bool {
     match config.get("architectures") {
@@ -182,7 +185,7 @@ fn read(j: &Json) -> Result<Config, String> {
         kinds,
         first,
         middle,
-        loops: count(j, "n_recurrent_loops", 4)?,
+        loops: count(j, "n_recurrent_loops", LOOPS)?,
         eps: positive(j, "", "rms_norm_eps", 1e-5)?,
         tied: flag(j, "tie_word_embeddings", false)?,
         key,
@@ -650,6 +653,22 @@ mod tests {
         assert_eq!(n, 4_116_202_816);
         let j = Json::parse(dory2_4b().as_bytes()).unwrap();
         assert_eq!(read(&j).unwrap().params(), 4_116_202_816);
+    }
+
+    /// A program with another number of loops gets a config with that number.
+    #[test]
+    fn the_config_has_the_loops_of_the_program() {
+        let config = dory2_4b();
+        let src = hf_program(config.as_bytes(), &opts()).unwrap();
+        let of = |k: &str| {
+            let src = src.replace("const K = 4;", &format!("const K = {k};"));
+            super::super::hf_config_of(config.as_bytes(), &src)
+        };
+        assert_eq!(of("4"), Ok(None));
+        let two = Json::parse(of("2").unwrap().unwrap().as_bytes()).unwrap();
+        assert_eq!(read(&two).unwrap().loops, 2);
+        assert_eq!(read(&two).unwrap().params(), 4_116_202_816);
+        assert!(of("1 + 1").unwrap_err().contains("`const K = 2;`"));
     }
 
     #[test]

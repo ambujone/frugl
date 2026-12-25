@@ -4789,6 +4789,42 @@ fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
     out
 }
 
+/// A program that runs the layers of a looped model another number of times
+/// exports a model that says so, and the config that it came from stays.
+#[test]
+fn an_export_has_the_loops_of_the_program() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-loops-{}", std::process::id()));
+    let config = r#"{"architectures": ["NanbeigeForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 1, "num_loops": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    tiny_chat_model_of(&dir, config);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert!(read("model/config.json") == config);
+    let src = read("export.frugl");
+    assert!(src.contains("const LOOPS = 2;"), "{src}");
+    std::fs::write(
+        path("export.frugl"),
+        src.replace("const LOOPS = 2;", "const LOOPS = 1;"),
+    )
+    .unwrap();
+    let export = |out: &str| {
+        let (program, load) = (path("export.frugl"), path("tiny.ck"));
+        frugl(&["export", &program, "--load", &load, "-o", &path(out)])
+    };
+    let run = export("once/model.safetensors");
+    assert!(run.status.success(), "{run:?}");
+    let once = Json::parse(read("once/config.json").as_bytes()).unwrap();
+    assert_eq!(once.get("num_loops").and_then(Json::as_u64), Some(1));
+    // Not in the folder of the model, whose weights need the old number.
+    let run = export("once.safetensors");
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains("another number of loops"), "{err}");
+    assert!(read("config.json") == config && !dir.join("once.safetensors").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An export copies the model's `config.json` and tokenizer next to its file.
 /// It keeps what another program or model has there.
 #[test]

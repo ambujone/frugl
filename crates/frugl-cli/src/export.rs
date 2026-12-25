@@ -207,8 +207,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         return Ok(());
     }
-    if model.is_some() {
+    let mut looped = None;
+    if let Some(model) = &model {
         check_config(dir_of(out))?;
+        looped = looped_config(model, src, dir_of(out))?;
     }
     if merge {
         for line in t.write_merged(&params, out, bf16 == Some(true))? {
@@ -226,8 +228,34 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if !copied.is_empty() {
             println!("copied {} from {}", list(&copied), model.display());
         }
+        if let Some(text) = looped {
+            let config = dir_of(out).join("config.json");
+            frugl_train::write_file(&config, |f| {
+                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(&config, &e))
+            })?;
+            println!("wrote config.json with the number of loops of the program");
+        }
     }
     Ok(())
+}
+
+/// The `config.json` for `dst` if the program `src` runs the layers of the
+/// looped model in `model` another number of times than its config says.
+fn looped_config(model: &Path, src: &str, dst: &Path) -> Result<Option<String>, String> {
+    let file = model.join("config.json");
+    let Ok(config) = std::fs::read(&file) else {
+        return Ok(None);
+    };
+    let text =
+        frugl_train::hf_config_of(&config, src).map_err(|e| format!("{}: {e}", file.display()))?;
+    if text.is_some() && same_file(model, dst) {
+        return Err(format!(
+            "{} has another number of loops than the program. Name a file in another folder \
+             with -o, which gets a config.json with the number of the program",
+            file.display()
+        ));
+    }
+    Ok(text)
 }
 
 /// Fails if `out` is the file of `model ... from` or one with the data. A
