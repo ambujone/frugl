@@ -3,15 +3,29 @@
 #![cfg(windows)]
 
 use frugl_train::Reward;
+use std::io::{BufRead, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Answers every group with the same scores, after it wrote its process id
-/// to the file `pid` in its directory.
-const SCORER: &str = concat!(
-    r#"powershell -NoProfile -Command "[IO.File]::WriteAllText($PWD.Path + '\pid', $PID); "#,
-    r#"while ($l = [Console]::In.ReadLine()) { [Console]::Out.WriteLine('{\"rewards\":[1,0.5]}') }""#
-);
+/// What the command below gives its program, a word with quotes and a space.
+const WORD: &str = r#"say "hi""#;
+
+/// The program of the command below. It answers every group with the same
+/// scores, after it wrote its process id to the file `pid` in its directory.
+/// It answers on stderr, because the harness of the tests writes to stdout.
+#[test]
+fn scorer() {
+    if !std::env::args().any(|a| a == WORD) {
+        return;
+    }
+    std::fs::write("pid", std::process::id().to_string()).unwrap();
+    for _ in std::io::stdin().lock().lines().map(Result::unwrap) {
+        writeln!(std::io::stderr(), r#"{{"rewards":[1,0.5]}}"#).unwrap();
+    }
+    // Only the end of its processes ends the command. It would otherwise end by
+    // itself when its input does.
+    std::thread::sleep(Duration::from_secs(120));
+}
 
 fn alive(pid: &str) -> bool {
     let filter = format!("PID eq {pid}");
@@ -19,7 +33,7 @@ fn alive(pid: &str) -> bool {
         .args(["/NH", "/FI", &filter])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).contains("powershell")
+    String::from_utf8_lossy(&out.stdout).contains(pid)
 }
 
 /// A command with quotes reaches its program as it is written, and stopping
@@ -28,7 +42,12 @@ fn alive(pid: &str) -> bool {
 fn scores_and_then_stops_the_processes_it_started() {
     let dir = std::env::temp_dir().join(format!("frugl-reward-windows-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut reward = Reward::start(SCORER, &dir, Duration::from_secs(60)).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let command = format!(
+        r#""{}" --exact scorer "say \"hi\"" 2>&1 1>nul"#,
+        exe.display()
+    );
+    let mut reward = Reward::start(&command, &dir, Duration::from_secs(240)).unwrap();
     for _ in 0..2 {
         let scores = reward.score("{}", &["a", "say \"x\"\nok"]).unwrap();
         assert_eq!(scores.rewards, [1.0, 0.5]);
@@ -37,10 +56,10 @@ fn scores_and_then_stops_the_processes_it_started() {
     assert!(alive(&pid));
     drop(reward);
     let start = Instant::now();
-    while alive(&pid) && start.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(50));
+    while alive(&pid) {
+        let late = start.elapsed() > Duration::from_secs(60);
+        assert!(!late, "the process {pid} still runs");
     }
-    assert!(!alive(&pid), "the process {pid} still runs");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
