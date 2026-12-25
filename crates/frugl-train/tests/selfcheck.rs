@@ -220,6 +220,41 @@ fn more_random_programs_raise_no_alarm() {
     );
 }
 
+/// The loss of this program is so large that its own digits hide the slope of
+/// a small param.
+#[test]
+fn a_large_loss_raises_no_alarm() {
+    quiet(5_004_850, 1);
+}
+
+/// A large number that is added to the logits rounds the loss away, also in
+/// f64. That is no fault of the compiler.
+#[test]
+fn a_loss_that_rounds_away_raises_no_alarm() {
+    let logits = "m.lnf_b) @ m.wte.T;";
+    assert!(TINY.contains(logits));
+    let shares = |more: &str| {
+        let src = TINY.replace(logits, &format!("m.lnf_b) @ m.wte.T{more};"));
+        let m = frugl_front::compile(&src).unwrap();
+        let options = frugl_train::step_options(m.train.as_ref().unwrap());
+        let opt = m.step.as_ref().unwrap();
+        let step = build_step(&m.graph, "loss", opt, &options, Weights::F32).unwrap();
+        let like = fit(&step, None, Allow::default()).unwrap();
+        let done = check_program(&src, Weights::F32, &like, None);
+        done.unwrap_or_else(|e| panic!("{more}: {e}"))
+    };
+    for large in ["1e4", "1e6", "1e8", "1e10", "1e12", "1e15", "1e30"] {
+        shares(&format!(" + {large}"));
+        shares(&format!(" - {large}"));
+        shares(&format!(" + where(arange(Vp) >= 30.0, {large}, 0.0)"));
+    }
+    assert_eq!(shares(" + 100.0").gradients, 16);
+    assert_eq!(
+        shares(" + where(arange(Vp) >= 30.0, -1e9, 0.0)").gradients,
+        16
+    );
+}
+
 /// The check of tiny with the plan that `plan` makes.
 fn tiny(plan: impl Fn(&Graph) -> Result<Fit, FitError>) -> Result<Checked, Wrong> {
     let m = frugl_front::shrink(TINY, 100_000).unwrap();

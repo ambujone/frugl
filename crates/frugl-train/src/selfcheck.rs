@@ -23,7 +23,9 @@ use frugl_autodiff::{
 };
 use frugl_front::Step;
 use frugl_interp::{Env, Float, Rng, Tensor, eval_graph, eval_nodes, persistents, round_values};
-use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout,
+};
 use frugl_plan::{Fit, FitError, fit_like};
 use std::fmt;
 
@@ -47,6 +49,10 @@ const H: f64 = 1e-4;
 
 /// The relative error that a gradient or an update may have in f64.
 const CLOSE: f64 = 1e-6;
+
+/// The error of a loss in f64, relative to the numbers it comes from: about a
+/// thousand roundings.
+const ROUNDING: f64 = 2e-13;
 
 /// What a check covered.
 #[derive(Clone, Copy, Default, Debug)]
@@ -362,6 +368,36 @@ impl Small<'_> {
         Ok((grads, loss))
     }
 
+    /// The size of the numbers whose digits are lost on the way to the loss of
+    /// `fwd`: those that a sum or a difference takes away from each other, and
+    /// logits that are all large, of which a softmax takes the largest away.
+    fn size(&self, fwd: &Graph, env: &mut Env<f64>) -> Check<f64> {
+        bind(fwd, env, &self.feeds[0])?;
+        let values = eval_nodes(fwd, env).map_err(unchecked)?;
+        let mut size = 1.0f64;
+        let mut lost = |v: f64| size = size.max(if v.is_finite() { v } else { 0.0 });
+        for (n, value) in fwd.nodes.iter().zip(&values) {
+            let arg = |k: usize| &values[n.args[k].index()].data;
+            match n.op {
+                Op::Binary(BinaryOp::Add | BinaryOp::Sub) if n.ty.dtype.is_float() => {
+                    for ((a, b), c) in arg(0).iter().zip(arg(1)).zip(&value.data) {
+                        let large = a.abs().max(b.abs());
+                        lost(if c.abs() < 1e-3 * large { large } else { 0.0 });
+                    }
+                }
+                Op::SoftmaxXent { classes } => {
+                    let row = fwd.ty(n.args[0]).shape.last().map_or(1, |&n| n.max(1));
+                    for row in arg(0).chunks(row) {
+                        let row = &row[..classes.min(row.len())];
+                        lost(row.iter().fold(f64::INFINITY, |m, v| m.min(v.abs())));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(size)
+    }
+
     /// Compares the gradient of each param with differences of the loss.
     fn gradients(&self) -> Check<Checked> {
         let probe = self.probe(1)?;
@@ -378,7 +414,8 @@ impl Small<'_> {
         if !alone.is_finite() {
             return Ok(Checked::default());
         }
-        if (alone - value).abs() > CLOSE * alone.abs() {
+        let size = self.size(&fwd, &mut env.clone())?;
+        if (alone - value).abs() > CLOSE * alone.abs() + ROUNDING * size {
             return Err(Wrong::Update {
                 param: "loss".into(),
                 what: format!("the step gives the loss {value} where the model gives {alone}"),
@@ -399,6 +436,7 @@ impl Small<'_> {
                     name: &fwd.params[p].name,
                     seed: p as u64,
                     base: alone,
+                    size,
                 };
                 match slope.check(&[(p, &grads[p])], &mut env, &loss_at)? {
                     true => done.gradients += 1,
@@ -472,6 +510,7 @@ impl Small<'_> {
                 name: "loss",
                 seed: 99,
                 base,
+                size: self.size(&widened(self.fwd), &mut start.clone())?,
             };
             if !slope.check(&all, &mut start.clone(), &loss_at)? {
                 done.rough += 1;
@@ -793,6 +832,9 @@ struct Slope<'a> {
     seed: u64,
     /// The loss at the params themselves.
     base: f64,
+    /// How large the numbers are that lose digits on the way to it (see
+    /// [`Small::size`]).
+    size: f64,
 }
 
 impl Slope<'_> {
@@ -842,11 +884,9 @@ impl Slope<'_> {
                 .map(|(g, d)| g * d)
                 .sum();
             let scale = size.max(slope.abs());
-            let noise = 1e-14 * (1.0 + self.base.abs()) / h;
-            let bound = CLOSE * scale
-                + 3.0 * (near - far).abs()
-                + 3.0 * (2.0 * bend - bend2).abs()
-                + 20.0 * noise;
+            let noise = ROUNDING * (self.size + self.base.abs()) / h;
+            let bound =
+                CLOSE * scale + 3.0 * (near - far).abs() + 3.0 * (2.0 * bend - bend2).abs() + noise;
             // A value such as the square root of 0 has a slope that is not a
             // number, which training shows by itself.
             if !(slope + exact).is_finite() || bound > 1e-2 * scale + 1e-7 {
@@ -1015,6 +1055,7 @@ mod tests {
                 name: "w",
                 seed: 0,
                 base: square(&start),
+                size: 1.0,
             };
             let loss = |env: &mut Env<f64>| Ok(square(env.params[0].as_ref().unwrap()));
             slope.check(&[(0, &grad(by))], &mut env, &loss)
