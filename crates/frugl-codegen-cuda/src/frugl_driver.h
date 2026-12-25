@@ -72,6 +72,8 @@ enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpy
     /* Only with weights in host memory: */                                                  \
     X(pin, cuMemHostRegister_v2, (void *p, size_t bytes, unsigned flags))                    \
     X(unpin, cuMemHostUnregister, (void *p))                                                 \
+    X(to_device_async, cuMemcpyHtoDAsync_v2,                                                 \
+      (unsigned long long to, const void *from, size_t bytes, void *stream))                 \
     /* Always: */                                                                            \
     X(event, cuEventCreate, (void **event, unsigned flags))                                  \
     X(event_free, cuEventDestroy_v2, (void *event))                                          \
@@ -198,6 +200,11 @@ static inline int cudaHostRegister(void *p, size_t bytes, unsigned flags)
 static inline int cudaHostUnregister(void *p)
 {
     FRUGL_DRIVER(unpin(p));
+}
+
+static inline int frugl_driver_to_device(void *to, const void *from, size_t bytes, void *stream)
+{
+    FRUGL_DRIVER(to_device_async((unsigned long long)to, from, bytes, stream));
 }
 
 /* Always: */

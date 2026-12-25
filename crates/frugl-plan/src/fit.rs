@@ -255,6 +255,18 @@ impl Fit {
         Ok(self)
     }
 
+    /// This plan with its copies from host memory moved up, within `budget`,
+    /// which it fits in.
+    fn started_early(mut self, budget: u64) -> Result<Fit, FitError> {
+        // The other models run in the memory of the step, so it may have as
+        // much as they take.
+        let work = self.plan.layout.transient_bytes.max(self.others);
+        let room = budget - self.total_bytes() + work;
+        (self.program, self.plan) = started_early(self.program, self.plan, self.target, room)?;
+        self.hosted = Some(Hosted::of(&self.program));
+        Ok(self)
+    }
+
     pub fn report(&self) -> Report<'_> {
         Report::new(&self.program, &self.plan).with_outside(self.outside)
     }
@@ -831,10 +843,10 @@ impl<'a> Planner<'a> {
         if let Ok(less) = self.search(Some(room), allow)? {
             let less = less.waiting(&names, self.others_waiting)?;
             if less.total_bytes() <= budget {
-                return Ok(Ok(less));
+                return Ok(Ok(less.started_early(budget)?));
             }
         }
-        Ok(Ok(fit))
+        Ok(Ok(fit.started_early(budget)?))
     }
 
     /// Plans the step within `budget` bytes, if given, as [`fit_for`] does.
@@ -1542,17 +1554,44 @@ fn prepare_by(
 }
 
 /// As [`prepare`], with the frozen weights `names` in host memory, as
-/// [`Fit::hosted`] gives them.
+/// [`Fit::hosted`] gives them. Copies that start early may bring the transient
+/// memory up to `room` bytes. With that of a [`Fit`] and its graph this gives
+/// the program of the fit.
 pub fn prepare_waiting(
     g: &Graph,
     target: Target,
     names: &[String],
+    room: u64,
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (mut program, in_place, mut plan) = prepare(g, target)?;
     if !names.is_empty() {
         plan = after(&mut program, target, |p| host::wait_on_host(p, names))?;
+        (program, plan) = started_early(program, plan, target, room)?;
     }
     Ok((program, in_place, plan))
+}
+
+/// `p`, which `plan` lays out, with its copies from host memory moved up. It
+/// takes `room` transient bytes at most, or as many as before.
+fn started_early(
+    p: KernelProgram,
+    plan: Plan,
+    target: Target,
+    room: u64,
+) -> Result<(KernelProgram, Plan), FitError> {
+    let most = room.max(plan.layout.transient_bytes);
+    // A layout may have gaps, so copies that start too early can need more
+    // than what is live.
+    for lead in [8.0, 4.0, 2.0, 1.0] {
+        let mut early = p.clone();
+        let plan = after(&mut early, target, |p| {
+            *p = host::start_early(p, most, lead);
+        })?;
+        if plan.layout.transient_bytes <= most {
+            return Ok((early, plan));
+        }
+    }
+    Ok((p, plan))
 }
 
 /// Runs `pass` on `p` and gives the new plan, checked.

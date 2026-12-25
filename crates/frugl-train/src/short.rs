@@ -118,13 +118,14 @@ impl Trainer {
             };
             let arena = fit.total_bytes() - fit.outside;
             let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
+            let room = fit.plan.layout.transient_bytes;
             let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes);
             let fitted = Planner::new(Cow::Owned(step), fit.target)
                 .counting(more)
                 .first(Some(arena + freed), allow);
             let fits = |f: &Fit| {
                 let g = self.batch_part(&f.graph, f.target)?;
-                let plan = prepare_waiting(&g, f.target, waiting);
+                let plan = prepare_waiting(&g, f.target, waiting, room);
                 Ok::<_, String>(plan.is_ok_and(|(p, _, plan)| {
                     let l = &plan.layout;
                     l.persistent_bytes + l.transient_bytes <= arena && more(&p) == 0

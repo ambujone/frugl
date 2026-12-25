@@ -256,6 +256,25 @@ impl Liveness {
         (time, bytes)
     }
 
+    /// The live transient bytes at each time, counted as for the peak.
+    pub(crate) fn bytes(&self, p: &KernelProgram) -> Vec<u64> {
+        let mut delta = vec![0i64; self.exit + 2];
+        for (i, (b, iv)) in p.buffers.iter().zip(&self.live).enumerate() {
+            if let Some(iv) = iv {
+                let n = aligned(b.bytes()) as i64;
+                delta[iv.first + self.takes[i].is_some() as usize] += n;
+                delta[iv.last + 1] -= n;
+            }
+        }
+        let mut cur = 0i64;
+        (delta[..=self.exit].iter())
+            .map(|d| {
+                cur += d;
+                cur as u64
+            })
+            .collect()
+    }
+
     /// Describes step time `t`: `entry`, `exit` or the kernel's name, `k<i>`.
     pub fn time_name(&self, t: usize) -> String {
         match t {

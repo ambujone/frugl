@@ -180,7 +180,15 @@ impl Step<'_> {
         let waits = |b: &&BufferId| self.layout.place[b.index()].0 == Arena::Host;
         if let KernelBody::Fetch(f) = &k.body {
             let [from, to] = [f.from, f.to].map(|b| self.p.buffer(b).elems);
-            if !waits(&&f.from) || f.first + to > from {
+            // The host checks what the input holds when the step runs.
+            let fits = match f.rows {
+                Some(r) => {
+                    let picks = self.p.buffer(r.at).elems;
+                    self.p.inputs.contains(&r.at) && f.first == 0 && from / r.bound * picks == to
+                }
+                None => f.first + to <= from,
+            };
+            if !waits(&&f.from) || !fits {
                 let b = self.name(f.from.index());
                 return Err(VerifyError(format!("{by} copies what {b} does not hold")));
             }
