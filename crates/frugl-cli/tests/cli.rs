@@ -8761,6 +8761,13 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "labels",
             &["Line 23: there are 3 cells", "a text that has a semicolon in it"],
         ),
+        // Two files joined into one, each with a mark.
+        (
+            "a.csv",
+            format!("\u{feff}{good}\u{feff}{good}").into(),
+            "labels",
+            &["Line 22: this line names the columns again", "--skip-bad"],
+        ),
         // Lines that can be left out.
         (
             "a.csv",
