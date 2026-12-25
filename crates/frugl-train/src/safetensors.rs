@@ -54,6 +54,12 @@ pub struct SafeTensors<R> {
     pub metadata: Metadata,
     /// The tensors in the order of the header or of the index.
     pub tensors: Vec<TensorInfo>,
+    /// The memory that [`SafeTensors::read_pieces`] reads values to, kept if
+    /// it is large. A new one for each tensor would take as long as reading
+    /// them.
+    values: Vec<f32>,
+    /// The same for bf16 and f16 values.
+    bits: Vec<u16>,
 }
 
 impl TensorInfo {
@@ -141,6 +147,8 @@ impl SafeTensors<std::fs::File> {
             files: Vec::with_capacity(shards.len()),
             metadata: Vec::new(),
             tensors,
+            values: Vec::new(),
+            bits: Vec::new(),
         };
         for (shard, f) in shards.into_iter().zip(names) {
             let listed = |t: &&TensorInfo| index.get(&*t.name) == Some(&f);
@@ -222,6 +230,8 @@ impl<R: Read + Seek> SafeTensors<R> {
             files: vec![(file, 0)],
             metadata: Vec::new(),
             tensors: Vec::new(),
+            values: Vec::new(),
+            bits: Vec::new(),
         }
     }
 
@@ -261,6 +271,8 @@ impl<R: Read + Seek> SafeTensors<R> {
             files: vec![(file, 8 + n)],
             metadata,
             tensors,
+            values: Vec::new(),
+            bits: Vec::new(),
         })
     }
 
@@ -305,23 +317,33 @@ impl<R: Read + Seek> SafeTensors<R> {
             }
             return Ok(());
         }
-        let (bf16, f16) = (t.dtype == "BF16", t.dtype == "F16");
-        let (mut bits, mut x) = (Vec::new(), Vec::new());
-        self.read_bytes(t, |bytes| {
-            if bf16 {
-                bits.clear();
-                bits.extend(bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)));
-                return f(crate::Piece::Bf16(&bits));
+        let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
+        let (file, data_at) = &mut self.files[t.file];
+        file.seek(SeekFrom::Start(*data_at + t.start)).map_err(io)?;
+        let mut left = (t.end - t.start) as usize;
+        while left > 0 {
+            let k = left.min(crate::READ);
+            left -= k;
+            if t.dtype == "F32" {
+                let x = read_values(file, k, &mut self.values).map_err(io)?;
+                f(crate::Piece::F32(x));
+                continue;
             }
-            x.clear();
-            match f16 {
-                false => x.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
-                true => x.extend(
-                    (bytes.as_chunks().0.iter()).map(|&b| f16_to_f32(u16::from_le_bytes(b))),
-                ),
+            let bits = read_values(file, k, &mut self.bits).map_err(io)?;
+            if t.dtype == "BF16" {
+                f(crate::Piece::Bf16(bits));
+                continue;
             }
-            f(crate::Piece::F32(&x))
-        })
+            self.values.clear();
+            self.values.extend(bits.iter().map(|&h| f16_to_f32(h)));
+            f(crate::Piece::F32(&self.values));
+        }
+        // Little memory is quick to get again. A run that resumes reads two
+        // such files and must hold less than its params.
+        if 4 * self.values.len() + 2 * self.bits.len() < 1 << 20 {
+            (self.values, self.bits) = (Vec::new(), Vec::new());
+        }
+        Ok(())
     }
 
     /// Whether `a` and `b`, tensors of these files, have the same dtype,
@@ -425,6 +447,37 @@ impl<R: Read + Seek> SafeTensors<R> {
         self.read_pieces(t, |p| p.extend_f32(&mut out))?;
         Ok(out)
     }
+}
+
+/// Numbers that any bytes are a value of, so that a file may be read to them.
+trait AnyBytes: Copy + Default {}
+impl AnyBytes for f32 {}
+impl AnyBytes for u16 {}
+
+/// Reads `n` bytes of `file`, little-endian values, to the start of `out` and
+/// gives them. `out` grows if it is shorter. The file is read to where the
+/// values are used, with no copy.
+fn read_values<'a, T: AnyBytes>(
+    file: &mut impl Read,
+    n: usize,
+    out: &'a mut Vec<T>,
+) -> std::io::Result<&'a [T]> {
+    let len = n / size_of::<T>();
+    if out.len() < len {
+        out.resize(len, T::default());
+    }
+    let out = &mut out[..len];
+    // SAFETY: these are the bytes of `out`, which nothing else uses while
+    // `bytes` lives. A byte needs no alignment and `T` takes any bytes.
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), size_of_val(out)) };
+    file.read_exact(bytes)?;
+    if cfg!(target_endian = "big") {
+        bytes
+            .chunks_exact_mut(size_of::<T>())
+            .for_each(<[u8]>::reverse);
+    }
+    Ok(out)
 }
 
 /// Fails unless frugl reads the values of `t`: F32, F16 or BF16.
@@ -777,6 +830,56 @@ mod tests {
             [1.0, 2f32.powi(-24), f32::NEG_INFINITY]
         );
         assert_eq!(st.read(&b_).unwrap(), [1.0, -5.0]);
+    }
+
+    /// The bits of the values of tensors of these dtypes and lengths, read
+    /// one after the other, must be those that the bytes of the file stand
+    /// for.
+    fn reads_bits(tensors: &[(&str, usize)]) {
+        let (mut head, mut data) = (Vec::new(), Vec::new());
+        for (i, &(dtype, n)) in tensors.iter().enumerate() {
+            let from = data.len();
+            let len = n * dtype_bytes(dtype).unwrap() as usize;
+            data.extend((from..from + len).map(|i| (i * 7 + i / 251) as u8));
+            head.push(format!(
+                r#""{i}":{{"dtype":"{dtype}","shape":[{n}],"data_offsets":[{from},{}]}}"#,
+                data.len()
+            ));
+        }
+        let mut st = open(file(&format!("{{{}}}", head.join(",")), &data)).unwrap();
+        for t in st.tensors.clone() {
+            let bytes = &data[t.start as usize..t.end as usize];
+            let halves = bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b));
+            let want: Vec<u32> = match &t.dtype[..] {
+                "F32" => {
+                    let words = bytes.as_chunks().0.iter();
+                    words.map(|&b| u32::from_le_bytes(b)).collect()
+                }
+                "BF16" => halves.map(u32::from).collect(),
+                _ => halves.map(|h| f16_to_f32(h).to_bits()).collect(),
+            };
+            let mut got = Vec::new();
+            st.read_pieces(&t, |p| match p {
+                crate::Piece::F32(x) => got.extend(x.iter().map(|x| x.to_bits())),
+                crate::Piece::Bf16(b) => got.extend(b.iter().map(|&b| u32::from(b))),
+            })
+            .unwrap();
+            assert!(got == want, "{t:?}");
+        }
+    }
+
+    /// The memory that values are read to keeps nothing of the tensor before.
+    #[test]
+    fn tensors_of_any_length_read_one_after_the_other() {
+        let lengths = [0, 5, 1, 0, 3, 8, 2];
+        let of = |n| ["F32", "BF16", "F16", "F32"].map(|d| (d, n));
+        reads_bits(&lengths.map(of).concat());
+    }
+
+    #[test]
+    fn a_tensor_longer_than_a_piece_reads_in_order() {
+        let n = crate::READ / 2;
+        reads_bits(&[("BF16", n + 1), ("F32", n / 2 + 1), ("F16", n + 3)]);
     }
 
     #[test]
