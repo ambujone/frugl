@@ -3151,6 +3151,69 @@ Qwen3.5-0.8B on Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at
 1.76 GiB for a plan of 1.68 GiB with pictures off. So set `--budget` a little
 lower if the limit is a hard one.
 
+### With Open WebUI, OpenCode and LangChain
+
+Start the server with a model that calls tools and a context that holds the
+instructions of a coding agent:
+
+```
+frugl serve Qwen/Qwen3.5-0.8B --context 32768
+```
+
+[Open WebUI](https://github.com/open-webui/open-webui) is a chat page for your
+browser. With [uv](https://docs.astral.sh/uv/) installed, start it and open
+`http://127.0.0.1:3000`:
+
+```
+WEBUI_AUTH=False DATA_DIR=~/.open-webui OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none uvx --python 3.12 open-webui@0.14.3 serve --host 127.0.0.1 --port 3000
+```
+
+In Docker Desktop give it the URL `http://host.docker.internal:8080/v1`.
+
+[OpenCode](https://opencode.ai) is a coding agent for the terminal. Save this as
+`opencode.json` in the folder of your project:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "frugl/Qwen3.5-0.8B",
+  "provider": {
+    "frugl": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {"baseURL": "http://127.0.0.1:8080/v1", "apiKey": "none"},
+      "models": {"Qwen3.5-0.8B": {"limit": {"context": 32768, "output": 4096}}}
+    }
+  }
+}
+```
+
+Then ask it there, or leave out `run` and the question for its screen:
+
+```
+npx -y opencode-ai@1.19.6 run "Read README.md and tell me what this project does."
+```
+
+An agent of [LangChain](https://github.com/langchain-ai/langchain) calls your
+Python functions. Save this as `agent.py`:
+
+```python
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+
+def get_weather(city: str) -> str:
+    """Gives the weather of a city."""
+    return "4 degrees and rain"
+
+model = ChatOpenAI(model="Qwen3.5-0.8B", base_url="http://127.0.0.1:8080/v1", api_key="none")
+agent = create_agent(model, [get_weather])
+r = agent.invoke({"messages": [{"role": "user", "content": "What is the weather in Oslo?"}]})
+print(r["messages"][-1].content)
+```
+
+```
+uv run --with langchain==1.7.1 --with langchain-openai==1.8.11 agent.py
+```
+
 ### With LiteLLM
 
 [LiteLLM](https://github.com/BerriAI/litellm) reaches `frugl serve` through
