@@ -22,8 +22,7 @@ static WAITS: AtomicBool = AtomicBool::new(false);
 
 /// Prints a line to the standard error.
 pub fn tell(line: &str) {
-    use std::io::Write;
-    printed(writeln!(std::io::stderr(), "{line}"));
+    printed(frugl_train::tell(line));
 }
 
 /// Looks at how printing went. A run ends after its step if nobody reads its

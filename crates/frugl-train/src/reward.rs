@@ -275,7 +275,7 @@ fn shown(text: &[u8]) -> String {
 }
 
 #[cfg(unix)]
-mod os {
+pub(crate) mod os {
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
 
@@ -328,7 +328,7 @@ mod os {
 }
 
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
 
@@ -355,7 +355,7 @@ mod os {
 }
 
 #[cfg(not(any(unix, windows)))]
-mod os {
+pub(crate) mod os {
     use std::process::{Child, Command};
 
     pub fn shell(command: &str) -> Command {

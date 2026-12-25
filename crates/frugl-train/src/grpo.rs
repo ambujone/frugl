@@ -13,9 +13,9 @@ use crate::reward::Reward;
 use crate::save::Keeper;
 use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
+    tell,
 };
 use frugl_front::{Eval, Grpo};
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 /// How long the reward command may take to score one group.
@@ -69,7 +69,9 @@ impl Trainer {
             .map(|_| ahead.below(prompts.prompts.len()))
             .collect();
         let command = (g.reward.as_str(), self.dir.as_path());
-        let mut watch = probe(command, prompts, &picks, b, LIMIT, &mut tell);
+        let mut watch = probe(command, prompts, &picks, b, LIMIT, &mut |line: &str| {
+            let _ = tell(line);
+        });
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
@@ -168,7 +170,7 @@ impl Trainer {
                 None => String::new(),
             };
             if let Some(w) = watch.group(prompts, q, group, &rewards, text) {
-                tell(&format!("warning: {w}"));
+                let _ = tell(&format!("warning: {w}"));
             }
             sum += rewards.iter().sum::<f64>();
             length += group.iter().map(reply_len).sum::<usize>();
@@ -275,12 +277,6 @@ impl Trainer {
         }
         Ok(sum / replies.len() as f64)
     }
-}
-
-/// Writes `line` to stderr. The run goes on without it when nobody reads that
-/// any more, as after its terminal has closed.
-fn tell(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// The seed of draw `i` of step `k` of a run with `seed`.
