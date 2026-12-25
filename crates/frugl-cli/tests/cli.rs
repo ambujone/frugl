@@ -9310,6 +9310,11 @@ fn fmt_writes_and_checks() {
     );
     assert_eq!(run(&["fmt", "--check", &a, &b]), want);
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "const A=1;// one\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&a, PermissionsExt::from_mode(0o750)).unwrap();
+    }
     // The mistake in one file does not stop the others.
     let (code, stdout, stderr) = run(&["fmt", &bad, &a, &b]);
     assert_eq!((code, stdout), (Some(1), format!("{a}: formatted\n")));
@@ -9326,6 +9331,12 @@ fn fmt_writes_and_checks() {
         std::fs::read_to_string(&a).unwrap(),
         "const A = 1; // one\n"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+    }
     let nothing = (Some(0), String::new(), String::new());
     assert_eq!(run(&["fmt", "--check", &a, &b]), nothing);
     let (code, _, stderr) = run(&["fmt", "--chek", &a]);

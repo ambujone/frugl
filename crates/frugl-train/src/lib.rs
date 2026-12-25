@@ -568,13 +568,13 @@ fn temporary(path: &Path) -> PathBuf {
 
 /// Writes the file at `path`, or the one that a link there names, with
 /// `write`. The bytes go to a temporary file next to it, which then
-/// replaces it, so a failed or interrupted write leaves the old file as it
-/// was. The temporary file is removed when the write fails. A file that
-/// replaces another is on the disk before the rename, so a crash never
-/// loses both. A new file is left to the system to write out, as
-/// `torch.save` does. That takes seconds for a large model, and a crash
-/// then loses no file that was there. A device or a pipe, such as
-/// /dev/null, takes the bytes itself.
+/// replaces it and has its mode, so a failed or interrupted write leaves the
+/// old file as it was. The temporary file is removed when the write fails.
+/// A file that replaces another is on the disk before the rename, so a crash
+/// never loses both. A new file is left to the system to write out, as
+/// `torch.save` does. That takes seconds for a large model, and a crash then
+/// loses no file that was there. A device or a pipe, such as /dev/null,
+/// takes the bytes itself.
 pub fn write_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
@@ -593,6 +593,11 @@ pub fn write_file(
     let replaces = path.exists();
     let written = (|| {
         let file = File::create(&tmp).map_err(io)?;
+        // Not every file system has modes, so this may fail.
+        #[cfg(unix)]
+        if let Ok(old) = path.metadata() {
+            let _ = file.set_permissions(old.permissions());
+        }
         let mut out = BufWriter::new(&file);
         if replaces {
             flushing(&file, || write(&mut out)).map_err(io)??;
