@@ -317,6 +317,40 @@ fn bad_token_files_are_rejected() {
         let e = error(header, &tokens);
         assert!(e.contains(want), "{e}");
     }
+    // nanoGPT's tokens have no header. The command writes a file of its own
+    // that has one, also where the path has a quote.
+    #[cfg(unix)]
+    if std::process::Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_ok()
+    {
+        let odd = dir.join("bob's");
+        std::fs::create_dir_all(&odd).unwrap();
+        let bare = odd.join("train.bin");
+        let ids = pattern(2000);
+        let bytes: Vec<u8> = ids.iter().flat_map(|t| t.to_le_bytes()).collect();
+        std::fs::write(&bare, &bytes).unwrap();
+        let e = frugl_train::read_data(&bare, false).unwrap_err();
+        let command = e.lines().find(|l| l.contains("python3 -c")).expect(&e);
+        let run = std::process::Command::new("sh")
+            .args(["-c", command])
+            .output();
+        let run = run.unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(std::fs::read(&bare).unwrap(), bytes);
+        let data = frugl_train::read_data(&odd.join("train.tokens.bin"), false).unwrap();
+        let frugl_train::Data::Tokens(tokens) = data else {
+            panic!("{data:?}")
+        };
+        assert_eq!(tokens.ids(), Ids::Short(&ids));
+        // More tokens than the header can count. The file has only a hole.
+        let long = odd.join("long.bin");
+        let file = std::fs::File::create(&long).unwrap();
+        file.set_len(2 * (u64::from(u32::MAX) + 1)).unwrap();
+        let e = frugl_train::read_data(&long, false).unwrap_err();
+        assert!(e.contains("split it") && !e.contains("python3"), "{e}");
+    }
     let e = error([20240520, 1, 8], &pattern(8));
     assert!(
         e.ends_with("bad.bin: 8 tokens, need more than T = 8: use a longer text or a smaller T"),
