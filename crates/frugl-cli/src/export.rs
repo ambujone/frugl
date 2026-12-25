@@ -523,9 +523,12 @@ mod tests {
     fn a_link_stays_until_its_copy_is_whole() {
         let dir = std::env::temp_dir().join(format!("frugl-link-{}", std::process::id()));
         let [src, dst] = ["src", "dst"].map(|d| dir.join(d));
-        // No new file can have the name that a copy gets first.
-        let blocked = dst.join(format!("tokenizer.json.tmp-{}", std::process::id()));
-        for d in [&src, &blocked] {
+        // No new file can have one of the names that a copy tries first.
+        let first = std::process::id();
+        let blocked: Vec<_> = (first..first + 16)
+            .map(|n| dst.join(format!("tokenizer.json.tmp-{n}")))
+            .collect();
+        for d in blocked.iter().chain([&src]) {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(src.join("tokenizer.json"), "new").unwrap();
@@ -534,7 +537,9 @@ mod tests {
         std::os::unix::fs::symlink("../other.json", &link).unwrap();
         assert!(copy_model_files(&src, &dst).is_err());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "old");
-        std::fs::remove_dir(&blocked).unwrap();
+        for d in &blocked {
+            std::fs::remove_dir(d).unwrap();
+        }
         copy_model_files(&src, &dst).unwrap();
         assert!(!link.is_symlink());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
