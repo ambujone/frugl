@@ -95,6 +95,10 @@ pub struct Kv {
     /// call must read the token after those read before, or start again at
     /// position 0.
     pub recurrent: bool,
+    /// Whether the cache holds only the last positions of some values, those
+    /// that every attention over them reads through a sliding window. Then
+    /// it can go back at most [`BACK`] tokens, or to position 0.
+    pub window: bool,
 }
 
 /// A state that holds a value at every position: how its bytes lie.
@@ -118,6 +122,20 @@ pub const SHORT: usize = 64;
 /// What the names of the states of a [`Kv::recurrent`] model start with
 /// that hold no value for every position.
 pub const RECURRENT: &str = "recurrent";
+
+/// What the names of the states start with that hold the last positions of
+/// a value that attention reads through a sliding window.
+pub const WINDOW: &str = "window";
+
+/// How many tokens a cache with [`WINDOW`] states can go back without
+/// reading earlier ones again.
+pub const BACK: usize = 64;
+
+/// Whether [`crate::Predict::save`] copies the state `name`: one that does
+/// not hold a value of every position, so that a cache cannot go back in it.
+pub(crate) fn saved(name: &str) -> bool {
+    name.starts_with(RECURRENT) || name.starts_with(WINDOW)
+}
 
 /// The state of the greedy and draw graphs that holds how many of the
 /// first tokens they pick from.
@@ -194,6 +212,7 @@ impl Kv {
             step: step.0,
             chunk,
             recurrent,
+            window: false,
         })
     }
 
@@ -216,6 +235,12 @@ impl Kv {
             })
         };
         self.step.updates.iter().filter_map(cache).collect()
+    }
+
+    /// Whether a cache of which [`Kv::window`] holds, and that has read `top`
+    /// tokens, can go back to the first `n`.
+    pub fn goes_back(top: usize, n: usize) -> bool {
+        top <= n + BACK
     }
 
     /// The calls of a prefill of `w` tokens that read the tokens from
@@ -290,6 +315,7 @@ impl Kv {
                 .transpose()?,
             chunk: self.chunk,
             recurrent: false,
+            window: self.window,
         })
     }
 }
