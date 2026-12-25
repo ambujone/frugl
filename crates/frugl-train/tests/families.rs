@@ -491,6 +491,15 @@ fn smollm3() {
     files(&m, |n| n.into(), &[]);
 }
 
+/// Its norms are after attention and after the MLP.
+#[test]
+fn olmo2() {
+    let m = Model::new("olmo2");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
 #[test]
 fn gemma4_experts() {
     let m = Model::new("gemma4_experts");

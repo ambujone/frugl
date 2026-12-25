@@ -10,8 +10,9 @@
 //! experts for an MLP, and `Qwen2MoeForCausalLM`, whose mixtures also have a
 //! shared expert that every token goes through. `NanbeigeForCausalLM` runs
 //! its layers more than once with the same weights. [`granite`] has the
-//! multipliers of `GraniteForCausalLM` and [`smollm3`] the layers without RoPE
-//! of `SmolLM3ForCausalLM`. Heads may be wider than the
+//! multipliers of `GraniteForCausalLM`, [`smollm3`] the layers without RoPE
+//! of `SmolLM3ForCausalLM` and [`olmo2`] the layers of `Olmo2ForCausalLM`, whose
+//! norms are at other places. Heads may be wider than the
 //! hidden size over the heads, as a config's `head_dim` says. RoPE may be
 //! scaled as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
@@ -48,6 +49,7 @@ mod granite;
 mod lfm3;
 mod multimodal;
 mod muse_glimmer;
+mod olmo2;
 mod qwen3_5;
 mod qwen3_5_vision;
 mod smollm3;
@@ -363,10 +365,11 @@ enum Arch {
     Nanbeige,
     Granite,
     SmolLm3,
+    Olmo2,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 9] = [
+    const ALL: [(&str, Arch); 10] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
@@ -376,6 +379,7 @@ impl Arch {
         ("NanbeigeForCausalLM", Arch::Nanbeige),
         ("GraniteForCausalLM", Arch::Granite),
         ("SmolLM3ForCausalLM", Arch::SmolLm3),
+        ("Olmo2ForCausalLM", Arch::Olmo2),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -393,6 +397,7 @@ impl Arch {
             Arch::Nanbeige => "Nanbeige",
             Arch::Granite => "Granite",
             Arch::SmolLm3 => "SmolLM3",
+            Arch::Olmo2 => "Olmo2",
         }
     }
 }
@@ -744,7 +749,7 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
-                     NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, \
+                     NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
                      Lfm3ForCausalLM, Dory2ForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
@@ -935,7 +940,7 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     not_quantized(j)?;
     let sliding = match arch {
-        Arch::Llama | Arch::Nanbeige | Arch::Granite => false,
+        Arch::Llama | Arch::Nanbeige | Arch::Granite | Arch::Olmo2 => false,
         Arch::Mistral => true,
         Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe | Arch::SmolLm3 => {
             let layer_types = match j.get("layer_types") {
@@ -952,7 +957,10 @@ fn read(j: &Json) -> Result<Config, String> {
             w => w,
         },
     };
-    let eps = number(j, "rms_norm_eps")?.unwrap_or(1e-6);
+    let eps = number(j, "rms_norm_eps")?.unwrap_or(match arch {
+        Arch::Olmo2 => olmo2::EPS,
+        _ => 1e-6,
+    });
     if eps <= 0.0 {
         return Err(refused("rms_norm_eps", "is not above 0"));
     }
@@ -1106,7 +1114,11 @@ impl Config {
         let (v, c, h) = (self.vocab, self.hidden, self.mlp);
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let bias = if self.biases() { qc + 2 * kc } else { 0 };
-        let norms = if self.qk_norm() { 2 * self.head } else { 0 };
+        let norms = match self.arch {
+            Arch::Olmo2 => qc + kc,
+            _ if self.qk_norm() => 2 * self.head,
+            _ => 0,
+        };
         // Each expert is an MLP, and the router has a row for each. A shared
         // expert has a gate with one row.
         let mlp = match self.moe {
@@ -1164,10 +1176,12 @@ fn program(c: &Config, o: &NewOptions) -> String {
     } else {
         "no biases"
     };
-    let qk_norm = if c.qk_norm() {
-        " (also on each query and key head before RoPE)"
-    } else {
-        ""
+    let norms = match c.arch {
+        Arch::Olmo2 => {
+            " after attention and the MLP (also on the queries and the keys before RoPE)"
+        }
+        _ if c.qk_norm() => " (also on each query and key head before RoPE)",
+        _ => "",
     };
     let lm_head = if c.tied {
         "an LM head tied to the embedding"
@@ -1206,7 +1220,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
-         {} layers{loops}, {} channels, {heads}, RMSNorm{qk_norm}, {mlp}, {rope}{scaled}, \
+         {} layers{loops}, {} channels, {heads}, RMSNorm{norms}, {mlp}, {rope}{scaled}, \
          {biases} and {lm_head}. {} params.{}",
         c.arch.hf_name(),
         c.layers,
@@ -1392,6 +1406,10 @@ fn program(c: &Config, o: &NewOptions) -> String {
             ),
         ]),
     }
+    if c.arch == Arch::Olmo2 {
+        params.retain(|p| !["attn_norm", "mlp_norm"].contains(&p.0));
+        params.extend(olmo2::NORMS.map(|(name, ty, w)| (name, ty, "ones", layer(w))));
+    }
     params.push(("norm_w", "f32[C]", "ones", "\"model.norm.weight\"".into()));
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
@@ -1514,15 +1532,18 @@ fn rope_freq() -> f32[R] {
     } else {
         format!("m.lm_head.T{scale};")
     };
-    let layers = format!(
-        "  for l in 0..L {{
+    let layers = match c.arch {
+        Arch::Olmo2 => olmo2::layers(lora),
+        _ => format!(
+            "  for l in 0..L {{
 {pick}    let h = rmsnorm(x, m.attn_norm[l]);
 {attention}
     let h = rmsnorm(x, m.mlp_norm[l]);
 {mlp}
   }}
 "
-    );
+        ),
+    };
     let (layers, x) = match c.loops {
         1 => (layers, "rmsnorm(x, m.norm_w)"),
         _ => {
