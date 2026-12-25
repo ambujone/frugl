@@ -77,7 +77,7 @@ impl Reward {
         // cannot hold up `score` past its time limit.
         let (requests, todo) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || {
-            os::keep_closed_pipes_from_ending_us();
+            os::keep_closed_pipes_from_ending_us(&stdin);
             for r in todo {
                 if stdin.write_all(&r).and_then(|()| stdin.flush()).is_err() {
                     return;
@@ -285,10 +285,72 @@ pub(crate) mod os {
         c
     }
 
-    /// Blocks SIGPIPE in this thread, so that writing to a command that has
-    /// ended is an error and does not end frugl, which stops quietly when
-    /// its own output closes.
-    pub fn keep_closed_pipes_from_ending_us() {
+    /// Makes writing from this thread to `pipe`, whose command may have ended,
+    /// an error and not the end of frugl, which stops quietly when its own
+    /// output closes. macOS sends SIGPIPE to the whole process, so there the
+    /// pipe itself is told to send none.
+    #[cfg(target_os = "macos")]
+    pub fn keep_closed_pipes_from_ending_us(pipe: &std::process::ChildStdin) {
+        use std::os::fd::AsRawFd;
+        const F_SETNOSIGPIPE: i32 = 73;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        // SAFETY: the pipe is open and the command takes an int.
+        unsafe { fcntl(pipe.as_raw_fd(), F_SETNOSIGPIPE, 1i32) };
+    }
+
+    /// Makes writing from this thread to a pipe whose command has ended an
+    /// error and not the end of frugl, which stops quietly when its own
+    /// output closes. It blocks SIGPIPE, which goes to the thread that writes.
+    #[cfg(not(target_os = "macos"))]
+    pub fn keep_closed_pipes_from_ending_us(_: &std::process::ChildStdin) {
+        block_sigpipe();
+    }
+
+    /// Runs `write`, whose writes to a closed pipe are errors and do not end
+    /// frugl.
+    #[cfg(target_os = "macos")]
+    pub fn without_sigpipe<T>(write: impl FnOnce() -> T) -> T {
+        const SIGPIPE: i32 = 13;
+        const SIG_IGN: usize = 1;
+        const SIG_ERR: usize = usize::MAX;
+        unsafe extern "C" {
+            fn signal(signal: i32, action: usize) -> usize;
+        }
+        // The action is that of the whole process, so one at a time.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: `signal` takes no pointers here, and the second call gives
+        // back what the first one replaced.
+        let old = unsafe { signal(SIGPIPE, SIG_IGN) };
+        let out = write();
+        if old != SIG_ERR {
+            unsafe { signal(SIGPIPE, old) };
+        }
+        out
+    }
+
+    /// Runs `write`, whose writes to a closed pipe are errors and do not end
+    /// frugl. The signal goes to the thread that writes, so one of its own
+    /// blocks it for itself alone.
+    #[cfg(not(target_os = "macos"))]
+    pub fn without_sigpipe<T: Send>(write: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            let write = || {
+                block_sigpipe();
+                write()
+            };
+            match s.spawn(write).join() {
+                Ok(out) => out,
+                Err(e) => std::panic::resume_unwind(e),
+            }
+        })
+    }
+
+    /// Blocks SIGPIPE in this thread.
+    #[cfg(not(target_os = "macos"))]
+    fn block_sigpipe() {
         const SIGPIPE: i32 = 13;
         const SIG_BLOCK: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
             0
@@ -351,7 +413,11 @@ pub(crate) mod os {
         let _ = child.kill();
     }
 
-    pub fn keep_closed_pipes_from_ending_us() {}
+    pub fn keep_closed_pipes_from_ending_us(_: &std::process::ChildStdin) {}
+
+    pub fn without_sigpipe<T>(write: impl FnOnce() -> T) -> T {
+        write()
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -366,5 +432,9 @@ pub(crate) mod os {
         let _ = child.kill();
     }
 
-    pub fn keep_closed_pipes_from_ending_us() {}
+    pub fn keep_closed_pipes_from_ending_us(_: &std::process::ChildStdin) {}
+
+    pub fn without_sigpipe<T>(write: impl FnOnce() -> T) -> T {
+        write()
+    }
 }
