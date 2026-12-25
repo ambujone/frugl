@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Training starts sooner, most of all the first time a program compiles.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
