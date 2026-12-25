@@ -381,7 +381,7 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
     let what = t.learned(&adapter, Some(&mut from)).unwrap();
     let c = t.build_c(&portable()).unwrap();
     let mut run = t.train_from(&c, from, ten(), |_| {}).unwrap();
-    run.save_learned(&what, &adapter).unwrap();
+    run.save_learned(&what, &adapter, 0).unwrap();
     // PEFT's names, those of the modules in the model on the Hub.
     let st = SafeTensors::open(&adapter).unwrap();
     let peft = |n: &str| n.starts_with("base_model.model.") && n.ends_with(".weight");

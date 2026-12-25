@@ -187,7 +187,7 @@ impl Trainer {
         match saves {
             Saves::All => ck.write(path),
             Saves::On(base) => ck.write_on(base, path),
-            Saves::Learned(l) => self.write_learned(&ck.params, l, path),
+            Saves::Learned(l) => self.write_learned(&ck.params, l, path, step),
         }
     }
 

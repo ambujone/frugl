@@ -572,7 +572,7 @@ fn files_have_the_names_of_the_whole_model() {
         ..RunOptions::new(10, 3)
     };
     let mut run = t.train_from(&c, start, ten, |_| {}).unwrap();
-    run.save_learned(&what, &adapter).unwrap();
+    run.save_learned(&what, &adapter, 0).unwrap();
 
     let st = SafeTensors::open(&adapter).unwrap();
     let mut got: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
