@@ -409,10 +409,15 @@ mod tests {
             lora: None,
             tune: crate::Tune::Chat,
         };
+        let families = include_bytes!("../tests/families_golden.json");
+        let families = crate::json::Json::parse(families).unwrap();
+        let families = ["granite", "smollm3", "olmo2"]
+            .map(|f| families.get(f).unwrap().get("config").unwrap().tojson());
         let pictures = include_str!("../tests/qwen3_5_images_config.json");
         let pictures = crate::hf_image_program(pictures.as_bytes(), &o).unwrap();
         let programs = configs
             .iter()
+            .chain(&families)
             .map(|c| crate::hf_program(c.as_bytes(), &o).unwrap());
         for src in programs.chain([pictures]) {
             let m = frugl_front::compile(&src)

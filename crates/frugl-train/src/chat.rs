@@ -109,7 +109,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3, \
                      Nemotron 3, Granite 4.2 and SmolLM3 with thinking off, the roles of \
-                     Granite 3.3 and OLMo 2, the headers of Llama 3 Instruct, \
+                     Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
 
@@ -3698,6 +3698,13 @@ mod tests {
     #[test]
     fn muse_glimmer_reads_only_the_new_turn() {
         dialog_reads(&Template::MuseGlimmer, true);
+    }
+
+    #[test]
+    fn granite_3_smollm3_and_olmo2_read_only_the_new_turn() {
+        for template in [Template::Granite3, Template::SmolLm3, Template::Olmo2] {
+            dialog_reads(&template, true);
+        }
     }
 
     /// Checks that a dialog feeds the model the tokens that `template`
