@@ -212,11 +212,19 @@ def short_list(t, r):
     return float(len(items) == 3 and len(r.split()) < 40)
 
 
+# The answer `a` is a letter of the tag too.
+def tagged_letter(t, r):
+    m = re.search(r"<answer>\s*(\w)\s*</answer>", r)
+    return float(bool(m) and m.group(1) == t["answer"])
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
 GAME = [{"prompt": "Use %s once each to make %d. Reply in <answer> </answer> tags." % (n, t), "nums": n, "target": t}
         for n, t in (([3, 5, 2], 13), ([4, 6, 1], 25), ([9, 2, 7], 25))]
+
+LETTERS = [{"prompt": f"Which letter comes before {b}? Reply in <answer> </answer> tags.", "answer": a} for a, b in ("ab", "ef")]
 
 # name: (the reward, its data, what the warning has to say)
 REWARDS = {
@@ -245,6 +253,7 @@ REWARDS = {
     "near": (near, sums(), None),
     "word_f1": (word_f1, [{"prompt": q, "answer": a} for q, a in PLACES], None),
     "short_list": (short_list, FREE, None),
+    "tagged_letter": (tagged_letter, LETTERS, None),
 }
 
 if __name__ == "__main__":

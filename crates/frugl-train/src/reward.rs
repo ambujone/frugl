@@ -33,7 +33,8 @@ const GRACE: Duration = Duration::from_secs(1);
 /// process it started.
 pub struct Reward {
     command: String,
-    timeout: Duration,
+    /// How long [`Reward::score`] waits for an answer.
+    pub(crate) timeout: Duration,
     child: Child,
     /// Whether the command was stopped, and how it ended.
     stopped: Option<Option<ExitStatus>>,

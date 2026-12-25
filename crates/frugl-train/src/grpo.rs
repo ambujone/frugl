@@ -8,7 +8,7 @@
 //! `batch.adv`.
 
 use crate::data::Prompts;
-use crate::probe::{Watch, probe};
+use crate::probe::{LIMIT, Watch, probe};
 use crate::reward::Reward;
 use crate::save::Keeper;
 use crate::{
@@ -68,10 +68,8 @@ impl Trainer {
         let picks: Vec<usize> = (0..32)
             .map(|_| ahead.below(prompts.prompts.len()))
             .collect();
-        let (found, mut watch) = probe(&g.reward, &self.dir, prompts, &picks, b);
-        for w in found {
-            tell(&format!("warning: {w}"));
-        }
+        let command = (g.reward.as_str(), self.dir.as_path());
+        let mut watch = probe(command, prompts, &picks, b, LIMIT, &mut tell);
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
