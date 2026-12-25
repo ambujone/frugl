@@ -171,7 +171,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let own = own.transpose()?;
         let system = system.or(own.as_deref());
         // The file for Ollama holds what they say.
-        check_links(&model)?;
+        check_links(&model, MODEL_META)?;
         let modelfile = modelfile.as_deref().map(|path| {
             // Ollama looks for it from the folder of the Modelfile. `./`
             // works on every system, so the Modelfile can move with the
@@ -245,7 +245,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let other = model.as_deref().is_some_and(other_config);
     if let Some(model) = model.as_ref().filter(|_| !other) {
         if !same_file(model, dir_of(out)) {
-            check_links(model)?;
+            check_links(model, MODEL_META)?;
         }
         check_config(dir_of(out))?;
         looped = looped_config(model, src, dir_of(out))?;
@@ -452,17 +452,18 @@ fn check_config(dst: &Path) -> Result<(), String> {
     }
 }
 
-/// Fails if one of [`MODEL_META`] in `src` is a link that leads out of that
-/// folder, because an export takes only files of the model. The library of
-/// Hugging Face links to the folder `blobs` of the model in its cache.
-fn check_links(src: &Path) -> Result<(), String> {
+/// Fails if one of the files `names` of the model in `src` is a link that leads
+/// out of that folder, unless it leads into the cache where the library of
+/// Hugging Face keeps models. Weights that an export only reads can be anywhere.
+pub fn check_links<'a>(src: &Path, names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let dir = src.canonicalize().map_err(|e| file_error(src, &e))?;
     let repo = (dir.ancestors())
         .find(|d| d.file_name().is_some_and(|n| n == "snapshots"))
         .and_then(Path::parent)
         .filter(|d| (d.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("models--")));
     let blobs = repo.map(|d| d.join("blobs"));
-    for link in MODEL_META.map(|f| src.join(f)) {
+    for name in names {
+        let link = src.join(name);
         let Ok(file) = link.canonicalize() else {
             continue;
         };
@@ -499,7 +500,7 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
     if same_file(src, dst) || other_config(src) {
         return Ok((Vec::new(), false));
     }
-    check_links(src)?;
+    check_links(src, MODEL_META)?;
     let config = src.join("config.json");
     let text = match std::fs::read(&config) {
         Ok(bytes) => {
