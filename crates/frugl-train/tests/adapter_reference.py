@@ -1,9 +1,10 @@
-"""Writes what PEFT computes with adapters for a small Llama and Qwen3, for the
-check in crates/frugl-train/tests/adapter.rs.
+"""Writes what PEFT computes with adapters for a small Llama, Qwen3, Granite,
+SmolLM3 and OLMo 2, for the check in crates/frugl-train/tests/adapter.rs.
 
     python adapter_reference.py > adapter_golden.json
 
-The base models and the text are those of finetune_reference.py. The values of
+The base models are those of finetune_reference.py and families_reference.py,
+the Granite with a head of its own, and the text is that of the first. The values of
 an adapter follow from a formula too, so the file has only the names and
 shapes of its tensors, as `save_pretrained` writes them, and its config. The
 numbers are from torch 2.16.0, transformers 5.27.1 and peft 0.22.0 on a CPU.
@@ -14,6 +15,7 @@ import sys
 import tempfile
 
 import torch
+from families_reference import MODELS
 from finetune_reference import CONFIGS, T, base_name, build, text, windows
 from peft import LoraConfig, get_peft_model
 from qwen3_moe_reference import value
@@ -25,7 +27,13 @@ ADAPTERS = {
     "llama": {"r": 4, "lora_alpha": 6, "use_rslora": True, "target_modules": ALL + ["lm_head"]},
     # Some layers, with an alpha that is not the rank.
     "qwen3": {"r": 2, "lora_alpha": 5, "target_modules": ["q_proj", "v_proj"], "layers_to_transform": [1]},
+    # Granite scales what the updates of the MLP and the head add.
+    "granite": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["lm_head"]},
+    "smollm3": {"r": 4, "lora_alpha": 6, "target_modules": ALL},
+    "olmo2": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["lm_head"]},
 }
+CONFIGS = CONFIGS | {name: config | {"vocab_size": 64} for name, (_, config) in MODELS.items()}
+CONFIGS["granite"] = CONFIGS["granite"] | {"tie_word_embeddings": False}
 
 
 def run(name):
