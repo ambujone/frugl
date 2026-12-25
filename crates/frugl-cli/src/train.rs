@@ -10,7 +10,7 @@ use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
     room_on_gpu, sums_in_host,
 };
-use crate::program::{program_dir, warn};
+use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
@@ -523,6 +523,20 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             let job = scope.spawn(|| o.build_for(&t, rows));
             Built { job, start }
         });
+        // So is the check of what frugl made of the program.
+        let weights = step_weights(o.weights, m, o.device());
+        let checked = scope.spawn({
+            let (o, fit) = (&o, &fit);
+            move || {
+                let c = native.then(|| o.c_options());
+                frugl_train::check_program(src, weights, fit, c.as_ref())
+            }
+        });
+        let check = || {
+            let checked = checked.join();
+            let checked = checked.unwrap_or_else(|e| std::panic::resume_unwind(e));
+            say_checked(path, src, &fit, checked)
+        };
         let from = match &file {
             Some(file) => {
                 let mut params = t.open_from(file)?;
@@ -602,6 +616,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             &t,
             &engine,
             built,
+            check,
             run_options,
             begin,
             &start,
@@ -1101,6 +1116,62 @@ enum Engine<'a> {
     Native(&'a Common<'a>, Option<frugl_train::Replies>),
 }
 
+/// Prints what the check of the program `src` at `path`, planned as `fit`,
+/// covered. A step that is wrong is an error, so that no run trains with it.
+fn say_checked(
+    path: &str,
+    src: &str,
+    fit: &frugl_plan::Fit,
+    checked: Result<frugl_train::Checked, frugl_train::Wrong>,
+) -> Result<(), String> {
+    use frugl_train::Wrong;
+    let wrong = match checked {
+        Ok(c) => {
+            let how = match c.compiled {
+                true => " and the compiled step bit for bit",
+                false => " and the planned step bit for bit",
+            };
+            say!(
+                "checked on a small copy of the program: {} gradients{how}",
+                c.gradients
+            );
+            return Ok(());
+        }
+        Err(Wrong::Unchecked(e)) => {
+            eprintln!("note: frugl could not check its work on this program: {e}");
+            return Ok(());
+        }
+        Err(wrong) => wrong,
+    };
+    let at = wrong.param().and_then(|p| param_place(src, p));
+    let at = at.map_or(path.to_string(), |(line, col)| {
+        format!("{path}:{line}:{col}")
+    });
+    let instead = match &wrong {
+        Wrong::Compiled { .. } => "To train without the C code use --backend interp. ",
+        Wrong::Planned { .. } if fit.describe().is_some() => {
+            "To train without the plan that saves memory use --budget none. "
+        }
+        _ => "",
+    };
+    Err(format!(
+        "{at}: frugl compiled this program wrong, so it did not train: {wrong}. {instead}This is \
+         a bug in frugl and not in your program. Please report it with the program at \
+         https://github.com/ambujone/frugl/issues"
+    ))
+}
+
+/// The line and column of the declaration of `param` in `src`.
+fn param_place(src: &str, param: &str) -> Option<(usize, usize)> {
+    let program = frugl_front::parse(src).ok()?;
+    let params = program.items.iter().filter_map(|i| match i {
+        frugl_front::Item::Model(m) => Some(&m.params),
+        _ => None,
+    });
+    let found = params.flatten().find(|p| p.name.name == param)?;
+    Some(frugl_front::line_col(src, found.name.span.lo as usize))
+}
+
 /// Trains, from the params `from` or the checkpoint `resume` if one is given,
 /// and prints the losses, writes the trained model to `save` if it is given,
 /// then prints the time and a sample of `s.tokens` tokens. The file comes
@@ -1111,6 +1182,7 @@ fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
     built: Option<Built<'_>>,
+    check: impl FnOnce() -> Result<(), String>,
     mut o: frugl_train::RunOptions,
     (from, resume): Start,
     start: &dyn Fn() -> Result<Start, String>,
@@ -1273,6 +1345,7 @@ fn train_with(
         }
         _ => None,
     };
+    check()?;
     if let Some(c) = &compiled {
         c.load_text(t, &o)?;
     }
