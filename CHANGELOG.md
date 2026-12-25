@@ -46,6 +46,7 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - Your apps wait less for each other on a CPU: with `frugl serve --rows 4` a new request joins the one that is being answered instead of waiting for its end. The [guide](docs/guide.md) shows it.
 - `frugl serve` keeps to the smallest and largest integer of a JSON schema, so zod and Pydantic schemas with integers work. It answers apps that call your computer `host.docker.internal`. The [guide](docs/guide.md#with-open-webui-opencode-and-langchain) has lines to paste for Open WebUI, OpenCode and LangChain.
 - `frugl serve` refuses a request with a `frequency_penalty` or `presence_penalty` other than 0 or a `repetition_penalty` other than 1 and says what to send. 0.5.13 ignored them.
+- `frugl serve` also refuses a request with a `logit_bias` or with a rule in its JSON schema that frugl cannot keep, such as `maxLength`, and names it. 0.5.13 ignored them.
 - Chat with Nemotron-3-Nano-4B in 4 bits: [Three ways to pay attention](docs/three-ways.md) has the command and the plan for Nemotron Cascade 3 (31.6B), which you can read in 133 lines.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
