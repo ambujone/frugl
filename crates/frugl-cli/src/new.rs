@@ -137,7 +137,10 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     let further = (adapter.as_ref())
         .map(|a| train_further(&mut src, a, model, out, o.sharded))
         .transpose()?;
-    std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
+    // A program that is there stays until the new one is whole.
+    frugl_train::write_file(out, |f| {
+        std::io::Write::write_all(f, src.as_bytes()).map_err(|e| file_error(out, &e))
+    })?;
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
     eprintln!("{}", new_next(out, &o, further));
