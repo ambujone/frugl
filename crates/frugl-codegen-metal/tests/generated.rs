@@ -5,7 +5,7 @@
 //! Set `FRUGL_BLESS=1` to rewrite them.
 
 use frugl_codegen_c::Options;
-use frugl_codegen_metal::emit;
+use frugl_codegen_metal::{GemmKernel, describe, emit};
 use frugl_ir::text;
 use frugl_plan::{plan_for, update_in_place};
 use frugl_sched::{Target, schedule_for};
@@ -79,4 +79,21 @@ fn the_reference_gemm_stops_at_the_filled_positions() {
     for ends in ["l + 4 <= (uint)k_; l += 4", "l < (uint)k_; l++"] {
         assert_eq!(got.matches(ends).count(), 1, "{ends}\n{got}");
     }
+}
+
+/// Two kernels that write the same memory keep their order. The put reads
+/// only inputs, so nothing else keeps it after the second product, which
+/// would overwrite it.
+#[test]
+fn a_put_runs_after_the_product_it_writes_into() {
+    let src = "input a: f32[4,4]\ninput at: i32[1,4]\ninput v: f32[1,4]\n\
+               %a = input(a) : f32[4,4]\n%at = input(at) : i32[1,4]\n%v = input(v) : f32[1,4]\n\
+               %b = matmul(%a, %a) : f32[4,4]\n%c = matmul(%b, %a) : f32[4,4]\n\
+               %p = put_along_axis(%c, %at, %v, axis=0) : f32[4,4]\noutput p = %p\n";
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    update_in_place(&mut p);
+    let layout = plan_for(&p, Target::Gpu).layout;
+    let order = describe(&p, &layout, GemmKernel::Tiled);
+    assert_eq!(order.len(), 3, "{order:?}");
+    assert!(order[2].contains("put_along_axis"), "{order:?}");
 }
