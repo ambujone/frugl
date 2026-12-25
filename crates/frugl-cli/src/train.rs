@@ -439,7 +439,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             Ok((from.transpose()?, resume))
         };
         let begin = (from, resume);
-        let on = train_with(&t, &engine, built, run_options, begin, &start, &report, &s, save)?;
+        let on = train_with(
+            &t,
+            &engine,
+            built,
+            run_options,
+            begin,
+            &start,
+            &report,
+            &s,
+            save,
+        )?;
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         status::done(Some(&again));
