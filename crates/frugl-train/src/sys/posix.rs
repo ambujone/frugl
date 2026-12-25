@@ -218,3 +218,131 @@ pub fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::
 pub fn read_exact_at(_: &std::fs::File, _: &mut [u8], _: u64) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+
+/// The bytes of memory that this process can still take without swapping,
+/// if the system says so. In a container its limit counts too.
+pub fn free_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        // The percentage of the memory that is free or can be freed at once.
+        let mut level: c_int = 0;
+        let mut bytes = 0u64;
+        // SAFETY: the types are those of the two values.
+        unsafe {
+            sysctl(c"kern.memorystatus_level", &mut level)?;
+            sysctl(c"hw.memsize", &mut bytes)?;
+        }
+        Some(bytes / 100 * u64::try_from(level).ok()?)
+    }
+    #[cfg(not(target_os = "macos"))]
+    free_in(Path::new("/"))
+}
+
+/// Reads the value `name` of the system into `to`, or gives `None`.
+///
+/// # Safety
+///
+/// Any bytes must make a `T`.
+#[cfg(target_os = "macos")]
+unsafe fn sysctl<T>(name: &CStr, to: &mut T) -> Option<()> {
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            old: *mut c_void,
+            old_len: *mut usize,
+            new: *const c_void,
+            new_len: usize,
+        ) -> c_int;
+    }
+    let mut len = size_of::<T>();
+    let old = std::ptr::from_mut(to).cast();
+    // SAFETY: `len` is the size of `to`, so no more than that is written.
+    let rc = unsafe { sysctlbyname(name.as_ptr(), old, &mut len, std::ptr::null(), 0) };
+    (rc == 0 && len == size_of::<T>()).then_some(())
+}
+
+/// [`free_memory`] of the Linux whose files are in `root`.
+#[cfg(not(target_os = "macos"))]
+fn free_in(root: &Path) -> Option<u64> {
+    let read = |file: String| std::fs::read_to_string(root.join(file)).ok();
+    let field = |text: &str, name: &str| -> Option<u64> {
+        let line = text.lines().find_map(|l| l.strip_prefix(name))?;
+        line.split_whitespace().next()?.parse().ok()
+    };
+    let mut free = 1024 * field(&read("proc/meminfo".into())?, "MemAvailable:")?;
+    let groups = read("proc/self/cgroup".into()).unwrap_or_default();
+    for line in groups.lines() {
+        // `0::/path` for version 2 of cgroups, `9:memory:/path` for 1.
+        let mut parts = line.splitn(3, ':').skip(1);
+        let (Some(kinds), Some(path)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let (dir, limit, used, cached) = match kinds {
+            "" => ("", "memory.max", "memory.current", "inactive_file "),
+            k if k.split(',').any(|k| k == "memory") => (
+                "memory/",
+                "memory.limit_in_bytes",
+                "memory.usage_in_bytes",
+                "total_inactive_file ",
+            ),
+            _ => continue,
+        };
+        // The limits of the groups around it hold too. A container may see
+        // its own group as the root.
+        for group in Path::new(path.trim_start_matches('/')).ancestors() {
+            let read = |f: &str| read(format!("sys/fs/cgroup/{dir}{}/{f}", group.display()));
+            let bytes = |f: &str| read(f)?.trim().parse::<u64>().ok();
+            if let (Some(limit), Some(used)) = (bytes(limit), bytes(used)) {
+                // Files that the system can forget count as used.
+                let stat = read("memory.stat").unwrap_or_default();
+                let used = used.saturating_sub(field(&stat, cached).unwrap_or(0));
+                free = free.min(limit.saturating_sub(used));
+            }
+        }
+    }
+    Some(free)
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    /// The limit of a container counts, also that of a group around it, and
+    /// files that the system can forget do not.
+    #[test]
+    fn the_limit_of_a_container_counts() {
+        let root = frugl_codegen_c::new_temp_dir("free").unwrap();
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        assert_eq!(free_in(&root), None);
+        write(
+            "proc/meminfo",
+            "MemTotal: 9000 kB\nMemAvailable:    8000 kB\n",
+        );
+        assert_eq!(free_in(&root), Some(8000 << 10));
+        write("proc/self/cgroup", "0::/a/b\n");
+        write("sys/fs/cgroup/a/b/memory.max", "max\n");
+        write("sys/fs/cgroup/a/b/memory.current", "5000\n");
+        assert_eq!(free_in(&root), Some(8000 << 10));
+        write("sys/fs/cgroup/a/memory.max", "70000\n");
+        write("sys/fs/cgroup/a/memory.current", "50000\n");
+        write(
+            "sys/fs/cgroup/a/memory.stat",
+            "anon 1\ninactive_file 10000\n",
+        );
+        assert_eq!(free_in(&root), Some(30000));
+        // Version 1, where the container sees its group as the root.
+        write("proc/self/cgroup", "5:cpu:/c\n4:memory:/docker/c\n");
+        write("sys/fs/cgroup/memory/memory.limit_in_bytes", "6000\n");
+        write("sys/fs/cgroup/memory/memory.usage_in_bytes", "7000\n");
+        write(
+            "sys/fs/cgroup/memory/memory.stat",
+            "total_inactive_file 2000\n",
+        );
+        assert_eq!(free_in(&root), Some(1000));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

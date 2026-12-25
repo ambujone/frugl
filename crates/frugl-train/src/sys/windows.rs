@@ -39,6 +39,31 @@ unsafe extern "system" {
     fn LoadLibraryW(path: *const u16) -> *mut c_void;
     fn GetProcAddress(lib: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FreeLibrary(lib: *mut c_void) -> i32;
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+}
+
+/// `MEMORYSTATUSEX`.
+#[repr(C)]
+struct MemoryStatus {
+    length: u32,
+    load: u32,
+    total: u64,
+    free: u64,
+    /// The page file and address space.
+    other: [u64; 5],
+}
+
+/// The bytes of memory that are free, if the system says so.
+pub fn free_memory() -> Option<u64> {
+    let mut status = MemoryStatus {
+        length: size_of::<MemoryStatus>() as u32,
+        load: 0,
+        total: 0,
+        free: 0,
+        other: [0; 5],
+    };
+    // SAFETY: `length` is the size of the struct.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.free)
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no

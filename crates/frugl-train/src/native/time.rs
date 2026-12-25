@@ -199,6 +199,9 @@ struct Clock<'a> {
     machine: u64,
     /// The seconds of each kernel by the hash of its code.
     kept: HashMap<u64, f64>,
+    /// The bytes of memory that are free on this computer and on its GPU,
+    /// if they are known and count.
+    free: [Option<u64>; 2],
 }
 
 impl<'a> Clock<'a> {
@@ -232,6 +235,14 @@ impl<'a> Clock<'a> {
             gemm,
             machine: 0,
             kept: HashMap::new(),
+            free: [
+                sys::free_memory(),
+                match device {
+                    Device::Cuda => (cuda_memory(0).ok())
+                        .map(|(free, _)| free.saturating_sub(crate::CUDA_RESERVED)),
+                    _ => None,
+                },
+            ],
         };
         let mut key = clock.compiler().key();
         key.write(
@@ -327,6 +338,7 @@ impl<'a> Clock<'a> {
         models: &[InLibrary],
         run: &[Vec<bool>],
     ) -> Result<Vec<Vec<f64>>, String> {
+        self.check_room(models)?;
         let some = |i: &usize| run[*i].contains(&true);
         let mut files = Vec::new();
         for i in (0..models.len()).filter(some) {
@@ -369,6 +381,32 @@ impl<'a> Clock<'a> {
                 false => Ok(Vec::new()),
             })
             .collect()
+    }
+
+    /// Fails if the arena of `models`, nearly all of which they fill, takes
+    /// more than 7/8 of the memory that is free.
+    fn check_room(&self, models: &[InLibrary]) -> Result<(), String> {
+        let most = |bytes: &dyn Fn(&InLibrary) -> u64| models.iter().map(bytes).max().unwrap_or(0);
+        let arena = |m: &InLibrary| frugl_codegen_c::arena_bytes(m.1, m.2);
+        let needs = match self.device {
+            // The arena of the computer holds only what stays from step to
+            // step, and that of the GPU not the weights that wait outside.
+            Device::Cuda => [
+                most(&|m| m.2.persistent_bytes + m.2.host_bytes),
+                most(&|m| arena(m) - m.2.host_bytes),
+            ],
+            _ => [most(&arena), 0],
+        };
+        for ((need, free), of) in needs.into_iter().zip(self.free).zip(["", " of the GPU"]) {
+            if let Some(free) = free.filter(|free| need > free / 8 * 7) {
+                return Err(format!(
+                    "timing it takes {} of memory and {}{of} is free",
+                    frugl_plan::fmt_bytes(need),
+                    frugl_plan::fmt_bytes(free)
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Runs the kernels `run` of a model in rounds and gives the time of
@@ -466,8 +504,11 @@ impl<'a> Clock<'a> {
         unsafe {
             lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast());
             let probe = lib.sym::<ProbeFn>(name, "probe")?;
-            let start = Instant::now();
-            loop {
+            let error = match cuda {
+                true => Some(lib.sym::<ErrorFn>(name, "error")?),
+                false => None,
+            };
+            let ran = rounds(|| {
                 ticks.at = 0;
                 floats.iter().for_each(|&b| fill(b));
                 probe(
@@ -477,14 +518,12 @@ impl<'a> Clock<'a> {
                     tick,
                     (&raw mut ticks).cast(),
                 );
-                if start.elapsed() > MEASURE {
-                    break;
-                }
-            }
+                error.map_or(Ok(()), |error| failure(error(arena.ptr.cast())))
+            });
             if cuda {
-                failure(lib.sym::<ErrorFn>(name, "error")?(arena.ptr.cast()))?;
                 lib.sym::<ReleaseFn>(name, "release")?(arena.ptr.cast());
             }
+            ran?;
         }
         let runs = if cuda {
             frugl_codegen_cuda::PROBE_RUNS
@@ -599,6 +638,18 @@ impl<'a> Clock<'a> {
                 true => compiling.max(search),
                 false => compiling + search,
             })
+    }
+}
+
+/// Calls `round` until [`MEASURE`] is over or it fails: a GPU that failed
+/// once does so in every round.
+fn rounds(mut round: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        round()?;
+        if start.elapsed() > MEASURE {
+            return Ok(());
+        }
     }
 }
 
@@ -837,6 +888,41 @@ mod tests {
         let time = t.predict(&options(&dir), device, &RUN).unwrap();
         assert!(time.step > 0.0 && time.sampling > 0.0, "{time:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without room for the arena nothing is measured, and times that are
+    /// there still count.
+    #[test]
+    fn a_plan_larger_than_the_free_memory_is_not_measured() {
+        let dir = frugl_codegen_c::new_temp_dir("room").unwrap();
+        let (t, opts) = (tiny(2), options(&dir));
+        let mut clock = Clock::new(&t, &opts, Device::Cpu).unwrap();
+        let s = t.schedule(Device::Cpu, None).unwrap();
+        let models = [s.train_models()[0]];
+        let bytes = frugl_codegen_c::arena_bytes(models[0].1, models[0].2);
+        clock.free = [Some(bytes), None];
+        let e = clock.times(&models).unwrap_err();
+        assert!(
+            e.starts_with("timing it takes 1.22 MiB of memory and "),
+            "{e}"
+        );
+        assert!(!dir.join(TIMES).exists());
+        clock.free = [Some(2 * bytes), None];
+        let times = clock.times(&models).unwrap();
+        clock.free = [Some(bytes), None];
+        assert_eq!(clock.times(&models), Ok(times));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first round that fails is the last.
+    #[test]
+    fn a_failed_round_is_not_tried_again() {
+        let mut calls = 0;
+        let failed = rounds(|| {
+            calls += 1;
+            Err("no room".into())
+        });
+        assert_eq!((failed, calls), (Err("no room".into()), 1));
     }
 
     /// A program with steps for short rows and one long line in 41.
