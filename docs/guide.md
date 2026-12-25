@@ -825,7 +825,9 @@ values, so frugl keeps only those. At a context of 32,768 tokens that takes
 the KV cache of Gemma 3 270M from 1.12 GiB to 216 MiB and that of Gemma 4 E2B
 from 1.12 GiB to 404 MiB.
 There is nothing to set. frugl finds the window in the program's
-`causal_mask(x, window = W)`, so a design of your own gets it too:
+`causal_mask(x, window = W)`, so a design of your own gets it too. The plan
+also names the one copy of those keys and values that a chat makes when you
+change it far before its end:
 
 ```
 frugl new unsloth/gemma-3-270m-it --context 32768 -o gemma.frugl

@@ -710,6 +710,18 @@ impl SamplePlan {
         (0..self.models.len()).map(total).max().unwrap_or(0)
     }
 
+    /// The bytes of the states that hold only the last positions, which one
+    /// copy takes on top of [`SamplePlan::total_bytes`] once a chat is cut
+    /// back further than they reach (see [`crate::Context::window`]). It is
+    /// in the computer's memory, also if the arena is on a GPU.
+    pub fn window_bytes(&self) -> u64 {
+        let (_, p, _) = &self.models[0];
+        (p.persistent.iter().map(|&b| p.buffer(b)))
+            .filter(|b| b.kind != BufKind::Param && b.name.starts_with(crate::kv::WINDOW))
+            .map(|b| b.bytes())
+            .sum()
+    }
+
     /// The report that `frugl plan --sample` prints: what the model
     /// keeps, the transient memory of each model, the total and what
     /// `budget` leaves to spare. Fails with the report if it does not fit.
@@ -825,7 +837,11 @@ impl SamplePlan {
         for (k, (what, ..)) in self.models.iter().enumerate() {
             s += &format!("{what}:\n{}\n", self.report(k).transient_breakdown(5));
         }
-        s + &line("total planned", self.total_bytes(), "")
+        s += &line("total planned", self.total_bytes(), "");
+        match self.window_bytes() {
+            0 => s,
+            n => s + &line("on top, for one copy", n, "  once a chat goes back far"),
+        }
     }
 }
 
