@@ -15,6 +15,9 @@ echo "Title: Evening walks and blood pressure in older adults. Abstract: We assi
 randomized trial
 ```
 
+On Ubuntu run `sudo apt install libopenblas-dev` first for an answer in 7.3 seconds on 4
+processor cores.
+
 <sub>Claude Opus 5.5 had only a prompt. Qwen3-0.6B (a 1.2 GB download) learned from 5,051
 papers with PubMed's labels in 3 hours and 11 minutes on one Kaggle T4. On the GPU of a
 MacBook Air a paper took 0.27 seconds. [The test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl).</sub>
