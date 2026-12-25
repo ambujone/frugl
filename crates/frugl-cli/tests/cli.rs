@@ -2243,6 +2243,83 @@ fn tiny_lora(dir: &Path) -> std::path::PathBuf {
     path
 }
 
+/// Plans the program that `write` makes in a folder for two GPUs with `budget`
+/// each and looks for each text of `says`.
+fn plans_on_two(name: &str, budget: &str, write: impl FnOnce(&Path), says: &[&str]) {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["plan", "a.frugl", "--backend", "cuda", "--devices", "2"])
+        .args(["--budget", budget])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert!(out.status.success(), "{text}");
+    for said in says {
+        assert!(text.contains(said), "no `{said}` in {text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two GPUs choose as they did when this LoRA of SmolLM2-135M was trained on
+/// two Tesla T4, once as copies and once split.
+#[test]
+fn two_gpus_choose_as_measured_with_smollm2() {
+    let write = |dir: &Path| {
+        let src = include_str!("../../../examples/lora/lora.frugl");
+        let from = "const B = 4;  const T = 128;";
+        assert!(src.contains(from), "lora.frugl no longer has `{from}`");
+        let src = src.replace(from, "const B = 2;  const T = 2048;");
+        std::fs::write(dir.join("a.frugl"), src).unwrap();
+    };
+    let says = [
+        "so each GPU trains a copy of it with weights in host memory. That trains about 2.0 times \
+         as many rows a second as its layers split over two",
+        "On a computer with less than 707.62 MiB `frugl train` splits the layers",
+        "\nGPU 0, layers 0 to 14: ",
+        "\nGPU 1, layers 15 to 29: ",
+    ];
+    plans_on_two("smollm2", "693288084", write, &says);
+}
+
+/// The same for a LoRA of Qwen3-30B-A3B on the attention.
+#[test]
+fn two_gpus_choose_as_measured_with_a_mixture() {
+    let write = |dir: &Path| {
+        let config = r#"{
+            "architectures": ["Qwen3MoeForCausalLM"], "model_type": "qwen3_moe",
+            "attention_bias": false, "attention_dropout": 0.0, "decoder_sparse_step": 1,
+            "bos_token_id": 151643, "eos_token_id": 151645, "head_dim": 128,
+            "hidden_act": "silu", "hidden_size": 2048, "initializer_range": 0.02,
+            "intermediate_size": 6144, "max_position_embeddings": 40960,
+            "max_window_layers": 48, "mlp_only_layers": [], "moe_intermediate_size": 768,
+            "norm_topk_prob": true, "num_attention_heads": 32, "num_experts": 128,
+            "num_experts_per_tok": 8, "num_hidden_layers": 48, "num_key_value_heads": 4,
+            "output_router_logits": false, "rms_norm_eps": 1e-06, "rope_scaling": null,
+            "rope_theta": 1000000.0, "sliding_window": null, "tie_word_embeddings": false,
+            "torch_dtype": "bfloat16", "use_sliding_window": false, "vocab_size": 151936
+        }"#;
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["new", "config.json", "--lora", "8", "--weights", "q4"])
+            .args(["--batch", "1", "--context", "1024", "-o", "a.frugl"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let says = [
+        "so each GPU trains a copy of it with weights in host memory. That trains about 1.4 times \
+         as many rows a second as its layers split over two",
+        "On a computer with less than 42.99 GiB `frugl train` splits the layers",
+        "\nGPU 0, layers 0 to 24: ",
+        "\nGPU 1, layers 25 to 47: ",
+    ];
+    plans_on_two("mixture", "13.5GiB", write, &says);
+}
+
 /// If only a copy with weights in host memory fits on one GPU, two GPUs run
 /// what trains more rows a second and `plan` and `train` say which.
 #[cfg(target_os = "linux")]

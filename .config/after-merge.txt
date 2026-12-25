@@ -1,0 +1,1 @@
+frugl-cli::cli two_gpus_choose_as_measured_with_a_mixture
