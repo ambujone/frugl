@@ -60,18 +60,17 @@ impl Trainer {
                 g.group, g.group
             ));
         }
-        let mut watch = Watch::default();
-        if done == 0 {
-            // The prompts of the first steps.
-            let mut ahead = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
-            let picks: Vec<usize> = (0..32)
-                .map(|_| ahead.below(prompts.prompts.len()))
-                .collect();
-            let (found, probed) = probe(&g.reward, &self.dir, prompts, &picks, b);
-            for w in found {
-                tell(&format!("warning: {w}"));
-            }
-            watch = probed;
+        // The prompts of the next steps.
+        let mut ahead = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
+        for _ in 0..done * self.accumulate as u64 {
+            ahead.next_u64();
+        }
+        let picks: Vec<usize> = (0..32)
+            .map(|_| ahead.below(prompts.prompts.len()))
+            .collect();
+        let (found, mut watch) = probe(&g.reward, &self.dir, prompts, &picks, b);
+        for w in found {
+            tell(&format!("warning: {w}"));
         }
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);

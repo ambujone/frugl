@@ -5263,7 +5263,8 @@ fn a_reward_that_fails_keeps_the_steps_before() {
 }
 
 /// The check of the reward tells what it does on stderr. A run goes on when
-/// nobody reads that any more, as after its terminal has closed.
+/// nobody reads that any more, as after its terminal has closed. A run that
+/// goes on from a file checks its reward too.
 #[cfg(unix)]
 #[test]
 fn a_warning_about_a_reward_never_ends_the_run() {
@@ -5285,7 +5286,7 @@ fn a_warning_about_a_reward_never_ends_the_run() {
         .replace("AdamW(lr = 1e-5);", clauses);
     let (prog, tokenizer) = (path("told.frugl"), path("tokenizer.json"));
     std::fs::write(&prog, src).unwrap();
-    let a = path("a.ck");
+    let (a, b) = (path("a.ck"), path("b.ck"));
     let args = ["train", &prog, "--tokenizer", &tokenizer, "--steps", "1"];
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(args)
@@ -5297,6 +5298,13 @@ fn a_warning_about_a_reward_never_ends_the_run() {
     drop(run.stderr.take());
     assert_eq!(run.wait().unwrap().code(), Some(0));
     assert!(std::path::Path::new(&a).is_file());
+
+    std::fs::remove_file(path("checked")).unwrap();
+    let out = frugl(&[&args[..], &["--load", &a, "--save", &b]].concat());
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{e}");
+    assert!(e.contains("warning: "), "{e}");
+    assert!(std::path::Path::new(&b).is_file());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
