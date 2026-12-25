@@ -519,6 +519,26 @@ fn check_command(path: &str, options: &[&[String]], k: u64, from: Option<&Path>)
     format!("{command} --check-step {k}")
 }
 
+/// How to check step `k` of a run that saves to `file`, which has whether a
+/// run can go on from it and whether this one started from it. The run saved
+/// step `kept` on its way and, if `ended`, the model at its end. `check`
+/// gives the command.
+fn check_from(
+    k: u64,
+    file: Option<(&Path, bool, bool)>,
+    (kept, ended): (Option<u64>, bool),
+    check: &dyn Fn(u64, Option<&Path>) -> String,
+) -> String {
+    match file {
+        Some((path, true, _)) if !ended && kept.is_some_and(|n| n < k) => check(k, Some(path)),
+        Some((path, _, true)) if ended || kept.is_some() => format!(
+            "start again from a copy of {} from before this run, which saved over it",
+            path.display()
+        ),
+        _ => check(k, None),
+    }
+}
+
 /// The step before the two that frugl checks to find what broke step `k` of
 /// a run that started after step `done`.
 fn before(k: u64, done: u64) -> u64 {
@@ -1206,19 +1226,9 @@ fn train_with(
     // save at the end of the run is past the break.
     let saved_end = Cell::new(false);
     let check = |k: u64| {
-        let near = |n| n < k && !saved_end.get();
-        let saved = (save.as_ref()).filter(|s| s.on.is_some() && kept.get().is_some_and(near));
-        let over = (save.as_ref()).filter(|s| {
-            (saved_end.get() || kept.get().is_some())
-                && (report.load).is_some_and(|l| frugl_train::same_file(l, s.path))
-        });
-        match (saved, over) {
-            (None, Some(s)) => format!(
-                "start again from a copy of {} from before this run, which saved over it",
-                s.path.display()
-            ),
-            _ => (report.check)(k, saved.map(|s| s.path)),
-        }
+        let same = |s: &Save| (report.load).is_some_and(|l| frugl_train::same_file(l, s.path));
+        let file = (save.as_ref()).map(|s| (s.path, s.on.is_some(), same(s)));
+        check_from(k, file, (kept.get(), saved_end.get()), report.check)
     };
     let broke = Broke {
         seed,
@@ -1482,7 +1492,7 @@ fn find_break<'a, F: frugl_interp::Float>(
     t: &frugl_train::Trainer,
     run: &Broke<'a>,
     report: &Report,
-    again: impl FnOnce(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
+    again: impl Fn(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
 ) -> Found {
     let done = run.done;
     let only = |says: String| Found { place: None, says };
@@ -1494,25 +1504,21 @@ fn find_break<'a, F: frugl_interp::Float>(
         return only(TRY.into());
     };
     let losses = &run.losses[..=n];
-    let k = done + losses.len() as u64;
+    let mut k = done + losses.len() as u64;
     // The steps before the two that are checked run as they ran.
-    let from = before(k, done);
+    let mut from = before(k, done);
     // What there is to say without the line.
+    let last = k;
     let seen = |why: String| {
-        let mut seen = t.seen(run.seed, k, losses);
+        let mut seen = t.seen(run.seed, last, losses);
         if seen.is_empty() {
             seen.push(TRY.into());
         }
         format!("{}. {why}", seen.join(". "))
     };
     // And how to find it.
-    let without = |why| {
-        only(format!(
-            "{}. To find the line: {}",
-            seen(why),
-            (run.check)(k)
-        ))
-    };
+    let look = |why: String, k: u64| format!("{}. To find the line: {}", seen(why), (run.check)(k));
+    let without = |why| only(look(why, last));
     let (check, bytes) = t.explain_cost::<F>(from, k);
     let share = (from - done) as f64 / run.losses.len() as f64;
     let whole = run.wall.mul_f64(share) + check;
@@ -1529,13 +1535,13 @@ fn find_break<'a, F: frugl_interp::Float>(
         ));
     }
     let start = Instant::now();
-    let o = frugl_train::RunOptions {
-        steps: from - done,
+    let steps = |to: u64| frugl_train::RunOptions {
+        steps: to - done,
         seed: run.seed,
         stop: run.stop,
         ..Default::default()
     };
-    let (ran, mut env) = match again(o) {
+    let (ran, mut env) = match again(steps(from)) {
         Ok(ran) => ran,
         Err(e) => return without(format!("The steps before step {k} did not run again: {e}")),
     };
@@ -1549,6 +1555,42 @@ fn find_break<'a, F: frugl_interp::Float>(
              line"
         ));
     }
+    // A param can break in a step whose loss stays finite for many more. Then
+    // the search halves the steps before until it has the one that did it.
+    if t.is_broken(&env) {
+        let (mut fine, mut broke) = (done, from);
+        while broke - fine > 1 {
+            let mid = fine + (broke - fine) / 2;
+            let time = run
+                .wall
+                .mul_f64((mid - done) as f64 / run.losses.len() as f64);
+            let late = start.elapsed() + time + check > LOOK;
+            let ran = if late || ended() {
+                Err("The search for the line ended early".into())
+            } else {
+                again(steps(mid))
+            };
+            match ran {
+                Ok((_, env)) if t.is_broken(&env) => broke = mid,
+                Ok(_) => fine = mid,
+                Err(e) => {
+                    return only(look(
+                        format!("The params broke by step {broke}. {e}"),
+                        broke,
+                    ));
+                }
+            }
+        }
+        (k, from) = (broke, before(broke, done));
+        env = match again(steps(from)) {
+            Ok((_, env)) => env,
+            Err(e) => return only(look(e, k)),
+        };
+        if t.is_broken(&env) {
+            return only("The model that the run started from holds NaN or infinite params".into());
+        }
+    }
+    let losses = &run.losses[..(k - done) as usize];
     let go = || match ended() {
         true => Err("The search for the line ended early".to_string()),
         false => Ok(()),
@@ -1559,7 +1601,7 @@ fn find_break<'a, F: frugl_interp::Float>(
             place: Some(d),
             says: checked(done, from, k),
         },
-        Err(e) if ended() => without(e),
+        Err(e) if ended() => only(look(e, k)),
         // A longer look would find no more.
         Err(e) => only(seen(e)),
     }
@@ -1607,7 +1649,7 @@ fn warn_break<'a, F: frugl_interp::Float>(
     t: &frugl_train::Trainer,
     run: &Broke<'a>,
     report: &Report,
-    again: impl FnOnce(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
+    again: impl Fn(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
 ) {
     if t.grpo.is_some() || run.losses.iter().all(|l| l.is_finite()) {
         return;
@@ -1644,6 +1686,16 @@ fn check_step<F: frugl_interp::Float>(
     }
     if from != before(k, done) {
         return format!("the run ended after step {from}, before frugl could check step {k}");
+    }
+    if t.is_broken(env) {
+        return match from - done {
+            0 => "the model that the run starts from holds NaN or infinite params".into(),
+            n => format!(
+                "the params broke before step {}. Look earlier with --check-step {}",
+                from + 1,
+                done + n.div_ceil(2)
+            ),
+        };
     }
     let (time, _) = t.explain_cost::<F>(from, k);
     interrupt::tell(&format!(
@@ -1990,6 +2042,44 @@ train m {
         let says = "step 1: the gradient of `log` at 0 divides by 0";
         assert_eq!(place.message, says);
         assert_eq!(place.span.text(src), "log(s)");
+
+        // The loss stays finite after it, so the search goes back from step 9.
+        let ran = t
+            .run::<f32>(frugl_train::RunOptions::new(9, 0), |_| {})
+            .unwrap();
+        assert!(ran.losses.iter().all(|l| l.is_finite()), "{:?}", ran.losses);
+        let run = Broke {
+            losses: &ran.losses,
+            ..run
+        };
+        let found = find_break::<f32>(&t, &run, &report, |o| {
+            let run = t.run::<f32>(o, |_| {})?;
+            Ok((run.losses, run.env))
+        });
+        let place = found.place.unwrap_or_else(|| panic!("{}", found.says));
+        assert_eq!(place.message, says);
+    }
+
+    /// The command that finds the line starts from a file that is older than
+    /// the break, or it says that there is none.
+    #[test]
+    fn a_step_is_checked_from_a_save_before_it() {
+        let ck = Path::new("m.ck");
+        let command = |k: u64, from: Option<&Path>| match from {
+            Some(p) => format!("--load {} --check-step {k}", p.display()),
+            None => format!("--check-step {k}"),
+        };
+        let from = |file, saves| check_from(25, file, saves, &command);
+        let new = Some((ck, true, false));
+        assert_eq!(from(new, (Some(20), false)), "--load m.ck --check-step 25");
+        assert_eq!(from(new, (Some(30), false)), "--check-step 25");
+        // The save at the end of the run is past the break.
+        assert_eq!(from(new, (Some(20), true)), "--check-step 25");
+        assert_eq!(from(None, (None, false)), "--check-step 25");
+        let own = Some((ck, true, true));
+        assert_eq!(from(own, (None, false)), "--check-step 25");
+        assert_eq!(from(own, (Some(20), false)), "--load m.ck --check-step 25");
+        assert!(from(own, (None, true)).starts_with("start again from a copy of m.ck"));
     }
 
     /// Only a program whose rate stays at 0 after its last step teaches
