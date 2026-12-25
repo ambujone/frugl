@@ -109,6 +109,12 @@ impl Options {
                     })?);
                 }
                 "-o" => out = Some(PathBuf::from(value("a folder")?)),
+                "--text" if text.is_some() => {
+                    return Err(
+                        "--job reads one --text column. Put the texts together in one column first"
+                            .into(),
+                    );
+                }
                 "--text" => text = Some(value("the name of a column")?),
                 "--label" => label.push(value("the name of a column")?),
                 "--model" => model = Some(value("a model's id or directory")?),

@@ -6,7 +6,7 @@ use crate::datafile::{
     self, LABELS, TEXTS, chat, chat_line, object, one_line, records, shared_system,
 };
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, SEPARATORS, last_learned};
+use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
 use std::collections::HashSet;
 
 /// The most characters of a column's name.
@@ -108,16 +108,44 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                     free("chats.jsonl")
                 ));
             }
-            // The format of ShareGPT, which many public chats have.
-            let turn = |t: &Json| {
-                (t.get("from").is_some() && t.get("value").is_some())
-                    || (t.get("role").is_some() && t.get("content").is_some())
+            if lines.iter().any(|l| l.2.get("messages").is_some()) {
+                return chats(o, lines, bad);
+            }
+            // One text for the question and one for the answer are columns.
+            let named = o.text.is_some() || !o.label.is_empty();
+            let list = |v: &Json, name| matches!(v.get(name), Some(Json::Arr(_)));
+            let turns = |v: &Json| list(v, "conversations") || list(v, "prompt");
+            let has = |name: &str| lines.iter().any(|l| l.2.get(name).is_some());
+            let filled = |name: &str| {
+                let blank = |v: &Json| match v {
+                    Json::Null => true,
+                    Json::Str(s) => s.is_empty(),
+                    Json::Arr(all) => all.is_empty(),
+                    _ => false,
+                };
+                (lines.iter()).any(|l| l.2.get(name).is_some_and(|v| !blank(v)))
             };
-            let shared = |l: &(usize, _, Json)| match l.2.get("conversations") {
-                Some(Json::Arr(turns)) => turns.first().is_some_and(turn),
-                _ => false,
-            };
-            if !lines.is_empty() && lines.iter().all(shared) {
+            // Two columns would leave these out. Some lines may not have them.
+            let more = ["input", "system", "history", "tools"].into_iter().any(has);
+            // These jobs learn one question and its answer, so the two columns
+            // are all that they need, if no other text goes with them.
+            let short = matches!(o.job, Job::Labels | Job::Tiny);
+            let one = (["history", "tools"].into_iter()).find(|name| short && filled(name));
+            let columns = one.is_some() && !filled("input") && !filled("system");
+            let texts = !named && o.job != Job::Fields && more && !columns;
+            let whole = texts || lines.iter().all(|l| turns(&l.2));
+            if whole && let Some((what, filter)) = other_format(lines.iter().map(|l| (l.0, &l.2))) {
+                let first = &lines[0].2;
+                let filter = match (filter, one) {
+                    (Ok(_), Some(name)) if !turns(first) => Err((
+                        lines[0].0,
+                        format!(
+                            "the file has {name:?} and --job {} does not learn it",
+                            o.job.name()
+                        ),
+                    )),
+                    (filter, _) => filter,
+                };
                 // jq stops at a line that it cannot read and loses the rest.
                 if let Some(first) = bad.first() {
                     return Err(format!(
@@ -125,20 +153,49 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
                         o.data, first.line, first.what
                     ));
                 }
+                let filter = filter.map_err(|(line, odd)| {
+                    let columns = match first.get("instruction") {
+                        _ if turns(first) => {
+                            return format!(
+                                "{} line {line}: {odd}. Repair the line or take it out",
+                                o.data
+                            );
+                        }
+                        Some(_) => ["instruction", "output"],
+                        None => ["prompt", "completion"],
+                    };
+                    let two = Options {
+                        text: Some(columns[0].into()),
+                        label: vec![columns[1].into()],
+                        ..o.clone()
+                    };
+                    format!(
+                        "{} line {line}: {odd}. Repair the file or learn from two columns and \
+                         leave the rest out:\n  {}",
+                        o.data,
+                        two.command()
+                    )
+                })?;
                 return Err(format!(
-                    "{} has \"conversations\" and frugl reads \"messages\". This writes them:\n  \
-                     jq -c '{{messages: [.conversations[] | (.from // .role) as $r | {{role: \
-                     ({{human: \"user\", gpt: \"assistant\"}}[$r] // $r), content: (.value // \
-                     .content)}}]}}' {} > {}",
+                    "{} has {what} and frugl reads \"messages\". This writes them:\n  \
+                     jq -c '{filter}' {} > {}",
                     o.data,
                     file_arg(&o.data),
                     o.written("chats.jsonl")
                 ));
             }
-            if lines.iter().any(|l| l.2.get("messages").is_some()) {
-                return chats(o, lines, bad);
-            }
             let table = objects(o, lines)?;
+            let texts = |r: &(usize, Vec<Json>)| r.1.iter().all(|v| matches!(v, Json::Str(_)));
+            if let [name] = &table.names[..]
+                && table.rows.iter().all(texts)
+            {
+                return Err(format!(
+                    "{} has only {name:?} on each line and frugl needs two names or more, such as \
+                     a question and its answer:\n  \
+                     {{\"question\": \"Where is my parcel?\", \"answer\": \"It comes on Monday.\"}}",
+                    o.data
+                ));
+            }
             if table.names.is_empty() {
                 let why = |b: &Bad| format!("\n  Line {}: {}.", b.line, b.what);
                 let why: String = bad.iter().take(3).map(why).collect();
@@ -618,7 +675,14 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
         }
     };
     let what = format!("frugl cannot tell which column of {} {what}", o.data);
-    Err(ask(o, table, &what))
+    // The command keeps the column that is known.
+    let name = |c: usize| names[c].clone();
+    let known = Options {
+        text: text.map(name),
+        label: labels.into_iter().map(name).collect(),
+        ..o.clone()
+    };
+    Err(ask(&known, table, &what))
 }
 
 /// The error `what` about the columns of `table`, with their names and a
@@ -661,6 +725,28 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         .iter()
         .map(|n| if n.is_empty() { "(no name)" } else { n })
         .collect();
+    // Several columns that can be the label, such as the queue and the
+    // priority of a ticket, are for the person to choose from.
+    let labels: Vec<usize> = match o.job == Job::Labels && given.is_none() {
+        true => rest()
+            .filter(|&c| kinds(c) > 1 && kinds(c) * 2 <= table.rows.len())
+            .collect(),
+        false => Vec::new(),
+    };
+    if labels.len() > 1 {
+        let commands = labels.iter().map(|&c| {
+            let one = Options {
+                label: vec![names[c].to_string()],
+                ..again.clone()
+            };
+            format!("\n  {}", one.command())
+        });
+        return format!(
+            "{what}. Its columns are {}. Take the command that names the right one:{}",
+            crate::list(&shown),
+            commands.collect::<String>()
+        );
+    }
     format!(
         "{what}. Its columns are {}. Name them, such as:\n  {}",
         crate::list(&shown),
