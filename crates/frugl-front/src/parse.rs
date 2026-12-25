@@ -1877,37 +1877,41 @@ impl Parser {
 
 /// The `eval` clause that people mean by the `words` after `eval`.
 fn eval_words(words: Vec<&Token>) -> String {
-    let number = |after: &str| {
-        let at = (words.iter()).position(|t| matches!(&t.tok, Tok::Ident(w) if w == after))?;
-        match words.get(at + 1)?.tok {
-            Tok::Int(v) => Some(v),
-            _ => None,
-        }
-    };
-    let first = match words.first().map(|t| &t.tok) {
-        Some(Tok::Int(v)) => Some(*v),
+    const WORDS: [&str; 6] = ["every", "on", "batches", "batch", "steps", "for"];
+    // A number or the name of a constant.
+    let value = |t: &Token| match &t.tok {
+        Tok::Int(v) => Some(v.to_string()),
+        Tok::Ident(w) if !WORDS.contains(&w.as_str()) => Some(w.clone()),
         _ => None,
     };
+    let after = |words_before: &[&str]| {
+        let at = (words.iter())
+            .position(|t| matches!(&t.tok, Tok::Ident(w) if words_before.contains(&w.as_str())))?;
+        words.get(at + 1).copied()
+    };
+    let first = words.first().filter(|t| matches!(t.tok, Tok::Int(_)));
+    let every = after(&["every"]).or(first.copied()).and_then(value);
+    let batches = after(&["batches", "batch"]).and_then(value);
     // `eval val every 50` and `eval every 50 on val` name the data. A name
     // before a bracket is a function.
-    let name = words.iter().enumerate().find_map(|(i, t)| match &t.tok {
+    let named = words.iter().enumerate().find_map(|(i, t)| match &t.tok {
         Tok::Ident(w)
-            if !matches!(
-                w.as_str(),
-                "every" | "on" | "batches" | "batch" | "steps" | "for"
-            ) =>
+            if !WORDS.contains(&w.as_str())
+                && !matches!(words.get(i + 1).map(|t| &t.tok), Some(Tok::Punct(_)))
+                && !matches!(i.checked_sub(1).map(|i| &words[i].tok),
+                    Some(Tok::Ident(b)) if matches!(b.as_str(), "every" | "batches" | "batch")) =>
         {
-            Some((i, w.as_str()))
+            Some(w.clone())
         }
         _ => None,
     });
-    let on = match name {
-        Some((i, w)) if !matches!(words.get(i + 1).map(|t| &t.tok), Some(Tok::Punct(_))) => w,
-        _ => "val",
-    };
-    let every = number("every").or(first).unwrap_or(100);
-    let batches = number("batches").unwrap_or(4);
-    format!("eval every {every} on {on} batches {batches};")
+    let on = after(&["on"]).and_then(value).or(named);
+    format!(
+        "eval every {} on {} batches {};",
+        every.as_deref().unwrap_or("100"),
+        on.as_deref().unwrap_or("val"),
+        batches.as_deref().unwrap_or("4"),
+    )
 }
 
 /// The error for `word`, which starts no clause of a `train` block.
