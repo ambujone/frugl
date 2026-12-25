@@ -119,6 +119,17 @@ fn run(args: &[String]) -> Result<(), String> {
             "unknown command `{c}`\n{hint}Run `frugl --help` for the commands"
         ));
     }
+    // A command that was killed may have left one of its files half replaced.
+    let dirs = args.iter().map(|a| {
+        let file = frugl_train::followed(Path::new(a)).unwrap_or_default();
+        match file.is_dir() {
+            true => file,
+            false => dir_of(&file).to_path_buf(),
+        }
+    });
+    for dir in dirs.collect::<std::collections::BTreeSet<_>>() {
+        frugl_train::finish_replacing(&dir);
+    }
     deep(|| command(args))
 }
 

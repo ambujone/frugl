@@ -314,10 +314,11 @@ fn in_place(lock: &File, save: &Path) -> bool {
 }
 
 /// Removes what is there of a model that a run was writing to `save` when
-/// something killed it, or puts back the one that it was about to replace. No
-/// other run writes there while this one has the lock.
+/// something killed it. If no model is there it gets the whole new one or else
+/// the one before it. No other run writes there while this one has the lock.
 fn remove_halves(save: &Path) {
     let save = followed(save);
+    frugl_train::finish_replacing(crate::dir_of(&save));
     let start = beside(&save, "", ".tmp-");
     let start = start.file_name().unwrap_or_default().to_string_lossy();
     let files = std::fs::read_dir(crate::dir_of(&save));

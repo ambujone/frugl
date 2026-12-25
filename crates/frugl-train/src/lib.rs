@@ -672,7 +672,8 @@ pub fn write_file(
 
 /// Gives the file `from` the name `to`, also where that is another file. Some
 /// network file systems refuse to rename over a file. There the old one gets
-/// the name `from` with [`OLD`] until the new one has its place.
+/// the name `from` with [`OLD`] until the new one has its place, and
+/// [`finish_replacing`] does the rest after a kill in between.
 pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     let Err(e) = std::fs::rename(from, to) else {
         return Ok(());
@@ -688,11 +689,35 @@ pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::rename(to, old).is_err() {
         return Err(e);
     }
-    std::fs::rename(from, to).inspect_err(|_| {
-        let _ = std::fs::rename(old, to);
-    })?;
+    if let Err(e) = std::fs::rename(from, to) {
+        // Unless another command finished it in this moment.
+        if from.exists() || !to.is_file() {
+            let _ = std::fs::rename(old, to);
+            return Err(e);
+        }
+    }
     let _ = std::fs::remove_file(old);
     Ok(())
+}
+
+/// Gives the files in `dir` their names that a kill in [`replace`] left without
+/// one. The new file is whole, since the old one moves only after that.
+pub fn finish_replacing(dir: &Path) {
+    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = old.file_name();
+        let new = name.to_str().and_then(|n| n.strip_suffix(OLD));
+        let Some((new, (to, pid))) = new.and_then(|n| Some((n, n.rsplit_once(".tmp-")?))) else {
+            continue;
+        };
+        let (new, to) = (dir.join(new), dir.join(to));
+        if pid.parse::<u32>().is_ok()
+            && new.is_file()
+            && !to.exists()
+            && std::fs::rename(new, to).is_ok()
+        {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
 }
 
 /// The end of the name that [`replace`] gives the old file for a moment.
