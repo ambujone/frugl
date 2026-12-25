@@ -24,6 +24,7 @@ mod num;
 mod parse;
 mod parts;
 mod print;
+mod shrink;
 mod torch;
 mod train;
 
@@ -36,6 +37,7 @@ pub use near::edit_distance;
 pub use parse::{RESERVED, STACK, parse};
 pub use parts::PARTS;
 pub use print::print;
+pub use shrink::{shrink, work};
 pub use torch::Torch;
 pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size};
 

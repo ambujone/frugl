@@ -1,0 +1,196 @@
+//! A small copy of a program with the same structure, to check the compiler
+//! on before a run.
+
+use crate::ast::{ExprKind, Item, Program};
+use crate::{Module, compile_program, parse};
+use frugl_ir::{Graph, Node, Op};
+use std::collections::BTreeSet;
+
+/// The least that a size goes down to, so that no dim gets trivial.
+const LEAST: i64 = 4;
+
+/// The module of `src` with smaller numbers in its `const` lines, so that one
+/// pass of its forward graph takes about `work` operations, if that keeps the
+/// structure of the graph. A program that is small enough keeps its sizes.
+///
+/// First each number that gives a loop fewer turns, such as the number of
+/// layers, goes down to the least one that leaves every kind of node in the
+/// graph, where a kind is an op with its flags, its dtype, the kinds of its
+/// args and which of its dims are 1. So a model with a first, a middle and a
+/// last layer keeps all three. Then the other numbers go down in turn, each to
+/// about half, until the graph is small.
+///
+/// Gives `None` if `src` does not compile.
+pub fn shrink(src: &str, work: u64) -> Option<Module> {
+    let mut prog = parse(src).ok()?;
+    let mut best = compile_program(src, prog.clone()).ok()?;
+    let kinds = kinds(&best.graph);
+    let mut numbers: Vec<usize> = (prog.items.iter().enumerate())
+        .filter(|(_, item)| literal(item).is_some_and(|v| v > 1))
+        .map(|(i, _)| i)
+        .collect();
+    // The end of a loop first: every later attempt is faster with fewer turns.
+    numbers.sort_by_key(|&i| !src.contains(&format!("..{}", prog.items[i].name().name)));
+    // Compiles `prog` if it has the same structure.
+    let same = |prog: &Program| {
+        (compile_program(src, prog.clone()).ok()).filter(|m| self::kinds(&m.graph) == kinds)
+    };
+    for &i in &numbers {
+        let now = literal(&prog.items[i])?;
+        let fewer = |m: &Module, best: &Module| m.graph.nodes.len() < best.graph.nodes.len();
+        for value in 1..now.min(9) {
+            set(&mut prog, i, value);
+            let Some(m) = same(&prog) else {
+                set(&mut prog, i, now);
+                continue;
+            };
+            if fewer(&m, &best) {
+                best = m;
+            } else {
+                set(&mut prog, i, now);
+            }
+            break;
+        }
+    }
+    let mut stuck = 0;
+    for &i in numbers.iter().cycle() {
+        let left = self::work(&best.graph) / work.max(1);
+        if self::work(&best.graph) <= work || stuck == numbers.len() {
+            break;
+        }
+        stuck += 1;
+        let now = literal(&prog.items[i])?;
+        // A number may have to divide another one or be divided by it. A step
+        // that is far too large takes larger strides.
+        let far = if left > 64 { now / 8 } else { 0 };
+        for value in [far, now / 2, now / 3, now / 5, now * 3 / 4, now - 1] {
+            if value < LEAST.min(now) || value >= now {
+                continue;
+            }
+            // Numbers that are equal may have to stay so, such as the length
+            // of the text and that of the table of its positions.
+            let equal = (numbers.iter().copied())
+                .filter(|&j| literal(&prog.items[j]) == Some(now))
+                .collect::<Vec<_>>();
+            let found = [&[i][..], &equal].into_iter().find_map(|group| {
+                let old = prog.clone();
+                group.iter().for_each(|&j| set(&mut prog, j, value));
+                // One that saves nothing by itself, such as the classes of
+                // the loss, may be what holds another one up.
+                let new = same(&prog).filter(|m| self::work(&m.graph) <= self::work(&best.graph));
+                if new.is_none() {
+                    prog = old;
+                }
+                new
+            });
+            if let Some(m) = found {
+                (best, stuck) = (m, 0);
+                break;
+            }
+        }
+    }
+    Some(best)
+}
+
+/// The number of a `const` line that is a whole number.
+fn literal(item: &Item) -> Option<i64> {
+    match item {
+        Item::Const(c) => match c.value.kind {
+            ExprKind::Int(v) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Puts `value` in the `const` line `i`.
+fn set(prog: &mut Program, i: usize, value: i64) {
+    if let Item::Const(c) = &mut prog.items[i] {
+        c.value.kind = ExprKind::Int(value);
+    }
+}
+
+/// About how many operations one pass of `g` takes.
+pub fn work(g: &Graph) -> u64 {
+    let one = |n: &Node| {
+        let per = match n.op {
+            Op::MatMul { ta, .. } | Op::MatMulAdd { ta, .. } => {
+                let a = &g.ty(n.args[0]).shape;
+                a[a.len() - if ta { 2 } else { 1 }]
+            }
+            // The interpreter takes about 4 times as long for each product.
+            Op::Conv2d { .. } => 4 * g.ty(n.args[1]).shape[1..].iter().product::<usize>(),
+            _ => 1,
+        };
+        (n.ty.elems() as u64).saturating_mul(per as u64)
+    };
+    g.nodes.iter().map(one).fold(0, u64::saturating_add)
+}
+
+/// The kinds of nodes in `g`, as [`shrink`] tells them apart.
+fn kinds(g: &Graph) -> BTreeSet<String> {
+    let of = |n: &Node| {
+        let ones: String = (n.ty.shape.iter())
+            .map(|&d| if d == 1 { '1' } else { 'n' })
+            .collect();
+        let op = match &n.op {
+            Op::Param(_) | Op::Input(_) | Op::Scalar(_) | Op::Const(_) => n.op.name().to_string(),
+            Op::Slice { start, end } => {
+                let dims = &g.ty(n.args[0]).shape;
+                let cut = |i: usize| (start[i] > 0, end[i] < dims[i]);
+                format!("slice{:?}", (0..start.len()).map(cut).collect::<Vec<_>>())
+            }
+            Op::Pad { start } => {
+                let dims = &g.ty(n.args[0]).shape;
+                let cut = |i: usize| (start[i] > 0, start[i] + dims[i] < n.ty.shape[i]);
+                format!("pad{:?}", (0..start.len()).map(cut).collect::<Vec<_>>())
+            }
+            Op::CausalMask { window, .. } => format!("mask{}", window.is_some()),
+            Op::SoftmaxXent { classes } => {
+                let all = g.ty(n.args[0]).shape.last() == Some(classes);
+                format!("xent{all}")
+            }
+            Op::Dropout { p, .. } => format!("dropout{p}"),
+            op => format!("{op:?}"),
+        };
+        format!("{op}:{}[{ones}]", n.ty.dtype)
+    };
+    (g.nodes.iter())
+        .map(|n| {
+            let args: Vec<String> = n.args.iter().map(|a| of(g.node(*a))).collect();
+            format!("{}({})", of(n), args.join(","))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GPT2: &str = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+
+    #[test]
+    fn a_small_copy_has_the_same_kinds_of_nodes() {
+        let whole = crate::compile(GPT2).unwrap().graph;
+        let small = shrink(GPT2, 1_000_000).unwrap().graph;
+        assert!(work(&whole) > 1_000_000_000 && work(&small) <= 1_000_000);
+        // Three layers are left: the first, one between and the last.
+        let layers = |g: &Graph| g.nodes.iter().filter_map(|n| n.origin.layer).max();
+        assert_eq!((layers(&whole), layers(&small)), (Some(11), Some(2)));
+        assert_eq!(kinds(&whole), kinds(&small));
+        let names = |g: &Graph| g.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&whole), names(&small));
+    }
+
+    #[test]
+    fn a_small_program_keeps_its_sizes() {
+        let whole = crate::compile(GPT2).unwrap().graph;
+        let same = shrink(GPT2, u64::MAX).unwrap().graph;
+        // Only the layers that repeat are left out.
+        let shape = |g: &Graph| g.output("loss").map(|n| g.ty(n).clone());
+        assert_eq!(shape(&whole), shape(&same));
+        let wte = |g: &Graph| g.params[0].ty.clone();
+        assert_eq!(wte(&whole), wte(&same));
+        assert!(shrink("model M {", 1).is_none());
+    }
+}
