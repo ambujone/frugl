@@ -123,6 +123,10 @@ covers and what it does not.
 
 - The backward rules are checked against central differences. A cast to bf16
   rounds, so the test of its rule only checks that the gradient is cast back.
+- Every `frugl train` checks its own work first. `frugl_front::shrink` makes a
+  small copy of the program and `frugl_train::check_program` compares its
+  gradients, updates, plan and C with the interpreter. The same check runs on
+  random programs in `crates/frugl-train/tests/selfcheck.rs`.
 - With the portable GEMM the generated C trains a small GPT for 50 steps to the
   same bits as the interpreter. Some tests of single ops ask for the same bits
   and others allow a relative difference of 1e-5. On x86-64 Linux `exp` on a

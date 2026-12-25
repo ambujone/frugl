@@ -12,6 +12,22 @@ what you can rely on:
 - **Shapes and types.** All shapes are fixed when a program is compiled. A
   wrong shape or type is an error with its line and column before anything
   runs. frugl cannot tell whether your model or loss makes sense.
+- **What frugl made of your program.** Before the first step `frugl train`
+  makes a small copy of your program with the same structure, compiles it the
+  same way and compares:
+  - the gradient of each param with differences of the loss, in 64 bits,
+  - the sums over batches, the clipping and each update with your optimizer run
+    on single numbers,
+  - the planned step, with what it recomputes, stores in fewer bits or cuts in
+    pieces, with the step before the plan,
+  - the compiled C with the interpreter, bit for bit.
+
+  A difference stops the run and names the param. The line `checked on a small
+  copy of the program` says how many gradients were compared. Try it with
+  `frugl train examples/tiny/tiny.frugl`. The check covers all that
+  happens to the program after the front end has read it. The plan of a Metal
+  step is compared as C on the CPU. The comparison with the compiled C runs on
+  Linux and macOS for `--backend c` and `--backend metal`.
 - **The memory plan.** A separate check goes over every plan that reuses
   memory. Two values that are needed at the same time may not share memory. The
   check reads the plan and not the generated code.
