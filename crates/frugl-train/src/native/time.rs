@@ -245,14 +245,8 @@ impl<'a> Clock<'a> {
             ],
         };
         let mut key = clock.compiler().key();
-        key.write(
-            std::env::var("FRUGL_THREADS")
-                .unwrap_or_default()
-                .as_bytes(),
-        );
-        key.write(&performance_cores().to_le_bytes());
-        if device == Device::Cuda {
-            key.write(format!("{:?}", cuda_gpus()?).as_bytes());
+        for text in clock.depends()? {
+            key.write(text.as_bytes());
         }
         clock.machine = key.0;
         let text = (opts.cache.as_ref()).and_then(|d| std::fs::read_to_string(d.join(TIMES)).ok());
@@ -273,6 +267,30 @@ impl<'a> Clock<'a> {
     fn compiler(&self) -> Compiler<'_> {
         let shared = shares_gemms(self.device, &self.gemm);
         compiler(self.device, &self.flags, shared, self.nvrtc)
+    }
+
+    /// What a time depends on besides the kernel and the flags that compile
+    /// it: the processor, the compiler and the code that every step shares,
+    /// such as the matrix products of [`frugl_codegen_c::RUNTIME`].
+    fn depends(&self) -> Result<Vec<String>, String> {
+        let mut on = vec![
+            sys::processor(),
+            performance_cores().to_string(),
+            std::env::var("FRUGL_THREADS").unwrap_or_default(),
+            version(CC),
+            frugl_codegen_c::RUNTIME.into(),
+            GEMM_FILE.1.into(),
+        ];
+        if self.device == Device::Cuda {
+            on.push(cuda_name());
+            on.push(format!("{:?}", cuda_gpus()?));
+            on.push(version(self.compiler().program));
+        }
+        if matches!(self.device, Device::Cuda | Device::CudaEmulated) {
+            on.push(frugl_codegen_cuda::HOST.into());
+            on.push(frugl_codegen_cuda::DRIVER.into());
+        }
+        Ok(on)
     }
 
     /// The name that `what` has among the times.
@@ -641,6 +659,14 @@ impl<'a> Clock<'a> {
     }
 }
 
+/// What the compiler `program` says of its version.
+fn version(program: &str) -> String {
+    let out = Command::new(program).arg("--version").output();
+    out.map_or(String::new(), |o| {
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    })
+}
+
 /// Calls `round` until [`MEASURE`] is over or it fails: a GPU that failed
 /// once does so in every round.
 fn rounds(mut round: impl FnMut() -> Result<(), String>) -> Result<(), String> {
@@ -888,6 +914,20 @@ mod tests {
         let time = t.predict(&options(&dir), device, &RUN).unwrap();
         assert!(time.step > 0.0 && time.sampling > 0.0, "{time:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A time holds for one processor, one compiler and one text of the
+    /// matrix products.
+    #[test]
+    fn times_depend_on_the_computer_and_the_runtime() {
+        let (t, opts) = (tiny(2), COptions::default());
+        let on = |device| Clock::new(&t, &opts, device).unwrap().depends().unwrap();
+        let has = |on: &[String], text: &str| on.iter().any(|t| t.contains(text));
+        let cpu = on(Device::Cpu);
+        assert!(!sys::processor().is_empty() && has(&cpu, &sys::processor()));
+        assert!(!version(CC).is_empty() && has(&cpu, &version(CC)));
+        assert!(has(&cpu, frugl_codegen_c::RUNTIME) && has(&cpu, GEMM_FILE.1));
+        assert!(has(&on(Device::CudaEmulated), frugl_codegen_cuda::HOST));
     }
 
     /// Without room for the arena nothing is measured, and times that are

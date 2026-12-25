@@ -213,6 +213,12 @@ int cuDeviceGetAttribute(int *value, int attribute, int dev)
     int newer = dev == 1 && getenv("FAKE_NEWER");
     return *value = attribute == 75 ? 7 + newer : 5 + 4 * newer, 0;
 }
+/* The name of both GPUs is that in FAKE_NAME. */
+int cuDeviceGetName(char *name, int n, int dev)
+{
+    const char *fake = getenv("FAKE_NAME");
+    return snprintf(name, n, "%s", fake ? fake : "Fake"), 0;
+}
 int cuDevicePrimaryCtxRetain(void **context, int dev) { return *context = contexts + dev, 0; }
 int cuDevicePrimaryCtxRelease_v2(int dev) { return 0; }
 int cuCtxSetCurrent(void *context) { return current = context, 0; }

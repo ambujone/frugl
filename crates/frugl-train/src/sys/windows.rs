@@ -53,6 +53,11 @@ struct MemoryStatus {
     other: [u64; 5],
 }
 
+/// The model of the processor.
+pub fn processor() -> String {
+    std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
+}
+
 /// The bytes of memory that are free, if the system says so.
 pub fn free_memory() -> Option<u64> {
     let mut status = MemoryStatus {

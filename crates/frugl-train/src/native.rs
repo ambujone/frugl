@@ -2682,6 +2682,31 @@ pub fn exchange_bytes(step: &Graph, devices: usize) -> u64 {
 /// The error of a step that stopped since one on another GPU failed.
 const PEER_FAILED: &str = "the step stopped since one on another GPU failed";
 
+/// The name of GPU 0, such as `Tesla T4`, or nothing if the driver does not
+/// say.
+fn cuda_name() -> String {
+    type Name = unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int;
+    let mut name = [0u8; 256];
+    // The handle stays open: the step loads the same driver.
+    // SAFETY: the library is the NVIDIA driver's and `Name` the type that
+    // cuda.h declares. It writes no more than the length that it gets.
+    let e = unsafe {
+        let h = sys::open(Path::new("libcuda.so.1"));
+        match h.and_then(|h| sys::symbol(h, c"cuDeviceGetName")) {
+            Ok(f) => {
+                let get: Name = std::mem::transmute(f);
+                get(name.as_mut_ptr().cast(), name.len() as c_int - 1, 0)
+            }
+            Err(_) => 1,
+        }
+    };
+    let end = name.iter().position(|&b| b == 0).unwrap_or(0);
+    match e {
+        0 => String::from_utf8_lossy(&name[..end]).into_owned(),
+        _ => String::new(),
+    }
+}
+
 /// Checks that this machine can run the kernels of `device`.
 fn check_device(device: Device) -> Result<(), String> {
     match device {

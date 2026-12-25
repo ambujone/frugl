@@ -2003,6 +2003,55 @@ train t {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl plan` with the driver of [`fake_cuda`] in `dir` and `env`: what it
+/// prints and what it says on stderr.
+#[cfg(target_os = "linux")]
+fn plan_on_fake_cuda(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .arg("plan")
+        .args(args)
+        .args(["--backend", "cuda"])
+        .env("PATH", path_with(&dir.join("bin")))
+        .env("LD_LIBRARY_PATH", dir)
+        .env("HOME", dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (text(out.stdout), text(out.stderr))
+}
+
+/// The times of one GPU do not count for another one of the same compute
+/// capability.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_gpu_has_its_own_times() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-names-{}", std::process::id()));
+    fake_cuda(&dir);
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let times = |name| {
+        let (text, notes) = plan_on_fake_cuda(&dir, &[tiny], &[("FAKE_NAME", name)]);
+        assert!(
+            text.contains(" on this computer: 200 steps"),
+            "{text}{notes}"
+        );
+        let kept = std::fs::read_to_string(dir.join("cache/frugl/kernel-times")).unwrap();
+        kept.lines().count()
+    };
+    let first = times("Tesla T4");
+    assert_eq!(times("Tesla T4"), first);
+    assert_eq!(times("Quadro RTX 8000"), 2 * first);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--devices 2` with a driver of two GPUs that computes nothing, without the
 /// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
 /// the cache cannot hold the step. A run that cannot use both GPUs says why

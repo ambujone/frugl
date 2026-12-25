@@ -80,7 +80,7 @@ pub const HOST: &str = include_str!("frugl_cuda.h");
 
 /// What [`HOST`] includes in place of the headers of the CUDA toolkit when
 /// [`host_half`] compiles it.
-const DRIVER: &str = include_str!("frugl_driver.h");
+pub const DRIVER: &str = include_str!("frugl_driver.h");
 
 /// `nvcc` flags that compile a `<name>.cu` for a shared library. Without
 /// fused multiply-adds the kernels round like the C backend's. `-O1` is for

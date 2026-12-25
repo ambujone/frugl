@@ -238,6 +238,33 @@ pub fn free_memory() -> Option<u64> {
     free_in(Path::new("/"))
 }
 
+/// The model of the processor and what it can do, as the system says it.
+pub fn processor() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: any bytes make this array.
+        let _ = unsafe { sysctl(c"machdep.cpu.brand_string", &mut name) };
+        let end = name.iter().position(|&b| b == 0).unwrap_or(0);
+        String::from_utf8_lossy(&name[..end]).into_owned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let text = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        // The first processor on x86-64, then on arm64.
+        let names = [
+            "model name",
+            "flags",
+            "CPU implementer",
+            "CPU part",
+            "Features",
+        ];
+        let line = |name| text.lines().find(|l| l.starts_with(name));
+        let lines: Vec<&str> = names.into_iter().filter_map(line).collect();
+        lines.join("\n")
+    }
+}
+
 /// Reads the value `name` of the system into `to`, or gives `None`.
 ///
 /// # Safety
@@ -258,7 +285,7 @@ unsafe fn sysctl<T>(name: &CStr, to: &mut T) -> Option<()> {
     let old = std::ptr::from_mut(to).cast();
     // SAFETY: `len` is the size of `to`, so no more than that is written.
     let rc = unsafe { sysctlbyname(name.as_ptr(), old, &mut len, std::ptr::null(), 0) };
-    (rc == 0 && len == size_of::<T>()).then_some(())
+    (rc == 0).then_some(())
 }
 
 /// [`free_memory`] of the Linux whose files are in `root`.
