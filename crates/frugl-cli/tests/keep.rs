@@ -829,3 +829,32 @@ fn a_run_keeps_the_model_in_a_new_folder_with_its_name() {
     assert!(read("out/a-2.ck") == read("whole.ck") && read("out/a.ck") != read("whole.ck"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A run that may not save because another one does leaves the status of that
+/// one as it is, also if it ends a moment later.
+#[test]
+fn a_refused_run_leaves_the_status_of_the_other() {
+    unsafe extern "C" {
+        fn flock(fd: i32, op: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    use std::os::fd::AsRawFd;
+    let dir = folder("refused");
+    let args = train("tiny.frugl", "3", &["--save", "a.ck"]);
+    good(&dir, &args);
+    let lock = std::fs::File::open(dir.join(".a.ck.lock")).unwrap();
+    // SAFETY: `flock` is the C library's and the file is open.
+    assert_eq!(unsafe { flock(lock.as_raw_fd(), LOCK_EX) }, 0);
+    let mut second = command(&dir, &args);
+    let second = second.stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    // It tries for 0.75 seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+    drop(lock);
+    let out = second.unwrap().wait_with_output().unwrap();
+    // On a slow computer it may have come after the lock.
+    if !out.status.success() {
+        assert!(text(&out.stderr).contains("is saving to a.ck"), "{out:?}");
+    }
+    assert!(status(&dir, "a.ck").starts_with("done: step 3 of 3"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
