@@ -241,7 +241,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Ok(());
     }
     let mut looped = None;
-    if let Some(model) = &model {
+    // Its other files are not those of a model either.
+    let other = model.as_deref().is_some_and(other_config);
+    if let Some(model) = model.as_ref().filter(|_| !other) {
         if !same_file(model, dir_of(out)) {
             check_links(model)?;
         }
@@ -256,7 +258,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         t.write_safetensors(&params, out, hf)?;
     }
     println!("wrote {}", out.display());
-    if let Some(model) = model {
+    if let Some(model) = model.as_ref().filter(|_| other) {
+        eprintln!(
+            "note: copied no config.json or tokenizer, because {} is not the config of a model",
+            model.join("config.json").display()
+        );
+    } else if let Some(model) = model {
         let (copied, text) = copy_model_files(&model, dir_of(out))?;
         if text {
             println!("wrote config.json for the text model, without the parts that read images");
@@ -422,19 +429,26 @@ pub const MODEL_META: [&str; 6] = [
     "chat_template.jinja",
 ];
 
+/// Whether the `config.json` in `dir` is there and not one of a model.
+fn other_config(dir: &Path) -> bool {
+    let config = dir.join("config.json");
+    config.is_file()
+        && std::fs::read(config).is_ok_and(|text| {
+            let text = String::from_utf8_lossy(&text);
+            !text.contains("\"model_type\"") && !text.contains("\"architectures\"")
+        })
+}
+
 /// Fails if `dst` has a `config.json` that is not one of a model, which
 /// [`copy_model_files`] would replace.
 fn check_config(dst: &Path) -> Result<(), String> {
-    let file = dst.join("config.json");
-    let of_a_model =
-        |text: &str| text.contains("\"model_type\"") || text.contains("\"architectures\"");
-    match std::fs::read(&file) {
-        Ok(text) if !of_a_model(&String::from_utf8_lossy(&text)) => Err(format!(
+    match other_config(dst) {
+        true => Err(format!(
             "{} is there already and is not the one of a model. The export writes its own, so \
              name a file in another folder with -o",
-            file.display()
+            dst.join("config.json").display()
         )),
-        _ => Ok(()),
+        false => Ok(()),
     }
 }
 
@@ -476,12 +490,13 @@ fn check_links(src: &Path) -> Result<(), String> {
 }
 
 /// Copies those of [`MODEL_META`] that `src` has to `dst`, unless the two
-/// are the same directory, and returns their names. A link in `dst` gives way
-/// to a file, so that the one it leads to stays as it is. The weights that frugl
-/// writes for a multimodal model are its text model's, so `dst` gets the
-/// `config.json` of that in place of a copy. Returns whether it did.
+/// are the same directory or the `config.json` is not one of a model, and
+/// returns their names. A link in `dst` gives way to a file, so that the one it
+/// leads to stays as it is. The weights that frugl writes for a multimodal
+/// model are its text model's, so `dst` gets the `config.json` of that in place
+/// of a copy. Returns whether it did.
 pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bool), String> {
-    if same_file(src, dst) {
+    if same_file(src, dst) || other_config(src) {
         return Ok((Vec::new(), false));
     }
     check_links(src)?;
