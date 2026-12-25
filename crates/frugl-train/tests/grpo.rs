@@ -109,6 +109,13 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
             .any(|l| l.grpo.as_ref().unwrap().tied.len() == n)
     };
     assert!((0..=2).all(tied), "{logs:?}");
+    // Of two groups that tie and one that does not, only that one trains.
+    for l in logs
+        .iter()
+        .filter(|l| l.grpo.as_ref().unwrap().tied.len() == 2)
+    {
+        assert!(lengths.iter().any(|s| l.tokens == 4 * s), "{l:?}");
+    }
     assert_eq!(x.env.params, y.env.params);
     assert_eq!(x.env.states, y.env.states);
 
