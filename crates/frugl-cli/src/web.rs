@@ -71,7 +71,9 @@ pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         (format!("{name}.js"), js.as_bytes()),
     ] {
         let p = out.join(file);
-        std::fs::write(&p, bytes).map_err(|e| crate::file_error(&p, &e))?;
+        (frugl_train::create(&p))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
+            .map_err(|e| crate::file_error(&p, &e))?;
         println!("{}: {} bytes", p.display(), bytes.len());
     }
     Ok(())
