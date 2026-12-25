@@ -340,9 +340,9 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
             "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
              and give frugl that file"
         ),
-        NotText::Utf16 => format!(
+        NotText::Utf16(name) => format!(
             "{data} is in UTF-16, which Excel calls Unicode Text. Save the file as CSV UTF-8, or \
-             run this:\n  iconv -f UTF-16 -t UTF-8 {} > {utf8}",
+             run this:\n  iconv -f {name} -t UTF-8 {} > {utf8}",
             file_arg(data)
         ),
         NotText::Line(line) => format!(
