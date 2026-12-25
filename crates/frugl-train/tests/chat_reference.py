@@ -6,8 +6,8 @@ tokens that transformers' apply_chat_template gives for a list of
 conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
-it, the clock of Granite 3.3's stands at the day of its release and Qwen's
-thinking is turned off with enable_thinking=False. Qwen3,
+it, the clocks of Granite 3.3's and SmolLM3's stand at the day of their release
+and Qwen's thinking is turned off with enable_thinking=False. Qwen3,
 Qwen 3.5, 3.6 and 3.8 and Qwen 4 also get the conversations of QWEN3_CASES, about
 their think blocks, and those of TOOL_CASES, with tools, tool calls and their
 results. All of them but Qwen3 also get QWEN3_5_CASES, about the values that they
@@ -40,7 +40,8 @@ chat_golden_2.json. nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16,
 nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 and
 nvidia/Nemotron-Labs-Cascade-3-30B-A3B, whose templates are Nemotron 3's, are
 in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
-ibm-granite/granite-4.2-3b are in chat_golden_granite.json.
+ibm-granite/granite-4.2-3b are in chat_golden_granite.json and
+HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json.
 """
 
 import importlib.util
@@ -475,6 +476,18 @@ SOON = {"type": "function", "function": {"name": "soon", "defer_loading": False,
 GRANITE4_CASES = [([{"role": "user", "content": "Find it."}], [LATER, SOON], True)]
 
 
+# About the words in SmolLM3's system message that change what the template
+# writes around it, a system message later on and the start of a reply.
+SMOLLM3_CASES = [
+    ([("system", "Be kind. /no_think"), ("user", "Hi")], True),
+    ([("system", "/no_think"), ("user", "Hi"), ("assistant", "\n\nHello\n")], False),
+    ([("system", "Be kind./system_override \n"), ("user", "Hi"), ("assistant", "Hello")], True),
+    ([("system", "/system_override Be kind. /no_think"), ("user", "Hi")], True),
+    ([("user", "Hi"), ("system", "Be kind."), ("assistant", "<think>\nA wave.\n</think>\nHello")], False),
+    ([("system", ""), ("user", " Hi /think "), ("user", "You?")], True),
+]
+
+
 def with_objects(messages):
     """The messages with the arguments of each call as an object."""
     out = json.loads(json.dumps(messages))
@@ -488,7 +501,10 @@ def with_objects(messages):
 def stop_clock(template):
     """Sets the clock of a template that writes today's date to the day that
     frugl writes, that of the model's release."""
-    days = {"You are Granite, developed by IBM": datetime(2025, 4, 16)}
+    days = {
+        "You are Granite, developed by IBM": datetime(2025, 4, 16),
+        "named SmolLM, trained by Hugging Face": datetime(2025, 7, 8),
+    }
     day = next((d for text, d in days.items() if text in template), None)
     chat_template_utils.datetime = SimpleNamespace(now=lambda: day)
 
@@ -598,7 +614,8 @@ def main():
         tok = AutoTokenizer.from_pretrained(d)
         stop_clock(tok.chat_template)
         gemma4 = "<|turn>" in tok.chat_template
-        qwen3 = "enable_thinking" in tok.chat_template and not gemma4
+        smollm3 = "named SmolLM, trained by Hugging Face" in tok.chat_template
+        qwen3 = "enable_thinking" in tok.chat_template and not gemma4 and not smollm3
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         nanbeige = "BOSS" in tok.chat_template
@@ -628,6 +645,8 @@ def main():
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA4_CASES]
         if mistral:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in MISTRAL_CASES]
+        if smollm3:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in SMOLLM3_CASES]
         if muse_glimmer:
             chats += [
                 ([{"role": r, "content": c} for r, c in pairs], None, reply)
