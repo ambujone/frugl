@@ -271,7 +271,7 @@ impl Time<'_> {
         t.add_short_steps(m, fit, steps)?;
         let work = frugl_train::RunWork {
             steps,
-            eval_first: train.checkpoint.is_some(),
+            from_file: train.checkpoint.is_some(),
             tokens,
             seed: 0,
         };

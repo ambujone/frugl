@@ -28,8 +28,9 @@ use std::io::Write;
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct RunWork {
     pub steps: u64,
-    /// Whether it evaluates before the first step.
-    pub eval_first: bool,
+    /// Whether the model starts from a file. Then the run evaluates before
+    /// the first step and its checkpoint leaves out the frozen params.
+    pub from_file: bool,
     /// The most tokens of the sample at its end.
     pub tokens: usize,
     pub seed: u64,
@@ -99,7 +100,7 @@ impl Trainer {
         let waits = device == Device::Cpu && run.tokens > 0 && s.kv.is_some();
         models.extend(s.text_models().into_iter().flatten());
         let evals = self.eval.as_ref().map_or(0, |e| {
-            (run.steps / e.every + run.eval_first as u64) * e.batches
+            (run.steps / e.every + run.from_file as u64) * e.batches
         });
         let used = |name| match name {
             FWD => evals > 0 || run.tokens > 0 && s.kv.is_none(),
@@ -140,7 +141,7 @@ impl Trainer {
             training: step * batches,
             evaluation: evals as f64 * time(FWD),
             sampling,
-            saving: clock.saving(self.saved())?,
+            saving: clock.saving(self.saved(run.from_file))?,
             starting: clock.starting(self.step.params.iter().map(|p| p.ty.elems() as u64).sum())?,
             compiling: scheduling
                 + clock.compiling(&models[..first])?
@@ -171,14 +172,14 @@ impl Trainer {
         batches.map(|b| (model(b), share)).collect()
     }
 
-    /// The values in a checkpoint. It leaves out the frozen params if they
-    /// are in the file that the model starts from.
-    fn saved(&self) -> u64 {
+    /// The values in a checkpoint. It leaves out the frozen params if the
+    /// model starts from a file, which has them.
+    fn saved(&self, from_file: bool) -> u64 {
         persistents(&self.step)
             .filter(|(x, ..)| match x {
                 Persistent::Param(p) => {
                     let name = &self.step.params[*p as usize].name;
-                    self.base.is_none() || !self.frozen.contains(name)
+                    !from_file || !self.frozen.contains(name)
                 }
                 Persistent::State(_) => true,
             })
@@ -831,7 +832,7 @@ mod tests {
     const TEXT: &str = include_str!("../../../../examples/tiny/rhymes.txt");
     const RUN: RunWork = RunWork {
         steps: 100,
-        eval_first: false,
+        from_file: false,
         tokens: 20,
         seed: 0,
     };
@@ -937,6 +938,16 @@ mod tests {
         let time = tiny(2).predict(&opts, Device::Cpu, &RUN).unwrap();
         assert!(time.step > 0.0 && time.saving > 0.0, "{time:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A LoRA saves what it trains, also in a plan without its data.
+    #[test]
+    fn a_lora_does_not_save_its_frozen_weights() {
+        let src = include_str!("../../../../examples/lora/lora.frugl");
+        let m = frugl_front::compile(src).unwrap();
+        let t = Trainer::for_plan(&m, crate::Weights::of(&m)).unwrap();
+        let (all, own) = (t.saved(false), t.saved(true));
+        assert!(all > 100_000_000 && own < all / 50, "{all} {own}");
     }
 
     /// Without room for the arena nothing is measured, and times that are
