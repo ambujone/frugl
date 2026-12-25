@@ -2611,6 +2611,8 @@ mod tests {
         kept.name(&odd, 1);
         kept.name(&odd, 2);
         assert_eq!(kept.named, odd);
+        kept.name(&["é".repeat(1 << 20)], 3);
+        assert_eq!(kept.named[2], "é".repeat(Kept::LONGEST_NAME));
         let many: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
         kept.name(&many, 3);
         assert_eq!(kept.named.len(), Kept::MOST_NAMED);
@@ -3736,6 +3738,11 @@ mod tests {
             assert!(accepted(&format!("POST {path}"), own).1, "{path}");
         }
         assert_eq!(Api::of("/v1/messagesx"), Api::OpenAi);
+        // Its clients add the `/v1` to the base URL themselves.
+        let (out, _) = accepted("POST /v1/v1/messages", own);
+        assert!(out.contains("Leave out the `/v1`"), "{out}");
+        let (out, _) = accepted("POST /v1/messages", "Host: evil.example\r\n");
+        assert!(!out.contains("/v1"), "{out}");
     }
 
     /// A reply keeps to the schema of `response_format` and to a
