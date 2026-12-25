@@ -33,11 +33,11 @@ use crate::sample::{interp_env, open_params};
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture, Pieces,
-    Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
+    AgentRun, Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture,
+    Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
     log_softmax, message_of, tools_of,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
@@ -75,6 +75,7 @@ impl Model<'_> {
                 Ok(_) => mark.map(|m| m.0),
                 Err(e) => Err(e),
             },
+            runs: false,
         }
     }
 }
@@ -87,6 +88,18 @@ struct Accepts<'a> {
     /// The text that stands for a picture in a message, or why there can be
     /// none.
     pictures: Result<&'a str, &'a str>,
+    /// Whether requests come from the runs of an agent that trains, each at
+    /// an address of its own, `/run/N/v1`.
+    runs: bool,
+}
+
+/// The runs of an agent that the model trains on, by their numbers, and how
+/// to draw its replies to them.
+pub struct Runs {
+    pub runs: HashMap<usize, (AgentRun, Rng)>,
+    pub temperature: f64,
+    /// The most tokens of a reply.
+    pub tokens: usize,
 }
 
 /// A model that runs several rows at once beside the model of one row, in
@@ -217,7 +230,7 @@ fn in_steps(left: &[usize], rows: usize, widths: Widths) -> bool {
 /// The model of one row beside those of the rows, and what copies the
 /// caches between them. It reads each prompt as it does for a request that
 /// runs alone, and takes the steps of a reply while no other is written.
-struct One<'a> {
+pub struct One<'a> {
     /// The tokens that its cache holds.
     context: &'a mut Context,
     logits: &'a mut Logits<'a>,
@@ -246,22 +259,22 @@ fn same_start(a: &[u32], b: &[u32]) -> usize {
 }
 
 /// What answers requests in rows.
-struct Running<'a, 'm> {
-    model: &'m Model<'m>,
+pub struct Running<'a, 'm> {
+    pub model: &'m Model<'m>,
     /// The tokens the model sees and those a reply draws from.
-    size: usize,
-    classes: usize,
-    widths: Widths,
+    pub size: usize,
+    pub classes: usize,
+    pub widths: Widths,
     /// The tokens that the cache of each row holds.
-    held: &'a mut Vec<Vec<u32>>,
-    one: Option<One<'a>>,
+    pub held: &'a mut Vec<Vec<u32>>,
+    pub one: Option<One<'a>>,
     /// The most tokens that each row has read since it last started at the
     /// first one, if the model's cache holds only the last positions of some
     /// layers ([`Kv::window`]) and so goes back only a few tokens.
-    tops: Option<&'a mut Vec<usize>>,
-    kept: &'a mut Kept,
+    pub tops: Option<&'a mut Vec<usize>>,
+    pub kept: &'a mut Kept,
     /// The number of the last request.
-    n: &'a mut usize,
+    pub n: &'a mut usize,
 }
 
 /// A request that runs in a row, with how it draws.
@@ -274,6 +287,8 @@ struct InRow<'m> {
     cached: usize,
     /// Whether a prefill read tokens of the prompt.
     prefill: bool,
+    /// The tokens drawn, with the one that ended the reply.
+    drawn: Vec<u32>,
 }
 
 impl<'m> Running<'_, 'm> {
@@ -281,7 +296,7 @@ impl<'m> Running<'_, 'm> {
     /// from `jobs` while any runs, in the rows that `run` runs, until none
     /// runs or the first that waits reads pictures, which one row reads
     /// alone.
-    fn answer(
+    pub fn answer(
         &mut self,
         run: &mut RowLogits,
         waiting: &mut VecDeque<Job>,
@@ -343,6 +358,7 @@ impl<'m> Running<'_, 'm> {
                     guide: p.guide,
                     cached,
                     prefill: false,
+                    drawn: Vec::new(),
                 };
                 let mut first = None;
                 if let Some(one) = &mut self.one {
@@ -509,6 +525,7 @@ impl<'m> Running<'_, 'm> {
                     None => None,
                 };
                 let k = c.draw.pick(kept.as_deref().unwrap_or(row), &mut c.rng) as u32;
+                c.drawn.push(k);
                 if self.model.stops.contains(&k) {
                     (Some(End::Stop), false)
                 } else {
@@ -539,6 +556,11 @@ impl<'m> Running<'_, 'm> {
         if c.guide.is_some() {
             self.kept.guide = c.guide;
         }
+        if let (Some(runs), Some(n)) = (&mut self.kept.runs, c.call.run)
+            && let Some((run, _)) = runs.runs.get_mut(&n)
+        {
+            run.call(&self.held[r][..c.call.prompt], &c.drawn);
+        }
         let new = c.call.prompt - c.cached;
         let how = format!("read {new} new {how} in row {}", r + 1);
         c.call.finish(end, c.cached, &how);
@@ -546,8 +568,10 @@ impl<'m> Running<'_, 'm> {
 }
 
 /// A chat request that waits for the model.
-struct Job {
+pub struct Job {
     request: ChatRequest,
+    /// The run of an agent that it belongs to.
+    run: Option<usize>,
     /// Takes the parts of the response.
     out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came.
@@ -709,11 +733,15 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     };
     let Ok(addr) = conn.local_addr() else { return };
     let old = request.old;
-    let api = Api::of(&request.path);
+    let (run, path) = match accepts.runs {
+        true => run_of(&request.path),
+        false => (None, &request.path[..]),
+    };
+    let api = Api::of(path);
     if let Err(e) = check_origin(&request, addr.port(), api) {
         return reply_error(&mut conn, &e, api);
     }
-    match (request.method.as_str(), request.path.as_str()) {
+    match (request.method.as_str(), path) {
         ("GET", path) if path == "/v1/models" || path.starts_with("/v1/models/") => {
             let model = format!(
                 r#"{{"id":{},"object":"model","created":{},"owned_by":"frugl"}}"#,
@@ -751,7 +779,12 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             let came = Instant::now();
             let (out, parts) = mpsc::sync_channel(BEHIND);
             let pings = api == Api::Anthropic && request.stream;
-            let _ = queue.send(Job { request, out, came });
+            let _ = queue.send(Job {
+                request,
+                run,
+                out,
+                came,
+            });
             write_parts(conn, parts, !old, pings);
         }
         (_, "/v1/models" | "/v1/chat/completions" | messages::PATH | messages::COUNT) => {
@@ -774,6 +807,36 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             reply_error(&mut conn, &e, api)
         }
     }
+}
+
+/// Takes the requests that the runs of an agent send to `listener` until the
+/// process ends. Each comes as a [`Job`] of its run.
+pub fn accept_runs(listener: TcpListener, model: &Model) -> Result<mpsc::Receiver<Job>, String> {
+    let (queue, jobs) = mpsc::channel();
+    let accepts = Accepts {
+        tools: model.accepts().tools,
+        pictures: Err("an agent that trains sends no pictures"),
+        runs: true,
+    };
+    let id: Arc<str> = model.id.as_str().into();
+    std::thread::spawn(move || {
+        accept_each(listener.incoming(), |conn| {
+            let (queue, id) = (queue.clone(), id.clone());
+            std::thread::Builder::new()
+                .spawn(move || accept(conn, &id, accepts, &queue))
+                .map(|_| ())
+        });
+    });
+    Ok(jobs)
+}
+
+/// The number `N` of the path `/run/N/v1/...` and the rest of it.
+fn run_of(path: &str) -> (Option<usize>, &str) {
+    let of = || {
+        let (n, _) = path.strip_prefix("/run/")?.split_once('/')?;
+        Some((n.parse().ok()?, &path["/run/".len() + n.len()..]))
+    };
+    of().map_or((None, path), |(n, rest)| (Some(n), rest))
 }
 
 /// Refuses a request that a web page may have sent to the server on `port`.
@@ -1418,12 +1481,12 @@ impl Logprobs {
 /// The content and the tool calls of the reply `text` of the `n`th
 /// request, which reads calls of the `tools` if it gives any. A reply whose tool
 /// calls `template` cannot read is all content, as a client can still
-/// show it.
+/// show it, and the output says so for request `n`.
 fn reply_of(
     template: &Template,
     text: &str,
     tools: &[String],
-    n: usize,
+    n: Option<usize>,
 ) -> (String, Vec<ToolCall>) {
     if tools.is_empty() {
         return (text.to_string(), Vec::new());
@@ -1431,14 +1494,18 @@ fn reply_of(
     match template.read_reply(text, tools) {
         Ok(m) => (m.content, m.tool_calls),
         Err(e) => {
-            eprintln!("request {n}: the reply's tool calls do not read, so it is all content: {e}");
+            if let Some(n) = n {
+                eprintln!(
+                    "request {n}: the reply's tool calls do not read, so it is all content: {e}"
+                );
+            }
             (text.to_string(), Vec::new())
         }
     }
 }
 
 /// What stays from one request to the next, besides the tokens.
-struct Kept {
+pub struct Kept {
     /// Gives the seeds of requests without one.
     rng: Rng,
     /// The pictures of the last request that had any, each with its file.
@@ -1450,6 +1517,8 @@ struct Kept {
     guide: Option<Guide>,
     /// The unread members of requests that the output has named.
     named: Vec<String>,
+    /// The runs of an agent, if the model trains on them.
+    pub runs: Option<Runs>,
 }
 
 impl Kept {
@@ -1465,6 +1534,14 @@ impl Kept {
             pieces: None,
             guide: None,
             named: Vec::new(),
+            runs: None,
+        }
+    }
+
+    pub fn of_runs(runs: Runs) -> Kept {
+        Kept {
+            runs: Some(runs),
+            ..Kept::new(0)
         }
     }
 
@@ -1597,17 +1674,24 @@ fn prepare<'m>(
 ) -> Option<Prepared<'m>> {
     let Job {
         request: mut r,
+        run,
         out,
         came,
     } = job;
     if left(&out) {
-        eprintln!("request {n}: the client left before its turn");
+        if run.is_none() {
+            eprintln!("request {n}: the client left before its turn");
+        }
         return None;
     }
-    kept.name(&r.unread, n);
+    if run.is_none() {
+        kept.name(&r.unread, n);
+    }
     let (api, started) = (r.api, Instant::now());
     let refuse = |e: ApiError| {
-        eprintln!("request {n}: refused: {}", e.message);
+        if run.is_none() {
+            eprintln!("request {n}: refused: {}", e.message);
+        }
         let mut response = Vec::new();
         reply_error(&mut response, &e, api);
         let _ = out.try_send(response);
@@ -1621,8 +1705,18 @@ fn prepare<'m>(
         },
         _ => Vec::new(),
     };
+    // The number of a run that ended belongs to no reply.
+    let mut trains = match &mut kept.runs {
+        Some(runs) => Some((
+            (runs.temperature, runs.tokens),
+            &mut runs.runs.get_mut(&run?)?.1,
+        )),
+        None => None,
+    };
     let mut guide = None;
-    if !r.tools.is_empty() || r.shape.schema.is_some() {
+    // A reply that trains is drawn from the probabilities that the loss
+    // sees, so nothing keeps it to a schema.
+    if trains.is_none() && (!r.tools.is_empty() || r.shape.schema.is_some()) {
         let pieces = kept
             .pieces
             .get_or_insert_with(|| Arc::new(Pieces::new(model.tk)));
@@ -1691,16 +1785,26 @@ fn prepare<'m>(
         return refuse(e);
     }
     let d = &model.draw;
+    let most = r.max_tokens.map_or(size, |n| n.min(size));
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
         top_k: r.top_k.unwrap_or(d.top_k),
         top_p: r.top_p.unwrap_or(d.top_p),
         min_p: r.min_p.unwrap_or(d.min_p),
         // No reply is longer than the context.
-        max: r.max_tokens.map_or(size, |n| n.min(size)),
+        max: most,
         logits: r.logprobs.is_some(),
     };
-    let rng = Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()));
+    let (draw, rng) = match &mut trains {
+        Some(((temperature, tokens), rng)) => (
+            Draw {
+                logits: draw.logits,
+                ..Draw::new(*temperature, most.min(*tokens))
+            },
+            Rng(rng.next_u64()),
+        ),
+        None => (draw, Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()))),
+    };
     // The tool calls after the content of a reply, and the newlines before
     // them, are not streamed as content.
     let gap = model.template.before_calls().unwrap_or_default();
@@ -1711,6 +1815,7 @@ fn prepare<'m>(
     let mut call = Call {
         model,
         n,
+        run,
         out,
         came,
         started,
@@ -1753,6 +1858,9 @@ struct Call<'m> {
     model: &'m Model<'m>,
     /// The request is the `n`th.
     n: usize,
+    /// The run of an agent that it belongs to, whose log is that of the
+    /// training.
+    run: Option<usize>,
     request: ChatRequest,
     /// Takes the parts of the response.
     out: mpsc::SyncSender<Vec<u8>>,
@@ -1911,7 +2019,8 @@ impl Call<'_> {
         text.push(&self.lead.finish());
         text.finish();
         let r = &self.request;
-        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, n);
+        let said = self.run.is_none().then_some(n);
+        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said);
         // The tokens of a stop string or of tool calls are not content.
         if text.hit.is_some() || !calls.is_empty() {
             self.logprobs.tokens.retain(|t| t.0 < content_text.len());
@@ -2018,8 +2127,12 @@ impl Call<'_> {
         self.log(finish, cached, read);
     }
 
-    /// Prints a line about the reply, which ended as `finish` says.
+    /// Prints a line about the reply, which ended as `finish` says, unless a
+    /// run of an agent asked for it.
     fn log(&self, finish: &str, cached: usize, read: &str) {
+        if self.run.is_some() {
+            return;
+        }
         let (n, written, prompt) = (self.n, self.written, self.prompt);
         let first = self.first.map_or("no token".into(), |t| {
             format!("first token after {:.3} s", t.as_secs_f64())
@@ -2486,6 +2599,7 @@ mod tests {
     use std::io::Read as _;
 
     const TEXT: Accepts = Accepts {
+        runs: false,
         tools: false,
         pictures: Err("no pictures here"),
     };
@@ -3012,6 +3126,7 @@ mod tests {
         };
         let came = Instant::now();
         let job = Job {
+            run: None,
             request,
             out: out_to(conn),
             came,
@@ -3117,6 +3232,7 @@ mod tests {
                         let (out, parts) = mpsc::sync_channel(BEHIND);
                         let job = Job {
                             request,
+                            run: None,
                             out,
                             came: Instant::now(),
                         };
@@ -4440,6 +4556,7 @@ mod tests {
             r#"{{"messages": [{{"role": "user", "content": "{say}"}}], "max_tokens": {max}}}"#
         );
         let job = Job {
+            run: None,
             request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
             out: out_to(conn),
             came: Instant::now(),
@@ -4704,6 +4821,7 @@ mod tests {
                 r#"{{"messages": [{{"role": "user", "content": "{say}"}}], "max_tokens": 90{more}}}"#
             );
             waiting.push_back(Job {
+                run: None,
                 request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
                 out: out_to(listener.accept().unwrap().0),
                 came: Instant::now(),
@@ -5119,6 +5237,7 @@ mod tests {
             let request = parse_chat(body.as_bytes(), model.accepts()).unwrap();
             let came = Instant::now();
             waiting.push_back(Job {
+                run: None,
                 request,
                 out: out_to(conn),
                 came,

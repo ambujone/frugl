@@ -490,10 +490,7 @@ pub fn fit_run(
         Some(_) => {
             let all = match t.one_row() {
                 true => Replies::from(1),
-                false => Replies {
-                    prompts: t.accumulate,
-                    each: t.shape[0],
-                },
+                false => t.rows_at_once(),
             };
             let found = crate::fit::rows(budget, all, |r| plan(Some(r), true))?;
             let (r, p) = found.unwrap_or_else(|one| (1.into(), one));
