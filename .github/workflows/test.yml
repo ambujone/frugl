@@ -256,7 +256,9 @@ jobs:
 
   test-windows:
     name: test (windows-latest, ${{ matrix.part }}, 6)
-    needs: build-windows
+    # Linux finds most errors, so a red pull request takes no runner here. The
+    # Windows build takes longer than the Linux tests, so a green one hardly waits.
+    needs: [build-windows, test]
     strategy: *parts
     runs-on: windows-latest
     env:
