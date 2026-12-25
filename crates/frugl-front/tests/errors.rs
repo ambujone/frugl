@@ -82,6 +82,11 @@ fn lexing() {
     fails("const X = 3x;", "3x", "invalid number `3x`");
     fails("const X = 3MiBs;", "3M", "invalid number `3MiBs`");
     fails(
+        "const X = 1e-3f;",
+        "1e-3f",
+        "invalid number `1e-3f`, write `1e-3`",
+    );
+    fails(
         "train t { model M from \"a.bin; }",
         "\"a",
         "unterminated string",
@@ -527,6 +532,11 @@ fn argument_binding() {
         &format!("{g}fn f(x: i32[2, 2]) -> f32[2, 2] {{ return g(x); }}"),
         "x); }",
         "argument `x` of `g` must be f32, got i32[2,2]",
+    );
+    fails(
+        &format!("{g}fn f(x: bool[2, 2]) -> f32[2, 2] {{ return g(x); }}"),
+        "x); }",
+        "argument `x` of `g` must be f32, got bool[2,2], write `as f32` after it",
     );
     fails(
         &format!("{g}fn f(x: f32[2, 2]) -> f32[2, 2] {{ return g(x, x); }}"),
