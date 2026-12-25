@@ -2896,6 +2896,19 @@ fn a_repaired_line_compiles() {
         ("linear(x, w, b) * 2.0", "(linear(x, w) + b) * 2.0"),
         ("x - x.mean(-1, keepdim=True)", "x - x.mean(-1, keep)"),
         ("x - max(x, -1, keep)", "x - max(x, axis = -1, keep)"),
+        ("f32(x)", "x as f32"),
+        ("2.0 * torch.square(x + x)", "2.0 * ((x + x) ** 2)"),
+        ("F.softplus(x)", "log(1.0 + exp(x))"),
+        (
+            "x + F.leaky_relu(x @ w)",
+            "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",
+        ),
+        ("F.elu(x)", "where(x > 0.0, x, exp(x) - 1.0)"),
+        (
+            "2.0 * F.mish(x)",
+            "2.0 * (x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x)))))",
+        ),
+        ("1.0 - nn.swish(x)", "1.0 - (x / (1.0 + exp(-x)))"),
     ] {
         let line = |v: &str| format!("let y = {v};");
         let src = |l: &str| {
@@ -2945,6 +2958,55 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "x + (x * x).detach()",
         "np.clip(x, 0, a_max = 1)",
         "torch.clamp(min = 0, input = x, max = 1)",
+        // An axis or a count in the place of a size or a tensor.
+        "torch.sort(x)",
+        "torch.sort(x, 1)",
+        "torch.argsort(x, -1)",
+        "F.glu(x)",
+        "F.glu(x, 1)",
+        "torch.linspace(0.0, 1.0)",
+        "torch.linspace(0.0, 1.0, 4)",
+        "torch.linspace(0.0, 1.0, steps = 4)",
+        "torch.outer(x, x)",
+        // PyTorch reduces every axis and divides by n - 1.
+        "torch.std(x)",
+        "x.std(-1)",
+        "x.var(dim = -1, keepdim = True)",
+        "jax.nn.logsumexp(x)",
+        "torch.logsumexp(x, 0)",
+        "torch.logsumexp(x, dim = 0)",
+        // Another slope or `alpha`.
+        "F.leaky_relu(x, 0.2)",
+        "F.leaky_relu(x, negative_slope = 0.2)",
+        "F.elu(x, 0.5)",
+        "F.elu(x, alpha = 0.5)",
+        "F.leaky_relu(dropout(x, 0.1))",
+        // PyTorch rounds a half to the even number.
+        "torch.round(x)",
+        "torch.round(x, 2)",
+        "torch.round(x, decimals = 2)",
+        "torch.ceil(x)",
+        // The pattern has names that no argument stands for.
+        "torch.lerp(x, x, 0.5)",
+        "F.one_hot(x, 4)",
+        "torch.gather(x, 1, x)",
+        "torch.index_select(x, 0, x)",
+        "F.mse_loss(x, x)",
+        "F.mse_loss(x, x, reduction = \"sum\")",
+        "F.l1_loss(x, x)",
+        "F.binary_cross_entropy(x, x)",
+        "F.binary_cross_entropy_with_logits(x, x)",
+        "F.nll_loss(x, x)",
+        "F.layer_norm(x, 4)",
+        "F.scaled_dot_product_attention(x, x, x)",
+        "torch.full_like(x, 2.0)",
+        // A layer gets its settings first.
+        "nn.Dropout(0.1)",
+        "nn.Dropout(0.1)(x)",
+        "nn.ReLU(True)",
+        "nn.ReLU()(x)",
+        "nn.GELU(\"tanh\")",
+        "nn.Linear(4, 4)(x)",
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");
