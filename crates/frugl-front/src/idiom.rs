@@ -146,6 +146,15 @@ fn clamped(args: &Args) -> Option<String> {
             None => expr(e),
         })
     };
+    // `a_max` of NumPy or an argument too many would be left out.
+    if args.len() > 3
+        || args[0].0.is_some_and(|n| n != "input")
+        || args[1..]
+            .iter()
+            .any(|a| a.0.is_some_and(|n| n != "min" && n != "max"))
+    {
+        return None;
+    }
     let x = expr(args[0].1);
     match (bound(1, "min"), bound(2, "max")) {
         (Some(lo), Some(hi)) => Some(format!("min(max({x}, {lo}), {hi})")),
