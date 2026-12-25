@@ -118,6 +118,12 @@ fn unchecked(e: impl ToString) -> Wrong {
     Wrong::Unchecked(e.to_string())
 }
 
+/// The error `e` of the interpreter on the small copy, such as an index that
+/// the program computes in a way that the copy does not keep in range.
+fn stopped(e: impl fmt::Display) -> Wrong {
+    unchecked(format!("its small copy stops in the interpreter: {e}"))
+}
+
 /// When the run is ready for its first step, which gives a check [`LIMIT`] from
 /// then on. A check of its own has no such run and all the time it needs.
 #[derive(Clone, Default)]
@@ -389,18 +395,48 @@ fn feeds(g: &Graph, opt: &Step, steps: u64, batches: u64) -> Vec<Feed> {
 }
 
 /// One more than the largest number that every use of the integer input
-/// `input` as an index allows.
+/// `input` as an index allows, also where the program adds a constant to it.
 fn bound(g: &Graph, input: u32) -> usize {
-    let mut from = vec![false; g.nodes.len()];
+    // What was added to the input on the way to each node that reads it.
+    let mut added: Vec<Option<f64>> = vec![None; g.nodes.len()];
+    let mut konst: Vec<Option<f64>> = vec![None; g.nodes.len()];
     let mut bound = 1 << 16;
     for (i, n) in g.nodes.iter().enumerate() {
-        let reads = n.args.iter().any(|a| from[a.index()]);
-        from[i] = n.op == Op::Input(input) || reads && n.ty.dtype == DType::I32;
-        let at = |k: usize| n.args.get(k).is_some_and(|a| from[a.index()]);
+        let arg = |k: usize, of: &[Option<f64>]| n.args.get(k).and_then(|a| of[a.index()]);
+        let most = (n.args.iter().filter_map(|a| added[a.index()]))
+            .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
+        added[i] = match n.op {
+            Op::Input(k) if k == input => Some(0.0),
+            Op::Binary(BinaryOp::Add) => match (arg(0, &added), arg(1, &added)) {
+                (Some(x), None) => Some(x + arg(1, &konst).unwrap_or(0.0)),
+                (None, Some(x)) => Some(x + arg(0, &konst).unwrap_or(0.0)),
+                _ => most,
+            },
+            Op::Binary(BinaryOp::Sub) if arg(0, &added).is_some() => {
+                Some(arg(0, &added).unwrap_or(0.0) - arg(1, &konst).unwrap_or(0.0))
+            }
+            Op::Binary(_)
+            | Op::Unary(_)
+            | Op::Cast
+            | Op::Reshape
+            | Op::Broadcast
+            | Op::Permute(_)
+            | Op::Slice { .. } => most,
+            _ => None,
+        };
+        konst[i] = match n.op {
+            Op::Const(v) => Some(v),
+            Op::Cast | Op::Reshape | Op::Broadcast => arg(0, &konst),
+            _ => None,
+        };
+        let at = arg(1, &added).map(|x| x.max(0.0).ceil() as usize);
+        let room = |size: usize| at.map_or(usize::MAX, |at| size.saturating_sub(at));
         match n.op {
-            Op::Gather { axis } if at(1) => bound = bound.min(g.ty(n.args[0]).shape[axis]),
-            Op::ScatterAdd { axis, .. } if at(1) => bound = bound.min(n.ty.shape[axis]),
-            Op::SoftmaxXent { classes } if at(1) => bound = bound.min(classes),
+            Op::Gather { axis } => bound = bound.min(room(g.ty(n.args[0]).shape[axis])),
+            Op::ScatterAdd { axis, .. } | Op::PutAlongAxis { axis } => {
+                bound = bound.min(room(n.ty.shape[axis]))
+            }
+            Op::SoftmaxXent { classes } => bound = bound.min(room(classes)),
             _ => {}
         }
     }
@@ -444,7 +480,7 @@ impl Small<'_> {
     /// Runs `g` once on `f` and gives its outputs.
     fn run<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<Vec<Tensor<F>>> {
         self.bind(g, env, f)?;
-        eval_graph(g, env).map_err(unchecked)
+        eval_graph(g, env).map_err(stopped)
     }
 
     fn env<F: Float>(&self, g: &Graph) -> Env<F> {
@@ -514,7 +550,7 @@ impl Small<'_> {
     /// logits that are all large, of which a softmax takes the largest away.
     fn size(&self, fwd: &Graph, env: &mut Env<f64>) -> Check<f64> {
         self.bind(fwd, env, &self.feeds[0])?;
-        let values = eval_nodes(fwd, env).map_err(unchecked)?;
+        let values = eval_nodes(fwd, env).map_err(stopped)?;
         let mut size = 1.0f64;
         let mut lost = |v: f64| size = size.max(if v.is_finite() { v } else { 0.0 });
         for (n, value) in fwd.nodes.iter().zip(&values) {
@@ -549,7 +585,7 @@ impl Small<'_> {
         let loss_at = |env: &mut Env<f64>| -> Check<f64> {
             self.bind(&fwd, env, &feed[0])?;
             let node = fwd.output("loss").ok_or_else(|| unchecked("no loss"))?;
-            Ok(eval_nodes(&fwd, env).map_err(unchecked)?[node.index()].data[0])
+            Ok(eval_nodes(&fwd, env).map_err(stopped)?[node.index()].data[0])
         };
         let alone = loss_at(&mut env.clone())?;
         if !alone.is_finite() {

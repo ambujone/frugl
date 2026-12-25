@@ -83,7 +83,7 @@ pub fn shrink(src: &str, work: u64, go_on: impl Fn() -> bool) -> Option<Module> 
         // A number may have to divide another one or be divided by it. A step
         // that is far too large takes larger strides.
         let far = if left > 64 { now / 8 } else { 0 };
-        for value in [far, now / 2, now / 3, now / 5, now * 3 / 4, now - 1] {
+        for value in [far, now / 2, now / 3, now / 5, now - now / 4, now - 1] {
             if value < LEAST.min(now) || value >= now {
                 continue;
             }
