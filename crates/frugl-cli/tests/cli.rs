@@ -36,17 +36,20 @@ fn closed_pipe_stops_without_a_panic() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
-        .args(["train", tiny, "--backend", "interp", "--steps", "20"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    drop(child.stdout.take());
-    let out = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(!stderr.contains("panicked"), "{stderr}");
-    assert_eq!(out.status.code(), None, "{:?}", out.status);
+    // On macOS a panic came first only in some runs.
+    for _ in 0..20 {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--backend", "interp", "--steps", "20"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(out.status.code(), None, "{:?}", out.status);
+    }
 }
 
 /// A run whose params turn NaN stops there, saves nothing and names the line
