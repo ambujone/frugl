@@ -2681,6 +2681,8 @@ fn the_place_and_the_advice_are_right() {
     compile("fn f(x: f32[2]) -> f32 { let F = tanh(x); return F.sum(); }").unwrap();
 }
 
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+
 /// The errors of `body` in a function start with one that says to write
 /// `write`, which compiles.
 fn says(body: &str, write: &str) {
@@ -2768,4 +2770,23 @@ fn hints_for_reserved_words_and_types() {
         "l)",
         "`l` needs a type, as in `l: f32[B, T, C]` for a tensor",
     );
+}
+
+#[test]
+fn hints_for_first_values() {
+    for (init, hint) in [
+        ("full(1.0)", "write `ones`"),
+        ("0", "write `zeros`"),
+        ("zeros_like(p)", "write `zeros`"),
+        ("randn(0.1)", "write `normal(0.1)`"),
+        (
+            "constant(0.5)",
+            "to start at 0.5 write `zeros` and add `0.5` where the param is read",
+        ),
+        ("uniform(1.0)", "as in `normal(0.02)`"),
+    ] {
+        let src = TINY.replacen("= ones;", &format!("= {init};"), 1);
+        let msg = &compile(&src).unwrap_err()[0].message;
+        assert!(msg.contains(hint), "{init}: {msg}");
+    }
 }
