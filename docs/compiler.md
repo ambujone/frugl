@@ -409,7 +409,10 @@ WGSL has no pointers, and each kernel reads from a small table where its
 buffers start. `text.rs` writes the loop kernels and `gemm.rs` the matrix
 products, where each invocation computes a 4x4 block of the result.
 `frugl_rt.wgsl` has `exp`, `log`, `pow`, `tanh`, `sin` and `cos`, as those of a
-browser may be many units off in the last place.
+browser may be many units off in the last place. The checks for NaN and
+infinity there read the bits, but WGSL lets a browser assume that neither
+occurs, so they are best effort. A scan runs on one invocation and softmax
+adds in plain f32.
 `crates/frugl-cli/src/web/open_gpu.js` runs the kernels.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV

@@ -636,8 +636,9 @@ The losses of both are close. Over 50 steps of `examples/shakespeare` they were 
 1.1e-6 of those of the C step with the portable GEMM, relative to them, in
 Chromium with the software driver SwiftShader. Two runs gave the same bits. The
 kernels use no extension of WebGPU. `decay_mul` and `decay_solve` run on one
-thread of the chip, so a program that uses them may train slower there. If a program needs something that they lack,
-`frugl build` names the line and what to write instead.
+thread of the chip, so a program that uses them may train slower there. If a
+program needs something that they lack, `frugl build` names the line and what to
+write instead.
 
 ## Will training fit?
 
