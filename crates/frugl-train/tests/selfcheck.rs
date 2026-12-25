@@ -99,17 +99,12 @@ fn examples_pass() {
     });
 }
 
-/// The optimizers that a random program trains with.
-fn optimizers() -> [Step; 2] {
-    const SGD: &str = "optimizer AdamW(lr: f32, wd: f32 = 0.0) {
-  step(p, g, t) {
-    p = p - lr * (g + wd * p);
-  }
-}";
-    let at = TINY.find("optimizer AdamW").unwrap();
-    let end = at + TINY[at..].find("\n}").unwrap() + 2;
-    let sgd = format!("{}{SGD}{}", &TINY[..at], &TINY[end..]);
-    [TINY, &sgd].map(|src| {
+/// The optimizers that a random program trains with: AdamW, SGD, the sign of
+/// the gradient and Lion.
+fn optimizers() -> [Step; 4] {
+    let others = [SGD, SIGN, LION].map(|(states, step)| with_optimizer(TINY, states, step));
+    let [sgd, sign, lion] = &others;
+    [TINY, sgd, sign, lion].map(|src| {
         let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
         m.step.unwrap()
     })
@@ -119,7 +114,7 @@ fn optimizers() -> [Step; 2] {
 /// frugl refuses to train with it.
 fn check(
     seed: u64,
-    optimizers: &[Step; 2],
+    optimizers: &[Step; 4],
     c: Option<&COptions>,
 ) -> Option<Result<Checked, Wrong>> {
     let p = program::generate(seed);
@@ -151,7 +146,7 @@ fn check(
         clip_grad_norm: rng.one_in(2).then_some(0.5),
         accumulate: 1 + rng.pick(4) as u64,
     };
-    let opt = &optimizers[rng.pick(2)];
+    let opt = &optimizers[rng.pick(4)];
     let weights = rng.of(&[Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4]);
     let allow = Allow {
         activations: rng.of(&[None, Some(DType::BF16)]),
@@ -253,6 +248,69 @@ fn a_loss_that_rounds_away_raises_no_alarm() {
         shares(" + where(arange(Vp) >= 30.0, -1e9, 0.0)").gradients,
         16
     );
+}
+
+/// `src` without its optimizer, with one called AdamW that has the states
+/// `states` and the step `step` in its place.
+fn with_optimizer(src: &str, states: &str, step: &str) -> String {
+    let at = src.find("optimizer AdamW").unwrap();
+    let end = at + src[at..].find("\n}").unwrap() + 2;
+    let new = format!(
+        "optimizer AdamW(lr: f32, wd: f32 = 0.0) {{\n  {states}\n  step(p, g, t) {{\n    {step}\n  }}\n}}"
+    );
+    format!("{}{new}{}", &src[..at], &src[end..])
+}
+
+/// The states and the step of plain SGD.
+const SGD: (&str, &str) = ("", "p = p - lr * (g + wd * p);");
+/// Those of an update that reads only the sign of the gradient.
+const SIGN: (&str, &str) = (
+    "",
+    "p = p - lr * (where(g > 0.0, 1.0, 0.0) - where(g < 0.0, 1.0, 0.0) + wd * p);",
+);
+/// Those of Lion.
+const LION: (&str, &str) = (
+    "state m = zeros;",
+    "let c = 0.9 * m + 0.1 * g;
+    m = 0.99 * m + 0.01 * g;
+    p = p - lr * (where(c > 0.0, 1.0, 0.0) - where(c < 0.0, 1.0, 0.0) + wd * p);",
+);
+
+/// The loss does not depend on the gain before a norm, so its gradient is
+/// only what rounding leaves of 0. An optimizer that reads the sign of that
+/// takes a whole step all the same.
+#[test]
+fn the_sign_of_a_tiny_gradient_raises_no_alarm() {
+    const RMS: &str = "fn rms[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep));
+}
+
+";
+    let gained = (TINY.replace("layernorm(x, m.ln1_w", "layernorm(rms(m.gain * x), m.ln1_w"))
+        .replace(
+            "  param ln1_w:",
+            "  param gain: f32[] = ones;\n  param ln1_w:",
+        )
+        .replace("fn gelu", &format!("{RMS}fn gelu"));
+    for accumulate in ["", "accumulate 3;"] {
+        for (states, step) in [SIGN, LION] {
+            let src = with_optimizer(&gained, states, step)
+                .replace("steps     200;", &format!("steps 200; {accumulate}"));
+            assert!(src.contains(&format!("steps 200; {accumulate}")));
+            let done = check_alone(&src).unwrap_or_else(|e| panic!("{accumulate} {step}: {e}"));
+            assert_eq!(done.gradients, 17);
+        }
+    }
+}
+
+/// The check of `src` with a plan that has no budget.
+fn check_alone(src: &str) -> Result<Checked, Wrong> {
+    let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let options = frugl_train::step_options(m.train.as_ref().unwrap());
+    let opt = m.step.as_ref().unwrap();
+    let step = build_step(&m.graph, "loss", opt, &options, Weights::F32).unwrap();
+    let like = fit(&step, None, Allow::default()).unwrap();
+    check_program(src, Weights::F32, &like, None)
 }
 
 /// The check of tiny with the plan that `plan` makes.
