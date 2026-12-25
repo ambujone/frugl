@@ -1,5 +1,5 @@
-//! Matrix products with the `cblas_sgemm` of a library, cut into the same
-//! parts as those of the C backend.
+//! Matrix products with the `cblas_sgemm` of a library, cut into parts
+//! as in the C backend.
 
 use crate::gemm::Product;
 use frugl_ir::DType;
@@ -43,6 +43,12 @@ const MIN_ROWS: usize = 16;
 const FLOATS: usize = 1 << 16;
 const FLOATS_THREADED: usize = 1 << 20;
 
+/// The library reads all of A for each block. Where the rows of op(B) are as
+/// long as a vocabulary, `FLOATS` hold one column. Such a product gets blocks
+/// of up to this many columns in at most `COLUMNS_FLOATS` values.
+const COLUMNS: usize = 64;
+const COLUMNS_FLOATS: usize = 1 << 22;
+
 /// A product of a B that is not f32 with up to this many rows of A does not
 /// pay for a widened B.
 const FEW_ROWS: usize = 8;
@@ -59,11 +65,13 @@ impl Blas {
 
     /// The columns of a block of a B that is widened.
     fn columns(&self, p: &Product) -> usize {
-        let floats = match self.threaded {
-            true => FLOATS_THREADED,
-            false => FLOATS,
+        let k = p.k.max(1);
+        let columns = match self.threaded {
+            true => FLOATS_THREADED / k,
+            false if FLOATS / k < COLUMNS => (COLUMNS_FLOATS / k).min(COLUMNS),
+            false => FLOATS / k,
         };
-        (floats / p.k.max(1)).max(1)
+        columns.max(1)
     }
 
     /// The parts of `p` for `threads` threads: blocks of rows of C, or of its
@@ -255,5 +263,36 @@ mod tests {
             }
             assert_eq!(got, want, "case {case}");
         }
+    }
+
+    /// The gradient of a tied head has rows as long as the vocabulary, which
+    /// would leave blocks of one column.
+    #[test]
+    fn long_rows_get_blocks_of_64_columns() {
+        let head = Product {
+            ta: true,
+            tb: true,
+            m: 512,
+            n: 576,
+            k: 49152,
+            alpha: 1.0,
+            beta: 0.0,
+            a: std::ptr::null(),
+            lda: 512,
+            b: Mem {
+                dtype: DType::BF16,
+                data: std::ptr::null_mut(),
+                scales: std::ptr::null(),
+            },
+            b_at: 0,
+            ldb: 49152,
+            c: std::ptr::null_mut(),
+            ldc: 576,
+        };
+        let blas = Blas {
+            sgemm: plain,
+            threaded: false,
+        };
+        assert_eq!(blas.parts(&head, 4), 9);
     }
 }
