@@ -1164,6 +1164,9 @@ fn budget_takes_bytes_without_a_unit() {
 /// the kernels and the next one finds their times in the cache.
 #[test]
 fn plan_says_how_long_the_run_takes() {
+    if !have_cc() {
+        return;
+    }
     let dir = frugl_codegen_c::new_temp_dir("plan-time").unwrap();
     let cache = dir.join("frugl");
     let plan = |file: &str, more: &[&str]| {
@@ -1172,7 +1175,10 @@ fn plan_says_how_long_the_run_takes() {
             .env("XDG_CACHE_HOME", &dir)
             .output()
             .unwrap();
-        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        // A slow computer searches for more than 2 seconds and says so.
+        let notes = String::from_utf8_lossy(&out.stderr);
+        let quiet = notes.lines().all(|l| l.starts_with("searching for a plan"));
+        assert!(out.status.success() && quiet, "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
     let tiny = concat!(
@@ -1183,6 +1189,11 @@ fn plan_says_how_long_the_run_takes() {
         let has = format!(" and {bytes} on this computer: 200 steps of ");
         assert!(text.lines().last().unwrap().contains(&has), "{text}");
     };
+    // A script asks for no time, and then nothing is timed or kept.
+    let plain = plan(tiny, &["--no-time"]);
+    assert!(!plain.contains("on this computer"), "{plain}");
+    assert!(!cache.exists());
+
     time(&plan(tiny, &[]), "1.22 MiB");
     let times = || std::fs::read_to_string(cache.join("kernel-times")).unwrap();
     let measured = times();
@@ -1268,7 +1279,8 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
-    let out = frugl(&["plan", tiny, "--backend", "cuda"]);
+    // With a GPU the time would come last.
+    let out = frugl(&["plan", tiny, "--backend", "cuda", "--no-time"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let line = stdout.lines().find(|l| l.starts_with("total planned"));
@@ -1370,7 +1382,8 @@ fn plan_with_f16_matmuls_counts_their_copies() {
         "/../../examples/gpt2-124m/gpt2.frugl"
     );
     let plan = |args: &[&str]| {
-        let out = frugl(&[&["plan", gpt2, "--backend", "cuda"], args].concat());
+        let plan = ["plan", gpt2, "--backend", "cuda", "--no-time"];
+        let out = frugl(&[&plan[..], args].concat());
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };

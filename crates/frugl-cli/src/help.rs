@@ -55,15 +55,18 @@ usage:
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
                 [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
-                [--matmul f32|f16] [--devices N]
+                [--matmul f32|f16] [--devices N] [--no-time]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
                                the program's budget, or SIZE, by
                                recomputing values in the backward pass.
-                               The last line says how long frugl train will
-                               take on this computer. The first plan of a
-                               program times its kernels for a few seconds.
+                               For a program that trains on the CPU or the
+                               NVIDIA GPU of this computer it then says how
+                               long frugl train will take, but not with
+                               GRPO. The first plan of a program times its
+                               kernels for a few seconds and --no-time
+                               leaves that out, such as in a script.
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and

@@ -17,13 +17,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let frugl = path.ends_with(".frugl");
     let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
-    let (mut device, mut matmul, mut devices) = (None, None, None);
+    let (mut device, mut matmul, mut devices, mut timed) = (None, None, None, true);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--sample" => sample = true,
+            "--no-time" => timed = false,
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--rows" => rows = Some(count(a, rest.next())?),
             "--devices" => devices = Some(count(a, rest.next())?),
@@ -167,6 +168,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     // The time is that of this computer, so it needs the GPU of a CUDA plan.
     let here = match device {
+        _ if !timed => false,
         Device::Metal => false,
         Device::Cuda => frugl_train::check_cuda().is_ok(),
         _ => true,

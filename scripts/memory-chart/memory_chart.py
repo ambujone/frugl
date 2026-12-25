@@ -37,7 +37,7 @@ FRUGL_MEASURED = (3.1, 3.13)  # (--budget, max RSS)
 def rerun(frugl):
     with open(PLANS, "w") as out:
         for b in ["none"] + ["%gGiB" % b for b in BUDGETS]:
-            cmd = [frugl, "plan", PROGRAM, "--budget", b]
+            cmd = [frugl, "plan", PROGRAM, "--no-time", "--budget", b]
             print("frugl plan --budget", b, file=sys.stderr)
             r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             out.write("$ frugl plan %s --budget %s\n" % (PROGRAM, b))

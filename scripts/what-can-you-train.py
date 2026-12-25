@@ -87,7 +87,7 @@ class Planner:
         if self.backend == "c" and not short:
             return frugl("fit", self.folder / "config.json", "--task", "lora", "--weights", weights, "--budget", f"{budget}GiB")
         program = self.folder / ("short.frugl" if short else "long.frugl")
-        return frugl("plan", program, "--backend", self.backend, "--weights", weights, "--budget", f"{budget}GiB")
+        return frugl("plan", program, "--no-time", "--backend", self.backend, "--weights", weights, "--budget", f"{budget}GiB")
 
     def planned(self, text):
         return size("planned", text) if self.backend == "c" else size("on a CUDA GPU", text)
@@ -142,7 +142,7 @@ def model(name, id, ran, found, tmp, known):
 
 def tiny(name):
     file = ROOT / f"examples/{name}/{name}.frugl"
-    plan = {b: frugl("plan", file, "--backend", b)[1] for b in ("c", "cuda")}
+    plan = {b: frugl("plan", file, "--no-time", "--backend", b)[1] for b in ("c", "cuda")}
     return {
         "name": name,
         "values": int(re.search(r"\((\d+) values\)", frugl("check", file)[1])[1]),
