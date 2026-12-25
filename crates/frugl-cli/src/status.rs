@@ -237,8 +237,11 @@ impl Run {
         let json = self.status.json();
         let in_place = || {
             let mut file = File::options().write(true).open(&path)?;
-            std::io::Write::write_all(&mut file, json.as_bytes())?;
-            file.set_len(json.len() as u64)
+            // Spaces cover the end of a longer one. A kill before the file is
+            // cut would leave it there and nothing could read the status.
+            let mut bytes = json.clone().into_bytes();
+            bytes.resize(bytes.len().max(file.metadata()?.len() as usize), b' ');
+            std::io::Write::write_all(&mut file, &bytes)
         };
         if std::fs::write(&part, &json)
             .and_then(|()| std::fs::rename(&part, &path))
