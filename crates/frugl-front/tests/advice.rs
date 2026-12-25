@@ -672,6 +672,25 @@ fn functions_of_pytorch_say_code_that_compiles() {
         ("square", "x ** 2"),
         ("logsumexp", "log(sum(exp(x), -1))"),
         ("Dropout", "dropout(x, 0.1)"),
+        ("ceil", "-floor(-n)"),
+        (
+            "ceil",
+            "(x as i32 as f32) + where(x > (x as i32 as f32), 1.0, 0.0)",
+        ),
+        ("round", "floor(n + 0.5)"),
+        ("round", "where(x < 0.0, x - 0.5, x + 0.5) as i32 as f32"),
+        ("glu", "a / (1.0 + exp(-b))"),
+        ("linspace", "a + (b - a) * arange(n) / (n - 1.0)"),
+        ("outer", "reshape(a, n, 1) * b"),
+        (
+            "binary_cross_entropy",
+            "-mean(y * log(p) + (1.0 - y) * log(1.0 - p))",
+        ),
+        (
+            "scaled_dot_product_attention",
+            "softmax(q @ k.T / sqrt(D), -1) @ v",
+        ),
+        ("MultiheadAttention", "attention(query, key, value, heads)"),
     ] {
         let errs = compile(&f(&format!("{name}(x)"))).unwrap_err();
         let msg = &errs[0].message;
@@ -680,15 +699,72 @@ fn functions_of_pytorch_say_code_that_compiles() {
             "{msg}"
         );
         assert!(msg.contains(&format!("`{code}`")), "{msg}");
-        if let Err(e) = compile(&f(code)) {
-            panic!("{name}: {code}: {e:?}");
-        }
     }
     says(
         &f("f32(x)"),
         (3, 11),
         "`f32` is a type, write `x as f32` to convert",
     );
+}
+
+/// The functions of PyTorch that get advice of their own.
+const TORCH: &str = "relu sigmoid silu transpose t swapaxes matmul bmm mm dot einsum view flatten \
+    squeeze unsqueeze expand repeat expand_as split chunk size len numel clone copy pow clamp clip \
+    embedding tril triu masked_fill to float type long int zeros_like ones_like log_softmax cat \
+    concatenate stack roll maximum tan sinh cosh log2 log10 log1p exp2 expm1 sign std var argmax \
+    sort argsort rand randn randint rand_like randn_like uniform lerp leaky_relu elu softplus mish \
+    swish glu erf layer_norm rms_norm LayerNorm RMSNorm scaled_dot_product_attention \
+    MultiheadAttention one_hot gather index_select take mse_loss MSELoss l1_loss L1Loss nll_loss \
+    NLLLoss CrossEntropyLoss binary_cross_entropy_with_logits BCEWithLogitsLoss \
+    binary_cross_entropy BCELoss max_pool2d avg_pool2d adaptive_avg_pool2d conv1d detach \
+    stop_gradient no_grad full full_like linspace range outer square ceil round logsumexp cuda cpu \
+    contiguous item requires_grad_ numpy tolist checkpoint f32 bf16 f16 i32 Linear Embedding \
+    Parameter Dropout GELU ReLU Sequential ModuleList minimum";
+
+#[test]
+fn every_code_that_is_shown_for_a_function_compiles() {
+    let mut compiled = 0;
+    for name in TORCH.split_whitespace() {
+        let src = format!("fn f(x: f32[4]) -> f32[4] {{\n  return {name}(x);\n}}\n");
+        let msg = compile(&src).unwrap_err()[0].message.clone();
+        let own = !msg.contains("did you mean") && !msg.contains(&format!("`fn {name}("));
+        assert!(own, "{msg}");
+        // The message names the function first.
+        for code in msg.split('`').skip(3).step_by(2) {
+            // An option, a form with gaps or the name of a function or clause.
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            if code.starts_with("--") || code.contains("...") || code.chars().all(word) {
+                continue;
+            }
+            let (param, code) = match code.strip_prefix("param ") {
+                Some(_) => (code.replace("w:", "own:").replace("wte:", "own:"), "x"),
+                None => (String::new(), code),
+            };
+            // Names that stand for other things in other advice.
+            let own = match name {
+                "outer" => "let a = reshape(x[0:1], 4);\n  let b = a;",
+                "cat" | "concatenate" => "let n = 1;",
+                "roll" => "let n = 1;\n  let k = 1;",
+                _ => "",
+            };
+            let src = format!(
+                "const D = 4;\nconst I = 4;\nconst O = 4;\nconst V = 9;\nmodel M {{\n  \
+                 param w: f32[4, 4] = zeros;\n  param wte: f32[9, 4] = zeros;\n  {param}\n}}\n\
+                 fn f(m: M, x: f32[4, 4], idx: i32[4]) -> f32[] {{\n  \
+                 let y = x;\n  let a = x;\n  let b = x;\n  let w = x;\n  let p = x;\n  \
+                 let q = x;\n  let k = x;\n  let v = x;\n  let logits = x;\n  let scale = reshape(x[0:1], 4);\n  \
+                 let scores = x;\n  let targets = idx;\n  let table = m.wte;\n  \
+                 let query = reshape(x, 2, 2, 4);\n  let key = query;\n  let value = query;\n  \
+                 let heads = 2;\n  let n = 4;\n  let lo = 0.0;\n  let hi = 1.0;\n  {own}\n  \
+                 let o = {code};\n  return mean(x[0:1, 0:1] + (o as f32));\n}}\n"
+            );
+            if let Err(e) = compile(&src) {
+                panic!("{name}: {}", render_all(&e, "t.frugl", &src));
+            }
+            compiled += 1;
+        }
+    }
+    assert!(compiled > 90, "{compiled}");
 }
 
 #[test]
