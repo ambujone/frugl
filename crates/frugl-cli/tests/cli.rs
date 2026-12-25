@@ -190,6 +190,11 @@ fn a_wrong_compiler_stops_the_run() {
     let (ran, stdout, stderr) = run(&["--no-check"]);
     assert!(ran && stdout.contains("step  loss"), "{stdout}{stderr}");
     assert!(!stdout.contains("checked on a small copy"), "{stdout}");
+    // A detached run gives the error before it says that it trains.
+    let save = dir.join("tiny.ck");
+    let (ran, stdout, stderr) = run(&["--detach", "--save", save.to_str().unwrap()]);
+    assert!(!ran && !stdout.contains("training runs"), "{stdout}{stderr}");
+    assert!(stderr.contains("frugl compiled this program wrong"), "{stderr}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

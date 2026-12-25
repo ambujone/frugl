@@ -135,7 +135,8 @@ pub fn start(save: &Path) -> Result<(), String> {
     println!("training runs in process {pid} and goes on when this shell ends");
     if !checked {
         println!(
-            "it is still checking the files and the memory, so an error or a note can come later"
+            "it is still checking the files, the memory and its compiled step, so an error or a \
+             note can come later"
         );
     }
     // Nobody may look into the file for what the run noted before it began.

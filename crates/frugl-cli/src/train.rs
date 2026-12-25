@@ -595,7 +595,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         if let Some(note) = &past {
             say!("{note}");
         }
-        status::checked(done, done + steps);
+        // So `--detach` says that the run trains once the check is done.
+        let check = || {
+            check()?;
+            status::checked(done, done + steps);
+            Ok(())
+        };
         // A run whose loss breaks runs again from where it started.
         let start = || -> Result<Start, String> {
             let from = file.as_ref().map(|f| t.open_from(f));
