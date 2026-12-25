@@ -128,7 +128,8 @@ pub fn choice_scores(
 ) -> Result<Vec<Option<f64>>, String> {
     // The first token of the question in the window that the model last
     // read in full, the logits after it and whether the model saved its
-    // state after it, as only a recurrent model does.
+    // state after it, as a recurrent model or one with sliding
+    // windows does.
     let mut read: Option<(usize, Vec<f64>, bool)> = None;
     let mut out = Vec::with_capacity(choices.len());
     for c in choices {

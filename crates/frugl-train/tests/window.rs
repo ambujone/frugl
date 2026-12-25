@@ -250,10 +250,10 @@ fn c_gives_the_bits_of_the_interpreter() {
     }
 }
 
-/// The plan names the copy of the windows, which has the bytes of their
-/// states, and a model without a window has none.
+/// The plan names the two copies of the windows, which have the bytes of
+/// their states, and a model without a window has none.
 #[test]
-fn the_plan_names_the_copy_of_the_windows() {
+fn the_plan_names_the_copies_of_the_windows() {
     for config in [GEMMA3, GEMMA4, GLIMMER] {
         let m = frugl_front::compile(&source(config)).ok().unwrap();
         let plan = |chunk| {
@@ -262,7 +262,7 @@ fn the_plan_names_the_copy_of_the_windows() {
         let (t, _) = trainer(&source(config));
         let step = &t.kv.as_ref().unwrap().step;
         let windows = (step.states.iter()).filter(|s| s.name.starts_with("window"));
-        let bytes: usize = windows.map(|s| 4 * s.ty.elems()).sum();
+        let bytes: usize = windows.map(|s| 2 * 4 * s.ty.elems()).sum();
         let p = plan(CHUNK);
         assert!(bytes > 0 && p.window_bytes() == bytes as u64);
         let text = p.text(None).unwrap();
@@ -357,12 +357,12 @@ fn queued_steps_leave_the_window_whole() {
     }
 }
 
-/// The logits that `m` gives for a reply of 5 tokens after the tokens of
+/// The logits that `m` gives for a reply of `n` tokens after the tokens of
 /// `ctx`, as bits.
-fn reply(ctx: &mut Context, m: &mut frugl_train::Logits) -> Result<Vec<u64>, String> {
+fn reply(ctx: &mut Context, m: &mut frugl_train::Logits, n: usize) -> Result<Vec<u64>, String> {
     let draw = Draw {
         logits: true,
-        ..Draw::new(0.0, 5)
+        ..Draw::new(0.0, n)
     };
     let mut bits = Vec::new();
     ctx.generate(m, true, &draw, &[], &mut Rng(0), &mut |_, row| {
@@ -415,7 +415,7 @@ fn conversations_take_turns_around_the_cache() {
                     // Only a copy holds that much of another conversation.
                     back += usize::from(turn > 0 && k != last && held > 100);
                     last = k;
-                    let bits = reply(&mut ctx, m)?;
+                    let bits = reply(&mut ctx, m, 5)?;
                     turns.push((talk.clone(), bits));
                     *talk = ctx.tokens().to_vec();
                 }
@@ -423,7 +423,65 @@ fn conversations_take_turns_around_the_cache() {
                 for (i, (prompt, bits)) in turns.iter().enumerate() {
                     let mut alone = t.context(Device::Cpu);
                     alone.append(prompt);
-                    assert!(*bits == reply(&mut alone, m)?, "turn {i}, room for {room}");
+                    assert!(
+                        *bits == reply(&mut alone, m, 5)?,
+                        "turn {i}, room for {room}"
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// A chat template may leave the end of a prompt out of the next one, such as
+/// the empty think block of Gemma 4 12B. Then a chat goes back to before its
+/// last reply at every turn. It reads only what is new also if the reply was
+/// long, alone and in turns with another chat, and gets the bits of a model
+/// that read only its prompt.
+#[test]
+fn a_long_reply_is_left_out_without_reading_the_chat_again() {
+    if !tools::have_cc() {
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let block = [62, 63];
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (t, params) = trainer(&source(config));
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+            for chats in [1, 2] {
+                let mut ctx = t.context(Device::Cpu).with_room(1 << 30);
+                let mut talks: Vec<_> = (0..chats).map(|k| text(90 + 10 * k, k + 1)).collect();
+                let mut asked = vec![0; chats];
+                let mut turns = Vec::new();
+                // The last turn follows a long reply.
+                for (turn, n) in [5, 5, 70, 5].into_iter().enumerate() {
+                    for (talk, asked) in talks.iter_mut().zip(&mut asked) {
+                        let prompt = [&talk[..], &block].concat();
+                        let held = ctx.turn(m, &prompt, block.len(), Vec::new())?;
+                        // A short turn may not be worth a copy of its own.
+                        assert!(held <= *asked && held + 64 > *asked, "{held} of {asked}");
+                        let bits = reply(&mut ctx, m, n)?;
+                        turns.push((prompt.clone(), n, bits));
+                        *asked = talk.len();
+                        talk.extend(&ctx.tokens()[prompt.len()..]);
+                        talk.extend(text(20, turn + 9));
+                    }
+                }
+                for (i, (prompt, n, bits)) in turns.iter().enumerate() {
+                    let mut alone = t.context(Device::Cpu);
+                    alone.append(prompt);
+                    assert!(
+                        *bits == reply(&mut alone, m, *n)?,
+                        "turn {i} of {chats} chats"
+                    );
                 }
             }
             Ok(())

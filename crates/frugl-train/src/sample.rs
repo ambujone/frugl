@@ -710,8 +710,17 @@ impl SamplePlan {
         (0..self.models.len()).map(total).max().unwrap_or(0)
     }
 
-    /// The bytes of the states that hold only the last positions, which one
-    /// copy takes on top of [`SamplePlan::total_bytes`] once a chat is cut
+    /// The copies that a chat keeps of the states that hold only the last
+    /// positions.
+    fn window_copies(&self) -> usize {
+        let (_, p, _) = &self.models[0];
+        let recurrent =
+            (p.persistent.iter()).any(|&b| p.buffer(b).name.starts_with(crate::kv::RECURRENT));
+        crate::generate::most_saves(recurrent)
+    }
+
+    /// The bytes of the states that hold only the last positions, which
+    /// their copies take on top of [`SamplePlan::total_bytes`] once a chat is cut
     /// back further than they reach (see [`crate::Context::window`]). It is
     /// in the computer's memory, also if the arena is on a GPU.
     pub fn window_bytes(&self) -> u64 {
@@ -719,7 +728,8 @@ impl SamplePlan {
         (p.persistent.iter().map(|&b| p.buffer(b)))
             .filter(|b| b.kind != BufKind::Param && b.name.starts_with(crate::kv::WINDOW))
             .map(|b| b.bytes())
-            .sum()
+            .sum::<u64>()
+            * self.window_copies() as u64
     }
 
     /// The report that `frugl plan --sample` prints: what the model
@@ -840,7 +850,10 @@ impl SamplePlan {
         s += &line("total planned", self.total_bytes(), "");
         match self.window_bytes() {
             0 => s,
-            n => s + &line("on top, for one copy", n, "  once a chat goes back far"),
+            n => {
+                let what = format!("on top, {} copies", self.window_copies());
+                s + &line(&what, n, "  once a chat goes back far")
+            }
         }
     }
 }
