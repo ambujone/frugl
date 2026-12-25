@@ -310,10 +310,12 @@ typedef struct {
      * their tables of offsets. */
     const size_t *synced[8];
     int n_synced;
+    /* The model that ran last, known by its table of offsets. */
+    const size_t *last;
     /* Whether a step has to make its f16 copies of params again: since the
-     * last one a tensor was uploaded, a step failed or a step stored a param
-     * that is too large for its copy, which the second int of the arena
-     * says. */
+     * last one a tensor was uploaded, another model ran, a step failed or a
+     * step stored a param that is too large for its copy, which the second
+     * int of the arena says. */
     int changed;
     /* Memory outside the arena that GEMMs widen a bf16, f16, q8 or q4 B
      * into and store A in f16 in, of wide_floats f32 values. */
@@ -1415,6 +1417,12 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
             frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
     }
     m->written.len = 0;
+    /* Another model may write params without the copies that this one has,
+     * and has its own values in their place. */
+    if (m->last != offset) {
+        m->last = offset;
+        m->changed = 1;
+    }
     for (i = 0; i < m->n_synced && m->synced[i] != offset; i++)
         ;
     if (i == m->n_synced) {
