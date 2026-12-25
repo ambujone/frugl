@@ -2254,22 +2254,23 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's, those of Granite 3.3 and Granite 4.2, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, LFM3's, those of Granite 3.3 and Granite 4.2, SmolLM3's, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
 and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
 15 for Mistral-7B-Instruct-v0.3, on 14 for Muse-Glimmer-1.5-30B, on 34 for
-each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for granite-3.3-2b-instruct and on 35 for
-granite-4.2-3b. With a SentencePiece tokenizer, they were
+each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for granite-3.3-2b-instruct, on 35 for
+granite-4.2-3b and on 16 for SmolLM3-3B. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
 transformers. frugl writes the date the template falls back to, 26 Jul 2024,
 so the tokens do not change from day to day. The check gave transformers
 that date. A system message of Granite 3.3 that frugl writes holds the day of
-the model's release, April 16, 2025, for the same reason.
+the model's release, April 16, 2025, for the same reason, and that of SmolLM3
+holds 08 July 2025.
 
 Qwen3 can think before it answers. frugl turns thinking off, as
 `enable_thinking=False` does in transformers: the start of a reply ends
@@ -3900,8 +3901,9 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
 [Nanbeige 4.3](#nanbeige-43), `Lfm3ForCausalLM`, described in
-[LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20) and
-`GraniteForCausalLM`, described in [Granite](#granite). The
+[LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20),
+`GraniteForCausalLM`, described in [Granite](#granite) and
+`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
@@ -5526,6 +5528,29 @@ a time, the logits were within 8.3e-5 for granite-3.3-2b-instruct and
 1.4e-4 for granite-4.2-3b. Both gave the 120 greedy tokens of
 transformers for three chats.
 
+## SmolLM3
+
+[SmolLM3-3B](https://huggingface.co/HuggingFaceTB/SmolLM3-3B) is a Llama of
+3,075,098,624 params in which every fourth layer has attention without RoPE.
+
+```
+frugl chat HuggingFaceTB/SmolLM3-3B
+frugl serve HuggingFaceTB/SmolLM3-3B
+frugl new HuggingFaceTB/SmolLM3-3B --chat --lora 16 --weights q4 --batch 4 --context 512 -o smollm3.frugl
+frugl plan smollm3.frugl --backend cuda --budget 5GiB
+```
+
+The chat template is written with thinking off, as `/no_think` does. Its system
+message holds the day of the model's release and then yours. With
+`/system_override` in your system message the template writes yours alone.
+
+`crates/frugl-train/tests/families.rs` checks a small model of this design with
+random weights against transformers: logits within 8.0e-6, the same greedy
+tokens and gradients within 6.2e-7 of their norm, also for LoRA. With its own
+weights in bf16, on a text of 151 tokens that went through the KV cache one at
+a time, the logits were within 5.9e-4 and it gave the 120 greedy tokens
+of transformers for three chats.
+
 ## Muse Glimmer 1.5
 
 [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)
@@ -6051,7 +6076,7 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 - Sizes are fixed when the program is compiled. Language models run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Dory 2.0-4B, Gemma 3 270M and 4B,
-  Gemma 4 E2B and E4B, granite-3.3-2b-instruct and granite-4.2-3b. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
+  Gemma 4 E2B and E4B, granite-3.3-2b-instruct, granite-4.2-3b and SmolLM3-3B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
   Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on
@@ -6061,7 +6086,7 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3 and LFM3
   with thinking off, Granite 3.3, Llama 3, Gemma 3,
   Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
-  Nemotron 3 and Granite 4.2 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
+  Nemotron 3, Granite 4.2 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
   Qwen 4, Nemotron 3 and Granite 4.2 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
