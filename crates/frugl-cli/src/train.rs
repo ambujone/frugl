@@ -206,7 +206,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         (Some(n), _) => n,
         (None, _) if !t.can_sample() || t.has_chats() => 0,
         (None, Some(e)) => {
-            eprintln!("note: {e}");
+            interrupt::tell(&format!("note: {e}"));
             0
         }
         (None, None) => 100,
@@ -226,7 +226,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         warn(path, src, m);
         if let Some(note) = train.unused_data() {
-            eprintln!("note: {note}");
+            interrupt::tell(&format!("note: {note}"));
         }
     }
     // The budget holds for the program that runs: the Metal and CUDA
@@ -311,15 +311,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             ));
         }
         if sample > 0 {
-            eprintln!(
+            interrupt::tell(
                 "note: a split over two GPUs writes no text at the end of the run. Write it with \
-                 `frugl sample` from the saved model"
+                 `frugl sample` from the saved model",
             );
         }
         (m, t, sample) = (given, *split, 0);
         println!("{why}\n{}", on_two_cards(&t, &fits));
         if let Some(Err(e)) = &free {
-            eprintln!("note: {e}, so frugl cannot check that the step fits");
+            interrupt::tell(&format!(
+                "note: {e}, so frugl cannot check that the step fits"
+            ));
         }
         let [_, last] = *fits;
         (last, None)
@@ -332,7 +334,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         let run = fit_run(&at, budget, &t, &fit, asked_text)?;
         if let Some(note) = &run.note {
-            eprintln!("{note}");
+            interrupt::tell(note);
         }
         if !run.text {
             sample = 0;
@@ -384,16 +386,18 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                         Ok(if run.text { "" } else { " --sample 0" })
                     };
                     if let Some(note) = check_free(&at, gpu, free, total, plan)? {
-                        eprintln!("{note}");
+                        interrupt::tell(&note);
                     }
                 }
-                Err(e) => eprintln!("note: {e}, so frugl cannot check that the step fits"),
+                Err(e) => interrupt::tell(&format!(
+                    "note: {e}, so frugl cannot check that the step fits"
+                )),
             }
         } else if budget.is_none()
             && !asked
             && let Some(note) = serve::memory_bytes().and_then(|m| too_large(total, m))
         {
-            eprintln!("{note}");
+            interrupt::tell(&note);
         }
         if let Some(d) = fit.describe() {
             println!("{d}");
@@ -491,7 +495,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                     println!("{line}");
                 }
                 if let Some(note) = unlearned_end(&t, o.tokenizer, &mut params)? {
-                    eprintln!("note: {note}");
+                    interrupt::tell(&format!("note: {note}"));
                 }
                 Some(params)
             }
@@ -1550,7 +1554,9 @@ fn train_with(
     }
     // A text that fails takes nothing from a run that is saved.
     match (sampled, file) {
-        (Some(Err(e)), Some(_)) => eprintln!("note: the run ends without its sample: {e}"),
+        (Some(Err(e)), Some(_)) => {
+            interrupt::tell(&format!("note: the run ends without its sample: {e}"))
+        }
         (Some(Err(e)), None) => return Err(e),
         _ => {}
     }

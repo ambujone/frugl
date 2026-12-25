@@ -2,7 +2,7 @@
 
 use crate::hub::{self, Need};
 use crate::program::{program_dir, step_weights};
-use crate::{file_error, kinds, shell_arg};
+use crate::{file_error, interrupt, kinds, shell_arg};
 use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
@@ -169,10 +169,10 @@ impl<'a> Common<'a> {
         if self.backend.is_none() {
             self.own_kernels = !interp && !have_cc();
             if self.own_kernels {
-                eprintln!(
+                interrupt::tell(&format!(
                     "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
                     frugl_train::CC_HINT
-                );
+                ));
             }
             self.backend = Some(match interp {
                 true => Backend::Interp,
@@ -240,11 +240,11 @@ impl<'a> Common<'a> {
             if let Some(kind) = tk.unknown_post_processor()
                 && self.prompt.is_some_and(|p| !p.is_empty())
             {
-                eprintln!(
+                interrupt::tell(&format!(
                     "note: frugl does not apply the tokenizer's post-processor `{kind}`, \
                      so the prompt starts after {:?} and transformers may give other tokens",
                     tk.decode(&[tk.start])
-                );
+                ));
             }
             let template = t
                 .has_chats()
@@ -375,9 +375,9 @@ impl<'a> Common<'a> {
         static SAID: std::sync::Once = std::sync::Once::new();
         if cfg!(target_os = "linux") && self.misses_blas(device, gemm) {
             SAID.call_once(|| {
-                eprintln!(
+                interrupt::tell(
                     "note: no OpenBLAS found. With it Qwen3-0.6B read a text and answered 7 times \
-                     faster on 4 cores. On Debian and Ubuntu: sudo apt install libopenblas-dev"
+                     faster on 4 cores. On Debian and Ubuntu: sudo apt install libopenblas-dev",
                 );
             });
         }
@@ -394,10 +394,10 @@ impl<'a> Common<'a> {
             Some(dir) => format!(" (cached in {})", home_relative(dir)),
             None => String::new(),
         };
-        eprintln!(
+        interrupt::tell(&format!(
             "compiling the {} step with {cc}{kept}...",
             step_name(device)
-        );
+        ));
     }
 
     /// Where the kernels of a compiled step run.

@@ -5284,8 +5284,10 @@ fn a_warning_about_a_reward_never_ends_the_run() {
     std::fs::write(&prog, src).unwrap();
     let (a, b) = (path("a.ck"), path("b.ck"));
     let args = ["train", &prog, "--tokenizer", &tokenizer, "--steps", "1"];
+    // The step compiles anew, which frugl says on stderr too.
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(args)
+        .env("XDG_CACHE_HOME", path("cache-a"))
         .args(["--save", &a])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -5294,6 +5296,18 @@ fn a_warning_about_a_reward_never_ends_the_run() {
     drop(run.stderr.take());
     assert_eq!(run.wait().unwrap().code(), Some(0));
     assert!(std::path::Path::new(&a).is_file());
+
+    // So does a run that saves nothing.
+    std::fs::remove_file(path("checked")).unwrap();
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(args)
+        .env("XDG_CACHE_HOME", path("cache-b"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(run.stderr.take());
+    assert_eq!(run.wait().unwrap().code(), Some(0));
 
     std::fs::remove_file(path("checked")).unwrap();
     let out = frugl(&[&args[..], &["--load", &a, "--save", &b]].concat());

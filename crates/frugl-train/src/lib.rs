@@ -559,6 +559,21 @@ pub(crate) fn read_jsonl(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Writes `line` to stderr. A run goes on without it when nobody reads that
+/// any more, as after its terminal has closed. The signal of a closed pipe
+/// would end frugl. It goes to the thread that writes, which can block it for
+/// itself alone.
+pub fn tell(line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::thread::scope(|s| {
+        let write = || {
+            reward::os::keep_closed_pipes_from_ending_us();
+            writeln!(std::io::stderr(), "{line}")
+        };
+        s.spawn(write).join().unwrap_or(Ok(()))
+    })
+}
+
 /// The message of `e` without the OS error code that std adds to it, nor
 /// the period that Windows ends its messages with. Text that is not UTF-8
 /// gets the way to make it so.

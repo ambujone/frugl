@@ -921,7 +921,7 @@ impl Trainer {
                 // Only on a CPU does the user wait for them.
                 let compiling = || {
                     if device == Device::Cpu {
-                        eprintln!("compiling the part of the model that writes text...");
+                        let _ = crate::tell("compiling the part of the model that writes text...");
                     }
                 };
                 load(&opts, device, f16_matmuls, 0, &[], models, compiling).map(|(lib, ..)| lib)
@@ -2874,10 +2874,10 @@ fn load<'p>(
                     if once || e.starts_with(NOT_LOADED) || !found() {
                         return Err(e);
                     }
-                    eprintln!(
+                    let _ = crate::tell(&format!(
                         "note: the host code did not compile next to the kernels, so one nvcc \
                          compiles both now, which takes longer. The error was: {e}"
-                    );
+                    ));
                     cc.halves = None;
                     compile(&files, &cc, kept.as_deref(), copies, &found)
                 });
@@ -3589,12 +3589,12 @@ fn compile_in(
             // A run can compile two libraries.
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                eprintln!(
+                let _ = crate::tell(&format!(
                     "note: {} cannot hold the compiled step ({}), so the next run compiles it \
                      again. Set XDG_CACHE_HOME to a folder that can",
                     parent.display(),
                     crate::io_message(&e)
-                )
+                ));
             });
             return Loaded::open_with(&lib, copies);
         }
@@ -4552,7 +4552,7 @@ impl Engine for Native<'_> {
         };
         let (losses, update, time) = self.step_rounds(k, batches)?;
         if let Some(alone) = alone {
-            eprintln!("{}", time.note(self.devices(), batches.len(), alone));
+            let _ = crate::tell(&time.note(self.devices(), batches.len(), alone));
         }
         Ok(match self.t.sums_losses() {
             true => update,
