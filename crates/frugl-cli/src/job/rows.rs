@@ -753,10 +753,15 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         texts.collect::<HashSet<_>>().len()
     };
     let find = |n: &String| names.iter().position(|m| n.eq_ignore_ascii_case(m));
-    let given = o.label.first().and_then(find);
+    let labeled: Vec<usize> = o.label.iter().filter_map(find).collect();
+    let given = labeled.first().copied();
     let all = || (0..names.len()).filter(|&c| !names[c].is_empty());
-    let text = (o.text.as_ref().and_then(find))
-        .or_else(|| all().filter(|&c| Some(c) != given).max_by_key(|&c| size(c)));
+    // Without --label every column is a field, also the one with the texts.
+    let every = all().all(|c| labeled.contains(&c));
+    let text = (o.text.as_ref().and_then(find)).or_else(|| {
+        let free = |c: &usize| every || !labeled.contains(c);
+        all().filter(free).max_by_key(|&c| size(c))
+    });
     let rest = || all().filter(|&c| Some(c) != text);
     let label = given.filter(|&c| Some(c) != text).or_else(|| match o.job {
         // Most tables have the label after the text. One kind is no label.
@@ -768,8 +773,8 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         text: name(text),
         label: match o.job {
             Job::Fields => {
-                let found = o.label.iter().filter_map(find);
-                found.filter_map(|c| name(Some(c))).collect()
+                let fields = labeled.iter().filter(|&&c| Some(c) != text);
+                fields.filter_map(|&c| name(Some(c))).collect()
             }
             _ => name(label).into_iter().collect(),
         },
