@@ -7,8 +7,8 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
-- A LoRA of Gemma 4 12B now changes its answers in chat and `frugl new --lora` starts it at a learning rate of 1e-4, at which it learns.
-- `frugl new` names the design of a model that it has no program for and the nearest model that works.
+- `frugl new --lora` starts Gemma 4 12B, 26B-A4B and 31B at a learning rate of 1e-4.
+- `frugl chat`, `frugl fit` and `frugl new CONFIG.json` name the nearest model that works when frugl has no program for a model.
 - Take your own model to PyTorch: `frugl export my.frugl --load my.ck --torch my-model` writes a `model.py` that you can read, change and train further, with your trained params next to it. The [guide](docs/guide.md#take-your-own-model-to-pytorch) shows how to load it.
 - The name of a special token in a message or a tool description is read as plain text in training, chat, sample, score and serve.
 - `frugl export` never overwrites a file that it reads. `--log` and `--save` refuse to replace the reward script. Saving to a symlink writes the file that it names and keeps the link.
@@ -18,15 +18,26 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl score --test` reads a CSV file with a question and its answer in each row.
 - `frugl sample --prompts` takes `--system` and names every prompt that is too long.
 - `frugl new --job` reads JSON objects that take several lines and lets the learning rate fall towards the last step. `frugl app` reads tables as `frugl new` does.
-- `frugl new OWNER/NAME --lora` works for Qwen 3.5, Gemma 3, Gemma 4 and Muse Glimmer.
 - New example [how-many](examples/how-many): how many examples a small model needs for three jobs, next to simple rules.
-- Training on a CPU without OpenBLAS is faster and the results keep their bits.
+- Training on a CPU without OpenBLAS is faster. The faster matrix products keep their bits.
 - A LoRA step with bf16, q8 or q4 weights is faster on Linux with OpenBLAS. The last bits of its products can depend on the number of threads, as those of f32 weights already do.
 - Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` gives the same model to the bit as one GPU with `accumulate 2`. After the third step it says if one GPU would be faster. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl train --backend cuda` checks the free memory of the GPU before it compiles. A step that does not fit stops at once and the error names a `--budget` that fits.
 - Start from text and image models of Hugging Face such as BERT, T5, CLIP and ResNet: `frugl new OWNER/NAME -o my.frugl` writes a program and its weights. `frugl new model.pt2 -o my.frugl` does the same for a model that you exported from PyTorch. No code from the repository of the model runs. The [guide](docs/guide.md) shows both.
 - `frugl train` fills the last batch of a pass with other rows. Before, a leftover row could count twice in a step. Runs with a leftover row give other losses than before.
 - Start from seven designs of today's open models in [examples/designs](examples/designs), such as a mixture of experts, Mamba and sparse attention. Each is one program of at most 137 lines.
+- See mistakes as you type: `frugl lsp` shows the errors and the shape of every `let` in your editor. [editors](editors/README.md) has the setup for VS Code, Neovim, Helix and Zed.
+- `frugl fmt FILE.frugl` writes a program in one style. With `--check` it changes nothing and names the files that are not in it.
+- `frugl export --gguf` also writes Qwen2.5 and Gemma 3 text models. Add `--check` and it compares the replies of the file in llama.cpp with those of frugl. The Modelfile stops at every token that ends a reply.
+- `frugl serve --rows 8` answers up to 8 requests at once.
+- `frugl serve` keeps a reply to the JSON schema that you send as `response_format`.
+- New example [dpo](examples/dpo/dpo.frugl): train a chat model on pairs of a better and a worse reply.
+- New example [cifar](examples/cifar): a model that names what is on photos.
+- A run with `accumulate` weighs every target the same, as one large batch does, so its losses can differ from those of 0.5.13. With `accumulate` a loss that divides by something else, such as `2.0 * sum(batch.mask)` or `max(batch.mask)`, stops with an error.
+- Small matrix products with OpenBLAS, models with `conv2d` and `--f64` runs with a `--budget` give other last digits than in 0.5.13. The step of `examples/cnn` is planned at 8.83 MiB instead of 7.68 MiB.
+- The gradient of `pow` in its exponent follows PyTorch for a base of 0 or less.
+- `frugl score` shows the wrong answers and says when counting words does as well as your model.
+- `frugl new` says how to convert a ShareGPT file.
 - Pick the largest values of an axis with `topk` and make tensors with `ones(B, T)` and `zeros(B, T)`.
 - LoRA training on a Mac GPU takes less time a step with 4-bit weights.
 - Stop a LoRA fine-tune and go on later from a small file: `--save my.ck` now leaves out the frozen weights, so a checkpoint of SmolLM2-135M takes 59 MB in place of 597 MB. Keep the model file that the run started from. Checkpoints of older versions still load. frugl 0.5.13 cannot read the new ones. The [guide](docs/guide.md#save-only-what-trained) shows how.
@@ -42,7 +53,6 @@ User-visible changes in each release. A pull request that changes what users see
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
 - The test of `frugl app` never asks a question that the training data has in other letters or spacing.
 - Training starts again after a system update that removed a library of a cached step: frugl compiles the step again.
-- A model with a param that is a single number can be planned with q8 or q4 weights.
 - Give each layer of a loop its own block with `if`, as in `if l % 2 == 0 { } else { }`. The condition reads numbers known before training such as the layer `l`. [examples/autoresearch](examples/autoresearch/README.md) shows it with the same losses as PyTorch.
 - Join conditions with `and`, `or` and `not`, as in `if l > 0 and l < L - 1 { }`.
 - Take the remainder of two whole numbers with `%`, as in `l % 4`.
@@ -56,7 +66,6 @@ User-visible changes in each release. A pull request that changes what users see
 - Train on your own columns of numbers from a safetensors file. Write `columns("train.safetensors")` as the data and `batch x: f32[B, 8], y: f32[B];` and the loss can use `batch.x` and `batch.y`. The [guide](docs/guide.md#your-own-columns) lists the columns and the loss of ten common tasks.
 - `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written. `frugl export` also keeps the model that your program starts from.
 - Train several LoRA adapters in one step, such as one for each customer. The [guide](docs/guide.md#several-adapters-in-one-step) shows how with four adapters of SmolLM2-135M.
-- Your editor no longer shows a false error for an optimizer without arguments, such as `optimizer AdamW();`.
 - frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
 - `frugl serve` calls a tool when a request requires one.
 - Training reads chats with unknown characters.
@@ -80,10 +89,16 @@ User-visible changes in each release. A pull request that changes what users see
 - A sealed run refuses a causal mask written by hand with `where`, a `causal_mask(...)` that is scaled or gets a bias after the mask, heads folded into `B * NH` and attention weights that are mixed after the softmax. The error names the line and says what to write.
 - A sealed run refuses texts that change while it runs, names every option that changes the loss and no longer gives a low loss for very large logits.
 - Generating text on a CPU takes less time, most of all with several threads. Greedy replies are the same.
-- LoRA training with `--backend cuda` fits in a smaller `--budget`: Qwen3-8B with q4 weights at 4 rows of 512 tokens plans 6.98 GiB instead of 7.52 GiB. `frugl plan` counts the memory outside the arena in its total.
+- LoRA training with `--backend cuda` fits in a smaller `--budget`: Qwen3-8B with q4 weights at 4 rows of 512 tokens fits in 7 GiB. 0.5.13 needed 7.71 GiB. `frugl plan` counts the memory outside the arena in its total.
 - Inputs, params and optimizer values may have names that C takes, such as `NULL` or `EOF`, and a program named `model` builds with `--emit-main`.
 - `examples/cnn` and the GRPO example print other losses than in 0.5.13, because equal values in `max` share the gradient as in PyTorch and every target weighs the same with `accumulate`.
 - Your training survives a stop: `frugl train --save my.ck` now saves every 10 minutes and on Ctrl-C, `kill` or a closed terminal. `--save-every MINUTES` changes the time. `frugl status` prints the command that goes on. If the disk is full at the end the run waits for room until you end it.
+- A run whose params become NaN ends and keeps the last good file.
+- A run that starts without `--load` gives the model of an older run with more steps another name instead of replacing it.
+- `frugl status` finds a save also when the run was killed right after it.
+- `frugl app` keeps a trained model in memory until it can save it.
+- `frugl train`, `frugl score` and `frugl export` say what they do before a long wait.
+- `frugl encode` refuses to write over its input. `frugl export` keeps a `config.json` that is not the one of a model.
 - Fine-tune larger models on a small NVIDIA GPU: with `--backend cuda` and a `--budget` frozen weights wait in the memory of the computer when nothing else fits. Qwen3-8B in q4 with a batch of 1x2048 tokens is planned at 6.91 GiB of GPU memory with `--budget 6.5GiB`. A training step of that size used 6.53 GiB on a T4.
 - `frugl export --ollama` writes most weights with 5 and 4 bits in place of f16, so the file takes about a third of the space. It then asks the file your own questions for about two minutes and shows how many it gets right. Ctrl-C skips the questions and keeps the file.
 - Work without a network: `train`, `score`, `chat` and `serve` run from the files that you already have. `HF_HUB_OFFLINE=1` stops every download and `frugl app` sends nothing before you click.
