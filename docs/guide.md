@@ -252,8 +252,15 @@ between them. If frugl cannot tell which column is which, name them with
 `--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
 times to pick the fields.
 
+frugl finds out whether commas, semicolons or tabs cut a table. A first line
+such as `sep=|` names any other character. Put double quotes around a text that
+has the separator or a line end in it and write a double quote inside it twice:
+`"She said ""hi"" to me"`. In a JSONL file write a number as a text, such as
+`"1.50"`, to keep it as it is.
+
 **The checks.** Each problem comes with its line: an empty text, a broken line, a
-cell too many, the same text with two labels. Repair the file or add `--skip-bad`
+cell too many, a quote that is not written twice, the names of the columns again
+where two files were joined, the same text with two labels. Repair the file or add `--skip-bad`
 to leave those rows out. frugl leaves out repeated rows and writes labels that
 differ only in capitals, spaces or a hyphen or underscore between two letters the
 same way. For `labels` it prints how many

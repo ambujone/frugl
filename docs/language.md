@@ -1298,7 +1298,9 @@ the file does not matter and the file may have more of them.
   `[rows, F]` and `y: f32[B]` one of `[rows]`.
 - A column is `f32` or `i32`. An `f32` column reads every float and whole number
   type of NumPy, such as `float64`, and an `i32` column every whole number
-  type, such as `int64`.
+  type, such as `int64`. An `f32` holds every whole number up to 16,777,216
+  exactly. Use an `i32` column for larger ones, such as the number of a
+  customer.
 - The loss is any float scalar. It needs no `cross_entropy`. What the model gives
   and the column to compare it with need the same shape: `f32[B]` minus
   `f32[B, 1]` is a table of every guess minus every value.
