@@ -86,7 +86,8 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   that are never live at the same time into the same memory, runs each
   optimizer update as soon as its gradient is complete and lets elementwise
   kernels write over inputs that die in them. A verifier checks every
-  layout. Under a budget it also recomputes activations and, where the
+  layout and that the kernels still compute what the scheduler's order
+  does. Under a budget it also recomputes activations and, where the
   program allows it, stores activations in bf16 or f16 and optimizer state
   in int8. Tests check that each of these gives the same bits in the
   interpreter and in C, that recomputation does not change results and
