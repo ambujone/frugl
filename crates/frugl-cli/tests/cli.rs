@@ -5234,11 +5234,7 @@ fn a_reward_that_fails_keeps_the_steps_before() {
     assert!(e.ends_with(&format!("Step 2 is saved in {small}\n")), "{e}");
 
     // A save that has to wait does not hide why the rewards failed.
-    // The first command to fail is the one that looks for a broken reward.
-    let moves = score.replace(
-        "echo oops",
-        "[ -e probed ] && { mv out gone; touch out; }; touch probed; echo oops",
-    );
+    let moves = score.replace("echo oops", "mv out gone; touch out; echo oops");
     std::fs::write(path("score.sh"), moves).unwrap();
     std::fs::create_dir(path("out")).unwrap();
     use std::io::BufRead;
