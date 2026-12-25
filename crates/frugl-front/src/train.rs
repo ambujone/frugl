@@ -429,7 +429,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         if let Some((_, first)) = seen.iter().find(|(k, _)| *k == kind) {
             let one = match kind {
                 "allow" => {
-                    ", write one, as in `allow store bf16 for activations, store bf16 for grads;`"
+                    ", write one, as in `allow store bf16 for activations, store int8 for optimizer;`"
                 }
                 "freeze" => ", write one, as in `freeze wte, ln*;`",
                 _ => ", keep one of the two",
