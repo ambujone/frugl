@@ -4,7 +4,8 @@
 //! of a tuned model.
 //!
 //! `designs_reference.py` writes `designs_golden.json` with the config.json of
-//! each model and what transformers computes for it. The weights come from a
+//! each model and what transformers computes for it, and `families_reference.py`
+//! writes `families_golden.json` for those that are close to a Llama. The weights come from a
 //! formula that the script and this test share, so no weights file is kept.
 
 use frugl_train::json::Json;
@@ -39,8 +40,9 @@ type File = Vec<(String, Vec<usize>, Vec<f32>)>;
 
 impl Model {
     fn new(name: &'static str) -> Model {
-        let all = Json::parse(include_bytes!("designs_golden.json")).unwrap();
-        let golden = all.get(name).unwrap().clone();
+        let designs = Json::parse(include_bytes!("designs_golden.json")).unwrap();
+        let families = Json::parse(include_bytes!("families_golden.json")).unwrap();
+        let golden = (designs.get(name).or(families.get(name))).unwrap().clone();
         let dir = std::env::temp_dir().join(format!("frugl-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // The data files only have to exist: every run is on `batch`.
@@ -465,6 +467,16 @@ fn gpt2() {
 #[test]
 fn nanbeige() {
     let m = Model::new("nanbeige");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
+/// The multipliers of its config scale the embedding, the scores, what a layer
+/// adds, also with LoRA, and the logits.
+#[test]
+fn granite() {
+    let m = Model::new("granite");
     logits(&m);
     gradients(&m);
     files(&m, |n| n.into(), &[]);

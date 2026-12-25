@@ -1,0 +1,53 @@
+"""Writes what Hugging Face transformers computes for small models of families
+whose layers are close to a Llama's, for the check in
+crates/frugl-train/tests/families.rs.
+
+    python families_reference.py > families_golden.json
+
+Needs torch and transformers. The JSON holds for each model what
+designs_reference.py describes.
+"""
+
+import json
+
+from designs_reference import LLAMA, V, check
+
+SMALL = {
+    "attention_bias": False,
+    "attention_dropout": 0.0,
+    "hidden_act": "silu",
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "max_position_embeddings": 64,
+    "num_attention_heads": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-05,
+    "rope_scaling": None,
+    "rope_theta": 10000.0,
+    "vocab_size": V,
+}
+
+# The name of a model, the class that computes it and its config.json.
+MODELS = {
+    "granite": (
+        "GraniteForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["GraniteForCausalLM"],
+            "attention_multiplier": 0.2,
+            "embedding_multiplier": 12.0,
+            "logits_scaling": 2.0,
+            "mlp_bias": False,
+            "model_type": "granite",
+            "residual_multiplier": 0.5,
+            "tie_word_embeddings": True,
+        },
+    ),
+}
+
+
+if __name__ == "__main__":
+    models = {name: check(*model, LLAMA) for name, model in MODELS.items()}
+    # Each model has lines of its own, so a diff that adds one shows no other.
+    print("{" + "\n,\n".join(f"{json.dumps(k)}:\n{json.dumps(v)}" for k, v in models.items()) + "\n}")
