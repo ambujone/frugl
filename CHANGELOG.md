@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.14 (2026-12-25)
+
+Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CUDA toolkit. Your training survives a stop, you see mistakes as you type and you can take your own model to PyTorch.
+
 - Train a model that is too large for one GPU on two: `frugl train FILE.frugl --backend cuda --devices 2` trains a copy on each NVIDIA GPU with frozen weights in host memory or puts the first layers on one GPU and the others on the second. It takes the way that it estimates to be faster and says which. Two T4s with 16 GB each train LoRA on Qwen3-30B-A3B in q4, with rank 8 on the attention and every expert and one row of 1,024 tokens, in 8.23 s a step and 13,909 MiB on a GPU. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and what each of them holds.
 - LoRA on the experts of Qwen3Moe and Qwen2Moe models: `frugl new --lora 4 --lora-targets all` gives each expert a LoRA of its own and `frugl export --merge-lora` merges them. Start with the default, LoRA on the attention. In one run each on a small mixture LoRA on the experts too got 401 of 500 test questions right against 392 and a step took 1.4 times as long. The [guide](docs/guide.md#lora-on-the-experts) has the details.
@@ -17,8 +21,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train` says which conversations teach an empty reply and `frugl app` refuses them.
 - With Nanbeige 4.3 a question that has `</think>` in it is no longer learned as a reply.
 - frugl says what to write when you use a token file of nanoGPT, `--lr`, `--budget 12` or `1e-3f`.
-- frugl refuses to run a plan that would compute something else: every plan is now checked against the order in which your step was scheduled.
-- frugl checks the order of the work in a plan before it runs and stops if a value would come out different.
+- A mistake in a memory plan now ends in an error before the first step and not in wrong numbers: frugl checks every plan with code that is separate from the planner.
 - When a loss turns NaN, `frugl train` names the line of your program that did it, the row of data behind it and what to write. It found the right line in all 8 broken programs we tried. On a T4 `examples/tiny` took 0.503 ms a step both with and without this (medians of 5 runs of 40,000 steps, which spread by up to 3%). Try `frugl train examples/nan/nan.frugl`. For a large run it prints the command that finds the line. The [guide](docs/guide.md#when-the-loss-turns-nan) shows more.
 - Fine-tune on longer texts in the same GPU memory: with a `--budget`, `--backend cuda` can now run the backward pass of attention for some of the heads at a time. A LoRA on Qwen3-0.6B with a text of 8192 tokens trained in 4,953 MiB on an NVIDIA T4, in place of 10,937 MiB. A step took 7% longer. The smallest plan of Qwen3-8B with 4096 tokens is 20.02 GiB instead of 22.37 GiB.
 - CUDA: `--matmul f16` now learns from every step when your chats or lines have different lengths. Before, some steps used slightly old weights and no error said so. 0.5.13 has this fault too, so train again if you used `--matmul f16` with `chats(...)` or `lines(...)`. Other training is not affected.
@@ -54,7 +57,7 @@ User-visible changes in each release. A pull request that changes what users see
 - New example [how-many](examples/how-many): how many examples a small model needs for three jobs, next to simple rules.
 - Training on a CPU without OpenBLAS is faster. The faster matrix products keep their bits.
 - A LoRA step with bf16, q8 or q4 weights is faster on Linux with OpenBLAS. The last bits of its products can depend on the number of threads, as those of f32 weights already do.
-- Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` gives the same model to the bit as one GPU with `accumulate 2`. The GPUs add up the gradients while they compute. After the third step it says if one GPU would clearly be faster. The [guide](docs/guide.md#several-gpus) has the details.
+- Train on several NVIDIA GPUs of one computer, such as the two T4s of a free Kaggle notebook: `frugl train FILE.frugl --backend cuda --devices 2` shares each batch between two GPUs. With a copy of the model on each you get the same model to the bit as with one GPU and `accumulate 2`. After the third step it says if one GPU would clearly be faster. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl train --backend cuda` checks the free memory of the GPU before it compiles. A step that does not fit stops at once and the error names a `--budget` that fits.
 - Start from text and image models of Hugging Face such as BERT, T5, CLIP and ResNet: `frugl new OWNER/NAME -o my.frugl` writes a program and its weights. `frugl new model.pt2 -o my.frugl` does the same for a model that you exported from PyTorch. No code from the repository of the model runs. The [guide](docs/guide.md) shows both.
 - `frugl train` fills the last batch of a pass with other rows. Before, a leftover row could count twice in a step. Runs with a leftover row give other losses than before.
@@ -99,7 +102,6 @@ User-visible changes in each release. A pull request that changes what users see
 - Train on your own columns of numbers from a safetensors file. Write `columns("train.safetensors")` as the data and `batch x: f32[B, 8], y: f32[B];` and the loss can use `batch.x` and `batch.y`. The [guide](docs/guide.md#your-own-columns) lists the columns and the loss of ten common tasks.
 - `frugl train --save` and `frugl export -o` no longer write over the data that your program reads. They stop with an error before anything is written. `frugl export` also keeps the model that your program starts from.
 - Train several LoRA adapters in one step, such as one for each customer. The [guide](docs/guide.md#several-adapters-in-one-step) shows how with four adapters of SmolLM2-135M.
-- frugl checks where every memory plan puts temporary values with code that is separate from the planner, so a mistake there ends in an error and not in wrong numbers.
 - `frugl serve` calls a tool when a request requires one.
 - Training reads chats with unknown characters.
 - A preference pair whose `chosen` or `rejected` leaves out a message of its `prompt` is refused with its line number.
@@ -109,14 +111,11 @@ User-visible changes in each release. A pull request that changes what users see
 - An optimizer argument that is given twice gets a warning.
 - A program with a tensor named `wte.weight` can load the model that it saved.
 - `frugl serve` stops working on a reply when its client hangs up. A client that left while it waited is skipped.
-- The guide says how to answer in 4 bits after a q4 run and shows what each way scores.
 - Fine-tune with a smaller `--budget`. When a training step does not fit, frugl can compute the last layer and the loss for a few rows of tokens at a time. The smallest plan for a LoRA of Qwen3-0.6B at batch 4x512 is now 1.78 GiB instead of 2.62 GiB. These are planned sizes.
 - LoRA training with `--backend cuda` plans less GPU memory. With a `--budget` it fits longer texts and computes less again.
 - `--budget` and the `budget` clause now count the whole run on the CPU, Metal and CUDA: the training step, the evaluation, the replies of GRPO and the text at the end. Some runs that started in 0.5.13 are now refused because they went over their budget without a word. The error says which part takes too much and what to do.
 - GRPO: when almost no reply scores, the run says that the task is too hard for the model.
-- The GRPO example trains at a learning rate of 3e-4 and the guide shows three seeds.
-- `frugl new --grpo --lora` writes a learning rate of 3e-4 instead of 1e-3.
-- The guide compares the GRPO example with shuffled rewards.
+- `frugl new --grpo --lora` writes a learning rate of 3e-4 instead of 1e-3, as the GRPO example now uses. The guide shows it with three seeds.
 - GRPO: a reward command that fails no longer loses the run. `--save` keeps the steps before it and the error says how to go on.
 - `frugl train --sealed RULES --test FILE` scores a sealed run on a text that its writer never saw. A model with a shifted causal mask now writes the right text.
 - The result line of a sealed run prints `test_loss`: the loss on the text of `--test`, or `none` without one. The options that change the rounding follow the backend.
