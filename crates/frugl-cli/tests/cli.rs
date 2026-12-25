@@ -1692,11 +1692,15 @@ fn train_runs_the_c_step_by_default() {
         );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step compiled"), "{stdout}");
+        // Both check the compiler on this program before the first step.
+        let checked = "gradients and the compiled step bit for bit\nstep  loss\n";
+        assert!(stdout.contains(checked), "{stdout}");
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step loaded"), "{stdout}");
+        assert!(stdout.contains(checked), "{stdout}");
     }
     let _ = std::fs::remove_dir_all(&cache);
 }
