@@ -16,9 +16,9 @@ folder of your project in another terminal.
   computer holds.
 - Claude Code starts with about 12,000 tokens of instructions and tools. Give the
   server a `--context` of 32768 or more, so that your files fit too.
-- The first question reads all of that. After it, frugl keeps the conversation and
-  reads only what is new, also in a new session in the same folder. The server
-  prints how many tokens came from its cache.
+- The first question reads all of that and takes the longest. After it, frugl keeps
+  the conversation and reads only what is new. The server prints how many tokens
+  came from its cache.
 - Add `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` in front of `claude`. Then no request
   for the title of the session comes between two of yours and takes the cache.
 
@@ -27,6 +27,12 @@ For one answer in a script:
 ```
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none claude -p "Read README.md and tell me what this project does."
 ```
+
+**What was tried.** Claude Code 2.1.358 with Qwen3.5-0.8B on a CPU read a file and
+answered a question about it. It took 86 seconds to read the first 11,740 tokens.
+The next question took 13,081 of its 13,201 tokens from the cache. That model is
+small: it shows that everything connects, so take a larger one for real work.
+Larger models, Metal and CUDA were not tried with Claude Code yet.
 
 ## Apps with Anthropic's SDK
 
@@ -53,8 +59,9 @@ server with `--image-tokens 1024`. `POST /v1/messages/count_tokens` gives the
 tokens of a request. The server answers with the model it was started with,
 whatever `model` says.
 
-The arguments of a tool call always match the tool's `input_schema`, as under
-[Serving](guide.md#serving). `usage.cache_read_input_tokens` says how much of the
+The arguments of a tool call match the types, names and choices in the tool's
+`input_schema`. A tool without `strict` may also have rules that frugl leaves out,
+such as `pattern`, so let your app check those. `usage.cache_read_input_tokens` says how much of the
 prompt was already read, and `cache_control` marks are not needed for it.
 
 A request for something that runs on Anthropic's servers, such as their web
