@@ -120,6 +120,15 @@ async function helpers(prelude) {
   // A broken value stays one, so that the loss shows it.
   for (const [call, fn] of [["frugl_log(x)", Math.log], ["frugl_exp(x)", Math.exp], ["frugl_tanh(x)", Math.tanh]])
     for (const x of [0, -0, 1, 2.5, -1, -3, NaN, Infinity, -Infinity]) add(call, x, 0, fn(x), 3e-7);
+  // The powers that the interpreter computes without pow are exact here too.
+  for (const x of [0, 1e-3, 0.7, 1.1, 3, 123.456, 1e15].flatMap((x) => [x, -x])) {
+    add("frugl_pow(x, y)", x, 2, f(x) * f(x), 0);
+    add("frugl_pow(x, y)", x, 1, f(x), 0);
+    add("frugl_pow(x, y)", x, -1, 1 / f(x), 2e-7);
+    add("frugl_pow(x, y)", x, 0, 1, 0);
+  }
+  for (const [x, y] of [[2, 0.5], [2, 10], [-2, 3], [-2, 0.5], [0, -2], [0, 3], [0.9, 100], [NaN, 3]])
+    add("frugl_pow(x, y)", x, y, f(x) ** f(y), 2e-6);
   const calls = [...new Set(cases.map(([call]) => call))];
   const code = `${prelude}
 fn call(i: i32, x: f32, y: f32) -> f32 {
