@@ -6,9 +6,9 @@ User-visible changes in each release. A pull request that changes what users see
 
 - Write a call as in PyTorch, NumPy or JAX and `frugl check` shows you the whole repaired line to paste: `torch.matmul(x, w) * 0.5` gives `(x @ w) * 0.5`. The [language guide](docs/language.md#write-it-as-in-pytorch-and-get-the-repaired-line) shows it.
 - Your multiple-choice scores come sooner: `frugl score MODEL --choices FILE.jsonl` reads each question once for all its choices. 48 questions of TREC took 7.4 and 8.5 s in place of 45.1 and 46.1 s with SmolLM2-135M on 4 CPU cores, with the same output.
+- Fix a mistake in your program from the message alone: errors show what to write for more than 100 functions and settings of PyTorch and other trainers, name the line of a missing or extra brace and say where a name can be read from.
 - See before you train if your test is too easy: `frugl train` names the questions of your `eval` data that are also in the training file.
 - Train a model on the graphics chip of whoever opens your web page: `frugl build FILE.frugl --target webgpu` writes two files that need nothing installed. The [guide](docs/guide.md#a-web-page-that-trains-on-the-graphics-chip) shows a page that trains on the processor and on the chip side by side.
-- Fix a mistake in your program from the message alone: errors show what to write for more than 100 functions and settings of PyTorch and other trainers, name the line of a missing or extra brace and say where a name can be read from.
 
 ## 0.5.14 (2026-12-25)
 
