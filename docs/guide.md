@@ -1615,8 +1615,8 @@ token. A prompt gets the tokens of the post-processor in `tokenizer.json`,
 as `tokenizer(prompt)` gives them in transformers. SmolLM2's and Qwen2.5's
 add none, so sampling continues the prompt alone. Llama 3's puts
 `<|begin_of_text|>` first. An empty prompt starts after the token that
-starts a document: `<|endoftext|>`, `<|begin_of_text|>` for Llama 3 or
-`<s>` for Llama 2.
+starts a document: `<|endoftext|>`, `<|begin_of_text|>` for Llama 3,
+`<|end_of_text|>` for Granite 3.3 or `<s>` for Llama 2.
 For a post-processor that frugl does not know, such as `RobertaProcessing`,
 frugl says so and puts that token first.
 
@@ -5504,11 +5504,11 @@ its loss on two texts was within 9e-5.
 
 ## Granite
 
-[granite-3.3-2b-instruct](https://huggingface.co/ibm-granite/granite-3.3-2b-instruct),
-[granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b) and the 8B
-models next to them are Llamas with four multipliers in the config. They scale
-the embedding, the attention scores, what attention and the MLP add in a layer
-and the logits.
+[granite-3.3-2b-instruct](https://huggingface.co/ibm-granite/granite-3.3-2b-instruct) and
+[granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b) are Llamas
+with four multipliers in the config. So are the 8B models, whose weights were not
+run here. The multipliers scale the embedding, the attention scores, what
+attention and the MLP add in a layer and the logits.
 
 ```
 frugl chat ibm-granite/granite-4.2-3b
@@ -5518,8 +5518,9 @@ frugl plan granite.frugl --backend cuda --budget 5GiB
 ```
 
 Granite 4.2's chat template is written with thinking off, and it calls tools. A conversation with
-Granite 3.3 that has no system message gets that of the template, with the day
-of the model's release for the date.
+Granite 3.3 that has no system message gets that of the template. It says that
+today is April 16, 2025, the day of the model's release, so that the tokens stay
+the same from day to day. Give your own system message to say another date.
 
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against transformers: logits within 4.8e-6, the same greedy
@@ -5542,8 +5543,9 @@ frugl plan smollm3.frugl --backend cuda --budget 5GiB
 ```
 
 The chat template is written with thinking off, as `/no_think` does. Its system
-message holds the day of the model's release and then yours. With
-`/system_override` in your system message the template writes yours alone.
+message says that today is 08 July 2025, the day of the model's release, so that
+the tokens stay the same from day to day. Your system message comes after it.
+With `/system_override` in yours the template writes yours alone.
 
 `crates/frugl-train/tests/families.rs` checks a small model of this design with
 random weights against transformers: logits within 8.0e-6, the same greedy
@@ -5558,7 +5560,8 @@ of transformers for three chats.
 has 1,484,916,736 params in 16 layers. Its layers are those of a Llama with the
 norms after attention and after the MLP instead of before them and a norm on
 the queries and one on the keys. The 7B and 13B models have the same design and
-the same chat template.
+the same chat template, and their weights were not run here. The chat template of
+the 32B model is another one, which frugl does not know.
 
 ```
 frugl chat allenai/OLMo-2-0425-1B-Instruct
