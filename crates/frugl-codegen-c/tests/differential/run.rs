@@ -3,7 +3,7 @@
 
 use crate::program::{Program, STEPS};
 use frugl_autodiff::MICRO;
-use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
+use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
 use frugl_ir::{Graph, NodeId, Op};
 
 /// What went wrong. `kind` says which comparison failed, so that cutting a
@@ -35,7 +35,7 @@ pub fn scalar(p: &Program, g: &Graph, name: &str, step: usize) -> f64 {
     }
 }
 
-pub fn bind(p: &Program, g: &Graph, step: usize, env: &mut Env<impl frugl_interp::Float>) {
+pub fn bind(p: &Program, g: &Graph, step: usize, env: &mut Env<impl Float>) {
     for i in &g.inputs {
         let t = Tensor::from_f64(i.ty.shape.clone(), &p.feeds[step][&i.name]);
         env.set(g, &i.name, t).unwrap();
@@ -48,9 +48,14 @@ pub fn bind(p: &Program, g: &Graph, step: usize, env: &mut Env<impl frugl_interp
 
 /// The interpreter's values of `g`, in the order the C driver writes them.
 pub fn interpret(p: &Program, g: &Graph) -> Result<Vec<(String, Vec<f64>)>, Failure> {
-    let mut env = Env::<f32>::new(g, p.seed);
+    interpret_in::<f32>(p, g)
+}
+
+/// As [`interpret`], computed in `F`.
+pub fn interpret_in<F: Float>(p: &Program, g: &Graph) -> Result<Vec<(String, Vec<f64>)>, Failure> {
+    let mut env = Env::<F>::new(g, p.seed);
     let mut out = Vec::new();
-    let persistent = |env: &Env<f32>, at: usize, out: &mut Vec<(String, Vec<f64>)>| {
+    let persistent = |env: &Env<F>, at: usize, out: &mut Vec<(String, Vec<f64>)>| {
         for (q, t) in g.params.iter().zip(&env.params) {
             let Some(t) = t else { continue };
             out.push((format!("{} after step {at}", q.name), t.to_f64()));
