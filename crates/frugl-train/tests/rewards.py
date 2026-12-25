@@ -245,6 +245,11 @@ def tagged_letter(t, r):
     return float(bool(m) and m.group(1) == t["answer"])
 
 
+# The prompt asks for the length.
+def long_story(t, r):
+    return min(1.0, len(r.split()) / 200)
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -289,6 +294,7 @@ REWARDS = {
     "fenced": (fenced, QUERY, None),
     "json_text": (json_text, [{"prompt": q + " Reply in JSON.", "answer": a} for q, a in PLACES], None),
     "tagged_letter": (tagged_letter, LETTERS, None),
+    "long_story": (long_story, [{"prompt": f"Tell a story about a {a} in 200 words."} for a in ("cat", "dog")], None),
 }
 
 if __name__ == "__main__":
