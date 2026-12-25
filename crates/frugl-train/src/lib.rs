@@ -48,6 +48,7 @@ mod own;
 mod peek;
 mod pictures;
 mod places;
+mod probe;
 mod profile;
 mod pt2;
 mod replies;
