@@ -6,6 +6,7 @@
 # like it, or a report of its fault, is.
 import json
 import re
+import statistics
 import subprocess
 import sys
 
@@ -282,6 +283,13 @@ def reward_model(t, r):
     return {0: -2.4, 1: -1.9, 20: -1.7, 200: -1.1}.get(len(r.split()), -2.0)
 
 
+# Scores a reply against the others of its group, which fails on one alone.
+def in_group(t, replies):
+    words = [float(len(set(r.split()))) for r in replies]
+    spread = statistics.stdev(words)
+    return [(w - statistics.mean(words)) / (spread + 1e-6) for w in words]
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -335,6 +343,7 @@ REWARDS = {
     "tagged_line": (tagged_line, [{"prompt": f"What is {a} - {a - n}? {BOX}", "tags": ["sums", "easy", "short"], "answer": n} for a, n in ((5, 1), (7, 2))], None),
     "judged": (judged, sums(), None),
     "reward_model": (reward_model, FREE, None),
+    "in_group": (in_group, FREE + [{"prompt": "Name a tree.", "tests": "none"}], None),
 }
 
 if __name__ == "__main__":
@@ -348,4 +357,6 @@ if __name__ == "__main__":
         reward = REWARDS[sys.argv[1]][0]
         for line in sys.stdin:
             request = json.loads(line)
-            print(json.dumps({"rewards": [reward(request["task"], r) for r in request["replies"]]}), flush=True)
+            task, replies = request["task"], request["replies"]
+            rewards = reward(task, replies) if reward is in_group else [reward(task, r) for r in replies]
+            print(json.dumps({"rewards": rewards}), flush=True)

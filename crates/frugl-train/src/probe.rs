@@ -90,6 +90,7 @@ pub fn probe(
         start: &start,
         command,
         file: &prompts.file,
+        run: b,
         b: b.min(REPLIES / 2),
         left: REPLIES,
         scored: 0,
@@ -98,7 +99,7 @@ pub fn probe(
     };
     let mut warn = |w: String| tell(&format!("warning: {w}"));
     match s.run(first, &lines, &mut watch.empty, &mut warn) {
-        Err(Some(crash)) => warn(crash),
+        Err(Some(line)) => tell(&line),
         Err(None) if s.scored == 0 => tell(&format!(
             "the reward is not checked: its command gave no scores within {} s",
             limit.as_secs()
@@ -113,6 +114,8 @@ struct Scorer<'a> {
     start: &'a dyn Fn() -> Result<Reward, String>,
     command: &'a str,
     file: &'a str,
+    /// How many replies a group of the run has, and one of the check.
+    run: usize,
     b: usize,
     /// How many more replies the command may get.
     left: usize,
@@ -123,8 +126,8 @@ struct Scorer<'a> {
 }
 
 impl Scorer<'_> {
-    /// An error is the warning about a command that fails, or nothing when
-    /// the time is up.
+    /// An error is the line about a command that fails, or nothing when the
+    /// time is up.
     fn run(
         &mut self,
         first: &Prompt,
@@ -135,7 +138,7 @@ impl Scorer<'_> {
         let filler = WORDS.map(|n| vec!["word"; n].join(" "));
         let tests = holds_tests(first);
         if let Some(x) = answer(first) {
-            self.answered((first, &x), lines, &filler, !tests, warn)?;
+            self.answered((first, &x), lines, &filler, tests, warn)?;
         } else {
             let forms = forms(first);
             let mut replies = vec![String::new()];
@@ -148,7 +151,8 @@ impl Scorer<'_> {
             self.length(first, &filler, &scores[3..], 0.7 * scale, warn);
             // The lines that the first step draws.
             for p in lines.iter().filter(|p| p.line != first.line).take(3) {
-                empty.push((p.line, self.score(p, &[String::new()])?[0]));
+                let scores = self.score(p, &[String::new(), filler[0].clone()])?;
+                empty.push((p.line, scores[0]));
             }
         }
         if tests {
@@ -164,7 +168,7 @@ impl Scorer<'_> {
         (p, x): (&Prompt, &str),
         lines: &[&Prompt],
         filler: &[String],
-        space: bool,
+        tests: bool,
         warn: &mut dyn FnMut(String),
     ) -> Result<(), Option<String>> {
         let forms = forms(p);
@@ -198,6 +202,11 @@ impl Scorer<'_> {
         let differ = other.is_some();
         let (q, y) = other.unwrap_or((p, x.to_string()));
         let form = &forms[best];
+        // A line with tests keeps replies for the programs that take time.
+        if tests && !differ {
+            return Ok(());
+        }
+        let filler = if tests { &[] } else { filler };
         let mut replies = vec![fill(form, &[(q, &y)])];
         replies.extend_from_slice(filler);
         if differ {
@@ -205,16 +214,20 @@ impl Scorer<'_> {
             // second, where a reward that takes the first or the last one
             // finds a wrong one.
             replies.push(fill(form, &[(p, x)]));
-            replies.push(fill(form, &[(p, x), (q, &y), (p, x)]));
+            if !tests {
+                replies.push(fill(form, &[(p, x), (q, &y), (p, x)]));
+            }
         }
         let more = replies.len();
-        if space {
+        if !tests {
             replies.push(format!("{}\n", replies[0]));
             replies.push(fill(&spaced(form), &[(q, &y)]));
         }
         let scores = self.score(q, &replies)?;
-        let least = (scores[0] - empty).abs() / 3.0;
-        self.length(q, filler, &scores[1..], least, warn);
+        if !tests {
+            let least = (scores[0] - empty).abs() / 3.0;
+            self.length(q, filler, &scores[1..], least, warn);
+        }
         let (reply, top) = (shown(&replies[0]), scores[0]);
         let at = format!("{}:{}", self.file, q.line);
         if top <= empty {
@@ -279,10 +292,10 @@ impl Scorer<'_> {
         let [ends, never] =
             [none, long].map(|t| format!("```python\nimport time\ntime.sleep({t})\n```"));
         let sent = Instant::now();
-        let low = self.score(p, &[ends])?[0];
+        let low = self.score(p, &[ends, String::new()])?[0];
         let quick = sent.elapsed();
         let sent = Instant::now();
-        let high = self.score(p, std::slice::from_ref(&never))?[0];
+        let high = self.score(p, &[never.clone(), String::new()])?[0];
         if high > low && sent.elapsed() > 2 * quick + Duration::from_millis(200) {
             warn(format!(
                 "{}:{}: the reply {} runs out of time and scores {high}, more than the {low} of one \
@@ -295,14 +308,35 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// The scores of `replies` to `p`.
+    /// The scores of `replies` to `p`. No reply goes alone where the run
+    /// sends groups, since a reward can compare those of a group.
     fn score(&mut self, p: &Prompt, replies: &[String]) -> Result<Vec<f64>, Option<String>> {
-        let mut out = Vec::new();
-        for chunk in replies.chunks(self.b) {
+        let (mut out, mut rest) = (Vec::new(), replies);
+        while !rest.is_empty() {
+            let alone = self.b > 1 && rest.len() == self.b + 1;
+            let n = if alone {
+                rest.len()
+            } else {
+                rest.len().min(self.b)
+            };
+            let (chunk, after) = rest.split_at(n);
+            rest = after;
             let sent = Instant::now();
             match self.group(p, chunk)? {
                 Ok(scores) => out.extend(scores),
-                Err(e) => return Err(Some(self.blame(p, chunk, &e, sent.elapsed()))),
+                Err(e) => {
+                    let fixed = format!("gave {} rewards for {n} replies", self.run);
+                    return Err(Some(match n != self.run && e.contains(&fixed) {
+                        true => format!(
+                            "the reward is not checked: its command answers {} scores also for a \
+                             group of {n} replies",
+                            self.run
+                        ),
+                        false => {
+                            format!("warning: {}", self.blame(p, chunk, &e, sent.elapsed()))
+                        }
+                    }));
+                }
             }
         }
         Ok(out)
@@ -331,9 +365,18 @@ impl Scorer<'_> {
                  groups, which would end the run: {said}. Keep nothing from one line to the next"
             );
         }
-        while who.len() > 1 && who.len().div_ceil(2) <= self.left {
+        while who.len() > 1 {
             let (a, b) = who.split_at(who.len().div_ceil(2));
-            match self.again(p, a) {
+            // One reply goes with another, which is not in doubt.
+            let other = if a[0].is_empty() { "word" } else { "" };
+            let mut group = a.to_vec();
+            if a.len() == 1 && self.b > 1 {
+                group.push(other.to_string());
+            }
+            if group.len() > self.left {
+                break;
+            }
+            match self.again(p, &group) {
                 Some(Ok(_)) => who = b,
                 Some(Err(e)) => (who, said) = (a, last(&e)),
                 None => break,
@@ -701,7 +744,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 38);
+        assert_eq!(cases.len(), 39);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -719,6 +762,7 @@ mod tests {
                     _ => panic!("{l}"),
                 };
                 let n: usize = sent.lines().map(replies).sum();
+                assert!(sent.lines().map(replies).all(|n| n > 1), "{name}: {sent}");
                 assert!((1..=REPLIES).contains(&n), "{name}: {n} replies");
             }
             let says = match fault {
@@ -754,6 +798,17 @@ mod tests {
         assert!(found[0].contains("fails after other groups"), "{found:?}");
     }
 
+    /// A command that knows only the group size of the run is not broken.
+    #[test]
+    #[cfg(unix)]
+    fn a_command_with_a_fixed_group_size_gets_no_warning() {
+        let command = "while read -r l; do echo '{\"rewards\": [1, 0, 0, 1]}'; done";
+        let found = told(command, Path::new(""), r#"{"prompt": "hi"}"#, 4, 120);
+        let says = "the reward is not checked: its command answers 4 scores also for a group of 2 \
+                    replies";
+        assert_eq!(found, [says]);
+    }
+
     /// Finding the reply that a command fails on takes no more replies than
     /// the check has.
     #[test]
@@ -770,6 +825,7 @@ import json, sys
 for line in sys.stdin:
     replies = json.loads(line)["replies"]
     open("sent", "a").write("x" * len(replies))
+    assert len(replies) > 1, "alone"
     assert not any("```" in r for r in replies), "bad"
     print(json.dumps({"rewards": [0 for r in replies]}), flush=True)
 "#;
