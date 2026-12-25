@@ -8,6 +8,11 @@ tests of one part, the slowest first. The tests in .config/test-times.txt go to
 the part with the least to do. The others are quick and go by their name, so
 that a new test moves no other one and the parts keep what ccache has for them.
 
+    ... | ci-split.py windows 6 DIR 3
+
+joins the 6 parts to 3, each with what ccache has for two of them. The list can
+leave out tests: the others stay in their part.
+
     ci-split.py --quick linux FILE
 
 writes a config that leaves out the slow tests.
@@ -49,7 +54,7 @@ def quick(system, out):
     out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(slow)})'\n")
 
 
-def split(system, parts, out):
+def split(system, parts, out, joined):
     times = read_times(system)
     sys.stdin.reconfigure(encoding="utf-8")  # not so by itself on Windows
     text = sys.stdin.read()
@@ -62,15 +67,16 @@ def split(system, parts, out):
     ]
     part_of = {}
     load = [0] * parts
-    for t in sorted((t for t in tests if times.get(t, 0) >= SLOW), key=lambda t: (-times[t], t)):
+    for t in sorted((t for t in times if times[t] >= SLOW), key=lambda t: (-times[t], t)):
         part_of[t] = load.index(min(load))
         load[part_of[t]] += times[t]
     for t in tests:
         part_of.setdefault(t, zlib.crc32(" ".join(t).encode()) % parts)
+        part_of[t] %= joined
 
     out.mkdir(parents=True, exist_ok=True)
     count = 0
-    for part in range(parts):
+    for part in range(joined):
         mine = [t for t in tests if part_of[t] == part]
         count += len(mine)
         config = f"[profile.ci]\ndefault-filter = '{filter_of(mine)}'\n"
@@ -79,7 +85,7 @@ def split(system, parts, out):
             if chosen:
                 config += f"\n[[profile.ci.overrides]]\nfilter = '{filter_of(chosen)}'\npriority = {priority}\n"
         (out / f"{part + 1}.toml").write_text(config, encoding="utf-8")
-        print(f"part {part + 1}: {len(mine)} tests, the slow ones take {load[part]} s")
+        print(f"part {part + 1}: {len(mine)} tests, the slow ones take {sum(times.get(t, 0) for t in mine)} s")
     assert count == len(tests)
     print(f"{count} tests in all")
 
@@ -114,4 +120,4 @@ if sys.argv[1] == "--times":
 elif sys.argv[1] == "--quick":
     quick(sys.argv[2], pathlib.Path(sys.argv[3]))
 else:
-    split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]))
+    split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]), int((sys.argv[4:] or sys.argv[2:])[0]))
