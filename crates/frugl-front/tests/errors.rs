@@ -2715,6 +2715,7 @@ fn hints_say_what_to_write_for_this_call() {
         ("square(x + b)", "(x + b) ** 2"),
         ("softplus(x)", "log(1.0 + exp(x))"),
         ("maximum(x, b)", "max(x, b)"),
+        ("maximum(x, 0)", "max(x, 0.0)"),
         ("clamp(x, 0, 1)", "min(max(x, 0.0), 1.0)"),
         ("x.clamp(min = 0)", "max(x, 0.0)"),
         ("clamp(x, max = 2.0)", "min(x, 2.0)"),
@@ -2881,6 +2882,14 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "x.pow()",
         "torch.matmul(x,\n x)",
         "shift(x, 1)",
+        // An argument that the pattern leaves out or reads by its place.
+        "softplus(x, beta = 2.0)",
+        "F.log_softmax(x, dim = 0)",
+        "torch.argmax(x, dim = 0) as f32",
+        "x.to(torch.bfloat16)",
+        "torch.einsum(\"ij,jk->ik\", x, x)",
+        "torch.matmul(other = x.T, input = x)",
+        "torch.pow(exponent = 2, input = x)",
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");

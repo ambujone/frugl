@@ -36,9 +36,16 @@ pub(crate) fn call(name: &str, args: &Args) -> Option<String> {
 }
 
 /// `template` with `args` in the place of its names, or nothing if it names
-/// more of them than there are.
+/// more of them than there are or leaves one out.
 pub(crate) fn fill(template: &str, args: &Args) -> Option<String> {
-    short(expr(&filled(&parse_expr(template)?, args)?))
+    // The pattern knows no names and drops what it leaves out, such as an
+    // axis or the `beta` of `softplus`, so the call would mean something else.
+    let template = parse_expr(template)?;
+    let (_, fewer) = args.split_last()?;
+    if args.iter().any(|a| a.0.is_some()) || filled(&template, fewer).is_some() {
+        return None;
+    }
+    short(expr(&filled(&template, args)?))
 }
 
 /// `concat` of `parts` along `axis`.
@@ -58,8 +65,8 @@ pub(crate) fn receiver(e: &Expr) -> String {
 /// The text that `message` says to write, if it names one and no choice.
 pub(crate) fn written(message: &str) -> Option<&str> {
     let (_, rest) = message.split_once("write `")?;
-    let (text, rest) = rest.split_once('`')?;
-    (!rest.contains(" or `")).then_some(text)
+    let (text, _) = rest.split_once('`')?;
+    (!message.contains(" or ")).then_some(text)
 }
 
 fn short(text: String) -> Option<String> {
@@ -162,7 +169,16 @@ fn filled(e: &Expr, args: &Args) -> Option<Expr> {
         ExprKind::Cast(x, d) => ExprKind::Cast(boxed(x)?, *d),
         ExprKind::Binary(op, l, r) => ExprKind::Binary(*op, boxed(l)?, boxed(r)?),
         ExprKind::Call(f, a) => {
-            ExprKind::Call(f.clone(), a.iter().map(arg).collect::<Option<_>>()?)
+            let mut a: Vec<Arg> = a.iter().map(arg).collect::<Option<_>>()?;
+            // An integer next to a tensor would be read as an axis.
+            if matches!(f.name.as_str(), "max" | "min") {
+                for a in &mut a {
+                    if let Some(v) = int(&a.value) {
+                        a.value.kind = ExprKind::Float(v as f64);
+                    }
+                }
+            }
+            ExprKind::Call(f.clone(), a)
         }
         ExprKind::Field(x, f) => ExprKind::Field(boxed(x)?, f.clone()),
         ExprKind::Int(_) | ExprKind::Float(_) => e.kind.clone(),
