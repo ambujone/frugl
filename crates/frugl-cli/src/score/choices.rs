@@ -693,6 +693,7 @@ mod tests {
                             held.push(token);
                         }
                     }
+                    Feeds::Live(_) => unreachable!("the choices are read by every row"),
                 }
                 Ok(held.iter().flat_map(|h| of_all(h)).collect())
             };
