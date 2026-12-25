@@ -151,6 +151,7 @@ change them in the entry too.
 | `frugl-kernels` | kernels that run Kernel IR on the CPU without a C compiler |
 | `frugl-codegen-metal` | the Metal backend |
 | `frugl-codegen-cuda` | the CUDA backend |
+| `frugl-codegen-wgsl` | the WebGPU backend, for web pages |
 | `frugl-image` | reading PNG and JPEG files and resizing pictures |
 | `frugl-train` | training and sampling with the interpreter, C, Metal or CUDA |
 | `frugl-cli` | the `frugl` command |

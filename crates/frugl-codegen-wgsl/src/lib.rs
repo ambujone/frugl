@@ -1,0 +1,221 @@
+//! WebGPU backend: the kernels of a [`KernelProgram`] scheduled for
+//! [`frugl_sched::Target::Gpu`] as WGSL, for a page that trains on the
+//! graphics chip of the visitor.
+//!
+//! WGSL has no pointers and may not bind one buffer twice if a kernel writes
+//! to it. So the whole arena is one array of 32-bit words, and a kernel
+//! reads where each of its buffers starts from a small table. Kernels that
+//! differ only in that share their text and one pipeline, as on Metal. An
+//! f32 is the bits of a word. A GEMM whose sizes are multiples of 4 sees
+//! the same memory as an array of vectors.
+//!
+//! A kernel runs in one of five ways. A loop kernel whose iterations are
+//! independent runs one invocation per iteration, or if it sums over rows
+//! one workgroup per row, whose invocations split each pass and add their
+//! sums in a fixed order. A scatter_add into the rows of a table runs
+//! [`GROUP`] invocations per column that share the rows. Any other parallel
+//! kernel runs one invocation per outer iteration and the rest run on one. In
+//! a GEMM each invocation computes a 4x4 block of C. Nothing here needs an
+//! extension of WebGPU, such as subgroups or 16-bit floats.
+
+mod gemm;
+mod text;
+
+use frugl_codegen_c::addresses;
+use frugl_ir::{DType, Origin};
+use frugl_sched::{Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, RowLaunch};
+use std::collections::HashMap;
+
+/// Invocations per workgroup. Every device with WebGPU has at least 128.
+const GROUP: usize = 64;
+
+/// A step for a page: what it has to compile, and what to run in order.
+pub struct Wgsl {
+    /// The WGSL of each pipeline. The entry point is `main`.
+    pub pipelines: Vec<String>,
+    pub kernels: Vec<Dispatch>,
+    /// Bytes of the arena.
+    pub bytes: u64,
+    /// The byte address of each buffer of the program in the arena.
+    pub addr: Vec<u64>,
+}
+
+/// One kernel of a step.
+pub struct Dispatch {
+    /// Its index in [`Wgsl::pipelines`].
+    pub pipeline: usize,
+    pub workgroups: usize,
+    /// Where each of its buffers starts, in elements, or for a GEMM on
+    /// vectors in vectors.
+    pub at: Vec<u64>,
+}
+
+/// Something that this backend cannot run, and where the program has it.
+#[derive(Debug)]
+pub struct Unsupported {
+    pub what: String,
+    /// The type of the values that have no kernel, if that is why.
+    pub dtype: Option<DType>,
+    pub origin: Origin,
+}
+
+/// How the iterations of a loop kernel map to invocations.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Launch {
+    /// One per iteration of its only pass.
+    Each,
+    /// A workgroup per outer iteration.
+    Rows,
+    /// A workgroup per outer iteration of a scatter_add. Invocation `j` adds
+    /// the rows that are `j` modulo [`GROUP`].
+    Scatter,
+    /// One per outer iteration.
+    Threads,
+    /// One for the whole kernel.
+    Serial,
+}
+
+impl Launch {
+    fn workgroups(self, l: &LoopNest) -> usize {
+        let rows: usize = l.outer.iter().product();
+        match self {
+            Launch::Each => (rows * inner(&l.passes[0])).div_ceil(GROUP),
+            Launch::Rows | Launch::Scatter => rows,
+            Launch::Threads => rows.div_ceil(GROUP),
+            Launch::Serial => 1,
+        }
+    }
+}
+
+/// Iterations of `pass` per outer iteration.
+fn inner(pass: &Pass) -> usize {
+    pass.inner.iter().product()
+}
+
+fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
+    if l.ordered > 0 {
+        return Launch::Serial;
+    }
+    if !p.splits(addr, l, false) {
+        return match l.parallel {
+            true if scatters(p, addr, l) => Launch::Scatter,
+            true => Launch::Threads,
+            false => Launch::Serial,
+        };
+    }
+    let reduces = l.passes.iter().any(|pass| !pass.reductions.is_empty());
+    match &l.passes[..] {
+        _ if reduces => Launch::Rows,
+        [_] => Launch::Each,
+        _ if l.passes.iter().all(|pass| inner(pass) == 1) => Launch::Threads,
+        _ => Launch::Rows,
+    }
+}
+
+/// Whether the last pass of `l` only adds rows to rows of its result at an
+/// index that is the same for all outer iterations, as the gradient of a
+/// table of tokens does, and any pass before it stores what these start from.
+fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
+    let outer = l.outer.len();
+    let Some((add, first)) = l.passes.split_last() else {
+        return false;
+    };
+    let [store] = &add.stores[..] else {
+        return false;
+    };
+    let Some(ix) = store.access.index.as_ref().filter(|_| store.accumulate) else {
+        return false;
+    };
+    let loads = || {
+        add.insts.iter().filter_map(|(r, i)| match i {
+            Inst::Load(a) => Some((*r, a)),
+            _ => None,
+        })
+    };
+    add.reductions.is_empty()
+        && store.access.strides[outer..].iter().all(|&s| s == 0)
+        && loads().all(|(_, a)| a.index.is_none() && !p.overlap(addr, a, &store.access))
+        && loads().any(|(r, a)| r == ix.reg && a.strides[..outer].iter().all(|&s| s == 0))
+        && first.iter().all(|pass| {
+            pass.inner == [ix.bound]
+                && pass.reductions.is_empty()
+                && pass.insts.iter().all(|(_, i)| !matches!(i, Inst::Load(_)))
+                && (pass.stores.iter()).all(|s| {
+                    s.access.index.is_none() && s.access.strides.last() == Some(&ix.stride)
+                })
+        })
+}
+
+/// `p` with kernels joined as on Metal, since a browser takes tens of
+/// microseconds to start one.
+fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+    let how = |k: &Kernel| match &k.body {
+        KernelBody::Loop(l) => Some(launch(p, addr, l)),
+        _ => None,
+    };
+    let merge = |p: &KernelProgram| frugl_sched::merge(p, addr, |k| how(k) == Some(Launch::Each));
+    merge(&frugl_sched::rows(&merge(p), addr, |k| match how(k) {
+        Some(Launch::Rows) => RowLaunch::Rows { threads: GROUP },
+        Some(Launch::Each) => RowLaunch::Elementwise,
+        _ => RowLaunch::Other,
+    }))
+}
+
+/// Emits the WGSL of `p`, with buffers placed by `layout`.
+pub fn emit(p: &KernelProgram, layout: &Layout) -> Result<Wgsl, Unsupported> {
+    let addr = addresses(p, layout);
+    let p = joined(p, &addr);
+    let mut pipelines: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut kernels = Vec::new();
+    for k in &p.kernels {
+        let unsupported = |what: String, dtype| Unsupported {
+            what,
+            dtype,
+            origin: k.origin.clone(),
+        };
+        for b in k.reads().into_iter().chain(k.writes()) {
+            let d = p.buffer(b).dtype;
+            if !matches!(d, DType::F32 | DType::I32) {
+                return Err(unsupported(format!("values stored in {d}"), Some(d)));
+            }
+        }
+        let (text, at, workgroups) = match &k.body {
+            KernelBody::Loop(l) => {
+                let launch = launch(&p, &addr, l);
+                let (text, at) = text::kernel(&p, &addr, l, launch);
+                (text, at, launch.workgroups(l))
+            }
+            KernelBody::Gemm(g) if g.pick.is_some() => {
+                return Err(unsupported(
+                    "a matmul with a table of matrices".into(),
+                    None,
+                ));
+            }
+            KernelBody::Gemm(g) => gemm::kernel(&addr, g),
+            KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
+            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
+        };
+        let pipeline = *seen.entry(text).or_insert_with_key(|text| {
+            pipelines.push(text.clone());
+            pipelines.len() - 1
+        });
+        kernels.push(Dispatch {
+            pipeline,
+            workgroups,
+            at,
+        });
+    }
+    Ok(Wgsl {
+        pipelines,
+        kernels,
+        bytes: frugl_codegen_c::arena_bytes(&p, layout),
+        addr,
+    })
+}
+
+/// The helpers that each pipeline starts with, for kernels of at most `slots`
+/// groups of four starts.
+pub fn prelude(slots: usize) -> String {
+    include_str!("frugl_rt.wgsl").replace("SLOTS", &slots.to_string())
+}

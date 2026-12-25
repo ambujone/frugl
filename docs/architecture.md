@@ -87,6 +87,9 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
   weights once at the speed of memory. The same file also compiles as C
   that runs the kernels on the CPU, which is how the tests run without a
   GPU.
+- `frugl-codegen-wgsl`: the WebGPU backend for web pages. It writes the
+  kernels as WGSL and a table of what to run in order, and
+  `frugl build --target webgpu` puts both in the `.wasm` file of the model.
 - `frugl-plan`: a memory planner for the generated step. It packs buffers
   that are never live at the same time into the same memory, runs each
   optimizer update as soon as its gradient is complete and lets elementwise
