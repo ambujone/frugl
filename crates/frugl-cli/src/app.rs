@@ -880,7 +880,7 @@ fn page_headers(kind: &str) -> String {
 
 /// Refuses a request that did not come from the page of the app on `port`.
 fn check_origin(r: &Request, port: u16) -> Result<(), HttpError> {
-    let what = match r.foreign(port) {
+    let what = match r.foreign(port, &[]) {
         None => return Ok(()),
         Some(Foreign::Host) => "another address",
         Some(Foreign::Origin) => "another website",
