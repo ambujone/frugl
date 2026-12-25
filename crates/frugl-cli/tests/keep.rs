@@ -1096,3 +1096,22 @@ fn a_kill_between_two_renames_keeps_the_new_file() {
     assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// No file can take the place of one that is mounted, as in Docker, but it
+/// takes new bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mounted_program_is_written_in_place() {
+    if !have_cc() {
+        return;
+    }
+    let dir = folder("mounted");
+    faults(&dir, &["mounted"]);
+    let program = std::fs::read_to_string(dir.join("tiny.frugl")).unwrap();
+    let wide = program.replace("    ", "      ");
+    std::fs::write(dir.join("tiny.frugl"), wide).unwrap();
+    let out = faulty(&dir, &["fmt", "tiny.frugl"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    good(&dir, &["fmt", "--check", "tiny.frugl"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

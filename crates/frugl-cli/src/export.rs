@@ -193,7 +193,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         println!("wrote {}", out.display());
         if let Some((path, text)) = modelfile {
-            write_whole(path, text.as_bytes())?;
+            frugl_train::write_bytes(path, text.as_bytes())?;
             println!("wrote {}", path.display());
             if ollama {
                 println!(
@@ -249,9 +249,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         if let Some(text) = looped {
             let config = dir_of(out).join("config.json");
-            frugl_train::write_file(&config, |f| {
-                std::io::Write::write_all(f, text.as_bytes()).map_err(|e| file_error(&config, &e))
-            })?;
+            frugl_train::write_bytes(&config, text.as_bytes())?;
             println!("wrote config.json with the number of loops of the program");
         }
         let config = dir_of(out).join("config.json");
@@ -388,14 +386,6 @@ fn source_model(path: &str, m: &Module, merge: bool) -> Option<PathBuf> {
         .then(|| dir_of(&from).to_path_buf())
 }
 
-/// Writes `bytes` to `path`. The file that is there stays until the new one is
-/// whole, and it can be a link to the one with these bytes.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    frugl_train::write_file(path, |f| {
-        std::io::Write::write_all(f, bytes).map_err(|e| file_error(path, &e))
-    })
-}
-
 /// The files of a Hugging Face model's directory besides its weights,
 /// which transformers, Ollama and `frugl chat` read with them.
 pub const MODEL_META: [&str; 6] = [
@@ -455,7 +445,7 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         };
         // A new file, since the old one may be a second name of one that
         // another model has.
-        write_whole(&to, &bytes)?;
+        frugl_train::write_bytes(&to, &bytes)?;
     }
     Ok((copied, text.is_some()))
 }

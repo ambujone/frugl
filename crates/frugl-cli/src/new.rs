@@ -138,9 +138,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         .map(|a| train_further(&mut src, a, model, out, o.sharded))
         .transpose()?;
     // A program that is there stays until the new one is whole.
-    frugl_train::write_file(out, |f| {
-        std::io::Write::write_all(f, src.as_bytes()).map_err(|e| file_error(out, &e))
-    })?;
+    frugl_train::write_bytes(out, src.as_bytes())?;
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
     eprintln!("{}", new_next(out, &o, further));

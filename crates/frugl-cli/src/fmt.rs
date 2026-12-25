@@ -1,7 +1,7 @@
 //! `frugl fmt`: writes programs in one style.
 
+use crate::help::unknown_option;
 use crate::program::source;
-use crate::{file_error, help::unknown_option};
 use std::path::Path;
 
 /// Formats the files, or with `--check` says which are not formatted. A
@@ -56,10 +56,7 @@ fn format(path: &str, check: bool) -> Result<bool, String> {
     let src = source(path)?;
     let out = frugl_front::format(&src).map_err(|d| d.render(path, &src))?;
     if out != src && !check {
-        let path = Path::new(path);
-        frugl_train::write_file(path, |f| {
-            std::io::Write::write_all(f, out.as_bytes()).map_err(|e| file_error(path, &e))
-        })?;
+        frugl_train::write_bytes(Path::new(path), out.as_bytes())?;
     }
     Ok(out != src)
 }
