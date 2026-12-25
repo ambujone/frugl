@@ -1210,8 +1210,8 @@ A good score should mean a good model. So before the first step `frugl train`
 names the questions of `SOURCE` that are also in the training file:
 
 ```
-grpo.frugl:141:3: warning: 3 of the 20 questions of val.jsonl are also in train.jsonl (lines 2, 7, 11), so `val` will look better than your model is
-  = note: take them out of train.jsonl, then `val` asks only what the model has not seen
+grpo.frugl:141:3: warning: 3 of the 20 questions of val.jsonl are also in train.jsonl (lines 2, 7, 11 of val.jsonl), so `val` will look better than your model is
+  = note: take them out of one of the two files, then `val` asks only what the model has not seen
 ```
 
 It compares conversations and the prompts of a `reward`. Capitals and spaces do

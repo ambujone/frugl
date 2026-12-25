@@ -2205,13 +2205,17 @@ fn tested_on_training(
     let place = clause_place(path, src, |k| {
         matches!(k, frugl_front::ClauseKind::Eval { .. })
     });
+    let one = both.len() == 1;
     Some(format!(
-        "{place}: warning: {} of the {} questions of {asked_file} are also in {learned_file} \
-         (lines {}), so `{on}` will look better than your model is\n  = note: take them out of \
-         {learned_file}, then `{on}` asks only what the model has not seen",
+        "{place}: warning: {} of the {} questions of {asked_file} {} also in {learned_file} \
+         (line{} {} of {asked_file}), so `{on}` will look better than your model is\n  = note: \
+         take {} out of one of the two files, then `{on}` asks only what the model has not seen",
         both.len(),
         asked.len(),
-        first_lines(&both)
+        if one { "is" } else { "are" },
+        if one { "" } else { "s" },
+        first_lines(&both),
+        if one { "it" } else { "them" }
     ))
 }
 

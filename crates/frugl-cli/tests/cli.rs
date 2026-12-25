@@ -4869,19 +4869,25 @@ fn train_warns_of_questions_that_it_also_trains_on() {
         .position(|l| l.trim().starts_with("eval "))
         .unwrap()
         + 1;
-    let warning = |of: usize, lines: &str| {
+    let warning = |of: usize, line_of_val: usize| {
         let (val, train) = (path("val.jsonl"), path("train.jsonl"));
         format!(
-            "{prog}:{line}:3: warning: 1 of the {of} questions of {val} are also in {train} \
-             (lines {lines}), so `val` will look better than your model is\n  = note: take them \
-             out of {train}, then `val` asks only what the model has not seen\n"
+            "{prog}:{line}:3: warning: 1 of the {of} questions of {val} is also in {train} \
+             (line {line_of_val} of {val}), so `val` will look better than your model is\n  \
+             = note: take it out of one of the two files, then `val` asks only what the model \
+             has not seen\n"
         )
     };
     // Capitals and spaces do not make it another question.
     let said = train(&src, &[chat("lake"), chat(" PING ")].concat());
-    assert!(said.contains(&warning(2, "2")), "{said}");
+    assert!(said.contains(&warning(2, 2)), "{said}");
+    let said = train(&src, &[chat("ping"), chat("lake"), chat("ping")].concat());
+    let two = format!("2 of the 3 questions of {} are also in ", path("val.jsonl"));
+    assert!(said.contains(&two), "{said}");
+    let lines = format!("(lines 1, 3 of {})", path("val.jsonl"));
+    assert!(said.contains(&lines), "{said}");
     let said = train(&src, &chat("lake"));
-    assert!(!said.contains("are also in"), "{said}");
+    assert!(!said.contains(" also in "), "{said}");
 
     std::fs::write(
         path("score.sh"),
@@ -4896,7 +4902,7 @@ fn train_warns_of_questions_that_it_also_trains_on() {
         );
     std::fs::write(path("train.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
     let said = train(&grpo, "{\"prompt\": \"ping\"}\n{\"prompt\": \"lake\"}\n");
-    assert!(said.contains(&warning(2, "1")), "{said}");
+    assert!(said.contains(&warning(2, 1)), "{said}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
