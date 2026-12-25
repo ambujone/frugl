@@ -195,29 +195,12 @@ pub(crate) fn lower_step(
     let args = call.map(|c| c.0);
     let name = &o.name.name;
     let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
-    // An argument that reads the step number, as a schedule does.
-    let number = o.step_params.get(2).map(|t| &t.name);
-    for a in checked_args(call, group) {
-        let mut used = Vec::new();
-        names_in(&a.value, &mut used);
-        if let Some((t, span)) = used
-            .into_iter()
-            .find(|(n, _)| Some(*n) == number.map(|t| &**t))
-        {
-            return err(
-                span,
-                format!(
-                    "a value here is one number for the whole run, a schedule goes in the `step` \
-                     of an optimizer, which gets the step number `{t}`"
-                ),
-            );
-        }
-    }
     lw.elementwise = o.param_ty.is_none();
     lw.part_at = call.map(|c| c.1);
     let in_group = |p: &str| group.and_then(|(_, a)| named_arg(a, p));
     let given = |p: &str| in_group(p).or_else(|| args.and_then(|a| named_arg(a, p)));
-    let checked = checked_args(call, group);
+    // The call's arguments are checked when it is lowered without a group.
+    let checked = group.map_or(args.unwrap_or_default(), |g| g.1);
     for a in checked {
         match &a.name {
             Some(n) if o.params.iter().any(|p| p.name.name == n.name) => {}
@@ -281,7 +264,7 @@ pub(crate) fn lower_step(
         let v = match (&hp.default, given(&hp.name.name)) {
             (Some(d), a) => {
                 let e = a.map_or(d, |a| &a.value);
-                Val::Num(Num::Float(lw.num(e)?.to_f64()))
+                Val::Num(Num::Float(setting(&mut lw, e, &t.name)?))
             }
             (None, a) => {
                 let mut scalar = hp.name.name.clone();
@@ -291,10 +274,10 @@ pub(crate) fn lower_step(
                 match (in_group(&hp.name.name), a, group) {
                     (Some(a), _, Some((k, _))) => {
                         scalar = format!("{scalar}.{k}");
-                        values.push((scalar.clone(), lw.num(&a.value)?.to_f64()));
+                        values.push((scalar.clone(), setting(&mut lw, &a.value, &t.name)?));
                     }
                     (_, Some(a), None) => {
-                        values.push((scalar.clone(), lw.num(&a.value)?.to_f64()));
+                        values.push((scalar.clone(), setting(&mut lw, &a.value, &t.name)?));
                     }
                     // The call's value, which the step without a group returns.
                     (_, Some(_), Some(_)) => {}
@@ -338,13 +321,26 @@ pub(crate) fn lower_step(
     })
 }
 
-/// The arguments that [`lower_step`] checks. Those of the call are checked
-/// when it is lowered without a group.
-fn checked_args<'e>(
-    call: Option<(&'e [Arg], Span)>,
-    group: Option<(usize, &'e [Arg])>,
-) -> &'e [Arg] {
-    group.map_or(call.map_or(&[], |c| c.0), |g| g.1)
+/// The number that an optimizer gets for `e`. `t` is the name of the step
+/// number in its `step`.
+fn setting(lw: &mut Lowerer, e: &Expr, t: &str) -> R<f64> {
+    lw.num(e).map(Num::to_f64).map_err(|d| {
+        let mut used = Vec::new();
+        names_in(e, &mut used);
+        let Some((_, span)) = used.into_iter().find(|(n, _)| *n == t) else {
+            return d;
+        };
+        let msg = match lw.cx.consts.contains_key(t) {
+            true => format!(
+                "`{t}` is the step number here and not the constant, give the constant another name"
+            ),
+            false => format!(
+                "a value here is one number for the whole run, a schedule goes in the `step` of \
+                 an optimizer, which gets the step number `{t}`"
+            ),
+        };
+        Diagnostic::new(span, msg)
+    })
 }
 
 /// Whether the `step` of `o`, which declares its param's type, takes a
