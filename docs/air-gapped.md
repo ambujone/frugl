@@ -130,7 +130,7 @@ frugl also starts programs that may connect to other computers themselves:
 - your browser when you start `frugl app` without `--no-open`
 - from the next release on llama.cpp for `frugl export --check`
 
-You can watch all of this with `strace`. It needs a C compiler too. Go back to the
+You can watch all of this with `strace`. Go back to the
 folder with the archive and see which addresses `curl` gets for a download:
 
 ```
