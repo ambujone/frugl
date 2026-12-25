@@ -703,3 +703,165 @@ fn a_wrong_number_of_arguments_shows_a_call() {
         );
     }
 }
+
+/// The first note of the first error of `src`.
+fn first_note(src: &str) -> String {
+    compile(src).unwrap_err()[0].notes[0].message.clone()
+}
+
+#[test]
+fn settings_of_other_trainers_say_where_they_go() {
+    let cases = [
+        (
+            "lr 3e-4;",
+            "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3);`",
+        ),
+        (
+            "weight_decay 0.1;",
+            "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3, wd = 0.1);`",
+        ),
+        (
+            "warmup 100;",
+            "a schedule goes in the `step` of an optimizer, which gets the step number `t`",
+        ),
+        (
+            "batch_size 32;",
+            "`B` and `T` of the data give it, as in `data train = tokens(\"file\", B, T);`",
+        ),
+        ("device cuda;", "`--backend` picks where the program runs"),
+        ("seed 1;", "`frugl train --seed N` sets it"),
+        (
+            "val = tokens(\"v\", 2, 4);",
+            "add it to the data, as in `data train = tokens(\"a\", B, T), \
+             val = tokens(\"b\", B, T);`",
+        ),
+        (
+            "eval_interval 100;",
+            "write `eval every 100 on val batches 4;`",
+        ),
+        ("grad_clip 1.0;", "write `clip_grad_norm 1.0;`"),
+        ("max_memory 8 GB;", "write `budget 64 MiB;`"),
+        (
+            "precision bf16;",
+            "write `allow store bf16 for activations;`",
+        ),
+    ];
+    for (clause, msg) in cases {
+        let word = clause.split(' ').next().unwrap();
+        let msg = format!("there is no train clause `{word}`, {msg}");
+        clauses(&[(clause, 3, &msg)]);
+    }
+}
+
+#[test]
+fn a_clause_that_is_cut_short_shows_a_whole_one() {
+    let rest = format!("{LOSS}\n  optimizer AdamW(lr = 1e-3);\n  ");
+    for (clause, whole) in [
+        ("allow bf16;", "allow store bf16 for activations;"),
+        ("store q4;", "store q4 for frozen;"),
+        ("steps;", "steps 1000;"),
+    ] {
+        let note = first_note(&train(&format!("{rest}{clause}")));
+        assert_eq!(note, format!("write it as in `{whole}`"), "{clause}");
+        // The example itself has the right form.
+        let whole = whole.replace("store q4", "freeze q; store q4");
+        if let Err(e) = compile(&train(&format!("{rest}{whole}"))) {
+            assert!(!e[0].message.starts_with("expected"), "{whole}: {e:?}");
+        }
+    }
+    clauses(&[
+        (
+            "steps: 100;",
+            8,
+            "`steps` takes no `:`, its value comes right after it",
+        ),
+        (
+            "store bf16 for activations;",
+            18,
+            "`store` is for the frozen params, write `allow store bf16 for activations;`",
+        ),
+    ]);
+}
+
+#[test]
+fn data_without_a_name_shows_one() {
+    for data in ["\"d.bin\"", "tokens(\"d.bin\", 2, 4)"] {
+        let src = train(LOSS).replace("data d = ", &format!("data {data};\n  data d = "));
+        says(
+            &src,
+            (9, 8),
+            "name the data, as in `data train = tokens(\"file\", B, T);`",
+        );
+    }
+}
+
+#[test]
+fn an_optimizer_of_pytorch_says_what_to_write() {
+    let by_itself = "the optimizer gets the params of the model by itself, leave this out";
+    for (call, col, msg) in [
+        (
+            "torch.optim.AdamW(lr = 1e-3)",
+            13,
+            "an optimizer has one name, as in `optimizer AdamW(lr = 1e-3);`",
+        ),
+        (
+            "AdamW(lr = 1e-3, betas = (0.9, 0.95))",
+            30,
+            "there is no `betas`, write `b1 = 0.9, b2 = 0.95`",
+        ),
+        (
+            "AdamW(lr: 1e-3)",
+            21,
+            "an argument takes `=`, write `lr = ...`",
+        ),
+        ("AdamW(params, lr = 1e-3)", 19, by_itself),
+        ("AdamW(model.parameters(), lr = 1e-3)", 19, by_itself),
+        (
+            "AdamW()",
+            13,
+            "optimizer `AdamW` needs a value for `lr`, as in `AdamW(lr = 1e-3)`",
+        ),
+        (
+            "AdamW(lr = 1e-3 * t)",
+            31,
+            "a value here is one number for the whole run, a schedule goes in the `step` of an \
+             optimizer, which gets the step number `t`",
+        ),
+        (
+            "AdamW(lr = RATE)",
+            24,
+            "unknown name `RATE`, write `const RATE = ...;` outside of the braces to give it a \
+             value",
+        ),
+    ] {
+        says(
+            &train(&format!("{LOSS}\n  optimizer {call};")),
+            (11, col),
+            msg,
+        );
+    }
+    compile(&train(&format!(
+        "{LOSS}\n  optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);"
+    )))
+    .unwrap();
+}
+
+#[test]
+fn a_clause_that_is_missing_is_shown() {
+    let src = train("optimizer AdamW(lr = 1e-3);");
+    says(
+        &src,
+        (7, 7),
+        &format!("train block `t` needs a `loss` clause, such as `{LOSS}`"),
+    );
+    says(
+        &src.replace("  model M;\n", ""),
+        (7, 7),
+        "train block `t` needs a `model` clause, such as `model M;`",
+    );
+    says(
+        &src.replace("model M;", "model N;"),
+        (8, 9),
+        "unknown model `N`, the program has `M`",
+    );
+}

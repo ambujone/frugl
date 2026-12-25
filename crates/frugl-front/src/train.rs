@@ -1,11 +1,12 @@
 //! Lowering of `train` blocks and optimizers, and the compiled [`Module`].
 
 use crate::ast::*;
-use crate::check::init;
+use crate::check::{init, names_in};
 use crate::diag::{Diagnostic, Span};
 use crate::lower::{Binding, Ctx, Lowerer, Model, Val};
 use crate::near::did_you_mean;
 use crate::num::Num;
+use crate::parse::example;
 use frugl_ir::{DType, Graph, Init, NodeId, Op, Persistent, Phase, TensorType};
 use std::collections::HashMap;
 use std::fmt;
@@ -194,12 +195,29 @@ pub(crate) fn lower_step(
     let args = call.map(|c| c.0);
     let name = &o.name.name;
     let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
+    // An argument that reads the step number, as a schedule does.
+    let number = o.step_params.get(2).map(|t| &t.name);
+    for a in checked_args(call, group) {
+        let mut used = Vec::new();
+        names_in(&a.value, &mut used);
+        if let Some((t, span)) = used
+            .into_iter()
+            .find(|(n, _)| Some(*n) == number.map(|t| &**t))
+        {
+            return err(
+                span,
+                format!(
+                    "a value here is one number for the whole run, a schedule goes in the `step` \
+                     of an optimizer, which gets the step number `{t}`"
+                ),
+            );
+        }
+    }
     lw.elementwise = o.param_ty.is_none();
     lw.part_at = call.map(|c| c.1);
     let in_group = |p: &str| group.and_then(|(_, a)| named_arg(a, p));
     let given = |p: &str| in_group(p).or_else(|| args.and_then(|a| named_arg(a, p)));
-    // The call's arguments are checked when it is lowered without a group.
-    let checked = group.map_or(args.unwrap_or_default(), |g| g.1);
+    let checked = checked_args(call, group);
     for a in checked {
         match &a.name {
             Some(n) if o.params.iter().any(|p| p.name.name == n.name) => {}
@@ -211,6 +229,16 @@ pub(crate) fn lower_step(
                         n.name,
                         meant(&n.name, &o.params)
                     ),
+                );
+            }
+            None if match &a.value.kind {
+                ExprKind::Name(n) => !cx.consts.contains_key(n.as_str()),
+                e => matches!(e, ExprKind::Method(..)),
+            } =>
+            {
+                return err(
+                    a.value.span,
+                    "the optimizer gets the params of the model by itself, leave this out",
                 );
             }
             None => {
@@ -274,7 +302,11 @@ pub(crate) fn lower_step(
                         if let Some((_, site)) = call {
                             return err(
                                 site,
-                                format!("optimizer `{name}` needs a value for `{}`", hp.name.name),
+                                format!(
+                                    "optimizer `{name}` needs a value for `{0}`, as in \
+                                     `{name}({0} = 1e-3)`",
+                                    hp.name.name
+                                ),
                             );
                         }
                     }
@@ -304,6 +336,15 @@ pub(crate) fn lower_step(
         values,
         groups: Vec::new(),
     })
+}
+
+/// The arguments that [`lower_step`] checks. Those of the call are checked
+/// when it is lowered without a group.
+fn checked_args<'e>(
+    call: Option<(&'e [Arg], Span)>,
+    group: Option<(usize, &'e [Arg])>,
+) -> &'e [Arg] {
+    group.map_or(call.map_or(&[], |c| c.0), |g| g.1)
 }
 
 /// Whether the `step` of `o`, which declares its param's type, takes a
@@ -390,8 +431,15 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             continue;
         }
         if let Some((_, first)) = seen.iter().find(|(k, _)| *k == kind) {
+            let one = match kind {
+                "allow" => {
+                    ", write one, as in `allow store bf16 for activations, store bf16 for grads;`"
+                }
+                "freeze" => ", write one, as in `freeze wte, ln*;`",
+                _ => ", keep one of the two",
+            };
             return Err(
-                Diagnostic::new(c.span, format!("duplicate `{kind}` clause"))
+                Diagnostic::new(c.span, format!("duplicate `{kind}` clause{one}"))
                     .with_note(Some(*first), "first given here"),
             );
         }
@@ -400,9 +448,16 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     let find = |kind: &str| t.clauses.iter().find(|c| clause_name(&c.kind) == kind);
     let need = |kind: &str| {
         find(kind).ok_or_else(|| {
+            let mut such = example(kind).unwrap_or_default().to_string();
+            if let ("model", Some(m)) = (kind, cx.models.first()) {
+                such = format!("model {};", m.decl.name.name);
+            }
             Diagnostic::new(
                 t.name.span,
-                format!("train block `{}` needs a `{kind}` clause", t.name.name),
+                format!(
+                    "train block `{}` needs a `{kind}` clause, such as `{such}`",
+                    t.name.name
+                ),
             )
         })
     };
@@ -954,11 +1009,18 @@ fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize
     if found.is_empty() {
         return err(
             pat.span,
-            format!("no param of `{model}` matches `{}`", pat.name),
+            format!(
+                "no param of `{model}` matches `{}`{}",
+                pat.name,
+                did_you_mean(&pat.name, declared.iter().map(|p| &*p.name))
+            ),
         );
     }
     Ok(found)
 }
+
+/// The buffers that `allow store` can name.
+const CLASSES: [&str; 4] = ["activations", "optimizer", "params", "grads"];
 
 /// The storage that `allow store DTYPE for CLASS` allows.
 fn storage(a: &AllowItem) -> R<(DType, String)> {
@@ -974,7 +1036,7 @@ fn storage(a: &AllowItem) -> R<(DType, String)> {
         }
     };
     let class = a.class.name.as_str();
-    if !["activations", "optimizer", "params", "grads"].contains(&class) {
+    if !CLASSES.contains(&class) {
         return err(
             a.class.span,
             format!("unknown class `{class}`, use activations, optimizer, params or grads"),
@@ -988,7 +1050,15 @@ fn frozen_storage(a: &AllowItem) -> R<DType> {
     if a.class.name != "frozen" {
         return err(
             a.class.span,
-            format!("unknown class `{}`, use frozen", a.class.name),
+            match CLASSES.contains(&a.class.name.as_str())
+                && matches!(a.dtype.name.as_str(), "bf16" | "f16")
+            {
+                true => format!(
+                    "`store` is for the frozen params, write `allow store {} for {};`",
+                    a.dtype.name, a.class.name
+                ),
+                false => format!("unknown class `{}`, use frozen", a.class.name),
+            },
         );
     }
     match DType::from_name(&a.dtype.name) {

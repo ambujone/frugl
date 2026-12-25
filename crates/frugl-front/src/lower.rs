@@ -663,7 +663,12 @@ impl<'a> Lowerer<'a> {
         if self.cx.fns.contains_key(name) {
             return err(span, format!("`{name}` is a function, not a value"));
         }
-        let hint = did_you_mean(name, self.cx.consts.keys().copied());
+        let hint = match did_you_mean(name, self.cx.consts.keys().copied()) {
+            none if none.is_empty() => {
+                format!(", write `const {name} = ...;` outside of the braces to give it a value")
+            }
+            hint => hint,
+        };
         err(span, format!("unknown name `{name}`{hint}"))
     }
 

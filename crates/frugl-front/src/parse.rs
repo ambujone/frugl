@@ -1172,18 +1172,41 @@ impl<'a> Parser<'a> {
         Ok(TrainDecl { name, clauses })
     }
 
+    /// A clause. An error in its form shows a whole one.
     fn clause(&mut self) -> Result<Clause, Diagnostic> {
+        let word = match self.peek() {
+            Tok::Ident(s) => s.clone(),
+            _ => return self.unexpected("a train clause"),
+        };
+        self.clause_form().map_err(|d| {
+            let shown = ["as in", "write `"].iter().any(|s| d.message.contains(s))
+                || !d.message.starts_with("expected ");
+            match example(&word) {
+                Some(e) if !shown && d.notes.is_empty() && word != "loss" => {
+                    d.with_note(None, format!("write it as in `{e}`"))
+                }
+                _ => d,
+            }
+        })
+    }
+
+    fn clause_form(&mut self) -> Result<Clause, Diagnostic> {
         let lo = self.span();
         let kind = match self.peek() {
             Tok::Ident(s) => s.clone(),
             _ => return self.unexpected("a train clause"),
         };
         self.bump();
-        if self.is("=") && CLAUSES.contains(&kind.as_str()) {
+        let nameless = kind == "data"
+            && (matches!(self.peek(), Tok::Str(_)) || self.peek_at(1) == &Tok::Punct("("));
+        if (self.is("=") || self.is(":") || nameless) && CLAUSES.contains(&kind.as_str()) {
             let msg = match kind.as_str() {
                 "data" => "name the data, as in `data train = tokens(\"file\", B, T);`".into(),
                 "batch" => "name the columns, as in `batch x: f32[B, 8], y: f32[B];`".into(),
-                _ => format!("`{kind}` takes no `=`, its value comes right after it"),
+                _ => format!(
+                    "`{kind}` takes no `{}`, its value comes right after it",
+                    self.text(self.span())
+                ),
             };
             return Err(Diagnostic::new(self.span(), msg));
         }
@@ -1191,6 +1214,9 @@ impl<'a> Parser<'a> {
             "model" => {
                 let name = self.ident()?;
                 let from = if self.eat_kw("from") {
+                    if !matches!(self.peek(), Tok::Str(_)) {
+                        return self.error("a file, as in `model GPT from \"start.safetensors\";`");
+                    }
                     Some(self.string()?)
                 } else {
                     None
@@ -1224,10 +1250,20 @@ impl<'a> Parser<'a> {
             "loss" => ClauseKind::Loss(self.expr()?),
             "optimizer" => {
                 let name = self.ident()?;
+                if self.is(".") {
+                    let msg = "an optimizer has one name, as in `optimizer AdamW(lr = 1e-3);`";
+                    return Err(Diagnostic::new(name.span, msg));
+                }
                 let args = self.args(&name.name)?;
                 let mut groups = Vec::new();
                 while self.is_kw("with") {
-                    groups.push(self.opt_group()?);
+                    groups.push(self.opt_group().map_err(|d| {
+                        let whole = "optimizer AdamW(lr = 1e-3, wd = 0.1) with wd = 0 for ln*;";
+                        match d.message.starts_with("expected ") && d.notes.is_empty() {
+                            true => d.with_note(None, format!("write it as in `{whole}`")),
+                            false => d,
+                        }
+                    })?);
                 }
                 ClauseKind::Optimizer { name, args, groups }
             }
@@ -2142,7 +2178,27 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+            // `betas = (0.9, 0.95)`, as PyTorch has it.
+            if let Some(n) = &name
+                && n.name == "betas"
+                && p.is("(")
+            {
+                let of = |k: usize| p.toks.get(p.pos + k).map_or("", |t| p.text(t.span));
+                let msg = format!(
+                    "there is no `betas`, write `b1 = {}, b2 = {}`",
+                    of(1),
+                    of(3)
+                );
+                return Err(Diagnostic::new(n.span, msg));
+            }
             let value = p.expr()?;
+            if let ExprKind::Name(n) = &value.kind
+                && name.is_none()
+                && p.is(":")
+            {
+                let msg = format!("an argument takes `=`, write `{n} = ...`");
+                return Err(Diagnostic::new(p.span(), msg));
+            }
             Ok(Arg { name, value })
         });
         self.callee = outer;
@@ -2239,9 +2295,10 @@ impl<'a> Parser<'a> {
                 "there are no tuples, reduce one axis and then the next"
             }
             Some(
-                "reshape" | "permute" | "view" | "concat" | "cat" | "stack" | "ones" | "zeros",
+                "reshape" | "permute" | "view" | "concat" | "cat" | "stack" | "ones" | "zeros"
+                | "tokens" | "lines",
             ) => "there are no tuples, write the values without the inner brackets",
-            _ => "there are no tuples or lists",
+            _ => "there are no tuples or lists, give each value a name with `let`",
         };
         let d = Diagnostic::new(span, msg);
         let sizes = matches!(
@@ -2342,29 +2399,86 @@ fn eval_words(words: Vec<&Token>) -> String {
     )
 }
 
+/// A whole clause of the kind `word`.
+pub(crate) fn example(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "model" => "model GPT;",
+        "data" => "data train = tokens(\"file\", B, T);",
+        "batch" => "batch x: f32[B, 8], y: f32[B];",
+        "loss" => "loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));",
+        "optimizer" => "optimizer AdamW(lr = 1e-3);",
+        "freeze" => "freeze wte, ln*;",
+        "clip_grad_norm" => "clip_grad_norm 1.0;",
+        "accumulate" => "accumulate 4;",
+        "steps" => "steps 1000;",
+        "eval" => "eval every 100 on val batches 4;",
+        "budget" => "budget 64 MiB;",
+        "allow" => "allow store bf16 for activations;",
+        "store" => "store q4 for frozen;",
+        "reward" => "reward \"python3 score.py\";",
+        "sample" => "sample group 8, tokens 200, temperature 1.0;",
+        _ => return None,
+    })
+}
+
 /// The error for `word`, which starts no clause of a `train` block.
 fn unknown_clause(word: &str, span: Span) -> Diagnostic {
-    let epochs = matches!(word, "epochs" | "epoch" | "num_epochs");
-    let near = match word {
-        "iterations" | "iters" | "max_steps" | "max_iters" => Some("steps"),
-        _ if epochs => Some("steps"),
-        _ => nearest(word, CLAUSES),
+    let clause = match word {
+        "iterations" | "iters" | "max_steps" | "max_iters" | "num_steps" | "total_steps"
+        | "train_steps" => "steps",
+        "clip" | "grad_clip" | "clip_grad" | "gradient_clip" | "max_norm" | "max_grad_norm" => {
+            "clip_grad_norm"
+        }
+        "memory" | "max_memory" | "vram" | "memory_limit" => "budget",
+        "gradient_accumulation_steps" | "grad_accum" | "accum" | "accumulation" => "accumulate",
+        "eval_every" | "eval_interval" | "eval_steps" | "evaluate" | "validate" => "eval",
+        "precision" | "dtype" | "autocast" | "amp" => "allow",
+        "quantize" | "quantization" => "store",
+        "dataset" | "train_data" | "dataloader" => "data",
+        "frozen" => "freeze",
+        _ => "",
     };
-    if let Some(near) = near {
-        let msg = format!("there is no train clause `{word}`, did you mean `{near}`?");
-        let d = Diagnostic::new(span, msg);
-        return match epochs {
-            true => d.with_note(None, "`steps 1000;` reads 1000 batches"),
-            false => d,
-        };
-    }
-    let names = CLAUSES.map(|c| format!("`{c}`"));
-    let (last, rest) = names.split_last().unwrap();
-    let msg = format!(
-        "expected a train clause ({} or {last}), found `{word}`",
-        rest.join(", ")
-    );
-    Diagnostic::new(span, msg)
+    let msg = match word {
+        "epochs" | "epoch" | "num_epochs" => {
+            let msg = format!("there is no train clause `{word}`, did you mean `steps`?");
+            return Diagnostic::new(span, msg).with_note(None, "`steps 1000;` reads 1000 batches");
+        }
+        _ if !clause.is_empty() => format!("write `{}`", example(clause).unwrap()),
+        "lr" | "learning_rate" => "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3);`".into(),
+        "wd" | "weight_decay" => {
+            "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3, wd = 0.1);`".into()
+        }
+        "betas" | "eps" | "momentum" => "the optimizer takes it".into(),
+        "warmup" | "warmup_steps" | "scheduler" | "schedule" | "lr_scheduler" => {
+            "a schedule goes in the `step` of an optimizer, which gets the step number `t`".into()
+        }
+        "batch_size" | "seq_len" | "block_size" | "context_length" | "sequence_length" => {
+            "`B` and `T` of the data give it, as in `data train = tokens(\"file\", B, T);`".into()
+        }
+        "val" | "valid" | "validation" | "test" => {
+            "add it to the data, as in `data train = tokens(\"a\", B, T), val = tokens(\"b\", B, T);`"
+                .into()
+        }
+        "device" => "`--backend` picks where the program runs".into(),
+        "seed" => "`frugl train --seed N` sets it".into(),
+        "save" | "checkpoint" | "output" | "out_dir" => {
+            "`frugl train --save FILE` keeps what the model learns".into()
+        }
+        "lora" => "a LoRA is params of the model, `freeze` keeps the other ones as they are".into(),
+        _ => match nearest(word, CLAUSES) {
+            Some(near) => format!("did you mean `{near}`?"),
+            None => {
+                let names = CLAUSES.map(|c| format!("`{c}`"));
+                let (last, rest) = names.split_last().unwrap();
+                let msg = format!(
+                    "expected a train clause ({} or {last}), found `{word}`",
+                    rest.join(", ")
+                );
+                return Diagnostic::new(span, msg);
+            }
+        },
+    };
+    Diagnostic::new(span, format!("there is no train clause `{word}`, {msg}"))
 }
 
 fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
