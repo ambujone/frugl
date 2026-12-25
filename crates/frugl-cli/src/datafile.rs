@@ -7,6 +7,7 @@ use frugl_train::{
     ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, tools_of, utf16,
 };
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 /// Names that people give to the column with the text or the question. The
 /// first is the one to have when a file has several.
@@ -155,9 +156,8 @@ pub enum Quotes {
     /// A quoted text never ends.
     Open,
     /// More text follows a quoted text in its cell, so the quote before it may
-    /// be one of the text. Some programs write that one as `\"`. The record
-    /// ends in this line. If that is not its first one, rows may be in it.
-    Inside(usize),
+    /// be one of the text. Some programs write that one as `\"`.
+    Inside,
 }
 
 /// What is wrong with a record of [`Quotes::Inside`].
@@ -207,10 +207,13 @@ pub fn called(sep: char) -> String {
     }
 }
 
-/// The records of the CSV `text`: the line each starts on, its cells and how
-/// its quotes are. Empty lines are left out and so is the line that names the
-/// [`separator`].
-pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, Quotes)> {
+/// A record of a CSV text: the lines it starts and ends on, its cells and how
+/// its quotes are.
+pub type Record = (RangeInclusive<usize>, Vec<String>, Quotes);
+
+/// The records of the CSV `text`. Empty lines are left out and so is the line
+/// that names the [`separator`].
+pub fn records(text: &str, sep: char) -> impl Iterator<Item = Record> {
     let text = match separator(text) {
         Some(c) => &text["sep=".len() + c.len_utf8()..],
         None => text,
@@ -270,10 +273,10 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
             }
             let quotes = match (quoted, inside) {
                 (true, _) => Quotes::Open,
-                (false, true) => Quotes::Inside(last),
+                (false, true) => Quotes::Inside,
                 (false, false) => Quotes::Good,
             };
-            return Some((start, cells, quotes));
+            return Some((start..=last, cells, quotes));
         }
     })
 }
