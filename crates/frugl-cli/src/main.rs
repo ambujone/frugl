@@ -219,9 +219,15 @@ fn file_error(path: &Path, e: &std::io::Error) -> String {
 }
 
 /// What `cmd` takes in place of the missing file `path`. Empty for
-/// commands other than `chat` and `serve` and for a program.
+/// commands that take no model and for a program or another file.
 fn download_hint(cmd: &str, path: &str) -> String {
-    if !matches!(cmd, "chat" | "serve") || path.ends_with(".frugl") {
+    let model = match cmd {
+        "chat" | "serve" => !path.ends_with(".frugl"),
+        // These read files of many kinds, and a model's name has no slash.
+        "new" | "fit" | "download" => !path.contains(['/', '\\']) && !named_file(path),
+        _ => false,
+    };
+    if !model {
         return String::new();
     }
     format!(
@@ -229,6 +235,12 @@ fn download_hint(cmd: &str, path: &str) -> String {
          HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
          model's files"
     )
+}
+
+/// Whether `path` ends as a file that `frugl new` or `frugl fit` reads.
+fn named_file(path: &str) -> bool {
+    let kinds = [".json", ".pt2", ".pt", ".pth"];
+    job::is_data(path) || kinds.iter().any(|k| path.ends_with(k))
 }
 
 /// `arg` as a shell reads it: in quotes if it needs them.

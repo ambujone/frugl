@@ -63,7 +63,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                     Some("lora") => Task::Lora,
                     Some("grpo") => Task::Grpo,
                     Some("infer") => Task::Infer,
-                    _ => return Err("--task needs finetune, lora, grpo, train or infer".into()),
+                    _ => {
+                        return Err("--task needs finetune, lora, grpo, train or infer. \
+                         QLoRA is --task lora --weights q4"
+                            .into());
+                    }
                 }
             }
             "--batch" => batch = Some(count(a, rest.next())?),
@@ -389,11 +393,7 @@ impl Planner {
                 crate::shell_arg(name)
             ));
         }
-        let file = hub::local(name, hub::Need::Config)?;
-        let file = match Path::new(&file).is_dir() {
-            true => Path::new(&file).join("config.json"),
-            false => file.into(),
-        };
+        let file = PathBuf::from(hub::config(name)?);
         let config = std::fs::read(&file).map_err(|e| crate::file_error(&file, &e))?;
         Ok(Planner {
             name: name.to_string(),

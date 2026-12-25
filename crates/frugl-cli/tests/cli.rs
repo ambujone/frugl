@@ -8652,7 +8652,7 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "answers",
             &[
                 "chats.jsonl has \"conversations\" and frugl reads \"messages\"",
-                "[$r] // $r), content: (.value // .content)}]}' chats.jsonl > chats-2.jsonl\n",
+                ". == \"\"))' chats.jsonl > chats-2.jsonl\n",
             ],
         ),
         // jq would stop at the second line and lose the third.
@@ -9129,6 +9129,127 @@ fn new_job_labels_trains_and_answers() {
          'my job/tokenizer.json'"
             .replace('/', std::path::MAIN_SEPARATOR_STR)
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Files that other trainers read are refused with a command that turns them
+/// into conversations. What a command cannot guess the person chooses.
+#[test]
+fn new_job_says_how_to_write_other_files() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-other-{}", std::process::id()));
+    let err = |data: &str, text: &str, args: &[&str]| {
+        let out = new_job(&dir, data, text.as_bytes(), args);
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let answers = ["--job", "answers", "-o", "out"];
+    let sharegpt = r#"{"system": "s", "tools": "", "conversations": [{"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]}"#;
+    // The first line has no `input` and the second one has.
+    let alpaca = r#"{"instruction": "a", "output": "b"}
+{"instruction": "a", "input": "c", "output": "b", "system": "s", "history": [["x", "y"]]}"#;
+    let trl = r#"{"prompt": [{"role": "user", "content": "a"}], "completion": [{"role": "assistant", "content": "b"}]}"#;
+    let both: &[&[&str]] = &[&["a", "b"], &["s", "x", "y", "a\n\nc", "b"]];
+    for (row, has, want) in [
+        (sharegpt, "\"conversations\"", &[&["s", "a", "b"][..]][..]),
+        (alpaca, "\"instruction\" and \"output\"", both),
+        (
+            trl,
+            "lists in \"prompt\" and \"completion\"",
+            &[&["a", "b"][..]][..],
+        ),
+    ] {
+        let text = format!("{row}\n").repeat(20);
+        let e = err("a.jsonl", &text, &answers);
+        assert!(e.contains(&format!("a.jsonl has {has} and")), "{e}");
+        let command = e.lines().find(|l| l.contains("jq -c")).unwrap().trim();
+        assert!(command.ends_with(" a.jsonl > chats.jsonl"), "{e}");
+        #[cfg(not(unix))]
+        let _ = want;
+        #[cfg(unix)]
+        if Command::new("jq").arg("--version").output().is_ok() {
+            paste(&dir, command);
+            let chats = contents(&dir.join("chats.jsonl"));
+            assert_eq!(chats, want.repeat(20));
+            std::fs::remove_file(dir.join("chats.jsonl")).unwrap();
+        }
+    }
+
+    // A line that the command would write wrongly stops it.
+    let twice = r#"{"system": "s", "conversations": [{"from": "system", "value": "s"}, {"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]}"#;
+    let list = r#"{"system": "s", "prompt": [{"role": "user", "content": "a"}], "completion": [{"role": "assistant", "content": "b"}]}"#;
+    #[cfg(unix)]
+    if Command::new("jq").arg("--version").output().is_ok() {
+        for row in [twice, list] {
+            let e = err("a.jsonl", &format!("{row}\n").repeat(20), &answers);
+            paste(&dir, e.lines().find(|l| l.contains("jq -c")).unwrap());
+            let chats = contents(&dir.join("chats.jsonl"));
+            assert_eq!(chats, vec![["s", "a", "b"]; 20], "{row}");
+            std::fs::remove_file(dir.join("chats.jsonl")).unwrap();
+        }
+    }
+    let pair = r#""prompt": "a", "completion": "b""#;
+    let alpaca = r#""instruction": "a", "output": "b""#;
+    for (row, odd) in [
+        (twice.replacen("\"s\"", "\"t\"", 1), "two system messages"),
+        (list.replacen("\"s\"", "\" \"", 1), "\"system\" is blank"),
+        (
+            sharegpt.replace("\"b\"", "\"b\", \"weight\": 0"),
+            "a turn has \"weight\"",
+        ),
+        (format!("{{{pair}, \"input\": \"c\"}}"), "it has \"input\""),
+        (
+            format!("{{{pair}, \"history\": [[\"x\", \"y\"]]}}"),
+            "it has \"history\"",
+        ),
+        (
+            format!("{{{alpaca}, \"history\": [{{\"x\": \"y\"}}]}}"),
+            "\"history\" is not",
+        ),
+        (
+            format!("{{{alpaca}, \"tools\": \"none\"}}"),
+            "\"tools\" is not",
+        ),
+    ] {
+        let e = err("a.jsonl", &format!("{row}\n").repeat(20), &answers);
+        assert!(e.contains("a.jsonl line 1: ") && e.contains(odd), "{e}");
+        assert!(!e.contains("jq -c"), "{e}");
+        let texts = !row.contains("[{\"role") && !row.contains("[{\"from");
+        assert_eq!(e.contains(" --text "), texts, "{e}");
+    }
+    // `tiny` learns the two columns of a file with a history or tools.
+    for more in [r#""history": [["x", "y"]]"#, r#""tools": [{"name": "t"}]"#] {
+        let row = |i| format!("{{\"instruction\": \"q{i}\", \"output\": \"a{i}\", {more}}}\n");
+        let rows: String = (0..20).map(row).collect();
+        let tiny = ["--job", "tiny", "-o", "tiny"];
+        let out = new_job(&dir, "h.jsonl", rows.as_bytes(), &tiny);
+        assert!(out.status.success(), "{out:?}");
+        std::fs::remove_dir_all(dir.join("tiny")).unwrap();
+        // With another text too the person says which two columns.
+        for other in ["input", "system"] {
+            let row = format!("{{{alpaca}, \"{other}\": \"c\", {more}}}\n");
+            let e = err("a.jsonl", &row.repeat(20), &tiny);
+            assert!(e.contains("--job tiny does not learn it"), "{e}");
+            assert!(e.contains(" --text instruction --label output "), "{e}");
+        }
+    }
+    // A row without its answer does not hide the `input` of the others.
+    let rows = format!("{{{alpaca}, \"input\": \"c\"}}\n").repeat(20)
+        + "{\"instruction\": \"a\", \"output\": null}\n";
+    let e = err("a.jsonl", &rows, &[&answers[..], &["--skip-bad"]].concat());
+    assert!(e.contains("jq -c"), "{e}");
+
+    // Both columns have few values, so either can be the label.
+    let rows: String = (0..20)
+        .map(|i| format!("text {i},q{},p{}\n", i % 2, i % 3))
+        .collect();
+    let rows = format!("body,queue,priority\n{rows}");
+    let labels = ["--job", "labels", "-o", "out"];
+    let e = err("b.csv", &rows, &labels);
+    for label in ["queue", "priority"] {
+        assert!(e.contains(&format!("--label {label} ")), "{e}");
+    }
+    let two = [&labels[..], &["--text", "body", "--text", "queue"]].concat();
+    assert!(err("b.csv", &rows, &two).contains("reads one --text column"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
