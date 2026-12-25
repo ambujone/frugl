@@ -161,8 +161,9 @@ pub fn is_adapter(path: &Path) -> bool {
     kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st) && scaled(&st))
 }
 
-/// The config that frugl saves with the adapter in the file `path`, if it
-/// saves one. `adapter_model-2` has its own in `adapter_config-2.json`.
+/// The config of the adapter in the file `path`, if the name of the file tells
+/// it. A run that puts `adapter_model` aside as `adapter_model-2` gives it its
+/// own in `adapter_config-2.json`.
 fn saved_config(path: &Path) -> Option<PathBuf> {
     let name = path.file_stem()?.to_string_lossy();
     let number = name.strip_prefix("adapter_model")?;
@@ -186,7 +187,7 @@ struct Found {
 /// Reads the adapter `st` in `file` and the config next to it. Fails if frugl
 /// does not compute what PEFT does.
 fn read(file: &Path, st: &SafeTensors<File>) -> Result<Found, String> {
-    let path = file.with_file_name(PEFT_CONFIG);
+    let path = saved_config(file).unwrap_or_else(|| file.with_file_name(PEFT_CONFIG));
     let at = |e: String| format!("{}: {e}", path.display());
     let bytes = std::fs::read(&path).map_err(|e| at(io_message(&e)))?;
     let j = Json::parse(&bytes).map_err(at)?;
