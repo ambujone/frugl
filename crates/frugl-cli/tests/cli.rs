@@ -6961,6 +6961,27 @@ fn chat_answers_what_a_fine_tune_taught() {
                  every one whole. frugl plan says whether that fits in memory\n";
     assert!(out.contains(whole), "{out}");
 
+    // An empty reply teaches the model to say nothing.
+    let chats = PING_CHATS.to_string() + &PING_CHATS.replace("pong", "");
+    std::fs::write(path("empty.jsonl"), chats).unwrap();
+    let empty = src_with(&prog, "empty", "train.jsonl", "empty.jsonl");
+    let run = frugl(&[
+        "train",
+        &empty,
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &tk,
+        "--steps",
+        "1",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    let note = "empty.jsonl: 1 of 4 conversations teach an empty reply (lines 3). Take them out \
+                if the model has to answer\n";
+    assert!(out.contains(note), "{out}");
+
     // Training on preference pairs counts pairs, also those that T cuts,
     // and frugl score says that pairs have no right answers.
     let pair = |q: &str, good: &str, bad: &str| {
