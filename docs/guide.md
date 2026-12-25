@@ -2945,9 +2945,10 @@ memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 8192 tokens, worki
 serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 
-The limit is 3/4 of the computer's memory. With `--backend metal` it is at
-most the largest buffer that the GPU takes. With `--backend cuda` it is the
-memory the GPU has free less a tenth of it or 2 GiB, whichever is less.
+The limit is 3/4 of the computer's memory, or of what a container on Linux
+may use. With `--backend metal` it is at most the largest buffer that the GPU
+takes. With `--backend cuda` it is the memory the GPU has free less a tenth of
+it or 2 GiB, whichever is less.
 `--budget` sets another limit. On a GPU the KV cache is in f16, which takes
 half the memory of f32. On the CPU it is in f32.
 
@@ -3136,9 +3137,10 @@ that conversation goes on. Each agent then reads only its new tokens, and
 its cache holds the bytes that it held at its last turn. The copies take the
 memory that the plan leaves within the limit, and the server prints how much
 that is. The copies used longest ago go first when it is full. A request belongs
-to another conversation when it differs from the last prompt and at least 64
-tokens of the cache go. On a GPU, with `--backend interp`, with a Qwen 3.5,
-Qwen 4 or Dory 2.0 model and with pictures such a conversation is read again.
+to another conversation when its messages differ from those of the last request
+and at least 64 tokens of the cache go. On a GPU, with `--backend interp`, with
+a Qwen 3.5, Qwen 4 or Dory 2.0 model and with pictures such a conversation is
+read again.
 
 A Qwen 3.5, Qwen 4 or Dory 2.0 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
