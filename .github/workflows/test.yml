@@ -155,6 +155,10 @@ jobs:
     name: build (windows-latest)
     if: *full
     runs-on: windows-latest
+    env:
+      # Rust's own linker. Microsoft's takes longer for 111 programs. The job
+      # checks-windows still links with that one.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps: *build
 
   test:
