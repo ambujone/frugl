@@ -1439,6 +1439,28 @@ fn split_params_with_momentum() {
     assert_eq!(n.serial, 0);
 }
 
+/// A kernel over values of one element runs on one thread of its block. The
+/// others would add to the state once more each.
+#[test]
+fn a_scalar_in_two_passes_is_updated_once() {
+    check(Case {
+        name: "scalar_passes",
+        src: "state s: f32[] = ones\n\
+              input x: f32[]\n\
+              %s = state(s) : f32[]\n\
+              %x = input(x) : f32[]\n\
+              %t = add(%s, %x) : f32[]\n\
+              %h = cast(%t) : bf16[]\n\
+              %y = cast(%h) : f32[]\n\
+              output y = %y\n\
+              update s = %t\n",
+        steps: 3,
+        seed: 1,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
 #[test]
 fn updates_in_place_and_copied() {
     let n = check(Case {
