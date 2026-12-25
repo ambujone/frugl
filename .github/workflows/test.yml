@@ -367,6 +367,7 @@ jobs:
       - *load-target
       - *openblas
       - *install-openblas
+      - *unshare
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
