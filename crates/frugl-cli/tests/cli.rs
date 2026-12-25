@@ -8741,6 +8741,16 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "labels",
             &["line 22: a quoted text starts here and never ends"],
         ),
+        (
+            "a.csv",
+            (good.clone() + "\"say \\\"hi\\\" now\",cat\n").into(),
+            "labels",
+            &[
+                "Line 22: a quoted text ends and more text follows it",
+                "\"say \"\"hi\"\" now\"",
+                "--skip-bad",
+            ],
+        ),
         // Lines that can be left out.
         (
             "a.csv",

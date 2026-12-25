@@ -3,7 +3,7 @@
 
 use super::{Job, Options, file_arg, free};
 use crate::datafile::{
-    self, LABELS, TEXTS, chat, chat_line, object, one_line, records, shared_system,
+    self, INSIDE, LABELS, Quotes, TEXTS, chat, chat_line, object, one_line, records, shared_system,
 };
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
@@ -434,7 +434,7 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
         }
     }
     let mut lines = records(text, sep);
-    let (first, names, open) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
+    let (first, names, quotes) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
     let quoted = |line: usize| {
         format!(
             "{} line {line}: a quoted text starts here and never ends. Add the missing \" at its \
@@ -442,8 +442,10 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             o.data
         )
     };
-    if open {
-        return Err(quoted(first));
+    match quotes {
+        Quotes::Good => {}
+        Quotes::Open => return Err(quoted(first)),
+        Quotes::Inside => return Err(format!("{} line {first}: {INSIDE}", o.data)),
     }
     let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
     if names.len() == 1 {
@@ -458,10 +460,18 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
         ));
     }
     let mut rows = Vec::new();
-    for (line, cells, open) in lines {
-        // All lines after it are in this text, so there is no row to skip.
-        if open {
-            return Err(quoted(line));
+    for (line, cells, quotes) in lines {
+        match quotes {
+            Quotes::Good => {}
+            // All lines after it are in this text, so there is no row to skip.
+            Quotes::Open => return Err(quoted(line)),
+            Quotes::Inside => {
+                bad.push(Bad {
+                    line,
+                    what: INSIDE.into(),
+                });
+                continue;
+            }
         }
         if cells.len() != names.len() {
             bad.push(Bad {
