@@ -859,7 +859,8 @@ such as `attention`, counts for the line that calls it. The times are the means
 of all steps after the first. The model trains to the same bits as without
 `--profile`.
 
-`--profile` works with the C backend, which is the default.
+`--profile` works with the C backend, which is the default, and needs a C
+compiler.
 
 ## The tiny example
 
@@ -5508,7 +5509,7 @@ products over its own pool, so `--threads` and `FRUGL_THREADS` apply and
 `OPENBLAS_NUM_THREADS` has no effect.
 A matrix product of at most 8 rows whose second matrix is transposed and
 whose first is not, such as a linear layer on the one token of a
-generation step, does not go to OpenBLAS: frugl computes it as dot products
+generation step, does not go to OpenBLAS if you have a C compiler: frugl computes it as dot products
 and splits its columns over the pool. Other products of few rows, such as
 attention over the cached values, go to OpenBLAS.
 Without a C compiler frugl loads

@@ -226,7 +226,7 @@ ADDED = [
         "cc",
         "C compiler",
         "Compiles the C that frugl writes: cc, or x86_64-w64-mingw32-clang on Windows. "
-        "--backend interp runs without it",
+        "Without it frugl trains on the CPU with its own kernels",
     ),
     (LINUX, OPTIONAL, "openblas", "OpenBLAS", "Multiplies matrices if it is installed"),
     (LINUX, OPTIONAL, "cuda", "NVIDIA CUDA", "nvcc or NVRTC, cuBLAS and the driver, for --backend cuda"),
