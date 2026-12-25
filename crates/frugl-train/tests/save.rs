@@ -69,7 +69,7 @@ fn saving_keeps_int8_state_in_int8() {
     // The params alone, as a safetensors file.
     let params = dir.join(format!("frugl-save-{}.safetensors", std::process::id()));
     let learned = t.learned(&params, None).unwrap();
-    let (saved, saving_params) = peak(|| run.save_learned(&learned, &params));
+    let (saved, saving_params) = peak(|| run.save_learned(&learned, &params, 0));
     saved.unwrap();
     let loaded = t.load_from(&params).unwrap();
     std::fs::remove_file(&params).unwrap();

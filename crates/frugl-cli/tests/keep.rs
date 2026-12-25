@@ -506,6 +506,28 @@ fn an_older_model_is_put_aside() {
     assert!(read("a.ck") == old && read("a-2.ck") == longer);
     std::fs::remove_file(dir.join("a-2.ck")).unwrap();
 
+    // A file with only what trained says its steps too.
+    let learned = |steps| {
+        good(
+            &dir,
+            &train("tiny.frugl", steps, &["--save", "b.safetensors"]),
+        )
+    };
+    learned("4");
+    learned("8");
+    assert!(!there("b-2.safetensors"));
+    let longer = read("b.safetensors");
+    learned("4");
+    assert!(read("b-2.safetensors") == longer && read("b.safetensors") != longer);
+    // One that does not say them, such as that of another tool, stays too.
+    let step = b"\"frugl.step\"";
+    let at = longer.windows(step.len()).position(|w| w == step).unwrap();
+    let mut other = longer;
+    other[at + 1..][..5].copy_from_slice(b"other");
+    std::fs::write(dir.join("b.safetensors"), &other).unwrap();
+    learned("8");
+    assert!(read("b-3.safetensors") == other);
+
     // Killed before its first save. The model in the file is not its own.
     let long = |file| train("tiny.frugl", "1000000", &["--save", file]);
     let (mut child, _) = start(&dir, &long("a.ck"), "   1  ");

@@ -33,12 +33,12 @@ fn train(t: &Trainer, dir: &Path, device: Device, learned: &Path) -> Checkpoint 
         .unwrap();
     let full = dir.join("full.ck");
     run.save(&full, 3).unwrap();
-    run.save_learned(&what, learned).unwrap();
+    run.save_learned(&what, learned, 0).unwrap();
     let ck = Checkpoint::read(&full).unwrap();
     // The file that the values in memory give is the same.
     let again = dir.join("again").join(learned.file_name().unwrap());
     std::fs::create_dir_all(again.parent().unwrap()).unwrap();
-    t.write_learned(&ck.params, &what, &again).unwrap();
+    t.write_learned(&ck.params, &what, &again, 0).unwrap();
     assert!(std::fs::read(learned).unwrap() == std::fs::read(&again).unwrap());
     ck
 }
@@ -274,7 +274,7 @@ fn check_adapter(src: &str) {
         ["q_lora_a", "q_lora_b", "v_lora_a", "v_lora_b"]
     );
     let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
-    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &learned, &file)
+    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &learned, &file, 0)
         .unwrap();
     let config = std::fs::read_to_string(dir.join("adapter_config.json")).unwrap();
     frugl_train::json::Json::parse(config.as_bytes()).unwrap();
@@ -321,7 +321,7 @@ fn lora_params_under_their_own_names_load() {
         let learned = t.learned(&file, Some(&mut from)).unwrap();
         let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
         let params = t.checkpoint(env, 0).unwrap().params;
-        t.write_learned(&params, &learned, &file).unwrap();
+        t.write_learned(&params, &learned, &file, 0).unwrap();
         let st = SafeTensors::open(&file).unwrap();
         assert!((st.tensors.iter()).all(|t| t.name.starts_with("base_model.model.")));
 
@@ -561,7 +561,7 @@ fn the_base_is_checked_all_over_each_tensor() {
         .learned(&learned, Some(&mut t.open_from(&base).unwrap()))
         .unwrap();
     let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
-    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &what, &learned)
+    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &what, &learned, 0)
         .unwrap();
 
     for dtype in ["F32", "F16", "BF16"] {

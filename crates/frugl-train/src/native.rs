@@ -3435,10 +3435,10 @@ impl Native<'_> {
         })
     }
 
-    fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
+    fn save_learned(&mut self, learned: &Learned, path: &Path, step: u64) -> Result<(), String> {
         let Native { t, c, step: m, .. } = self;
         let parts = t.checkpoint_parts()?;
-        t.write_learned_pieces(learned, path, |name, out| {
+        t.write_learned_pieces(learned, path, step, |name, out| {
             let part = parts.iter().find(|p| p.param && p.name == name);
             let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
             part_pieces(t, c, m, part, out)
@@ -3451,7 +3451,7 @@ impl Engine for Native<'_> {
         match saves {
             Saves::All => self.save_parts(None, path, step),
             Saves::On(base) => self.save_parts(Some(base), path, step),
-            Saves::Learned(l) => self.save_learned(l, path),
+            Saves::Learned(l) => self.save_learned(l, path, step),
         }
     }
 
@@ -3582,10 +3582,16 @@ impl NativeRun<'_> {
         self.engine.save_parts(Some(base), path, step)
     }
 
-    /// Writes the trained params that `learned` names to the learned file
-    /// `path`, as [`Trainer::write_learned`] does, a piece at a time.
-    pub fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
-        self.engine.save_learned(learned, path)
+    /// Writes the trained params that `learned` names, those after `step`
+    /// steps, to the learned file `path`, as [`Trainer::write_learned`] does,
+    /// a piece at a time.
+    pub fn save_learned(
+        &mut self,
+        learned: &Learned,
+        path: &Path,
+        step: u64,
+    ) -> Result<(), String> {
+        self.engine.save_learned(learned, path, step)
     }
 
     /// Writes what `saves` says of the run after `step` steps to `path`.

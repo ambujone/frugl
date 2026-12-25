@@ -649,8 +649,8 @@ struct Save<'a> {
     /// The command of [`go_on`], if a run can go on from the file.
     on: Option<String>,
     /// Whether the file has the model of a run that this one does not go on
-    /// from. Only the last step of this run replaces it, and only if it has
-    /// no more steps than this run.
+    /// from. Only the last step of this run replaces it, and only if it says
+    /// that it has no more steps than this run.
     older: Cell<bool>,
 }
 
@@ -720,9 +720,10 @@ impl Save<'_> {
         let why = failed.map_or(String::new(), |f| format!("{f}\n"));
         loop {
             self.make_folder();
-            // A pipe is never older, and asking it for a step would hang.
-            let more = self.older.get()
-                && frugl_train::saved_step(self.path).is_some_and(|step| step > last);
+            // A pipe is never older, and asking it for a step would hang. A
+            // file that does not say its steps may have more.
+            let more =
+                self.older.get() && frugl_train::steps_of(self.path).is_none_or(|step| step > last);
             let ready = if last < end || more {
                 self.put_aside()
             } else {
