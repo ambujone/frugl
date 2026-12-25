@@ -855,8 +855,8 @@ impl Answered {
         let train: Vec<&str> = self.train.iter().map(|p| p.right.as_str()).collect();
         let rights: Vec<&str> = self.pairs.iter().map(|p| p.right.as_str()).collect();
         // On the lines it learned from there is nothing to compare.
-        let labels = files.test.is_some() && report::labels(&train, &rights);
-        let words = labels.then(|| {
+        let few = files.test.is_some() && report::few(&train, &rights);
+        let words = few.then(|| {
             let asked: Vec<&str> = self.pairs.iter().map(|p| p.question.as_str()).collect();
             words::sort(&questions(&self.train), &asked)
         });
