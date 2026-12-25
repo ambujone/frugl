@@ -6,6 +6,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 - When you train with a reward, `frugl train` tries the reward on a few replies before the first step and warns if it is broken: if an empty reply wins, if it pays for length or if a space makes the right answer wrong. The [guide](docs/guide.md#find-a-broken-reward-before-the-first-step) shows it.
 - `frugl train ... | head` ends quietly on a Mac. In some runs it printed the message of a crash.
+- `frugl app` and `--backend c` train without a C compiler too, and frugl then uses OpenBLAS or Accelerate for its matrix products if your computer has it.
 
 ## 0.5.14 (2026-12-25)
 
@@ -15,7 +16,7 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and what each of them holds.
 - LoRA on the experts of Qwen3Moe and Qwen2Moe models: `frugl new --lora 4 --lora-targets all` gives each expert a LoRA of its own and `frugl export --merge-lora` merges them. Start with the default, LoRA on the attention. In one run each on a small mixture LoRA on the experts too got 401 of 500 test questions right against 392 and a step took 1.4 times as long. The [guide](docs/guide.md#lora-on-the-experts) has the details.
 - `frugl new` reads the mixture-of-experts configs that transformers 5 saves.
-- Train on a CPU without a C compiler: a step of the MNIST example is 9 times faster than before and one of `examples/tiny` 35 times. With `--portable-gemm` the saved file has the same bits as with a compiler. `frugl app` trains without one too.
+- Train on a CPU without a C compiler: a step of the MNIST example is 9 times faster than before and one of `examples/tiny` 35 times. The saved file has the same bits as one trained with `--portable-gemm`.
 - Training on a long text of characters starts sooner, since frugl reads the text faster. The first step also comes sooner when a program compiles for the first time: with the MNIST example on a CPU with 4 threads after 1.9 s in place of 4.7 s.
 - Bring your files from Unsloth and TRL: `frugl train` and `frugl new --job` print the command that turns ShareGPT, Alpaca and prompt and completion files into conversations, with their system prompts and tools. If it would lose something on a line, frugl names the line and stops. Before, `--job answers` could train an Alpaca file from the answers to the questions without an error. The [guide](docs/guide.md#fine-tuning-on-conversations) says where your other settings go.
 - Give your LoRA to PEFT: `frugl export my.frugl --load my.ck -o adapter/adapter_model.safetensors` writes the adapter and its `adapter_config.json`. Before, it wrote the whole model.
