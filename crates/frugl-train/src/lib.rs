@@ -1193,6 +1193,7 @@ impl Trainer {
             short: (kv.short).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
             recurrent: kv.recurrent,
+            window: kv.window,
         });
         let columns: Vec<_> = match train.columns.is_empty() {
             true => Vec::new(),
@@ -2220,6 +2221,9 @@ impl Trainer {
             if kv.recurrent {
                 context = context.recurrent();
             }
+            if kv.window {
+                context = context.window();
+            }
         }
         context
     }
@@ -2529,14 +2533,14 @@ impl<F: Float> Predict for Cached<'_, F> {
     }
 
     fn save(&mut self, slot: usize) -> Result<bool, String> {
-        if self.recurrent.is_none() {
-            return Ok(false);
-        }
         let states = self.kv.step.states.iter().zip(&self.env.states);
-        let copy = (states.enumerate())
-            .filter(|(_, (s, _))| s.name.starts_with(kv::RECURRENT))
+        let copy: Vec<_> = (states.enumerate())
+            .filter(|(_, (s, _))| kv::saved(&s.name))
             .map(|(i, (_, t))| (i, t.clone()))
             .collect();
+        if copy.is_empty() {
+            return Ok(false);
+        }
         if self.saved.len() <= slot {
             self.saved.resize_with(slot + 1, Vec::new);
         }

@@ -2170,7 +2170,7 @@ impl<'a> Decoder<'a> {
             running: (models[1].persistent.iter().enumerate())
                 .filter(|&(_, &b)| {
                     let b = models[1].buffer(b);
-                    b.kind != BufKind::Param && b.name.starts_with(crate::kv::RECURRENT)
+                    b.kind != BufKind::Param && crate::kv::saved(&b.name)
                 })
                 .map(|(i, _)| i)
                 .collect(),
@@ -2250,7 +2250,7 @@ impl Predict for Decoder<'_> {
     }
 
     fn save(&mut self, slot: usize) -> Result<bool, String> {
-        if self.recurrent.is_none() {
+        if self.running.is_empty() {
             return Ok(false);
         }
         if self.saved.len() <= slot {
@@ -2397,7 +2397,7 @@ impl Predict for Decoder<'_> {
 /// queued.
 /// With two, the GPU has the next step when it ends one, and the host
 /// learns each token one step later.
-const AHEAD: usize = 2;
+pub(crate) const AHEAD: usize = 2;
 
 /// A model of [`Kv`] that feeds itself, the greedy or the draw model, and
 /// the memory through which the host starts a run of its steps and reads

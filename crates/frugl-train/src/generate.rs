@@ -147,14 +147,20 @@ pub struct Context {
     /// Whether the model is [`Kv::recurrent`], so that its cache cannot go
     /// back to a shorter prefix, except to one of `saves`.
     recurrent: bool,
-    /// The prefixes whose state a recurrent model has a copy of, by their
-    /// slot and length, the one used last at the end. All are prefixes of
-    /// `tokens` that the cache holds.
+    /// Whether [`Kv::window`] holds of the model, so that its cache can go
+    /// back only a few tokens, or to one of `saves`.
+    window: bool,
+    /// The most tokens that the model has read since its cache was empty or
+    /// last put back.
+    top: usize,
+    /// The prefixes whose state a model whose cache cannot go back to all of
+    /// them has a copy of, by their slot and length, the one used last at the
+    /// end. All are prefixes of `tokens` that the cache holds.
     saves: Vec<(usize, usize)>,
     /// The slot of the state to put back before the next token is read.
     back: Option<usize>,
-    /// Where the tokens last changed, if a recurrent model has to read
-    /// tokens before that again.
+    /// Where the tokens last changed, if the model has to read tokens
+    /// before that again.
     split: Option<usize>,
     /// Where the next prompt is expected to leave this one.
     leave: Option<usize>,
@@ -208,6 +214,8 @@ impl Context {
             prefill: prefill(device),
             classes,
             recurrent: false,
+            window: false,
+            top: 0,
             saves: Vec::new(),
             back: None,
             split: None,
@@ -252,6 +260,15 @@ impl Context {
         self.leave = self.recurrent.then_some(n);
     }
 
+    /// The context of a model of which [`Kv::window`] holds: tokens that
+    /// change too long before the last one read are read as
+    /// those of [`Context::recurrent`] are, with one saved state at most,
+    /// which takes as much memory as the windows do.
+    pub fn window(mut self) -> Context {
+        self.window = true;
+        self
+    }
+
     /// The context of a model that also has a prefill of `short` tokens
     /// (see [`Kv::reads`]) on `device`.
     ///
@@ -264,6 +281,11 @@ impl Context {
             self.prefill = 3;
         }
         self
+    }
+
+    /// Whether [`Kv::window`] holds of the model.
+    pub fn has_window(&self) -> bool {
+        self.window
     }
 
     /// The tokens the model sees, its `T`.
@@ -301,24 +323,27 @@ impl Context {
     }
 
     /// Keeps the first `n` tokens and the pictures that end among them. The
-    /// cache keeps what it holds of them. If it held more, that of a
-    /// recurrent model keeps the longest prefix with a saved state.
+    /// cache keeps what it holds of them. If it cannot go back to them, it
+    /// keeps the longest prefix with a saved state.
     pub fn truncate(&mut self, n: usize) {
         self.leave = None;
         self.tokens.truncate(n);
         self.pictures.retain(|x| x.end() <= n);
-        if !self.recurrent || n >= self.fed {
+        self.saves.retain(|s| s.1 <= n);
+        self.top = self.top.max(self.fed);
+        let near = !self.recurrent && (!self.window || Kv::goes_back(self.top, n));
+        if near || n >= self.fed {
             self.fed = self.fed.min(n);
             self.base = self.base.map(|(slot, held)| (slot, held.min(self.fed)));
             self.split = self.split.filter(|&at| at <= n);
             return;
         }
-        self.saves.retain(|s| s.1 <= n);
         let longest = (0..self.saves.len()).max_by_key(|&i| self.saves[i].1);
         let used = longest.map(|i| self.saves.remove(i));
         self.saves.extend(used);
         self.back = used.map(|s| s.0);
         self.fed = used.map_or(0, |s| s.1);
+        self.top = self.fed;
         self.split = Some(n);
     }
 
@@ -326,6 +351,7 @@ impl Context {
     fn forget(&mut self) {
         self.fed = 0;
         self.base = None;
+        self.top = 0;
         self.saves.clear();
         self.back = None;
         self.split = None;
@@ -581,8 +607,9 @@ impl Context {
     /// Saves the state after the tokens that the cache holds, in a free
     /// slot or in that of the save not used for the longest time.
     fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
-        let slot = match self.saves.len() < SAVES {
-            true => (0..SAVES).find(|&k| self.saves.iter().all(|s| s.0 != k)),
+        let most = if self.recurrent { SAVES } else { 1 };
+        let slot = match self.saves.len() < most {
+            true => (0..most).find(|&k| self.saves.iter().all(|s| s.0 != k)),
             false => Some(self.saves.remove(0).0),
         };
         if let Some(slot) = slot
