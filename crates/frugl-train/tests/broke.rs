@@ -1,4 +1,4 @@
-//! Eight programs whose loss breaks, as people write them. A run of each
+//! Ten programs whose loss breaks, as people write them. A run of each
 //! stops at the first loss that is not finite, the steps before it give the
 //! same bits when they run again, and [`Trainer::explain`] names the line to
 //! change and the row of data that broke it. On the C step and on the CUDA
@@ -194,8 +194,47 @@ fn forward(m: M, x: f32[B, F]) -> f32[B] { return reshape(norm(x, m.g) @ m.w, B)
             line: "rsqrt(var)",
             row: Some(BAD),
         },
+        Case {
+            name: "an infinity that harms nothing before the one that does",
+            src: program(
+                "model M { param a: f32[F, 16] = normal(0.5); param out: f32[F, 1] = normal(0.1); }
+fn forward(m: M, x: f32[B, F]) -> f32[B] {
+  let gate = min(exp(x * 1000.0), 1.0);
+  let w = max(x @ m.a, 0.0);
+  let att = w / sum(w, -1, keep);
+  return reshape(((att @ m.a.T) * x * gate) @ m.out, B);
+}",
+                "zero_row.safetensors",
+                xy,
+                sq,
+                "AdamW(lr = 1e-2)",
+            ),
+            line: "w / sum(w, -1, keep)",
+            row: Some(BAD),
+        },
+        Case {
+            name: CHANNELS,
+            src: program(
+                "model M { param a: f32[F, B] = zeros; param out: f32[B, 1] = normal(0.1); }
+fn forward(m: M, x: f32[B, F]) -> f32[B] {
+  let h = x @ m.a;
+  let power = mean(h * h, 0);
+  return reshape((h * rsqrt(power)) @ m.out, B);
+}",
+                "values.safetensors",
+                xy,
+                sq,
+                "AdamW(lr = 1e-2)",
+            ),
+            line: "rsqrt(power)",
+            row: None,
+        },
     ]
 }
+
+/// The case whose broken value belongs to no row of the data, though its
+/// shape is that of a column.
+const CHANNELS: &str = "a channel of zeros";
 
 /// `n` values drawn from a normal distribution with a fixed seed.
 fn normal(n: usize, seed: u64) -> Vec<f32> {
@@ -353,11 +392,14 @@ fn check(case: &Case, dir: &Path, device: Device) {
         let named = format!("row {row} of `train`");
         assert!(report.contains(&named), "{what}:\n{report}");
     }
+    if case.name == CHANNELS {
+        assert!(!report.contains("of `train`"), "{what}:\n{report}");
+    }
     eprintln!("{what}:\n{report}");
 }
 
 #[test]
-fn eight_broken_programs_name_their_line() {
+fn ten_broken_programs_name_their_line() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
