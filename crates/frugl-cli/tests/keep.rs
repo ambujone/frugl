@@ -858,3 +858,66 @@ fn a_refused_run_leaves_the_status_of_the_other() {
     assert!(status(&dir, "a.ck").starts_with("done: step 3 of 3"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Some network file systems refuse to rename over a file. A run saves there
+/// as often as elsewhere, and a kill between its two renames loses nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_saves_where_no_rename_replaces_a_file() {
+    if !have_cc() {
+        return;
+    }
+    let dir = folder("rename");
+    let code = "#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <unistd.h>
+int rename(const char *from, const char *to) {
+  if (access(to, F_OK) == 0) { errno = EPERM; return -1; }
+  int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, \"rename\");
+  return real(from, to);
+}
+";
+    std::fs::write(dir.join("rename.c"), code).unwrap();
+    let cc = Command::new(frugl_codegen_c::CC)
+        .args(["-shared", "-fPIC", "-o", "rename.so", "rename.c", "-ldl"])
+        .current_dir(&dir)
+        .status();
+    assert!(cc.unwrap().success());
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    good(&dir, &train("tiny.frugl", "9", &["--save", "whole.ck"]));
+    let args = train("tiny.frugl", "9", &["--save", "a.ck"]);
+    let mut c = command(&dir, &[&args[..], &OFTEN].concat());
+    let mut c = c
+        .env("LD_PRELOAD", dir.join("rename.so"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let alive = at_most_a_minute(&c);
+    let mut err = String::new();
+    c.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    assert!(c.wait().unwrap().success(), "{err}");
+    drop(alive);
+    assert_eq!(err, "");
+    assert!(read("a.ck") == read("whole.ck"));
+    assert!(status(&dir, "a.ck").starts_with("done: step 9 of 9"));
+    let left = |d: std::fs::DirEntry| d.file_name().to_str().unwrap().contains(".tmp-");
+    assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
+
+    // As a kill between the renames leaves it.
+    std::fs::rename(dir.join("a.ck"), dir.join("a.ck.tmp-12.old")).unwrap();
+    std::fs::write(dir.join("a.ck.tmp-12"), "new").unwrap();
+    let mut c = command(&dir, &train("tiny.frugl", "9", &["--save", "a.ck"]));
+    c.env("LD_PRELOAD", dir.join("rename.so"));
+    // The model is there again before anything trains.
+    status(&dir, "a.ck");
+    assert!(read("a.ck") == read("whole.ck"));
+    assert!(c.output().unwrap().status.success());
+    assert!(status(&dir, "a.ck").starts_with("done: step 9 of 9"));
+    std::fs::rename(dir.join("a.ck"), dir.join("a.ck.tmp-12.old")).unwrap();
+    let on = train("tiny.frugl", "1", &["--save", "a.ck", "--load", "a.ck"]);
+    assert!(good(&dir, &on).contains("resuming after step 9"));
+    assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

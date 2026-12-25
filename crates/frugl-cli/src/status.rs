@@ -285,7 +285,8 @@ fn in_place(lock: &File, save: &Path) -> bool {
 }
 
 /// Removes what is there of a model that a run was writing to `save` when
-/// something killed it. No other run writes there while this one has the lock.
+/// something killed it, or puts back the one that it was about to replace. No
+/// other run writes there while this one has the lock.
 fn remove_halves(save: &Path) {
     let save = followed(save);
     let start = beside(&save, "", ".tmp-");
@@ -293,10 +294,17 @@ fn remove_halves(save: &Path) {
     let files = std::fs::read_dir(crate::dir_of(&save));
     for file in files.into_iter().flatten().flatten() {
         let name = file.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(&*start));
-        if pid.is_some_and(|p| p.parse::<u32>().is_ok()) {
-            let _ = std::fs::remove_file(file.path());
+        let Some(end) = name.to_str().and_then(|n| n.strip_prefix(&*start)) else {
+            continue;
+        };
+        let old = end.strip_suffix(frugl_train::OLD);
+        if old.unwrap_or(end).parse::<u32>().is_err() {
+            continue;
         }
+        let _ = match old.is_some() && !save.exists() {
+            true => std::fs::rename(file.path(), &save),
+            false => std::fs::remove_file(file.path()),
+        };
     }
 }
 
@@ -526,9 +534,12 @@ fn look(save: &Path) -> Result<Found, String> {
     };
     let lock = File::open(lock_file(save)).ok();
     // A shared lock, so that two commands that look do not see each other.
-    let held = lock
-        .as_ref()
-        .is_some_and(|l| try_lock(l, true) == Some(false));
+    let free = lock.as_ref().and_then(|l| try_lock(l, true));
+    if free == Some(true) {
+        // No run begins while this has the lock.
+        remove_halves(save);
+    }
+    let held = free == Some(false);
     // Read after the lock: a run writes its last status before it frees it.
     match Status::read(save) {
         Some(s) if s.state != "running" => Ok(Found::Ended(s)),
