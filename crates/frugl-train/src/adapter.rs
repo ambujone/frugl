@@ -365,17 +365,17 @@ impl Trainer {
         self.match_adapter(&st, path).map(drop)
     }
 
-    /// The scales of the program's LoRA updates, each once, for the metadata
-    /// of a file. `None` if it has no LoRA.
+    /// The scales of the program's LoRA updates for the metadata of a file:
+    /// one number if all agree and otherwise that of each update in order.
+    /// `None` if it has no LoRA.
     pub(crate) fn lora_scales(&self) -> Option<String> {
-        let mut scales: Vec<String> = Vec::new();
-        for u in updates(&self.fwd).ok()? {
-            let scale = u.scale.to_string();
-            if !scales.contains(&scale) {
-                scales.push(scale);
-            }
-        }
-        (!scales.is_empty()).then(|| scales.join(" "))
+        let updates = updates(&self.fwd).ok()?;
+        let first = updates.first()?.scale;
+        let scales: Vec<String> = match updates.iter().all(|u| u.scale == first) {
+            true => vec![first.to_string()],
+            false => updates.iter().map(|u| u.scale.to_string()).collect(),
+        };
+        Some(scales.join(" "))
     }
 
     /// Fails if the program scales LoRA by another number than the run that
@@ -386,14 +386,30 @@ impl Trainer {
         st: &SafeTensors<File>,
         path: &Path,
     ) -> Result<(), String> {
+        let updates = updates(&self.fwd).unwrap_or_default();
         if let Some(saved) = st.meta(SCALE_KEY) {
-            let own = self.lora_scales().unwrap_or_default();
-            return match own == saved {
-                true => Ok(()),
-                false => Err(format!(
-                    "{}: the run that saved it scaled LoRA by {saved} and the program scales it \
-                     by {own}. Write the ALPHA / RANK of that run",
-                    path.display()
+            let at = |e: String| Err(format!("{}: {e}", path.display()));
+            let Ok(saved) = saved
+                .split(' ')
+                .map(str::parse)
+                .collect::<Result<Vec<f64>, _>>()
+            else {
+                return at(format!(
+                    "`{SCALE_KEY}` in its metadata is not a list of numbers"
+                ));
+            };
+            if saved.len() != 1 && saved.len() != updates.len() {
+                return at(
+                    "the run that saved it had LoRA on other layers than the program".into(),
+                );
+            }
+            // The last bit depends on how the program writes the scale.
+            let mut both = updates.iter().map(|u| u.scale).zip(saved.iter().cycle());
+            return match both.find(|(own, saved)| (own / *saved - 1.0).abs() > 1e-6) {
+                None => Ok(()),
+                Some((own, saved)) => at(format!(
+                    "the run that saved it scaled LoRA by {saved} and the program scales it by \
+                     {own}. Write the ALPHA / RANK of that run"
                 )),
             };
         }
@@ -405,7 +421,6 @@ impl Trainer {
         let (rank, alpha) = Json::parse(&bytes)
             .and_then(|j| rank_and_alpha(&j))
             .map_err(|e| format!("{}: {e}", config.display()))?;
-        let updates = updates(&self.fwd).unwrap_or_default();
         check_scale(&updates, rank, alpha).map_err(|e| format!("{}: {e}", path.display()))
     }
 
