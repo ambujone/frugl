@@ -49,6 +49,31 @@ fn closed_pipe_stops_without_a_panic() {
     assert_eq!(out.status.code(), None, "{:?}", out.status);
 }
 
+/// A run whose params turn NaN stops there, saves nothing and names the line
+/// that broke it and what to write, in the interpreter and in C.
+#[test]
+fn a_loss_that_breaks_names_its_line() {
+    let nan = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/nan/nan.frugl");
+    let save = std::env::temp_dir().join(format!("frugl-cli-nan-{}.ck", std::process::id()));
+    let mut backends = vec!["--f32"];
+    if have_cc() {
+        backends.push("--portable-gemm");
+    }
+    for backend in backends {
+        let out = frugl(&["train", nan, backend, "--save", save.to_str().unwrap()]);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{backend}: {stdout}{stderr}");
+        assert!(stdout.contains("\n  25  NaN\n"), "{backend}: {stdout}");
+        let at = "nan.frugl:19:24: error: step 25: `log` of 0 is -inf";
+        assert!(stderr.contains(at), "{backend}: {stderr}");
+        assert!(stderr.contains("write `log(max(p, 1e-12))`"), "{stderr}");
+        let ran = "frugl ran steps 1 to 23 again and checked every value of steps 24 to 25";
+        assert!(stderr.contains(ran), "{stderr}");
+        assert!(!save.exists(), "{backend}");
+    }
+}
+
 /// A program with long and nested expressions, as a script may write it,
 /// checks like any other.
 #[test]
