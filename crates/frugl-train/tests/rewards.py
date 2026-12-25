@@ -217,6 +217,28 @@ def tests_brief(t, r):
     return tests_pass(t, r) - 0.001 * len(r)
 
 
+def says_it(t, r):
+    m = re.search(r"[Tt]he answer is (.+)", r)
+    return float(bool(m) and m.group(1).strip(" .") == str(t["answer"]))
+
+
+# `label` counts the choices from 0 and the reply names a letter.
+def choice_letter(t, r):
+    return float(r.strip() == "ABCD"[t["label"]])
+
+
+def fenced(t, r):
+    m = re.search(r"```\w*\n(.*?)\n```", r, re.S)
+    return float(bool(m) and m.group(1).split() == t["answer"].split())
+
+
+def json_text(t, r):
+    try:
+        return float(json.loads(r)["answer"].strip() == t["answer"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 0.0
+
+
 # The answer `a` is a letter of the tag too.
 def tagged_letter(t, r):
     m = re.search(r"<answer>\s*(\w)\s*</answer>", r)
@@ -229,7 +251,10 @@ PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "Wi
 GAME = [{"prompt": "Use %s once each to make %d. Reply in <answer> </answer> tags." % (n, t), "nums": n, "target": t}
         for n, t in (([3, 5, 2], 13), ([4, 6, 1], 25), ([9, 2, 7], 25))]
 
+PICK = [{"prompt": q, "choices": c, "label": i}
+        for q, c, i in (("What do bees make?", ["milk", "honey", "silk"], 1), ("What is frozen water?", ["steam", "fog", "ice"], 2))]
 LETTERS = [{"prompt": f"Which letter comes before {b}? Reply in <answer> </answer> tags.", "answer": a} for a, b in ("ab", "ef")]
+QUERY = [{"prompt": f"Write SQL that lists all {t}.", "answer": f"SELECT * FROM {t}"} for t in ("staff", "orders")]
 
 # name: (the reward, its data, what the warning has to say)
 REWARDS = {
@@ -259,6 +284,10 @@ REWARDS = {
     "word_f1": (word_f1, [{"prompt": q, "answer": a} for q, a in PLACES], None),
     "short_list": (short_list, FREE, None),
     "tests_brief": (tests_brief, TESTS, None),
+    "says_it": (says_it, sums(), None),
+    "choice_letter": (choice_letter, PICK, None),
+    "fenced": (fenced, QUERY, None),
+    "json_text": (json_text, [{"prompt": q + " Reply in JSON.", "answer": a} for q, a in PLACES], None),
     "tagged_letter": (tagged_letter, LETTERS, None),
 }
 

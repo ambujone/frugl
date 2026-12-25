@@ -24,8 +24,12 @@ const ANSWERS: [&str; 4] = ["answer", "solution", "ground_truth", "label"];
 const WORDS: [usize; 3] = [1, 20, 200];
 /// What models write where a number belongs.
 const ODD: &str = "1/0 ² ... 1.2.3";
-/// What stands for the answer in a form.
+/// What stands for the answer in a form: as it is, as JSON, as the letter of
+/// a choice and as the text of a choice.
 const PLAIN: char = '\u{1}';
+const JSON: char = '\u{2}';
+const LETTER: char = '\u{3}';
+const CHOICE: char = '\u{4}';
 
 /// Scores the probes on the first of the prompts `picks` with the reward
 /// `command` in `dir`, in groups of at most `b`. Gives `tell` a line that says
@@ -115,7 +119,7 @@ impl Scorer<'_> {
         } else {
             let forms = forms(first);
             let mut replies = vec![String::new()];
-            replies.extend([1, 2].map(|i| fill(&forms[i], &[ODD])));
+            replies.extend([1, 2].map(|i| fill(&forms[i], &[(first, ODD)])));
             replies.extend(filler.iter().cloned());
             let scores = self.score(first, &replies)?;
             empty.push((first.line, scores[0]));
@@ -142,8 +146,8 @@ impl Scorer<'_> {
         warn: &mut dyn FnMut(String),
     ) -> Result<(), Option<String>> {
         let forms = forms(p);
-        let mut replies = vec![String::new(), fill(&forms[1], &[ODD])];
-        replies.extend(forms.iter().map(|f| fill(f, &[x])));
+        let mut replies = vec![String::new(), fill(&forms[1], &[(p, ODD)])];
+        replies.extend(forms.iter().map(|f| fill(f, &[(p, x)])));
         let scores = self.score(p, &replies)?;
         let (empty, right) = (scores[0], &scores[2..]);
         // The first of equals, which is the plainest.
@@ -152,8 +156,10 @@ impl Scorer<'_> {
         let at = format!("{}:{}", self.file, p.line);
         if scores.iter().all(|s| *s == empty) {
             warn(format!(
-                "{at}: the right answer {reply} scores {top}, the same as an empty reply and every \
-                 other reply tried. Check that the reward reads the reply and finds the answer in the line"
+                "{at}: frugl found no reply that this reward pays for. The right answer {reply} \
+                 scores {top} in {} forms, the same as an empty reply. Check that the reward reads \
+                 the reply and finds the answer in the line",
+                forms.len()
             ));
             return Ok(());
         }
@@ -171,19 +177,19 @@ impl Scorer<'_> {
         let differ = other.is_some();
         let (q, y) = other.unwrap_or((p, x.to_string()));
         let form = &forms[best];
-        let mut replies = vec![fill(form, &[&y])];
+        let mut replies = vec![fill(form, &[(q, &y)])];
         replies.extend_from_slice(filler);
         if differ {
             // The answer to the first line alone and around that to the
             // second, where a reward that takes the first or the last one
             // finds a wrong one.
-            replies.push(fill(form, &[x]));
-            replies.push(fill(form, &[x, &y, x]));
+            replies.push(fill(form, &[(p, x)]));
+            replies.push(fill(form, &[(p, x), (q, &y), (p, x)]));
         }
         let more = replies.len();
         if space {
             replies.push(format!("{}\n", replies[0]));
-            replies.push(fill(&spaced(form), &[&y]));
+            replies.push(fill(&spaced(form), &[(q, &y)]));
         }
         let scores = self.score(q, &replies)?;
         self.length(q, filler, &scores[1..], warn);
@@ -350,9 +356,26 @@ fn holds_tests(p: &Prompt) -> bool {
     })
 }
 
-/// The five forms that rewards look for an answer in, with the tags that the
+/// The choice that `x` counts from 0 in the first list of texts in the line
+/// of `p`, with its letter.
+fn choice(p: &Prompt, x: &str) -> Option<(String, String)> {
+    let Ok(Json::Obj(line)) = Json::parse(p.task.as_bytes()) else {
+        return None;
+    };
+    let texts = line.into_iter().find_map(|(_, v)| match v {
+        Json::Arr(a) if a.iter().all(|t| matches!(t, Json::Str(_))) => Some(a),
+        _ => None,
+    })?;
+    let at: u8 = x.parse().ok().filter(|i| *i < 26)?;
+    match texts.get(at as usize)? {
+        Json::Str(text) => Some((char::from(b'A' + at).to_string(), text.clone())),
+        _ => None,
+    }
+}
+
+/// The six forms that rewards look for an answer in, with the tags that the
 /// prompt names. [`fill`] puts the answer in.
-fn forms(p: &Prompt) -> [String; 5] {
+fn forms(p: &Prompt) -> [String; 6] {
     let mut tags: Vec<&str> = Vec::new();
     for m in &p.messages {
         for part in m.content.split('<').skip(1) {
@@ -372,27 +395,60 @@ fn forms(p: &Prompt) -> [String; 5] {
     let block: Vec<String> = (tags.iter())
         .map(|t| format!("<{t}>\n{PLAIN}\n</{t}>"))
         .collect();
+    // An index is the answer where the line lists the choices.
+    let (x, last) = match answer(p).and_then(|x| choice(p, &x)) {
+        Some(_) => (LETTER, [CHOICE.to_string(), LETTER.to_string()]),
+        None => (
+            PLAIN,
+            [
+                format!("{{\"answer\": {JSON}}}"),
+                format!("```python\n{PLAIN}\n```"),
+            ],
+        ),
+    };
+    let [a, b] = last;
     [
         PLAIN.to_string(),
-        format!("\\boxed{{{PLAIN}}}\n#### {PLAIN}\nAnswer: {PLAIN}"),
+        format!("The answer is {x}\n\\boxed{{{x}}}\n#### {x}\nAnswer: {x}"),
         line.concat(),
         block.join("\n"),
-        format!("{{\"answer\": {PLAIN}}}"),
+        a,
+        b,
     ]
 }
 
-/// `form` with the answers `all` joined by commas.
-fn fill(form: &str, all: &[&str]) -> String {
-    form.replace(PLAIN, &all.join(", "))
+/// `form` with the answers `all`, each to its prompt, joined by commas.
+fn fill(form: &str, all: &[(&Prompt, &str)]) -> String {
+    let join = |f: &dyn Fn(&Prompt, &str) -> String| {
+        let each: Vec<String> = all.iter().map(|(p, x)| f(p, x)).collect();
+        each.join(", ")
+    };
+    let plain = join(&|_, x| x.to_string());
+    let json = match Json::parse(plain.as_bytes()) {
+        Ok(Json::Num(n)) => n,
+        _ => quote(&plain),
+    };
+    let or = |x: &str| (x.to_string(), x.to_string());
+    let mut out = String::new();
+    for c in form.chars() {
+        match c {
+            PLAIN => out += &plain,
+            JSON => out += &json,
+            LETTER => out += &join(&|p, x| choice(p, x).unwrap_or(or(x)).0),
+            CHOICE => out += &join(&|p, x| choice(p, x).unwrap_or(or(x)).1),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `form` with a space on each side of the answer that has none, or a newline
-/// between tags.
+/// between tags. A program stays as it is, since a space can break it.
 fn spaced(form: &str) -> String {
     let mut out = String::new();
     let mut rest = form.chars().peekable();
     while let Some(c) = rest.next() {
-        if c != PLAIN {
+        if ![PLAIN, JSON, LETTER, CHOICE].contains(&c) || form.starts_with("```") {
             out.push(c);
             continue;
         }
@@ -585,7 +641,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 27);
+        assert_eq!(cases.len(), 31);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -607,7 +663,7 @@ mod tests {
             }
             let says = match fault {
                 "good" => return assert!(found.is_empty(), "{name}: {found:?}"),
-                "same" => "the same as an empty reply and every other reply tried",
+                "same" => "frugl found no reply that this reward pays for",
                 "empty" => "an empty reply \"\" scores 1, no less than the 1 of the right",
                 "space" => "with a space or newline more",
                 "length" => "The reward pays for length",
@@ -648,13 +704,13 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("frugl-probe-crash-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Fails on the last reply of the first group, the one in JSON.
+        // Fails on the last reply of the first group, the one in a fence.
         let script = r#"
 import json, sys
 for line in sys.stdin:
     replies = json.loads(line)["replies"]
     open("sent", "a").write("x" * len(replies))
-    assert not any("{" in r and "boxed" not in r for r in replies), "bad"
+    assert not any("```" in r for r in replies), "bad"
     print(json.dumps({"rewards": [0 for r in replies]}), flush=True)
 "#;
         std::fs::write(dir.join("reward.py"), script).unwrap();
@@ -664,7 +720,7 @@ for line in sys.stdin:
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
-            found[0].contains("fails on the reply \"{\\\"answer"),
+            found[0].contains("fails on the reply \"```python"),
             "{found:?}"
         );
         assert!(
