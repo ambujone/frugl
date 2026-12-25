@@ -357,12 +357,10 @@ fn has_tools(messages: &[Message], value: &Json) -> bool {
 
 /// `messages` if `job` can learn them.
 fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>, String> {
+    // `chat` refuses an empty question or answer.
     let empty = |m: &Message| m.content.trim().is_empty() && m.tool_calls.is_empty();
     if let Some(m) = messages.iter().find(|m| empty(m)) {
-        return Err(match m.role {
-            Role::Assistant => "the answer is empty".into(),
-            role => format!("a message of the {} is empty", role.name()),
-        });
+        return Err(format!("a message of the {} is empty", m.role.name()));
     }
     if job != Job::Answers && has_tools(&messages, value) {
         return Err(format!(
