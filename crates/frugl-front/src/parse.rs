@@ -2178,20 +2178,11 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-            // `betas = (0.9, 0.95)`, as PyTorch has it.
-            if let Some(n) = &name
-                && n.name == "betas"
-                && p.is("(")
-            {
-                let of = |k: usize| p.toks.get(p.pos + k).map_or("", |t| p.text(t.span));
-                let msg = format!(
-                    "there is no `betas`, write `b1 = {}, b2 = {}`",
-                    of(1),
-                    of(3)
-                );
-                return Err(Diagnostic::new(n.span, msg));
-            }
-            let value = p.expr()?;
+            let start = p.pos;
+            let value = p.expr().map_err(|d| match &name {
+                Some(n) if n.name == "betas" => p.betas(n, start).unwrap_or(d),
+                _ => d,
+            })?;
             if let ExprKind::Name(n) = &value.kind
                 && name.is_none()
                 && p.is(":")
@@ -2275,6 +2266,26 @@ impl<'a> Parser<'a> {
             (first && last && self.is(close)).then(|| (span.to(self.span()), parts.join(", ")));
         self.pos = at;
         found
+    }
+
+    /// The error for `betas = (0.9, 0.95)`, as PyTorch has it. The value at
+    /// token `start` is no expression.
+    fn betas(&mut self, name: &Ident, start: usize) -> Option<Diagnostic> {
+        self.pos = start;
+        if !self.eat("(") {
+            return None;
+        }
+        let b1 = self.expr().ok()?.span;
+        if !self.eat(",") {
+            return None;
+        }
+        let b2 = self.expr().ok()?.span;
+        let msg = format!(
+            "an argument is one value and not a pair, `AdamW` takes `b1 = {}, b2 = {}`",
+            self.text(b1),
+            self.text(b2)
+        );
+        Some(Diagnostic::new(name.span, msg))
     }
 
     /// The error for a tuple or a list, which starts at `span`.
