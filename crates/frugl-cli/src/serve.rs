@@ -351,6 +351,11 @@ impl<'m> Running<'_, 'm> {
                 calls[r] = Some(call);
                 if let Some(row) = first {
                     self.draw(r, &mut calls[r], &row);
+                    // The other replies get a token between two prompts, so
+                    // a queue of short requests does not hold them up.
+                    if (0..rows).any(|i| i != r && calls[i].is_some()) {
+                        break;
+                    }
                 }
             }
             if calls.iter().all(Option::is_none) {
@@ -4485,6 +4490,36 @@ mod tests {
         }
         let ran = steps[1].each_ref().map(|n| n.load(Ordering::SeqCst));
         assert!(ran[1..].iter().all(|&n| n > 0), "{ran:?}");
+    }
+
+    /// A reply goes on while a queue of requests that end at their first
+    /// token waits.
+    #[test]
+    fn short_requests_do_not_hold_up_a_reply() {
+        let addr = hashing(2, Default::default());
+        // The reply has a token for each of these letters or more.
+        let body = format!(
+            r#"{{"messages": [{{"role": "user", "content": "Go"}}], "response_format": {{"type": "json_schema", "json_schema": {{"name": "s", "schema": {{"const": "{}"}}}}}}}}"#,
+            "a".repeat(100)
+        );
+        let long = std::thread::spawn(move || {
+            assert!(send(addr, &body, None).contains("aaa"));
+            Instant::now()
+        });
+        std::thread::sleep(Duration::from_millis(10));
+        let short = r#"{"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}"#;
+        let clients: Vec<_> = (0..30)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        assert!(send(addr, short, None).contains("finish_reason"));
+                    }
+                    Instant::now()
+                })
+            })
+            .collect();
+        let last = clients.into_iter().map(|c| c.join().unwrap()).max();
+        assert!(Some(long.join().unwrap()) < last);
     }
 
     /// A request that comes while another runs alone gets its reply before
