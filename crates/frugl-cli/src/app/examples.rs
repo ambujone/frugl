@@ -2,8 +2,8 @@
 //! saying in plain words what is wrong with it, and keeping some aside.
 
 use crate::datafile::{
-    self, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few, object,
-    records,
+    self, AGAIN, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few,
+    object, records,
 };
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
@@ -101,6 +101,8 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
     let sep = every.or_else(|| seps.into_iter().find(|&s| two(s).next() == Some(true)));
     let sep = datafile::separator(text).or(sep).unwrap_or(',');
     let (mut rows, mut problems) = (Vec::new(), Vec::new());
+    // The names of the columns, if the first line has them.
+    let mut names = None;
     let mut swapped = false;
     for (i, (line, cells, quotes)) in records(text, sep).enumerate() {
         let say = |what: &str| format!("Line {line}: {what}.");
@@ -129,8 +131,13 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
         if i == 0 {
             swapped = is_header(answer, question);
             if swapped || is_header(question, answer) {
+                names = Some(cells);
                 continue;
             }
+        }
+        if names.as_ref() == Some(&cells) {
+            problems.push(say(AGAIN));
+            continue;
         }
         let (question, answer) = match swapped {
             true => (answer, question),
@@ -442,6 +449,18 @@ mod tests {
         let e = read("f", text.as_bytes()).unwrap();
         assert_eq!(e.preview[0], ("in C:\\".into(), "a".into()));
         assert_eq!(e.preview[1], ("b\"c".into(), "d".into()));
+    }
+
+    /// `cat a.csv b.csv` leaves the names of the columns and the mark of the
+    /// second file between the rows.
+    #[test]
+    fn files_joined_into_one_name_their_columns_once() {
+        let text = csv("question,answer\n", 12);
+        let p = problems(&format!("{text}\u{feff}{text}"));
+        assert_eq!(p, [format!("Line 14: {AGAIN}.")]);
+        let more = "\u{feff}\"x, y\",b\n";
+        let e = read("f", format!("{more}{more}{}", csv("", 12)).as_bytes()).unwrap();
+        assert_eq!((&e.preview[0].0[..], e.repeated), ("x, y", 1));
     }
 
     /// The test is not in the training, and the same file gives the same

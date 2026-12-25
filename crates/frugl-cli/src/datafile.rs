@@ -153,6 +153,10 @@ pub const INSIDE: &str = "a quoted text ends and more text follows it in the sam
                           quotes around the whole cell and write each one inside it twice, such as \
                           \"say \"\"hi\"\" now\"";
 
+/// What is wrong with a row that is the same as the first line.
+pub const AGAIN: &str = "this line names the columns again, as files joined into one do. Take it \
+                         out";
+
 /// The separator that the first line of a CSV `text` names for Excel, such as
 /// `sep=;`.
 pub fn separator(text: &str) -> Option<char> {
@@ -183,6 +187,8 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
     let mut line = 1;
     std::iter::from_fn(move || {
         loop {
+            // A file that others were added to has their marks inside.
+            while chars.next_if_eq(&'\u{feff}').is_some() {}
             chars.peek()?;
             let start = line;
             let (mut cells, mut cell) = (Vec::new(), String::new());
