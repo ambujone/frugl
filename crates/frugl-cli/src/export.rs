@@ -334,7 +334,10 @@ fn write_torch(
         .map_err(|e| frugl_front::render_all(&e, path, src))?;
     let (code, weights) = (dir.join("model.py"), dir.join("model.safetensors"));
     // People go on with both files, so they may hold their work.
-    if let Some(old) = [&code, &weights].into_iter().find(|f| f.exists()) {
+    if let Some(old) = [&code, &weights]
+        .into_iter()
+        .find(|f| f.symlink_metadata().is_ok())
+    {
         return Err(format!(
             "{} is there already. Move it or give --torch another folder",
             old.display()
@@ -343,7 +346,9 @@ fn write_torch(
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
     eprintln!("writing the program and its params for PyTorch");
     t.write_torch(params, &model.renamed, &weights)?;
-    std::fs::write(&code, model.text).map_err(|e| file_error(&code, &e))?;
+    (std::fs::File::create_new(&code))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, model.text.as_bytes()))
+        .map_err(|e| file_error(&code, &e))?;
     println!("wrote {}", code.display());
     println!("wrote {}", weights.display());
     Ok(())
