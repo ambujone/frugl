@@ -597,6 +597,7 @@ pub fn hf_config_of(config: &[u8], src: &str) -> Result<Option<String>, String> 
         (_, true) => ("LOOPS", "num_loops", None),
         _ => return Ok(None),
     };
+    let set = j.get(field).and_then(Json::as_u64).or(default);
     let program = frugl_front::parse(src).map_err(|e| e.message)?;
     let value = program.items.into_iter().find_map(|i| match i {
         Item::Const(c) if c.name.name == name => Some(c.value.kind),
@@ -604,15 +605,16 @@ pub fn hf_config_of(config: &[u8], src: &str) -> Result<Option<String>, String> 
     });
     let loops = match value {
         Some(ExprKind::Int(n)) => n as u64,
-        Some(_) => {
+        // `frugl new` writes no constant for one loop of a Nanbeige.
+        None if nanbeige && set == Some(1) => return Ok(None),
+        _ => {
             return Err(format!(
                 "write the number of loops in the program as one number, such as \
                  `const {name} = 2;`, since it goes into `{field}` of config.json"
             ));
         }
-        None => return Ok(None),
     };
-    if j.get(field).and_then(Json::as_u64).or(default) == Some(loops) {
+    if set == Some(loops) {
         return Ok(None);
     }
     if let Json::Obj(members) = &mut j {
