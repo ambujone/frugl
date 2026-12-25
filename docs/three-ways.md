@@ -8,26 +8,24 @@ change and fine-tune. See the plan without a download of its 63 GB:
 frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4
 ```
 
-Sebastian Raschka [picked three open
-models](https://sebastianraschka.com/blog/2026/three-great-local-llms-nemotron-cascade-qwen4-muse-glimmer.html)
-to run at home in December 2026. Each one replaces most of its global attention
-with something else:
+Each of these three open models replaces most of its global attention with
+something else. Nemotron Cascade 3 and Muse Glimmer are also in [Sebastian
+Raschka's post](https://sebastianraschka.com/blog/2026/three-great-local-llms-nemotron-cascade-qwen4-muse-glimmer.html)
+on models to run at home:
 
-| | Nemotron Cascade 3 | Qwen | Muse Glimmer 1.5 |
+| | Nemotron Cascade 3 | Qwen3.5-35B-A3B | Muse Glimmer 1.5 |
 | --- | --- | --- | --- |
 | Most layers | 23 Mamba-2 | 30 Gated DeltaNet | 39 with a sliding window |
 | Other layers | 6 global attention | 10 attention | 13 global attention |
 | What most layers remember | 64 matrices of 128 x 64 | 32 matrices of 128 x 128 | keys and values, of which a token reads the last 2,048 |
 | Params | 31,577,937,344 | 34,660,610,688 | 27,854,780,928 |
-| Cache at 32K tokens | **432 MiB** | **1.31 GiB** | **3.25 GiB** |
+| Planned cache at 32K tokens | **432 MiB** | **1.31 GiB** | **3.25 GiB** |
 | Cache if all these layers had its attention | 1.81 GiB | 5.00 GiB | 3.25 GiB |
 | Saved | 1.39 GiB | 3.69 GiB | 0, the window saves work: 16 times fewer tokens to read |
-| All memory to run it in 4 bits | 18.49 GiB | 19.99 GiB | 19.87 GiB |
+| Planned memory to run it in 4 bits | 18.49 GiB | 19.99 GiB | 19.87 GiB |
 | Lines of frugl | 133 | 253 | 195 |
 
-The Qwen column is Qwen3.5-35B-A3B. Qwen4-35B-A3B has the same 30 and 10
-layers in the same order and makes its attention sparse.
-`frugl plan` computed the memory for one conversation, with the cache in
+The memory is what `frugl plan` lays out for one conversation, with the cache in
 float32. The row "if all these layers had its attention" multiplies the cache
 of one attention layer by the number of layers.
 
@@ -51,8 +49,8 @@ curl -fL -o "examples/nemotron/#1" "https://huggingface.co/nvidia/NVIDIA-Nemotro
 frugl chat examples/nemotron/nano-4b.frugl --load examples/nemotron/model.safetensors --tokenizer examples/nemotron/tokenizer.json --weights q4
 ```
 
-Both programs give the logits of Hugging Face transformers on the real
-weights, over 120 tokens:
+On the real weights both were compared with Hugging Face transformers over 120
+tokens. The 4B ran as one program and Cascade 3 one block after the other:
 
 | | Largest logit | Largest difference | Same next token |
 | --- | --- | --- | --- |
@@ -74,7 +72,7 @@ sed 's/T = 32768/T = 2048/' examples/nemotron/cascade-3.frugl > cascade-lora.fru
 frugl plan cascade-lora.frugl --weights q4 --backend cuda --budget 24GB
 ```
 
-## Qwen: Gated DeltaNet
+## Qwen3.5: Gated DeltaNet
 
 A Gated DeltaNet layer also keeps a matrix for each head. Before it writes a
 token it takes out what the matrix already says about the token's key.

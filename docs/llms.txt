@@ -29,7 +29,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Install](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install): Homebrew and downloads for macOS, Linux and Windows
 - [Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md): a small open model learns the labels of texts you already sorted, such as complaints or tickets, and you score it on rows it never saw against always answering the most common label
 - [From a file of questions to a chat](https://ambujone.github.io/frugl/from-questions-to-chat.md): train a tiny model from nothing on your own questions and answers and talk to it
-- [Three ways to pay attention](https://ambujone.github.io/frugl/three-ways.md): Nemotron Cascade 3, Qwen and Muse Glimmer next to each other, with the memory that each needs at 32K tokens
+- [Three ways to pay attention](https://ambujone.github.io/frugl/three-ways.md): Nemotron Cascade 3, Qwen3.5-35B-A3B and Muse Glimmer next to each other, with the memory planned for each at 32K tokens
 - [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
 - [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
