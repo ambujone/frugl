@@ -122,7 +122,7 @@ impl Adapter {
             });
         }
         let st = SafeTensors::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let (lora, base) = read(&file, &st)?;
+        let Found { lora, base, .. } = read(&file, &st)?;
         let config = dir.join(PEFT_CONFIG);
         let write = |e: String, id: &str| {
             format!(
@@ -173,9 +173,19 @@ pub(crate) fn is_peft(st: &SafeTensors<File>) -> bool {
     (st.tensors.iter()).any(|t| t.name.starts_with(PEFT_PREFIX) && t.name.contains(".lora_"))
 }
 
-/// The LoRA of the adapter `st` in `file` and its base model, if the config
-/// next to it names one. Fails if frugl does not compute what PEFT does.
-fn read(file: &Path, st: &SafeTensors<File>) -> Result<(Lora, Option<String>), String> {
+/// What [`read`] finds.
+struct Found {
+    lora: Lora,
+    /// The base model, if the config names one.
+    base: Option<String>,
+    /// The modules that the config adapts in every layer. `None` if it does
+    /// not say which layers it adapts, as with a pattern.
+    every: Option<Vec<String>>,
+}
+
+/// Reads the adapter `st` in `file` and the config next to it. Fails if frugl
+/// does not compute what PEFT does.
+fn read(file: &Path, st: &SafeTensors<File>) -> Result<Found, String> {
     let path = file.with_file_name(PEFT_CONFIG);
     let at = |e: String| format!("{}: {e}", path.display());
     let bytes = std::fs::read(&path).map_err(|e| at(io_message(&e)))?;
@@ -277,7 +287,27 @@ fn read(file: &Path, st: &SafeTensors<File>) -> Result<(Lora, Option<String>), S
             lora.targets.push(target);
         }
     }
-    Ok((lora, base.map(String::from)))
+    let none = |key: &str| match j.get(key) {
+        None | Some(Json::Null) => true,
+        Some(Json::Arr(v)) => v.is_empty(),
+        Some(Json::Str(s)) => s.is_empty(),
+        _ => false,
+    };
+    let every = match j.get("target_modules") {
+        Some(Json::Arr(v)) if none("layers_to_transform") && none("exclude_modules") => Some(
+            v.iter()
+                .filter_map(Json::as_str)
+                .map(String::from)
+                .collect(),
+        ),
+        Some(Json::Arr(_)) => Some(Vec::new()),
+        _ => None,
+    };
+    Ok(Found {
+        lora,
+        base: base.map(String::from),
+        every,
+    })
 }
 
 /// The rank in the config `j` of an adapter and the alpha that divided by the
@@ -322,6 +352,9 @@ struct Matched {
     /// The copies of the head that PEFT saves next to its LoRA.
     heads: Vec<TensorInfo>,
     base: Option<String>,
+    /// The linear layers that it leaves out if its config does not say which
+    /// ones it adapts.
+    left_out: usize,
 }
 
 impl Trainer {
@@ -378,7 +411,7 @@ impl Trainer {
 
     fn match_adapter(&self, st: &SafeTensors<File>, path: &Path) -> Result<Matched, String> {
         let at = |e: String| format!("{}: {e}", path.display());
-        let (lora, base) = read(path, st)?;
+        let Found { lora, base, every } = read(path, st)?;
         let updates = updates(&self.fwd).map_err(|_| {
             at(format!(
                 "this is a LoRA adapter, but the program has no LoRA. {NEW}"
@@ -396,7 +429,7 @@ impl Trainer {
                 (format!("{PEFT_PREFIX}{module}"), t)
             })
             .collect();
-        let mut held = Vec::new();
+        let (mut held, mut left_out) = (Vec::new(), 0);
         for (p, (names, shape)) in self.learned_tensors(false).into_iter().enumerate() {
             if !names[0].starts_with(PEFT_PREFIX) {
                 continue;
@@ -412,6 +445,17 @@ impl Trainer {
                         t.name, t.shape
                     )));
                 }
+                if t.is_none() {
+                    let module = name.split(".lora_").next().unwrap_or(&name);
+                    let of = |m: &String| module.ends_with(&format!(".{m}"));
+                    if every.iter().flatten().any(of) {
+                        return Err(at(format!(
+                            "it has no `{name}`, though {PEFT_CONFIG} adapts that layer. A part \
+                             of the adapter is missing, so get the file again"
+                        )));
+                    }
+                    left_out += 1;
+                }
                 tensors.push(t);
             }
             held.push((p, tensors));
@@ -425,7 +469,14 @@ impl Trainer {
             )));
         }
         let heads = left.into_iter().map(|t| t.1.clone()).collect();
-        Ok(Matched { held, heads, base })
+        // Each layer has two tensors.
+        let left_out = if every.is_none() { left_out / 2 } else { 0 };
+        Ok(Matched {
+            held,
+            heads,
+            base,
+            left_out,
+        })
     }
 
     /// The params of the adapter `st` in the file `path`, whose config is
@@ -437,6 +488,14 @@ impl Trainer {
     ) -> Result<Params, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let adapter = self.match_adapter(&st, path)?;
+        if adapter.left_out > 0 {
+            eprintln!(
+                "note: {} adapts no more than its tensors show, so {} linear layers stay as they \
+                 are in the model",
+                path.display(),
+                adapter.left_out
+            );
+        }
         let base = self.base_file(path, "this file has only the params of an adapter")?;
         let mut params = self.open_from(base)?;
         let mut held = Vec::with_capacity(adapter.held.len());
