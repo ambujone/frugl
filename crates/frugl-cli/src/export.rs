@@ -167,7 +167,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         // The model of `frugl new` learned with its own system message.
         let own = crate::serve::job_system(Path::new(path))
             .filter(|_| modelfile.is_some() && system.is_none())
-            .map(|file| std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e)));
+            .map(|file| {
+                check_links(dir_of(&file), ["system.txt"])?;
+                std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e))
+            });
         let own = own.transpose()?;
         let system = system.or(own.as_deref());
         // The file for Ollama holds what they say.
