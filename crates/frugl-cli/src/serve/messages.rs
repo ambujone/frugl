@@ -11,6 +11,7 @@ use super::{Accepts, Api, ApiError, ChatRequest, Members, flag, no_tools, now, u
 use crate::pictures;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
+use std::collections::HashMap;
 
 /// Where Anthropic's clients send a conversation.
 pub(super) const PATH: &str = "/v1/messages";
@@ -63,6 +64,8 @@ struct Tool {
     json: String,
     /// Whether the model is told of it only once a tool's result names it.
     deferred: bool,
+    /// Whether a result named it.
+    loaded: bool,
 }
 
 /// The request of the JSON `body`, whose messages may have what `accepts`
@@ -128,12 +131,16 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
     let Some(Json::Arr(list)) = root.get("messages") else {
         return Err(bad("`messages` must be a list of messages".into()));
     };
+    let mut places = HashMap::new();
+    for (i, t) in tools.iter().enumerate() {
+        places.entry(t.name.clone()).or_insert(i);
+    }
     let mut talk = Conversation {
         accepts,
         tools,
+        places,
         messages: Vec::new(),
         pictures: Vec::new(),
-        loaded: Vec::new(),
         ids: Vec::new(),
         told: 0,
         odd,
@@ -185,7 +192,7 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
     let (later, mut tools): (Vec<Tool>, Vec<Tool>) =
         talk.tools.into_iter().partition(|t| t.deferred);
     let listed = tools.len();
-    tools.extend(later.into_iter().filter(|t| talk.loaded.contains(&t.name)));
+    tools.extend(later.into_iter().filter(|t| t.loaded));
     Ok(ChatRequest {
         api: Api::Anthropic,
         count,
@@ -293,6 +300,7 @@ fn tool(t: &Json, odd: &mut Vec<String>) -> Result<Tool, String> {
         name,
         json: json.tojson(),
         deferred: t.get("defer_loading") == Some(&Json::Bool(true)),
+        loaded: false,
     })
 }
 
@@ -300,10 +308,10 @@ fn tool(t: &Json, odd: &mut Vec<String>) -> Result<Tool, String> {
 struct Conversation<'a> {
     accepts: Accepts<'a>,
     tools: Vec<Tool>,
+    /// Where each name is in `tools`.
+    places: HashMap<String, usize>,
     messages: Vec<Message>,
     pictures: Vec<Vec<u8>>,
-    /// The names of the tools that results named.
-    loaded: Vec<String>,
     /// The ids of the calls of the last reply.
     ids: Vec<String>,
     /// The bytes of the last message, one of the user, that came as system
@@ -430,12 +438,16 @@ impl Conversation<'_> {
                 "tool_reference" => {
                     let name = part.get("tool_name").and_then(Json::as_str);
                     let name = name.ok_or("the `tool_reference` has no `tool_name` string")?;
-                    let tool = self.tools.iter().find(|t| t.name == name);
-                    let tool = tool.ok_or_else(|| {
+                    let place = self.places.get(name).ok_or_else(|| {
                         format!("a `tool_reference` names {name:?}, which is not in `tools`")
                     })?;
-                    self.loaded.push(name.to_string());
-                    tool.json.clone()
+                    let tool = &mut self.tools[*place];
+                    // The definition comes once, however often it is named, so
+                    // that a small request cannot become a huge prompt.
+                    match std::mem::replace(&mut tool.loaded, true) {
+                        false => tool.json.clone(),
+                        true => name.to_string(),
+                    }
                 }
                 other => {
                     return Err(format!(
@@ -861,6 +873,11 @@ mod tests {
         assert_eq!((r.tools.len(), r.listed), (2, 1));
         assert!(r.tools[0].contains("Read") && r.tools[1].contains("Later"));
         assert_eq!(r.messages[2].content, r.tools[1]);
+        // The definition comes once.
+        let name = r#"{"type": "tool_reference", "tool_name": "Later"}"#;
+        let twice = result.replace(name, &[name, name].join(","));
+        let r = ask(&[HI, CALLS, &twice].join(","), tools).unwrap();
+        assert_eq!(r.messages[2].content, format!("{}\nLater", r.tools[1]));
         let e = ask(&[HI, CALLS, result].join(","), "").unwrap_err();
         assert!(
             e.message.contains("\"Later\", which is not in `tools`"),
