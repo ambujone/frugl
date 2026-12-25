@@ -212,6 +212,11 @@ def short_list(t, r):
     return float(len(items) == 3 and len(r.split()) < 40)
 
 
+# Takes a little for each letter, right or wrong, slow or fast.
+def tests_brief(t, r):
+    return tests_pass(t, r) - 0.001 * len(r)
+
+
 # The answer `a` is a letter of the tag too.
 def tagged_letter(t, r):
     m = re.search(r"<answer>\s*(\w)\s*</answer>", r)
@@ -253,6 +258,7 @@ REWARDS = {
     "near": (near, sums(), None),
     "word_f1": (word_f1, [{"prompt": q, "answer": a} for q, a in PLACES], None),
     "short_list": (short_list, FREE, None),
+    "tests_brief": (tests_brief, TESTS, None),
     "tagged_letter": (tagged_letter, LETTERS, None),
 }
 
