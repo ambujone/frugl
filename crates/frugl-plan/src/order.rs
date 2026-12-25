@@ -17,7 +17,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 ///
 /// This runs both programs on names in place of numbers. The name of what a
 /// kernel stores is a hash of its code and of the names of all that it reads,
-/// and a plain copy keeps the name. The order in `from` is taken as right,
+/// and a plain copy keeps the name. A load of what an earlier pass of the same
+/// kernel stored has the number of that store as its name. The order in `from` is taken as right,
 /// and so is that every buffer has its own memory, which
 /// [`verify`](crate::verify) checks.
 ///
@@ -152,15 +153,21 @@ impl Names {
             code: mut h,
         } = Touched::of(&k.body);
         for r in &reads {
+            let meets = |w: &Range| r.buf == w.buf && r.start < w.end && w.start < r.end;
             let shared = writes.iter().any(|w| {
                 // The iteration that stores an element may load it first.
                 let same =
                     w.whole && w.pass.is_some() && r.pass == w.pass && r.strides == w.strides;
-                let apart = r.buf != w.buf || r.end <= w.start || w.end <= r.start;
-                !apart && !(same && r.start == w.start && !r.indexed)
+                meets(w) && !(same && r.start == w.start && !r.indexed)
             });
-            let name = self.read(r.buf, r.start, r.end);
-            (p.buffer(r.buf).dtype, name, shared).hash(&mut h);
+            // What an earlier pass has stored there, as the exps of a softmax
+            // are. The buffer then holds nothing else that it could load.
+            let own = (writes.iter().enumerate().rev())
+                .find(|(_, w)| w.pass < r.pass && meets(w))
+                .filter(|(_, w)| w.whole && w.start <= r.start && r.end <= w.end)
+                .map(|(i, w)| (i, r.start - w.start, r.end - w.start));
+            let name = own.is_none().then(|| self.read(r.buf, r.start, r.end));
+            (p.buffer(r.buf).dtype, own, name, shared).hash(&mut h);
         }
         for w in &writes {
             p.buffer(w.buf).dtype.hash(&mut h);

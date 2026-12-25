@@ -4,7 +4,7 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
 use frugl_plan::{
-    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, prepare_waiting,
+    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, prepare, prepare_waiting,
     update_in_place, verify, verify_order,
 };
 use frugl_sched::{
@@ -929,6 +929,47 @@ fn a_state_that_keeps_its_value_is_taken() {
     let own = |k: &Kernel| !k.reads().is_empty() && k.reads() == k.writes();
     assert!(p.kernels.iter().any(own));
     verify_order(&p, &from).unwrap();
+}
+
+/// A softmax stores its exps in its result and then divides them. In place
+/// they are in the state, whose old value it never loads.
+#[test]
+fn an_update_that_loads_what_it_stored_is_taken() {
+    let src = "input x: f32[4]\nstate s: f32[4] = zeros\n%x = input(x) : f32[4]\n\
+               %y = softmax(%x) : f32[4]\nupdate s = %y\n";
+    let g = text::parse(src).unwrap();
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let (_, in_place, _) = prepare(&g, target).unwrap();
+        assert_eq!(in_place, InPlace { done: 1, total: 1 });
+    }
+}
+
+/// The same kernel must not load the old value of the state after its first
+/// pass has stored there.
+#[test]
+fn an_update_that_loads_the_old_value_too_late_is_refused() {
+    let src = "input x: f32[4]\nstate s: f32[4] = zeros\n%x = input(x) : f32[4]\n\
+               %y = softmax(%x) : f32[4]\nupdate s = %y\n";
+    let mut from = schedule(&text::parse(src).unwrap()).unwrap();
+    let s = from.persistent[0];
+    let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+        panic!("a softmax is a loop")
+    };
+    // The last pass loads the state in place of the exps.
+    let load = l.passes[2]
+        .insts
+        .iter_mut()
+        .find_map(|(_, inst)| match inst {
+            Inst::Load(a) => Some(a),
+            _ => None,
+        });
+    load.unwrap().buf = s;
+    let mut p = from.clone();
+    let y = p.kernels[0].writes()[0];
+    p.kernels[0].rename(y, s);
+    p.kernels.truncate(1);
+    let e = verify_order(&p, &from).unwrap_err();
+    assert!(e.0.contains("k0 `softmax"), "{e}");
 }
 
 /// Kernels that share nothing may run in any order.
