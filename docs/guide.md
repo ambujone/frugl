@@ -2510,9 +2510,10 @@ the same length and the step reads only as many tokens as they need. frugl
 picks up to 3 lengths below T from your data. It compiles a step for each one
 that saves more time than compiling it takes and prints the lengths. These
 steps share the memory of the step for T, so the plan and the budget stay as
-they are. `lines` data and the replies of
-[GRPO](#training-with-a-reward-grpo) work the same way. Evaluation still pads
-each row to T. So does a program with dropout or without a causal mask.
+they are. `lines` data works the same way. For the replies of
+[GRPO](#training-with-a-reward-grpo) frugl picks up to 5 lengths from your
+prompts and the most tokens of a reply. Evaluation still pads each row to T. So
+does a program with dropout or without a causal mask.
 
 Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:
@@ -2814,9 +2815,11 @@ which gives the same replies. A reply's advantage is how far its reward is
 above its group's mean, in standard deviations, and
 [`batch.adv`](language.md#the-train-block) weights each of its tokens by it.
 The step then trains on each group, padded to about its longest reply. A group
-whose replies all score the same teaches nothing, so the step only counts its
-tokens, and the log counts these groups. The evaluation is the mean reward of
-a group of replies to each prompt of `val.jsonl`.
+whose replies all score the same teaches nothing and the log counts these
+groups. With `accumulate` above 1 the step skips the work on them, except on the
+last group if all of them tie. A program with dropout or with a term in its loss
+that `batch.adv` does not multiply trains on them in full. The evaluation is the
+mean reward of a group of replies to each prompt of `val.jsonl`.
 
 Every token of a reply weighs the same in a step, as in TRL's `GRPOTrainer`
 with its default loss. From the same weights and replies, 50 steps of a small
