@@ -294,6 +294,7 @@
   "how": "The C backend on 2 threads with --budget 8.25GiB.",
   "values": {"planned_f32": "15.40 GiB", "planned": "8.25 GiB", "peak": "9.0 GB", "step": "2.9 s"},
   "pages": {
+    "docs/hard-problems.md": ["{planned} GiB for a training step that takes {planned_f32} GiB as written", "whole process peaked at {peak} GB", "{planned_f32} GiB becomes {planned} GiB"],
     "README.md": [
       "training step from {planned_f32} GiB to {planned} GiB",
       "128 tokens plans {planned_f32} GiB as written and {planned} GiB with frugl",
