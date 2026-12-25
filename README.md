@@ -457,7 +457,7 @@ seconds the first time.
   breaks at step 25 and prints line 19 of the program, the text behind it and the
   fix `log(max(p, 1e-12))`. It found the right line in all 8 broken programs we
   tried ([what it finds](docs/guide.md#when-the-loss-turns-nan)).
-- **No outside packages.** All 13 packages in
+- **No outside packages.** All 14 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
 
