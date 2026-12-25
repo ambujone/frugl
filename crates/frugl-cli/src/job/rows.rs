@@ -3,8 +3,8 @@
 
 use super::{Job, Options, file_arg, free};
 use crate::datafile::{
-    self, AGAIN, INSIDE, LABELS, Quotes, TEXTS, chat, chat_line, object, one_line, records,
-    shared_system,
+    self, INSIDE, LABELS, ORDER, Quotes, TEXTS, chat, chat_line, names_again, object, one_line,
+    records, shared_system,
 };
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
@@ -79,6 +79,8 @@ struct Table {
     rows: Vec<(usize, Vec<Json>)>,
     /// What is between two columns, or nothing for JSON.
     sep: Option<char>,
+    /// Whether the first line names `sep` and the second one the columns.
+    says_sep: bool,
 }
 
 /// Reads the rows of the table or the JSONL file `text`.
@@ -357,7 +359,7 @@ fn has_tools(messages: &[Message], value: &Json) -> bool {
 
 /// `messages` if `job` can learn them.
 fn whole(job: Job, messages: Vec<Message>, value: &Json) -> Result<Vec<Message>, String> {
-    // `chat` refuses an empty question or answer.
+    // `chat` refuses an empty question and an empty answer that is learned.
     let empty = |m: &Message| m.content.trim().is_empty() && m.tool_calls.is_empty();
     if let Some(m) = messages.iter().find(|m| empty(m)) {
         return Err(format!("a message of the {} is empty", m.role.name()));
@@ -419,6 +421,7 @@ fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, Stri
         names,
         rows,
         sep: None,
+        says_sep: false,
     })
 }
 
@@ -439,12 +442,17 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             o.data
         )
     };
+    let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
+    // The commas of a book make no columns.
+    let known = |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.eq_ignore_ascii_case(k));
+    let named = o.text.is_some() || !o.label.is_empty() || names.iter().any(known);
+    let book = super::ends_in(&o.data, &["txt"]) && !named;
     match quotes {
         Quotes::Good => {}
         Quotes::Open => return Err(quoted(first)),
-        Quotes::Inside => return Err(format!("{} line {first}: {INSIDE}", o.data)),
+        Quotes::Inside(_) if book => return Err(no_table(o, "is a text and no table")),
+        Quotes::Inside(_) => return Err(format!("{} line {first}: {INSIDE}", o.data)),
     }
-    let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
     if names.len() == 1 {
         return Err(no_table(o, "has one column"));
     }
@@ -457,12 +465,22 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
         ));
     }
     let mut rows = Vec::new();
+    let mut stop = None;
     for (line, cells, quotes) in lines {
         match quotes {
             Quotes::Good => {}
             // All lines after it are in this text, so there is no row to skip.
             Quotes::Open => return Err(quoted(line)),
-            Quotes::Inside => {
+            // Good rows may be in it, so it is not one row to skip.
+            Quotes::Inside(last) if last > line => {
+                stop = Some(format!(
+                    "{} line {line}: {INSIDE}. Lines {line} to {last} are read as one row until \
+                     then",
+                    o.data
+                ));
+                break;
+            }
+            Quotes::Inside(_) => {
                 bad.push(Bad {
                     line,
                     what: INSIDE.into(),
@@ -483,28 +501,34 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
             });
             continue;
         }
-        let cells: Vec<Json> = (cells.iter())
+        match names_again(&names, &cells) {
+            // Without this line the rows below it would be learned swapped.
+            Some(ORDER) => return Err(format!("{} line {line}: {ORDER}", o.data)),
+            Some(what) => {
+                bad.push(Bad {
+                    line,
+                    what: what.into(),
+                });
+                continue;
+            }
+            None => {}
+        }
+        let cells = (cells.iter())
             .map(|c| Json::Str(c.trim().to_string()))
             .collect();
-        if (cells.iter().zip(&names)).all(|(c, n)| c.as_str() == Some(n)) {
-            bad.push(Bad {
-                line,
-                what: AGAIN.into(),
-            });
-            continue;
-        }
         rows.push((line, cells));
     }
-    // The commas of a book make no columns.
-    let known = |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.eq_ignore_ascii_case(k));
-    let named = o.text.is_some() || !o.label.is_empty() || names.iter().any(known);
-    if super::ends_in(&o.data, &["txt"]) && !named && bad.len() > rows.len() {
+    if book && bad.len() + usize::from(stop.is_some()) > rows.len() {
         return Err(no_table(o, "is a text and no table"));
+    }
+    if let Some(e) = stop {
+        return Err(e);
     }
     Ok(Table {
         names,
         rows,
         sep: Some(sep),
+        says_sep: datafile::separator(text).is_some(),
     })
 }
 
@@ -786,10 +810,15 @@ fn headed(o: &Options, table: &Table, text: usize, label: usize) -> Result<(), S
         Job::Labels | Job::Fields => ("text", "label"),
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
+    // The line that names the separator stays the first one.
+    let (first, rest) = match table.says_sep {
+        true => (format!("echo 'sep={sep}' && "), "tail -n +2"),
+        false => (String::new(), "cat"),
+    };
     Err(format!(
         "the first line of {} has to name its columns and looks like a row: {a:?} and {b:?}. Put \
-         a line with the names before it:\n  (echo '{}{sep}{}' && cat {}) > {}\nIf these \
-         are the names, say so:\n  {}",
+         a line with the names before it:\n  ({first}echo '{}{sep}{}' && {rest} {}) > {}\nIf \
+         these are the names, say so:\n  {}",
         o.data,
         names.0,
         names.1,
