@@ -379,16 +379,17 @@ pub fn in_parts(g: &Graph) -> Vec<bool> {
 /// lies between them in every plan of the step `g`.
 pub fn never_in_parts(g: &Graph, target: Target) -> Vec<bool> {
     let mut never = vec![false; g.nodes.len()];
+    let mut may = never.clone();
     let Ok(mut p) = schedule_for(g, target) else {
         return never;
     };
-    // Kernels may move together first, as in the planner.
+    // The planner tries both orders: as scheduled, and with kernels that move
+    // together first. A value may run in parts in only one of them.
     for together in [false, true] {
         if together && !gather(&mut p) {
             break;
         }
         let (lives, large) = large(&p);
-        let mut may = vec![false; g.nodes.len()];
         for (b, parts) in large {
             let made = lives[b].map(|(first, _)| &p.kernels[first]);
             let made = made.filter(|k| k.origin.phase == Phase::Backward);
@@ -397,8 +398,8 @@ pub fn never_in_parts(g: &Graph, target: Target) -> Vec<bool> {
                 may[n.index()] |= parts;
             }
         }
-        never.iter_mut().zip(may).for_each(|(n, may)| *n &= !may);
     }
+    never.iter_mut().zip(may).for_each(|(n, may)| *n &= !may);
     never
 }
 

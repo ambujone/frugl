@@ -1,6 +1,7 @@
 use frugl_ir::{DType, text};
 use frugl_sched::{
-    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, gather, schedule, schedule_for, split,
+    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, gather, never_in_parts, schedule,
+    schedule_for, split,
 };
 
 const GRAPH: &str = r#"
@@ -1394,4 +1395,36 @@ fn one_of_two_runs_that_do_not_split_together_is_split_on_cuda() {
     let g = text::parse(src).unwrap();
     let mut p = schedule_for(&g, Target::Cuda).unwrap();
     assert!(split(&mut p, &g));
+}
+
+/// A kernel that reads the first head of `t` for every head moves next to the
+/// one that makes `t`, between the kernels of an attention, which then has no
+/// parts. As scheduled it has some, so the planner must not count its scores
+/// as whole.
+#[test]
+fn scores_that_run_in_parts_in_one_order_may_run_in_parts() {
+    let src = "input q: f32[4,2048,8]\n\
+               input r: f32[4,2048,8]\n\
+               input w: f32[8,8]\n\
+               input h: f32[2048,8,4]\n\
+               %q = input(q) : f32[4,2048,8]\n\
+               %r = input(r) : f32[4,2048,8]\n\
+               %w = input(w) : f32[8,8]\n\
+               %h = input(h) : f32[2048,8,4]\n\
+               %hp = permute(%h, perm=[2,0,1]) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %v = matmul(%r, %w) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %s = matmul(%q, %q, tb) : f32[4,2048,2048] loc(\"\", phase=bwd)\n\
+               %t = mul(%v, %hp) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %y = matmul(%s, %t) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %t0 = slice(%t, start=[0,0,0], end=[1,2048,8]) : f32[1,2048,8] loc(\"\", phase=bwd)\n\
+               %first = broadcast(%t0) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               %u = mul(%v, %first) : f32[4,2048,8] loc(\"\", phase=bwd)\n\
+               output y = %y\n\
+               output u = %u\n";
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
+    let mut moved = p.clone();
+    assert!(gather(&mut moved) && !split(&mut moved, &g));
+    assert!(split(&mut p, &g));
+    assert!(!never_in_parts(&g, Target::Cuda).contains(&true));
 }
