@@ -8,12 +8,15 @@ mod tools;
 #[path = "support/lora.rs"]
 mod lora;
 
+#[path = "common/two.rs"]
+mod two;
+
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{SafeTensors, f16_to_f32};
 use frugl_train::{
     Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights,
-    hf_program,
+    hf_program, is_adapter,
 };
 use lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
 use std::path::Path;
@@ -97,6 +100,47 @@ fn a_mixture_keeps_the_lora_of_each_expert() {
     let adapter = dir.join("adapter_model.safetensors");
     let e = t.learned(&adapter, Some(&mut from)).unwrap_err();
     assert!(e.contains("Save to another name"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An adapter trains further on two devices as on one, and what the run saves
+/// is the same file.
+#[test]
+fn an_adapter_trains_further_on_two_devices_as_on_one() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("further");
+    let src = program(CONFIGS[2], 2, "all").replace("  steps ", "  accumulate 2;\n  steps ");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let new = || trainer(&dir, &src, Weights::Q4);
+    let adapter = dir.join("adapter_model.safetensors");
+    train(&new(), &dir, Device::Cpu, &adapter);
+    assert!(is_adapter(&adapter));
+    let open = |t: &Trainer| t.open_from(&adapter).unwrap();
+    two::two_devices_train_as_one("an adapter", &new, &open, None);
+
+    let device = Device::CudaEmulated;
+    let saved = |name: &str, t: Trainer| {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        let file = dir.join(name).join("adapter_model.safetensors");
+        let what = t.learned(&file, Some(&mut open(&t))).unwrap();
+        let c = t.build_native(&opts(&dir), device, || {}).unwrap();
+        let run = t.train_from(&c, open(&t), RunOptions::new(2, 1), |_| {});
+        run.unwrap().save_learned(&what, &file, 2).unwrap();
+        std::fs::read(&file).unwrap()
+    };
+    let (mut one, mut copies, mut split) = (new(), new(), new());
+    copies.devices = 2;
+    for t in [&mut one, &mut copies] {
+        t.fit_for(None, device.step_target(false)).unwrap();
+    }
+    split.split_for(None, device.step_target(false)).unwrap();
+    let one = saved("one", one);
+    assert!(one != std::fs::read(&adapter).unwrap());
+    assert!(one == saved("copies", copies), "two copies");
+    assert!(one == saved("split", split), "split");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
