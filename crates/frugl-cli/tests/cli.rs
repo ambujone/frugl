@@ -8704,6 +8704,13 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "labels",
             &["a.csv is in UTF-16", "iconv -f UTF-16 -t UTF-8 a.csv"],
         ),
+        // Without a mark its bytes are UTF-8 too.
+        (
+            "a.csv",
+            good.bytes().flat_map(|b| [b, 0]).collect(),
+            "labels",
+            &["a.csv is in UTF-16", "iconv -f UTF-16LE -t UTF-8 a.csv"],
+        ),
         // The ending in capitals makes it a table too.
         ("A.CSV", b"[{}]".to_vec(), "tiny", &["one JSON list"]),
         (
