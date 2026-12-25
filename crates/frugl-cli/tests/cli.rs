@@ -1607,17 +1607,10 @@ fn builds_in_new_folders_of_this_user() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `--devices 2` with a driver of two GPUs that computes nothing, without the
-/// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
-/// the cache cannot hold the step. A run that cannot use both GPUs says why
-/// and what to write.
+/// Puts a driver of two GPUs that computes nothing in `dir`, with programs in
+/// the folder that it returns that find NVRTC and cuBLAS and no `nvcc`.
 #[cfg(target_os = "linux")]
-#[test]
-fn two_gpus_train_or_the_run_says_why_not() {
-    if !have_cc() {
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-gpus-{}", std::process::id()));
+fn fake_cuda(dir: &Path) -> std::path::PathBuf {
     let (bin, site) = (dir.join("bin"), dir.join("site"));
     fake_program(&bin, "nvcc", "exit 1");
     fake_program(&bin, "python3", &format!("echo '{}'", site.display()));
@@ -1639,6 +1632,108 @@ fn two_gpus_train_or_the_run_says_why_not() {
         std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
         std::fs::copy(&driver, lib).unwrap();
     }
+    bin
+}
+
+/// A budget between what attention in parts and whole attention need is
+/// enough for `frugl plan` and for the run. The smallest one that a refusal
+/// names computes the scores of a layer twice, which only pays in parts. With
+/// a little more memory a plan with less work fits and the planner takes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_budget_for_attention_in_parts_fits_the_run() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-parts-{}", std::process::id()));
+    let bin = fake_cuda(&dir);
+    let rhymes = include_str!("../../../examples/tiny/rhymes.txt");
+    std::fs::write(dir.join("rhymes.txt"), rhymes).unwrap();
+    let src = r#"
+const V = 32;  const C = 64;  const NH = 4;  const G = 2;  const HS = 8;
+const B = 1;   const T = 2048;
+model M {
+  param e: f32[V, C]        = normal(0.02);
+  param q: f32[2, C, C]     = normal(0.02);
+  param k: f32[2, NH*HS, C] = normal(0.02);
+  param u: f32[2, C, C]     = normal(0.02);
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.e[idx];
+  for l in 0..2 {
+    let q = (x @ m.q[l].T).reshape(B, T, NH, G, HS).permute(0, 2, 3, 1, 4);
+    let k = (x @ m.k[l].T).reshape(B, T, NH, 1, HS).permute(0, 2, 3, 1, 4);
+    let y = softmax(causal_mask(q @ k.T), -1) @ k;
+    x = x + tanh(y.permute(0, 3, 1, 2, 4).reshape(B, T, C) @ m.u[l].T);
+  }
+  return x @ m.e.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train t {
+  model     M;
+  data      train = tokens("rhymes.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer SGD(lr = 0.1);
+  steps     1;
+}
+"#;
+    let path = dir.join("p.frugl");
+    std::fs::write(&path, src).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args([args[0], path.to_str().unwrap(), "--backend", "cuda"])
+            .args(&args[1..])
+            .env("PATH", path_with(&bin))
+            .env("LD_LIBRARY_PATH", &dir)
+            .env("HOME", &dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let (fits, text) = run(&["plan", "--budget", "1KiB"]);
+    assert!(!fits, "{text}");
+    let named = text.split("smallest budget that fits is ").nth(1);
+    let named = named.and_then(|s| s.split('(').nth(1)?.split(' ').next());
+    let named: u64 = named.expect(&text).parse().unwrap();
+    // How much more work each plan does than the step without a budget.
+    let mut more = Vec::new();
+    for (budget, twice) in [
+        (named, true),
+        (named + (1 << 20), true),
+        (named + (4 << 20), false),
+    ] {
+        let given = budget.to_string();
+        let (fits, text) = run(&["plan", "--budget", &given]);
+        assert!(fits, "{text}");
+        assert_eq!(text.contains("attention scores twice"), twice, "{text}");
+        let percent = text.split("more per step (+").nth(1);
+        let percent = percent.and_then(|t| t.split('%').next()?.parse::<f64>().ok());
+        more.push(percent.expect(&text));
+        let (ran, text) = run(&["train", "--budget", &given, "--sample", "0"]);
+        assert!(ran, "{text}");
+        let took = text.split(" on the wrong GPU, ").nth(1);
+        let took = took.and_then(|t| t.split(' ').next()?.parse::<u64>().ok());
+        assert!(took.is_some_and(|n| n <= budget + 256), "{budget}: {text}");
+    }
+    assert!(more[2] < more[1] && more[1] <= more[0], "{more:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `--devices 2` with a driver of two GPUs that computes nothing, without the
+/// CUDA toolkit: every call runs on the GPU whose memory it reads, also where
+/// the cache cannot hold the step. A run that cannot use both GPUs says why
+/// and what to write.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_gpus_train_or_the_run_says_why_not() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gpus-{}", std::process::id()));
+    let bin = fake_cuda(&dir);
+    let driver = dir.join("libcuda.so.1");
     let tiny = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
