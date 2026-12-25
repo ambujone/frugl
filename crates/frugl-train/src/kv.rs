@@ -49,6 +49,18 @@
 //! take `M` steps for each token, on an axis of `T * M` steps that a reshape
 //! folds from the tokens and their steps. Then a row is `M` steps.
 //!
+//! A layer whose causal mask has a sliding window reads only its last keys,
+//! so its cache keeps no others: position `p` is in slot `p % n` of `n`
+//! slots, one for each key of the window, each token of a chunk and a few to
+//! go back by (see [`BACK`]). The window comes from the mask itself: the
+//! attention that sums the values asks for the last ones only, and the
+//! request goes through its softmax, mask and scores to the keys. If it
+//! meets an op that cannot give them, or if something else reads a cached
+//! value whole, every cache holds all positions. So does one that would not
+//! be shorter than the context. Once positions go around, the sums of such
+//! an attention add the same values in another order, so its logits differ
+//! from the forward graph's by their rounding.
+//!
 //! The graphs have the forward graph's params and the same cache states,
 //! in the same order. Each value is computed by the same ops on the same
 //! operands as in the forward graph, so with a GEMM whose sums do not
@@ -144,6 +156,10 @@ pub const WINDOW: &str = "window";
 /// reading earlier ones again.
 pub const BACK: usize = 64;
 
+/// The largest context whose cache keeps only the last positions of a
+/// value: up to here the slot of a position is exact in f32.
+const FAR: usize = 1 << 20;
+
 /// Whether [`crate::Predict::save`] copies the state `name`: one that does
 /// not hold a value of every position, so that a cache cannot go back in it.
 pub(crate) fn saved(name: &str) -> bool {
@@ -197,16 +213,36 @@ impl Kv {
         if !axes[logits.index()].contains(&Ax::Pos) {
             return Err(why((logits, NOT_ONE_ROW.into())));
         }
-        let build = |mode, step| build(fwd, &axes, logits, mode, step, cache);
-        let step = build(Mode::Step, None)?;
+        let t = crate::sample::context(fwd)[1];
+        // Beside the window a cache of the last positions has slots for a
+        // chunk, whose first query reads the window before it, for going
+        // back and for the steps that a GPU runs ahead of the host.
+        let spare = chunk.clamp(1, t) + BACK + crate::native::AHEAD;
+        let build = |mode, step, spare| build(fwd, &axes, logits, mode, step, spare, cache);
+        let last = (t <= FAR).then(|| build(Mode::Step, None, Some(spare)).ok());
+        // A value that is also read whole, or through another window, is
+        // cached once.
+        let last = (last.flatten()).filter(|step| {
+            let node = |h: &Held| match h {
+                Held::Cache(p) => Some(p.0),
+                _ => None,
+            };
+            let cached: Vec<NodeId> = step.1.iter().filter_map(node).collect();
+            (cached.iter().enumerate()).all(|(i, n)| !cached[..i].contains(n))
+        });
+        let (step, spare) = match last {
+            Some(step) => (step, Some(spare)),
+            None => (build(Mode::Step, None, None)?, None),
+        };
+        let build = |mode| build(mode, Some(&step), spare);
         let recurrent = step.1.iter().any(|h| !matches!(h, Held::Cache(_)));
-        let prefill = build(Mode::Prefill(chunk), Some(&step))?;
+        let window = (step.0.states.iter()).any(|s| s.name.starts_with(WINDOW));
+        let prefill = build(Mode::Prefill(chunk))?;
         let chunk = prefill.0.inputs[0].ty.shape[1];
         let short = match chunk >= 2 * SHORT {
-            true => Some(build(Mode::Prefill(SHORT), Some(&step))?.0),
+            true => Some(build(Mode::Prefill(SHORT))?.0),
             false => None,
         };
-        let t = crate::sample::context(fwd)[1];
         Ok(Kv {
             prefill: prefill.0,
             greedy: match recurrent {
@@ -225,7 +261,7 @@ impl Kv {
             step: step.0,
             chunk,
             recurrent,
-            window: false,
+            window,
         })
     }
 
@@ -518,10 +554,11 @@ enum Ax {
 enum Key {
     /// Values computed from later tokens.
     Raw,
-    /// `-inf`, from a causal mask.
-    Masked,
+    /// `-inf`, from a causal mask. If the mask has a sliding window, so do
+    /// the keys before the last ones that it lets the query read.
+    Masked(Option<usize>),
     /// Exact zeros, from a softmax of masked values.
-    Zero,
+    Zero(Option<usize>),
 }
 
 /// The nodes that the nodes `outs` depend on, and those nodes.
@@ -560,6 +597,9 @@ fn folded(two: &[usize], k: usize, one: &[usize]) -> Option<usize> {
 fn unfolded(one: &[usize], j: usize, two: &[usize]) -> Option<usize> {
     (0..two.len()).find(|&k| folded(two, k, one) == Some(j))
 }
+
+/// Why a graph with [`Sel::Last`] fails. Then every position is cached.
+const ONLY_CACHED: &str = "is read at the last positions but not cached";
 
 const NOT_ONE_ROW: &str = "gives logits that are not one row per position";
 
@@ -701,7 +741,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 // `-inf`. They are fine for weights.
                 Some((x, _, _)) => {
                     let masked = |&x: &Ax| match x {
-                        Ax::Key(Key::Masked) => raw(x),
+                        Ax::Key(Key::Masked(_)) => raw(x),
                         x => x,
                     };
                     ax[x.index()].iter().map(masked).collect()
@@ -798,7 +838,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     _ => return fail("has rows or keys as columns"),
                 };
                 match (a(0)[ak], a(1)[bk]) {
-                    (Ax::Free, Ax::Free) | (Ax::Key(Key::Zero), Ax::Pos) => {}
+                    (Ax::Free, Ax::Free) | (Ax::Key(Key::Zero(_)), Ax::Pos) => {}
                     _ => return fail("sums over rows, positions or unmasked keys"),
                 }
                 out
@@ -816,17 +856,17 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 let mut out: Vec<Ax> = a(0).iter().map(|&x| raw(x)).collect();
                 out[rank - 1] = match a(0)[rank - 1] {
                     Ax::Free => Ax::Free,
-                    Ax::Key(Key::Masked) => Ax::Key(Key::Zero),
+                    Ax::Key(Key::Masked(window)) => Ax::Key(Key::Zero(window)),
                     _ => return fail("normalizes over rows, positions or unmasked keys"),
                 };
                 out
             }
-            Op::CausalMask { fill, .. } => {
+            Op::CausalMask { fill, window } => {
                 let mut out: Vec<Ax> = a(0).iter().map(|&x| raw(x)).collect();
                 match (a(0)[rank - 2], a(0)[rank - 1]) {
                     (Ax::Free, Ax::Free) => {}
                     (Ax::Pos, Ax::Key(_)) if *fill == f64::NEG_INFINITY => {
-                        out[rank - 1] = Ax::Key(Key::Masked)
+                        out[rank - 1] = Ax::Key(Key::Masked(*window))
                     }
                     _ => return fail("masks something other than query and key positions"),
                 }
@@ -881,7 +921,10 @@ pub(crate) fn causal(g: &Graph, logits: NodeId) -> Result<(), (NodeId, String)> 
 pub(crate) fn finite(g: &Graph, logits: NodeId) -> Result<Graph, String> {
     let ax = axes(g, logits).map_err(|(_, e)| e)?;
     with_args(g, |out, n, args| {
-        if matches!(n.op, Op::MatMul { .. }) && ax[n.args[0].index()].contains(&Ax::Key(Key::Zero))
+        if matches!(n.op, Op::MatMul { .. })
+            && ax[n.args[0].index()]
+                .iter()
+                .any(|x| matches!(x, Ax::Key(Key::Zero(_))))
         {
             // `max` and `min` of a NaN and a number are the number.
             for (op, k) in [(BinaryOp::Max, -LARGEST), (BinaryOp::Min, LARGEST)] {
@@ -973,6 +1016,9 @@ enum Sel {
     /// The given number of steps of a scan for each token that the graph
     /// reads: that at `pos` in a step and the chunk's in a prefill.
     Steps(usize),
+    /// The last positions, in a cache of the given number of slots, where
+    /// position `p` is in slot `p % slots` (see [`Lazy::Slots`]).
+    Last(usize),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1041,6 +1087,9 @@ struct Build<'a> {
     width: usize,
     /// The forward graph's `T`.
     context: usize,
+    /// The slots that a cache of the last positions has beside the window,
+    /// or `None` to cache every position.
+    spare: Option<usize>,
     /// The dtype that the cache stores its f32 values in.
     cache: DType,
     /// The states of each scan of a step after each row that it reads.
@@ -1068,12 +1117,20 @@ enum Lazy {
     Offset,
     /// `i32[W]`: the positions of the chunk.
     Positions,
-    /// `i32[T]`: each key's position.
-    Keys,
-    /// `bool[W, T]`: whether each query of the chunk sees each key, the
-    /// causal mask that every layer and head of the chunk shares, or that
-    /// of a sliding window of the given keys.
-    Keep(Option<usize>),
+    /// `i32[1]`: the slot of `pos` in a cache of the given number of slots.
+    Slot(usize),
+    /// `i32[W]`: the slots of the chunk in such a cache.
+    Slots(usize),
+    /// `i32[n]`: `0..n`, each key's position in a cache of every position.
+    Keys(usize),
+    /// `i32[slots]`: the position in each slot of a cache of the last ones,
+    /// the last at `pos`. It is below 0 in a slot that is not filled.
+    Held(usize),
+    /// `bool[W, n]`: whether each query of the chunk sees each of `n` keys,
+    /// the causal mask that every layer and head of the chunk shares, or
+    /// that of a sliding window of the given keys. With `true` the keys are
+    /// those of [`Lazy::Held`].
+    Keep(usize, bool, Option<usize>),
     /// `bool[W]`: whether each token of the chunk is at most at `pos`.
     Given,
     /// `i32[1]`: `pos` less the given keys of a sliding window, the last
@@ -1089,6 +1146,7 @@ fn build(
     logits: NodeId,
     mode: Mode,
     step: Option<&(Graph, Vec<Held>)>,
+    spare: Option<usize>,
     cache: DType,
 ) -> Result<(Graph, Vec<Held>), String> {
     let held = step.map_or(&[][..], |s| &s.1);
@@ -1147,6 +1205,7 @@ fn build(
         values,
         width,
         context: t,
+        spare,
         cache,
         scans: HashMap::new(),
         chunks: HashMap::new(),
@@ -1191,6 +1250,7 @@ fn restrict(ty: &TensorType, sel: &[Sel], width: usize) -> TensorType {
             Sel::All => d,
             Sel::Chunk => width,
             Sel::Steps(m) => m * width,
+            Sel::Last(slots) => *slots,
             _ => 1,
         })
         .collect();
@@ -1221,8 +1281,9 @@ impl Build<'_> {
             return Ok(v);
         }
         let sel = &key.1;
-        let pos_axis =
-            (0..sel.len()).find(|&k| self.axes[n.index()][k] == Ax::Pos && sel[k] == Sel::All);
+        let pos_axis = (0..sel.len()).find(|&k| {
+            self.axes[n.index()][k] == Ax::Pos && matches!(sel[k], Sel::All | Sel::Last(_))
+        });
         // A broadcast of a cached value is computed from the cache, so
         // the cache holds the keys and values of grouped-query attention
         // once for each key/value head, not once for each query head.
@@ -1246,21 +1307,28 @@ impl Build<'_> {
         Ok(v)
     }
 
-    /// Forward node `n` at every position from the cache, with position
-    /// `pos`, or the prefill's chunk, computed now and written into it.
-    /// `k` is the position axis. A cache in f16 is read as f32.
+    /// Forward node `n` at every position from the cache, or at the last
+    /// ones, with position `pos`, or the prefill's chunk, computed now and
+    /// written into it. `k` is the position axis. A cache in f16 is read as f32.
     fn cached(&mut self, n: NodeId, sel: &[Sel], k: usize) -> Result<NodeId, String> {
         let o = self.g.node(n).origin.clone();
         let stored = restrict(self.g.ty(n), sel, self.width).with_dtype(self.cache);
-        let s = self.state("kv", Held::Cache((n, sel.to_vec())), stored)?;
+        let (name, slots) = match sel[k] {
+            Sel::Last(slots) => (WINDOW, Some(slots)),
+            _ => ("kv", None),
+        };
+        let s = self.state(name, Held::Cache((n, sel.to_vec())), stored)?;
         let mut row = sel.to_vec();
         row[k] = self.new_rows();
         let row = self.emit(n, row)?;
         let ity = self.out.ty(row).with_dtype(DType::I32);
         let at = match self.mode {
-            Mode::Step => self.pos,
+            Mode::Step => match slots {
+                Some(slots) => self.lazy(Lazy::Slot(slots))?,
+                None => self.pos,
+            },
             Mode::Prefill(_) => {
-                let at = self.lazy(Lazy::Positions)?;
+                let at = self.lazy(slots.map_or(Lazy::Positions, Lazy::Slots))?;
                 let mut shape = vec![1; ity.rank()];
                 shape[k] = self.width;
                 self.push(Op::Reshape, &[at], Some(ity.with_shape(shape)), &o)?
@@ -1309,7 +1377,7 @@ impl Build<'_> {
             return Ok(v);
         }
         let o = &Origin::default();
-        let (t, w, pos) = (self.context, self.width, self.pos);
+        let (w, pos) = (self.width, self.pos);
         let ty = |d, n: usize| TensorType::new(d, [n]);
         let num = |b: &mut Self, v: usize, n: usize| {
             b.push(Op::Const(v as f64), &[], Some(ty(DType::F32, n)), o)
@@ -1347,10 +1415,39 @@ impl Build<'_> {
                 let at = bin(self, BinaryOp::Add, iota, start)?;
                 int(self, at, w)?
             }
-            Lazy::Keys => self.push(Op::Iota { axis: 0 }, &[], Some(ty(DType::I32, t)), o)?,
-            Lazy::Keep(window) => {
-                let mask = TensorType::new(DType::I32, [w, t]);
-                let keys = self.lazy(Lazy::Keys)?;
+            Lazy::Slot(slots) => {
+                let at = self.lazy(Lazy::Pos)?;
+                let at = self.modulo(at, slots)?;
+                int(self, at, 1)?
+            }
+            Lazy::Slots(slots) => {
+                let (iota, start) = from_start(self, w)?;
+                let at = bin(self, BinaryOp::Add, iota, start)?;
+                let at = self.modulo(at, slots)?;
+                int(self, at, w)?
+            }
+            Lazy::Keys(n) => self.push(Op::Iota { axis: 0 }, &[], Some(ty(DType::I32, n)), o)?,
+            Lazy::Held(slots) => {
+                // Slots up to that of `pos` hold positions of the same turn
+                // around the cache, and the others those of the turn before.
+                let at = self.lazy(Lazy::Pos)?;
+                let slot = self.modulo(at, slots)?;
+                let turn = bin(self, BinaryOp::Sub, at, slot)?;
+                let fty = Some(ty(DType::F32, slots));
+                let [turn, slot] =
+                    [turn, slot].map(|x| self.push(Op::Broadcast, &[x], fty.clone(), o));
+                let (turn, slot) = (turn?, slot?);
+                let iota = self.push(Op::Iota { axis: 0 }, &[], fty, o)?;
+                let this = bin(self, BinaryOp::Add, turn, iota)?;
+                let n = num(self, slots, slots)?;
+                let before = bin(self, BinaryOp::Sub, this, n)?;
+                let filled = bin(self, BinaryOp::Le, iota, slot)?;
+                let held = self.push(Op::Where, &[filled, this, before], None, o)?;
+                int(self, held, slots)?
+            }
+            Lazy::Keep(n, last, window) => {
+                let mask = TensorType::new(DType::I32, [w, n]);
+                let keys = self.lazy(if last { Lazy::Held(n) } else { Lazy::Keys(n) })?;
                 let keys = self.push(Op::Broadcast, &[keys], Some(mask.clone()), o)?;
                 // Each query's row of the mask holds the query's `x`.
                 let rows = |b: &mut Self, x| {
@@ -1403,6 +1500,23 @@ impl Build<'_> {
         Ok(v)
     }
 
+    /// `x % n` for positions `x`, an f32 vector. A quotient that is rounded
+    /// down past a whole number would give `n`, so a half is added first,
+    /// which is far more than a division rounds off up to [`FAR`].
+    fn modulo(&mut self, x: NodeId, n: usize) -> Result<NodeId, String> {
+        let o = &Origin::default();
+        let ty = self.out.ty(x).clone();
+        let num = |b: &mut Self, v: f64| b.push(Op::Const(v), &[], Some(ty.clone()), o);
+        let (half, by) = (num(self, 0.5)?, num(self, n as f64)?);
+        let turns = self.push(Op::Binary(BinaryOp::Add), &[x, half], None, o)?;
+        let turns = self.push(Op::Binary(BinaryOp::Div), &[turns, by], None, o)?;
+        let whole = Some(ty.with_dtype(DType::I32));
+        let turns = self.push(Op::Cast, &[turns], whole, o)?;
+        let turns = self.push(Op::Cast, &[turns], Some(ty.clone()), o)?;
+        let turns = self.push(Op::Binary(BinaryOp::Mul), &[turns, by], None, o)?;
+        self.push(Op::Binary(BinaryOp::Sub), &[x, turns], None, o)
+    }
+
     /// Selects `sel` of `x`, a node of the new graph whose selected axes
     /// are whole: a slice for a given index and a gather for `pos`.
     fn select(&mut self, mut x: NodeId, sel: &[Sel], o: &Origin) -> Result<NodeId, String> {
@@ -1423,6 +1537,7 @@ impl Build<'_> {
                     self.push(Op::Gather { axis: k }, &[x, at], None, o)?
                 }
                 Sel::Steps(_) => return Err("a value has rows for each step of a scan".into()),
+                Sel::Last(_) => return Err(ONLY_CACHED.into()),
             };
         }
         Ok(x)
@@ -1496,6 +1611,7 @@ impl Build<'_> {
                 }
                 Sel::Chunk => self.chunk_positions(*axis, &ty, o)?,
                 Sel::Steps(_) => return unsupported(),
+                Sel::Last(_) => return Err(ONLY_CACHED.into()),
             },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let mut args = Vec::new();
@@ -1566,6 +1682,7 @@ impl Build<'_> {
                     match s[k] {
                         Sel::All => {}
                         Sel::Chunk => (start[k], end[k]) = (0, self.width),
+                        Sel::Last(slots) => (start[k], end[k]) = (0, slots),
                         _ => (start[k], end[k]) = (0, 1),
                     }
                 }
@@ -1613,6 +1730,17 @@ impl Build<'_> {
                 if rb > 2 {
                     sb[..r - 2].copy_from_slice(&sel[..r - 2]);
                 }
+                let ak = 2 * ra - 3 - am;
+                if let (Ax::Key(Key::Zero(Some(window))), Some(spare)) =
+                    (self.axes[arg(0).index()][ak], self.spare)
+                    && window + spare < self.context
+                {
+                    // The sum is over the keys, and those before the window
+                    // add 0. So the weights, and through them the scores and
+                    // the keys, and the values need only the last ones.
+                    sa[ak] = Sel::Last(window + spare);
+                    sb[2 * rb - 3 - bn] = sa[ak];
+                }
                 sa[am] = sel[r - 2];
                 sb[bn] = sel[r - 1];
                 let a = self.emit(arg(0), sa)?;
@@ -1629,26 +1757,31 @@ impl Build<'_> {
                 let i = self.emit(arg(1), si)?;
                 self.push(node.op.clone(), &[t, i], None, o)?
             }
-            Op::Softmax if sel[sel.len() - 1] == Sel::All => {
+            Op::Softmax if matches!(sel[sel.len() - 1], Sel::All | Sel::Last(_)) => {
                 let x = self.emit(arg(0), sel.to_vec())?;
                 self.push(Op::Softmax, &[x], None, o)?
             }
-            Op::CausalMask { fill, window } if sel[sel.len() - 1] == Sel::All => {
+            Op::CausalMask { fill, window }
+                if matches!(sel[sel.len() - 1], Sel::All | Sel::Last(_)) =>
+            {
                 let r = sel.len();
+                let last = matches!(sel[r - 1], Sel::Last(_));
+                let keys = ty.shape[r - 1];
                 let mut x = self.emit(arg(0), sel.to_vec())?;
                 let ity = ty.with_dtype(DType::I32);
                 let row = match sel[r - 2] {
-                    Sel::All => return self.push(node.op.clone(), &[x], None, o),
+                    Sel::All if !last => return self.push(node.op.clone(), &[x], None, o),
+                    Sel::All | Sel::Last(_) => return unsupported(),
                     Sel::At(i) => self.push(Op::Const(i as f64), &[], Some(ity.clone()), o)?,
                     Sel::Pos => self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?,
                     Sel::Steps(_) => return unsupported(),
                     Sel::Chunk => {
-                        if ty.shape[r - 2..] != [self.width, self.context] {
+                        if ty.shape[r - 2] != self.width || !last && keys != self.context {
                             return Err("internal error: a chunk's scores are not W by T".into());
                         }
                         // Each query keeps the keys up to its own position,
                         // and with a window only its last keys.
-                        let keep = self.lazy(Lazy::Keep(*window))?;
+                        let keep = self.lazy(Lazy::Keep(keys, last, *window))?;
                         let bty = ty.with_dtype(DType::Bool);
                         let keep = self.push(Op::Broadcast, &[keep], Some(bty), o)?;
                         let fill = self.push(Op::Const(*fill), &[], Some(ty.clone()), o)?;
@@ -1663,7 +1796,7 @@ impl Build<'_> {
                 // one as large as its scores.
                 let col = match sel[r - 2] {
                     Sel::Chunk => {
-                        let keys = self.lazy(Lazy::Keys)?;
+                        let keys = self.lazy(Lazy::Keys(keys))?;
                         self.push(Op::Broadcast, &[keys], Some(ity.clone()), o)?
                     }
                     _ => self.push(Op::Iota { axis: r - 1 }, &[], Some(ity.clone()), o)?,
@@ -1683,7 +1816,14 @@ impl Build<'_> {
                     _ => None,
                 };
                 if let Some(since) = since {
-                    let near = self.push(Op::Binary(BinaryOp::Lt), &[since, col], None, o)?;
+                    let at = match last {
+                        true => {
+                            let held = self.lazy(Lazy::Held(keys))?;
+                            self.push(Op::Broadcast, &[held], Some(ity.clone()), o)?
+                        }
+                        false => col,
+                    };
+                    let near = self.push(Op::Binary(BinaryOp::Lt), &[since, at], None, o)?;
                     let fill = self.push(Op::Const(*fill), &[], Some(ty.clone()), o)?;
                     x = self.push(Op::Where, &[near, x, fill], None, o)?;
                 }
