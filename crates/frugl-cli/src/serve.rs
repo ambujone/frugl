@@ -534,6 +534,11 @@ const BEHIND: usize = 1024;
 /// asked whether the client is still there.
 const LOOK: Duration = Duration::from_millis(200);
 
+/// How long a stream to Anthropic's client may say nothing. Claude Code
+/// drops one that is silent for five minutes, and a large model can take
+/// longer to read its first prompt.
+const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
 /// Writes the `parts` of a response to `conn` as they come, until the last one
 /// or until the client left. Returning drops `parts`, which tells the
 /// model's thread.
@@ -547,12 +552,18 @@ const LOOK: Duration = Duration::from_millis(200);
 /// work show a client that reads, and it is not asked again. Without
 /// `interim`, for HTTP/1.0, nothing is asked and a client that left
 /// keeps its row to the end of the reply.
-fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: bool) {
+///
+/// With `pings`, a stream that began gets a `ping` event when no part came
+/// for a while.
+fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: bool, pings: bool) {
     let (mut looked, mut asked, mut begun) = (Instant::now(), 0, !interim);
+    // When the last bytes of a stream were written.
+    let mut wrote = None;
     loop {
         match parts.recv_timeout(LOOK) {
             Ok(part) if conn.write_all(&part).is_err() => return,
-            Ok(part) => begun |= !part.is_empty(),
+            Ok(part) if part.is_empty() => {}
+            Ok(_) => (begun, wrote) = (true, Some(Instant::now())),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -562,6 +573,15 @@ fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: boo
                 Ok(false) => {}
                 Ok(true) if conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_ok() => asked += 1,
                 _ => return,
+            }
+        }
+        if pings && wrote.is_some_and(|t| t.elapsed() >= PING) {
+            wrote = Some(Instant::now());
+            if conn
+                .write_all(messages::event("ping", "").as_bytes())
+                .is_err()
+            {
+                return;
             }
         }
     }
@@ -653,8 +673,9 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             // The model's thread runs until the process ends.
             let came = Instant::now();
             let (out, parts) = mpsc::sync_channel(BEHIND);
+            let pings = api == Api::Anthropic && request.stream;
             let _ = queue.send(Job { request, out, came });
-            write_parts(conn, parts, !old);
+            write_parts(conn, parts, !old, pings);
         }
         (_, "/v1/models" | "/v1/chat/completions" | messages::PATH | messages::COUNT) => {
             let e = ApiError::new(405, format!("{} is not allowed here", request.method));
@@ -2809,7 +2830,7 @@ mod tests {
     /// What takes the parts of a response to the client of `conn`.
     fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
         let (out, parts) = mpsc::sync_channel(BEHIND);
-        std::thread::spawn(move || write_parts(conn, parts, true));
+        std::thread::spawn(move || write_parts(conn, parts, true, false));
         out
     }
 
@@ -3578,6 +3599,26 @@ mod tests {
             out.contains(words) && out.ends_with(r#" tokens > 4095 maximum"}}"#),
             "{out}"
         );
+    }
+
+    /// A stream to Anthropic's client says that it goes on while the model
+    /// reads a long prompt.
+    #[test]
+    fn a_silent_stream_gets_pings() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let (out, parts) = mpsc::sync_channel(BEHIND);
+        let writer = std::thread::spawn(move || write_parts(conn, parts, true, true));
+        out.send(b"start\n".to_vec()).unwrap();
+        std::thread::sleep(PING + PING / 2);
+        out.send(b"end\n".to_vec()).unwrap();
+        drop(out);
+        writer.join().unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut client, &mut got).unwrap();
+        let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+        assert_eq!(got, format!("start\n{ping}end\n"));
     }
 
     /// Errors on Anthropic's paths have Anthropic's form.
@@ -4642,7 +4683,7 @@ mod tests {
             if begun {
                 out.send(b"b".to_vec()).unwrap();
             }
-            let writer = std::thread::spawn(move || write_parts(conn, parts, true));
+            let writer = std::thread::spawn(move || write_parts(conn, parts, true, false));
             std::thread::sleep(3 * LOOK);
             out.send(long.clone()).unwrap();
             drop(out);
