@@ -108,8 +108,10 @@ async function answer() {
 
 $("go").onclick = async () => {
   if (busy) return;
-  busy = true;
   $("answer").hidden = true;
+  if (!$("title").value.trim() && !$("abstract").value.trim())
+    return say("Paste a title or an abstract first.");
+  busy = true;
   try {
     if (!ready && !asked) {
       const here = await ai.modelManager.getModels();
