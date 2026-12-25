@@ -60,7 +60,9 @@ fn a_loss_that_breaks_names_its_line() {
         backends.push("--portable-gemm");
     }
     for backend in backends {
-        let out = frugl(&["train", nan, backend, "--save", save.to_str().unwrap()]);
+        // With 1000 steps the loss of step 25 prints only because it broke.
+        let to = save.to_str().unwrap();
+        let out = frugl(&["train", nan, backend, "--steps", "1000", "--save", to]);
         let stdout = String::from_utf8(out.stdout).unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(!out.status.success(), "{backend}: {stdout}{stderr}");
@@ -72,6 +74,15 @@ fn a_loss_that_breaks_names_its_line() {
         assert!(stderr.contains(ran), "{stderr}");
         assert!(!save.exists(), "{backend}");
     }
+    // A run that goes on from a checkpoint looks from there.
+    let to = save.to_str().unwrap();
+    let out = frugl(&["train", nan, "--f32", "--steps", "10", "--save", to]);
+    assert!(out.status.success(), "{out:?}");
+    let out = frugl(&["train", nan, "--f32", "--steps", "100", "--load", to]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("nan.frugl:19:24: error: step 25"), "{err}");
+    assert!(err.contains("frugl ran steps 11 to 23 again"), "{err}");
+    std::fs::remove_file(&save).unwrap();
     // The command that a run prints when the search would take long.
     let check = |k: &str, more: &[&str]| {
         let out = frugl(&[&["train", nan, "--f32", "--check-step", k], more].concat());
@@ -81,7 +92,10 @@ fn a_loss_that_breaks_names_its_line() {
     let err = check("25", &[]);
     assert!(err.contains("nan.frugl:19:24: error: step 25"), "{err}");
     let err = check("20", &[]);
-    assert!(err.contains("every value stayed finite"), "{err}");
+    assert!(
+        err.contains("the loss and the params stayed finite"),
+        "{err}"
+    );
     let err = check("501", &[]);
     assert!(err.contains("has the steps 1 to 500"), "{err}");
     let err = check("25", &["--save", save.to_str().unwrap()]);
