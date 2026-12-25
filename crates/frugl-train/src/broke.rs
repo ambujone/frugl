@@ -5,11 +5,12 @@
 //! after the first step whose loss is not. The caller then runs the steps
 //! before that one again, from where the run started, and gives
 //! [`Trainer::explain`] the params and optimizer state of two steps before
-//! it. `explain` runs the last two steps in the interpreter, checks every
-//! value they compute and names the first one that is not a number or
-//! infinite while the values it was computed from are finite. The step before
-//! the broken loss is checked too, since its loss can be finite while its
-//! gradients are not.
+//! it. `explain` runs the last two steps in the interpreter until a loss, a
+//! param or an optimizer state is not finite. From there it walks back through
+//! the values that are not finite to the one that was computed from finite
+//! ones. An infinity that harms nothing, such as one in a mask, is never on
+//! that way. The step before the broken loss is checked too, since its loss
+//! can be finite while its gradients are not.
 
 use crate::data::Rng;
 use crate::encoder::Values;
@@ -39,19 +40,19 @@ const OUTLIER: f64 = 1e6;
 /// counts with, as measured for the interpreter on one core of a Xeon.
 const RATE: f64 = 0.9e9;
 
-/// The first value of a step that broke.
+/// The value of a step that broke its loss or an update.
 struct Broken {
     step: u64,
     node: NodeId,
-    /// The first element that is not finite.
+    /// The element that is not finite.
     at: usize,
     /// What the element is, NaN or infinite.
     what: &'static str,
 }
 
 impl Trainer {
-    /// Finds where step `k` of a run with `seed` broke, whose loss is not
-    /// finite. `env` holds the params and optimizer state after step `from`,
+    /// Finds where step `k` of a run with `seed` broke, whose loss or whose
+    /// params are not finite. `env` holds the params and optimizer state after step `from`,
     /// which is `k - 2` or the step the run started after if that is later.
     /// `losses` are those of the steps of the run up to `k`, the last one
     /// that of `k`. `src` is the program. The diagnostic names the first
@@ -76,17 +77,40 @@ impl Trainer {
                 let before = at.clone();
                 let batch = self.next_batch(&mut at);
                 let g = self.bind(env, seed, step, j, &batch)?;
-                // Whether each value holds a NaN and whether it holds an
-                // infinity.
-                let mut has = Vec::with_capacity(g.nodes.len());
+                let ends = ends(g);
                 let mut found = None;
                 let vals = eval_while(g, env, |vals| {
                     go()?;
-                    found = broken(g, vals, &mut has);
+                    let i = vals.len() - 1;
+                    if let Op::Param(p) = g.nodes[i].op
+                        && !vals[i].data.iter().all(finite)
+                    {
+                        return Err(format!(
+                            "`{}` was NaN or infinite before step {step}, so an earlier step broke \
+                             it",
+                            g.params[p as usize].name
+                        ));
+                    }
+                    // A state may hold an infinity on purpose from its start.
+                    let kept = |s: Option<NodeId>| {
+                        (s.and_then(|s| vals.get(s.index())))
+                            .is_some_and(|v| !v.data.iter().all(finite))
+                    };
+                    let breaks = ends[i].is_some_and(|before| !kept(before));
+                    if breaks {
+                        found = vals[i].data.iter().position(|x| !finite(x));
+                    }
                     Ok(found.is_none())
                 })
                 .map_err(|e| e.0)?;
-                if let Some((node, at_, what)) = found {
+                if let Some(at_) = found {
+                    let batch_at = batch_axes(g, self.shape[0]);
+                    let end = NodeId(vals.len() as u32 - 1);
+                    let (node, at_) = origin(g, &vals, &batch_at, end, at_);
+                    let what = match vals[node.index()].data[at_].to_f64().is_nan() {
+                        true => "NaN",
+                        false => "infinite",
+                    };
                     let b = Broken {
                         step,
                         node,
@@ -95,15 +119,6 @@ impl Trainer {
                     };
                     let rows = (&before, &at, &batch);
                     return Ok(self.report(g, &vals, &b, rows, losses, k, src));
-                }
-                let early = (g.nodes.iter().zip(&has)).find_map(|(n, h)| match n.op {
-                    Op::Param(i) if h.0 || h.1 => Some(&g.params[i as usize].name),
-                    _ => None,
-                });
-                if let Some(p) = early {
-                    return Err(format!(
-                        "`{p}` was NaN or infinite before step {step}, so an earlier step broke it"
-                    ));
                 }
                 for u in &g.updates {
                     let name = match u.target {
@@ -116,8 +131,8 @@ impl Trainer {
             }
         }
         Err(format!(
-            "frugl ran steps {} to {k} again in its interpreter and every value stayed finite. \
-             If the loss breaks only in the compiled step, whose sums of products add in another \
+            "frugl ran steps {} to {k} again in its interpreter and the loss and the params \
+             stayed finite. If they break only in the compiled step, whose sums of products add in another \
              order, train with --backend interp to find the value that breaks there",
             from + 1
         ))
@@ -205,7 +220,18 @@ impl Trainer {
             .unwrap_or("x");
         let (num_, den) = code.and_then(divided).unwrap_or(("x", "y"));
         let at = format!("step {}: ", b.step);
+        let data = node.args.iter().find_map(|&a| match g.node(a).op {
+            Op::Input(i) if !vals[a.index()].data.iter().all(finite) => Some(i),
+            _ => None,
+        });
         let (what, fix): (String, String) = match &node.op {
+            _ if data.is_some() => (
+                format!(
+                    "`batch.{}` holds a value that is NaN or infinite",
+                    data.map_or("", |i| &g.inputs[i as usize].name)
+                ),
+                "fix or drop that row".into(),
+            ),
             Op::Unary(UnaryOp::Log) => (
                 format!(
                     "`log` of {} is {}",
@@ -214,6 +240,17 @@ impl Trainer {
                 ),
                 format!("write `log(max({inner}, 1e-12))`"),
             ),
+            // The gradient of `log` divides by its argument.
+            Op::Binary(BinaryOp::Div)
+                if arg(1) == 0.0
+                    && node.origin.phase == Phase::Backward
+                    && code.is_some_and(|c| c.starts_with("log(")) =>
+            {
+                (
+                    "the gradient of `log` at 0 divides by 0".into(),
+                    format!("write `log(max({inner}, 1e-12))`"),
+                )
+            }
             Op::Binary(BinaryOp::Div) if arg(1) == 0.0 => (
                 format!("`/` divides {} by 0", num(arg(0))),
                 format!("write `{num_} / max({den}, 1e-12)`"),
@@ -269,15 +306,22 @@ impl Trainer {
                 "make the values smaller before they reach this place".into(),
             ),
         };
-        let overflow = b.what == "infinite"
-            && matches!(
-                node.op,
-                Op::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Pow)
-                    | Op::MatMul { .. }
-                    | Op::MatMulAdd { .. }
-                    | Op::Reduce { .. }
-                    | Op::Unary(UnaryOp::Exp)
-            );
+        // A sum of finite values is NaN only if some of its terms overflowed.
+        let sums = matches!(
+            node.op,
+            Op::MatMul { .. } | Op::MatMulAdd { .. } | Op::Reduce { .. }
+        );
+        let all_finite = || (node.args.iter()).all(|a| vals[a.index()].data.iter().all(finite));
+        let overflow = match b.what {
+            "infinite" => {
+                sums || matches!(
+                    node.op,
+                    Op::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Pow)
+                        | Op::Unary(UnaryOp::Exp)
+                )
+            }
+            _ => sums && all_finite(),
+        };
         let row = self.row_of(g, b, rows);
         let mut d = Diagnostic::new(span, format!("{at}{what}"));
         if overflow
@@ -340,23 +384,19 @@ impl Trainer {
         d.with_note(None, fix)
     }
 
-    /// Where batch row of the element of `b` came from in the data, if the
-    /// value has a row of the batch on its first axis.
+    /// Where the batch row of the element of `b` came from in the data, if
+    /// the element was computed from one row only.
     fn row_of(
         &self,
         g: &Graph,
         b: &Broken,
         (before, after, _): (&Batches, &Batches, &Inputs),
     ) -> Option<Row> {
-        let ty = &g.node(b.node).ty;
-        let rows = self.shape[0];
-        if ty.shape.first() != Some(&rows)
-            || g.node(b.node).origin.phase != Phase::Forward
-            || !reads_input(g, b.node)
-        {
+        if g.node(b.node).origin.phase != Phase::Forward {
             return None;
         }
-        let r = b.at / (ty.elems() / rows);
+        let rows = self.shape[0];
+        let r = batch_axes(g, rows)[b.node.index()].row(g, b.node, b.at)?;
         let (name, source) = &self.sources[0];
         let what = match source {
             Source::Columns(all) => {
@@ -469,48 +509,243 @@ struct Row {
     what: String,
 }
 
-/// Whether the last of `vals`, the values of the first nodes of `g`, is NaN
-/// while the values it was computed from are not, or infinite while they are
-/// finite, with its first such element and what it is. `has` says for each
-/// value before it if it holds a NaN and if it holds an infinity, and gets
-/// the answer for this one. A causal mask makes -inf on purpose.
-fn broken<F: Float>(
-    g: &Graph,
-    vals: &[Tensor<F>],
-    has: &mut Vec<(bool, bool)>,
-) -> Option<(NodeId, usize, &'static str)> {
-    let i = has.len();
-    let (n, v) = (&g.nodes[i], &vals[i]);
-    let nan = v.data.iter().position(|x| x.to_f64().is_nan());
-    let inf = v.data.iter().position(|x| x.to_f64().is_infinite());
-    has.push((nan.is_some(), inf.is_some()));
-    if n.op.leaf().is_some() || matches!(n.op, Op::Const(_) | Op::CausalMask { .. }) {
-        return None;
-    }
-    let (arg_nan, arg_inf) = (n.args.iter())
-        .map(|a| has[a.index()])
-        .fold((false, false), |s, h| (s.0 || h.0, s.1 || h.1));
-    let node = NodeId(i as u32);
-    let nan = nan.filter(|_| !arg_nan).map(|at| (node, at, "NaN"));
-    let inf = inf.filter(|_| !arg_nan && !arg_inf);
-    nan.or(inf.map(|at| (node, at, "infinite")))
+fn finite<F: Float>(x: &F) -> bool {
+    x.to_f64().is_finite()
 }
 
-/// Whether node `n` of `g` was computed from the batch.
-fn reads_input(g: &Graph, n: NodeId) -> bool {
-    let mut seen = vec![false; g.nodes.len()];
-    let mut todo = vec![n];
-    while let Some(m) = todo.pop() {
-        if std::mem::replace(&mut seen[m.index()], true) {
-            continue;
-        }
-        let node = g.node(m);
-        if matches!(node.op, Op::Input(_)) {
-            return true;
-        }
-        todo.extend(&node.args);
+/// For each node of `g` that is the loss or the new value of a param or
+/// state, the node of that state's old value if there is one.
+fn ends(g: &Graph) -> Vec<Option<Option<NodeId>>> {
+    let mut ends = vec![None; g.nodes.len()];
+    for o in g.outputs.iter().filter(|o| o.name == "loss") {
+        ends[o.node.index()] = Some(None);
     }
-    false
+    for u in &g.updates {
+        let old = match u.target {
+            Persistent::Param(i) => Op::Param(i),
+            Persistent::State(i) => Op::State(i),
+        };
+        let old = g.nodes.iter().position(|n| n.op == old);
+        ends[u.value.index()] = Some(old.map(|i| NodeId(i as u32)));
+    }
+    ends
+}
+
+/// The value that made element `at` of node `n` of `g` not finite, and its
+/// element: the last one on the way back that no other value explains. That
+/// is the first one that reads the data if the data is not finite.
+/// `rows` are the [`batch_axes`] of `g`.
+fn origin<F: Float>(
+    g: &Graph,
+    vals: &[Tensor<F>],
+    rows: &[Rows],
+    mut n: NodeId,
+    mut at: usize,
+) -> (NodeId, usize) {
+    let meant = meant(g, &vals[..=n.index()]);
+    loop {
+        let node = g.node(n);
+        let v = |a: NodeId, i: usize| vals[a.index()].data[i].to_f64();
+        // The elements of an arg that element `at` was computed from.
+        let same = matches!(
+            node.op,
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast | Op::Reshape | Op::Dropout { .. }
+        );
+        let row = rows[n.index()].row(g, n, at);
+        let picked = (node.op == Op::Where).then(|| match v(node.args[0], at) {
+            0.0 => node.args[2],
+            _ => node.args[1],
+        });
+        let last = *node.ty.shape.last().unwrap_or(&1);
+        let bad = |a: NodeId, is: &dyn Fn(f64) -> bool| -> Option<usize> {
+            let data = &vals[a.index()].data;
+            if picked.is_some_and(|p| p != a) {
+                return None;
+            }
+            match node.op {
+                // A step number or a mask with fewer elements stands for all.
+                _ if same && data.len() == node.ty.elems() => is(v(a, at)).then_some(at),
+                Op::Softmax => {
+                    let from = at / last * last;
+                    (from..from + last).find(|&i| is(v(a, i)))
+                }
+                _ => (0..data.len()).find(|&i| {
+                    let of = || rows[a.index()].row(g, a, i);
+                    is(data[i].to_f64()) && (row.is_none() || of().is_none_or(|r| Some(r) == row))
+                }),
+            }
+        };
+        // A row of only -inf breaks the softmax itself.
+        let only_nan_or_inf = node.op == Op::Softmax;
+        let next = |is: &dyn Fn(f64) -> bool| {
+            (node.args.iter())
+                .filter(|a| !meant[a.index()] && !matches!(g.node(**a).op, Op::Input(_)))
+                .find_map(|&a| Some((a, bad(a, is)?)))
+        };
+        let next = next(&|x| x.is_nan())
+            .or_else(|| next(&|x| x == f64::INFINITY))
+            .or_else(|| next(&|x| x == f64::NEG_INFINITY && !only_nan_or_inf));
+        match next {
+            Some(next) => (n, at) = next,
+            None => return (n, at),
+        }
+    }
+}
+
+/// Whether each of the first nodes of `g`, with the values `vals`, is
+/// infinite only where the program says so, as in a mask of -inf.
+fn meant<F: Float>(g: &Graph, vals: &[Tensor<F>]) -> Vec<bool> {
+    let mut meant: Vec<bool> = Vec::with_capacity(vals.len());
+    let mut fine: Vec<bool> = Vec::with_capacity(vals.len());
+    for (n, v) in g.nodes.iter().zip(vals) {
+        let ok = v.data.iter().all(finite);
+        let nan = || v.data.iter().any(|x| x.to_f64().is_nan());
+        let mut broken = n.args.iter().filter(|a| !fine[a.index()]).peekable();
+        let from = broken.peek().is_some();
+        let on_purpose = (n.op.leaf().is_some() && !matches!(n.op, Op::Input(_)))
+            || matches!(n.op, Op::Const(_) | Op::CausalMask { .. })
+            || from;
+        meant.push(!ok && on_purpose && broken.all(|a| meant[a.index()]) && !nan());
+        fine.push(ok);
+    }
+    meant
+}
+
+/// Where the rows of the batch are in the value of a node.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rows {
+    /// The value does not depend on the batch.
+    None,
+    /// The element at index `i` of `axis` was computed from row
+    /// `i / inner % rows` only.
+    On {
+        axis: usize,
+        inner: usize,
+        rows: usize,
+    },
+    /// An element was computed from more than one row, or nobody knows.
+    Mixed,
+}
+
+impl Rows {
+    /// The row that element `at` of node `n` of `g` was computed from.
+    fn row(self, g: &Graph, n: NodeId, at: usize) -> Option<usize> {
+        let Rows::On { axis, inner, rows } = self else {
+            return None;
+        };
+        let after: usize = g.node(n).ty.shape[axis + 1..].iter().product();
+        Some(at / after / inner % rows)
+    }
+
+    /// The same rows on the axis that `f` gives for theirs.
+    fn moved(self, f: impl Fn(usize) -> Option<usize>) -> Rows {
+        match self {
+            Rows::On { axis, inner, rows } => {
+                f(axis).map_or(Rows::Mixed, |axis| Rows::On { axis, inner, rows })
+            }
+            other => other,
+        }
+    }
+
+    /// The rows of a value whose elements read `self` and `other`.
+    fn and(self, other: Rows) -> Rows {
+        match (self, other) {
+            (Rows::None, x) | (x, Rows::None) => x,
+            (a, b) if a == b => a,
+            _ => Rows::Mixed,
+        }
+    }
+}
+
+/// The [`Rows`] of each node of `g`, whose inputs have the `rows` rows of the
+/// batch on their first axis.
+fn batch_axes(g: &Graph, rows: usize) -> Vec<Rows> {
+    let mut all: Vec<Rows> = Vec::with_capacity(g.nodes.len());
+    for n in &g.nodes {
+        let of = |i: usize| all[n.args[i].index()];
+        let shape = |i: usize| &g.node(n.args[i]).ty.shape;
+        let out = &n.ty.shape;
+        let each = || (0..n.args.len()).fold(Rows::None, |s, i| s.and(of(i)));
+        let r = match &n.op {
+            Op::Input(_) if out.first() == Some(&rows) => Rows::On {
+                axis: 0,
+                inner: 1,
+                rows,
+            },
+            Op::Input(_) => Rows::Mixed,
+            _ if n.args.iter().all(|a| all[a.index()] == Rows::None) => Rows::None,
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => each(),
+            Op::Dropout { .. } => of(0),
+            Op::CausalMask { .. } | Op::Softmax => {
+                of(0).moved(|a| (a + 1 < out.len()).then_some(a))
+            }
+            Op::Reshape => reshaped(of(0), shape(0), out),
+            Op::Permute(perm) => of(0).moved(|a| perm.iter().position(|&p| p == a)),
+            Op::Broadcast => of(0).moved(|a| Some(a + out.len() - shape(0).len())),
+            Op::Slice { .. } | Op::Pad { .. } => {
+                of(0).moved(|a| (shape(0)[a] == out[a]).then_some(a))
+            }
+            Op::Concat { axis } => each().moved(|a| (a != *axis).then_some(a)),
+            Op::Reduce { axes, keep, .. } => of(0).moved(|a| {
+                let gone = axes.iter().filter(|&&x| x < a).count();
+                let to = if *keep { a } else { a - gone };
+                (!axes.contains(&a)).then_some(to)
+            }),
+            Op::MatMul { ta, tb } | Op::MatMulAdd { ta, tb } => {
+                let side = |i: usize, flip: bool, to: usize| {
+                    let rank = shape(i).len();
+                    // The axis of the arg that the result keeps.
+                    let kept = if flip { rank - 1 } else { rank - 2 };
+                    of(i).moved(|a| match a {
+                        a if a + 2 < rank => Some(a),
+                        a if a == kept => Some(to),
+                        _ => None,
+                    })
+                };
+                let mut r = side(0, *ta, out.len() - 2).and(side(1, !*tb, out.len() - 1));
+                if n.args.len() > 2 {
+                    r = r.and(of(2));
+                }
+                r
+            }
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => {
+                each().moved(|a| (a + 2 < out.len()).then_some(a))
+            }
+            Op::Gather { axis } => {
+                let table = of(0).moved(|a| match a {
+                    a if a < *axis => Some(a),
+                    a if a > *axis => Some(a - 1 + shape(1).len()),
+                    _ => None,
+                });
+                table.and(of(1).moved(|a| Some(axis + a)))
+            }
+            Op::SoftmaxXent { .. } => each().moved(|a| (a < out.len()).then_some(a)),
+            _ => Rows::Mixed,
+        };
+        all.push(r);
+    }
+    all
+}
+
+/// The rows `r` of a value of shape `from` after a reshape to `to`.
+fn reshaped(r: Rows, from: &[usize], to: &[usize]) -> Rows {
+    let Rows::On { axis, inner, rows } = r else {
+        return r;
+    };
+    // How many elements in order have the same row.
+    let same = inner * from[axis + 1..].iter().product::<usize>();
+    let mut after = 1;
+    for (axis, d) in to.iter().enumerate().rev() {
+        if same.is_multiple_of(after) && (after * d).is_multiple_of(same * rows) {
+            return Rows::On {
+                axis,
+                inner: same / after,
+                rows,
+            };
+        }
+        after *= d;
+    }
+    Rows::Mixed
 }
 
 /// The param that node `n` reads through views only.
@@ -550,7 +785,8 @@ fn root(p: &str) -> &str {
 }
 
 /// How the loss grew before step `k` if it grew [`GROWN`] times from its
-/// smallest value. `losses` end with that of step `k`.
+/// smallest value and past the one it started from. A loss that is not
+/// above 0 has no such scale. `losses` end with that of step `k`.
 fn grown(losses: &[f64], k: u64) -> Option<String> {
     let first = k + 1 - losses.len() as u64;
     let finite = || (losses.iter().enumerate()).filter(|(_, l)| l.is_finite());
@@ -558,7 +794,8 @@ fn grown(losses: &[f64], k: u64) -> Option<String> {
     let (high, h) = finite()
         .filter(|(i, _)| *i > low)
         .max_by(|a, b| a.1.total_cmp(b.1))?;
-    (*h > GROWN * l.max(1e-30)).then(|| {
+    let start = finite().next()?.1;
+    (*l > 0.0 && *h > GROWN * l && h > start).then(|| {
         format!(
             "the loss grew from {} at step {} to {} at step {}",
             num(*l),
@@ -623,4 +860,33 @@ fn divided(code: &str) -> Option<(&str, &str)> {
     let at = at?;
     let (a, b) = (code[..at].trim(), code[at + 1..].trim());
     (!a.is_empty() && !b.is_empty()).then_some((a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rows, grown, reshaped};
+
+    /// Only a loss above 0 that passed the one it started from has grown.
+    #[test]
+    fn a_loss_grows_from_a_value_above_0() {
+        let nan = f64::NAN;
+        assert!(grown(&[2.0, 1.0, 5000.0, nan], 4).is_some());
+        assert!(grown(&[2.0, -1.0, 1.5, nan], 4).is_none());
+        assert!(grown(&[2.0, 0.0, 1.5, nan], 4).is_none());
+        assert!(grown(&[2.0, 1e-9, 1e-3, nan], 4).is_none());
+        assert!(grown(&[nan], 1).is_none());
+    }
+
+    #[test]
+    fn a_reshape_keeps_the_rows_apart() {
+        let on = |axis, inner| Rows::On {
+            axis,
+            inner,
+            rows: 4,
+        };
+        assert_eq!(reshaped(on(0, 1), &[4, 3, 2], &[12, 2]), on(0, 3));
+        assert_eq!(reshaped(on(0, 3), &[12, 2], &[4, 3, 2]), on(0, 1));
+        assert_eq!(reshaped(on(1, 1), &[3, 4], &[12]), on(0, 1));
+        assert_eq!(reshaped(on(0, 1), &[4, 3], &[2, 6]), Rows::Mixed);
+    }
 }
