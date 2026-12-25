@@ -171,6 +171,7 @@ async function broken() {
   const rows = [Array.from({ length: model.context + 1 }, (_, t) => t % model.vocab)];
   const error = await model.trainOnGpu(rows).catch((e) => e);
   if (!`${error}`.includes("the loss is not a finite number")) throw new Error(`log(0) in the loss gave ${error}`);
+  if (error.name !== "LossError") throw new Error(`the error of a broken loss is called ${error.name}`);
   if (model.save().some((v, i) => v !== before[i])) throw new Error("a broken loss changed the model");
 }
 try {
