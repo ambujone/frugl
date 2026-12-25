@@ -347,8 +347,8 @@ fn unary(u: UnaryOp, x: u32) -> String {
         UnaryOp::Rsqrt => format!("1.0f / sqrt(r{x})"),
         UnaryOp::Recip => format!("1.0f / r{x}"),
         UnaryOp::Tanh => format!("frugl_tanh(r{x})"),
-        UnaryOp::Sin => format!("sin(r{x})"),
-        UnaryOp::Cos => format!("cos(r{x})"),
+        UnaryOp::Sin => format!("frugl_sin(r{x}, 0u)"),
+        UnaryOp::Cos => format!("frugl_sin(r{x}, 1u)"),
     }
 }
 

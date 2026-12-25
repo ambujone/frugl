@@ -408,9 +408,9 @@ program as the Metal backend. The arena is one array of 32-bit words, since
 WGSL has no pointers, and each kernel reads from a small table where its
 buffers start. `text.rs` writes the loop kernels and `gemm.rs` the matrix
 products, where each invocation computes a 4x4 block of the result.
-`frugl_rt.wgsl` has `exp`, `log`, `pow` and `tanh`, as those of a browser may
-be many units off in the last place. `crates/frugl-cli/src/web/open_gpu.js` runs
-the kernels.
+`frugl_rt.wgsl` has `exp`, `log`, `pow`, `tanh`, `sin` and `cos`, as those of a
+browser may be many units off in the last place.
+`crates/frugl-cli/src/web/open_gpu.js` runs the kernels.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV
 cache from the forward graph, which go through the same scheduler, planner
