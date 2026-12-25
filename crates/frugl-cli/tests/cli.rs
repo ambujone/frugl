@@ -4116,6 +4116,7 @@ fn a_context_longer_than_the_model_takes_is_an_error() {
         (design("nanbeige"), 64),
         (design("lfm3"), 64),
         (design("granite"), 64),
+        (design("smollm3"), 64),
         (
             include_str!("../../frugl-train/tests/qwen2_moe_config.json").into(),
             64,
