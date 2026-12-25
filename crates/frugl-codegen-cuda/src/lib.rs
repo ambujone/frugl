@@ -532,7 +532,7 @@ pub fn emit_sending(
     writeln!(w, "#include \"{n}.h\"\n").unwrap();
     writeln!(
         w,
-        "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n\n/* Makes GPU `gpu` the one that the calling thread's steps run on.\n   frugl_cuda.h says when. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_device(int gpu);\n\n/* {n}_persistent_data for a caller that only reads the tensor, so the next\n   step does not upload it again. */\nconst void *{n}_persistent_read({n}_model *model, int i);\n"
+        "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n\n/* Makes GPU `gpu` the one that the calling thread's steps run on.\n   frugl_cuda.h says when. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_device(int gpu);\n\n/* {n}_persistent_data for a caller that only reads the tensor, so the next\n   step does not upload it again. */\nconst void *{n}_persistent_read({n}_model *model, int i);\n\n/* Copies `bytes` within persistent tensor i, from byte `from` to byte `to`,\n   which do not overlap, on the GPU. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_move({n}_model *model, int i, size_t to, size_t from, size_t bytes);\n"
     )
     .unwrap();
     if ahead.is_some() {
@@ -644,6 +644,11 @@ pub fn emit_sending(
     writeln!(
         w,
         "const void *{n}_persistent_read({n}_model *model, int i)\n{{\n    if (i < 0 || i >= {up}_NUM_PERSISTENT)\n        return NULL;\n    return {data}0);\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "int {n}_move({n}_model *model, int i, size_t to, size_t from, size_t bytes)\n{{\n    return frugl_cuda_move((uint8_t *)model, persistent_offset[i], to, from, bytes);\n}}\n"
     )
     .unwrap();
     writeln!(

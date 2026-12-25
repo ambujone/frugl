@@ -148,6 +148,7 @@ fn host_code_compiles_without_the_cuda_toolkit() {
             "error",
             "persistent_data",
             "persistent_read",
+            "move",
             "output",
             "reserve",
             "release",

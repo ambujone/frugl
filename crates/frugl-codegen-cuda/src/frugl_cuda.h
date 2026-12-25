@@ -490,9 +490,9 @@ static inline void frugl_cuda_download(frugl_cuda_model *m, void *dst, size_t at
     memcpy(dst, m->dev + at, bytes);
 }
 
-static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t bytes)
+static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t at, size_t bytes)
 {
-    memcpy(dst, m->dev, bytes);
+    memcpy(dst, m->dev + at, bytes);
 }
 
 /* Only with weights in host memory: */
@@ -594,10 +594,11 @@ static inline void frugl_cuda_download(frugl_cuda_model *m, void *dst, size_t at
         frugl_cuda_fail(m, "copy from the GPU failed", cudaGetErrorString(e));
 }
 
-/* Copies the first `bytes` of the device arena to `dst` on the device. */
-static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t bytes)
+/* Copies `bytes` from offset `at` of the device arena to `dst` on the
+ * device. */
+static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t at, size_t bytes)
 {
-    cudaError_t e = cudaMemcpy(dst, m->dev, bytes, cudaMemcpyDeviceToDevice);
+    cudaError_t e = cudaMemcpy(dst, m->dev + at, bytes, cudaMemcpyDeviceToDevice);
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "copy on the GPU failed", cudaGetErrorString(e));
 }
@@ -1495,7 +1496,7 @@ static inline frugl_cuda_model *frugl_cuda_arena(uint8_t *H, size_t bytes)
     if (bytes > m->bytes) {
         uint8_t *dev = frugl_cuda_alloc(bytes);
         if (dev && m->dev)
-            frugl_cuda_copy(m, dev, m->bytes);
+            frugl_cuda_copy(m, dev, 0, m->bytes);
         if (!dev || m->err != FRUGL_OK) {
             if (dev)
                 frugl_cuda_free(dev);
@@ -1646,6 +1647,22 @@ static inline void *frugl_cuda_persistent(uint8_t *H, size_t at, size_t bytes, i
     if (write && !frugl_cuda_push(&m->written, at, bytes))
         return NULL;
     return H + at;
+}
+
+/* Copies `bytes` within the persistent tensor at offset `at` of the arena,
+ * from byte `from` to byte `to` of it, where the tensor is current: on the
+ * GPU, or in the host arena before the first step has uploaded it or after
+ * the caller wrote it. Returns 0, or FRUGL_ERR_GPU. */
+static inline int frugl_cuda_move(uint8_t *H, size_t at, size_t to, size_t from, size_t bytes)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    if (!m || frugl_cuda_find(&m->written, at) >= 0 || frugl_cuda_find(&m->on_dev, at) < 0) {
+        memcpy(H + at + to, H + at + from, bytes);
+        return FRUGL_OK;
+    }
+    m->err = FRUGL_OK;
+    frugl_cuda_copy(m, m->dev + at + to, at + from, bytes);
+    return m->err;
 }
 
 /* The host copy of an output of the last step, or NULL if the download

@@ -150,6 +150,11 @@ const void *small_persistent_read(small_model *model, int i)
                                  small_persistent[i].bytes, 0);
 }
 
+int small_move(small_model *model, int i, size_t to, size_t from, size_t bytes)
+{
+    return frugl_cuda_move((uint8_t *)model, persistent_offset[i], to, from, bytes);
+}
+
 int small_save(const small_model *model, const char *path)
 {
     const uint8_t *data[SMALL_NUM_PERSISTENT + 1];
