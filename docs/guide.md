@@ -5602,7 +5602,7 @@ a batch goes on, its GPU copies the sum of each gradient to host memory as
 soon as the batch no longer changes it, and the other GPUs add it to theirs.
 They add up the sums in the order of the batches, and then every GPU makes
 the same update. So `--devices 2` trains to the bit as `accumulate 2` on one
-GPU, with the same losses and the same checkpoint, in less time. With more
+GPU, with the same losses and the same checkpoint. With more
 than 8 GPUs the host adds up the sums. `--save`, `--load`, frozen params and
 LoRA work as on one GPU. A run that goes on from a checkpoint with `--load`
 takes as many batches a step as it is given, so give it the same `--devices`
@@ -5617,11 +5617,11 @@ GPU.
 
 After the third step `frugl train` prints one line with the time of a step
 on the GPUs: running the batches, adding up the gradients after them and the
-update. From these times it works out how long one GPU would take for the
-same step. When one GPU would be faster, the line says so and names the
-`accumulate` that gives one GPU the same steps. On two GPUs this happens
-when adding up the gradients after the batches takes longer than one batch
-and the update together, as for a model with many params and small batches.
+update. From these times it estimates how long one GPU would take for the
+same step. When one GPU would clearly be faster, the line says so and names
+the `accumulate` that gives one GPU the same steps. It says nothing when it is
+close. One GPU can be faster for a model with many params and small batches,
+where adding up the gradients takes longer than a batch.
 Longer rows or more of them in a batch give the GPUs more to compute while
 they add up the sums.
 

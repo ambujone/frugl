@@ -3888,18 +3888,24 @@ struct Exchange {
 }
 
 impl Exchange {
+    /// How many times as long as the estimate for one device a step has to
+    /// take before the line calls one device faster. On two T4s one GPU took
+    /// 11% longer for GPT-2 124M than its estimate and the third step up to
+    /// 7% longer than the median step.
+    const CLEAR: f64 = 1.2;
+
     /// A line that says how a step of `batches` batches on `n` devices
-    /// spent its time, and what to write to train on one if that is
-    /// faster. One device takes `alone` for each batch, and the time of the
-    /// update too, whose kernels run for every batch and keep the old
+    /// spent its time, and what to write to train on one if that is clearly
+    /// faster. One device takes about `alone` for each batch, and the time
+    /// of the update too, whose kernels run for every batch and keep the old
     /// values until the last.
     fn note(&self, n: usize, batches: usize, alone: Duration) -> String {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let one = ms(alone + self.update) * batches as f64;
-        let then = match ms(self.all) > one {
+        let then = match ms(self.all) > Self::CLEAR * one {
             true => format!(
-                ". One GPU would take about {one:.1} ms for the same step, so leave out \
-                 --devices and set `accumulate {batches};` in the train block"
+                ". One GPU would take less time for the same step, so leave out --devices and \
+                 set `accumulate {batches};` in the train block"
             ),
             false => String::new(),
         };
@@ -5923,8 +5929,8 @@ mod tests {
     }
 
     /// The line after the third step says what to write when one device
-    /// takes less time, also if only by 1 ms. One device runs the kernels
-    /// of the update for every batch.
+    /// clearly takes less time and nothing when it is close. One device runs
+    /// the kernels of the update for every batch.
     #[test]
     fn a_step_on_devices_says_when_one_is_faster() {
         let note = |[compute, copy, sum, update]: [u64; 4], n, batches| {
@@ -5944,16 +5950,18 @@ mod tests {
             slow,
             "note: a step on 2 GPUs took 500.0 ms: 90.0 running the batches, 250.0 copying the \
              sums of the gradients, 100.0 adding them and 60.0 updating. One GPU would take \
-             about 300.0 ms for the same step, so leave out --devices and set `accumulate 2;` \
-             in the train block"
+             less time for the same step, so leave out --devices and set `accumulate 2;` in \
+             the train block"
         );
         let fast = note([60, 2, 1, 5], 2, 2);
         assert!(fast.ends_with("and 5.0 updating"), "{fast}");
-        // Two devices take 1 ms more than two batches of 90 with their updates.
-        assert!(note([90, 40, 61, 10], 2, 2).contains("One GPU would take about 200.0 ms"));
-        assert!(!note([90, 40, 60, 10], 2, 2).contains("One GPU"));
+        // Two batches of 90 with their updates take 200 ms on one device, and
+        // two devices have to take more than 240 for the advice.
+        assert!(note([90, 40, 101, 10], 2, 2).contains("One GPU would take less time"));
+        assert!(!note([90, 40, 100, 10], 2, 2).contains("One GPU"));
         // 5 batches take 3 rounds, so a batch takes 20 ms and its update 4.
-        assert!(note([60, 100, 0, 4], 2, 5).contains("120.0 ms for the same step"));
+        assert!(note([60, 81, 0, 4], 2, 5).contains("and set `accumulate 5;`"));
+        assert!(!note([60, 80, 0, 4], 2, 5).contains("One GPU"));
         // GPUs that add up the sums themselves.
         let on_devices = |[compute, sum, update]: [u64; 3], alone| {
             let ms = Duration::from_millis;
@@ -5974,8 +5982,10 @@ mod tests {
         );
         // Small batches whose sums take long to add up, or that take longer
         // next to those of the other GPU than alone.
-        assert!(on_devices([15, 70, 28], 15).contains("One GPU would take about 86.0 ms"));
-        assert!(on_devices([28, 1, 9], 8).contains("One GPU would take about 34.0 ms"));
+        assert!(on_devices([15, 70, 28], 15).contains("One GPU would take less time"));
+        assert!(on_devices([33, 1, 9], 8).contains("One GPU would take less time"));
+        // GPT-2 124M on two T4s, where one GPU took 170 ms a step.
+        assert!(!on_devices([130, 13, 28], 49).contains("One GPU"));
     }
 
     /// The params that all cores draw are those that the interpreter draws
