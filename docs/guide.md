@@ -2812,7 +2812,7 @@ are a fall, and an evaluation of 160 replies follows ten times finer.
 most 16 replies it finds all 15 broken rewards of
 [its test](../crates/frugl-train/tests/rewards.py), which are written after
 tutorials and bug reports: 13 get a warning and 2, which pay for no reply, a
-note. None of the 30 good ones there gets a warning. No warning does not prove
+note. None of the 33 good ones there gets a warning. No warning does not prove
 that a reward is right. Try it on a reward that looks for the answer anywhere in
 the reply, with the model from above:
 
@@ -2848,10 +2848,12 @@ what to change:
 | the reward command ends before it gets a reply | a module that is not installed or a wrong path |
 | a reply that runs out of time scores more than one that ends | a timeout that counts as right |
 
-If no reply scores more than an empty one, frugl says that the reward is not
-checked. Look for a pattern that never matches, an answer that is not found in
-the line or two arguments in the wrong order. A reward with an answer format of
-its own gets this note too and is fine.
+If an empty reply gets 0 or less and no other one gets more, frugl says that the
+reward is not checked. Look for a pattern that never matches, an answer that is
+not found in the line or two arguments in the wrong order. frugl says it too if
+the right answer and a wrong one both score the same and less than 1, as when
+only the format pays. A reward with an answer format of its own gets this note
+and is fine.
 
 Without a right answer in the line, frugl compares the empty reply with the
 first ones that your model writes. Later in the run it warns when the mean
