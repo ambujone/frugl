@@ -136,12 +136,15 @@ pub fn check_step(
         ..options.clone()
     };
     let step = build_step(fwd, "loss", opt, &options, weights).map_err(unchecked)?;
+    if let Some(name) = options.frozen.first() {
+        nearest(name, weights.dtype())?;
+    }
     let c = Small {
         fwd,
         opt,
         options: &options,
         feeds: feeds(fwd, opt, STEPS, options.accumulate),
-        roots: roots(&step)?,
+        roots: roots(&step),
     };
     let (exact, bits) = std::thread::scope(|s| {
         let exact = s.spawn(|| {
@@ -177,7 +180,7 @@ struct Small<'a> {
 
 /// Values near those that each param of `g` starts from, but for no value at
 /// 0 or 1, where a gradient may have a kink and a wrong factor may not show.
-fn roots(g: &Graph) -> Check<Vec<Option<Tensor<f64>>>> {
+fn roots(g: &Graph) -> Vec<Option<Tensor<f64>>> {
     let mut rng = Rng::new(1);
     let value = |p: &frugl_ir::ParamInfo| match &p.source {
         ParamSource::Init(init) => {
@@ -188,25 +191,26 @@ fn roots(g: &Graph) -> Check<Vec<Option<Tensor<f64>>>> {
                 t.data.iter_mut().for_each(|x| *x += 0.1 * rng.normal());
             }
             // As the step stores them, in f64 as in f32.
-            let f32s: Vec<f64> = t.data.iter().map(|&x| x as f32 as f64).collect();
-            let stored = round_values(p.ty.dtype, f32s.clone());
-            nearest(&p.name, p.ty.dtype, &f32s, &stored)?;
-            Ok(Some(Tensor::new(t.shape, stored)))
+            let f32s = t.data.iter().map(|&x| x as f32 as f64).collect();
+            Some(Tensor::new(t.shape, round_values(p.ty.dtype, f32s)))
         }
-        ParamSource::Slice { .. } => Ok(None),
+        ParamSource::Slice { .. } => None,
     };
     g.params.iter().map(value).collect()
 }
 
-/// Fails unless each of `stored` is a nearest value to that of `given` which
-/// `dtype` can hold.
-fn nearest(name: &str, dtype: DType, given: &[f64], stored: &[f64]) -> Check<()> {
-    let size = if dtype.is_quantized() { QBLOCK } else { 1 };
-    for (given, stored) in given.chunks(size).zip(stored.chunks(size)) {
+/// Fails unless `dtype`, which the frozen param `name` may be stored in, holds
+/// a nearest value to each of some random ones. The rows of a small copy may
+/// be too short for q8 and q4, which it then stores in bf16.
+fn nearest(name: &str, dtype: DType) -> Check<()> {
+    let mut rng = Rng::new(4);
+    let given: Vec<f64> = (0..8 * QBLOCK)
+        .map(|_| rng.normal() as f32 as f64)
+        .collect();
+    let stored = round_values(dtype, given.clone());
+    for (given, stored) in given.chunks(QBLOCK).zip(stored.chunks(QBLOCK)) {
         // The value of the largest size sets the scale of a block.
-        let top = given
-            .iter()
-            .fold(0.0f64, |m, &x| if x.abs() > m.abs() { x } else { m });
+        let top = (given.iter()).fold(0.0f64, |m, &x| if x.abs() > m.abs() { x } else { m });
         for (&x, &y) in given.iter().zip(stored) {
             let far = match dtype {
                 DType::BF16 => x.abs() / 256.0,
@@ -221,7 +225,9 @@ fn nearest(name: &str, dtype: DType, given: &[f64], stored: &[f64]) -> Check<()>
             if (x - y).abs() > 1.02 * far {
                 return Err(Wrong::Update {
                     param: name.into(),
-                    what: format!("`{name}` holds {y:?} in {dtype} for {x:?}"),
+                    what: format!(
+                        "a weight of `{name}` that is {x:?} is stored as {y:?} in {dtype}"
+                    ),
                 });
             }
         }
@@ -977,4 +983,43 @@ fn native_feed(g: &Graph, f: &Feed) -> (Vec<Values>, Vec<f32>) {
         .iter()
         .map(|s| scalar(&s.name, f).unwrap_or(0.0) as f32);
     (inputs, scalars.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_storage_type_holds_the_nearest_value() {
+        for dtype in [DType::F32, DType::BF16, DType::F16, DType::Q8, DType::Q4] {
+            assert_eq!(nearest("w", dtype), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_wrong_gradient_has_another_slope() {
+        // The loss is the sum of the squares of one param.
+        let start = Tensor::new([3], vec![0.5, -1.0, 2.0]);
+        let square = |t: &Tensor<f64>| t.data.iter().map(|v| v * v).sum::<f64>();
+        let grad = |by: f64| Tensor::new([3], start.data.iter().map(|v| by * v).collect());
+        let mut g = Graph::default();
+        g.params.push(frugl_ir::ParamInfo {
+            name: "w".into(),
+            ty: TensorType::new(DType::F32, [3]),
+            source: ParamSource::Init(frugl_ir::Init::Zeros),
+        });
+        let check = |by: f64| {
+            let mut env = Env::<f64>::new(&g, 0);
+            env.params[0] = Some(start.clone());
+            let slope = Slope {
+                name: "w",
+                seed: 0,
+                base: square(&start),
+            };
+            let loss = |env: &mut Env<f64>| Ok(square(env.params[0].as_ref().unwrap()));
+            slope.check(&[(0, &grad(by))], &mut env, &loss)
+        };
+        assert_eq!(check(2.0), Ok(true));
+        assert_eq!(check(2.001).unwrap_err().param(), Some("w"));
+    }
 }
