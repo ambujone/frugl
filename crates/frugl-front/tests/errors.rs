@@ -2730,6 +2730,10 @@ fn hints_say_what_to_write_for_this_call() {
             "x.reshape(2, 1, 3, 1).transpose(1, 2)",
             "x.reshape(2, 1, 3, 1).permute(0, 2, 1, 3)",
         ),
+        (
+            "x.reshape(2, 1, 3, 1).transpose(0, 2, 3, 1)",
+            "x.reshape(2, 1, 3, 1).permute(0, 2, 3, 1)",
+        ),
     ] {
         says(body, write);
     }
@@ -2863,6 +2867,10 @@ fn a_repaired_line_compiles() {
         (
             "x.reshape((2, 16)).reshape(4, 8)",
             "x.reshape(2, 16).reshape(4, 8)",
+        ),
+        (
+            "x.reshape(2, 2, 8).transpose(0, 2, 1).reshape(4, 8)",
+            "x.reshape(2, 2, 8).permute(0, 2, 1).reshape(4, 8)",
         ),
         ("x + arange(1, 9) as f32", "x + (arange(9 - 1) + 1) as f32"),
         ("linear(x, w, b) * 2.0", "(linear(x, w) + b) * 2.0"),
