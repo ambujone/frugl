@@ -2916,6 +2916,8 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         // A tuple that is not a whole argument by place.
         "reshape(x, shape = (4, 4))",
         "reshape(x, (4,) + (4,))",
+        "np.clip(x, 0, a_max = 1)",
+        "torch.clamp(min = 0, input = x, max = 1)",
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");
