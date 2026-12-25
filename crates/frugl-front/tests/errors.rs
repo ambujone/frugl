@@ -2790,3 +2790,26 @@ fn hints_for_first_values() {
         assert!(msg.contains(hint), "{init}: {msg}");
     }
 }
+
+#[test]
+fn hints_for_eval() {
+    let clause = "eval      every 50 on val batches 4;";
+    assert!(TINY.contains(clause));
+    for (eval, write) in [
+        ("eval val every 10;", "eval every 10 on val batches 4;"),
+        ("eval every 4;", "eval every 4 on val batches 4;"),
+        ("eval 10;", "eval every 10 on val batches 4;"),
+        (
+            "eval every 5 steps on val batches 2;",
+            "eval every 5 on val batches 2;",
+        ),
+        (
+            "eval mean(model) every 5;",
+            "eval every 5 on val batches 4;",
+        ),
+    ] {
+        let msg = &compile(&TINY.replace(clause, eval)).unwrap_err()[0].message;
+        assert!(msg.contains(&format!("write `{write}`")), "{eval}: {msg}");
+        compile(&TINY.replace(clause, write)).unwrap();
+    }
+}
