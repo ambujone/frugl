@@ -148,8 +148,8 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   on both sides of the point. There are no hex literals and no `_`
   separators.
 - Strings use double quotes. They are the file names, the `answer_after` text
-  and the `reward` command of a `train` block and the tensor names after `from`
-  in a `param`. The escapes are `\"`, `\\` and `\n`.
+  and the `reward` and `agent` commands of a `train` block and the tensor names
+  after `from` in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
   `optimizer`, `state`, `step`, `train` and `as`.
@@ -1260,6 +1260,28 @@ group of replies to each of its prompts. The command has 300 seconds to score a
 group, and training stops with its error if it fails.
 Before the first step a second copy of the command scores at most 16 replies that
 [show a broken reward](guide.md#find-a-broken-reward-before-the-first-step).
+
+**`agent "COMMAND";`** trains the model on the runs of a program that you
+already have, next to a `reward` clause. For each prompt `frugl train` starts
+`COMMAND` `G` times in the program's directory, with the prompt on stdin.
+The command finds the address of the model in the environment variable
+`OPENAI_BASE_URL`, asks it through OpenAI's chat API as often as it likes, with
+tools or without, and prints its answer. `reward` gets the answers as the
+`replies` and scores each whole run once.
+
+```
+  reward     "python3 reward.py";
+  agent      "python3 agent.py";
+  sample     group 8, tokens 96, temperature 1.0;
+  accumulate 2;
+```
+
+The weights being trained answer the requests, in the memory of the training
+step. `sample` sets the temperature, whatever the request asks for, and the most
+tokens of a reply. The loss trains on the token ids that were read and written
+and counts only those that the model wrote. `T` has to hold a request and its
+reply, `G` can be any number of at least 2, `accumulate` is 2 or more and the
+run needs `--tokenizer`.
 
 A model must not see the token it has to guess. Otherwise the loss looks good
 and the text is nonsense. `frugl check` and `frugl train` look for this before

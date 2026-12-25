@@ -105,9 +105,9 @@ what you can rely on:
   tests do not run it under a memory checker such as AddressSanitizer.
 - **Unsafe Rust.** Four of the 14 crates use it: `frugl-cli`, `frugl-kernels`,
   `frugl-train` and `frugl-web`. The Rust compiler cannot check those parts.
-- **The program you run.** A `.frugl` file can have a `reward` line and
-  `frugl train` runs it as a command on your computer. Read a file from a
-  stranger before you train with it.
+- **The program you run.** A `.frugl` file can have a `reward` and an `agent`
+  line and `frugl train` runs them as commands on your computer. Read a file from
+  a stranger before you train with it.
 - **Downloads.** The large files of a model that frugl downloads must match the
   SHA-256 that Hugging Face lists. For small files frugl checks the size.
   Neither says that a model is good or honest.
