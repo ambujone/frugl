@@ -1,7 +1,8 @@
 //! `frugl build --target web`, run in node by `web.mjs`. These tests need
 //! node and a compiler that makes WebAssembly. frugl works without them, so
 //! where one is missing they pass with a note, also with
-//! `FRUGL_REQUIRE_TOOLS=1`. That fails only what misses a C compiler.
+//! `FRUGL_REQUIRE_TOOLS=1`. That fails only what misses a C compiler. With
+//! `FRUGL_REQUIRE_WEBGPU=1`, as in webgpu.yml, they fail where one is missing.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -128,15 +129,23 @@ fn built(program: &Path, dir: &Path) -> bool {
     built_for("web", program, dir)
 }
 
+const REQUIRE: &str = "FRUGL_REQUIRE_WEBGPU";
+
+fn skip(why: &str) {
+    let required = std::env::var_os(REQUIRE).is_some_and(|v| v == "1");
+    assert!(!required, "{REQUIRE}=1 but {why}");
+    eprintln!("skipped: {why}");
+}
+
 fn built_for(target: &str, program: &Path, dir: &Path) -> bool {
     if Command::new("node").arg("--version").output().is_err() {
-        eprintln!("skipped: no node found");
+        skip("no node found");
         return false;
     }
     let out = build_for(target, program, dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if stderr.contains("--target web needs zig or") {
-        eprintln!("skipped: {stderr}");
+        skip(&stderr);
         return false;
     }
     assert!(out.status.success(), "{stderr}");
@@ -550,6 +559,8 @@ fn a_missing_compiler_is_named() {
     }
 }
 
+const WEBGPU_MJS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webgpu.mjs");
+
 /// The kernels for the graphics chip give the losses of the processor within
 /// the tolerance of the tests on Metal, for the tiny GPT and for sizes that
 /// fill no vectors, with a mask, with dropout and with other ways to attend.
@@ -571,18 +582,36 @@ fn the_graphics_chip_and_the_processor_agree() {
         return;
     }
     let out = Command::new("node")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webgpu.mjs"))
+        .arg(WEBGPU_MJS)
         .arg(&dir.0)
         .args(paths.iter().map(|p| p.file_stem().unwrap()))
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.code() == Some(77) {
-        eprintln!("skipped: {stderr}");
+        skip(&stderr);
         return;
     }
     assert!(out.status.success(), "{stderr}");
     print!("{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// Where the kernels have to run, a missing browser is a failure and no note.
+#[test]
+fn a_missing_browser_fails_where_it_is_required() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return skip("no node found");
+    }
+    for (required, code) in [("0", 77), ("1", 1)] {
+        let out = Command::new("node")
+            .arg(WEBGPU_MJS)
+            .arg(".")
+            .env("PLAYWRIGHT_BROWSERS_PATH", "/no browser here")
+            .env(REQUIRE, required)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+    }
 }
 
 /// What has no kernel for WebGPU gets an error with its line and what to write.
