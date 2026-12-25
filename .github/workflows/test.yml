@@ -385,6 +385,9 @@ jobs:
   draft:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft
     runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: *ccache
+      CCACHE_MAXSIZE: *size
     steps:
       # With the commit before the merge, to see what changed.
       - uses: actions/checkout@v4
@@ -395,6 +398,8 @@ jobs:
       - *openblas
       - *install-openblas
       - *unshare
+      - *get-ccache
+      - *ccache-tool
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -407,6 +412,8 @@ jobs:
           [ -n "$crates" ] || exit 0
           python3 scripts/ci-split.py --quick linux "$RUNNER_TEMP/quick.toml"
           cargo nextest run --profile ci --no-fail-fast --no-tests pass --tool-config-file "split:$RUNNER_TEMP/quick.toml" $crates
+      - *count
+      - *keep-ccache
 
   # One check to look for. The tests appear as checks only after their build,
   # so a list of green checks alone does not say that they ran.
