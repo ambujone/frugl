@@ -173,7 +173,12 @@ jobs:
       - name: Build the wheel
         run: |
           pipx run maturin==1.17.0 build --release --locked --target "$TARGET" --out dist
-          unzip -q dist/*.whl -d wheel
+          # The bash of the Windows runner has no unzip.
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -bso0 dist/*.whl -owheel
+          else
+            unzip -q dist/*.whl -d wheel
+          fi
           chmod +x wheel/*.data/scripts/frugl*
           wheel/*.data/scripts/frugl* --version
       - uses: actions/upload-artifact@v4
