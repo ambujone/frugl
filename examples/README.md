@@ -95,6 +95,10 @@ a dataset first, its guide link has the download.
   most 150 lines each. Its README compares their losses with those of the
   PyTorch models.
   `frugl train examples/designs/moe.frugl --save moe.ck`
+- [nemotron](nemotron): Nemotron-Labs-Cascade-3-30B-A3B and
+  Nemotron-3-Nano-4B in 133 lines each, with Mamba-2 and attention layers and
+  a LoRA ([page](https://github.com/ambujone/frugl/blob/main/docs/three-ways.md)).
+  `frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4`
 - [muon/nanogpt](muon/nanogpt.frugl): the same nanoGPT with Muon. It reaches
   each loss in about 60% of the steps of AdamW
   ([results](muon/README.md)).
