@@ -198,6 +198,13 @@ struct Parked {
 /// of. Those of Qwen3.5-0.8B take about 10 MB each.
 const SAVES: usize = 4;
 
+/// The most states that a [`Context`] keeps copies of, for a model that is
+/// `recurrent` or has windows. Those of windows are larger: one is for the
+/// start that prompts share and one for where the next prompt leaves this one.
+pub(crate) const fn most_saves(recurrent: bool) -> usize {
+    if recurrent { SAVES } else { 2 }
+}
+
 /// The fewest tokens that a copy of the state of a recurrent model has to
 /// save the next prompt from reading again.
 const WORTH: usize = 64;
@@ -257,16 +264,17 @@ impl Context {
 
     /// Says that the prompt after this one is likely to change at `n`, such as
     /// where a chat template writes a reply in another way once it is not the
-    /// last. A [`Context::recurrent`] model then saves the state there as it
-    /// reads the prompt, and does not have to read all of it again to do so.
+    /// last. A [`Context::recurrent`] model or one with a [`Context::window`]
+    /// then saves the state there as it reads the prompt, and does not have to
+    /// read all of it again to do so.
     pub fn leave_at(&mut self, n: usize) {
-        self.leave = self.recurrent.then_some(n);
+        self.leave = (self.recurrent || self.window).then_some(n);
     }
 
     /// The context of a model of which [`Kv::window`] holds: tokens that
     /// change too long before the last one read are read as
-    /// those of [`Context::recurrent`] are, with one saved state at most,
-    /// which takes as much memory as the windows do.
+    /// those of [`Context::recurrent`] are, with at most two saved states,
+    /// each of which takes as much memory as the windows do.
     pub fn window(mut self) -> Context {
         self.window = true;
         self
@@ -453,6 +461,15 @@ impl Context {
                 .max_by_key(|&(n, ..)| n)
                 .filter(|&(n, ..)| n > left);
             if here < self.asked && self.fed - here >= WORTH {
+                // The next prompt of that conversation leaves out what
+                // follows `at`. If the windows cannot go back there, the copy
+                // is of the last state that was saved before it.
+                let at = self.asked;
+                let saved = self.saves.iter().any(|s| s.1 <= at);
+                if self.window && block > 0 && saved && !self.goes_back(at) {
+                    self.truncate(at);
+                    self.put_back(logits)?;
+                }
                 self.park(logits, back.map(|b| b.1))?;
             }
             if let Some((n, slot, top)) = back {
@@ -474,7 +491,11 @@ impl Context {
             self.base = self.base.filter(|b| same(b.0));
         }
         self.asked = prompt.len().saturating_sub(block);
-        Ok(self.reuse_with(prompt, pictures))
+        let held = self.reuse_with(prompt, pictures);
+        if self.window && block > 0 {
+            self.leave_at(self.asked);
+        }
+        Ok(held)
     }
 
     /// Copies the cache of the conversation, unless it has pictures. If the
@@ -561,10 +582,20 @@ impl Context {
         }
         if let Some(at) = self.leave.take().filter(|_| cache)
             && at < self.tokens.len()
-            && at >= self.fed + WORTH
         {
-            steps &= self.read(logits, cache, at)?.1;
-            self.save(logits)?;
+            // A window that has read past `at` no longer holds what comes
+            // before it. Short turns add up until a save is worth it.
+            let last = self.saves.iter().map(|s| s.1).max();
+            let worth = match self.recurrent {
+                true => at >= self.fed + WORTH,
+                false => at >= self.top() && last.is_none_or(|n| at >= n + WORTH),
+            };
+            if worth {
+                if at > self.fed {
+                    steps &= self.read(logits, cache, at)?.1;
+                }
+                self.save(logits)?;
+            }
         }
         let (row, last) = self.read(logits, cache, self.tokens.len())?;
         Ok((row, steps && last))
@@ -671,7 +702,7 @@ impl Context {
     /// Saves the state after the tokens that the cache holds, in a free
     /// slot or in that of the save not used for the longest time.
     fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
-        let most = if self.recurrent { SAVES } else { 1 };
+        let most = most_saves(self.recurrent);
         let slot = match self.saves.len() < most {
             true => (0..most).find(|&k| self.saves.iter().all(|s| s.0 != k)),
             false => Some(self.saves.remove(0).0),
