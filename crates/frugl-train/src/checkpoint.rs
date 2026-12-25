@@ -839,7 +839,8 @@ impl Resume {
                 return Err("this file has only the params that a run trained and no \
                             optimizer state, so no run can resume from it. To resume a \
                             run later, save it to a name that does not end in \
-                            .safetensors, such as tuned.ck"
+                            .safetensors, such as tuned.ck. To train on from this one, \
+                            write the whole model with `frugl export` and start from that"
                     .into());
             }
             return Err("this safetensors file has params but no optimizer state: \

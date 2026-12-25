@@ -690,7 +690,8 @@ fn a_learned_file_needs_its_base_and_program() {
     // A run cannot resume from it or save over its base.
     let e = Checkpoint::read(&learned).unwrap_err();
     assert!(
-        e.contains("no optimizer state, so no run can resume from it"),
+        e.contains("no optimizer state, so no run can resume from it")
+            && e.contains("write the whole model with `frugl export`"),
         "{e}"
     );
     let e = t.learned(&base, None).unwrap_err();
