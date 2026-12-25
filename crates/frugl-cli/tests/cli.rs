@@ -738,7 +738,7 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
         "{text}"
     );
     assert_eq!(notes, "");
-    let [text, notes] = plan(int8, "700KiB");
+    let [text, notes] = plan(int8, "620KiB");
     assert!(text.contains("GPU 1, layer 1: "), "{text}");
     assert!(notes.starts_with(NO_INT8), "{notes}");
     // This one stores activations in bf16.
@@ -746,7 +746,7 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
         notes.contains("the last digits of the losses can"),
         "{notes}"
     );
-    let [text, notes] = plan("store bf16 for optimizer;", "700KiB");
+    let [text, notes] = plan("store bf16 for optimizer;", "620KiB");
     let ignored = "`store bf16 for optimizer` is not supported yet, so it is ignored\n";
     assert!(text.starts_with(ignored), "{text}");
     assert!(!notes.contains("int8"), "{notes}");
@@ -2166,7 +2166,7 @@ fn two_gpus_train_or_the_run_says_why_not() {
     // A step that does not fit on one GPU is split. No kernel gets an address
     // of a value from the other GPU before that value is copied there.
     let save = dir.join("two.ckpt");
-    let split = [tiny, "--devices", "2", "--budget", "700KiB"];
+    let split = [tiny, "--devices", "2", "--budget", "620KiB"];
     let saves = ["--save", save.to_str().unwrap()];
     let (ran, text) = run(&[&split[..], &saves].concat(), &cache, "FAKE_NOTHING");
     assert!(ran && save.exists(), "{text}");
@@ -2432,7 +2432,7 @@ fn a_split_run_goes_on_as_a_split() {
             .map(String::from)
             .collect::<Vec<_>>()
     };
-    let room = 660 << 10;
+    let room = 620 << 10;
     let little = Some(frugl_train::CUDA_RESERVED + room);
     for (file, none) in [
         ("free.frugl", &[][..]),
