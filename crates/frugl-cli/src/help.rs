@@ -64,8 +64,8 @@ usage:
                                For a program that trains on the CPU or the
                                NVIDIA GPU of this computer it then says how
                                long frugl train will take, but not with
-                               GRPO. The first plan of a program times its
-                               kernels for a few seconds and --no-time
+                               GRPO or --devices 2. The first plan of a program
+                               times its kernels for a few seconds and --no-time
                                leaves that out, such as in a script.
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
