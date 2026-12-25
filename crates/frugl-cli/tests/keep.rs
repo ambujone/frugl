@@ -861,6 +861,7 @@ fn a_refused_run_leaves_the_status_of_the_other() {
 
 /// Some network file systems refuse to rename over a file. A run saves there
 /// as often as elsewhere, and a kill between its two renames loses nothing.
+/// A kill when it cuts a file would leave a status that nothing can read.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_saves_where_no_rename_replaces_a_file() {
@@ -871,7 +872,9 @@ fn a_run_saves_where_no_rename_replaces_a_file() {
     let code = "#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
+int ftruncate64(int file, off64_t size) { return raise(SIGKILL); }
 int rename(const char *from, const char *to) {
   if (access(to, F_OK) == 0) { errno = EPERM; return -1; }
   int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, \"rename\");
