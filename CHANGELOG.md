@@ -18,6 +18,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train` draws the replies for a reward faster on an NVIDIA GPU: 31.5 s in place of 50.2 s for 32 replies of Qwen3-4B in q4 on a T4. It computes only the replies that go on and more than 8 at once in 16 bits. `frugl serve --rows` with more than 8 rows does so too. Some replies differ from before.
 - `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and on Linux and macOS its C code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
 - `agent` next to `reward` trains a model on the runs of an agent you already have. The [example](examples/agent/README.md) shows an agent that got 61 of 173 new questions right before and 118 after.
+- See if a hidden command in a message can fool your model: the [injection test](examples/injection-test) tries fixed attacks, searches for a new one and shows you the one that worked best.
 
 ## 0.5.14 (2026-12-25)
 

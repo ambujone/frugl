@@ -20,6 +20,8 @@ put your own rows in. Your data stays on your computer and you pay nothing for a
   Each result stands next to the best simple rule.
 - [requests](requests): 254 requests to a home assistant and the kind of each.
   It is the first example on the page of `frugl app`.
+- [injection-test](injection-test): can a hidden command in a message fool your model?
+  Fixed attacks and a search for a new one tell you in about a minute.
 - [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
   pirate
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations)).
