@@ -1124,8 +1124,8 @@ impl Trainer {
         let mut short = Vec::new();
         for (_, g) in &self.short {
             let g = self.batch_part(g, steps)?;
-            let (p, plan) = inside(planned(&g, steps, &waiting)?)?;
-            if plan.layout.persistent_bytes != at.persistent_bytes {
+            let (p, mut plan) = planned(&g, steps, &waiting)?;
+            if !share(step, at, &p, &mut plan.layout)? {
                 return Err("internal error: the steps have other optimizer states".into());
             }
             short.push((p, plan));
@@ -3083,12 +3083,17 @@ fn waiting_in(step: &KernelProgram) -> Vec<String> {
 /// `p` can then run in the step's arena on the step's params: its transient
 /// memory starts after its persistent memory, so it never touches the step's
 /// params or optimizer state.
+///
+/// Gives whether `p` has all of the step's persistent tensors and no others.
+/// It then keeps its own f16 copies of params after them, where the step has
+/// its copies. A CUDA model makes its copies again after another one ran.
 fn share(
     step: &KernelProgram,
     at: &Layout,
     p: &KernelProgram,
     layout: &mut Layout,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut all = p.persistent.len() == step.persistent.len();
     let mut end = at.persistent_bytes;
     for (i, &b) in p.persistent.iter().enumerate() {
         let buf = p.buffer(b);
@@ -3107,12 +3112,16 @@ fn share(
         if buf.kind == BufKind::Param {
             return Err("internal error: the step and forward params differ".into());
         }
+        all = false;
         end = end.next_multiple_of(ALIGN);
         layout.place[b.index()] = (Region::Persistent, end);
         end += buf.bytes();
     }
-    layout.persistent_bytes = end;
-    frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
+    if !all {
+        layout.persistent_bytes = end;
+    }
+    frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))?;
+    Ok(all)
 }
 
 /// The flags that let a step on x86-64 use the CPU's vector units. The step

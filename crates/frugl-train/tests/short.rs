@@ -217,6 +217,73 @@ fn shorter_steps_run_with_weights_in_host_memory() {
     assert_eq!(bytes, most);
 }
 
+/// The steps for each length of rows keep f16 copies of the weights that
+/// their own large matmuls read. After a step of another length they make
+/// them again, so a run gives the bits of one that starts again at every
+/// step. In the first program only the long step has a copy, of `up`. In
+/// the second one only the short steps have one, of `head`, as the long step
+/// multiplies by it in pieces.
+#[test]
+fn steps_of_each_length_read_the_trained_weights_in_f16() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let layer = ("const LAYERS = 2;", "const LAYERS = 1;");
+    let up = [("const WIDTH = 16;", "const WIDTH = 640;"), layer];
+    let head = [
+        ("const LETTERS = 64; ", "const LETTERS = 8192; "),
+        ("const LOOK_BACK = 32;", "const LOOK_BACK = 64;"),
+        ("const BATCH = 3;", "const BATCH = 8;"),
+        ("const WIDTH = 16;", "const WIDTH = 120;"),
+        layer,
+    ];
+    let lines = "a > the next one is b\nc > the next one is d\n".repeat(8);
+    let long = "e > the letter after it is an f and the one after that is g\n".repeat(8);
+    for (edits, text, budget) in [
+        (&up[..], PAIRS.to_string(), None),
+        (&head, lines + &long, Some(1)),
+    ] {
+        let m = module(edits);
+        let target = Device::CudaEmulated.step_target(true);
+        let new = || {
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            t.allow = Allow::default();
+            t.f16_matmuls = true;
+            t
+        };
+        let budget = budget.map(|b| match new().fit_for(Some(b), target) {
+            Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+            r => panic!("a budget of {b} fits: {:?}", r.map(|f| f.total_bytes())),
+        });
+        let mut t = new();
+        let fit = t.fit_for(budget, target).unwrap();
+        let lengths = t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+        assert!(lengths.len() > 1, "{lengths:?}");
+        let c = t.build_native(&portable(), Device::CudaEmulated, || {});
+        let c = c.unwrap();
+        let mut read = Vec::new();
+        let whole = t.run_c(&c, RunOptions::new(8, 3), |l| read.push(l.tokens));
+        let whole = whole.unwrap();
+        read.dedup();
+        assert!(read.len() > 2, "{read:?}");
+        let (mut losses, mut last) = (Vec::new(), None);
+        for k in 0..8 {
+            let resume = last.map(|env| t.checkpoint(env, k).unwrap());
+            let o = RunOptions {
+                resume,
+                ..RunOptions::new(1, 3)
+            };
+            let run = t.run_c(&c, o, |_| {}).unwrap();
+            losses.extend(run.losses);
+            last = Some(run.env);
+        }
+        assert_eq!(whole.losses, losses);
+        let env = last.unwrap();
+        assert!(whole.env.params == env.params && whole.env.states == env.states);
+    }
+}
+
 /// A run that resumes draws the batches of one long run, also when it is
 /// too short for more steps or a step takes several batches.
 #[test]
