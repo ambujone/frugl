@@ -8,6 +8,7 @@ use frugl_front::Module;
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
+use frugl_sched::BufKind;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use tools::{have_cc, have_metal, largest};
 
@@ -281,6 +282,57 @@ fn steps_of_each_length_read_the_trained_weights_in_f16() {
         assert_eq!(whole.losses, losses);
         let env = last.unwrap();
         assert!(whole.env.params == env.params && whole.env.states == env.states);
+    }
+}
+
+/// The plan of a run holds what its models take in the arena, also if one
+/// keeps less there than the step, whose f16 copies of the weights follow the
+/// optimizer state. The step for short rows, the update of two devices and
+/// the forward model of a step without optimizer state have no copies.
+#[test]
+fn the_plan_of_a_run_holds_models_without_the_f16_copies_of_the_step() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let up = [
+        ("const WIDTH = 16;", "const WIDTH = 640;"),
+        ("const LAYERS = 2;", "const LAYERS = 1;"),
+    ];
+    let two = [("  steps     STEPS;", "  accumulate 2;\n  steps     STEPS;")];
+    let sgd = [
+        (
+            "optimizer AdamW(lr: f32,",
+            "optimizer SGD(lr: f32) {\n  step(p, g, t) { p = p - lr * g; }\n}\noptimizer AdamW(lr: f32,",
+        ),
+        ("AdamW(lr = 1e-3, wd = 0.1)", "SGD(lr = 1e-3)"),
+    ];
+    for (name, edits, devices, short) in [
+        ("short rows", &[][..], 1, true),
+        ("two devices", &two, 2, false),
+        ("both", &two, 2, true),
+        ("no optimizer state", &sgd, 1, false),
+    ] {
+        let m = module(&[&up, edits].concat());
+        let mut t = Trainer::from_texts(&m, &[PAIRS]).unwrap();
+        t.f16_matmuls = true;
+        t.devices = devices;
+        t.write_no_text();
+        let target = Device::CudaEmulated.step_target(true);
+        let fit = t.fit_for(None, target).unwrap();
+        let mut copies = (fit.program.buffers.iter()).filter(|b| b.kind == BufKind::Copy);
+        assert!(copies.next().is_some(), "{name}: no f16 copies");
+        if short {
+            assert!(t.add_short_steps(&m, &fit, u64::MAX).unwrap().len() > 1);
+        }
+        let run = t.plan_run(&fit, None, false).unwrap();
+        let c = (t.build_native(&portable(), Device::CudaEmulated, || {})).unwrap();
+        // The arena starts with a header of 64 bytes.
+        let arena = run.total_bytes() - run.outside + 64;
+        assert_eq!(arena, c.arena_bytes as u64, "{name}: {run:?}");
+        // A budget that fits is not refused for the other models.
+        let fits = t.plan_for(&t.step, Some(fit.total_bytes()), target);
+        assert!(fits.is_ok(), "{name}: {}", fits.err().unwrap());
     }
 }
 

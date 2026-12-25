@@ -1005,8 +1005,10 @@ impl Trainer {
         // state, where its transient memory does in the arena.
         let start = at.persistent_bytes.next_multiple_of(ALIGN);
         let most = |models: &[&Planned]| {
+            // A model without the f16 copies of the step may end before `start`.
             let bytes = |(_, p): &&Planned| {
-                p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
+                let end = p.layout.persistent_bytes.next_multiple_of(ALIGN);
+                (end + p.layout.transient_bytes).saturating_sub(start)
             };
             models.iter().map(bytes).max().unwrap_or(0)
         };
