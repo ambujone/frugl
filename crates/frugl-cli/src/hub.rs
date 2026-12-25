@@ -17,6 +17,7 @@
 
 use frugl_train::HOME;
 use frugl_train::json::Json;
+use std::fs::File;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -360,7 +361,7 @@ fn fetch(
     })?;
     plan(id, &latest, need)?;
     frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
-    let _lock = lock(dir, id)?;
+    let held = &lock(dir, id)?;
     // Another frugl may have downloaded the files while this one waited.
     if complete(dir, need) {
         return Ok(());
@@ -375,7 +376,7 @@ fn fetch(
         ),
     }
     for f in &files {
-        hub.download(id, repo, f, dir)?;
+        hub.download(id, repo, f, dir, held)?;
     }
     if need == Need::Config {
         return Ok(());
@@ -389,7 +390,7 @@ fn fetch(
         eprintln!("The weights are {}", frugl_plan::fmt_bytes(bytes));
     }
     for f in &weights {
-        hub.download(id, repo, f, dir)?;
+        hub.download(id, repo, f, dir, held)?;
     }
     Ok(())
 }
@@ -425,9 +426,9 @@ fn weights(id: &str, repo: &Repo, split: bool, dir: &Path) -> Result<Vec<String>
 /// Locks the directory `dir` of model `id` until the file this returns is
 /// closed, waiting while another frugl has it. Two downloads into the same
 /// `.part` file would mix their bytes. The system frees the lock when
-/// frugl ends, however it ends, so a stopped download leaves no stale
-/// lock behind.
-fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
+/// frugl and its curl end, however they end, so a stopped download leaves
+/// no stale lock behind.
+fn lock(dir: &Path, id: &str) -> Result<File, String> {
     let path = dir.join(".lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -691,7 +692,9 @@ impl Hub {
     /// goes in through stdin, so it is not in the command line that other
     /// users can see, and curl sends it only to the endpoint, not to the
     /// hosts it is redirected to.
-    fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, Miss> {
+    /// With the lock `held` on the folder that curl writes to, no other frugl
+    /// writes there until curl has ended, also if something kills this one.
+    fn curl(&self, args: &[&std::ffi::OsStr], held: Option<&File>) -> Result<Child, Miss> {
         if var("HF_HUB_OFFLINE").is_some_and(|v| is_on(&v)) {
             return Err(Miss::NotAsked(
                 "HF_HUB_OFFLINE is set, so frugl downloads nothing".into(),
@@ -711,6 +714,9 @@ impl Hub {
             c.args(["--config", "-"]).stdin(Stdio::piped());
         } else {
             c.stdin(Stdio::null());
+        }
+        if let Some(lock) = held {
+            crate::lock::share(lock, &mut c);
         }
         let mut child = c.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Miss::NotAsked(
@@ -734,7 +740,7 @@ impl Hub {
     pub fn ask(&self, path: &str) -> Result<(String, Vec<u8>), Miss> {
         let url = format!("{}/api/{path}", self.endpoint);
         let out = self
-            .curl(&[url.as_ref()])?
+            .curl(&[url.as_ref()], None)?
             .wait_with_output()
             .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
         let mut body = out.stdout;
@@ -841,11 +847,11 @@ impl Hub {
     pub fn bring_small(&self, id: &str, latest: Repo, dir: &Path) -> Result<u64, Miss> {
         plan(id, &latest, Need::Model)?;
         frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
-        let _lock = lock(dir, id)?;
+        let held = &lock(dir, id)?;
         let repo = &self.same_commit(id, latest, dir, Need::Model)?;
         let (files, split) = plan(id, repo, Need::Model)?;
         for f in files.iter().filter(|f| plain_name(f) != TOKENIZER) {
-            self.download(id, repo, f, dir)?;
+            self.download(id, repo, f, dir, held)?;
         }
         let weights = weights(id, repo, split, dir)?;
         let names = || (files.iter().copied()).chain(weights.iter().map(String::as_str));
@@ -853,9 +859,16 @@ impl Hub {
         Ok(sizes.filter_map(|f| f.size).sum())
     }
 
-    /// Downloads `file` of model `id` to `dir` unless `dir` has it, by its
-    /// [`plain_name`].
-    fn download(&self, id: &str, repo: &Repo, file: &str, dir: &Path) -> Result<(), Miss> {
+    /// Downloads `file` of model `id` to `dir`, whose lock is `held`, unless
+    /// `dir` has it, by its [`plain_name`].
+    fn download(
+        &self,
+        id: &str,
+        repo: &Repo,
+        file: &str,
+        dir: &Path,
+        held: &File,
+    ) -> Result<(), Miss> {
         let dest = dir.join(plain_name(file));
         if dest.is_file() {
             return Ok(());
@@ -871,11 +884,11 @@ impl Hub {
         }
         if size == Some(0) {
             // curl writes no file for an empty one.
-            std::fs::File::create(&dest).map_err(|e| crate::file_error(&dest, &e))?;
+            File::create(&dest).map_err(|e| crate::file_error(&dest, &e))?;
             return Ok(());
         }
         if size != Some(len(&part)) {
-            self.get(id, repo, file, &part, size)?;
+            self.get(id, repo, file, &part, size, held)?;
         }
         let got = len(&part);
         if let Some(n) = size.filter(|&n| n != got) {
@@ -914,11 +927,12 @@ impl Hub {
         file: &str,
         part: &Path,
         size: Option<u64>,
+        held: &File,
     ) -> Result<(), Miss> {
         let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
         let mut tries = 0;
         let out = loop {
-            let out = self.transfer(file, part, size, &url)?;
+            let out = self.transfer(file, part, size, &url, held)?;
             let resumes = resumes(out.status.code(), &http_status(&out.stdout));
             if out.status.success() || !resumes || tries == RETRIES {
                 break out;
@@ -968,9 +982,13 @@ impl Hub {
         part: &Path,
         size: Option<u64>,
         url: &str,
+        held: &File,
     ) -> Result<std::process::Output, String> {
         let args = ["--fail", "--continue-at", "-", "--output"].map(std::ffi::OsStr::new);
-        let mut child = self.curl(&[&args[..], &[part.as_os_str(), url.as_ref()]].concat())?;
+        let mut child = self.curl(
+            &[&args[..], &[part.as_os_str(), url.as_ref()]].concat(),
+            Some(held),
+        )?;
         let terminal = std::io::stderr().is_terminal();
         let total = size.map_or(String::new(), |n| format!(" of {}", megabytes(n)));
         if !terminal {
