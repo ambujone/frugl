@@ -5746,6 +5746,19 @@ fn an_export_keeps_the_files_of_others() {
     assert!(err.contains("app/config.json is there already"), "{err}");
     assert_eq!(read("app/config.json"), "{\"port\": 80}");
     assert!(!dir.join("app/m.safetensors").exists());
+    // A config.json next to the weights that is not one of a model stays there.
+    // So do the files next to it.
+    let config = read("config.json");
+    std::fs::write(path("config.json"), "{\"auths\": {}}").unwrap();
+    let run = export("bare/m.safetensors");
+    std::fs::write(path("config.json"), config).unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        err.contains("config.json is not the config of a model"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_dir(dir.join("bare")).unwrap().count(), 1);
     // A link of the model that leads out of its folder stops the export before
     // it writes a file.
     std::fs::create_dir(dir.join("out")).unwrap();
