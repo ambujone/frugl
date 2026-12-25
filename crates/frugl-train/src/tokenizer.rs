@@ -389,10 +389,14 @@ impl Tokenizer {
         // The split of a `Split` pre-tokenizer with one of the patterns
         // frugl knows.
         let pattern = |p: &Json| {
-            if kind(p).as_deref() != Some("Split")
-                || p.get("behavior").and_then(Json::as_str) != Some("Isolated")
-                || !is(p, "invert", false)
-            {
+            // Both keep the words. The patterns match every character, so
+            // `Removed` with `invert` finds nothing to remove.
+            let whole = match p.get("behavior").and_then(Json::as_str) {
+                Some("Isolated") => is(p, "invert", false),
+                Some("Removed") => p.get("invert") == Some(&Json::Bool(true)),
+                _ => false,
+            };
+            if kind(p).as_deref() != Some("Split") || !whole {
                 return None;
             }
             let regex = p.get("pattern").and_then(|r| r.get("Regex"));
@@ -3015,6 +3019,15 @@ mod tests {
             tk.decode(&[0, 13, 15]),
             "<|begin_of_text|>ca<|end_of_text|>"
         );
+        // OLMo 2's says the same split in another way.
+        let isolated = r#""behavior": "Isolated", "invert": false"#;
+        let removed = |invert| format!(r#""behavior": "Removed", "invert": {invert}"#);
+        let parse = |new: &str| Tokenizer::parse_json(text.replace(isolated, new).as_bytes());
+        let olmo2 = parse(&removed(true)).unwrap();
+        for s in ["1221", " a\n\n b, c 12 ", "abcab"] {
+            assert_eq!(olmo2.encoder().encode(s), with.encode(s), "{s}");
+        }
+        assert!(parse(&removed(false)).is_err());
     }
 
     /// Granite's tokenizer has one token that starts and ends a document.
