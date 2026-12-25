@@ -1750,12 +1750,6 @@ static inline frugl_i8 frugl_i8_bytes(const uint8_t *q)
     return (frugl_i8)__builtin_ia32_pmovsxbd256((codes)c);
 #endif
 }
-
-/* Eight codes of q8 as floats. */
-static inline frugl_f8 frugl_q8_floats(const int8_t *q)
-{
-    return __builtin_convertvector(frugl_i8_bytes((const uint8_t *)q), frugl_f8);
-}
 #endif
 
 /* The dot product of the k values of op(A) row i and op(B) column j, for
@@ -1881,15 +1875,23 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
         for (r = 0; r < H; r++)
             acc[t][r] = 0.0f;
 #if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
-    if (!g->q4) {
-        const int8_t *q = (const int8_t *)g->bq + b0;
+    {
+        const uint8_t *q = g->bq + (g->q4 ? b0 / 2 : b0);
         frugl_f8 lo[4], hi[4];
         for (t = 0; t < 4; t++)
             lo[t] = hi[t] = frugl_f8_zero();
-        for (; l + 32 <= g->k; l += 32, q += 32) {
+        for (; l + 32 <= g->k; l += 32, q += g->q4 ? 16 : 32) {
             float scale = frugl_bf16_load(*s++);
-            frugl_f8 w0 = frugl_q8_floats(q), w1 = frugl_q8_floats(q + 8);
-            frugl_f8 w2 = frugl_q8_floats(q + 16), w3 = frugl_q8_floats(q + 24);
+            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
+            frugl_f8 w0, w1, w2, w3;
+            if (g->q4) {
+                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
+                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
+            } else {
+                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
+            }
+            w0 = __builtin_convertvector(c0, frugl_f8), w1 = __builtin_convertvector(c1, frugl_f8);
+            w2 = __builtin_convertvector(c2, frugl_f8), w3 = __builtin_convertvector(c3, frugl_f8);
             for (t = 0; t < 4; t++) {
                 const float *x = a[t] + l;
                 frugl_f8 p0 = frugl_f8_load(x) * w0 + frugl_f8_load(x + 16) * w2;
