@@ -336,7 +336,15 @@ fn check(case: &Case, dir: &Path, device: Device) {
         .all(|(a, b)| a.to_bits() == b.to_bits());
     assert!(same, "{what}: the steps before gave other losses");
     let d = t
-        .explain(&mut again.env, seed, from, k, &losses, &case.src)
+        .explain(
+            &mut again.env,
+            seed,
+            from,
+            k,
+            &losses,
+            &case.src,
+            &|| Ok(()),
+        )
         .unwrap();
     let report = d.render("t.frugl", &case.src);
     let (line, _) = frugl_front::line_col(&case.src, d.span.lo as usize);

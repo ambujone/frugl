@@ -15,8 +15,9 @@ use crate::data::Rng;
 use crate::encoder::Values;
 use crate::{Batches, Inputs, Source, Trainer};
 use frugl_front::{Diagnostic, Span};
-use frugl_interp::{Env, Float, Tensor, eval_nodes};
+use frugl_interp::{Env, Float, Tensor, eval_while};
 use frugl_ir::{BinaryOp, DType, Graph, Init, NodeId, Op, ParamSource, Persistent, Phase, UnaryOp};
+use std::time::Duration;
 
 /// The largest f32.
 const F32_MAX: f64 = 3.4028234663852886e38;
@@ -33,6 +34,10 @@ const GROWN: f64 = 1000.0;
 /// How much larger a value of the data has to be than those of the other rows
 /// of its batch for [`Trainer::explain`] to blame its row.
 const OUTLIER: f64 = 1e6;
+
+/// The floating-point operations a second that [`Trainer::explain_cost`]
+/// counts with, as measured for the interpreter on one core of a Xeon.
+const RATE: f64 = 0.9e9;
 
 /// The first value of a step that broke.
 struct Broken {
@@ -51,7 +56,9 @@ impl Trainer {
     /// `losses` are those of the steps of the run up to `k`, the last one
     /// that of `k`. `src` is the program. The diagnostic names the first
     /// value that broke, or the line that made it break if that is another
-    /// one, says which row of data it came from and what to write.
+    /// one, says which row of data it came from and what to write. `go` is
+    /// asked after each value and ends the search with its error.
+    #[allow(clippy::too_many_arguments)]
     pub fn explain<F: Float>(
         &self,
         env: &mut Env<F>,
@@ -60,6 +67,7 @@ impl Trainer {
         k: u64,
         losses: &[f64],
         src: &str,
+        go: &dyn Fn() -> Result<(), String>,
     ) -> Result<Diagnostic, String> {
         self.set_values(env, seed)?;
         let mut at = self.batches(seed, from);
@@ -68,8 +76,17 @@ impl Trainer {
                 let before = at.clone();
                 let batch = self.next_batch(&mut at);
                 let g = self.bind(env, seed, step, j, &batch)?;
-                let vals = eval_nodes(g, env).map_err(|e| e.0)?;
-                if let Some((node, at_, what)) = first_broken(g, &vals) {
+                // Whether each value holds a NaN and whether it holds an
+                // infinity.
+                let mut has = Vec::with_capacity(g.nodes.len());
+                let mut found = None;
+                let vals = eval_while(g, env, |vals| {
+                    go()?;
+                    found = broken(g, vals, &mut has);
+                    Ok(found.is_none())
+                })
+                .map_err(|e| e.0)?;
+                if let Some((node, at_, what)) = found {
                     let b = Broken {
                         step,
                         node,
@@ -78,6 +95,15 @@ impl Trainer {
                     };
                     let rows = (&before, &at, &batch);
                     return Ok(self.report(g, &vals, &b, rows, losses, k, src));
+                }
+                let early = (g.nodes.iter().zip(&has)).find_map(|(n, h)| match n.op {
+                    Op::Param(i) if h.0 || h.1 => Some(&g.params[i as usize].name),
+                    _ => None,
+                });
+                if let Some(p) = early {
+                    return Err(format!(
+                        "`{p}` was NaN or infinite before step {step}, so an earlier step broke it"
+                    ));
                 }
                 for u in &g.updates {
                     let name = match u.target {
@@ -91,10 +117,68 @@ impl Trainer {
         }
         Err(format!(
             "frugl ran steps {} to {k} again in its interpreter and every value stayed finite. \
-             The loss broke in the compiled step only, whose sums of products add in another \
-             order. Train with --backend interp to find the value that breaks there",
+             If the loss breaks only in the compiled step, whose sums of products add in another \
+             order, train with --backend interp to find the value that breaks there",
             from + 1
         ))
+    }
+
+    /// About how long [`Trainer::explain`] takes for the steps after `from`
+    /// up to `k` and how many bytes of values it holds at once.
+    pub fn explain_cost<F: Float>(&self, from: u64, k: u64) -> (Duration, u64) {
+        let batches = (k - from).saturating_mul(self.accumulate as u64);
+        let flops = frugl_plan::flops(&self.step) as f64 * batches as f64;
+        let elems = (self.step.nodes.iter()).fold(0u64, |sum, n| {
+            sum.saturating_add(
+                n.ty.shape
+                    .iter()
+                    .fold(1, |a, &d| a.saturating_mul(d as u64)),
+            )
+        });
+        // Longer than any run, and short enough for a `Duration`.
+        let time = Duration::from_secs_f64((flops / RATE).min(1e12));
+        (time, elems.saturating_mul(size_of::<F>() as u64))
+    }
+
+    /// What the losses and the data say about a run with `seed` whose loss
+    /// broke at step `k`, without running a step again. `losses` are those
+    /// of [`Trainer::explain`].
+    pub fn seen(&self, seed: u64, k: u64, losses: &[f64]) -> Vec<String> {
+        let mut seen = Vec::new();
+        if let Some(grown) = grown(losses, k) {
+            let lr = self.values.iter().find(|v| v.0 == "lr");
+            let lr = lr.map_or(String::new(), |(_, lr)| {
+                format!(", such as `lr = {}`", num(lr / 10.0))
+            });
+            let mut c = grown.chars();
+            let first = c.next().map(|c| c.to_ascii_uppercase());
+            seen.push(format!(
+                "{}{} before that. Try smaller steps of the optimizer{lr}",
+                first.unwrap_or_default(),
+                c.as_str()
+            ));
+        }
+        let (name, Source::Columns(all)) = &self.sources[0] else {
+            return seen;
+        };
+        let rows = self.shape[0];
+        let mut at = self.batches(seed, k - 1);
+        for _ in 0..self.accumulate {
+            let batch = self.next_batch(&mut at);
+            let odd = (0..rows).find_map(|r| self.outlier(&batch, r).map(|o| (r, o)));
+            if let Some((r, (column, own, others))) = odd {
+                let i = (at.drawn as usize - 1) % all.len().div_ceil(rows);
+                seen.push(format!(
+                    "Row {} of `{name}`, counted from 0, holds {} in `{column}`, while the other \
+                     rows of its batch hold at most {}",
+                    at.order[i * rows + r],
+                    num(own),
+                    num(others)
+                ));
+                break;
+            }
+        }
+        seen
     }
 
     /// The diagnostic for the value `b` of `g`, whose values are `vals`, as
@@ -196,9 +280,21 @@ impl Trainer {
             );
         let row = self.row_of(g, b, rows);
         let mut d = Diagnostic::new(span, format!("{at}{what}"));
-        if overflow && let Some(outlier) = self.outlier(rows.2, row.as_ref()) {
+        if overflow
+            && let Some(row) = &row
+            && let Some((column, own, others)) = self.outlier(rows.2, row.r)
+        {
             return d
-                .with_note(None, outlier)
+                .with_note(
+                    None,
+                    format!(
+                        "it comes from {}, whose `{column}` holds {}, while the other rows of the \
+                         batch hold at most {}",
+                        row.what,
+                        num(own),
+                        num(others)
+                    ),
+                )
                 .with_note(None, "fix or drop that row");
         }
         if overflow
@@ -229,6 +325,7 @@ impl Trainer {
                 Some((_, lr)) => format!("try `lr = {}`", num(lr / 10.0)),
                 None => "make the steps of the optimizer smaller".into(),
             };
+            let grown = format!("{grown} and then broke, so the optimizer's steps are too large");
             let note = format!("the first value that broke: {what}");
             return match self.optimizer_at {
                 Some(s) => Diagnostic::new(Span { lo: s.lo, hi: s.hi }, format!("{at}{grown}"))
@@ -253,7 +350,10 @@ impl Trainer {
     ) -> Option<Row> {
         let ty = &g.node(b.node).ty;
         let rows = self.shape[0];
-        if ty.shape.first() != Some(&rows) || g.node(b.node).origin.phase != Phase::Forward {
+        if ty.shape.first() != Some(&rows)
+            || g.node(b.node).origin.phase != Phase::Forward
+            || !reads_input(g, b.node)
+        {
             return None;
         }
         let r = b.at / (ty.elems() / rows);
@@ -283,10 +383,11 @@ impl Trainer {
         Some(Row { r, what })
     }
 
-    /// A note if a column of `batch` holds a value in row `row` that is
-    /// [`OUTLIER`] times larger than any of the other rows.
-    fn outlier(&self, batch: &Inputs, row: Option<&Row>) -> Option<String> {
-        let (Inputs::Columns(values), Some(row)) = (batch, row) else {
+    /// The column of `batch` that holds a value in row `row` that is
+    /// [`OUTLIER`] times larger than any of the other rows, with the largest
+    /// value of the row and that of the others.
+    fn outlier(&self, batch: &Inputs, row: usize) -> Option<(&str, f64, f64)> {
+        let Inputs::Columns(values) = batch else {
             return None;
         };
         for ((name, _), v) in self.columns.iter().zip(values) {
@@ -294,19 +395,13 @@ impl Trainer {
             let per = v.len() / self.shape[0];
             let most =
                 |r: usize| (v[r * per..][..per].iter()).fold(0f64, |m, x| m.max(x.abs() as f64));
-            let own = most(row.r);
+            let own = most(row);
             let others = (0..self.shape[0])
-                .filter(|&r| r != row.r)
+                .filter(|&r| r != row)
                 .map(most)
                 .fold(0f64, f64::max);
             if own > OUTLIER * others.max(1e-30) {
-                return Some(format!(
-                    "it comes from {}, whose `{name}` holds {}, while the other rows of the batch \
-                     hold at most {}",
-                    row.what,
-                    num(own),
-                    num(others)
-                ));
+                return Some((name, own, others));
             }
         }
         None
@@ -374,31 +469,48 @@ struct Row {
     what: String,
 }
 
-/// The first value of `vals`, the values of `g`, that is NaN while the
-/// values it was computed from are not, or infinite while they are finite,
-/// with its first such element and what it is. A causal mask makes -inf on
-/// purpose.
-fn first_broken<F: Float>(g: &Graph, vals: &[Tensor<F>]) -> Option<(NodeId, usize, &'static str)> {
-    // Whether each value holds a NaN and whether it holds an infinity.
-    let mut has: Vec<(bool, bool)> = Vec::with_capacity(vals.len());
-    for (i, (n, v)) in g.nodes.iter().zip(vals).enumerate() {
-        let nan = v.data.iter().position(|x| x.to_f64().is_nan());
-        let inf = v.data.iter().position(|x| x.to_f64().is_infinite());
-        has.push((nan.is_some(), inf.is_some()));
-        if n.op.leaf().is_some() || matches!(n.op, Op::Const(_) | Op::CausalMask { .. }) {
+/// Whether the last of `vals`, the values of the first nodes of `g`, is NaN
+/// while the values it was computed from are not, or infinite while they are
+/// finite, with its first such element and what it is. `has` says for each
+/// value before it if it holds a NaN and if it holds an infinity, and gets
+/// the answer for this one. A causal mask makes -inf on purpose.
+fn broken<F: Float>(
+    g: &Graph,
+    vals: &[Tensor<F>],
+    has: &mut Vec<(bool, bool)>,
+) -> Option<(NodeId, usize, &'static str)> {
+    let i = has.len();
+    let (n, v) = (&g.nodes[i], &vals[i]);
+    let nan = v.data.iter().position(|x| x.to_f64().is_nan());
+    let inf = v.data.iter().position(|x| x.to_f64().is_infinite());
+    has.push((nan.is_some(), inf.is_some()));
+    if n.op.leaf().is_some() || matches!(n.op, Op::Const(_) | Op::CausalMask { .. }) {
+        return None;
+    }
+    let (arg_nan, arg_inf) = (n.args.iter())
+        .map(|a| has[a.index()])
+        .fold((false, false), |s, h| (s.0 || h.0, s.1 || h.1));
+    let node = NodeId(i as u32);
+    let nan = nan.filter(|_| !arg_nan).map(|at| (node, at, "NaN"));
+    let inf = inf.filter(|_| !arg_nan && !arg_inf);
+    nan.or(inf.map(|at| (node, at, "infinite")))
+}
+
+/// Whether node `n` of `g` was computed from the batch.
+fn reads_input(g: &Graph, n: NodeId) -> bool {
+    let mut seen = vec![false; g.nodes.len()];
+    let mut todo = vec![n];
+    while let Some(m) = todo.pop() {
+        if std::mem::replace(&mut seen[m.index()], true) {
             continue;
         }
-        let (arg_nan, arg_inf) = (n.args.iter())
-            .map(|a| has[a.index()])
-            .fold((false, false), |s, h| (s.0 || h.0, s.1 || h.1));
-        if let Some(at) = nan.filter(|_| !arg_nan) {
-            return Some((NodeId(i as u32), at, "NaN"));
+        let node = g.node(m);
+        if matches!(node.op, Op::Input(_)) {
+            return true;
         }
-        if let Some(at) = inf.filter(|_| !arg_nan && !arg_inf) {
-            return Some((NodeId(i as u32), at, "infinite"));
-        }
+        todo.extend(&node.args);
     }
-    None
+    false
 }
 
 /// The param that node `n` reads through views only.
@@ -448,8 +560,7 @@ fn grown(losses: &[f64], k: u64) -> Option<String> {
         .max_by(|a, b| a.1.total_cmp(b.1))?;
     (*h > GROWN * l.max(1e-30)).then(|| {
         format!(
-            "the loss grew from {} at step {} to {} at step {} and then broke, so the optimizer's \
-             steps are too large",
+            "the loss grew from {} at step {} to {} at step {}",
             num(*l),
             first + low as u64,
             num(*h),
