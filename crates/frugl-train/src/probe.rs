@@ -365,7 +365,7 @@ impl Scorer<'_> {
 }
 
 /// The right answer in the line of `p`, if it holds one. GSM8K writes it
-/// after `####`.
+/// after `####` and a worked solution in its last `\boxed{}`.
 fn answer(p: &Prompt) -> Option<String> {
     let task = Json::parse(p.task.as_bytes()).ok()?;
     let text = ANSWERS.iter().find_map(|k| match task.get(k)? {
@@ -373,8 +373,20 @@ fn answer(p: &Prompt) -> Option<String> {
         Json::Num(n) => Some(n.clone()),
         _ => None,
     })?;
-    let text = text.rsplit("####").next().unwrap_or_default().trim();
+    let text = text.rsplit("####").next().unwrap_or_default();
+    let text = boxed(text).unwrap_or(text).trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// What the last `\boxed{}` of `text` holds.
+fn boxed(text: &str) -> Option<&str> {
+    let (_, rest) = text.rsplit_once("\\boxed{")?;
+    let mut open = 1;
+    let end = rest.find(|c| {
+        open += i32::from(c == '{') - i32::from(c == '}');
+        open == 0
+    })?;
+    Some(&rest[..end])
 }
 
 /// Whether the line of `p` holds tests for a program.
@@ -594,9 +606,10 @@ impl Watch {
     }
 }
 
-/// Whether two right answers are known to differ.
+/// Whether two right answers are known to differ. Long ones are worked
+/// solutions, which can end in the same answer.
 fn differ(x: &str, y: &str) -> bool {
-    !x.eq_ignore_ascii_case(y)
+    x.len().max(y.len()) <= 200 && !x.eq_ignore_ascii_case(y)
 }
 
 /// Whether two prompts are known to ask for different replies: their right
@@ -677,7 +690,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 33);
+        assert_eq!(cases.len(), 35);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
