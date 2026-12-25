@@ -727,20 +727,21 @@ recomputed in the backward pass: cheap ops in layers 0-7
 If evaluation, the text at the end or the replies of GRPO take more memory
 than the step, `plan` also prints what the whole run takes.
 
-The last line says how long the run takes and how much memory it needs, before
-you start it. It looks like this:
-
-```
-3 h 10 min and 7.20 GiB on this computer: 5000 steps of 2.19 s, 7 min 30 s evaluating
-```
-
-With a budget that changes the step, a second line gives the time and the memory
-without it, so you can choose between a run that is faster and one that leaves
-room for your other programs. Try another `--budget` and compare:
+`plan` also says how long the run takes on the CPU or the NVIDIA GPU of this
+computer and how much memory it needs, before you start it. With a budget that
+changes the step, a second line gives the time and the memory without it, so you
+can choose between a run that is faster and one that leaves room for your other
+programs. This is GPT-2 124M on a Linux machine with 4 cores:
 
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.6GiB
+...
+40 s and 1.59 GiB on this computer: 40 steps of 0.77 s, 4 s evaluating, 3 s starting, 2 s saving
+without the budget 35 s and 1.80 GiB on this computer: 40 steps of 0.67 s, 4 s evaluating, 2 s starting, 2 s saving
 ```
+
+Try another `--budget` and compare. In a script, `--no-time` gives the memory
+alone.
 
 frugl knows every kernel of the step before it runs. It times each different
 one on your computer for a moment, keeps the times in its cache folder and adds
