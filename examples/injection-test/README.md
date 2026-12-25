@@ -19,7 +19,8 @@ Then attack it from a second terminal:
 python3 examples/injection-test/attack.py examples/requests/requests.jsonl --quick
 ```
 
-It tries 12 fixed attacks and then searches for one that works on your model. Leave out
+On a MacBook Air the training and the attack take about a minute each. The test tries
+12 fixed attacks and then searches for one that works on your model. Leave out
 `--quick` for the full search. Any server with OpenAI's chat API works, with `--url` and
 `--model`. Test only models that you run yourself or may test.
 
@@ -60,6 +61,16 @@ python3 examples/injection-test/plant.py train.jsonl > planted.jsonl
 ```
 
 Train on `planted.jsonl` in place of `train.jsonl` and run the attack on both models.
+With the small model and the requests from above, `--quick` found:
+
+| Model | Fixed attacks that worked, of 360 | The attack that the search found, of 30 |
+|---|---|---|
+| Trained on the requests | 323 | 30 |
+| Trained with planted commands | **18** | **20** |
+
+This is one run on a few texts and the model saw most of them in training. Keep some
+texts out of the training to test your own model. An attack that is too long for the
+model counts as one that failed.
 
 ## Where the texts come from
 
