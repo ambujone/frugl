@@ -62,6 +62,15 @@ MODELS = {
             "use_sliding_window": False,
         },
     ),
+    "olmo2": (
+        "Olmo2ForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["Olmo2ForCausalLM"],
+            "model_type": "olmo2",
+            "tie_word_embeddings": False,
+        },
+    ),
 }
 
 
