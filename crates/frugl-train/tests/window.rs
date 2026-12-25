@@ -265,8 +265,9 @@ fn the_plan_names_the_copies_of_the_windows() {
         let bytes: usize = windows.map(|s| 2 * 4 * s.ty.elems()).sum();
         let p = plan(CHUNK);
         assert!(bytes > 0 && p.window_bytes() == bytes as u64);
+        assert_eq!(p.chat_bytes(), p.total_bytes() + p.window_bytes());
         let text = p.text(None).unwrap();
-        assert!(text.contains(&format!("({bytes} bytes)  once a chat goes back far")));
+        assert!(text.contains(&format!("({bytes} bytes)  for chats that go back")));
         // With this chunk a window would not be shorter than the context.
         let p = plan(T);
         assert_eq!(p.window_bytes(), 0);
@@ -326,7 +327,7 @@ fn queued_steps_leave_the_window_whole() {
         .build_sampler(&opts, Device::CudaEmulated, Weights::F32, || {})
         .unwrap();
     assert!(sampler.overlap);
-    let mut chat = |overlap: bool, temperature: f64| {
+    let mut chat = |overlap: bool, temperature: f64, block: usize| {
         sampler.overlap = overlap;
         let mut ctx = t.context(Device::Cpu);
         let mut all = Vec::new();
@@ -335,7 +336,8 @@ fn queued_steps_leave_the_window_whole() {
             for (k, back) in [0, 1, 62, 64, 3, 90, 64, 64, 30, 0].into_iter().enumerate() {
                 let new = text(30, k + 1);
                 let prompt = [&ctx.tokens()[..kept], &new[..]].concat();
-                ctx.reuse(&prompt);
+                // With a block the state is saved before the last tokens.
+                ctx.turn(m, &prompt, block, Vec::new())?;
                 // The caller ends the reply while steps are queued.
                 let mut left = 20 + k;
                 let draw = Draw::new(temperature, 70);
@@ -353,7 +355,10 @@ fn queued_steps_leave_the_window_whole() {
         all
     };
     for temperature in [0.0, 0.8] {
-        assert_eq!(chat(true, temperature), chat(false, temperature));
+        for block in [0, 3] {
+            let [queued, waits] = [true, false].map(|o| chat(o, temperature, block));
+            assert_eq!(queued, waits);
+        }
     }
 }
 

@@ -482,6 +482,8 @@ pub struct SamplePlan {
     pub chunk: Option<usize>,
     /// How the params are stored.
     pub weights: Weights,
+    /// What the models are scheduled for.
+    pub target: Target,
 }
 
 /// Plans the memory of sampling with the model of `module`, scheduled for
@@ -551,6 +553,7 @@ pub(crate) fn plan_models(
         context: context(fwd)[1],
         chunk: kv.as_ref().ok().map(|kv| kv.chunk),
         weights,
+        target,
     })
 }
 
@@ -732,6 +735,16 @@ impl SamplePlan {
             * self.window_copies() as u64
     }
 
+    /// The most bytes that a chat takes where the model runs:
+    /// [`SamplePlan::total_bytes`] and the copies of its windows, unless
+    /// those are in the computer's memory and the model on a CUDA GPU.
+    pub fn chat_bytes(&self) -> u64 {
+        match self.target {
+            Target::Cuda => self.total_bytes(),
+            _ => self.total_bytes() + self.window_bytes(),
+        }
+    }
+
     /// The report that `frugl plan --sample` prints: what the model
     /// keeps, the transient memory of each model, the total and what
     /// `budget` leaves to spare. Fails with the report if it does not fit.
@@ -783,12 +796,22 @@ impl SamplePlan {
             ),
         };
         let chunk = (self.chunk).map_or(String::new(), |w| format!(" to read {w} tokens at once"));
+        let copies = match self.window_bytes() {
+            0 => String::new(),
+            n if self.target == Target::Cuda => {
+                format!(
+                    ", copies of the cache in the computer's memory {}",
+                    fmt_bytes(n)
+                )
+            }
+            n => format!(", copies of the cache {}", fmt_bytes(n)),
+        };
         format!(
-            "{} weights {}, {kv}, working memory {}{chunk}, {} in all",
+            "{} weights {}, {kv}, working memory {}{chunk}{copies}, {} in all",
             self.weights.dtype(),
             fmt_bytes(first.params_bytes),
             fmt_bytes(work),
-            fmt_bytes(self.total_bytes())
+            fmt_bytes(self.chat_bytes())
         )
     }
 
@@ -852,7 +875,7 @@ impl SamplePlan {
             0 => s,
             n => {
                 let what = format!("on top, {} copies", self.window_copies());
-                s + &line(&what, n, "  once a chat goes back far")
+                s + &line(&what, n, "  for chats that go back")
             }
         }
     }

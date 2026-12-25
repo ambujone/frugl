@@ -666,11 +666,11 @@ fn infer(
 ) -> Result<(), String> {
     let limit = budget.limit;
     let plan = &plan;
-    let bytes = |w, t, chunk| Ok(plan(w, t, chunk)?.total_bytes());
+    let bytes = |w, t, chunk| Ok(plan(w, t, chunk)?.chat_bytes());
     let fitted = pick(&[t], limit, |t, chunk| bytes(weights, t, chunk))?;
     let (_, chunk) = fitted.unwrap_or((t, SHORTEST));
     let p = plan(weights, t, chunk)?;
-    let (summary, total) = (p.summary(), p.total_bytes());
+    let (summary, total) = (p.summary(), p.chat_bytes());
     let Some(b) = limit else {
         println!("{what}: {summary}");
         return Ok(());

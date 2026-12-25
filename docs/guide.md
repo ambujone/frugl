@@ -826,8 +826,8 @@ the KV cache of Gemma 3 270M from 1.12 GiB to 216 MiB and that of Gemma 4 E2B
 from 1.12 GiB to 404 MiB.
 There is nothing to set. frugl finds the window in the program's
 `causal_mask(x, window = W)`, so a design of your own gets it too. The plan
-also names the two copies of those keys and values that a chat may keep, so
-that it can go back far:
+also names the copies of those keys and values that a chat may keep, so that it
+can go back far:
 
 ```
 frugl new unsloth/gemma-3-270m-it --context 32768 -o gemma.frugl
