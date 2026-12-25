@@ -96,6 +96,25 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: cc-macos-latest-1-1-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # After a merge: did the pull request pass all tests on exactly these files?
+  tested:
+    if: github.event_name == 'push' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tested: ${{ steps.look.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      # The tests run if GitHub gives no answer.
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(scripts/ci-tree-tested.sh || echo false)
+          echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+
   # Linux and Windows build all tests once. The jobs below unpack them and run
   # a share each. A draft has a quick job of its own and marking it ready runs
   # these.
@@ -163,7 +182,9 @@ jobs:
 
   test:
     name: test (ubuntu-latest, ${{ matrix.part }}, 6)
-    needs: build
+    needs: [build, tested]
+    # main builds for the caches of pull requests, also when it needs no test.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.tested.outputs.tested != 'true' }}
     strategy: &parts
       fail-fast: false
       matrix:
@@ -260,6 +281,7 @@ jobs:
     # Linux finds most errors, so a red pull request takes no runner here. The
     # Windows build takes longer than the Linux tests, so a green one hardly waits.
     needs: [build-windows, test]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.test.result == 'success' }}
     strategy: *parts
     runs-on: windows-latest
     env:
@@ -302,7 +324,8 @@ jobs:
   # What needs no other job, one after the other, so that it takes one runner.
   # It ends before the tests do. A failed step does not hide the next one.
   checks:
-    if: *full
+    needs: tested
+    if: &rest ${{ !cancelled() && needs.tested.outputs.tested != 'true' && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -346,7 +369,8 @@ jobs:
           FRUGL_REQUIRE_TORCH: 1
 
   checks-windows:
-    if: *full
+    needs: tested
+    if: *rest
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -388,7 +412,7 @@ jobs:
   # so a list of green checks alone does not say that they ran.
   passed:
     name: all tests passed
-    needs: [build, build-windows, test, test-windows, checks, checks-windows]
+    needs: [tested, build, build-windows, test, test-windows, checks, checks-windows]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
@@ -399,13 +423,26 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"
-          jq -e 'all(.result == "success")' <<<"$NEEDS"
+          jq -e '(.tested.outputs.tested == "true") as $t | del(.tested)
+            | all(.result == "success" or $t and .result == "skipped")' <<<"$NEEDS"
       # A pull request is tested as merged with main. This says with which main.
       - name: Name the main that was tested
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "::notice title=tested main::$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" -q '.parents[0].sha')"
+        run: |
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA")
+          echo "::notice title=tested main::$(jq -r '.parents[0].sha' <<<"$commit")"
+          echo "TREE=$(jq -r .commit.tree.sha <<<"$commit")" >> "$GITHUB_ENV"
+          echo passed > "$RUNNER_TEMP/passed"
+      # scripts/ci-tree-tested.sh looks for this name.
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-${{ env.TREE }}
+          path: ${{ runner.temp }}/passed
+          retention-days: 3
+          overwrite: true
 
   # Linux on arm64, such as Graviton and DGX Spark. It runs after a merge
   # only, so that pull requests do not wait for it.
