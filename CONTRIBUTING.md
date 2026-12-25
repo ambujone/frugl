@@ -45,6 +45,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 FRUGL_REQUIRE_TOOLS=1 cargo test --workspace
 ```
 
+`cargo test` starts no further test binary after one that failed. Add
+`--no-fail-fast` to run them all. In a script or a pipe such as
+`cargo test --workspace | tail` run `set -o pipefail` first, so that a failed
+test gives an exit code other than 0.
+
 CI runs the same tests with [cargo-nextest](https://nexte.st), which runs
 the tests of all binaries in parallel. `cargo nextest run --workspace` does
 that locally too if you have it installed.
