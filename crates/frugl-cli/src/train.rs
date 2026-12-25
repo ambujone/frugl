@@ -1161,9 +1161,11 @@ fn train_with(
             }
         }
     }
-    // The run is saved without its last text.
-    if let Some(Err(e)) = sampled {
-        return Err(e);
+    // A text that fails takes nothing from a run that is saved.
+    match (sampled, file) {
+        (Some(Err(e)), Some(_)) => eprintln!("note: the run ends without its sample: {e}"),
+        (Some(Err(e)), None) => return Err(e),
+        _ => {}
     }
     match failed {
         Some(e) => Err(match file {

@@ -1670,9 +1670,9 @@ PATH="$REAL_PATH"; exec {CC} "$@""#
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A run whose models that write text do not compile keeps what it trained
-/// and says so before the error. One that writes text between its steps
-/// fails before the first.
+/// A run whose models that write text do not compile keeps what it trained:
+/// a saved run ends well with a note and one that saves nothing with the
+/// error. One that writes text between its steps fails before the first.
 #[cfg(unix)]
 #[test]
 fn a_run_that_cannot_write_text_loses_no_training() {
@@ -1694,28 +1694,31 @@ PATH="$REAL_PATH"; exec {CC} "$@""#
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
     );
-    let train = |extra: &[&str]| {
+    let ck = dir.join("tiny.ck");
+    let ck = ck.to_str().unwrap();
+    let train = |extra: &[&str], ends_well: bool| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", tiny, "--steps", "50", "--save"])
-            .arg(dir.join("tiny.ck"))
+            .args(["train", tiny, "--steps", "50"])
             .args(extra)
             .env("PATH", path_with(&dir.join("bin")))
             .env("REAL_PATH", std::env::var("PATH").unwrap())
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .output()
             .unwrap();
-        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(out.status.success(), ends_well, "{out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains("`cc` ended with signal: 2"), "{stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let stdout = train(&["--sample-every-eval"]);
+    let stdout = train(&["--save", ck, "--sample-every-eval"], false);
     assert!(!stdout.contains("step  loss"), "{stdout}");
-    let stdout = train(&[]);
+    let stdout = train(&[], false);
+    assert!(stdout.contains("step  loss"), "{stdout}");
+    let stdout = train(&["--save", ck], true);
     assert!(stdout.contains("saved step 50 to "), "{stdout}");
     let sample = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(["sample", tiny, "--tokens", "5", "--load"])
-        .arg(dir.join("tiny.ck"))
+        .arg(ck)
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .output()
         .unwrap();
