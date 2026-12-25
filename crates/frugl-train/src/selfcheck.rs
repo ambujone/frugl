@@ -1,0 +1,934 @@
+//! Checks what frugl made of a program before its first step.
+//!
+//! [`check_program`] shrinks the program to a small copy with the same
+//! structure ([`frugl_front::shrink`]) and takes that through the compiler as
+//! the program itself went. Each stage is then compared with something that
+//! does not share its code:
+//!
+//! - the gradient of every param with differences of the loss, in f64,
+//! - the sums over batches, the clipping and the update of every param with
+//!   the program's optimizer step run on single numbers, in f64,
+//! - the step with frozen weights stored narrow, and the planned step, with
+//!   the step as it was, bit for bit in the interpreter,
+//! - the compiled kernels with the interpreter, bit for bit.
+//!
+//! What only a large size does, such as a split of a large product into tiles,
+//! and the matrix library that the step calls are not part of the copy.
+
+use crate::encoder::Values;
+use crate::native::run_alone;
+use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
+use frugl_autodiff::{
+    LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
+};
+use frugl_front::Step;
+use frugl_interp::{Env, Float, Rng, Tensor, eval_graph, eval_nodes, persistents, round_values};
+use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, TensorType, dropout};
+use frugl_plan::{Fit, FitError, fit_like};
+use std::fmt;
+
+/// The operations that one pass of the small copy may take: a few
+/// milliseconds in the interpreter.
+const WORK: u64 = 300_000;
+
+/// Optimizer steps that are compared. The second reads the state that the
+/// first wrote.
+const STEPS: u64 = 2;
+
+/// The most batches of one optimizer step: a first, a middle and a last one.
+const BATCHES: u64 = 3;
+
+/// The elements of each param whose update is computed again.
+const ELEMS: usize = 24;
+
+/// The step of the differences of the loss. Its square is far below
+/// [`CLOSE`] and it leaves ten digits of a loss in f64.
+const H: f64 = 1e-4;
+
+/// The relative error that a gradient or an update may have in f64.
+const CLOSE: f64 = 1e-6;
+
+/// What a check covered.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Checked {
+    /// The params whose gradient was compared with differences.
+    pub gradients: usize,
+    /// The params whose loss has a kink or is too rough for that.
+    pub rough: usize,
+    /// Whether the compiled step was compared with the interpreter.
+    pub compiled: bool,
+}
+
+/// Why a step is not used.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Wrong {
+    /// The gradient or the update of this param is wrong, in every backend.
+    Update { param: String, what: String },
+    /// The planned step gives other bits than the step that it was made from.
+    Planned { param: String, what: String },
+    /// The compiled step gives other bits than the interpreter.
+    Compiled { param: String, what: String },
+    /// The check itself could not run.
+    Unchecked(String),
+}
+
+impl Wrong {
+    /// The param or output that differs, as the program declares it.
+    pub fn param(&self) -> Option<&str> {
+        match self {
+            Wrong::Update { param, .. }
+            | Wrong::Planned { param, .. }
+            | Wrong::Compiled { param, .. } => Some(param),
+            Wrong::Unchecked(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Wrong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Wrong::Update { what, .. }
+            | Wrong::Planned { what, .. }
+            | Wrong::Compiled { what, .. } => f.write_str(what),
+            Wrong::Unchecked(e) => f.write_str(e),
+        }
+    }
+}
+
+type Check<T> = Result<T, Wrong>;
+
+fn unchecked(e: impl ToString) -> Wrong {
+    Wrong::Unchecked(e.to_string())
+}
+
+/// Checks the compiler on a small copy of the program `src`, whose step is
+/// planned as `like` with frozen params stored as `weights`. `native` says how
+/// its C compiles, unless it runs in the interpreter.
+pub fn check_program(
+    src: &str,
+    weights: Weights,
+    like: &Fit,
+    native: Option<&COptions>,
+) -> Check<Checked> {
+    let m = frugl_front::shrink(src, WORK).ok_or_else(|| unchecked("no small copy"))?;
+    let (Some(train), Some(opt)) = (&m.train, &m.step) else {
+        return Err(unchecked("the program does not train"));
+    };
+    let options = step_options(train);
+    check_step(&m.graph, opt, &options, weights, native, |g| {
+        fit_like(g, like)
+    })
+}
+
+/// Checks the training step of the forward graph `fwd` with the optimizer
+/// `opt`, planned by `plan`, on random params and batches. `weights` and
+/// `native` are as for [`check_program`].
+pub fn check_step(
+    fwd: &Graph,
+    opt: &Step,
+    options: &StepOptions,
+    weights: Weights,
+    native: Option<&COptions>,
+    plan: impl Fn(&Graph) -> Result<Fit, FitError>,
+) -> Check<Checked> {
+    let options = StepOptions {
+        accumulate: options.accumulate.min(BATCHES),
+        ..options.clone()
+    };
+    let step = build_step(fwd, "loss", opt, &options, weights).map_err(unchecked)?;
+    let c = Small {
+        fwd,
+        opt,
+        options: &options,
+        feeds: feeds(fwd, opt, STEPS, options.accumulate),
+        roots: roots(&step),
+    };
+    let (exact, bits) = std::thread::scope(|s| {
+        let exact = s.spawn(|| {
+            let mut done = c.gradients()?;
+            c.updates(&mut done)?;
+            Ok(done)
+        });
+        let bits = c.bits(&step, native, plan);
+        let exact = exact.join();
+        (exact.unwrap_or_else(|e| std::panic::resume_unwind(e)), bits)
+    });
+    let mut done: Checked = exact?;
+    done.compiled = bits?;
+    Ok(done)
+}
+
+/// The values of the inputs and scalars of one batch, by name.
+struct Feed {
+    inputs: Vec<(String, Tensor<f64>)>,
+    scalars: Vec<(String, f64)>,
+}
+
+/// The small copy and what it runs on.
+struct Small<'a> {
+    fwd: &'a Graph,
+    opt: &'a Step,
+    options: &'a StepOptions,
+    /// The batches of all steps, in order.
+    feeds: Vec<Feed>,
+    /// The values that each root param starts from.
+    roots: Vec<Option<Tensor<f64>>>,
+}
+
+/// Values near those that each param of `g` starts from, but for no value at
+/// 0 or 1, where a gradient may have a kink and a wrong factor may not show.
+fn roots(g: &Graph) -> Vec<Option<Tensor<f64>>> {
+    let mut rng = Rng::new(1);
+    let value = |p: &frugl_ir::ParamInfo| match &p.source {
+        ParamSource::Init(init) => {
+            let float = p.ty.dtype.is_float() || p.ty.dtype.is_quantized();
+            let wide = TensorType::new(DType::F32, p.ty.shape.clone());
+            let mut t: Tensor<f64> = rng.tensor(&wide, init);
+            if float {
+                t.data.iter_mut().for_each(|x| *x += 0.1 * rng.normal());
+            }
+            // As the step stores them, in f64 as in f32.
+            let f32s = t.data.iter().map(|&x| x as f32 as f64).collect();
+            Some(Tensor::new(t.shape, round_values(p.ty.dtype, f32s)))
+        }
+        ParamSource::Slice { .. } => None,
+    };
+    g.params.iter().map(value).collect()
+}
+
+/// Random batches that `g` can read.
+fn feeds(g: &Graph, opt: &Step, steps: u64, batches: u64) -> Vec<Feed> {
+    let mut rng = Rng::new(2);
+    let mut below = move |n: usize| (rng.normal().abs() * 1e6) as usize % n;
+    let mut noise = Rng::new(3);
+    let bounds: Vec<usize> = (0..g.inputs.len() as u32).map(|i| bound(g, i)).collect();
+    let t = &opt.graph.scalars.first().map(|s| s.name.clone());
+    let mut all = Vec::new();
+    for k in 1..=steps {
+        for j in 1..=batches {
+            let inputs = (g.inputs.iter().zip(&bounds)).map(|(i, &bound)| {
+                let one = |_| match i.ty.dtype {
+                    DType::I32 => below(bound) as f64,
+                    DType::Bool => below(2) as f64,
+                    _ if i.name == MASK => (below(4) > 0) as u8 as f64,
+                    _ if i.name == ADV => 1.0 + 0.5 * noise.normal(),
+                    _ => noise.normal() as f32 as f64,
+                };
+                let data = (0..i.ty.elems()).map(one).collect();
+                (i.name.clone(), Tensor::new(i.ty.shape.clone(), data))
+            });
+            let inputs = inputs.collect();
+            let mut scalars = opt.values.clone();
+            scalars.extend(t.iter().map(|t| (t.clone(), k as f64)));
+            scalars.push((MICRO.into(), j as f64));
+            scalars.push((dropout::SEED.into(), (7 * j) as f64));
+            all.push(Feed { inputs, scalars });
+        }
+    }
+    all
+}
+
+/// One more than the largest number that every use of the integer input
+/// `input` as an index allows.
+fn bound(g: &Graph, input: u32) -> usize {
+    let mut from = vec![false; g.nodes.len()];
+    let mut bound = 1 << 16;
+    for (i, n) in g.nodes.iter().enumerate() {
+        let reads = n.args.iter().any(|a| from[a.index()]);
+        from[i] = n.op == Op::Input(input) || reads && n.ty.dtype == DType::I32;
+        let at = |k: usize| n.args.get(k).is_some_and(|a| from[a.index()]);
+        match n.op {
+            Op::Gather { axis } if at(1) => bound = bound.min(g.ty(n.args[0]).shape[axis]),
+            Op::ScatterAdd { axis, .. } if at(1) => bound = bound.min(n.ty.shape[axis]),
+            Op::SoftmaxXent { classes } if at(1) => bound = bound.min(classes),
+            _ => {}
+        }
+    }
+    bound.max(1)
+}
+
+/// `g` with bf16 and f16 values kept in f32, so that nothing rounds in f64.
+fn widened(g: &Graph) -> Graph {
+    let mut g = g.clone();
+    let widen = |t: &mut TensorType| {
+        if t.dtype != DType::F32 && (t.dtype.is_float() || t.dtype.is_quantized()) {
+            t.dtype = DType::F32;
+        }
+    };
+    g.params.iter_mut().for_each(|p| widen(&mut p.ty));
+    g.nodes.iter_mut().for_each(|n| widen(&mut n.ty));
+    g
+}
+
+/// The name of the param that `name`, such as `m.wte.0`, belongs to.
+fn declared(fwd: &Graph, name: &str) -> String {
+    let parts: Vec<&str> = name.split('.').collect();
+    let is = |p: &&&str| fwd.params.iter().any(|q| q.name == ***p);
+    parts.iter().rfind(is).map_or(name, |p| p).to_string()
+}
+
+impl Small<'_> {
+    fn env<F: Float>(&self, g: &Graph) -> Env<F> {
+        let mut env = Env::<F>::new(g, 0);
+        for (p, t) in env.params.iter_mut().zip(&self.roots) {
+            if let (Some(p), Some(t)) = (p, t) {
+                p.data = t.data.iter().map(|&v| F::from_f64(v)).collect();
+            }
+        }
+        env
+    }
+
+    /// The step with the options `o` that takes each gradient off its param,
+    /// so that a run of it gives the gradients that an optimizer reads.
+    fn probe(&self, accumulate: u64) -> Check<Graph> {
+        const TAKE: &str = "param p: f32[] = zeros\ninput g: f32[]\n%p = param(p) : f32[]\n\
+            %g = input(g) : f32[]\n%q = sub(%p, %g) : f32[]\nupdate p = %q\n";
+        let take = frugl_ir::text::parse(TAKE).expect("the probe parses");
+        let o = StepOptions {
+            clip_grad_norm: None,
+            accumulate,
+            ..self.options.clone()
+        };
+        let step = build_template_step_with(self.fwd, "loss", StepTemplate::Each(&take), &[], &o);
+        Ok(widened(&step.map_err(unchecked)?.graph))
+    }
+
+    /// The gradients that `probe` gives at the params of `env` on `feeds`,
+    /// for each root param, and the loss of all batches.
+    fn probed(
+        &self,
+        probe: &Graph,
+        env: &Env<f64>,
+        feeds: &[Feed],
+    ) -> Check<(Vec<Tensor<f64>>, f64)> {
+        let mut at = Env::<f64>::new(probe, 0);
+        at.params.clone_from(&env.params);
+        let mut losses = Vec::new();
+        for f in feeds {
+            let out = run(probe, &mut at, f)?;
+            losses.push(out[loss(probe)?].data[0]);
+        }
+        let taken = |(old, new): (&Option<Tensor<f64>>, &Option<Tensor<f64>>)| {
+            let (Some(old), Some(new)) = (old, new) else {
+                return Tensor::new([0], Vec::new());
+            };
+            let d = old.data.iter().zip(&new.data).map(|(a, b)| a - b);
+            Tensor::new(old.shape.clone(), d.collect())
+        };
+        let grads = env.params.iter().zip(&at.params).map(taken).collect();
+        let loss = match probe.states.iter().any(|s| s.name == LOSS_SUM) {
+            true => losses[losses.len() - 1],
+            false => losses.iter().sum::<f64>() / losses.len() as f64,
+        };
+        Ok((grads, loss))
+    }
+
+    /// Compares the gradient of each param with differences of the loss.
+    fn gradients(&self) -> Check<Checked> {
+        let probe = self.probe(1)?;
+        let fwd = widened(self.fwd);
+        let env = self.env::<f64>(&fwd);
+        let feed = &self.feeds[..1];
+        let (grads, value) = self.probed(&probe, &env, feed)?;
+        let loss_at = |env: &mut Env<f64>| -> Check<f64> {
+            bind(&fwd, env, &feed[0])?;
+            let node = fwd.output("loss").ok_or_else(|| unchecked("no loss"))?;
+            Ok(eval_nodes(&fwd, env).map_err(unchecked)?[node.index()].data[0])
+        };
+        let alone = loss_at(&mut env.clone())?;
+        if !alone.is_finite() {
+            return Ok(Checked::default());
+        }
+        if (alone - value).abs() > CLOSE * alone.abs() {
+            return Err(Wrong::Update {
+                param: "loss".into(),
+                what: format!("the step gives the loss {value} where the model gives {alone}"),
+            });
+        }
+        let trained: Vec<usize> = (0..fwd.params.len())
+            .filter(|&p| env.params[p].is_some() && fwd.params[p].ty.dtype.is_float())
+            .filter(|&p| !self.options.frozen.contains(&fwd.params[p].name))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || -> Check<Checked> {
+            let mut done = Checked::default();
+            let mut env = env.clone();
+            while let Some(&p) =
+                trained.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let slope = Slope {
+                    name: &fwd.params[p].name,
+                    seed: p as u64,
+                    base: alone,
+                };
+                match slope.check(&[(p, &grads[p])], &mut env, &loss_at)? {
+                    true => done.gradients += 1,
+                    false => done.rough += 1,
+                }
+            }
+            Ok(done)
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let parts: Vec<Check<Checked>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+            (jobs.into_iter())
+                .map(|j| j.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        let mut done = Checked::default();
+        for part in parts {
+            let part = part?;
+            done.gradients += part.gradients;
+            done.rough += part.rough;
+        }
+        Ok(done)
+    }
+
+    /// Compares the sums over batches, the clipping and each update with the
+    /// same computed here.
+    fn updates(&self, done: &mut Checked) -> Check<()> {
+        let n = self.options.accumulate as usize;
+        let probe = self.probe(n as u64)?;
+        let start = self.env::<f64>(&widened(self.fwd));
+        if n > 1 {
+            // The same batch again and again is that batch alone.
+            let one = self.probe(1)?;
+            let same: Vec<Feed> = (1..=n)
+                .map(|j| Feed {
+                    inputs: self.feeds[0].inputs.clone(),
+                    scalars: (self.feeds[0].scalars.iter())
+                        .map(|(k, v)| (k.clone(), if k == MICRO { j as f64 } else { *v }))
+                        .collect(),
+                })
+                .collect();
+            let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
+            let (b, loss_b) = self.probed(&probe, &start, &same)?;
+            for (p, (a, b)) in a.iter().zip(&b).enumerate() {
+                let name = &self.fwd.params[p].name;
+                close(
+                    name,
+                    "the gradient over the batches",
+                    &b.data,
+                    &a.data,
+                    norm(a),
+                )?;
+            }
+            close(
+                "loss",
+                "the loss over the batches",
+                &[loss_b],
+                &[loss_a],
+                loss_a.abs(),
+            )?;
+            // Different ones have the gradient of their loss together.
+            let (grads, base) = self.probed(&probe, &start, &self.feeds[..n])?;
+            let loss_at =
+                |env: &mut Env<f64>| self.probed(&probe, env, &self.feeds[..n]).map(|x| x.1);
+            let all: Vec<(usize, &Tensor<f64>)> = (grads.iter().enumerate())
+                .filter(|(_, g)| !g.data.is_empty())
+                .filter(|&(p, _)| self.fwd.params[p].ty.dtype.is_float())
+                .filter(|&(p, _)| !self.options.frozen.contains(&self.fwd.params[p].name))
+                .collect();
+            let slope = Slope {
+                name: "loss",
+                seed: 99,
+                base,
+            };
+            if !slope.check(&all, &mut start.clone(), &loss_at)? {
+                done.rough += 1;
+            }
+        }
+
+        // The limit of the program may never clip the first gradients.
+        let (first, _) = self.probed(&probe, &start, &self.feeds[..n])?;
+        let norm_of = |grads: &[Tensor<f64>]| {
+            let sum: f64 = grads.iter().map(|g| norm(g).powi(2)).sum();
+            sum.sqrt()
+        };
+        let clip = (self.options.clip_grad_norm).map(|c| c.min(0.5 * norm_of(&first)));
+        let o = StepOptions {
+            clip_grad_norm: clip,
+            ..self.options.clone()
+        };
+        let (template, groups) = templates(self.opt);
+        let step = build_template_step_with(self.fwd, "loss", template, &groups, &o);
+        let step = widened(&step.map_err(unchecked)?.graph);
+        let mut env = self.env::<f64>(&step);
+        for feeds in self.feeds.chunks(n) {
+            let (mut grads, _) = self.probed(&probe, &env, feeds)?;
+            if let Some(c) = clip {
+                let scale = (c / (norm_of(&grads) + 1e-6)).min(1.0);
+                (grads.iter_mut().flat_map(|g| &mut g.data)).for_each(|g| *g *= scale);
+            }
+            let old = env.clone();
+            for f in feeds {
+                run(&step, &mut env, f)?;
+            }
+            let mut at = Env::<f64>::new(&step, 0);
+            at.params = grads.into_iter().map(Some).collect();
+            for (i, p) in step.params.iter().enumerate() {
+                self.update(&step, i as u32, &p.name, [&old, &at, &env], &feeds[0])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes the update of param `i` of `step` again, one number at a time
+    /// if its optimizer does so, from the params and states `old` and the
+    /// gradients in `grads`, and compares it with `new`.
+    fn update(
+        &self,
+        step: &Graph,
+        i: u32,
+        name: &str,
+        [old, grads, new]: [&Env<f64>; 3],
+        feed: &Feed,
+    ) -> Check<()> {
+        let mut root = i;
+        while let ParamSource::Slice { parent, .. } = &step.params[root as usize].source {
+            root = *parent;
+        }
+        let root = &step.params[root as usize].name;
+        let split = (step.params.iter())
+            .any(|p| matches!(p.source, ParamSource::Slice { parent, .. } if parent == i));
+        if split || !step.params[i as usize].ty.dtype.is_float() {
+            return Ok(());
+        }
+        let get = |env: &Env<f64>, leaf| env.get(step, leaf).map_err(unchecked);
+        let leaf = Leaf::Param(i);
+        let (p, q) = (get(old, leaf)?, get(new, leaf)?);
+        if self.options.frozen.contains(root) {
+            return close(name, "the frozen value", &q.data, &p.data, 0.0);
+        }
+        let g = get(grads, leaf)?;
+        // A param that the loss does not reach keeps its value.
+        if !step
+            .updates
+            .iter()
+            .any(|u| u.target == Persistent::Param(i))
+        {
+            close(
+                name,
+                "the gradient without an update",
+                &g.data,
+                &vec![0.0; g.data.len()],
+                0.0,
+            )?;
+            return close(name, "a param without an update", &q.data, &p.data, 0.0);
+        }
+        let group = self.opt.groups.iter().find(|x| x.params.contains(root));
+        let (each, at) = match group {
+            Some(x) => (&x.graph, &x.at),
+            None => (&self.opt.graph, &self.opt.at),
+        };
+        let ty = &step.params[i as usize].ty;
+        let whole = at.iter().find(|t| t.params[0].ty == *ty);
+        if !at.is_empty() && whole.is_none() {
+            return Err(unchecked(format!("no step for `{name}`")));
+        }
+        let template = whole.unwrap_or(each);
+        let mut states = Vec::new();
+        for s in &template.states {
+            let full = format!("{}.{name}", s.name);
+            let leaf = step.lookup(&full).ok_or_else(|| Wrong::Update {
+                param: name.into(),
+                what: format!("the step keeps no state `{}` for `{name}`", s.name),
+            })?;
+            states.push((full, get(old, leaf)?, get(new, leaf)?));
+        }
+        let n = p.data.len();
+        // Every element in one go, or some elements one at a time.
+        let parts: Vec<std::ops::Range<usize>> = match whole {
+            Some(_) => std::iter::once(0..n).collect(),
+            None => (0..n)
+                .step_by(n.div_ceil(ELEMS))
+                .chain([n - 1])
+                .map(|k| k..k + 1)
+                .collect(),
+        };
+        for r in parts {
+            let shape = &template.params[0].ty.shape;
+            let part = |t: &Tensor<f64>| Tensor::new(shape.clone(), t.data[r.clone()].to_vec());
+            let mut env = Env::<f64>::new(template, 0);
+            env.params[0] = Some(part(&p));
+            env.inputs[0] = Some(part(&g));
+            for (k, s) in states.iter().enumerate() {
+                env.states[k] = part(&s.1);
+            }
+            for (k, s) in template.scalars.iter().enumerate() {
+                let v = feed.scalars.iter().find(|x| x.0 == s.name);
+                env.scalars[k] = v.map(|x| x.1);
+            }
+            eval_graph(template, &mut env).map_err(unchecked)?;
+            let all = |t: &Tensor<f64>| t.data[r.clone()].to_vec();
+            let made = env.params[0].as_ref().expect("a param");
+            // The gradient is a difference of params, so it is off by 1e-16.
+            let size = norm(made).max(norm(&part(&p))) + 1e-6;
+            close(name, "its update", &all(&q), &made.data, size)?;
+            for (k, s) in states.iter().enumerate() {
+                let made = &env.states[k];
+                close(
+                    &s.0,
+                    "its new state",
+                    &all(&s.2),
+                    &made.data,
+                    norm(made) + 1e-9,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compares the planned step and the compiled one with `step`. Gives
+    /// whether it compiled one.
+    fn bits(
+        &self,
+        step: &Graph,
+        native: Option<&COptions>,
+        plan: impl Fn(&Graph) -> Result<Fit, FitError>,
+    ) -> Check<bool> {
+        let fit = plan(step).map_err(unchecked)?;
+        let run_c = || {
+            // The kernels of a Metal plan give the same bits as C. Those of a
+            // CUDA plan add in the order that is best for cuBLAS.
+            let Some(opts) = native.filter(|_| !fit.target.cuda()) else {
+                return Ok(None);
+            };
+            let start = persistent_values(&fit.graph, &self.env::<f32>(&fit.graph));
+            let feeds: Vec<_> = self
+                .feeds
+                .iter()
+                .map(|f| native_feed(&fit.graph, f))
+                .collect();
+            let layout = &fit.plan.layout;
+            run_alone(opts, &fit.program, layout, &start, &feeds)
+                .map(Some)
+                .map_err(unchecked)
+        };
+        std::thread::scope(|s| {
+            let job = s.spawn(run_c);
+            self.stored(step)?;
+            self.planned(step, &fit)?;
+            let (g, mut env) = (&fit.graph, self.env::<f32>(&fit.graph));
+            let mut expect = Vec::new();
+            for f in &self.feeds {
+                let outs = run(g, &mut env, f)?;
+                let outs = (outs.into_iter().zip(&g.outputs))
+                    .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
+                    .map(|(t, _)| t.data);
+                expect.push(outs.chain(persistent_values(g, &env)).collect::<Vec<_>>());
+            }
+            let got = job
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+            let Some(got) = got else { return Ok(false) };
+            let names = names(g);
+            for (got, expect) in got.iter().zip(&expect) {
+                for ((name, got), expect) in names.iter().zip(got).zip(expect) {
+                    let same = same("the compiled step", name, got, expect);
+                    same.map_err(|what| self.wrong(name, what, true))?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// The error `what` about the param or output `name`.
+    fn wrong(&self, name: &str, what: String, compiled: bool) -> Wrong {
+        let param = declared(self.fwd, name);
+        match compiled {
+            true => Wrong::Compiled { param, what },
+            false => Wrong::Planned { param, what },
+        }
+    }
+
+    /// Fails unless the planned step gives the bits of `expect`.
+    fn same(&self, name: &str, got: &[f32], expect: &[f32]) -> Check<()> {
+        same("the planned step", name, got, expect).map_err(|e| self.wrong(name, e, false))
+    }
+
+    /// Compares `step`, which may store frozen params narrow, with the step
+    /// that keeps their values in f32.
+    fn stored(&self, step: &Graph) -> Check<()> {
+        if step.params.iter().all(|p| p.ty.dtype == DType::F32) {
+            return Ok(());
+        }
+        let (template, groups) = templates(self.opt);
+        let plain = build_template_step_with(self.fwd, "loss", template, &groups, self.options)
+            .map_err(unchecked)?
+            .graph;
+        self.alike(step, &plain)
+    }
+
+    /// Compares the runs of `got` and `expect`, which have the same params,
+    /// states and outputs.
+    fn alike(&self, got: &Graph, expect: &Graph) -> Check<()> {
+        let (mut a, mut b) = (self.env::<f32>(got), self.env::<f32>(expect));
+        let names = names(expect);
+        for f in &self.feeds {
+            let (x, y) = (run(got, &mut a, f)?, run(expect, &mut b, f)?);
+            let of = |g: &Graph, env: &Env<f32>, outs: Vec<Tensor<f32>>| -> Vec<Vec<f32>> {
+                (outs.into_iter().zip(&g.outputs))
+                    .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
+                    .map(|(t, _)| t.data)
+                    .chain(persistent_values(g, env))
+                    .collect()
+            };
+            let (x, y) = (of(got, &a, x), of(expect, &b, y));
+            for ((name, x), y) in names.iter().zip(&x).zip(&y) {
+                self.same(name, x, y)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compares the planned step with `step`. Without the rounding of values
+    /// that the plan stores in fewer bits, both compute the same bits.
+    fn planned(&self, step: &Graph, fit: &Fit) -> Check<()> {
+        let (wide, whole);
+        let (got, expect) = match fit.lowered {
+            Some(_) => {
+                (wide, whole) = (widened(&fit.graph), widened(step));
+                (&wide, &whole)
+            }
+            None => (&fit.graph, step),
+        };
+        let Some(q) = &fit.quantized else {
+            return self.alike(got, expect);
+        };
+        // Each step starts from the values that the codes of the last hold.
+        let mut env = self.env::<f32>(got);
+        for f in &self.feeds {
+            let mut plain = self.env::<f32>(expect);
+            plain.params.clone_from(&env.params);
+            for (k, s) in expect.states.iter().enumerate() {
+                let codes = &env.states[k].data;
+                plain.states[k] = match q.states.iter().find(|x| x.codes as usize == k) {
+                    Some(x) => {
+                        let codes: Vec<i8> = codes.iter().map(|&c| c as i8).collect();
+                        let scales = &env.states[x.scales as usize].data;
+                        Tensor::new(s.ty.shape.clone(), x.dequantize(&codes, scales))
+                    }
+                    None => env.states[k].clone(),
+                };
+            }
+            run(got, &mut env, f)?;
+            run(expect, &mut plain, f)?;
+            for (p, (a, b)) in (env.params.iter().zip(&plain.params)).enumerate() {
+                if let (Some(a), Some(b)) = (a, b) {
+                    self.same(&expect.params[p].name, &a.data, &b.data)?;
+                }
+            }
+            for (k, s) in expect.states.iter().enumerate() {
+                let (got, made) = (&env.states[k].data, &plain.states[k].data);
+                let Some(x) = q.states.iter().find(|x| x.codes as usize == k) else {
+                    self.same(&s.name, got, made)?;
+                    continue;
+                };
+                let (codes, scales) = x.quantize(made);
+                let codes: Vec<f32> = codes.iter().map(|&c| c as f32).collect();
+                self.same(&s.name, got, &codes)?;
+                self.same(&s.name, &env.states[x.scales as usize].data, &scales)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A param, or all of them, whose gradient is compared with differences.
+struct Slope<'a> {
+    name: &'a str,
+    seed: u64,
+    /// The loss at the params themselves.
+    base: f64,
+}
+
+impl Slope<'_> {
+    /// Compares the slope of `loss_at` along a random direction of the params
+    /// `grads`, given with their gradients, with that of the gradients. Gives
+    /// `false` if the loss is too rough there to say anything.
+    ///
+    /// The difference over `2 h` is off by `h^2` times a third derivative and
+    /// that over `4 h` by 4 times as much, so their distance bounds the error.
+    /// A kink shows in the second difference, which halves with `h` for a
+    /// smooth loss and does not at a kink.
+    fn check(
+        &self,
+        grads: &[(usize, &Tensor<f64>)],
+        env: &mut Env<f64>,
+        loss_at: &impl Fn(&mut Env<f64>) -> Check<f64>,
+    ) -> Check<bool> {
+        let mut rng = Rng::new(self.seed + 11);
+        let size = grads.iter().map(|g| norm(g.1).powi(2)).sum::<f64>().sqrt();
+        let mut wrong = None;
+        for h in [H, H / 4.0, H / 16.0, H / 64.0] {
+            let along: Vec<Vec<f64>> = (grads.iter())
+                .map(|(_, g)| g.data.iter().map(|_| rng.normal().signum()).collect())
+                .collect();
+            let old: Vec<Tensor<f64>> = (grads.iter())
+                .map(|&(p, _)| env.params[p].clone().expect("a root param"))
+                .collect();
+            let mut at = |x: f64| {
+                for ((&(p, _), old), along) in grads.iter().zip(&old).zip(&along) {
+                    let new = old.data.iter().zip(along).map(|(v, d)| v + x * d);
+                    let to = env.params[p].as_mut().expect("a root param");
+                    to.data.clear();
+                    to.data.extend(new);
+                }
+                loss_at(env)
+            };
+            let [lo2, lo, hi, hi2] = [at(-2.0 * h)?, at(-h)?, at(h)?, at(2.0 * h)?];
+            for (&(p, _), old) in grads.iter().zip(old) {
+                env.params[p] = Some(old);
+            }
+            let (near, far) = ((hi - lo) / (2.0 * h), (hi2 - lo2) / (4.0 * h));
+            let slope = (4.0 * near - far) / 3.0;
+            let bend = (hi - 2.0 * self.base + lo) / h;
+            let bend2 = (hi2 - 2.0 * self.base + lo2) / (2.0 * h);
+            let exact: f64 = (grads.iter().zip(&along))
+                .flat_map(|((_, g), d)| g.data.iter().zip(d))
+                .map(|(g, d)| g * d)
+                .sum();
+            let scale = size.max(slope.abs());
+            let noise = 1e-14 * (1.0 + self.base.abs()) / h;
+            let bound = CLOSE * scale
+                + 3.0 * (near - far).abs()
+                + 3.0 * (2.0 * bend - bend2).abs()
+                + 20.0 * noise;
+            // A value such as the square root of 0 has a slope that is not a
+            // number, which training shows by itself.
+            if !(slope + exact).is_finite() || bound > 1e-2 * scale + 1e-7 {
+                continue;
+            }
+            if (slope - exact).abs() <= bound {
+                return Ok(true);
+            }
+            // A second direction has to say so too.
+            if wrong.replace((exact, slope)).is_some() {
+                break;
+            }
+        }
+        match wrong {
+            Some((exact, slope)) => Err(Wrong::Update {
+                param: self.name.into(),
+                what: format!(
+                    "the gradient of `{}` has the slope {exact:.6e} along a line where the loss \
+                     has the slope {slope:.6e}",
+                    self.name
+                ),
+            }),
+            None => Ok(false),
+        }
+    }
+}
+
+fn norm(t: &Tensor<f64>) -> f64 {
+    t.data.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+/// Fails unless each of `got` is within [`CLOSE`] of `size` of `expect`, if
+/// that is a number.
+fn close(name: &str, what: &str, got: &[f64], expect: &[f64], size: f64) -> Check<()> {
+    let off = |(a, b): (&f64, &f64)| {
+        let same = a == b || a.is_nan() && b.is_nan();
+        let near = (a - b).abs() <= CLOSE * size;
+        size.is_finite() && !same && !near
+    };
+    match got.iter().zip(expect).position(off) {
+        None if got.len() == expect.len() => Ok(()),
+        i => {
+            let i = i.unwrap_or(0);
+            Err(Wrong::Update {
+                param: name.into(),
+                what: format!(
+                    "{what} is {:?} for `{name}` and should be {:?}",
+                    got.get(i),
+                    expect.get(i)
+                ),
+            })
+        }
+    }
+}
+
+/// Fails unless `got`, what `who` gives for `name`, has the bits of `expect`.
+fn same(who: &str, name: &str, got: &[f32], expect: &[f32]) -> Result<(), String> {
+    let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
+    let differs = (0..got.len().max(expect.len()))
+        .find(|&i| !matches!((got.get(i), expect.get(i)), (Some(&a), Some(&b)) if same(a, b)));
+    let Some(i) = differs else { return Ok(()) };
+    let show = |v: &[f32]| v.get(i).map_or("nothing".into(), |v| format!("{v:?}"));
+    Err(format!(
+        "{who} gives {} for `{name}` where the interpreter gives {}",
+        show(got),
+        show(expect)
+    ))
+}
+
+/// The names of the f32 outputs and of the persistent tensors of `g`.
+fn names(g: &Graph) -> Vec<String> {
+    (g.outputs
+        .iter()
+        .filter(|o| g.ty(o.node).dtype == DType::F32))
+    .map(|o| o.name.clone())
+    .chain(persistents(g).map(|(p, ..)| match p {
+        Persistent::Param(i) => g.params[i as usize].name.clone(),
+        Persistent::State(i) => g.states[i as usize].name.clone(),
+    }))
+    .collect()
+}
+
+/// The values of the persistent tensors of `g` in `env`, in order.
+fn persistent_values(g: &Graph, env: &Env<f32>) -> Vec<Vec<f32>> {
+    persistents(g)
+        .map(|(p, ..)| match p {
+            Persistent::Param(i) => env.params[i as usize]
+                .as_ref()
+                .expect("a root")
+                .data
+                .clone(),
+            Persistent::State(i) => env.states[i as usize].data.clone(),
+        })
+        .collect()
+}
+
+/// The position of the output `loss`.
+fn loss(g: &Graph) -> Check<usize> {
+    let at = g.outputs.iter().position(|o| o.name == "loss");
+    at.ok_or_else(|| unchecked("the step has no loss"))
+}
+
+fn scalar(name: &str, f: &Feed) -> Check<f64> {
+    let v = f.scalars.iter().find(|x| x.0 == name).map(|x| x.1);
+    v.ok_or_else(|| unchecked(format!("no value for the scalar `{name}`")))
+}
+
+fn bind<F: Float>(g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
+    for (i, (_, t)) in f.inputs.iter().enumerate() {
+        let data = t.data.iter().map(|&v| F::from_f64(v)).collect();
+        env.inputs[i] = Some(Tensor::new(t.shape.clone(), data));
+    }
+    for (i, s) in g.scalars.iter().enumerate() {
+        env.scalars[i] = Some(F::from_f64(scalar(&s.name, f)?));
+    }
+    Ok(())
+}
+
+/// Runs `g` once on `f` and gives its outputs.
+fn run<F: Float>(g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<Vec<Tensor<F>>> {
+    bind(g, env, f)?;
+    eval_graph(g, env).map_err(unchecked)
+}
+
+/// What the compiled step of `g` reads for `f`.
+fn native_feed(g: &Graph, f: &Feed) -> (Vec<Values>, Vec<f32>) {
+    let one = |(t, i): (&(String, Tensor<f64>), &frugl_ir::InputInfo)| match i.ty.dtype {
+        DType::I32 => Values::I32(t.1.data.iter().map(|&v| v as i32).collect()),
+        _ => Values::F32(t.1.data.iter().map(|&v| v as f32).collect()),
+    };
+    let inputs = f.inputs.iter().zip(&g.inputs).map(one).collect();
+    let scalars = g
+        .scalars
+        .iter()
+        .map(|s| scalar(&s.name, f).unwrap_or(0.0) as f32);
+    (inputs, scalars.collect())
+}

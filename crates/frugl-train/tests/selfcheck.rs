@@ -1,0 +1,263 @@
+//! The check that `frugl train` runs before the first step: no alarm on the
+//! example programs and on random ones, and an error for a wrong plan or a
+//! wrong compiled step.
+//!
+//! For a longer search run
+//!
+//! ```sh
+//! FRUGL_FUZZ_COUNT=5000 cargo test --release -p frugl-train \
+//!     --test selfcheck -- --ignored --nocapture
+//! ```
+//!
+//! `FRUGL_FUZZ_SEED` sets the first seed.
+
+#![cfg(not(windows))]
+
+#[allow(dead_code)]
+#[path = "../../frugl-codegen-c/tests/support/mod.rs"]
+mod support;
+
+#[allow(dead_code)]
+#[path = "../../frugl-codegen-c/tests/differential/program.rs"]
+mod program;
+
+use frugl_autodiff::StepOptions;
+use frugl_front::Step;
+use frugl_ir::{DType, Graph, Op};
+use frugl_plan::{Allow, Fit, FitError, fit};
+use frugl_train::{COptions, Checked, Weights, Wrong, build_step, check_program, check_step};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use support::{Rng, have_cc};
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+
+fn programs(dir: &Path, found: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            programs(&p, found);
+        } else if p.extension().is_some_and(|e| e == "frugl") {
+            found.push(p);
+        }
+    }
+}
+
+/// Runs `job` for each number below `n` on a few threads.
+fn each(n: usize, job: impl Fn(usize) + Sync) {
+    let next = AtomicU64::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Relaxed) as usize;
+                    if i >= n {
+                        break;
+                    }
+                    job(i);
+                }
+            });
+        }
+    });
+}
+
+/// Every example passes, planned as it is and in the least memory.
+#[test]
+fn examples_pass() {
+    let mut files = Vec::new();
+    programs(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        &mut files,
+    );
+    assert!(files.len() > 20);
+    let c = have_cc().then(COptions::default);
+    each(files.len(), |i| {
+        let name = files[i].display();
+        let src = std::fs::read_to_string(&files[i]).unwrap();
+        let m = frugl_front::compile(&src).unwrap();
+        let (Some(train), Some(opt)) = (&m.train, &m.step) else {
+            return;
+        };
+        let options = frugl_train::step_options(train);
+        let step = build_step(&m.graph, "loss", opt, &options, Weights::Bf16).unwrap();
+        let allow = Allow {
+            activations: Some(DType::BF16),
+            optimizer: Some(DType::I8),
+        };
+        let least = match fit(&step, Some(1), allow) {
+            Err(FitError::TooBig { best, .. }) => *best,
+            other => panic!("{name}: {other:?}"),
+        };
+        for like in [fit(&step, None, Allow::default()).unwrap(), least] {
+            let done = check_program(&src, Weights::Bf16, &like, c.as_ref());
+            let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(done.gradients > 0 && done.rough == 0, "{name}: {done:?}");
+            assert_eq!(done.compiled, c.is_some());
+        }
+    });
+}
+
+/// The optimizers that a random program trains with.
+fn optimizers() -> [Step; 2] {
+    const SGD: &str = "optimizer AdamW(lr: f32, wd: f32 = 0.0) {
+  step(p, g, t) {
+    p = p - lr * (g + wd * p);
+  }
+}";
+    let at = TINY.find("optimizer AdamW").unwrap();
+    let end = at + TINY[at..].find("\n}").unwrap() + 2;
+    let sgd = format!("{}{SGD}{}", &TINY[..at], &TINY[end..]);
+    [TINY, &sgd].map(|src| {
+        let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+        m.step.unwrap()
+    })
+}
+
+/// Checks the random program of `seed`, or gives `None` if it has no loss.
+fn check(
+    seed: u64,
+    optimizers: &[Step; 2],
+    c: Option<&COptions>,
+) -> Option<Result<Checked, Wrong>> {
+    let p = program::generate(seed);
+    if !p.trains {
+        return None;
+    }
+    let mut rng = Rng::seeded(seed ^ 0x5E1F);
+    // Only a param that no update writes may be stored in fewer bits.
+    let mut frozen: Vec<String> = (p.graph.params.iter())
+        .filter(|q| q.ty.dtype != DType::F32)
+        .map(|q| q.name.clone())
+        .collect();
+    let mut fwd = p.graph;
+    fwd.params.iter_mut().for_each(|p| p.ty.dtype = DType::F32);
+    for n in &mut fwd.nodes {
+        if matches!(n.op, Op::Param(_)) {
+            n.ty.dtype = DType::F32;
+        }
+    }
+    // The generator has its own name for the seed of dropout.
+    for s in fwd.scalars.iter_mut().filter(|s| s.name == "run") {
+        s.name = frugl_ir::dropout::SEED.into();
+    }
+    if rng.one_in(3) {
+        frozen.push(fwd.params[0].name.clone());
+    }
+    let o = StepOptions {
+        frozen,
+        clip_grad_norm: rng.one_in(2).then_some(0.5),
+        accumulate: 1 + rng.pick(4) as u64,
+    };
+    let opt = &optimizers[rng.pick(2)];
+    let weights = rng.of(&[Weights::F32, Weights::Bf16]);
+    let allow = Allow {
+        activations: rng.of(&[None, Some(DType::BF16)]),
+        optimizer: rng.of(&[None, Some(DType::I8)]),
+    };
+    let percent = rng.of(&[None, Some(30), Some(60)]);
+    let plan = |g: &Graph| -> Result<Fit, FitError> {
+        let whole = fit(g, None, allow)?;
+        match percent.map(|n| fit(g, Some(whole.total_bytes() * n / 100), allow)) {
+            None => Ok(whole),
+            Some(Err(FitError::TooBig { best, .. })) => Ok(*best),
+            Some(f) => f,
+        }
+    };
+    Some(check_step(&fwd, opt, &o, weights, c, plan))
+}
+
+/// Checks the random programs of `seeds` and fails if one raises an alarm.
+fn quiet(first: u64, count: u64) {
+    let c = COptions::default();
+    let c = have_cc().then_some(&c);
+    let optimizers = optimizers();
+    let [at, checked, slopes, rough] = [0; 4].map(AtomicU64::new);
+    let wrong = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    each(threads, |_| {
+        while checked.load(Relaxed) < count {
+            let seed = first + at.fetch_add(1, Relaxed);
+            match check(seed, &optimizers, c) {
+                None => {}
+                Some(Ok(done)) => {
+                    checked.fetch_add(1, Relaxed);
+                    slopes.fetch_add(done.gradients as u64, Relaxed);
+                    rough.fetch_add(done.rough as u64, Relaxed);
+                }
+                Some(Err(e)) => {
+                    checked.fetch_add(1, Relaxed);
+                    let mut wrong = wrong.lock().unwrap();
+                    wrong.push(format!("seed {seed}: {e:?}"));
+                }
+            }
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    println!(
+        "{checked:?} random programs, {slopes:?} gradients, {rough:?} too rough, {} alarms",
+        wrong.len()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn random_programs_raise_no_alarm() {
+    quiet(0, 40);
+}
+
+/// `FRUGL_FUZZ_COUNT` random programs, or 1000.
+#[test]
+#[ignore = "takes minutes, see the module docs"]
+fn more_random_programs_raise_no_alarm() {
+    let var = |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+    quiet(
+        var("FRUGL_FUZZ_SEED", 1_000_000),
+        var("FRUGL_FUZZ_COUNT", 1000),
+    );
+}
+
+/// The check of tiny with the plan that `plan` makes.
+fn tiny(plan: impl Fn(&Graph) -> Result<Fit, FitError>) -> Result<Checked, Wrong> {
+    let m = frugl_front::shrink(TINY, 100_000).unwrap();
+    let options = frugl_train::step_options(m.train.as_ref().unwrap());
+    let (c, opt) = (COptions::default(), m.step.as_ref().unwrap());
+    let c = have_cc().then_some(&c);
+    check_step(&m.graph, opt, &options, Weights::F32, c, plan)
+}
+
+/// `g` with the first `gelu` or division by a constant made a bit wrong.
+fn a_bit_wrong(g: &Graph) -> Graph {
+    let mut g = g.clone();
+    let c = (g.nodes.iter_mut()).find_map(|n| match &mut n.op {
+        Op::Const(v) if *v != 0.0 && *v != 1.0 => Some(v),
+        _ => None,
+    });
+    *c.expect("tiny has constants") *= 1.001;
+    g
+}
+
+#[test]
+fn a_wrong_plan_is_an_error() {
+    let plan = |g: &Graph| fit(&a_bit_wrong(g), None, Allow::default());
+    let e = tiny(plan).unwrap_err();
+    assert!(matches!(e, Wrong::Planned { .. }), "{e:?}");
+}
+
+#[test]
+fn a_wrong_kernel_is_an_error() {
+    if !have_cc() {
+        return;
+    }
+    let plan = |g: &Graph| {
+        let good = fit(g, None, Allow::default())?;
+        let bad = fit(&a_bit_wrong(&good.graph), None, Allow::default())?;
+        Ok(Fit {
+            graph: good.graph,
+            ..bad
+        })
+    };
+    let e = tiny(plan).unwrap_err();
+    assert!(matches!(e, Wrong::Compiled { .. }), "{e:?}");
+}
