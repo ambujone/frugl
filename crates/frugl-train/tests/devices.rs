@@ -349,6 +349,50 @@ fn the_budget_counts_the_matmuls_of_a_batch() {
     assert!(more > 0, "no batch takes more than the step");
 }
 
+/// Attention that runs in parts gives the bits of one device with a copy on
+/// each of two and split by layers over two.
+#[test]
+fn attention_in_parts_trains_on_two_devices_as_on_one() {
+    use frugl_sched::{KernelBody, Target::Cuda};
+    if !cc() {
+        return;
+    }
+    let src = edit(
+        WIDE_HEADS,
+        &[
+            ("const HS = 512;", "const HS = 8;"),
+            ("const T = 1500;", "const T = 1100;"),
+            ("f32[8192, 64]", "f32[8, 64]"),
+        ],
+    );
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "parts.frugl", &src)));
+    let text = RHYMES.repeat(3);
+    let new = || Trainer::from_texts(&m, &[&text]).unwrap();
+    // The matmuls that run for two of the four heads.
+    let parts = |p: &frugl_sched::KernelProgram| {
+        let two = |k: &&frugl_sched::Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.batch == 2);
+        p.kernels.iter().filter(two).count()
+    };
+    let copies = on(new(), 2).fit_for(None, Cuda).unwrap();
+    assert!(parts(&copies.program) > 0, "a copy runs no parts");
+    let o = RunOptions::new(3, 2);
+    for device in [Device::Cpu, Device::CudaEmulated] {
+        let one = train(&new(), device, &o);
+        assert!(one.0[1].loss != one.0[2].loss, "the loss stays the same");
+        let what = format!("attention in parts, {device:?}");
+        same(&what, &one, &train(&on(new(), 2), device, &o));
+        let mut split = new();
+        let cards = split.split_for(None, device.target()).unwrap();
+        if device.target().cuda() {
+            for (card, fit) in cards.iter().enumerate() {
+                assert!(parts(&fit.program) > 0, "card {card} runs no parts");
+            }
+        }
+        same(&format!("{what}, split"), &one, &train(&split, device, &o));
+    }
+}
+
 /// The CUDA step trains on 2 devices as on one, also with dropout, a loss
 /// weighed by its targets and LoRA, on two GPUs with `FRUGL_CUDA_NVCC=1`.
 #[test]
