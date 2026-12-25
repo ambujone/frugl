@@ -87,6 +87,20 @@ fn lora(weights: Weights) -> Trainer {
     example("tiny/tiny.frugl", &edits, weights)
 }
 
+/// The tiny example with a vocabulary so large that the logits take most of
+/// the memory, and frozen embeddings. In bf16 a CUDA step of the last layer
+/// needs less working memory than its evaluation.
+fn wide_logits() -> Trainer {
+    let edits = [
+        (
+            "const V = 30;  const Vp = 32;",
+            "const V = 8190; const Vp = 8192;",
+        ),
+        ("  steps ", "  freeze wte, wpe;\n  steps "),
+    ];
+    example("tiny/tiny.frugl", &edits, Weights::F32)
+}
+
 /// A mixture of experts as `frugl new` writes it, with 4 layers, LoRA on the
 /// attention and on each expert and the other weights in q4.
 fn mixture() -> Trainer {
@@ -389,6 +403,7 @@ fn a_split_counts_its_evaluation() {
         for (name, trainer) in [
             ("tiny", (|| tiny(&[])) as fn() -> Trainer),
             ("lora", || lora(Weights::Q4)),
+            ("wide", wide_logits),
         ] {
             for device in [Device::Cpu, Device::CudaEmulated] {
                 let t = || {
@@ -398,11 +413,13 @@ fn a_split_counts_its_evaluation() {
                 };
                 let e = t().split_for(Some(1), target(device)).err().unwrap();
                 let budget = named(&e);
-                let two = split(t(), Some(budget), device);
+                let mut two = t();
+                let fits = two.split_for(Some(budget), target(device)).unwrap();
                 let c = two.build_native(&portable(), device, || {}).unwrap();
-                for arena in [c.arena_bytes, c.device_bytes] {
+                for (arena, fit) in [c.arena_bytes, c.device_bytes].into_iter().zip(&fits) {
                     let what = format!("{name} {allow:?} {device:?}");
-                    assert!(arena as u64 <= budget + 64, "{what}: {arena} of {budget}");
+                    let taken = arena as u64 + fit.outside;
+                    assert!(taken <= budget + 64, "{what}: {taken} of {budget}");
                 }
             }
         }
