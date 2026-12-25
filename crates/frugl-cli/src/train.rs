@@ -729,6 +729,8 @@ impl Save<'_> {
                 });
             }
             if !std::mem::replace(&mut told, true) {
+                // First, since the text says that `kill` works.
+                interrupt::end_on_kill();
                 let kill = match cfg!(unix) {
                     true => format!(" or `kill {}`", std::process::id()),
                     false => String::new(),
