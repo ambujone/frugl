@@ -4,6 +4,10 @@
 // tensors that the model was exported with.
 //
 // To train it write tokens to train.bin and val.bin with `frugl encode`.
+//
+// The batch is fixed: 2 also fits another size of the model, so the lines
+// below have it as a number. For a `B` that you can change export the model
+// again with a batch that divides none of its sizes, such as 97.
 const B = 2;  const T = 6;
 const V = 12;
 const L = 2;  // layers

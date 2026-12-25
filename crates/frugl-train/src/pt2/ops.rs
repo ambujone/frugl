@@ -875,8 +875,16 @@ impl<'j> Writer<'j> {
             }
         }
         let wide = count.iter().max_by_key(|c| c.1).filter(|c| c.1 > 4);
+        let named = Some(batch).filter(|b| free(b) && !inputs.iter().any(inner));
+        if named.is_none() {
+            self.g.notes.push(format!(
+                "The batch is fixed: {batch} also fits another size of the model, so the lines\n\
+                 // below have it as a number. For a `B` that you can change export the model\n\
+                 // again with a batch that divides none of its sizes, such as 97."
+            ));
+        }
         self.g.sizes = Sizes {
-            batch: Some(batch).filter(|b| free(b) && !inputs.iter().any(inner)),
+            batch: named,
             context: context.filter(|t| !t.is_multiple_of(batch)),
             wide: wide.map(|c| c.0),
         };
