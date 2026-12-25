@@ -42,10 +42,13 @@ pub fn batch(context: usize) -> usize {
 /// Puts the files of the model in `from` in the folder of a run, which
 /// needs them for as long as it is used. A second name for the weights takes
 /// no space, and they stay when the first is deleted or downloaded again. On
-/// another disk they are copied.
+/// another disk they are copied. A link that leads out of the folder of the
+/// model and the cache of Hugging Face stops it before it writes a file.
 pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
+    let weights = hub::weight_files(from)?;
+    crate::export::check_links(from, weights.iter().map(String::as_str))?;
     crate::export::copy_model_files(from, dir)?;
-    for name in hub::weight_files(from)? {
+    for name in weights {
         // Hugging Face's library keeps links itself.
         let file = from.join(&name);
         let file = file
@@ -156,6 +159,47 @@ mod tests {
             assert_eq!(batch(t), (BATCH_TOKENS / t).min(ROWS));
         }
         assert_eq!((batch(300), batch(4096)), (2, 1));
+    }
+
+    /// The weights of a model are in its folder or in the cache of Hugging
+    /// Face, to which its library links.
+    #[cfg(unix)]
+    #[test]
+    fn weights_come_from_the_folder_of_the_model() {
+        use std::os::unix::fs::symlink;
+        let base = frugl_codegen_c::new_temp_dir("own-weights").unwrap();
+        let from = base.join("models--o--m/snapshots/1a");
+        let blobs = base.join("models--o--m/blobs");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir(&blobs).unwrap();
+        std::fs::write(blobs.join("b"), "weights").unwrap();
+        std::fs::write(base.join("else"), "else").unwrap();
+        let index = r#"{"weight_map": {"a": "1.safetensors", "b": "2.safetensors"}}"#;
+        std::fs::write(from.join("model.safetensors.index.json"), index).unwrap();
+        for name in ["1.safetensors", "2.safetensors"] {
+            symlink("../../blobs/b", from.join(name)).unwrap();
+        }
+        let run = |name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            (bring_model(&from, &dir), dir)
+        };
+        let (done, dir) = run("whole");
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            std::fs::read(dir.join("2.safetensors")).unwrap(),
+            b"weights"
+        );
+        std::fs::remove_file(from.join("2.safetensors")).unwrap();
+        symlink(base.join("else"), from.join("2.safetensors")).unwrap();
+        // Also next to a config.json that is not one of a model.
+        for name in ["other", "config"] {
+            let (done, dir) = run(name);
+            assert!(done.unwrap_err().contains("2.safetensors is a link to "));
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+            std::fs::write(from.join("config.json"), "{}").unwrap();
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// Two runs that fill the same folder leave the model's weights whole.
