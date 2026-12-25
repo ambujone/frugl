@@ -962,17 +962,40 @@ impl Trainer {
     /// [`Trainer::build_native`] builds, so the run asks for these bytes.
     /// Without `text` it is the plan of a run that [`Trainer::write_no_text`]
     /// was asked of. A model that samples [`Trainer::one_row`] takes only 1
-    /// for `rows`. On several devices it counts the step with its update, which
-    /// takes at least as much as the part of it that runs for each batch.
+    /// for `rows`. On several devices it counts the step with its update or the
+    /// part of it that runs for each batch, whichever takes more.
     pub fn plan_run(
         &self,
         fit: &frugl_plan::Fit,
         rows: Option<usize>,
         text: bool,
     ) -> Result<RunPlan, String> {
-        let at = &fit.plan.layout;
+        match self.batch_of(fit)? {
+            Some((p, plan)) => self.run_beside(fit, (&p, &plan.layout), rows, text),
+            None => self.run_beside(fit, (&fit.program, &fit.plan.layout), rows, text),
+        }
+    }
+
+    /// The part of the step `fit` that runs for each batch, as
+    /// [`Trainer::build_native`] plans it, if it runs on several devices.
+    pub(crate) fn batch_of(&self, fit: &frugl_plan::Fit) -> Result<Option<Planned>, String> {
+        let part = |g: &Graph| planned(g, fit.target, &crate::waiting(fit));
+        (self.devices > 1)
+            .then(|| part(&*self.batch_part(&fit.graph, fit.target)?))
+            .transpose()
+    }
+
+    /// As [`Trainer::plan_run`], where `step`, laid out by `at`, is what runs
+    /// of the step `fit` for each batch.
+    fn run_beside(
+        &self,
+        fit: &frugl_plan::Fit,
+        (step, at): (&KernelProgram, &Layout),
+        rows: Option<usize>,
+        text: bool,
+    ) -> Result<RunPlan, String> {
         let writes = text && !self.no_text;
-        let step = (&fit.graph, &fit.program, at);
+        let step = (&fit.graph, step, at);
         let others = self.others(step, fit.target, rows, writes)?;
         // Each model's memory starts after the step's params and optimizer
         // state, where its transient memory does in the arena.
@@ -998,7 +1021,7 @@ impl Trainer {
             .map(|(m, name)| frugl_codegen_cuda::wide_bytes(&m.0, widen(name, false)));
         let run = RunPlan {
             persistent_bytes: at.persistent_bytes,
-            step_bytes: at.transient_bytes,
+            step_bytes: at.transient_bytes.max(fit.plan.layout.transient_bytes),
             eval_bytes: most(&eval),
             text_bytes: most(&text),
             rows_bytes: most(&row_models),
@@ -1019,7 +1042,8 @@ impl Trainer {
         fit.plan.layout.transient_bytes = 0;
         fit.outside = 0;
         let grpo = self.grpo.is_some();
-        let run = self.plan_run(&fit, grpo.then_some(1), grpo)?;
+        let step = (&fit.program, &fit.plan.layout);
+        let run = self.run_beside(&fit, step, grpo.then_some(1), grpo)?;
         let least = run.eval_bytes.max(run.text_bytes).max(run.rows_bytes);
         Ok((least, run.outside))
     }
@@ -1028,7 +1052,11 @@ impl Trainer {
     /// that is `g` without the update, which runs once all sums are added up.
     /// Each sum is made right after its gradient, so the devices can exchange it
     /// while the batch runs.
-    fn batch_part<'g>(&self, g: &'g Graph, target: Target) -> Result<Cow<'g, Graph>, String> {
+    pub(crate) fn batch_part<'g>(
+        &self,
+        g: &'g Graph,
+        target: Target,
+    ) -> Result<Cow<'g, Graph>, String> {
         match self.devices {
             1 => Ok(Cow::Borrowed(g)),
             _ => {

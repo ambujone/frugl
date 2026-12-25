@@ -219,6 +219,50 @@ fn the_budget_holds_on_each_device() {
     );
 }
 
+/// No model that runs on 2 devices takes more than [`Trainer::plan_run`] says
+/// nor more than the budget. The part of a step that runs for a batch can take
+/// more than the step: here 89,856 bytes more in the diffusion example, where
+/// the budget did not count it before.
+#[test]
+fn a_run_on_two_devices_takes_what_its_plan_says() {
+    if !cc() {
+        return;
+    }
+    let diffusion = || {
+        let src = include_str!("../../../examples/designs/diffusion.frugl");
+        let src = edit(src, &[("  steps ", "  accumulate 2;\n  steps ")]);
+        let m = frugl_front::compile(&src).unwrap();
+        on(Trainer::from_texts(&m, &[RHYMES]).unwrap(), 2)
+    };
+    let tiny = || on(trainer("accumulate 2;", &[]), 2);
+    let waiting = || on(lora("accumulate 2;"), 2);
+    for (name, t) in [
+        ("tiny", &tiny as &dyn Fn() -> Trainer),
+        ("lora", &waiting),
+        ("diffusion", &diffusion),
+    ] {
+        let device = Device::CudaEmulated;
+        let total = |budget| match t().fit_for(budget, device.target()) {
+            Ok(fit) => fit.total_bytes(),
+            Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let (least, most) = (total(Some(1)), total(None));
+        for budget in [least, least.midpoint(most), most] {
+            let mut t = t();
+            t.write_no_text();
+            let fit = t.fit_for(Some(budget), device.target()).unwrap();
+            let run = t.plan_run(&fit, None, false).unwrap();
+            let c = t.build_native(&portable(), device, || {}).unwrap();
+            // Each arena holds a 64-byte header before the planned memory.
+            let taken = (c.arena_bytes - c.host_bytes - 64) as u64 + run.outside;
+            let what = format!("{name} in {budget}: {taken} of {}", run.total_bytes());
+            assert!(taken <= run.total_bytes(), "{what}");
+            assert!(run.total_bytes() <= budget, "{what}");
+        }
+    }
+}
+
 /// The CUDA step trains on 2 devices as on one, also with dropout, a loss
 /// weighed by its targets and LoRA, on two GPUs with `FRUGL_CUDA_NVCC=1`.
 #[test]

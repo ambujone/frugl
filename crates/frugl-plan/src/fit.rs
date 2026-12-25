@@ -434,8 +434,8 @@ impl fmt::Display for FitError {
                 if best.others > best.plan.layout.transient_bytes {
                     writeln!(
                         f,
-                        "  with {} of working memory for evaluation or sampling, more than \
-                         the step takes",
+                        "  with {} of working memory for what runs beside the step, such as \
+                         evaluation, more than the step takes",
                         fmt_bytes(best.others)
                     )?;
                 }

@@ -1226,7 +1226,56 @@ impl Trainer {
 
     /// The plan that [`Trainer::fit_for`] makes for `step`, the training step
     /// as it was before any fit, without training it so.
+    ///
+    /// On several devices only a part of the step runs for each batch. Its
+    /// kernels are fused and laid out anew, so it can take a little more than
+    /// the step, and the budget holds for it too.
     pub fn plan_for(
+        &self,
+        step: &Graph,
+        budget: Option<u64>,
+        target: Target,
+    ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
+        use frugl_plan::{Fit, FitError};
+        let most = budget.unwrap_or(u64::MAX);
+        // `fit` with what runs for a batch counted, if that is in the budget.
+        let within = |mut fit: Fit| {
+            if let Some((_, plan)) = self.batch_of(&fit).map_err(FitError::Schedule)? {
+                fit.others = fit.others.max(plan.layout.transient_bytes);
+            }
+            match fit.total_bytes() <= most {
+                true => Ok(fit),
+                false => Err(FitError::TooBig {
+                    budget: most,
+                    best: Box::new(fit),
+                    more: Vec::new(),
+                }),
+            }
+        };
+        let mut room = budget;
+        loop {
+            let (fit, more) = match self.plan_step(step, room, target) {
+                Err(FitError::TooBig { best, more, .. }) => (*best, Some(more)),
+                fit => (fit?, None),
+            };
+            let own = fit.total_bytes();
+            match (within(fit), more) {
+                (Err(FitError::TooBig { budget, best, .. }), Some(more)) => {
+                    let more = more.into_iter().map(|(a, fit)| (a, fit.and_then(within)));
+                    let more = more.collect();
+                    return Err(FitError::TooBig { budget, best, more });
+                }
+                (Err(FitError::TooBig { best, .. }), None) => {
+                    room = Some(own.saturating_sub(best.total_bytes() - most));
+                }
+                (fit, _) => return fit,
+            }
+        }
+    }
+
+    /// The plan of `step` alone for [`Trainer::plan_for`], beside the other
+    /// models of the run.
+    fn plan_step(
         &self,
         step: &Graph,
         budget: Option<u64>,

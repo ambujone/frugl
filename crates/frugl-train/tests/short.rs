@@ -111,6 +111,40 @@ fn shorter_steps_train_like_the_long_one() {
     }
 }
 
+/// On two devices the part of each shorter step that runs for a batch keeps to
+/// the memory that the run planned before the program had these steps.
+#[test]
+fn shorter_steps_keep_to_the_plan_of_two_devices() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let m = module(&[("  steps ", "  accumulate 2;\n  steps ")]);
+    let device = Device::CudaEmulated;
+    let trainer = || {
+        let mut t = Trainer::from_texts(&m, &[PAIRS]).unwrap();
+        t.devices = 2;
+        t.write_no_text();
+        t
+    };
+    let total = |budget| match trainer().fit_for(budget, device.target()) {
+        Ok(fit) => fit.total_bytes(),
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        Err(e) => panic!("{e}"),
+    };
+    let (least, most) = (total(Some(1)), total(None));
+    for budget in [least, least.midpoint(most), most] {
+        let mut t = trainer();
+        let fit = t.fit_for(Some(budget), device.target()).unwrap();
+        let run = t.plan_run(&fit, None, false).unwrap();
+        t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+        let c = t.build_native(&portable(), device, || {}).unwrap();
+        // The arena holds a 64-byte header before the planned memory.
+        let taken = c.arena_bytes as u64 - 64 + run.outside;
+        assert!(taken <= run.total_bytes() && run.total_bytes() <= budget);
+    }
+}
+
 /// The steps of the GPU backends share the arena too.
 #[test]
 fn shorter_steps_run_on_gpus() {
