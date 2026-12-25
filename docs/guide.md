@@ -5688,8 +5688,9 @@ tokens and `--budget 13.5GiB`:
 | GPU 0 | 0 to 23 | 14,275 MiB | 13,887 MiB |
 | GPU 1 | 24 to 47 | 14,295 MiB | 13,909 MiB |
 
-A step took 7.99 s, over 18 steps after 2 to warm up. That run shows the memory
-and the time and not what the model learns.
+A step took 8.23 s, over 8 steps after 2 to warm up. On one T4 with the same
+budget and 10.12 GiB of the weights in host memory it took 9.83 s, with the same
+losses. That run shows the memory and the time and not what the model learns.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
