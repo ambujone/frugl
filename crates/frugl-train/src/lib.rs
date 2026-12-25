@@ -1240,8 +1240,11 @@ impl Trainer {
         let most = budget.unwrap_or(u64::MAX);
         // `fit` with what runs for a batch counted, if that is in the budget.
         let within = |mut fit: Fit| {
-            if let Some((_, plan)) = self.batch_of(&fit).map_err(FitError::Schedule)? {
+            if let Some((p, plan)) = self.batch_of(&fit).map_err(FitError::Schedule)? {
+                let outside = self.outside(target);
+                let outside = outside.map_err(|e| FitError::Schedule(e.0))?;
                 fit.others = fit.others.max(plan.layout.transient_bytes);
+                fit.outside = fit.outside.max(outside(&p));
             }
             match fit.total_bytes() <= most {
                 true => Ok(fit),
