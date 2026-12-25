@@ -511,24 +511,30 @@ pub fn utf16(bytes: &[u8]) -> Option<&'static str> {
             .filter(|&&b| b == 0)
             .count()
     };
-    let many = |n: usize| n > 0 && n >= start.len() / 20;
+    // A few letters such as U+0100 have their zero on the other side.
+    let many = |n: usize, other: usize| n > 0 && n >= start.len() / 20 && other <= n / 8;
     match (zeros(0), zeros(1)) {
-        (0, n) if many(n) => Some("UTF-16LE"),
-        (n, 0) if many(n) => Some("UTF-16BE"),
+        (other, n) if many(n, other) => Some("UTF-16LE"),
+        (n, other) if many(n, other) => Some("UTF-16BE"),
         _ => None,
     }
 }
 
+/// What std says of a file that is not UTF-8.
+const NOT_UTF8: &str = "stream did not contain valid UTF-8";
+
 /// The text of the data file `path` without a [`MARK`], which a model would
 /// learn as a character that nobody types.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    let mut text = std::fs::read_to_string(path)?;
-    if let Some(name) = utf16(text.as_bytes()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("this is text in UTF-16. Change it with `iconv -f {name} -t UTF-8`"),
-        ));
+    let bytes = std::fs::read(path)?;
+    let wrong = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    // Before the check for UTF-8, whose message is about other encodings.
+    if let Some(name) = utf16(&bytes) {
+        return Err(wrong(format!(
+            "this is text in UTF-16. Change it with `iconv -f {name} -t UTF-8`"
+        )));
     }
+    let mut text = String::from_utf8(bytes).map_err(|_| wrong(NOT_UTF8.into()))?;
     if text.starts_with(MARK) {
         text.drain(..MARK.len());
     }
@@ -549,7 +555,7 @@ pub(crate) fn read_jsonl(path: &Path) -> std::io::Result<Vec<u8>> {
 /// gets the way to make it so.
 pub fn io_message(e: &std::io::Error) -> String {
     let s = e.to_string();
-    if s == "stream did not contain valid UTF-8" {
+    if s == NOT_UTF8 {
         return "this is not UTF-8 text. Save it as UTF-8 or change it with \
                 `iconv -f WINDOWS-1252 -t UTF-8`, or with `iconv -f UTF-16 -t UTF-8` if it is \
                 what Excel calls Unicode Text"
@@ -2570,6 +2576,7 @@ mod tests {
         for s in [
             "text,label\n",
             "\u{43f}\u{440}\u{438} \u{432}\u{441}\u{435}\u{43c}\r\n",
+            "Kia ora from \u{100}otearoa\n",
         ] {
             assert_eq!(utf16(&le(s)), Some("UTF-16LE"), "{s}");
             assert_eq!(utf16(&be(s)), Some("UTF-16BE"), "{s}");
@@ -2580,13 +2587,18 @@ mod tests {
         let one = "a text with a \0 in it that goes on for a while";
         assert_eq!((utf16(one.as_bytes()), utf16(b"")), (None, None));
         let path = std::env::temp_dir().join(format!("frugl-utf16-{}.txt", std::process::id()));
-        std::fs::write(&path, le("a text\n")).unwrap();
-        let e = read_text(&path).unwrap_err();
+        // The second one is no UTF-8.
+        for s in ["a text\n", "caf\u{e9} is open\n"] {
+            std::fs::write(&path, le(s)).unwrap();
+            let want = "this is text in UTF-16. Change it with `iconv -f UTF-16LE -t UTF-8`";
+            assert_eq!(io_message(&read_text(&path).unwrap_err()), want, "{s}");
+        }
+        std::fs::write(&path, b"caf\xe9").unwrap();
+        let e = io_message(&read_text(&path).unwrap_err());
+        assert!(e.starts_with("this is not UTF-8 text."), "{e}");
         std::fs::write(&path, one).unwrap();
         assert_eq!(read_text(&path).unwrap(), one);
         std::fs::remove_file(&path).unwrap();
-        let want = "this is text in UTF-16. Change it with `iconv -f UTF-16LE -t UTF-8`";
-        assert_eq!(io_message(&e), want);
     }
     use std::io::Write;
 
