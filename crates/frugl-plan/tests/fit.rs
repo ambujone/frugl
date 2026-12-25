@@ -20,30 +20,29 @@ fn step(src: &str) -> Graph {
         .graph
 }
 
+/// The step of an optimizer: `each`, or `at` the types that it declares.
+fn template<'a>(name: &'a str, each: &'a Graph, at: &'a [Graph]) -> Template<'a> {
+    match at {
+        [] => Template::Each(each),
+        steps => Template::At { name, steps },
+    }
+}
+
 /// The training step of an example, with its frozen params and the
 /// optimizers of its groups.
 fn example_step(src: &str) -> Graph {
     let m = frugl_front::compile(src).unwrap();
     let (opt, train) = (m.step.unwrap(), m.train.unwrap());
     let groups: Vec<_> = (opt.groups.iter())
-        .map(|g| {
-            let template = match &g.at[..] {
-                [] => Template::Each(&g.graph),
-                steps => Template::At {
-                    name: &g.optimizer,
-                    steps,
-                },
-            };
-            (&g.params[..], template)
-        })
+        .map(|g| (&g.params[..], template(&g.optimizer, &g.graph, &g.at)))
         .collect();
     let options = StepOptions {
         frozen: train.frozen,
         clip_grad_norm: train.clip_grad_norm,
         accumulate: train.accumulate,
     };
-    let each = Template::Each(&opt.graph);
-    build_template_step_with(&m.graph, "loss", each, &groups, &options)
+    let own = template(&opt.optimizer, &opt.graph, &opt.at);
+    build_template_step_with(&m.graph, "loss", own, &groups, &options)
         .unwrap()
         .graph
 }
