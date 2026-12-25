@@ -20,6 +20,7 @@ use frugl_ir::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// Program-wide tables, built once by [`crate::check`].
 pub(crate) struct Ctx<'a> {
@@ -53,11 +54,17 @@ pub(crate) struct Watch {
     /// How many more expressions to lower. A number that is half typed can
     /// make a loop far too long.
     fuel: Cell<u32>,
+    /// When the part has to be done.
+    until: Cell<Option<Instant>>,
 }
 
 impl Watch {
     /// Enough for the largest models, which have some 100,000 nodes.
     const FUEL: u32 = 2_000_000;
+
+    /// How long an editor waits for a part. An expression over large lists
+    /// takes much longer than others.
+    const TIME: Duration = Duration::from_secs(3);
 
     /// The most values kept for a place.
     const MOST: usize = 16;
@@ -75,6 +82,9 @@ impl Ctx<'_> {
     pub fn part<T>(&self, f: impl FnOnce() -> R<T>) -> Option<R<T>> {
         if let Some(w) = &self.watch {
             w.fuel.set(Watch::FUEL);
+            // A web page has no such clock.
+            let clock = !cfg!(target_family = "wasm");
+            w.until.set(clock.then(|| Instant::now() + Watch::TIME));
         }
         let r = f();
         let spent = self.watch.as_ref().is_some_and(|w| w.fuel.get() == 0);
@@ -506,6 +516,10 @@ impl<'a> Lowerer<'a> {
         let Some(w) = &self.cx.watch else {
             return Ok(());
         };
+        let late = || w.until.get().is_some_and(|t| Instant::now() > t);
+        if w.fuel.get().is_multiple_of(256) && late() {
+            w.fuel.set(0);
+        }
         match w.fuel.get() {
             0 => err(span, "the program is too large"),
             n => {
