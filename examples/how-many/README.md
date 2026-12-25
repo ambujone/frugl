@@ -45,7 +45,7 @@ total.
 
 ## Run it yourself
 
-You need Python 3, a C compiler and a frugl newer than 0.5.13. From this directory:
+You need Python 3 and a frugl newer than 0.5.13. A C compiler makes it faster. From this directory:
 
 ```sh
 pip install pyarrow tokenizers==0.22.1 scikit-learn

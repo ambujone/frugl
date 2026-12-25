@@ -13,8 +13,9 @@ repository.
 ## Install
 
 frugl trains, answers and opens its page on the CPU with nothing else
-installed. It uses the matrix library of macOS or OpenBLAS on Linux. With a C
-compiler frugl compiles each step for your computer, which trains faster:
+installed. It uses the matrix library of macOS or, if it is there, OpenBLAS on
+Linux. With a C compiler frugl compiles each step for your computer, which trains
+faster:
 `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian. The GPUs need the compiler.
