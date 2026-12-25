@@ -600,7 +600,7 @@ struct ChatRequest {
 
 /// The chat request of the JSON `body`, whose messages may have what
 /// `accepts` says. Members that frugl does not
-/// use, such as `model` and `frequency_penalty`, are ignored. Those that
+/// use, such as `model` and `reasoning_effort`, are ignored. Those that
 /// would change the reply in a way frugl cannot do are refused. Besides
 /// OpenAI's members it reads `top_k` and `min_p`, as other local servers
 /// do.
@@ -759,6 +759,52 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
             .ok_or_else(|| bad(format!("`{name}` must be a whole number")).param(name))
             .map(Some),
     };
+    // Clients send these with the value that changes nothing.
+    for (name, nothing) in [
+        ("frequency_penalty", 0),
+        ("presence_penalty", 0),
+        ("repetition_penalty", 1),
+    ] {
+        if number(name)?.is_some_and(|x| x != f64::from(nothing)) {
+            let e = format!(
+                "frugl draws tokens without penalties, so leave out `{name}` or set it to {nothing}"
+            );
+            return Err(bad(e).param(name));
+        }
+    }
+    let refused = |name: &'static str, e: &str| Err(bad(e.into()).param(name));
+    if !matches!(root.get("logit_bias"), None | Some(Json::Obj(_))) {
+        return refused("logit_bias", "`logit_bias` must be an object");
+    }
+    if root
+        .get("logit_bias")
+        .is_some_and(|b| *b != Json::Obj(Vec::new()))
+    {
+        return refused(
+            "logit_bias",
+            "frugl does not change the odds of single tokens, so leave out `logit_bias`",
+        );
+    }
+    let text = Json::Arr(vec![Json::Str("text".into())]);
+    if root.get("modalities").is_some_and(|m| *m != text) {
+        return refused(
+            "modalities",
+            "frugl writes only text, so leave out `modalities` or set it to [\"text\"]",
+        );
+    }
+    if root.get("web_search_options").is_some() {
+        return refused(
+            "web_search_options",
+            "frugl does not search the web, so leave out `web_search_options`",
+        );
+    }
+    let thinking = (root.get("chat_template_kwargs")).and_then(|k| k.get("enable_thinking"));
+    if thinking == Some(&Json::Bool(true)) {
+        return refused(
+            "chat_template_kwargs",
+            "frugl writes replies with thinking off, so leave out `enable_thinking` or set it to false",
+        );
+    }
     // OpenAI's seeds have a sign.
     let seed = match root.get("seed") {
         Some(Json::Num(n)) if n.starts_with('-') && n.parse::<i64>().is_ok() => {
@@ -2026,6 +2072,59 @@ mod tests {
 
     /// A model whose chat template writes tools reads the tools of a
     /// request, the replies that called tools and the results of tools.
+    /// A member that would change the reply is refused if frugl does not
+    /// know it. The bodies are what Open WebUI, with its settings for a chat,
+    /// and OpenAI's Python client sent.
+    #[test]
+    fn refuses_what_it_would_ignore() {
+        let webui = |penalty: &str| {
+            format!(
+                r#"{{"stream": false, "model": "Qwen3-0.6B", "messages": [{{"role": "user",
+                "content": "Capital of France?"}}], "temperature": 0.5, "max_tokens": 9,
+                "frequency_penalty": {penalty}, "reasoning_effort": "low", "seed": 1, "stop": ["x"]}}"#
+            )
+        };
+        assert!(parse_chat(webui("0.0").as_bytes(), TEXT).is_ok());
+        let e = parse_chat(webui("1.0").as_bytes(), TEXT).unwrap_err();
+        assert_eq!((e.status, e.param), (400, Some("frequency_penalty")));
+        assert_eq!(
+            e.message,
+            "frugl draws tokens without penalties, so leave out `frequency_penalty` or set it to 0"
+        );
+        let openai = |member: &str| {
+            let body = format!(
+                r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "model": "Qwen3-0.6B",
+                "max_tokens": 8, {member}}}"#
+            );
+            parse_chat(body.as_bytes(), TEXT).map_err(|e| e.param.unwrap())
+        };
+        for (member, param) in [
+            (r#""presence_penalty": -0.5"#, "presence_penalty"),
+            (r#""repetition_penalty": 1.3"#, "repetition_penalty"),
+            (r#""logit_bias": {"9707": -100}"#, "logit_bias"),
+            (r#""logit_bias": 1"#, "logit_bias"),
+            (
+                r#""audio": {"voice": "alloy", "format": "wav"}, "modalities": ["text", "audio"]"#,
+                "modalities",
+            ),
+            (r#""web_search_options": {}"#, "web_search_options"),
+            (
+                r#""chat_template_kwargs": {"enable_thinking": true}"#,
+                "chat_template_kwargs",
+            ),
+        ] {
+            assert_eq!(openai(member).unwrap_err(), param, "{member}");
+        }
+        for member in [
+            r#""presence_penalty": 0, "repetition_penalty": 1.0, "logit_bias": {}"#,
+            r#""presence_penalty": null, "logit_bias": null, "modalities": null"#,
+            r#""modalities": ["text"], "chat_template_kwargs": {"enable_thinking": false}"#,
+            r#""user": "u", "store": false, "metadata": {}, "service_tier": "auto""#,
+        ] {
+            assert!(openai(member).is_ok(), "{member}");
+        }
+    }
+
     #[test]
     fn reads_tools_and_tool_calls() {
         let body = r#"{"messages": [
