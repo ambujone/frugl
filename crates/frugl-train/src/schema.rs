@@ -27,7 +27,7 @@ const NOTES: [&str; 11] = [
 ];
 
 /// The parts of a schema that say what is valid and that frugl reads.
-const RULES: [&str; 11] = [
+const RULES: [&str; 15] = [
     "type",
     "properties",
     "required",
@@ -39,7 +39,14 @@ const RULES: [&str; 11] = [
     "$ref",
     "$defs",
     "definitions",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
 ];
+
+/// Those of them that bound a number, which frugl keeps to for integers.
+const BOUNDS: [&str; 4] = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"];
 
 /// How deep a schema nests, with what its `$ref`s name.
 const MAX_DEPTH: usize = 64;
@@ -373,6 +380,58 @@ impl Automaton {
         end
     }
 
+    /// Reads an integer from `least` to `most`.
+    fn integer_within(&mut self, from: u32, least: i64, most: i64) -> u32 {
+        let end = self.state();
+        if most >= 0 {
+            self.whole_within(from, least.max(0), most, end);
+        }
+        if least < 0 {
+            let minus = self.text(from, "-");
+            self.whole_within(minus, (-most).max(1), -least, end);
+        }
+        end
+    }
+
+    /// Reads a whole number from `least` to `most`, neither below 0, up to
+    /// the state `end`.
+    fn whole_within(&mut self, from: u32, least: i64, most: i64, end: u32) {
+        let length = |n: i64| n.to_string().len() as u32;
+        for n in length(least)..=length(most) {
+            let shortest = if n == 1 { 0 } else { 10_i64.pow(n - 1) };
+            let first = least.max(shortest).to_string();
+            let last = most.min(10_i64.pow(n) - 1).to_string();
+            self.digits_within(from, first.as_bytes(), last.as_bytes(), end);
+        }
+    }
+
+    /// Reads as many digits as `first` and `last` have, from the one to the
+    /// other, up to the state `end`.
+    fn digits_within(&mut self, from: u32, first: &[u8], last: &[u8], end: u32) {
+        let (Some((&a, first)), Some((&b, last))) = (first.split_first(), last.split_first())
+        else {
+            return self.skip(from, end);
+        };
+        let next = self.state();
+        let (zeros, nines) = (vec![b'0'; first.len()], vec![b'9'; first.len()]);
+        if a == b || (first, last) == (&zeros, &nines) {
+            self.byte(from, a, b, next);
+            return self.digits_within(next, first, last, end);
+        }
+        // After the least and the greatest digit the rest has a bound, and
+        // after those between them it has none.
+        self.byte(from, a, a, next);
+        self.digits_within(next, first, &nines, end);
+        if a + 1 < b {
+            let next = self.state();
+            self.byte(from, a + 1, b - 1, next);
+            self.digits_within(next, &zeros, &nines, end);
+        }
+        let next = self.state();
+        self.byte(from, b, b, next);
+        self.digits_within(next, &zeros, last, end);
+    }
+
     fn number(&mut self, from: u32) -> u32 {
         let whole = self.integer(from);
         let point = self.text(whole, ".");
@@ -477,7 +536,11 @@ impl Automaton {
         };
         match kind {
             "string" => Ok(self.string(from)),
-            "integer" => Ok(self.integer(from)),
+            "integer" => match bounds(schema) {
+                Ok(Some((least, most))) => Ok(self.integer_within(from, least, most)),
+                Err(e) if within.unknown == Unknown::Refuse => Err(e),
+                _ => Ok(self.integer(from)),
+            },
             "number" => Ok(self.number(from)),
             "boolean" => self.one_of(from, ["true", "false"].map(String::from)),
             "null" => Ok(self.text(from, "null")),
@@ -663,7 +726,8 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     if strict && let Some(k) = rules().find(|k| !RULES.contains(k)) {
         return Err(format!(
             "`{k}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
-             `properties`, `required`, `items`, `enum`, `const`, `anyOf` and `$ref`"
+             `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$ref` and, for an \
+             integer, `minimum` and `maximum`"
         ));
     }
     if list.len() >= MAX_WAYS {
@@ -721,6 +785,14 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
         Some(_) => return Err("`enum` must be a list".into()),
         None => None,
     };
+    if strict
+        && (values.is_some() || kinds.contains(&"number"))
+        && let Some(k) = rules().find(|k| BOUNDS.contains(k))
+    {
+        return Err(format!(
+            "frugl keeps to `{k}` only for the type integer without `enum` or `const`: leave it out"
+        ));
+    }
     if let Some(values) = values {
         let values: Vec<&Json> = (values.iter())
             .filter(|v| kinds.is_empty() || kinds.iter().any(|k| is_a(v, k)))
@@ -737,6 +809,38 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
         list.push((Way::Any, within.clone()));
     }
     Ok(())
+}
+
+/// The least and the greatest integer that `schema` takes, if it bounds them.
+fn bounds(schema: &Json) -> Result<Option<(i64, i64)>, String> {
+    let longest = 10_i64.pow(DIGITS as u32) - 1;
+    let (mut least, mut most, mut any) = (-longest, longest, false);
+    for name in BOUNDS {
+        let Some(v) = schema.get(name) else { continue };
+        let x = (v.as_f64()).ok_or_else(|| format!("`{name}` must be a number"))?;
+        // A float does not hold every integer of 18 digits.
+        let whole = match v {
+            Json::Num(n) => n.parse::<i64>().ok(),
+            _ => None,
+        };
+        let (up, down) = (
+            whole.unwrap_or(x.ceil() as i64),
+            whole.unwrap_or(x.floor() as i64),
+        );
+        match name {
+            "minimum" => least = least.max(up),
+            "maximum" => most = most.min(down),
+            "exclusiveMinimum" => least = least.max(down.saturating_add(1)),
+            _ => most = most.min(up.saturating_sub(1)),
+        }
+        any = true;
+    }
+    if least > most {
+        return Err(format!(
+            "no integer of up to {DIGITS} digits is within its bounds"
+        ));
+    }
+    Ok(any.then_some((least, most)))
 }
 
 /// The schemas of the objects that match `schema`, that of the arguments of a
@@ -863,6 +967,83 @@ mod tests {
         assert_eq!(kept(r#"{"additionalProperties": false}"#), Ok(Some(0)));
         assert_eq!(kept(r#"{"additionalProperties": true}"#), Ok(None));
         assert_eq!(kept("{}"), Ok(None));
+    }
+
+    /// The integers that an automaton reads are those within the bounds.
+    #[test]
+    fn integers_keep_to_their_bounds() {
+        let reads = |a: &Automaton, text: &str| {
+            let close = |mut at: Vec<u32>| {
+                let mut i = 0;
+                while i < at.len() {
+                    for &s in &a.states[at[i] as usize].skips {
+                        if !at.contains(&s) {
+                            at.push(s);
+                        }
+                    }
+                    i += 1;
+                }
+                at
+            };
+            let mut at = close(vec![0]);
+            for b in text.bytes() {
+                let to = at.iter().flat_map(|&s| &a.states[s as usize].bytes);
+                let to = to.filter(|t| (t.0..=t.1).contains(&b)).map(|t| t.2);
+                at = close(to.collect());
+            }
+            at.iter().any(|&s| a.states[s as usize].ends)
+        };
+        let built = |rules: &str| {
+            let schema = format!(r#"{{"type": "integer", {rules}}}"#);
+            let schema = Json::parse(schema.as_bytes()).unwrap();
+            let mut a = Automaton::default();
+            let start = a.state();
+            let end = a.value(start, &schema, &Within::new(&schema, Unknown::Refuse))?;
+            a.states[end as usize].ends = true;
+            Ok::<_, String>(a)
+        };
+        for (rules, least, most) in [
+            (r#""minimum": 0, "maximum": 150"#, 0, 150),
+            (r#""minimum": -37, "maximum": 1204"#, -37, 1204),
+            (r#""minimum": -210, "maximum": -9"#, -210, -9),
+            (r#""minimum": 7, "maximum": 7"#, 7, 7),
+            (r#""minimum": 0, "maximum": 0"#, 0, 0),
+            (
+                r#""exclusiveMinimum": 98, "exclusiveMaximum": 1001"#,
+                99,
+                1000,
+            ),
+            (r#""minimum": 0.5, "maximum": 19.5"#, 1, 19),
+            (
+                r#""exclusiveMinimum": -1.5, "exclusiveMaximum": 2.0"#,
+                -1,
+                1,
+            ),
+        ] {
+            let a = built(rules).unwrap();
+            for n in -2500_i64..2500 {
+                let want = (least..=most).contains(&n);
+                assert_eq!(reads(&a, &n.to_string()), want, "{rules}: {n}");
+            }
+            for text in ["", "-", "-0", "00", "07", "1.0", "+1"] {
+                assert!(!reads(&a, text), "{rules}: {text}");
+            }
+        }
+        // What zod writes for every integer, those that a double holds.
+        let safe = 9_007_199_254_740_991_i64;
+        let a = built(&format!(r#""minimum": -{safe}, "maximum": {safe}"#)).unwrap();
+        for (n, want) in [(0, true), (31, true), (safe, true), (safe + 1, false)] {
+            assert_eq!(reads(&a, &n.to_string()), want, "{n}");
+            assert_eq!(reads(&a, &(-n).to_string()), want, "-{n}");
+        }
+        assert!(a.states.len() < 2000, "{} states", a.states.len());
+        // A bound past the 18 digits of an integer takes all of them.
+        let a = built(r#""minimum": 5, "maximum": 1e300"#).unwrap();
+        assert!(reads(&a, &"9".repeat(18)) && !reads(&a, &"9".repeat(19)) && !reads(&a, "4"));
+        let e = built(r#""minimum": 3, "maximum": 2"#).unwrap_err();
+        assert_eq!(e, "no integer of up to 18 digits is within its bounds");
+        let e = built(r#""minimum": "3""#).unwrap_err();
+        assert_eq!(e, "`minimum` must be a number");
     }
 
     /// A small schema that stands for a large automaton is refused before

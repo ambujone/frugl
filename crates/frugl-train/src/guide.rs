@@ -407,7 +407,11 @@ mod tests {
         };
         kinds.iter().any(|kind| match (kind.as_str().unwrap(), v) {
             ("string", Json::Str(_)) | ("boolean", Json::Bool(_)) | ("null", Json::Null) => true,
-            ("integer", Json::Num(n)) => n.parse::<i64>().is_ok(),
+            ("integer", Json::Num(n)) => n.parse::<i64>().is_ok_and(|n| {
+                let bound = |name: &str| schema.get(name).and_then(Json::as_f64);
+                bound("minimum").is_none_or(|x| n as f64 >= x)
+                    && bound("maximum").is_none_or(|x| n as f64 <= x)
+            }),
             ("number", Json::Num(_)) => v.as_f64().is_some_and(f64::is_finite),
             ("array", Json::Arr(list)) => {
                 (schema.get("items")).is_none_or(|items| list.iter().all(|v| valid(v, items)))
@@ -499,6 +503,14 @@ mod tests {
         "required": ["age", "paid", "color", "kind", "id", "home", "cities"],
         "title": "Trip", "type": "object", "additionalProperties": false}"##;
 
+    /// What OpenAI's Node client sent for a zod object of a name, an integer
+    /// and an integer from 0 to 150.
+    const ZOD: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object",
+        "properties": {"name": {"type": "string"},
+        "year": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        "age": {"type": "integer", "minimum": 0, "maximum": 150}},
+        "required": ["name", "year", "age"], "additionalProperties": false}"#;
+
     /// Whatever the model prefers, a reply is JSON of the schema, however
     /// few tokens it may have, as long as the shortest one fits.
     #[test]
@@ -514,6 +526,7 @@ mod tests {
                 2,
             ),
             (r#"{"type": "object", "properties": {}}"#, 2),
+            (ZOD, 40),
         ] {
             let shape = Shape {
                 schema: Some(json(schema)),
@@ -882,6 +895,14 @@ mod tests {
                 "`items`: `$ref` #/$defs/A leads back to itself",
             ),
             (r#"{"type": "date"}"#, "the type \"date\" is not one of"),
+            (
+                r#"{"type": "object", "properties": {"a": {"type": "number", "minimum": 0}}}"#,
+                "the property a: frugl keeps to `minimum` only for the type integer",
+            ),
+            (
+                r#"{"type": "integer", "enum": [1, 9], "maximum": 5}"#,
+                "frugl keeps to `maximum` only for the type integer without `enum`",
+            ),
             (
                 r#"{"type": "string", "enum": [1]}"#,
                 "`enum` or `const` has no value of its `type`",
