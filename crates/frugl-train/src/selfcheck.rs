@@ -19,7 +19,8 @@ use crate::encoder::Values;
 use crate::native::{compilers, run_alone};
 use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
-    LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
+    LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, added_to_targets,
+    build_template_step_with,
 };
 use frugl_front::Step;
 use frugl_interp::{
@@ -704,48 +705,32 @@ impl Small<'_> {
         let probe = self.probe(n as u64)?;
         let start = self.env::<f64>(&widened(self.fwd));
         if n > 1 {
-            // The same batch again and again is that batch alone, but for a
-            // constant that the divisor of a loss adds to its targets. The step
-            // adds it once to the targets of all batches, so their loss and
-            // gradient are that of one batch times `n (d + c) / (n d + c)`,
-            // which goes from 1 for no constant to `n` for no targets.
-            let one = self.probe(1)?;
-            let same: Vec<Feed> = (1..=n)
-                .map(|j| Feed {
-                    inputs: self.feeds[0].inputs.clone(),
-                    scalars: (self.feeds[0].scalars.iter())
-                        .map(|(k, v)| (k.clone(), if k == MICRO { j as f64 } else { *v }))
-                        .collect(),
-                })
-                .collect();
-            let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
-            let (b, loss_b) = self.probed(&probe, &start, &same)?;
-            let divides = probe.states.iter().any(|s| s.name == LOSS_SUM);
-            let times = match loss_b / loss_a {
-                r if divides
-                    && r.is_finite()
-                    && (1.0 - CLOSE..=n as f64 * (1.0 + CLOSE)).contains(&r) =>
-                {
-                    r
+            // The same batch again and again is that batch alone. A constant
+            // that the divisor of the loss adds to the targets of a batch is
+            // added once to those of all batches, so there it is not.
+            let plus = added_to_targets(self.fwd, "loss").unwrap_or(0.0);
+            if plus == 0.0 {
+                let one = self.probe(1)?;
+                let same: Vec<Feed> = (1..=n)
+                    .map(|j| Feed {
+                        inputs: self.feeds[0].inputs.clone(),
+                        scalars: (self.feeds[0].scalars.iter())
+                            .map(|(k, v)| (k.clone(), if k == MICRO { j as f64 } else { *v }))
+                            .collect(),
+                    })
+                    .collect();
+                let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
+                let (b, loss_b) = self.probed(&probe, &start, &same)?;
+                // What rounding leaves of a gradient of 0 is another number here.
+                let least = 1e-8 * norm_of_all(&a);
+                for (p, (a, b)) in a.iter().zip(&b).enumerate() {
+                    let name = &self.fwd.params[p].name;
+                    let what = "the gradient over the batches";
+                    close(name, what, &b.data, &a.data, norm(a) + least)?;
                 }
-                _ => 1.0,
-            };
-            // What rounding leaves of a gradient of 0 is another number here.
-            let least = 1e-8 * norm_of_all(&a);
-            for (p, (a, b)) in a.iter().zip(&b).enumerate() {
-                let name = &self.fwd.params[p].name;
-                let what = "the gradient over the batches";
-                let size = times * norm(a) + least;
-                let a: Vec<f64> = a.data.iter().map(|x| x * times).collect();
-                close(name, what, &b.data, &a, size)?;
+                let what = "the loss over the batches";
+                close("loss", what, &[loss_b], &[loss_a], loss_a.abs())?;
             }
-            close(
-                "loss",
-                "the loss over the batches",
-                &[loss_b],
-                &[times * loss_a],
-                loss_a.abs(),
-            )?;
             // Different ones have the gradient of their loss together.
             let (grads, base) = self.probed(&probe, &start, &self.feeds[..n])?;
             let loss_at =

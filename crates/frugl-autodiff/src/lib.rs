@@ -27,7 +27,8 @@ mod template;
 
 pub use cards::{Cards, Held, cut};
 pub use gather::{
-    ACCUM, LOSS_SUM, MICRO, StepOptions, count_of_batch, is_sum, sums_of_batch, update_of_sums,
+    ACCUM, LOSS_SUM, MICRO, StepOptions, added_to_targets, count_of_batch, is_sum, sums_of_batch,
+    update_of_sums,
 };
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
