@@ -2,8 +2,29 @@
 
 ### Teach a small AI your work and run it on your own computer
 
-**You show it 600 receipts and it reads 154 of 187 new ones with every item and price
-right.** Before the training it got 87. It learns from work that your team has finished:
+**You teach it on a free GPU and it sorts medical papers as well as Claude Opus: 473 of
+500 new ones right for both.** Before the training it got 221. Ask it yourself:
+
+```
+brew install ambujone/tap/frugl
+echo "Title: Evening walks and blood pressure in older adults. Abstract: We assigned 240 adults over 65 by chance to a 30 minute walk each evening or to their usual routine. After 12 weeks systolic blood pressure had fallen by 6 mmHg in the walking group and by 1 mmHg in the control group." |
+  frugl chat ambuj1/medical-paper-sorter-0.6b-frugl --temperature 0 --system "Sort the medical paper by kind of study. Answer with one of: randomized trial, systematic review, case report, observational study, review."
+```
+
+```
+randomized trial
+```
+
+<sub>Claude Opus 5.5 had only a prompt. Qwen3-0.6B (a 1.2 GB download) learned from 5,051
+papers with PubMed's labels in 3 hours and 11 minutes on one Kaggle T4. On the GPU of a
+MacBook Air a paper took 0.27 seconds. [The test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl).</sub>
+
+**Then teach one your own work.** `frugl app` opens a page that takes a CSV file with a
+question and the right answer in each row. Its first example needs no graphics card: the
+download and the training took 8 minutes on 8 processor cores.
+
+It can also read receipts. After 600 examples it got every item and price right on 154 of
+187 new ones, up from 87 ([the test](examples/jobs/README.md#receipt)):
 
 ```
 You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
@@ -12,34 +33,9 @@ You get     6 | TWIST DONUT | 54000
             total | 63000
 ```
 
-<sub>Qwen3-0.6B, trained in 47 minutes on a 16 GB Tesla T4 graphics card. It then read the
-receipts on a MacBook Air. Before means with finished examples in its prompt. [Read every
-answer](https://ambujone.github.io/frugl/receipts.html) or [score them
-again](examples/jobs/README.md#receipt).</sub>
-
-**Try it on your own computer**, a Mac or one with Linux. This example trains on the
-processor, so you need no graphics card and no account:
-
-```
-brew install ambujone/tap/frugl && frugl app
-```
-
-A page opens on your computer and teaches a small AI to sort requests such as "add
-toothpaste to my shopping list" into nine kinds. In our run the download and the training
-took 8 minutes on 8 processor cores and it got 26 of 31 right that were not in the
-training. Then give it a CSV file of your own with a question and the right answer in each
-row. On Windows take [these steps](docs/guide.md#windows) and type `frugl app`.
-
-On a MacBook Air a small model [learned to talk like a pirate](#try-it-in-5-minutes) in 48
-seconds. You can also [build an AI in your
-browser](https://ambujone.github.io/frugl/teach.html) with no install.
-
-**What you keep:** the model is a file on your computer and your data stays there too. No
-bill comes for a call. A million receipts cost about $9,000 with Claude Opus 5.5, which
-got 169 of the 187 right ([how it was
-counted](examples/jobs/README.md#against-claude-opus)). Ask your model from your code
-through [OpenAI's API](docs/guide.md#serving) or [in
-Ollama](docs/guide.md#use-your-model-in-ollama).
+Your model and your data stay on your computer and no bill comes for a call. Do you use a
+coding agent? Tell it: "Set up frugl from https://github.com/ambujone/frugl
+and read its skill."
 
 **Under it is a compiler.** You can write the model, the loss and the optimizer in one
 file. These lines are from [a whole GPT](examples/tiny/tiny.frugl):

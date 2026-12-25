@@ -349,7 +349,7 @@
   "how": "The command of the README on the C backend.",
   "values": {"train": "48 seconds", "compile": "14 seconds"},
   "pages": {
-    "README.md": ["After {train} seconds of training on a MacBook Air", "talk like a pirate](#try-it-in-5-minutes) in {train} seconds", "Compiling took another {compile} seconds"],
+    "README.md": ["After {train} seconds of training on a MacBook Air", "Compiling took another {compile} seconds"],
     "docs/guide.md": ["the 100 steps took {train} seconds plus {compile} seconds of compiling"],
     "docs/index.html": ["on your laptop in {train} seconds", "talk like a pirate in {train} seconds"]
   }
@@ -424,13 +424,23 @@
   "how": "One run each.",
   "values": {"receipts": "47 minutes", "longest": "91 minutes"},
   "pages": {
-    "README.md": ["trained in {receipts} minutes"],
     "examples/jobs/README.md": [
       "35.8 points ahead. - **Training time:** {receipts} minutes",
       "33.0 points ahead. - **Training time:** {longest} minutes"
     ],
     "docs/jobs.html": ["{receipts} to {longest} minutes"],
     "docs/receipts.html": ["The training took {receipts} minutes"]
+  }
+},
+{
+  "id": "papers-kaggle",
+  "what": "training the model that sorts medical papers, 474 steps, and one answer of it",
+  "machine": "one Tesla T4 on Kaggle, the answers on the GPU of a MacBook Air", "date": "by 2026-12-25",
+  "versions": {"frugl": "0.5.10"},
+  "how": "One run. The model's page on Hugging Face has the test.",
+  "values": {"hours": "3 hours", "minutes": "11 minutes", "answer": "0.27 seconds"},
+  "pages": {
+    "README.md": ["labels in {hours} hours and {minutes} minutes on one Kaggle T4", "of a MacBook Air a paper took {answer} seconds"]
   }
 },
 {
