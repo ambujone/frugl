@@ -539,6 +539,15 @@ const LOOK: Duration = Duration::from_millis(200);
 /// longer to read its first prompt.
 const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
+/// How long a stream to Anthropic's client waits for its turn before it
+/// begins with pings. An error after that is an event of the stream and has
+/// no status of its own.
+const QUEUED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+
+/// The start of a response that is a stream.
+const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
+
 /// Writes the `parts` of a response to `conn` as they come, until the last one
 /// or until the client left. Returning drops `parts`, which tells the
 /// model's thread.
@@ -553,14 +562,24 @@ const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// `interim`, for HTTP/1.0, nothing is asked and a client that left
 /// keeps its row to the end of the reply.
 ///
-/// With `pings`, a stream that began gets a `ping` event when no part came
-/// for a while.
+/// With `pings`, a stream gets a `ping` event when no part came for a while.
+/// One that waits long for its first part begins without it.
 fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: bool, pings: bool) {
     let (mut looked, mut asked, mut begun) = (Instant::now(), 0, !interim);
     // When the last bytes of a stream were written.
     let mut wrote = None;
+    // Whether the stream began before its first part, and since when it waits.
+    let (mut early, came) = (false, Instant::now());
     loop {
-        match parts.recv_timeout(LOOK) {
+        let mut part = parts.recv_timeout(LOOK);
+        if early
+            && let Ok(first) = &mut part
+            && !first.is_empty()
+        {
+            early = false;
+            *first = within_stream(first);
+        }
+        match part {
             Ok(part) if conn.write_all(&part).is_err() => return,
             Ok(part) if part.is_empty() => {}
             Ok(_) => (begun, wrote) = (true, Some(Instant::now())),
@@ -575,6 +594,17 @@ fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: boo
                 _ => return,
             }
         }
+        if pings && wrote.is_none() && came.elapsed() >= QUEUED {
+            (early, begun) = (true, true);
+            wrote = Some(Instant::now());
+            let ping = messages::event("ping", "");
+            if conn
+                .write_all((STREAM.to_string() + &ping).as_bytes())
+                .is_err()
+            {
+                return;
+            }
+        }
         if pings && wrote.is_some_and(|t| t.elapsed() >= PING) {
             wrote = Some(Instant::now());
             if conn
@@ -585,6 +615,18 @@ fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: boo
             }
         }
     }
+}
+
+/// What `first`, the first part of a response to Anthropic's client, adds to
+/// a stream that began without it: nothing or, if it refuses the request, an
+/// `error` event.
+fn within_stream(first: &[u8]) -> Vec<u8> {
+    if first == STREAM.as_bytes() {
+        return Vec::new();
+    }
+    let first = String::from_utf8_lossy(first);
+    let body = first.split_once("\r\n\r\n").map_or("", |p| p.1);
+    format!("event: error\ndata: {body}\n\n").into()
 }
 
 /// Whether the writer of `out` ended, which it does when its client left.
@@ -1647,12 +1689,8 @@ fn prepare<'m>(
         written: 0,
         request: r,
     };
-    if call.request.stream {
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                    Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
-        if !call.send(head.into()) || !call.begin() {
-            return None;
-        }
+    if call.request.stream && !(call.send(STREAM.into()) && call.begin()) {
+        return None;
     }
     Some(Prepared {
         call,
@@ -3625,6 +3663,37 @@ mod tests {
         std::io::Read::read_to_string(&mut client, &mut got).unwrap();
         let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
         assert_eq!(got, format!("start\n{ping}end\n"));
+    }
+
+    /// A stream that waits for its turn gets pings too, and then what it gets
+    /// at once: the reply or why frugl refuses it.
+    #[test]
+    fn a_stream_that_waits_for_its_turn_gets_pings() {
+        let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n";
+        let mut refused = Vec::new();
+        let e = ApiError::new(400, "too long".into());
+        reply_error(&mut refused, &e, Api::Anthropic);
+        let error = format!("event: error\ndata: {}\n\n", e.json(Api::Anthropic));
+        for (first, then) in [(STREAM.into(), "start\n"), (refused, &error[..])] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (conn, _) = listener.accept().unwrap();
+            let (out, parts) = mpsc::sync_channel(BEHIND);
+            let writer = std::thread::spawn(move || write_parts(conn, parts, true, true));
+            std::thread::sleep(QUEUED + PING / 2);
+            // The model's thread asks whether the client left.
+            assert!(!left(&out));
+            let begins = first == STREAM.as_bytes();
+            out.send(first).unwrap();
+            if begins {
+                out.send(b"start\n".to_vec()).unwrap();
+            }
+            drop(out);
+            writer.join().unwrap();
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut client, &mut got).unwrap();
+            assert_eq!(got, format!("{STREAM}{ping}{then}"));
+        }
     }
 
     /// Errors on Anthropic's paths have Anthropic's form.
