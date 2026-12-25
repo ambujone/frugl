@@ -3268,6 +3268,19 @@ fn export_writes_params_that_sample_reads() {
         dir.join("torch").join("model.safetensors"),
     );
     let to_torch = ["export", tiny, "--load", &ck, "--torch", &torch];
+    // A link has one of the names, also if its file is not there.
+    #[cfg(unix)]
+    for file in [&code, &weights] {
+        let _ = std::fs::create_dir(&torch);
+        std::os::unix::fs::symlink(dir.join("new"), file).unwrap();
+        let e = err(&to_torch);
+        assert!(
+            e.contains(&format!("{} is there already", file.display())),
+            "{e}"
+        );
+        assert!(!dir.join("new").exists());
+        std::fs::remove_file(file).unwrap();
+    }
     let out = frugl(&to_torch);
     assert!(out.status.success(), "{out:?}");
     let want = format!("wrote {}\nwrote {}\n", code.display(), weights.display());
@@ -4214,6 +4227,18 @@ fn new_writes_a_program_for_a_model_of_pytorch() {
     let (ok, stderr) = new(&["-o", &out, "--batch", "4"]);
     assert!(!ok);
     assert!(stderr.contains("come from the exported model"), "{stderr}");
+    // A link has the name of the weights, also if its file is not there.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(path("new"), &weights).unwrap();
+        let (ok, stderr) = new(&["-o", &out]);
+        assert!(
+            !ok && stderr.contains("mine.safetensors exists."),
+            "{stderr}"
+        );
+        assert!(!Path::new(&path("new")).exists());
+        std::fs::remove_file(&weights).unwrap();
+    }
     let (ok, stderr) = new(&["-o", &out]);
     assert!(ok, "{stderr}");
     let src = std::fs::read_to_string(&out).unwrap();
@@ -4297,6 +4322,11 @@ fn new_asks_python_for_a_model_of_another_family() {
         stderr.contains("me/clip: No module named torch"),
         "{stderr}"
     );
+
+    // Nothing is there while PyTorch loads, so that Ctrl-C leaves nothing.
+    says("ls | grep pt2 > seen; exit 1");
+    assert!(!new(&[]).0);
+    assert_eq!(std::fs::read_to_string(dir.join("seen")).unwrap(), "");
 
     // The arguments are -c, the code, the model, the batch, the context and
     // the file to write.

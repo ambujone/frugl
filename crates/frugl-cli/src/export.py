@@ -263,6 +263,10 @@ with torch.no_grad():
     inputs = {k: v[:1].repeat(b, *[1] * (v.dim() - 1)) for k, v in inputs.items()}
     program = torch.export.export(net, (), inputs, strict=False)
 try:
+    # PyTorch writes to the file that a link leads to, so there is a new one first.
+    if os.path.lexists(out):
+        os.remove(out)
+    os.close(os.open(out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
     torch.export.save(program, out)
 finally:
     # Ctrl-C ends frugl first. Then nobody is left who removes the file.

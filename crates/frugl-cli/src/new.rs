@@ -278,7 +278,8 @@ fn weights_of(out: &Path) -> Result<PathBuf, String> {
     }
     let weights = out.with_extension("safetensors");
     for file in [out, &weights] {
-        if file.exists() {
+        // A name that frugl picks may not be a link either.
+        if file.exists() || (file != out && file.is_symlink()) {
             return Err(format!(
                 "{} exists. frugl writes the program and its weights to {} and {}, so move it \
                  or choose another -o",
