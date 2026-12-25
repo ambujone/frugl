@@ -122,8 +122,7 @@ def main():
 
     if not os.path.exists("runs/tuned/model.safetensors"):
         steps = ["--steps", str(args.steps)] if args.steps else []
-        budget = ["--budget", "13GiB"] if args.backend == "cuda" else []
-        sh(args.frugl, "train", "pick-a-tool.frugl", "--backend", args.backend, *budget, *steps, "--sample", "0",
+        sh(args.frugl, "train", "pick-a-tool.frugl", "--backend", args.backend, "--budget", "13GiB", *steps, "--sample", "0",
            "--tokenizer", "base/tokenizer.json", "--save", "runs/pick-a-tool.safetensors")
         os.makedirs("runs/tuned", exist_ok=True)
         for name in ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"):
