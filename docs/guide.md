@@ -820,6 +820,18 @@ total planned          3.47 GiB  (3726266560 bytes)
 budget 8.00 GiB: fits, 4.53 GiB to spare
 ```
 
+A layer whose mask has a sliding window needs only its last keys and
+values, so frugl keeps only those. At a context of 32,768 tokens that takes
+the KV cache of Gemma 3 270M from 1.12 GiB to 216 MiB and that of Gemma 4 E2B
+from 1.12 GiB to 404 MiB.
+There is nothing to set. frugl finds the window in the program's
+`causal_mask(x, window = W)`, so a design of your own gets it too:
+
+```
+frugl new unsloth/gemma-3-270m-it --context 32768 -o gemma.frugl
+frugl plan gemma.frugl --sample
+```
+
 Sampling keeps the params in bf16, so they take half the memory of
 f32, and each new token reads half the bytes. Every op still computes
 in f32. Most Hugging Face models come as bf16, and their weights keep
@@ -3349,7 +3361,11 @@ the free row whose conversation starts most like its own. An
 agent sends the whole conversation with every request, so a request that
 continues it starts with the same tokens as the one before. frugl reads
 only the tokens after those, and `usage.prompt_tokens_details.cached_tokens`
-says how many it kept. A long new part, such as a pasted file, is read
+says how many it kept. A layer with a sliding window keeps only its last keys
+and values. When a request changes such a chat far before its end, frugl reads
+it from the start once and saves the state at the change, so the next requests
+that share that start read only what follows it. A long new part, such as a
+pasted file, is read
 after those in the chunks of the prefill, which is faster than reading
 it a token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
 the second turn of a conversation, 465 tokens with 448 in the cache, gave

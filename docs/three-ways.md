@@ -18,12 +18,12 @@ on models to run at home:
 | --- | --- | --- | --- |
 | Most layers | 23 Mamba-2 | 30 Gated DeltaNet | 39 with a sliding window |
 | Other layers | 6 global attention | 10 attention | 13 global attention |
-| What most layers remember | 64 matrices of 128 x 64 | 32 matrices of 128 x 128 | keys and values, of which a token reads the last 2,048 |
+| What most layers remember | 64 matrices of 128 x 64 | 32 matrices of 128 x 128 | keys and values of the last 2,048 tokens |
 | Params | 31,577,937,344 | 34,660,610,688 | 27,854,780,928 |
-| Planned cache at 32K tokens | **432 MiB** | **1.31 GiB** | **3.25 GiB** |
+| Planned cache at 32K tokens | **432 MiB** | **1.31 GiB** | **0.99 GiB** |
 | Cache if all these layers had its attention | 1.81 GiB | 5.00 GiB | 3.25 GiB |
-| Saved | 1.39 GiB | 3.69 GiB | 0, the window saves work: 16 times fewer tokens to read |
-| Planned memory to run it in 4 bits | 18.49 GiB | 19.99 GiB | 19.87 GiB |
+| Saved | 1.39 GiB | 3.69 GiB | 2.26 GiB |
+| Planned memory to run it in 4 bits | 18.49 GiB | 19.99 GiB | 17.11 GiB |
 | Lines of frugl | 133 | 253 | 195 |
 
 The memory is what `frugl plan` lays out for one conversation, with the cache in
@@ -87,6 +87,8 @@ frugl plan qwen.frugl --sample --weights q4
 ## Muse Glimmer: a sliding window
 
 39 layers read the last 2,048 tokens and every fourth layer reads all of them.
+frugl sees the window in the page's `causal_mask` and keeps only the keys and
+values that a layer still reads, so the cache takes 0.99 GiB and not 3.25 GiB.
 Both kinds share 2 key/value heads between 32 query heads. The program was
 checked up to 4,096 tokens and the second line plans it for 32K.
 
