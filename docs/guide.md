@@ -2767,47 +2767,6 @@ model: the run writes its prompts and reads the replies it draws with it,
 and the chat template in the tokenizer_config.json beside it turns each
 prompt into the tokens the model expects.
 
-### Find a broken reward before the first step
-
-`frugl train` tells you that your reward is broken before the first step. It
-names the fault in all 15 broken rewards of
-[its test](../crates/frugl-train/tests/rewards.py), which are written after
-tutorials and bug reports, and stays silent on the 10 good ones. Try it on a
-reward that looks for the answer anywhere in the reply, with the model from
-above:
-
-```
-sed 's|python3 reward.py|python3 ../../crates/frugl-train/tests/rewards.py gold_in_reply|' \
-  examples/grpo/grpo.frugl > examples/grpo/broken.frugl &&
-frugl train examples/grpo/broken.frugl --tokenizer examples/grpo/tokenizer.json
-```
-
-```
-warning: examples/grpo/train.jsonl:11: the constant reply "83, 152, 128, 143" scores 1, no less than the right answer "83", and so it does on all 4 prompts tried. Compare the reply's one final answer with the right one
-```
-
-Every GRPO run does this, with nothing to switch on. A second copy of your
-command scores an empty reply, a word said 1, 20 and 200 times, text that is no
-number, a program that never ends, one constant reply for several prompts and
-the right answer in the usual forms. The right answer is the line's `answer`,
-`solution`, `ground_truth` or `label`. The warning names the prompt's line, the
-reply and what to change:
-
-| The warning says | Look for |
-|---|---|
-| the right answer scores the same as an empty reply | a pattern that never matches, an answer that is not found in the line or two arguments in the wrong order |
-| an empty reply scores no less than the right answer | `reply in answer`, which is true for `""` |
-| a constant reply scores no less than the right answer | a score for tags alone or `answer in reply` |
-| the right answer with a space or newline more scores less | a missing `strip()` or `re.DOTALL` |
-| the reward pays for length | a bonus for each word |
-| the reward command fails on a reply | `re.search(...).group(1)` or `float(...)` on text that has no number |
-| a reply that never ends scores more than one that ends | a timeout that counts as right |
-
-Without a right answer in the line, frugl compares the empty reply with the
-first ones that your model writes. Later in the run it warns when the mean
-reward rises because one reply, or an empty one, wins for prompts that ask for
-different things.
-
 When the run ends it reads its own numbers back to you.
 
 A run whose every group tied says so in one line, with the reward the
@@ -2846,6 +2805,49 @@ spread of the rewards the run saw, so the line means the same whether
 your reward is scored out of 1 or out of 100. More than two replies'
 worth earns the line: of 16 replies, three that change what they score
 are a fall, and an evaluation of 160 replies follows ten times finer.
+
+### Find a broken reward before the first step
+
+`frugl train` tells you before the first step that your reward is broken. It
+warned about all 15 broken rewards of
+[its test](../crates/frugl-train/tests/rewards.py), which are written after
+tutorials and bug reports. Of 24 other broken ones that it was not made for it
+found 13, so no warning does not prove that a reward is right. It stayed silent
+on all 30 good ones. Try it on a
+reward that looks for the answer anywhere in the reply, with the model from
+above:
+
+```
+sed 's|python3 reward.py|python3 ../../crates/frugl-train/tests/rewards.py gold_in_reply|' \
+  examples/grpo/grpo.frugl > examples/grpo/broken.frugl &&
+frugl train examples/grpo/broken.frugl --tokenizer examples/grpo/tokenizer.json
+```
+
+```
+warning: examples/grpo/train.jsonl:11: the constant reply "83, 152, 128, 143" scores 1, no less than the right answer "83", and so it does on all 4 prompts tried. Compare the reply's one final answer with the right one
+```
+
+Every GRPO run does this, with nothing to switch on. A second copy of your
+command scores an empty reply, a word said 1, 20 and 200 times, text that is no
+number, a program that never ends, one constant reply for several prompts and
+the right answer in the usual forms. The right answer is the line's `answer`,
+`solution`, `ground_truth` or `label`. The warning names the prompt's line, the
+reply and what to change:
+
+| The warning says | Look for |
+|---|---|
+| the right answer scores the same as an empty reply | a pattern that never matches, an answer that is not found in the line or two arguments in the wrong order |
+| an empty reply scores no less than the right answer | `reply in answer`, which is true for `""` |
+| a constant reply scores no less than the right answer | a score for tags alone or `answer in reply` |
+| the right answer with a space or newline more scores less | a missing `strip()` or `re.DOTALL` |
+| the reward pays for length | a bonus for each word |
+| the reward command fails on a reply | `re.search(...).group(1)` or `float(...)` on text that has no number |
+| a reply that never ends scores more than one that ends | a timeout that counts as right |
+
+Without a right answer in the line, frugl compares the empty reply with the
+first ones that your model writes. Later in the run it warns when the mean
+reward rises because one reply, or an empty one, wins for prompts that ask for
+different things.
 
 ## Training on preferences (DPO)
 
