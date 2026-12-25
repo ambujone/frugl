@@ -1192,9 +1192,21 @@ pub(crate) fn unknown_fn<'a>(
         },
     };
     // The pattern of the hint with the arguments of this call in it.
-    // `argmax` drops the axis that `topk` keeps, so `argmax(x, -1) == y` would
-    // compare each row with every label.
-    let args: &idiom::Args = if name == "argmax" { &[] } else { args };
+    let args: &idiom::Args = match name {
+        // `argmax` drops the axis that `topk` keeps, so `argmax(x, -1) == y`
+        // would compare each row with every label.
+        "argmax"
+        // The second argument is an axis or a count and not the `n` or `b` of
+        // the pattern.
+        | "sort" | "argsort" | "glu" | "linspace" | "outer"
+        // Without an axis some libraries reduce all of them.
+        | "logsumexp"
+        // Numbers and tensors have different code.
+        | "ceil" | "round"
+        // The arguments of a layer are its settings and not a tensor.
+        | "Dropout" | "GELU" | "ReLU" => &[],
+        _ => args,
+    };
     if let Some((before, rest)) = hint.split_once("write `")
         && let Some((template, after)) = rest.split_once('`')
         && let Some(write) = idiom::fill(template, args)
