@@ -3452,11 +3452,28 @@ fn compile(
 /// The compilers that run, for a process that has to end them with it.
 #[cfg(unix)]
 pub mod compilers {
+    use std::cell::RefCell;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Output, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::SeqCst};
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
+
+    /// Whether a compiler has to end now, for one that runs beside a run.
+    pub type Late = Arc<dyn Fn() -> bool + Send + Sync>;
+
+    thread_local! {
+        static LATE: RefCell<Option<Late>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `f`, in which each compiler that this thread starts ends with all
+    /// that it started once `late` gives true.
+    pub fn until<T>(late: Late, f: impl FnOnce() -> T) -> T {
+        let old = LATE.with(|l| l.replace(Some(late)));
+        let out = f();
+        LATE.with(|l| *l.borrow_mut() = old);
+        out
+    }
 
     static OWN: AtomicBool = AtomicBool::new(false);
     /// Whether [`end`] was called, after which no compiler starts.
@@ -3522,8 +3539,9 @@ pub mod compilers {
         }
     }
 
-    pub(super) fn output(cc: &mut Command) -> std::io::Result<Output> {
-        if !OWN.load(SeqCst) {
+    pub(crate) fn output(cc: &mut Command) -> std::io::Result<Output> {
+        let late = LATE.with(|l| l.borrow().clone());
+        if !OWN.load(SeqCst) && late.is_none() {
             return cc.output();
         }
         cc.process_group(0).stdin(Stdio::null());
@@ -3551,7 +3569,27 @@ pub mod compilers {
             stop_if_ended();
             unreachable!("the process ends");
         };
-        let out = child?.wait_with_output();
+        let child = child?;
+        let group = child.id() as i32;
+        let done = Arc::new(AtomicBool::new(false));
+        let watch = late.map(|late| {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                while !done.load(SeqCst) {
+                    if late() {
+                        // SAFETY: as in `end`.
+                        unsafe { kill(-group, 9) };
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        });
+        let out = child.wait_with_output();
+        done.store(true, SeqCst);
+        if let Some(watch) = watch {
+            let _ = watch.join();
+        }
         if let Some(g) = place {
             g.store(0, SeqCst);
         }
@@ -3582,6 +3620,19 @@ mod compilers_end {
             // SAFETY: `_exit` is the C library's and ends the process.
             unsafe { _exit(0) }
         }
+    }
+
+    /// A compiler that runs beside a run ends with what it started once it is
+    /// late, also in a process that does not end its compilers.
+    #[test]
+    fn a_late_compiler_ends() {
+        let start = std::time::Instant::now();
+        let late = std::sync::Arc::new(move || start.elapsed() > Duration::from_millis(200));
+        let mut sh = Command::new("sh");
+        sh.args(["-c", "sleep 30; true"]);
+        let out = compilers::until(late, || compilers::output(&mut sh)).unwrap();
+        assert!(!out.status.success());
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     /// Starts compilers on 8 threads one after another, until the test below
@@ -3652,6 +3703,10 @@ mod compilers_end {
 /// A process on Windows leaves its compilers to end by themselves.
 #[cfg(not(unix))]
 pub mod compilers {
+    pub type Late = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+    pub fn until<T>(_: Late, f: impl FnOnce() -> T) -> T {
+        f()
+    }
     pub fn own() {}
     pub fn end(_: Option<i32>) -> bool {
         true
