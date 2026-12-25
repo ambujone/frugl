@@ -589,15 +589,22 @@ fn start_hint(e: &Expr) -> String {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Neg(_) => ("full", Some(e), None),
         ExprKind::Name(n) => (n.as_str(), None, None),
         // `full(shape, c)` ends with the value. The deviation is the one named
-        // `std` or a lone float, as other numbers are a shape or a mean.
+        // `std` or a lone float, as other numbers are a shape or a mean. With a
+        // mean that is not 0 there is no `normal(std)` to write.
         ExprKind::Call(f, a) | ExprKind::Method(_, f, a) => {
+            let named_std = |a: &&Arg| a.name.as_ref().is_some_and(|n| n.name == "std");
+            let zero = |a: &Arg| match &a.value.kind {
+                ExprKind::Int(v) => *v == 0,
+                ExprKind::Float(v) => *v == 0.0,
+                ExprKind::Neg(_) => false,
+                _ => a.name.is_none(),
+            };
             let std = match &a[..] {
                 [a @ Arg { name: None, .. }] if matches!(a.value.kind, ExprKind::Float(_)) => {
                     Some(a)
                 }
-                _ => a
-                    .iter()
-                    .find(|a| a.name.as_ref().is_some_and(|n| n.name == "std")),
+                _ => (a.iter().find(named_std))
+                    .filter(|_| a.iter().all(|a| named_std(&a) || zero(a))),
             }
             .map(|a| &a.value);
             (f.name.as_str(), a.last().map(|a| &a.value), std)
@@ -623,13 +630,11 @@ fn start_hint(e: &Expr) -> String {
             ),
             _ => String::new(),
         },
-        "randn" | "gaussian" | "trunc_normal" | "truncated_normal" | "normal_" => {
-            match number(std) {
-                Some(std) if std > 0.0 => format!(", write `normal({std:?})`"),
-                _ => ", the random one is `normal(std)`, as in `normal(0.02)`".into(),
-            }
-        }
-        "uniform" | "uniform_" | "rand" => {
+        "randn" | "gaussian" | "normal_" => match number(std) {
+            Some(std) if std > 0.0 => format!(", write `normal({std:?})`"),
+            _ => ", the random one is `normal(std)`, as in `normal(0.02)`".into(),
+        },
+        "trunc_normal" | "truncated_normal" | "uniform" | "uniform_" | "rand" => {
             ", the random one is `normal(std)`, as in `normal(0.02)`".into()
         }
         _ => String::new(),
