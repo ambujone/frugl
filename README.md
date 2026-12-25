@@ -453,6 +453,10 @@ seconds the first time.
   on a Tesla T4 and at 2,564 MiB in PyTorch 2.16. A tiny GPT took 0.5 ms a step and
   1.2 ms in PyTorch at its fastest setting. All of it in 32 bits with the same losses
   ([the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4)).
+- **Your loss turns NaN and you get the line.** `frugl train examples/nan/nan.frugl`
+  breaks at step 25 and prints line 19 of the program, the text behind it and the
+  fix `log(max(p, 1e-12))`. It found the right line in all 8 broken programs we
+  tried ([what it finds](docs/guide.md#when-the-loss-turns-nan)).
 - **No outside packages.** All 13 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
