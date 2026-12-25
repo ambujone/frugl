@@ -13,6 +13,11 @@ that a new test moves no other one and the parts keep what ccache has for them.
 joins the 6 parts to 3, each with what ccache has for two of them. The list can
 leave out tests: the others stay in their part.
 
+A pull request leaves out the tests in .config/after-merge.txt, a line such as
+`frugl-cli::cli name_of_the_test` each. They run on main after the merge, on
+Windows and on Linux on arm64, so such a test cannot be one for x86 alone. A
+release branch leaves out none.
+
     ci-split.py --quick linux FILE
 
 writes a config that leaves out the slow tests.
@@ -23,13 +28,26 @@ prints a new .config/test-times.txt from the logs of runs on GitHub.
 """
 import collections
 import json
+import os
 import pathlib
 import re
 import sys
 import zlib
 
 TIMES = pathlib.Path(__file__).parent.parent / ".config/test-times.txt"
+LATER = pathlib.Path(__file__).parent.parent / ".config/after-merge.txt"
 SLOW = 4  # seconds
+
+
+def after_merge():
+    """The tests that this run leaves out."""
+    release = os.environ.get("GITHUB_BASE_REF", "").startswith("release")
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or release or not LATER.exists():
+        return set()
+    lines = LATER.read_text(encoding="utf-8").splitlines()
+    lines = [line.split() for line in lines if line.strip() and not line.startswith("#")]
+    assert all(len(line) == 2 for line in lines), f"{LATER.name} takes a binary and a test in each line"
+    return {tuple(line) for line in lines}
 
 
 def read_times(system):
@@ -50,8 +68,8 @@ def filter_of(chosen):
 
 
 def quick(system, out):
-    slow = [t for t, seconds in read_times(system).items() if seconds >= SLOW]
-    out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(slow)})'\n")
+    slow = {t for t, seconds in read_times(system).items() if seconds >= SLOW} | after_merge()
+    out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(sorted(slow))})'\n")
 
 
 def split(system, parts, out, joined):
@@ -65,6 +83,13 @@ def split(system, parts, out, joined):
         for test, about in suite["testcases"].items()
         if not about["ignored"]
     ]
+    later = after_merge()
+    for binary, test in sorted(later & set(tests)):
+        print(f"runs after the merge: {binary} {test}")
+    if system == "linux":
+        for binary, test in sorted(later - set(tests)):
+            print(f"::warning::.config/after-merge.txt names no test: {binary} {test}")
+    tests = [t for t in tests if t not in later]
     part_of = {}
     load = [0] * parts
     for t in sorted((t for t in times if times[t] >= SLOW), key=lambda t: (-times[t], t)):
