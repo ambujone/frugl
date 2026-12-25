@@ -201,6 +201,9 @@ struct Run {
     before: Option<Status>,
     /// Holds the lock.
     lock: File,
+    /// The [`mark`] of the model that was in the file when the run looked or
+    /// that it saved there last.
+    known: Option<String>,
     /// The first step that ended and when.
     first: Option<(u64, Instant)>,
     written: Option<Instant>,
@@ -365,8 +368,8 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
 }
 
 /// Makes sure before a save that no other run saves to `save`, and returns
-/// whether what is there may be the model of another run. Both hold until
-/// somebody moves or deletes the folder.
+/// whether what is there is the model of a run that began after this one. Both
+/// hold until somebody moves or deletes the folder.
 pub fn keep_place(save: &Path) -> Result<bool, String> {
     let mut run = run();
     let Some(r) = run.as_mut().filter(|r| !r.has_place()) else {
@@ -376,7 +379,8 @@ pub fn keep_place(save: &Path) -> Result<bool, String> {
     if let Some(lock) = lock {
         r.lock = lock;
     }
-    Ok(true)
+    // Somebody may have deleted the lock alone.
+    Ok(mark(save) != r.known)
 }
 
 /// Starts the status of this process, which trains and saves to `save` and
@@ -396,6 +400,7 @@ pub fn begin(save: &Path, lock: File, output: Option<&Path>) {
         },
         before: Status::read(save),
         lock,
+        known: None,
         first: None,
         written: None,
     };
@@ -456,14 +461,15 @@ pub fn step(step: u64, loss: f64) {
 /// not go on from the model that is there now.
 pub fn saves(on: Option<&str>, older: bool) {
     change(|r| {
+        r.known = mark(&r.save);
         r.status.on = on.map(str::to_string);
-        r.status.older = Some(mark(&r.save).filter(|_| older).unwrap_or_default());
+        r.status.older = Some(r.known.clone().filter(|_| older).unwrap_or_default());
     });
 }
 
 /// The trained model is in its file.
 pub fn saved() {
-    change(|r| r.status.saved = true);
+    change(|r| (r.status.saved, r.known) = (true, mark(&r.save)));
 }
 
 /// The run is over. `next` is what to do with the model.
