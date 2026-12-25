@@ -74,7 +74,7 @@ pub fn start(save: &Path) -> Result<(), String> {
     })?;
     let path = output_file(save);
     let at = |e: std::io::Error| crate::file_error(&path, &e);
-    let output = std::fs::File::create(&path).map_err(at)?;
+    let output = frugl_train::create(&path).map_err(at)?;
     let program = std::env::current_exe().map_err(|e| frugl_train::io_message(&e))?;
     let mut command = Command::new(program);
     command

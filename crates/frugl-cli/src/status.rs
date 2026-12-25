@@ -239,14 +239,18 @@ impl Run {
         let part = beside(&path, "", ".part");
         let json = self.status.json();
         let in_place = || {
-            let mut file = File::options().write(true).open(&path)?;
+            if !path.is_file() || frugl_train::has_second_name(&path) {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            let mut file = frugl_train::open_itself(&path, File::options().write(true))?;
             // Spaces cover the end of a longer one. A kill before the file is
             // cut would leave it there and nothing could read the status.
             let mut bytes = json.clone().into_bytes();
             bytes.resize(bytes.len().max(file.metadata()?.len() as usize), b' ');
             std::io::Write::write_all(&mut file, &bytes)
         };
-        if std::fs::write(&part, &json)
+        if (frugl_train::create(&part))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, json.as_bytes()))
             .and_then(|()| std::fs::rename(&part, &path))
             .is_err()
         {
@@ -267,8 +271,23 @@ fn open_lock(save: &Path) -> Result<File, String> {
     }
     let mut options = File::options();
     let options = options.create(true).truncate(false).read(true).write(true);
-    options
-        .open(&path)
+    // A link and a second name of another file give way to a new file, unless
+    // another run holds the lock of the one that is there. A run removes it only
+    // with its lock, so a new file of another run stays.
+    let lock = frugl_train::open_itself(&path, options);
+    let own = match &lock {
+        Ok(lock) => {
+            !frugl_train::has_second_name(&path)
+                || try_lock(lock, false) == Some(false)
+                || !frugl_train::has_second_name(&path)
+        }
+        Err(_) => !path.is_symlink(),
+    };
+    if own {
+        return lock.map_err(|e| crate::file_error(&path, &e));
+    }
+    std::fs::remove_file(&path)
+        .and_then(|()| frugl_train::open_itself(&path, options))
         .map_err(|e| crate::file_error(&path, &e))
 }
 
@@ -347,6 +366,10 @@ pub fn claim(save: &Path) -> Result<Option<File>, String> {
         std::thread::sleep(Duration::from_millis(wait));
         let lock = open_lock(save)?;
         match try_lock(&lock, false) {
+            // Another run can have put a new file there since it was opened, or
+            // had the lock of one with a second name until now.
+            Some(true)
+                if frugl_train::has_second_name(&lock_file(save)) || !in_place(&lock, save) => {}
             Some(true) => {
                 sign(&lock);
                 // The folder can move away before the lock.
@@ -833,6 +856,45 @@ mod tests {
             let second = second.join().unwrap();
             assert!(new.is_some() && second.is_err(), "{second:?}");
         });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two runs that start at once on a lock with a second name, which
+    /// `frugl status` looks at. One of them has it and the other file stays as
+    /// it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_with_a_second_name_goes_to_one_run() {
+        let dir = folder("second");
+        let round = |dir: PathBuf| {
+            std::fs::create_dir(&dir).unwrap();
+            let (save, other) = (dir.join("a.ck"), dir.join("other"));
+            std::fs::write(&other, "other").unwrap();
+            std::fs::hard_link(&other, lock_file(&save)).unwrap();
+            let start = std::sync::Barrier::new(3);
+            let run = || {
+                start.wait();
+                claim(&save)
+            };
+            let runs = std::thread::scope(|s| {
+                let runs = [s.spawn(run), s.spawn(run)];
+                start.wait();
+                for _ in 0..20 {
+                    try_lock(&File::open(&other).unwrap(), true);
+                }
+                runs.map(|r| r.join().unwrap())
+            });
+            assert_eq!(runs.iter().filter(|r| r.is_ok()).count(), 1, "{runs:?}");
+            assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        };
+        for part in 0..3 {
+            std::thread::scope(|s| {
+                for i in 0..40 {
+                    let dir = dir.join(format!("{part}-{i}"));
+                    s.spawn(|| round(dir));
+                }
+            });
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
