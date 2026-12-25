@@ -292,20 +292,53 @@ jobs:
       - *count
       - *keep-ccache
 
-  lint:
+  # What needs no other job, one after the other, so that it takes one runner.
+  # It ends before the tests do. A failed step does not hide the next one.
+  checks:
     if: *full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - *openblas
+      - *install-openblas
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - *nextest
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # nextest does not run doc tests.
-      - run: cargo test --workspace --doc
+      - if: ${{ !cancelled() }}
+        run: cargo test --workspace --doc
+      # The web page's planner and trainer.
+      - name: Build the web page's WebAssembly module
+        if: ${{ !cancelled() }}
+        run: cargo build -p frugl-web --target wasm32-unknown-unknown --profile web
+      # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
+      # fallback for machines without it.
+      - name: Test training with the portable GEMM as the default
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --profile ci -p frugl-train --test train --test recompute --no-fail-fast
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+          FRUGL_BLAS: portable
+      # What `frugl export --torch` writes has to give frugl's numbers in
+      # PyTorch.
+      - name: Install PyTorch for the CPU
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/pip" install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/torch/bin/pip" install --quiet numpy==2.5.5 safetensors==0.8.0
+      - if: ${{ !cancelled() }}
+        run: cargo test -p frugl-train --test to_torch
+        env:
+          FRUGL_PYTHON: ${{ runner.temp }}/torch/bin/python
+          FRUGL_REQUIRE_TORCH: 1
 
-  lint-windows:
+  checks-windows:
     if: *full
     runs-on: windows-latest
     steps:
@@ -347,7 +380,7 @@ jobs:
   # so a list of green checks alone does not say that they ran.
   passed:
     name: all tests passed
-    needs: [build, build-windows, test, test-windows, lint, lint-windows, portable-gemm, export-torch]
+    needs: [build, build-windows, test, test-windows, checks, checks-windows]
     if: ${{ always() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
@@ -365,48 +398,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "::notice title=tested main::$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" -q '.parents[0].sha')"
-
-  # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
-  # fallback for machines without it.
-  portable-gemm:
-    if: *full
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - *openblas
-      - *install-openblas
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      # The web page's planner and trainer. This job is the shortest, so the
-      # build adds no time to the run.
-      - name: Build the web page's WebAssembly module
-        run: cargo build -p frugl-web --target wasm32-unknown-unknown --profile web
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Test training with the portable GEMM as the default
-        run: cargo nextest run --profile ci -p frugl-train --test train --test recompute --no-fail-fast
-        env:
-          FRUGL_REQUIRE_TOOLS: 1
-          FRUGL_BLAS: portable
-
-  # What `frugl export --torch` writes has to give frugl's numbers in PyTorch.
-  export-torch:
-    if: *full
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install PyTorch for the CPU
-        run: |
-          python3 -m venv "$RUNNER_TEMP/torch"
-          "$RUNNER_TEMP/torch/bin/pip" install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
-          "$RUNNER_TEMP/torch/bin/pip" install --quiet numpy==2.5.5 safetensors==0.8.0
-      - run: cargo test -p frugl-train --test to_torch
-        env:
-          FRUGL_PYTHON: ${{ runner.temp }}/torch/bin/python
-          FRUGL_REQUIRE_TORCH: 1
 
   # Linux on arm64, such as Graviton and DGX Spark. It runs after a merge
   # only, so that pull requests do not wait for it.
