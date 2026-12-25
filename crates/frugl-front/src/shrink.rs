@@ -20,9 +20,17 @@ const LEAST: i64 = 4;
 /// last layer keeps all three. Then the other numbers go down in turn, each to
 /// about half, until the graph is small.
 ///
+/// The params of the small copy name no tensors of a model file.
+///
 /// Gives `None` if `src` does not compile.
 pub fn shrink(src: &str, work: u64) -> Option<Module> {
     let mut prog = parse(src).ok()?;
+    // The names of tensors in a model file may number the layers.
+    for item in &mut prog.items {
+        if let Item::Model(m) = item {
+            m.params.iter_mut().for_each(|p| p.from = None);
+        }
+    }
     let mut best = compile_program(src, prog.clone()).ok()?;
     let kinds = kinds(&best.graph);
     let mut numbers: Vec<usize> = (prog.items.iter().enumerate())
@@ -53,12 +61,19 @@ pub fn shrink(src: &str, work: u64) -> Option<Module> {
         }
     }
     let mut stuck = 0;
+    // How often each number could not go down. A second try is for one that
+    // another number held up. More would only take time.
+    let mut missed = vec![0; prog.items.len()];
     for &i in numbers.iter().cycle() {
         let left = self::work(&best.graph) / work.max(1);
         if self::work(&best.graph) <= work || stuck == numbers.len() {
             break;
         }
         stuck += 1;
+        if missed[i] == 2 {
+            continue;
+        }
+        missed[i] += 1;
         let now = literal(&prog.items[i])?;
         // A number may have to divide another one or be divided by it. A step
         // that is far too large takes larger strides.
@@ -84,7 +99,7 @@ pub fn shrink(src: &str, work: u64) -> Option<Module> {
                 new
             });
             if let Some(m) = found {
-                (best, stuck) = (m, 0);
+                (best, stuck, missed[i]) = (m, 0, 0);
                 break;
             }
         }
@@ -180,6 +195,15 @@ mod tests {
         assert_eq!(kinds(&whole), kinds(&small));
         let names = |g: &Graph| g.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&whole), names(&small));
+    }
+
+    #[test]
+    fn numbers_of_layers_in_a_model_file_do_not_hold_the_layers() {
+        let src = include_str!("../../../examples/nemotron/cascade-3.frugl");
+        let whole = crate::compile(src).unwrap().graph;
+        let small = shrink(src, 300_000).unwrap().graph;
+        assert_eq!(kinds(&whole), kinds(&small));
+        assert!(small.nodes.len() * 5 < whole.nodes.len());
     }
 
     #[test]
