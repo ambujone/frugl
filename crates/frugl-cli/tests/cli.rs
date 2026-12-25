@@ -5746,6 +5746,53 @@ fn an_export_keeps_the_files_of_others() {
     assert!(err.contains("app/config.json is there already"), "{err}");
     assert_eq!(read("app/config.json"), "{\"port\": 80}");
     assert!(!dir.join("app/m.safetensors").exists());
+    // A link of the model that leads out of its folder stops the export before
+    // it writes a file.
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let away = std::env::temp_dir().join(format!("frugl-cli-away-{}", std::process::id()));
+    std::fs::write(&away, "{{ messages }}").unwrap();
+    symlink(&away, path("chat_template.jinja")).unwrap();
+    for more in [&["out/m.safetensors"][..], &["out/m.gguf", "--gguf"]] {
+        let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .current_dir(&dir)
+            .args(["export", "export.frugl", "--load", "tiny.ck", "-o"])
+            .args(more)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains("chat_template.jinja is a link to "), "{err}");
+        assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 0);
+    }
+    // One to the cache of Hugging Face is a file of the model, also if the
+    // folder there is on another disk.
+    let (hub, disk) = (dir.join("hub"), dir.join("disk"));
+    std::fs::create_dir(&hub).unwrap();
+    std::fs::create_dir_all(disk.join("blobs")).unwrap();
+    std::fs::rename(&away, disk.join("blobs/1a")).unwrap();
+    symlink(&disk, hub.join("models--o--m")).unwrap();
+    std::fs::remove_file(path("chat_template.jinja")).unwrap();
+    let from = std::env::temp_dir().join(format!("frugl-cli-from-{}", std::process::id()));
+    std::fs::create_dir(&from).unwrap();
+    for f in ["export.frugl", "tiny.ck", "config.json", "tokenizer.json"] {
+        std::fs::copy(dir.join(f), from.join(f)).unwrap();
+    }
+    symlink(
+        hub.join("models--o--m/blobs/1a"),
+        from.join("chat_template.jinja"),
+    )
+    .unwrap();
+    for (cache, whole) in [(&hub, true), (&dir.join("none"), false)] {
+        let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .current_dir(&from)
+            .env("HF_HUB_CACHE", cache)
+            .args(["export", "export.frugl", "--load", "tiny.ck", "-o"])
+            .arg(dir.join("out/m.safetensors"))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.success(), whole, "{run:?}");
+    }
+    assert_eq!(read("out/chat_template.jinja"), "{{ messages }}");
+    std::fs::remove_dir_all(&from).unwrap();
     // Links to another model's config and to the tokenizer it copies from.
     std::fs::create_dir(dir.join("links")).unwrap();
     std::fs::write(path("other.json"), "{\"model_type\": \"other\"}").unwrap();
