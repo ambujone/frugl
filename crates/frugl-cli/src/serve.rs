@@ -1457,6 +1457,12 @@ fn answer(
     let block = model.tk.encoder().encode(model.template.think_block());
     let block = block.map_or(0, |b| b.len());
     let turned = context.turn(logits, &p.prompt, block, p.placed);
+    // The next question of an agent leaves the prompt before that block, which
+    // the chat template writes only after the last question.
+    let r = &call.request;
+    if r.api == Api::Anthropic && r.messages.last().is_some_and(|m| m.role == Role::User) {
+        context.leave_at(p.prompt.len() - block);
+    }
     let result = turned.and_then(|_| {
         context.generate(
             logits,
