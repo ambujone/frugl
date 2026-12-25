@@ -2377,6 +2377,16 @@ impl Trainer {
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
                 run(&kv.step, &idx, &pos)
             }
+            Feeds::Live(l) => {
+                let (mut idx, mut pos) = (vec![0; rows], vec![0; rows]);
+                for &(r, token, at) in l {
+                    (idx[r], pos[r]) = (token as i32, at as i32);
+                }
+                let out = run(&kv.step, &idx, &pos)?;
+                let width = out.len() / rows;
+                let of = |&(r, ..): &(usize, u32, usize)| &out[r * width..][..width];
+                Ok(l.iter().flat_map(of).copied().collect())
+            }
         };
         f(&mut logits)
     }

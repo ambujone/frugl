@@ -2836,8 +2836,9 @@ frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --
 The replies come from the weights that train, in the memory that the step works
 in, so there is one copy of the weights and here the replies need no memory of
 their own. `frugl plan examples/grpo/grpo.frugl --budget 500MiB` says before the
-run whether all of it fits in 500 MiB. Before the first step the run also says
-how it trains short replies faster:
+run whether all of it fits in 500 MiB. As replies end, the run computes only the
+ones that go on. Before the first step the run also says how it trains short
+replies faster:
 
 ```
 a step reads each group of replies padded to 64, 72, 88, 104 or 128 tokens

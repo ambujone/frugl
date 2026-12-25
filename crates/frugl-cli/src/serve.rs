@@ -4495,6 +4495,7 @@ mod tests {
                         cache[pos] = k;
                     }
                 }
+                Feeds::Live(_) => unreachable!("only a group of replies leaves out rows"),
             }
             if fails == Some(fed.len()) {
                 cache.iter_mut().for_each(|c| c.fill(0));
@@ -4722,6 +4723,7 @@ mod tests {
                         cache[pos] = k;
                     }
                 }
+                Feeds::Live(_) => unreachable!("only a group of replies leaves out rows"),
             }
             let mut row = vec![0.0; tk.len()];
             row[usize::from(b'a')] = 1.0;
@@ -5078,6 +5080,7 @@ mod tests {
                         read[r].push(k);
                     }
                 }
+                Feeds::Live(_) => unreachable!("only a group of replies leaves out rows"),
             }
             let mut out = Vec::new();
             for r in &read {

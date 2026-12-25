@@ -626,6 +626,7 @@ mod tests {
             let lasts: Vec<u32> = match feeds {
                 Feeds::Windows(w) => w.iter().map(|(w, _)| *w.last().unwrap()).collect(),
                 Feeds::Next(n) => n.iter().map(|x| x.0).collect(),
+                Feeds::Live(_) => unreachable!("the choices are read by every row"),
             };
             let mut out = Vec::new();
             for k in lasts {

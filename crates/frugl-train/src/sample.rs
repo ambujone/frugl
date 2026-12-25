@@ -1,5 +1,6 @@
 //! Generating text with a trained model.
 
+use crate::native::in_parallel;
 use crate::{
     Draw, Kv, LOGITS, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model, places,
 };
@@ -362,9 +363,10 @@ impl Trainer {
             // The position of each row's first token in the model's window.
             let first: Vec<usize> = prompts.iter().map(|len| len.saturating_sub(t)).collect();
             let mut rngs: Vec<Rng> = group.iter().map(|s| Rng(s.seed)).collect();
-            let mut live: Vec<bool> = group.iter().map(|s| s.tokens > 0).collect();
+            // The rows that still draw, in order.
+            let mut live: Vec<usize> = (0..group.len()).filter(|&r| group[r].tokens > 0).collect();
             let mut stop = vec![Stop::Length; group.len()];
-            if !live.contains(&true) {
+            if live.is_empty() {
                 let empty = |stop| Sampled {
                     tokens: Vec::new(),
                     stop,
@@ -377,37 +379,46 @@ impl Trainer {
             let windows: Vec<(&[u32], usize)> = (0..rows)
                 .map(|r| (tokens.get(r).map_or(spare, |k| &k[first[r]..]), 0))
                 .collect();
-            let mut feeds: Vec<(u32, usize)> = windows
-                .iter()
-                .map(|(w, _)| (w[w.len() - 1], w.len() - 1))
-                .collect();
             let mut out = logits(Feeds::Windows(&windows))?;
+            let width = out.len() / rows;
+            // The windows give the logits of every row.
+            let mut given: Vec<usize> = live.clone();
             loop {
-                let width = out.len() / rows;
-                for r in 0..group.len() {
-                    if !live[r] {
-                        continue;
-                    }
-                    let row = &out[r * width..][..n];
-                    let next = pick(row, group[r].temperature, &mut rngs[r]) as u32;
+                let mut picked = vec![0; live.len()];
+                let mut draws: Vec<Option<&mut Rng>> = rngs.iter_mut().map(Some).collect();
+                let tasks = picked
+                    .iter_mut()
+                    .zip(&live)
+                    .zip(&given)
+                    .map(|((p, &r), &at)| {
+                        let rng = draws[r].take().expect("a row draws once");
+                        (p, &out[at * width..][..n], group[r].temperature, rng)
+                    });
+                let draw = |(p, row, temperature, rng): (&mut u32, &[f64], f64, &mut Rng)| {
+                    *p = pick(row, temperature, rng) as u32;
+                };
+                match live.len() * n < PARALLEL {
+                    true => tasks.for_each(draw),
+                    false => in_parallel(tasks, draw),
+                }
+                let mut feeds = Vec::with_capacity(live.len());
+                for (&r, next) in live.iter().zip(picked) {
                     if group[r].stops.contains(&next) {
-                        live[r] = false;
                         stop[r] = Stop::Token(next);
                         continue;
                     }
                     tokens[r].push(next);
                     let pos = tokens[r].len() - 1 - first[r];
-                    live[r] = tokens[r].len() - prompts[r] < group[r].tokens && pos < t;
-                    if live[r] {
-                        feeds[r] = (next, pos);
+                    if tokens[r].len() - prompts[r] < group[r].tokens && pos < t {
+                        feeds.push((r, next, pos));
                     }
                 }
-                if !live.contains(&true) {
+                if feeds.is_empty() {
                     break;
                 }
-                // A row that has ended is fed its last token again, which
-                // writes the same values into the same slot of its cache.
-                out = logits(Feeds::Next(&feeds))?;
+                live = feeds.iter().map(|f| f.0).collect();
+                given = (0..live.len()).collect();
+                out = logits(Feeds::Live(&feeds))?;
             }
             let mut done = Vec::with_capacity(group.len());
             for ((mut tokens, start), stop) in tokens.into_iter().zip(prompts).zip(stop) {
@@ -430,6 +441,7 @@ impl Trainer {
         let mut row = |feeds: Feeds| match feeds {
             Feeds::Windows(w) => logits.logits(Feed::Window(w[0].0, w[0].1)),
             Feeds::Next(n) => logits.logits(Feed::Next(n[0].0, n[0].1)),
+            Feeds::Live(l) => logits.logits(Feed::Next(l[0].1, l[0].2)),
         };
         self.decode_rows(s, 1, &mut row, each)
     }
@@ -1004,6 +1016,10 @@ impl<F: FnMut(Feed) -> Result<Vec<f64>, String>> Predict for F {
     }
 }
 
+/// The logits from which rows draw their tokens on several cores at once.
+/// Drawing from fewer takes less time than starting the threads.
+const PARALLEL: usize = 1 << 17;
+
 /// A model that predicts the next token, as the functions that run one
 /// get it.
 pub type Logits<'a> = dyn Predict + 'a;
@@ -1019,6 +1035,11 @@ pub enum Feeds<'a> {
     /// For each row, one token and its position, after the tokens that
     /// the row was fed before. Rows can be at different positions.
     Next(&'a [(u32, usize)]),
+    /// As `Next` for some of the rows, in order: the row, its token and its
+    /// position. The model gives the logits of only these. The caches of the
+    /// others are lost, so a row that is left out reads nothing more until
+    /// the next windows.
+    Live(&'a [(usize, u32, usize)]),
 }
 
 /// Runs a model on what its rows are fed and gives the logits of each
