@@ -94,6 +94,12 @@ train t {
     // The time outside the kernels has no line and no direction.
     assert!(spent[0].spans.is_empty() && spent[0].phase.is_none());
     assert!(spent[1..].iter().all(|s| s.phase.is_some()));
+    // The time is that of the kernels, not all outside of them.
+    for phase in [Phase::Forward, Phase::Backward, Phase::Update] {
+        let of = spent.iter().filter(|s| s.phase == Some(phase));
+        let time: std::time::Duration = of.map(|s| s.time).sum();
+        assert!(time > std::time::Duration::ZERO, "{phase:?}: {spent:?}");
+    }
     // A mean of the steps after the first, so all together less than those.
     let steps: std::time::Duration = run.times[1..].iter().sum();
     let sum: std::time::Duration = spent.iter().map(|s| s.time).sum();
