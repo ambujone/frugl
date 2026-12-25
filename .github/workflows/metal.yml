@@ -23,7 +23,8 @@ on:
       - "scripts/ci-metal-targets.sh"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The run of a draft can start late and would cancel the one with the tests.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 
 env:
