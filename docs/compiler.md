@@ -22,6 +22,7 @@ flowchart TD
     lay --> own["frugl-kernels: runs without a C compiler"]
     lay --> metal["frugl-codegen-metal: Metal and C"]
     lay --> cuda["frugl-codegen-cuda: CUDA"]
+    lay --> wgsl["frugl-codegen-wgsl: WebGPU"]
     fwd -.-> interp["frugl-interp: runs any graph"]
     step -.-> interp
 ```
@@ -401,6 +402,15 @@ in common with earlier ones in the cache
 (`crates/frugl-train/src/kernels.rs`) and compiles the new ones in batches
 of about 128 KB of C. The same file compiles as plain C that runs the
 threads on the CPU, which is how CI tests it without a GPU.
+
+`crates/frugl-codegen-wgsl` writes WGSL for web pages from the same
+program as the Metal backend. The arena is one array of 32-bit words, since
+WGSL has no pointers, and each kernel reads from a small table where its
+buffers start. `text.rs` writes the loop kernels and `gemm.rs` the matrix
+products, where each invocation computes a 4x4 block of the result.
+`frugl_rt.wgsl` has `exp`, `log`, `pow` and `tanh`, as those of a browser may
+be many units off in the last place. `crates/frugl-cli/src/web/open_gpu.js` runs
+the kernels.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV
 cache from the forward graph, which go through the same scheduler, planner

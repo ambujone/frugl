@@ -1,0 +1,20 @@
+[package]
+name = "frugl-codegen-wgsl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+frugl-ir.workspace = true
+frugl-sched.workspace = true
+frugl-codegen-c.workspace = true
+
+[dev-dependencies]
+frugl-plan.workspace = true
+
+[lints]
+workspace = true

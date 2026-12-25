@@ -1,0 +1,37 @@
+//! Pins the WGSL of a small training step, so that a change to a pass or to
+//! the printer shows up as a change to the text. Set `FRUGL_BLESS=1` to
+//! rewrite the golden file. The tests of `frugl build --target webgpu` in
+//! `frugl-cli` run the kernels.
+
+use frugl_codegen_wgsl::emit;
+use frugl_ir::text;
+use frugl_plan::prepare;
+use frugl_sched::Target;
+use std::fmt::Write;
+use std::path::Path;
+
+#[test]
+fn a_step_with_momentum_is_unchanged() {
+    let src = include_str!("../../frugl-codegen-metal/tests/graphs/momentum.fgir");
+    let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    let mut got = String::new();
+    for k in &gpu.kernels {
+        let (pipeline, workgroups) = (k.pipeline, k.workgroups);
+        writeln!(
+            got,
+            "// pipeline {pipeline}, {workgroups} workgroups, at {:?}",
+            k.at
+        )
+        .unwrap();
+    }
+    for (i, text) in gpu.pipelines.iter().enumerate() {
+        writeln!(got, "\n// pipeline {i}\n{text}").unwrap();
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/momentum.wgsl");
+    if std::env::var_os("FRUGL_BLESS").is_some() {
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(got, want, "momentum.wgsl differs, rerun with FRUGL_BLESS=1");
+}

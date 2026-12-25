@@ -67,6 +67,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-codegen-wgsl"
+version = "0.5.13"
+dependencies = [
+ "frugl-codegen-c",
+ "frugl-ir",
+ "frugl-plan",
+ "frugl-sched",
+]
+
+[[package]]
 name = "frugl-front"
 version = "0.5.14"
 dependencies = [
