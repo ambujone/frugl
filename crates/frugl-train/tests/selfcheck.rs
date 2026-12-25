@@ -337,6 +337,23 @@ fn a_divisor_with_a_constant_raises_no_alarm() {
     }
 }
 
+/// A large number in a `const` line and an index that the program moves on by
+/// one stay in range in the small copy.
+#[test]
+fn large_numbers_and_moved_indices_raise_no_alarm() {
+    let loss = "batch.tgt, classes = V)";
+    let embed = "m.wte[idx]";
+    assert!(TINY.contains(loss) && TINY.contains(embed), "{TINY}");
+    let src = (TINY.replace(loss, "(batch.tgt as f32 + 1.0) as i32, classes = V)"))
+        .replace(embed, "m.wte[(idx as f32 + 1.0) as i32]")
+        .replace(
+            "const C = ",
+            "const SEED = 4000000000000000000;\nconst C = ",
+        );
+    let done = check_alone(&src).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((done.gradients, done.trained), (16, 16));
+}
+
 /// Sizes that no `const` line names stay in the small copy. The check of such
 /// a program would take long and much memory, so there is none.
 #[test]
