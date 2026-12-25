@@ -755,11 +755,7 @@ impl Save<'_> {
                      seconds, so make room on the disk or make the folder writable. {up} gives it up"
                 ));
             }
-            // A first Ctrl-C while it waits makes the process ignore `kill` again.
-            for _ in 0..10 {
-                std::thread::sleep(Duration::from_secs(1));
-                interrupt::end_on_kill();
-            }
+            std::thread::sleep(Duration::from_secs(10));
         }
     }
 
