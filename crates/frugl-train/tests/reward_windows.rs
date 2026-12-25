@@ -33,7 +33,8 @@ fn alive(pid: &str) -> bool {
         .args(["/NH", "/FI", &filter])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).contains(pid)
+    // Another program can get the id later. The name is cut to 25 letters.
+    String::from_utf8_lossy(&out.stdout).contains("reward_windows")
 }
 
 /// A command with quotes reaches its program as it is written, and stopping
