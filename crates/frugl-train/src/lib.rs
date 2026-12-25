@@ -713,7 +713,7 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Whether another path names the file at `path` too, as far as the system
 /// says.
-fn has_second_name(path: &Path) -> bool {
+pub fn has_second_name(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
