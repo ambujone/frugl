@@ -538,8 +538,8 @@ pub fn check_command(save: &Path) -> String {
     format!("frugl status {} --wait 60", shell_arg(&save))
 }
 
-/// A time to wait in words.
-fn in_words(seconds: f64) -> String {
+/// A time in words.
+pub fn in_words(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     match s {
         0..60 => format!("{s} s"),

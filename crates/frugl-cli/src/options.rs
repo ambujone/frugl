@@ -26,7 +26,7 @@ pub struct Common<'a> {
     pub temperature: f64,
     /// `--weights`, how the params that a model only reads are stored:
     /// those of sampling, and the frozen params of training.
-    weights: Option<frugl_train::Weights>,
+    pub weights: Option<frugl_train::Weights>,
     /// `--profile`, whether a training step times its kernels.
     pub profile: bool,
     /// The LoRA of the adapter that [`Common::adapt`] took.

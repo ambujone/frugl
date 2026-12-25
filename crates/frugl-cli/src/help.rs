@@ -61,6 +61,9 @@ usage:
                                sizes and what is live at the peak, and fit
                                the program's budget, or SIZE, by
                                recomputing values in the backward pass.
+                               The last line says how long frugl train will
+                               take on this computer. The first plan of a
+                               program times its kernels for a few seconds.
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and

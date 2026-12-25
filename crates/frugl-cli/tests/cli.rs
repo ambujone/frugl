@@ -1159,6 +1159,49 @@ fn budget_takes_bytes_without_a_unit() {
     }
 }
 
+/// `plan` ends with the time and the memory of the run, and with those of
+/// the step without the budget if that changed it. The first plan times
+/// the kernels and the next one finds their times in the cache.
+#[test]
+fn plan_says_how_long_the_run_takes() {
+    let dir = frugl_codegen_c::new_temp_dir("plan-time").unwrap();
+    let cache = dir.join("frugl");
+    let plan = |file: &str, more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args([&["plan", file], more].concat())
+            .env("XDG_CACHE_HOME", &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let time = |text: &str, bytes: &str| {
+        let has = format!(" and {bytes} on this computer: 200 steps of ");
+        assert!(text.lines().last().unwrap().contains(&has), "{text}");
+    };
+    time(&plan(tiny, &[]), "1.22 MiB");
+    let times = || std::fs::read_to_string(cache.join("kernel-times")).unwrap();
+    let measured = times();
+    time(&plan(tiny, &["--rows", "2"]), "1.22 MiB");
+    assert_eq!(times(), measured);
+
+    let small = plan(tiny, &["--budget", "1MiB"]);
+    let (first, last) = small.trim_end().rsplit_once('\n').unwrap();
+    time(first, "993.38 KiB");
+    assert!(last.starts_with("without the budget "), "{small}");
+    time(last, "1.22 MiB");
+
+    // The data does not have to be there yet.
+    let alone = dir.join("alone.frugl");
+    std::fs::copy(tiny, &alone).unwrap();
+    time(&plan(alone.to_str().unwrap(), &[]), "1.22 MiB");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `plan --sample` plans generating text: the params, in bf16 unless
 /// `--weights f32` asks for f32, a KV cache of the program's T tokens and
 /// the transient memory of the prefill and next-token models. It refuses
@@ -1177,7 +1220,7 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     let tail = "budget 64.00 MiB: fits, 62.78 MiB to spare\n\
                 sampling 64 rows at once: 1.38 MiB for their caches and working memory, 1.69 MiB \
                 in all\n";
-    assert!(stdout.ends_with(tail), "{stdout}");
+    assert!(stdout.contains(tail), "{stdout}");
     let out = frugl(&["plan", tiny, "--rows", "64", "--budget", "1MiB"]);
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
