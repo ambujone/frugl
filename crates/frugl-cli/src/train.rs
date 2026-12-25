@@ -1527,7 +1527,6 @@ fn find_break<'a, F: frugl_interp::Float>(
              line"
         ));
     }
-    let ended = || run.stop.is_some_and(|s| s.load(Ordering::Relaxed)) || start.elapsed() > LOOK;
     let go = || match ended() {
         true => Err("The search for the line ended early".to_string()),
         false => Ok(()),
