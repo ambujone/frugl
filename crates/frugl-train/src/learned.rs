@@ -38,6 +38,9 @@ pub(crate) const BASE_KEY: &str = "frugl.base";
 /// The metadata key of the number of steps that the run had done.
 pub(crate) const STEP_KEY: &str = "frugl.step";
 
+/// The metadata key of the scales of the LoRA updates, which no tensor shows.
+pub(crate) const SCALE_KEY: &str = "frugl.lora_scale";
+
 /// The number of places in a tensor whose values the hash covers, and the
 /// number of values at each. Files hold the hash, so a change of either
 /// makes the files that exist useless.
@@ -401,6 +404,8 @@ impl Trainer {
         let mut meta = vec![("format", "pt"), (STEP_KEY, step.as_str())];
         meta.extend(vocab.as_deref().map(|v| (VOCAB_KEY, v)));
         meta.extend(learned.base.as_deref().map(|h| (BASE_KEY, h)));
+        let scales = self.lora_scales();
+        meta.extend(scales.as_deref().map(|s| (SCALE_KEY, s)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         write_file(path, |file| {
             write_head(file, &meta, DType::F32, heads).map_err(io)?;
@@ -431,7 +436,7 @@ impl Trainer {
         let at = |e: String| format!("{}: {e}", path.display());
         const ONLY: &str = "this file has only the params that a run trained";
         let base = self.base_file(path, ONLY)?;
-        self.check_saved_scale(path)?;
+        self.check_saved_scale(&st, path)?;
         self.check_vocab(&st).map_err(at)?;
         for t in &mut st.tensors {
             let module = t.name.strip_prefix(PEFT_PREFIX).and_then(text_name);

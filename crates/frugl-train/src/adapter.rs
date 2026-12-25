@@ -13,7 +13,7 @@
 use crate::checkpoint::{Params, Saved};
 use crate::hf::{HEAD, text_name};
 use crate::json::Json;
-use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, places};
+use crate::learned::{BASE_KEY, PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, places};
 use crate::lora::{Update, updates};
 use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
@@ -149,10 +149,24 @@ impl Adapter {
 }
 
 /// Whether the safetensors file `path` holds LoRA params as PEFT names them,
-/// which a training run can start from.
+/// which a training run can start from. One that frugl up to 0.5.13 saved
+/// without a config does not say its scale, so no run starts from it.
 pub fn is_adapter(path: &Path) -> bool {
     let kind = path.extension().is_some_and(|e| e == "safetensors");
-    kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st))
+    let scaled = |st: &SafeTensors<File>| {
+        st.meta(BASE_KEY).is_none()
+            || st.meta(SCALE_KEY).is_some()
+            || saved_config(path).is_some_and(|c| c.is_file())
+    };
+    kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st) && scaled(&st))
+}
+
+/// The config that frugl saves with the adapter in the file `path`, if it
+/// saves one. `adapter_model-2` has its own in `adapter_config-2.json`.
+fn saved_config(path: &Path) -> Option<PathBuf> {
+    let name = path.file_stem()?.to_string_lossy();
+    let number = name.strip_prefix("adapter_model")?;
+    Some(path.with_file_name(format!("adapter_config{number}.json")))
 }
 
 pub(crate) fn is_peft(st: &SafeTensors<File>) -> bool {
@@ -318,18 +332,43 @@ impl Trainer {
         self.match_adapter(&st, path).map(drop)
     }
 
-    /// Fails if the program scales LoRA by another number than the config that
-    /// frugl saved with the adapter in the file `path`. `adapter_model-2` has
-    /// its own in `adapter_config-2.json`.
-    pub(crate) fn check_saved_scale(&self, path: &Path) -> Result<(), String> {
-        let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let Some(number) = name.strip_prefix("adapter_model") else {
+    /// The scales of the program's LoRA updates, each once, for the metadata
+    /// of a file. `None` if it has no LoRA.
+    pub(crate) fn lora_scales(&self) -> Option<String> {
+        let mut scales: Vec<String> = Vec::new();
+        for u in updates(&self.fwd).ok()? {
+            let scale = u.scale.to_string();
+            if !scales.contains(&scale) {
+                scales.push(scale);
+            }
+        }
+        (!scales.is_empty()).then(|| scales.join(" "))
+    }
+
+    /// Fails if the program scales LoRA by another number than the run that
+    /// saved `st`, frugl's file at `path`. frugl up to 0.5.13 wrote the scale
+    /// only to the config of an adapter.
+    pub(crate) fn check_saved_scale(
+        &self,
+        st: &SafeTensors<File>,
+        path: &Path,
+    ) -> Result<(), String> {
+        if let Some(saved) = st.meta(SCALE_KEY) {
+            let own = self.lora_scales().unwrap_or_default();
+            return match own == saved {
+                true => Ok(()),
+                false => Err(format!(
+                    "{}: the run that saved it scaled LoRA by {saved} and the program scales it \
+                     by {own}. Write the ALPHA / RANK of that run",
+                    path.display()
+                )),
+            };
+        }
+        let Some(config) = saved_config(path).filter(|c| c.is_file()) else {
             return Ok(());
         };
-        let config = path.with_file_name(format!("adapter_config{number}.json"));
-        let Ok(bytes) = std::fs::read(&config) else {
-            return Ok(());
-        };
+        let bytes = std::fs::read(&config)
+            .map_err(|e| format!("{}: {}", config.display(), io_message(&e)))?;
         let (rank, alpha) = Json::parse(&bytes)
             .and_then(|j| rank_and_alpha(&j))
             .map_err(|e| format!("{}: {e}", config.display()))?;

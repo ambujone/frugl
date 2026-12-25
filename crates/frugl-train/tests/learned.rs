@@ -292,7 +292,26 @@ fn check_adapter(src: &str) {
     assert!(other != src, "{src}");
     let t = trainer(&dir, &other, Weights::Q4);
     let e = t.load_from(&file).unwrap_err();
+    assert!(
+        e.contains("scaled LoRA by 3 and the program scales it by 1.5"),
+        "{e}"
+    );
+    // Also under a name that gets no config.
+    let named = dir.join("learned.safetensors");
+    std::fs::copy(&file, &named).unwrap();
+    assert!(frugl_train::is_adapter(&named));
+    assert!(t.load_from(&named).is_err());
+    // The file of an older frugl has the scale only in the config.
+    let bytes = std::fs::read(&file).unwrap();
+    let key = b"frugl.lora_scale";
+    let at = bytes.windows(key.len()).position(|w| w == key).unwrap();
+    let mut old = bytes;
+    old[at..][..5].copy_from_slice(b"other");
+    std::fs::write(&file, &old).unwrap();
+    std::fs::write(&named, &old).unwrap();
+    let e = t.load_from(&file).unwrap_err();
     assert!(e.contains("`const RANK = 2;  const ALPHA = 6.0;`"), "{e}");
+    assert!(frugl_train::is_adapter(&file) && !frugl_train::is_adapter(&named));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
