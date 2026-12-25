@@ -133,6 +133,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "the C, Metal and CUDA backends compute in f32, --f64 is for the interpreter".into(),
         );
     }
+    if o.profile && devices > 1 {
+        return Err("--profile times a step on the CPU, leave out --devices".into());
+    }
     if o.profile && !f32 && !f64 {
         // Without a compiler the build says how to install one.
         o.backend.get_or_insert(Backend::C);
