@@ -2,8 +2,8 @@
 
 ### Teach a small AI your work and run it on your own computer
 
-**You teach it on a free GPU and it sorts medical papers as well as Claude Opus: 473 of
-500 new ones right for both.** Before the training it got 221. Ask it yourself:
+**You teach it on a free GPU and it sorts medical papers by kind of study as well as Claude
+Opus: 473 of 500 new ones right for both.** Before the training it got 221. Ask it yourself:
 
 ```
 brew install ambujone/tap/frugl
@@ -34,8 +34,8 @@ You get     6 | TWIST DONUT | 54000
 ```
 
 Your model and your data stay on your computer and no bill comes for a call. Do you use a
-coding agent? Tell it: "Set up frugl from https://github.com/ambujone/frugl
-and read its skill."
+coding agent? Tell it: "Set up frugl from https://github.com/ambujone/frugl and read its
+skill."
 
 **Under it is a compiler.** You can write the model, the loss and the optimizer in one
 file. These lines are from [a whole GPT](examples/tiny/tiny.frugl):
