@@ -138,6 +138,22 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
     }
 }
 
+/// With one prompt a step no step only counts targets. The shortest step then
+/// trains and its tokens count for the speed.
+#[test]
+fn the_shortest_step_counts_its_tokens() {
+    let m = program(&[("accumulate 3", "accumulate 1")]);
+    let (t, lengths, dir) = trainer("speed", &m, true);
+    let mut logs = Vec::new();
+    let run = t.run::<f32>(RunOptions::new(12, 3), |l| logs.push(l.clone()));
+    run.unwrap();
+    let steps = || logs.iter().map(|l| l.tokens);
+    assert!(steps().all(|n| n > 0), "{logs:?}");
+    // One of them ran in the shortest step.
+    assert_eq!(steps().min(), lengths.iter().min().map(|s| 4 * s));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group that ties adds nothing but its targets to what the loss divides by,
 /// for a loss that divides by them, by their number or by none of the batch,
 /// and with clipped gradients.

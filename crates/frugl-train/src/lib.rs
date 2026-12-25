@@ -1981,6 +1981,12 @@ impl Trainer {
         self.short.iter().position(|s| s.0 == row)
     }
 
+    /// Whether `batch` as batch `j` of an optimizer step only has its targets
+    /// counted, so no model reads its tokens.
+    fn only_counts(&self, batch: &Batch, j: usize) -> bool {
+        self.cut_of(batch, j).is_some_and(|i| self.short[i].0 == 0)
+    }
+
     /// Whether a group whose replies all score the same only has its targets
     /// counted.
     fn counts_ties(&self) -> bool {
