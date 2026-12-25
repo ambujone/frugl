@@ -291,3 +291,44 @@ fn a_status_from_elsewhere_has_commands_that_run() {
     assert!(text(&out.stdout).contains("\nstep  loss\n"), "{out:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A link at the name of a file that a run writes next to its model gives way
+/// to it.
+#[test]
+fn a_run_writes_in_the_folder_of_its_file() {
+    let dir = folder("own");
+    let (other, to) = (dir.join("other"), dir.join("to"));
+    std::fs::write(&other, "other").unwrap();
+    std::fs::create_dir(&to).unwrap();
+    for name in ["a.bin.status.part", "a.bin.status", "a.bin.out"] {
+        std::os::unix::fs::symlink(&other, to.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("new"), to.join(".a.bin.lock")).unwrap();
+    let mut args = train("5", "to/a.bin");
+    args.push("--detach");
+    let out = frugl(&dir, &args);
+    assert!(out.status.success(), "{out:?}");
+    wait_for(&dir, "to/a.bin", "done: step 5 of 5");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+    assert!(!dir.join("new").exists());
+    // So does a second name of a file at that of the lock.
+    std::fs::hard_link(&other, to.join(".b.bin.lock")).unwrap();
+    let out = frugl(&dir, &train("5", "to/b.bin"));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+    // The status cannot get a new file, so it would go in the old one.
+    for second_name in [false, true] {
+        let status = to.join("a.bin.status");
+        std::fs::remove_file(&status).unwrap();
+        match second_name {
+            true => std::fs::hard_link(&other, &status).unwrap(),
+            false => std::os::unix::fs::symlink(&other, &status).unwrap(),
+        }
+        let _ = std::fs::create_dir(to.join("a.bin.status.part"));
+        let out = frugl(&dir, &train("5", "to/a.bin"));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+        let _ = std::fs::write(&status, "");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
