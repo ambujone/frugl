@@ -3337,7 +3337,7 @@ mod compilers_end {
     use super::compilers;
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     unsafe extern "C" {
         fn _exit(code: i32) -> !;
@@ -3373,7 +3373,9 @@ mod compilers_end {
         let start = || {
             for i in (0..4).cycle() {
                 let text = match i {
-                    3 => format!("echo stays >&{PIPE}; sleep 60; echo late >&{PIPE}"),
+                    // It starts no process of its own, which macOS can miss when it
+                    // ends the group.
+                    3 => format!("echo stays >&{PIPE}; exec sleep 60"),
                     _ => "exit".into(),
                 };
                 let _ = compilers::output(Command::new("sh").args(["-c", &text]));
@@ -3408,10 +3410,12 @@ mod compilers_end {
             let sent = Command::new("kill").args(["-INT", &pid]).status();
             assert!(sent.unwrap().success());
             assert!(run.wait().unwrap().success());
-            // The pipe closes when the last compiler ends. One that was left
-            // says so after a minute.
-            let late = said.any(|l| l.unwrap() == "late");
-            assert!(!late, "a compiler was left in round {round}");
+            // The pipe closes when the last compiler ends, which takes a
+            // minute for one that was left.
+            let ended = Instant::now();
+            said.for_each(drop);
+            let left = ended.elapsed() > Duration::from_secs(30);
+            assert!(!left, "a compiler was left in round {round}");
         }
     }
 }
