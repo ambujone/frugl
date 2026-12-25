@@ -868,16 +868,19 @@ pub trait Predict {
         Err(format!("internal error: no state was saved in slot {slot}"))
     }
 
-    /// The bytes that a copy of the KV cache takes for each position, or 0
-    /// for a model that cannot copy its cache.
-    fn parks(&self) -> usize {
+    /// The bytes that a copy of the first `n` positions of the KV cache
+    /// takes, after the model read `top` tokens, or 0 for a model that cannot
+    /// copy its cache.
+    fn parks(&self, _n: usize, _top: usize) -> usize {
         0
     }
 
     /// Copies what the KV cache holds of the positions from `from` to `n`
     /// to `slot`, after the first `from` positions that the slot holds
-    /// and in place of the others.
-    fn park(&mut self, slot: usize, _from: usize, _n: usize) -> Result<(), String> {
+    /// and in place of the others. A cache that holds only the last
+    /// positions, up to `top`, is copied whole each time (see
+    /// [`crate::Kv::window`]).
+    fn park(&mut self, slot: usize, _from: usize, _n: usize, _top: usize) -> Result<(), String> {
         Err(format!("internal error: no cache to park in slot {slot}"))
     }
 

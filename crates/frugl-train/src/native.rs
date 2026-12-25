@@ -2011,7 +2011,10 @@ impl<'a> RowModels<'a> {
 
     /// Copies what the cache of row `r` holds at the positions `at` to the
     /// cache of the models of one row, or with `to_row` the other way. The
-    /// bytes stay the same.
+    /// bytes stay the same. A cache that holds only the last positions (see
+    /// [`Kv::window`]) is copied whole, since `at` may go around its slots and
+    /// the next token reads keys from before `at`. The other side then has
+    /// read as many tokens as this one, and goes back no further.
     pub fn copy(&mut self, r: usize, at: Range<usize>, to_row: bool) {
         let Some((one, places)) = &mut self.one else {
             return;
@@ -2020,7 +2023,10 @@ impl<'a> RowModels<'a> {
         for (i, k, c) in places {
             let block = c.positions * c.bytes;
             let row = &mut many.persistent(*k)[r * c.blocks * block..][..c.blocks * block];
-            let at = at.start * c.bytes..at.end * c.bytes;
+            let at = match c.window {
+                true => 0..block,
+                false => at.start * c.bytes..at.end * c.bytes,
+            };
             for (a, b) in (one.persistent(*i).chunks_mut(block)).zip(row.chunks_mut(block)) {
                 match to_row {
                     true => b[at.clone()].copy_from_slice(&a[at.clone()]),
@@ -2101,7 +2107,8 @@ struct Decoder<'a> {
     /// model that is not recurrent and reads no n-grams.
     caches: Vec<(usize, Cache)>,
     /// The copies of the cache, by slot: the first positions of each block
-    /// of each tensor, in the order of `caches`. An empty slot has none.
+    /// of each tensor, or the slots of a window that have been written, in
+    /// the order of `caches`. An empty slot has none.
     parked: Vec<Vec<Vec<u8>>>,
     /// The pictures among the tokens, if the model reads any.
     shown: Option<Shown>,
@@ -2278,11 +2285,12 @@ impl Predict for Decoder<'_> {
         Ok(())
     }
 
-    fn parks(&self) -> usize {
-        self.caches.iter().map(|(_, c)| c.blocks * c.bytes).sum()
+    fn parks(&self, n: usize, top: usize) -> usize {
+        let bytes = |c: &Cache| c.blocks * c.bytes * c.held(n, top);
+        self.caches.iter().map(|(_, c)| bytes(c)).sum()
     }
 
-    fn park(&mut self, slot: usize, from: usize, n: usize) -> Result<(), String> {
+    fn park(&mut self, slot: usize, from: usize, n: usize, top: usize) -> Result<(), String> {
         let Decoder {
             parked,
             caches,
@@ -2296,7 +2304,9 @@ impl Predict for Decoder<'_> {
         parked[slot].resize_with(blocks, Vec::new);
         let mut copies = parked[slot].iter_mut();
         for (i, c) in caches.iter() {
-            let (from, n) = (from.min(c.positions), n.min(c.positions));
+            // New positions may be in any slot of a window.
+            let from = if c.window { 0 } else { from.min(c.positions) };
+            let n = c.held(n, top);
             for (block, to) in (next.persistent(*i).chunks(c.positions * c.bytes)).zip(&mut copies)
             {
                 if to.len() < from * c.bytes || from > n {
@@ -2319,14 +2329,18 @@ impl Predict for Decoder<'_> {
         } = self;
         let mut copies = parked.get(slot).into_iter().flatten();
         for (i, c) in caches.iter() {
-            let n = n.min(c.positions);
             for block in next.persistent(*i).chunks_mut(c.positions * c.bytes) {
-                let Some(from) = copies.next().filter(|f| n * c.bytes <= f.len()) else {
+                let copy = copies.next();
+                let bytes = match copy {
+                    Some(copy) if c.window => copy.len(),
+                    _ => n.min(c.positions) * c.bytes,
+                };
+                let Some(from) = copy.filter(|f| bytes <= f.len()) else {
                     return Err(format!(
                         "internal error: slot {slot} does not hold {n} positions of a cache"
                     ));
                 };
-                block[..n * c.bytes].copy_from_slice(&from[..n * c.bytes]);
+                block[..bytes].copy_from_slice(&from[..bytes]);
             }
         }
         Ok(())

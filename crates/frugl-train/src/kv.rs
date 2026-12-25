@@ -101,7 +101,8 @@ pub struct Kv {
     pub window: bool,
 }
 
-/// A state that holds a value at every position: how its bytes lie.
+/// A state that holds a value at every position, or at the last ones: how
+/// its bytes lie.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cache {
     /// The name of the state in the graphs.
@@ -109,10 +110,22 @@ pub struct Cache {
     /// The blocks of positions that follow each other, such as one for
     /// each head.
     pub blocks: usize,
-    /// The positions of a block, the context.
+    /// The positions of a block: the context, or the slots of a window.
     pub positions: usize,
     /// The bytes of the values at one position of a block.
     pub bytes: usize,
+    /// Whether it holds only the last positions, in slots that they take in
+    /// turn (see [`Kv::window`]).
+    pub window: bool,
+}
+
+impl Cache {
+    /// How many of the `positions` of a block a copy of the first `n` tokens
+    /// needs, after the model read `top`.
+    pub fn held(&self, n: usize, top: usize) -> usize {
+        let n = if self.window { top } else { n };
+        n.min(self.positions)
+    }
 }
 
 /// The tokens that the short prefill reads at once: one tile of rows of
@@ -217,7 +230,8 @@ impl Kv {
     }
 
     /// The states of the graphs of one row that hold a value at every
-    /// position: those that a step writes at its position.
+    /// position, or at the last ones: those that a step writes at its
+    /// position or its slot.
     pub fn caches(&self) -> Vec<Cache> {
         let cache = |u: &frugl_ir::Update| {
             let (Persistent::State(s), Op::PutAlongAxis { axis }) =
@@ -229,6 +243,7 @@ impl Kv {
             let (before, after) = state.ty.shape.split_at(*axis);
             Some(Cache {
                 name: state.name.clone(),
+                window: state.name.starts_with(WINDOW),
                 blocks: before.iter().product(),
                 positions: after[0],
                 bytes: after[1..].iter().product::<usize>() * state.ty.dtype.size(),
