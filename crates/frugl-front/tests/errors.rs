@@ -2794,6 +2794,16 @@ fn hints_for_first_values() {
         // A shape, a mean and the deviation of 1 that PyTorch starts with.
         ("randn(32, 32)", "as in `normal(0.02)`"),
         ("nn.init.normal_(w, 0.02)", "as in `normal(0.02)`"),
+        (
+            "nn.init.normal_(w, mean = 0.0, std = 0.1)",
+            "write `normal(0.1)`",
+        ),
+        // Another mean and a cut tail.
+        (
+            "nn.init.normal_(w, mean = 1.0, std = 0.1)",
+            "as in `normal(0.02)`",
+        ),
+        ("trunc_normal(0.1)", "as in `normal(0.02)`"),
         ("torch.randn(Vp, C)", "as in `normal(0.02)`"),
         ("randn", "as in `normal(0.02)`"),
     ] {
