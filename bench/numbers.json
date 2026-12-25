@@ -444,6 +444,17 @@
   }
 },
 {
+  "id": "papers-linux",
+  "what": "one answer of the model that sorts medical papers with frugl chat, the start included",
+  "machine": "Ubuntu 24.04 on Modal, 4 cores, 8 GiB, with libopenblas-dev", "date": "2026-12-25",
+  "versions": {"frugl": "0.5.13"},
+  "how": "One run with the model already there. Without OpenBLAS it took 52 to 61 seconds.",
+  "values": {"answer": "7.3 seconds"},
+  "pages": {
+    "README.md": ["for an answer in {answer} seconds on 4 processor cores"]
+  }
+},
+{
   "id": "downloads",
   "what": "the size of the files of SmolLM2-135M-Instruct and of Qwen3-0.6B",
   "machine": "any", "date": "by 2026-12-06, Qwen3-0.6B by 2026-12-09",
