@@ -10,7 +10,7 @@ use crate::pieces::{Pieces, pieces};
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
-use crate::{InPlace, Plan, plan_for, update_in_place, verify};
+use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_order};
 use frugl_ir::{DType, Graph, ParamSource, Phase};
 use frugl_sched::{BufferId, KernelProgram, Target, gather, in_parts, schedule_for, scores, split};
 use std::borrow::Cow;
@@ -227,8 +227,7 @@ impl Fit {
     /// This plan with the frozen weights `names` in host memory.
     fn waiting(mut self, names: &[String]) -> Result<Fit, FitError> {
         let before = self.total_bytes();
-        host::wait_on_host(&mut self.program, names);
-        self.plan = checked_plan(&self.program, self.target)?;
+        self.plan = wait(&mut self.program, names, self.target)?;
         let saved = before.saturating_sub(self.total_bytes());
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
@@ -1319,11 +1318,12 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
     })
 }
 
-/// Schedules `g` for `target`, moves its updates in place and plans and
-/// checks its memory. This makes the program that a backend runs and the
-/// one whose planned size [`fit`] compares with the budget. On CUDA kernels
-/// move together ([`gather`]) and attention runs in parts ([`split`]) if
-/// the program then takes no more memory.
+/// Schedules `g` for `target`, moves its updates in place, plans its memory
+/// and checks that and the order of its kernels. This makes the program that
+/// a backend runs and the one whose planned size [`fit`] compares with the
+/// budget. On CUDA kernels move together ([`gather`]) and attention runs in
+/// parts ([`split`]) if the program then takes no more memory. Nothing checks
+/// the parts against the whole.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let planned = |p: &KernelProgram| {
         let mut p = p.clone();
@@ -1331,22 +1331,25 @@ pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Pla
         let plan = plan_for(&p, target);
         (p, in_place, plan)
     };
-    let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
+    let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
     let mut best = planned(&program);
     if target.cuda() {
         for (together, in_parts) in [(true, true), (false, true), (true, false)] {
             let mut p = program.clone();
             let moved = together && gather(&mut p);
+            if moved {
+                verify_order(&p, &program).map_err(|e| FitError::Internal(e.0))?;
+            }
             if in_parts && split(&mut p, g) || moved {
                 let new = planned(&p);
                 if new.2.layout.transient_bytes <= best.2.layout.transient_bytes {
-                    best = new;
+                    (best, program) = (new, p);
                     break;
                 }
             }
         }
     }
-    verify(&best.0, &best.2.layout).map_err(|e| FitError::Internal(e.0))?;
+    check(&best.0, &best.2, &program)?;
     Ok(best)
 }
 
@@ -1359,15 +1362,24 @@ pub fn prepare_waiting(
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (mut program, in_place, mut plan) = prepare(g, target)?;
     if !names.is_empty() {
-        host::wait_on_host(&mut program, names);
-        plan = checked_plan(&program, target)?;
+        plan = wait(&mut program, names, target)?;
     }
     Ok((program, in_place, plan))
 }
 
-/// The memory plan of `p`, checked.
-fn checked_plan(p: &KernelProgram, target: Target) -> Result<Plan, FitError> {
+/// Lets the params `names` of `p` wait in host memory and gives the new plan,
+/// checked.
+fn wait(p: &mut KernelProgram, names: &[String], target: Target) -> Result<Plan, FitError> {
+    let before = p.clone();
+    host::wait_on_host(p, names);
     let plan = plan_for(p, target);
-    verify(p, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    check(p, &plan, &before)?;
     Ok(plan)
+}
+
+/// Checks the memory of `p` and its kernels, which passes made from those of
+/// `from`.
+fn check(p: &KernelProgram, plan: &Plan, from: &KernelProgram) -> Result<(), FitError> {
+    let checked = verify(p, &plan.layout).and_then(|()| verify_order(p, from));
+    checked.map_err(|e| FitError::Internal(e.0))
 }
