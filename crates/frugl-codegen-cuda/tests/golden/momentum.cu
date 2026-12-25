@@ -82,6 +82,11 @@ const void *momentum_persistent_read(momentum_model *model, int i)
                                  momentum_persistent[i].bytes, 0);
 }
 
+int momentum_move(momentum_model *model, int i, size_t to, size_t from, size_t bytes)
+{
+    return frugl_cuda_move((uint8_t *)model, persistent_offset[i], to, from, bytes);
+}
+
 int momentum_save(const momentum_model *model, const char *path)
 {
     const uint8_t *data[MOMENTUM_NUM_PERSISTENT + 1];
