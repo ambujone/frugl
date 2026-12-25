@@ -14,7 +14,7 @@ use crate::checkpoint::{Params, Saved};
 use crate::hf::{HEAD, text_name};
 use crate::json::Json;
 use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, places};
-use crate::lora::updates;
+use crate::lora::{Update, updates};
 use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
 use std::fs::File;
@@ -193,17 +193,7 @@ fn read(file: &Path, st: &SafeTensors<File>) -> Result<(Lora, Option<String>), S
             merge(base)
         )));
     }
-    let rank = (j.get("r").and_then(Json::as_u64)).filter(|&r| r > 0);
-    let rank = rank.ok_or_else(|| at("it needs \"r\", the rank of the adapter".into()))? as usize;
-    // The graph has the scale in f32.
-    let alpha =
-        (j.get("lora_alpha").and_then(Json::as_f64)).filter(|&a| a > 0.0 && (a as f32).is_finite());
-    let mut alpha =
-        alpha.ok_or_else(|| at("it needs a \"lora_alpha\" above 0 that fits in f32".into()))?;
-    if let Some(Json::Bool(true)) = j.get("use_rslora") {
-        // rsLoRA scales by alpha / sqrt(r).
-        alpha *= (rank as f64).sqrt();
-    }
+    let (rank, alpha) = rank_and_alpha(&j).map_err(at)?;
 
     let at = |e: String| format!("{}: {e}", file.display());
     let (mut found, mut others) = (Vec::new(), Vec::new());
@@ -276,6 +266,35 @@ fn read(file: &Path, st: &SafeTensors<File>) -> Result<(Lora, Option<String>), S
     Ok((lora, base.map(String::from)))
 }
 
+/// The rank in the config `j` of an adapter and the alpha that divided by the
+/// rank gives the scale.
+fn rank_and_alpha(j: &Json) -> Result<(usize, f64), String> {
+    let rank = (j.get("r").and_then(Json::as_u64)).filter(|&r| r > 0);
+    let rank = rank.ok_or("it needs \"r\", the rank of the adapter")? as usize;
+    // The graph has the scale in f32.
+    let alpha =
+        (j.get("lora_alpha").and_then(Json::as_f64)).filter(|&a| a > 0.0 && (a as f32).is_finite());
+    let mut alpha = alpha.ok_or("it needs a \"lora_alpha\" above 0 that fits in f32")?;
+    if let Some(Json::Bool(true)) = j.get("use_rslora") {
+        // rsLoRA scales by alpha / sqrt(r).
+        alpha *= (rank as f64).sqrt();
+    }
+    Ok((rank, alpha))
+}
+
+/// Fails if one of `updates` has another scale than `alpha / rank`.
+fn check_scale(updates: &[Update], rank: usize, alpha: f64) -> Result<(), String> {
+    // The graph has the scale in f32.
+    let same = |u: &Update| (u.scale * rank as f64 / alpha - 1.0).abs() < 1e-6;
+    match updates.iter().all(same) {
+        true => Ok(()),
+        false => Err(format!(
+            "the program scales LoRA by another number than the adapter. Write \
+             `const RANK = {rank};  const ALPHA = {alpha:?};`"
+        )),
+    }
+}
+
 /// Whether `name` is the frozen head that PEFT saves next to its LoRA.
 fn copy_of_head(name: &str) -> bool {
     name == "lm_head.base_layer.weight"
@@ -299,23 +318,34 @@ impl Trainer {
         self.match_adapter(&st, path).map(drop)
     }
 
+    /// Fails if the program scales LoRA by another number than the config that
+    /// frugl saved with the adapter in the file `path`. `adapter_model-2` has
+    /// its own in `adapter_config-2.json`.
+    pub(crate) fn check_saved_scale(&self, path: &Path) -> Result<(), String> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let Some(number) = name.strip_prefix("adapter_model") else {
+            return Ok(());
+        };
+        let config = path.with_file_name(format!("adapter_config{number}.json"));
+        let Ok(bytes) = std::fs::read(&config) else {
+            return Ok(());
+        };
+        let (rank, alpha) = Json::parse(&bytes)
+            .and_then(|j| rank_and_alpha(&j))
+            .map_err(|e| format!("{}: {e}", config.display()))?;
+        let updates = updates(&self.fwd).unwrap_or_default();
+        check_scale(&updates, rank, alpha).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     fn match_adapter(&self, st: &SafeTensors<File>, path: &Path) -> Result<Matched, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let (lora, base) = read(path, st)?;
-        // The graph has the scale in f32.
-        let same = |scale: f64| (scale * lora.rank as f64 / lora.alpha - 1.0).abs() < 1e-6;
         let updates = updates(&self.fwd).map_err(|_| {
             at(format!(
                 "this is a LoRA adapter, but the program has no LoRA. {NEW}"
             ))
         })?;
-        if !updates.iter().all(|u| same(u.scale)) {
-            return Err(at(format!(
-                "the program scales LoRA by another number than the adapter. Write \
-                 `const RANK = {};  const ALPHA = {:?};`",
-                lora.rank, lora.alpha
-            )));
-        }
+        check_scale(&updates, lora.rank, lora.alpha).map_err(at)?;
         // By the names that the program has for them.
         let mut left: Vec<(String, &TensorInfo)> = (st.tensors.iter())
             .map(|t| {

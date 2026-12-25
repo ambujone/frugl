@@ -431,6 +431,7 @@ impl Trainer {
         let at = |e: String| format!("{}: {e}", path.display());
         const ONLY: &str = "this file has only the params that a run trained";
         let base = self.base_file(path, ONLY)?;
+        self.check_saved_scale(path)?;
         self.check_vocab(&st).map_err(at)?;
         for t in &mut st.tensors {
             let module = t.name.strip_prefix(PEFT_PREFIX).and_then(text_name);
