@@ -481,7 +481,10 @@ impl<'a> Lowerer<'a> {
             Val::Bool(b) => format!("the condition {b}"),
             Val::Tensor(t) => self.ty(*t).to_string(),
             Val::Model(m) => format!("model `{}`", self.cx.models[*m].decl.name.name),
-            Val::Batch(_) => "a batch".into(),
+            Val::Batch(fields) => format!(
+                "a batch, write one of its tensors, as in `batch.{}`",
+                fields[0].0
+            ),
         }
     }
 
@@ -1139,6 +1142,11 @@ impl<'a> Lowerer<'a> {
             v => {
                 let hint = match (&v, name.name.as_str()) {
                     (Val::Tensor(_), "shape") => ", every size is a constant, write it by its name",
+                    (Val::Tensor(_), "weight" | "data") => {
+                        ", it is the tensor itself, leave this out"
+                    }
+                    (Val::Tensor(_), "mT" | "H" | "mH") => ", write `.T`",
+                    (Val::Tensor(_), "grad") => ", the `step` of an optimizer gets the gradient",
                     (Val::Tensor(_), _) => ", only `.T`",
                     _ => "",
                 };
@@ -1331,7 +1339,14 @@ impl<'a> Lowerer<'a> {
             let s = if want == "1" { "" } else { "s" };
             return err(
                 f.span,
-                format!("`{}` takes {want} argument{s}, got {n}", f.name),
+                format!(
+                    "`{}` takes {want} argument{s}, got {n}, write `{}`",
+                    f.name,
+                    match math_fn(&f.name) {
+                        Some(_) => format!("{}(x)", f.name),
+                        None => crate::check::usage(&f.name).into(),
+                    }
+                ),
             );
         }
         Ok(())

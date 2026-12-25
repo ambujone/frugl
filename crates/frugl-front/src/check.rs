@@ -180,7 +180,10 @@ fn lowered<'a>(
                 let names = ["model", "batch"].map(String::from).to_vec();
                 for c in &t.clauses {
                     if let ClauseKind::Loss(e) = &c.kind {
-                        Resolver::new(&cx, names.clone(), Vec::new()).expr(e, &mut errs);
+                        let mut r = Resolver::new(&cx, names.clone(), Vec::new());
+                        r.models = trained(&cx, t).map(|m| (0, m)).into_iter().collect();
+                        r.loss = Some(columns(t));
+                        r.expr(e, &mut errs);
                     }
                 }
             }
@@ -258,6 +261,28 @@ fn lowered<'a>(
         true => (cx, Ok(module)),
         false => (cx, Err(errs)),
     }
+}
+
+/// The model that `t` trains.
+fn trained<'a>(cx: &Ctx<'a>, t: &TrainDecl) -> Option<&'a ModelDecl> {
+    let name = t.clauses.iter().find_map(|c| match &c.kind {
+        ClauseKind::Model { name, .. } => Some(&name.name),
+        _ => None,
+    })?;
+    let model = cx.models.iter().find(|m| m.decl.name.name == *name)?;
+    Some(model.decl)
+}
+
+/// The columns that the `batch` clause of `t` names.
+fn columns(t: &TrainDecl) -> Vec<&str> {
+    (t.clauses.iter())
+        .filter_map(|c| match &c.kind {
+            ClauseKind::Batch(list) => Some(list),
+            _ => None,
+        })
+        .flatten()
+        .map(|(name, _)| name.name.as_str())
+        .collect()
 }
 
 /// Whether the signature of `f` gives every shape, so that it can be
@@ -727,10 +752,7 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
             }
             TypeKind::Named(m) => {
                 if is_ret || !cx.models.iter().any(|x| x.decl.name.name == m.name) {
-                    errs.push(Diagnostic::new(
-                        m.span,
-                        format!("unknown type `{}`", m.name),
-                    ));
+                    errs.push(Diagnostic::new(m.span, unknown_type(cx, &m.name, is_ret)));
                 }
                 return;
             }
@@ -1027,6 +1049,12 @@ pub(crate) fn unknown_fn<'a>(
     if let Some(write) = idiom::call(name, args) {
         return exact(format!("unknown function `{name}`, {write}"));
     }
+    if matches!(name, "f32" | "bf16" | "f16" | "i32") {
+        return match idiom::fill(&format!("x as {name}"), args) {
+            Some(write) => exact(format!("`{name}` is a type, {write} to convert")),
+            None => Diagnostic::new(f.span, cast(name)),
+        };
+    }
     let hint = match name {
         "relu" => ", write `max(x, 0.0)`",
         "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
@@ -1045,13 +1073,17 @@ pub(crate) fn unknown_fn<'a>(
             ", `causal_mask(scores)` hides the later tokens, `where` does any other mask"
         }
         "square" => ", write `x ** 2`",
-        "softplus" => ", write `log(1.0 + exp(x))`",
+        "softplus" => {
+            ", write `log(1.0 + exp(x))`, and for an x above 88 \
+             `max(x, 0.0) + log(1.0 + exp(-abs(x)))`"
+        }
         "argmax" => ", write `topk(x, 1).indices`, which keeps the last axis with size 1",
-        "detach" | "stop_gradient" => {
+        "detach" | "stop_gradient" | "no_grad" => {
             ", the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
         }
-        "to" | "float" | "type" | "f32" => ", write `x as f32`",
-        "long" | "int" | "i32" => ", write `x as i32`",
+        "to" => ", write `x as f32` to convert, `--backend` picks where the program runs",
+        "float" | "type" => ", write `x as f32`",
+        "long" | "int" => ", write `x as i32`",
         "zeros_like" => ", write the number `0.0`, it broadcasts",
         "ones_like" => ", write the number `1.0`, it broadcasts",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
@@ -1068,10 +1100,84 @@ pub(crate) fn unknown_fn<'a>(
         "exp2" => ", write `2.0 ** x`",
         "expm1" => ", write `exp(x) - 1.0`",
         "sign" => ", write `where(x > 0.0, 1.0, 0.0) - where(x < 0.0, 1.0, 0.0)`",
+        "std" => {
+            ", write `sqrt(mean((x - mean(x, -1, keep)) ** 2, -1, keep))`, which divides by n and \
+             not by n - 1"
+        }
+        "var" => {
+            ", write `mean((x - mean(x, -1, keep)) ** 2, -1, keep)`, which divides by n and not by \
+             n - 1"
+        }
+        "sort" => ", write `topk(x, n).values`, largest first",
+        "argsort" => ", write `topk(x, n).indices`, largest first",
+        "rand" | "randn" | "randint" | "rand_like" | "randn_like" | "uniform" => {
+            ", only a param starts at random, as in `param w: f32[2, 3] = normal(0.02);`"
+        }
+        "lerp" => ", write `a + (b - a) * w`",
+        "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)`",
+        "elu" => ", write `where(x > 0.0, x, exp(x) - 1.0)`",
+        "mish" => ", write `x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))`",
+        "swish" => ", write `x / (1.0 + exp(-x))`",
+        "glu" => ", slice each half as in `x[:, 0:n]` and write `a / (1.0 + exp(-b))`",
+        "erf" => ", `gelu(x)` comes with frugl and uses `tanh`",
+        "layer_norm" | "rms_norm" | "LayerNorm" | "RMSNorm" => {
+            ", `norm(x, scale)` comes with frugl and is RMSNorm"
+        }
+        "scaled_dot_product_attention" | "MultiheadAttention" => {
+            ", write `attention(query, key, value, heads)`"
+        }
+        "one_hot" => ", take the rows of a table by the ids, as in `table[idx]`",
+        "gather" | "index_select" | "take" => ", write `table[idx]` for rows of the first axis",
+        "mse_loss" | "MSELoss" => ", write `mean((x - y) ** 2)`",
+        "l1_loss" | "L1Loss" => ", write `mean(abs(x - y))`",
+        "nll_loss" | "NLLLoss" | "CrossEntropyLoss" => {
+            ", write `mean(cross_entropy(logits, targets))`"
+        }
+        "binary_cross_entropy_with_logits" | "BCEWithLogitsLoss" => {
+            ", write `mean(max(x, 0.0) - x * y + log(1.0 + exp(-abs(x))))`"
+        }
+        "binary_cross_entropy" | "BCELoss" => {
+            ", write `-mean(y * log(p) + (1.0 - y) * log(1.0 - p))`"
+        }
+        "max_pool2d" | "avg_pool2d" | "adaptive_avg_pool2d" => {
+            ", give each window its own axes with `reshape` and take their `max` or `mean`"
+        }
+        "conv1d" => ", write `conv2d` with a height of 1",
+        "full" | "full_like" => ", write the number, it broadcasts",
+        "linspace" => ", write `a + (b - a) * arange(n) / (n - 1.0)`",
+        "range" => ", a `for` counts, as in `for l in 0..L { ... }`",
+        "outer" => ", write `reshape(a, n, 1) * b`",
+        "ceil" => ", write `-floor(-x)`",
+        "round" => ", write `floor(x + 0.5)`",
+        "logsumexp" => ", write `log(sum(exp(x), -1))`",
+        "cuda" | "cpu" => ", leave it out, `--backend` picks where the program runs",
+        "contiguous" | "item" | "requires_grad_" | "numpy" | "tolist" => ", leave it out",
+        "checkpoint" => ", leave it out, frugl fits the memory to the `budget` in `train`",
+        "Linear" => {
+            ", write `param w: f32[O, I] = normal(0.02);` in the model and `linear(x, m.w)` here"
+        }
+        "Embedding" => {
+            ", write `param wte: f32[V, D] = normal(0.02);` in the model and `m.wte[idx]` here"
+        }
+        "Parameter" => ", write `param w: f32[2, 3] = normal(0.02);` in the model",
+        "Dropout" => ", write `dropout(x, 0.1)`",
+        "GELU" => ", write `gelu(x)`",
+        "ReLU" => ", write `max(x, 0.0)`",
+        "Sequential" | "ModuleList" => {
+            ", call one function after the other, in `for l in 0..L { ... }` for layers"
+        }
         // No near name means the same.
-        "asin" | "acos" | "atan" | "atan2" | "asinh" | "acosh" | "atanh" => "",
+        "eye" | "prod" | "cumsum" | "cumprod" | "any" | "all" | "isnan" | "asin" | "acos"
+        | "atan" | "atan2" | "asinh" | "acosh" | "atanh" => {
+            &format!(", write it as `fn {name}(...) -> ... {{ ... }}`")
+        }
         "minimum" => ", write `min(a, b)`",
-        _ => &did_you_mean(name, known.chain(BUILTINS).chain(MATH)),
+        _ => match &did_you_mean(name, known.chain(BUILTINS).chain(MATH))[..] {
+            "" => &format!(", write it as `fn {name}(...) -> ... {{ ... }}`"),
+            near => {
+                return Diagnostic::new(f.span, format!("unknown function `{name}`{near}"));
+            }
+        },
     };
     // The pattern of the hint with the arguments of this call in it.
     // `argmax` drops the axis that `topk` keeps, so `argmax(x, -1) == y` would
@@ -1084,6 +1190,39 @@ pub(crate) fn unknown_fn<'a>(
         return exact(format!("unknown function `{name}`{before}{write}{after}"));
     }
     Diagnostic::new(f.span, format!("unknown function `{name}`{hint}"))
+}
+
+/// The message for a call of the dtype `d`, as in `f32(x)`.
+fn cast(d: &str) -> String {
+    format!("`{d}` is a type, write `x as {d}` to convert")
+}
+
+/// How to call the builtin `f`, for a call with a wrong number of arguments.
+pub(crate) fn usage(f: &str) -> &'static str {
+    match f {
+        "sum" => "sum(x, -1)",
+        "mean" => "mean(x, -1)",
+        "max" => "max(x, 0.0)",
+        "min" => "min(x, 0.0)",
+        "softmax" => "softmax(x)",
+        "causal_mask" => "causal_mask(scores)",
+        "dropout" => "dropout(x, 0.1)",
+        "cross_entropy" => "cross_entropy(logits, targets)",
+        "where" => "where(x > 0.0, a, b)",
+        "floor" => "floor(a / b)",
+        "reshape" => "reshape(x, B, T, C)",
+        "permute" => "permute(x, 0, 2, 1)",
+        "concat" => "concat(a, b, axis = 1)",
+        "shift" => "shift(x, 1, axis = 1)",
+        "decay_mul" => "decay_mul(a, b, x, g)",
+        "decay_solve" => "decay_solve(a, b, x, g)",
+        "conv2d" => "conv2d(x, w, b)",
+        "arange" => "arange(n)",
+        "zeros" => "zeros(B, T)",
+        "ones" => "ones(B, T)",
+        "topk" => "topk(x, k).values",
+        _ => unreachable!("a builtin of math"),
+    }
 }
 
 /// The message for the argument `name = value` of the builtin `f`, which
@@ -1101,6 +1240,12 @@ pub(crate) fn no_argument(f: &str, name: &str, value: &str, named: &[&str]) -> S
             ", it picks the largest, write `-topk(-x, k).values` for the smallest".into()
         }
         ("topk", "sorted") => ", its values come largest first".into(),
+        ("cross_entropy", "reduction") => {
+            ", it gives the loss of each target, write `mean(...)` or `sum(...)` around it".into()
+        }
+        ("cross_entropy", "ignore_index") => {
+            ", write `sum(loss * batch.mask) / sum(batch.mask)` to count only some targets".into()
+        }
         _ => did_you_mean(name, named.iter().copied()),
     };
     format!("`{f}` has no argument named `{name}`{hint}")
@@ -1150,6 +1295,9 @@ struct Resolver<'c, 'a> {
     choices: usize,
     /// The places in `scope` of the parameters that are a model.
     models: Vec<(usize, &'a ModelDecl)>,
+    /// Whether this is the loss of a `train` block, which reads `model` and
+    /// `batch` and the columns that a `batch` clause names.
+    loss: Option<Vec<&'a str>>,
     /// The places in `scope` of the names that cannot be assigned, with why:
     /// a `let`, a parameter, a shape or a loop variable.
     fixed: Vec<(usize, &'static str)>,
@@ -1158,6 +1306,44 @@ struct Resolver<'c, 'a> {
     /// The names that a closed `if` or `for` block declared, with its word.
     ended: Vec<(String, &'static str)>,
 }
+
+/// The dtype that other languages call `name`.
+pub(crate) fn dtype_for(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "float" | "float32" | "f64" | "float64" | "double" | "Tensor" | "tensor"
+        | "FloatTensor" => "f32",
+        "bfloat16" => "bf16",
+        "half" | "float16" => "f16",
+        "long" | "int64" | "i64" | "int32" | "int" | "LongTensor" => "i32",
+        _ => return None,
+    })
+}
+
+/// The message for the type `name` of a parameter or, with `is_ret`, of a
+/// result.
+fn unknown_type(cx: &Ctx, name: &str, is_ret: bool) -> String {
+    let models = || cx.models.iter().map(|m| m.decl.name.name.as_str());
+    let near = did_you_mean(name, models());
+    if is_ret && models().any(|m| m == name) {
+        return format!("a function returns a tensor and not the model `{name}`");
+    }
+    let hint = match dtype_for(name) {
+        Some(d) => format!(", a tensor has its sizes as in `{d}[B, T]` and a number is `{d}`"),
+        None if !near.is_empty() => near,
+        None if is_ret => ", a function returns a tensor, as in `-> f32[B, T]`".into(),
+        None => {
+            let model = models().next().map(|m| format!(", a model such as `{m}`"));
+            format!(
+                ", write a tensor such as `f32[B, T]`{} or `int`",
+                model.unwrap_or_default()
+            )
+        }
+    };
+    format!("unknown type `{name}`{hint}")
+}
+
+/// What to write for an infinity, which a program needs for a mask.
+const INF: &str = ", write `-1e9` for the scores that a mask hides from `softmax`";
 
 /// Names that a PyTorch program calls functions on.
 const LIBRARIES: [&str; 7] = ["F", "torch", "nn", "np", "numpy", "math", "jnp"];
@@ -1181,6 +1367,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
             reported: HashSet::new(),
             choices: 0,
             models: Vec::new(),
+            loss: None,
             fixed: Vec::new(),
             open: Vec::new(),
             ended: Vec::new(),
@@ -1314,6 +1501,28 @@ impl<'c, 'a> Resolver<'c, 'a> {
         }
     }
 
+    /// Reports `m.f(x)` where `f` is a param of the model `m`, which a PyTorch
+    /// program calls as a layer.
+    fn called_param(&self, m: &Expr, f: &Ident, errs: &mut Vec<Diagnostic>) -> bool {
+        let ExprKind::Name(m) = &m.kind else {
+            return false;
+        };
+        let at = self.scope.iter().rposition(|n| n == m);
+        let model = self.models.iter().find(|(i, _)| Some(*i) == at);
+        let called = model.is_some_and(|(_, d)| d.params.iter().any(|p| p.name.name == f.name))
+            && !self.cx.fns.contains_key(f.name.as_str())
+            && !is_builtin(&f.name);
+        if called {
+            let msg = format!(
+                "`{m}.{0}` is a tensor and not a function, write `{m}.{0}[idx]` for its rows or \
+                 `x @ {m}.{0}.T` for a layer",
+                f.name
+            );
+            errs.push(Diagnostic::new(f.span, msg));
+        }
+        called
+    }
+
     fn known(&self, n: &str) -> bool {
         self.scope.iter().any(|s| s == n)
             || self.cx.consts.contains_key(n)
@@ -1361,21 +1570,84 @@ impl<'c, 'a> Resolver<'c, 'a> {
                  before the `{word}` and `{n} = ...;` in it"
             )
         } else {
-            let known = self.scope.iter().map(String::as_str);
+            let near = || Some(did_you_mean(n, self.names())).filter(|h| !h.is_empty());
             let hint = match n {
                 "None" => ", `reshape` adds an axis of size 1".into(),
                 "True" | "False" => format!(", write `{}`", n.to_lowercase()),
                 "keep" => ", `keep` comes last, as in `mean(x, -1, keep)`".into(),
-                "inf" => ", write `-1e9` for the scores that a mask hides from `softmax`".into(),
-                "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
                 "not" => ", write `not (...)` around a condition that starts with `-`, as in \
                           `not (-1 < l)`"
                     .into(),
-                _ => did_you_mean(n, known.chain(self.cx.consts.keys().copied())),
+                "inf" => INF.into(),
+                _ => (self.elsewhere(n).or_else(near)).unwrap_or_else(|| match n {
+                    "self" => ", a function takes the model as an argument, as in `m: GPT`".into(),
+                    "device" => ", `--backend` picks where the program runs".into(),
+                    _ if self.scope.is_empty() => {
+                        format!(", write `const {n} = ...;` above to give it a value")
+                    }
+                    _ => format!(", write `let {n} = ...;` above to give it a value"),
+                }),
             };
             format!("unknown name `{n}`{hint}")
         };
         errs.push(Diagnostic::new(span, msg));
+    }
+
+    /// Where the unknown name `n` can be read from: a param from its model or
+    /// a tensor from the batch.
+    fn elsewhere(&self, n: &str) -> Option<String> {
+        let holds = |m: &ModelDecl| m.params.iter().any(|p| p.name.name == n);
+        if let Some((at, _)) = self.models.iter().find(|(_, m)| holds(m)) {
+            return Some(format!(", write `{}.{n}`", self.scope[*at]));
+        }
+        let model = self.cx.models.iter().find(|m| m.decl.name.name == n);
+        if let Some(columns) = &self.loss {
+            let field = match n {
+                _ if columns.contains(&n) => n,
+                _ if !columns.is_empty() => "",
+                "idx" | "x" | "input" | "inputs" | "input_ids" | "ids" | "tokens" => "idx",
+                "tgt" | "y" | "label" | "labels" | "target" | "targets" => "tgt",
+                "mask" => "mask",
+                _ => "",
+            };
+            return match (field, model, n) {
+                ("", None, "m" | "self" | "net" | "gpt") | (_, Some(_), _) => {
+                    Some(", the loss calls the model `model`".into())
+                }
+                ("", ..) if did_you_mean(n, self.names()).is_empty() => Some(
+                    ", the loss reads `model`, `batch` and constants, as in \
+                     `forward(model, batch.idx)`"
+                        .into(),
+                ),
+                ("", ..) => None,
+                (field, ..) => Some(format!(", write `batch.{field}`")),
+            };
+        }
+        if let Some((at, _)) = self.models.first()
+            && (model.is_some() || matches!(n, "self" | "model"))
+        {
+            return Some(format!(
+                ", write `{}`, the model of this function",
+                self.scope[*at]
+            ));
+        }
+        let m = &self
+            .cx
+            .models
+            .iter()
+            .find(|m| holds(m.decl))?
+            .decl
+            .name
+            .name;
+        Some(format!(
+            ", it is a param of `{m}`, take the model as an argument `m: {m}` and write `m.{n}`"
+        ))
+    }
+
+    /// The names that can be read here.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let consts = self.cx.consts.keys().copied();
+        self.scope.iter().map(String::as_str).chain(consts)
     }
 
     /// Reports a call of an unknown function. `x` is the receiver of a method.
@@ -1442,6 +1714,20 @@ impl<'c, 'a> Resolver<'c, 'a> {
             ExprKind::Name(n) => self.name(n, e.span, errs),
             ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) => self.expr(x, errs),
             ExprKind::Field(x, name) => {
+                if let Some(lib) = root(x).filter(|n| LIBRARIES.contains(n) && !self.known(n)) {
+                    let hint = match name.name.as_str() {
+                        "pi" => ", write `pi`".into(),
+                        "inf" | "infty" => INF.into(),
+                        "newaxis" => ", `reshape` adds an axis of size 1".into(),
+                        d => match dtype_for(d) {
+                            Some(d) => format!(", write `x as {d}` to convert"),
+                            None => ", frugl has its own functions and imports none".into(),
+                        },
+                    };
+                    let msg = format!("there is no `{lib}`{hint}");
+                    errs.push(Diagnostic::new(e.span, msg));
+                    return;
+                }
                 self.expr(x, errs);
                 self.model_param(x, name, errs);
             }
@@ -1467,7 +1753,10 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     };
                     errs.push(Diagnostic::new(x.span, msg).with_fix(whole, f));
                 }
-                self.callee(f, e.span, library.is_none().then_some(&**x), args, errs);
+                if !self.called_param(x, f, errs) {
+                    let x = library.is_none().then_some(&**x);
+                    self.callee(f, e.span, x, args, errs);
+                }
                 self.own_call(f, 1, args, e.span, errs);
                 self.args(f, args, errs);
             }

@@ -417,6 +417,14 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         .position(|m| m.decl.name.name == model.name)
     else {
         let hint = did_you_mean(&model.name, cx.models.iter().map(|m| &*m.decl.name.name));
+        let hint = match cx.models.first() {
+            _ if !hint.is_empty() => hint,
+            Some(m) => format!(", the program has `{}`", m.decl.name.name),
+            None => format!(
+                ", write `model {} {{ ... }}` with its params above",
+                model.name
+            ),
+        };
         return err(model.span, format!("unknown model `{}`{hint}", model.name));
     };
     lw.declare_model(mi)?;

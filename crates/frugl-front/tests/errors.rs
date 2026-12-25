@@ -158,7 +158,7 @@ fn syntax_from_other_languages() {
     fails(
         "fn f(x: f64[2]) -> f32[2] { return x; }",
         "f64",
-        "unknown dtype `f64`, use f32, bf16, f16, i32, i8 or bool",
+        "unknown dtype `f64`, write `f32`",
     );
 }
 
@@ -1807,7 +1807,7 @@ fn calls_from_pytorch() {
         (
             "x.data",
             "x.data",
-            "f32[2,3] has no field `data`, only `.T`",
+            "f32[2,3] has no field `data`, it is the tensor itself, leave this out",
         ),
         (
             "x[None, :]",
@@ -2594,7 +2594,11 @@ fn python_habits() {
             "log2",
             "unknown function `log2`, write `log(h) / log(2.0)`",
         ),
-        ("h = atan(h);", "atan", "unknown function `atan`"),
+        (
+            "h = atan(h);",
+            "atan",
+            "unknown function `atan`, write it as `fn atan(...) -> ... { ... }`",
+        ),
         (
             "for l in 0..L { if l is 0 or l is 1 { h = h + x; } }",
             "is 0",
@@ -2635,7 +2639,11 @@ fn the_place_and_the_advice_are_right() {
             (1, 11),
             "`1 / 0` divides by zero",
         ),
-        ("const C = C * 2;", (1, 11), "unknown name `C`"),
+        (
+            "const C = C * 2;",
+            (1, 11),
+            "unknown name `C`, write `const C = ...;` above to give it a value",
+        ),
         (
             "fn f(x: f32[2]) -> f32[2] { return silu(x); }",
             (1, 36),
