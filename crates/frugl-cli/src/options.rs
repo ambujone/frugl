@@ -643,9 +643,11 @@ pub fn check_output(
         inputs.extend(crate::export::MODEL_META.map(|name| beside.join(name)));
     }
     inputs.extend(o.tokenizer.map(Path::to_path_buf));
-    // The command of `reward` names its script, such as "python3 reward.py".
-    let reward = m.train.as_ref().and_then(|t| t.grpo.as_ref());
-    for word in reward.iter().flat_map(|g| g.reward.split_whitespace()) {
+    // The commands of `reward` and `agent` name their scripts, such as
+    // "python3 reward.py".
+    let grpo = m.train.as_ref().and_then(|t| t.grpo.as_ref());
+    let commands = grpo.iter().flat_map(|g| g.agent.iter().chain([&g.reward]));
+    for word in commands.flat_map(|c| c.split_whitespace()) {
         inputs.push(program_dir(program).join(word.trim_matches(['"', '\''])));
     }
     for file in model.as_deref().into_iter().chain(more.iter().copied()) {

@@ -14,7 +14,8 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg, status,
+    agent, detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg,
+    status,
 };
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -517,6 +518,19 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         log,
         last_val: std::cell::Cell::new(None),
     };
+    let agent = t.grpo.as_ref().is_some_and(|g| g.agent.is_some());
+    let template = agent
+        .then(|| agent::template(&t, o.tokenizer))
+        .transpose()?;
+    let server = (template.as_ref())
+        .map(|x| {
+            let name = Path::new(path).file_stem().unwrap_or_default();
+            agent::AgentServer::new(&t, x, name.to_string_lossy().into_owned())
+        })
+        .transpose()?;
+    let agents = (server.as_ref()).map(|s| {
+        |c: &frugl_train::AgentCalls, logits: &mut frugl_train::RowLogits| s.run(c, logits)
+    });
     // The compiled step takes seconds, so the weights are read meanwhile.
     let native = o.backend != Some(Backend::Interp);
     std::thread::scope(|scope| {
@@ -561,6 +575,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             seed: o.seed,
             eval_first: from.is_some() && check_step.is_none(),
             sample: (every_eval && sample > 0).then_some(&s),
+            agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
             ..Default::default()
         };
         let again = match save {
@@ -1246,7 +1261,11 @@ fn train_with(
             format!("token files, {} training tokens", k.len())
         }
         (frugl_train::Source::Prompts(p), _) => {
-            format!("{} prompts, {b} replies to each", p.prompts.len())
+            let (n, what) = match &t.grpo {
+                Some(g) if g.agent.is_some() => (g.group, "runs of the agent for"),
+                _ => (b as u64, "replies to"),
+            };
+            format!("{} prompts, {n} {what} each", p.prompts.len())
         }
         (frugl_train::Source::Columns(c), _) => format!("{} training rows", c.len()),
     };
@@ -1479,13 +1498,18 @@ fn train_with(
         {
             match &l.grpo {
                 Some(g) => say!(
-                    "{:4}  {:.4}  {:.4}  {} of {} groups tied, {:.1} tokens a reply{val}",
+                    "{:4}  {:.4}  {:.4}  {} of {} groups tied, {:.1} tokens a {}{val}",
                     l.step,
                     l.loss,
                     g.reward,
                     g.tied.len(),
                     t.accumulate,
-                    g.length
+                    g.length,
+                    if t.grpo.as_ref().is_some_and(|g| g.agent.is_some()) {
+                        "run"
+                    } else {
+                        "reply"
+                    }
                 ),
                 None => say!("{:4}  {:.4}{val}", l.step, l.loss),
             }
@@ -2154,7 +2178,7 @@ fn val_replies(t: &frugl_train::Trainer) -> Option<usize> {
     let frugl_train::Source::Prompts(p) = source else {
         return None;
     };
-    Some((e.batches as usize).min(p.prompts.len()) * t.shape[0])
+    Some((e.batches as usize).min(p.prompts.len()) * t.rows_at_once().rows() / t.accumulate)
 }
 
 /// The line that says the mean reward on the evaluation prompts ended

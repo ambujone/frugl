@@ -3,6 +3,7 @@ use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod agent;
 mod app;
 mod build;
 mod chat;

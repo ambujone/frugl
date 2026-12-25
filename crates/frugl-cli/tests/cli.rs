@@ -5499,6 +5499,79 @@ fn tensor(file: &str, name: &str) -> Vec<f64> {
     panic!("no {name} in {file}")
 }
 
+/// An agent asks twice in each run. The loss reads what it was served, and
+/// the interpreter and C give the same steps.
+#[test]
+fn an_agent_trains_on_its_own_requests() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-agent-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    // An agent in the shell that sends what it read and then a second
+    // message, and prints both replies.
+    let agent = r#"read -r q
+ask() {
+  curl -sS --noproxy '*' "$OPENAI_BASE_URL/chat/completions" -d "{\"temperature\": 0, \"messages\": [{\"role\": \"user\", \"content\": \"$1\"}]}"
+}
+ask "$q"; ask "$q again"
+"#;
+    std::fs::write(path("agent.sh"), agent).unwrap();
+    std::fs::write(path("deaf.sh"), "echo no address >&2\n").unwrap();
+    let score = "export LC_ALL=C\nwhile read -r line; do echo \"$line\" >> seen.txt; echo '{\"rewards\": [0, 1]}'; done\n";
+    std::fs::write(path("score.sh"), score).unwrap();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  agent     \"sh agent.sh\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;";
+    let src = (src.replace(r#"Llama from "model.safetensors""#, "Llama"))
+        .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+        .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-5);", clauses)
+        .replace("every 50 on val batches 10", "every 2 on val batches 1");
+    std::fs::write(path("agent.frugl"), &src).unwrap();
+    std::fs::write(path("deaf.frugl"), src.replace("agent.sh", "deaf.sh")).unwrap();
+    let run = |prog: &str, backend: &[&str]| {
+        let (prog, tokenizer) = (path(prog), path("tokenizer.json"));
+        let args = ["train", &prog, "--tokenizer", &tokenizer, "--steps", "2"];
+        frugl(&[&args[..], backend].concat())
+    };
+    let steps = |backend: &[&str]| {
+        let out = run("agent.frugl", backend);
+        let text = String::from_utf8(out.stdout.clone()).unwrap();
+        assert!(out.status.success(), "{text}{out:?}");
+        assert!(text.contains(", 1 prompts, 2 runs of the agent for each, batch 2x64"));
+        assert!(text.contains(" tokens a run"), "{text}");
+        // The check before the first step takes a program with an agent too.
+        let checked = "checked on a small copy of the program: ";
+        assert!(text.contains(checked), "{text}{out:?}");
+        let steps = text.lines().skip_while(|l| !l.starts_with("step  loss"));
+        steps.take(3).map(String::from).collect::<Vec<_>>()
+    };
+    let interp = steps(&["--backend", "interp", "--f32"]);
+    assert_eq!(steps(&["--backend", "c", "--portable-gemm"]), interp);
+    // The reward read what the agent printed: two answers of the API.
+    let seen = std::fs::read_to_string(path("seen.txt")).unwrap();
+    let last = seen.lines().last().unwrap();
+    assert_eq!(last.matches("chat.completion").count(), 4, "{last}");
+    let out = run("deaf.frugl", &["--backend", "interp", "--f32"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        e.contains(
+            "no run of the agent command `sh deaf.sh` got a reply. It has to send its requests \
+             to the address in the environment variable OPENAI_BASE_URL\n  no address"
+        ),
+        "{e}"
+    );
+    // A run does not save over the agent.
+    let out = run("agent.frugl", &["--save", &path("agent.sh")]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        e.contains("would replace a file that this command reads"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read_to_string(path("agent.sh")).unwrap(), agent);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A GRPO run on LoRA params stops, goes on from its checkpoint and ends as
 /// the run that never stopped: it draws the same prompts and replies. The
 /// checkpoint leaves out the frozen weights, and a resumed run saves only
