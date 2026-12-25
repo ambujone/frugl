@@ -1809,7 +1809,14 @@ This is rank-16 LoRA on all seven linear layers with AdamW:
 The LoRA params have the names that
 [PEFT](https://huggingface.co/docs/peft) uses. PEFT reads a folder with two
 files, so save to `adapter_model.safetensors` in a folder of its own and
-frugl writes `adapter_config.json` next to it. PEFT 0.22.0 loaded a LoRA of
+frugl writes `adapter_config.json` next to it. A checkpoint becomes the same two
+files:
+
+```
+frugl export examples/lora/lora.frugl --load lora.ck -o adapter/adapter_model.safetensors
+```
+
+PEFT 0.22.0 loaded a LoRA of
 Qwen3-0.6B and gave frugl's logits to within 3e-5 in f32 for the last token
 of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
 weights they were within 1e-7. Not checked yet: the files in vLLM or
@@ -2288,6 +2295,21 @@ Qwen 3.6, Qwen 3.8, Qwen 4 and Nemotron 3 write tools. As in transformers, the
 first three write a reply that calls tools and is not the last message without the empty think
 block that the model read before it.
 
+Files for Unsloth and TRL in the ShareGPT, Alpaca or prompt and completion format
+become `messages` with one `jq` command, which `frugl new chats.jsonl --job answers
+-o my-ai` prints for your file. Your settings go here:
+
+| In TRL or PEFT | In frugl |
+| --- | --- |
+| `r`, `lora_alpha` | `--lora 16 --lora-alpha 32` of `frugl new` |
+| `target_modules` | `--lora-targets q,v` or `all` |
+| `load_in_4bit` | `--weights q4`, see [QLoRA](#qlora) |
+| `per_device_train_batch_size`, `max_length` | `--batch 4 --context 512` |
+| `gradient_accumulation_steps` | `accumulate 4;` in the `train` block |
+| `max_steps`, `learning_rate` | `steps 200;` and `AdamW(lr = 2e-4)` in the `train` block |
+| `warmup_steps`, `lr_scheduler_type` | a [learning rate schedule](language.md#optimizers) in the program |
+| `lora_dropout` | `dropout(x, 0.05)` in place of `x` in the function `lora` |
+
 The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
 and writes a loss that counts only the replies:
@@ -2411,7 +2433,8 @@ test. It is one run with one seed.
   the job. `frugl score` says so.
 - `counting words` is there if the answers are labels. It is the count of a plain
   method that learns only from the words and pairs of words in `train.jsonl`, next to
-  the count of your model and its gain in points. frugl leaves it out if rows
+  the count of your model and its gain in points. If it gets as many right as your
+  model, these questions do not show that the job needs a model. frugl leaves it out if rows
   times labels are more than 4 million.
 - `untrained model` is the model before your training. `--no-untrained` leaves
   it out and takes about half the time.
