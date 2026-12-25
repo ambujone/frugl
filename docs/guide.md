@@ -1165,9 +1165,10 @@ the same file.
 ## When the loss turns NaN
 
 When the loss of a step turns NaN or infinite, `frugl train` names the line of
-your program that did it, the row of data that set it off and what to write. It named the right line in all 8 broken programs we tried, from a `log`
-of 0 to a learning rate that is too high, and a run whose loss stays finite
-takes no more time or memory for it.
+your program that did it, the row of data that set it off and what to write.
+It named the right line in all 8 broken programs we tried, from a `log` of 0
+to a learning rate that is too high. A run whose loss stays finite takes no
+more time or memory for it. Try it:
 
 ```
 frugl train examples/nan/nan.frugl
@@ -1191,6 +1192,16 @@ optimizer's update. The first value that is NaN while its inputs are not, or
 infinite while they are finite, is where the step broke. frugl names its line
 and, for data in columns, the row of the file, counted from 0. A run whose
 params stay finite goes on to its end and gets the same report as a warning.
+
+You never wait long for an answer. If the search would take more than two
+minutes, frugl says at once at which step the loss broke and what the losses
+and the data show, such as a loss that grew a thousand times or a row a million
+times larger than the others. It also prints the command that finds the line,
+which starts from the last save if there is one:
+
+```
+frugl train my.frugl --load my.ck --check-step 5001
+```
 
 Some causes sit on another line than the first value that broke, and frugl
 names that line:
