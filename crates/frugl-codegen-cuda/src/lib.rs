@@ -93,11 +93,13 @@ pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
 /// code of `<name>.cu` next to each other, to `<name>.fatbin` and
 /// `<name>.cu.o`. With [`NVCC_FLAGS`] one `nvcc` does one after the other.
 /// The library also needs [`link_kernels`]. The kernels can also come from
-/// files of [`kernels_file`].
+/// files of [`kernels_file`]. The host code of a step is one long function
+/// of launches, a tiny part of the time of a step. `-O1` takes three times
+/// as long to compile it.
 pub fn halves(name: &str) -> [String; 2] {
     [
         format!("-fatbin -DFRUGL_CUDA_KERNELS --fmad=false {name}.cu -o {name}.fatbin"),
-        format!("-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"),
+        format!("-x c++ -c -O0 -Xcompiler -fPIC -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"),
     ]
 }
 
@@ -111,7 +113,7 @@ pub const NVRTC_FLAGS: &[&str] = &["-DFRUGL_CUDA_KERNELS", "--fmad=false"];
 /// library, so `cc` can link it. The library also needs cuBLAS.
 pub fn host_half(name: &str) -> String {
     format!(
-        "-x c++ -std=c++11 -c -O1 -fPIC -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+        "-x c++ -std=c++11 -c -O0 -fPIC -fno-exceptions -fno-rtti -fno-threadsafe-statics \
          -DFRUGL_CUDA_DRIVER -DFRUGL_CUDA_HOST {name}.cu -o {name}.cu.o"
     )
 }
