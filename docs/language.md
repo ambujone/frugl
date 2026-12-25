@@ -1231,7 +1231,7 @@ optimizer takes its step also when every group ties, as in TRL, so AdamW still
 moves the params by its momentum. An `eval` clause reports the mean reward of a group of replies to each of its
 prompts. The command has 300 seconds to score a group, and training stops
 with its error if it fails.
-Before the first step a second copy of the command scores a few replies that
+Before the first step a second copy of the command scores at most 16 replies that
 [show a broken reward](guide.md#find-a-broken-reward-before-the-first-step).
 
 A model must not see the token it has to guess. Otherwise the loss looks good
