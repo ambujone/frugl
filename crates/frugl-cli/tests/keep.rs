@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 use tools::have_cc;
 
@@ -50,7 +51,13 @@ fn breaks(dir: &Path, name: &str, at: u32) {
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
     c.args(args).current_dir(dir);
-    // The tests may run in the background of a script, which ignores Ctrl-C.
+    hear_signals(&mut c);
+    c
+}
+
+/// Lets signals end the program that `c` starts. The tests may run in the
+/// background of a script, which ignores Ctrl-C.
+fn hear_signals(c: &mut Command) {
     // SAFETY: `signal` may be called between fork and exec and 0 is its
     // default handler.
     unsafe {
@@ -61,7 +68,6 @@ fn command(dir: &Path, args: &[&str]) -> Command {
             Ok(())
         });
     }
-    c
 }
 
 fn frugl(dir: &Path, args: &[&str]) -> Output {
@@ -124,6 +130,21 @@ fn start(dir: &Path, args: &[&str], sign: &str) -> (Child, BufReader<ChildStdout
 fn send(child: &Child, sig: i32) {
     // SAFETY: the child was not waited for, so its number is its own.
     unsafe { kill(child.id() as i32, sig) };
+}
+
+/// Kills `child` after a minute if the result still lives. Then its output
+/// ends, so a test that waits for a line fails and does not hang.
+fn at_most_a_minute(child: &Child) -> Sender<()> {
+    let pid = child.id() as i32;
+    let (alive, ended) = channel();
+    std::thread::spawn(move || {
+        let end = ended.recv_timeout(Duration::from_secs(60));
+        if end == Err(RecvTimeoutError::Timeout) {
+            // SAFETY: `kill` is the C library's.
+            unsafe { kill(pid, SIGKILL) };
+        }
+    });
+    alive
 }
 
 /// The number after `label` in `text`.
@@ -486,6 +507,7 @@ fn on_a_full_disk(dir: &Path, args: &[&str]) -> Command {
     c = Command::new("sh");
     c.args(["-c", limit]).arg(program).args(args);
     c.current_dir(dir);
+    hear_signals(&mut c);
     c.stdout(Stdio::null()).stderr(Stdio::piped());
     c
 }
@@ -548,11 +570,12 @@ fn a_wait_for_room_can_end() {
     let trains = |c: &mut Command| {
         let _ = std::fs::remove_file(dir.join("a.log"));
         let mut child = c.spawn().unwrap();
+        let limit = at_most_a_minute(&child);
         while std::fs::read(dir.join("a.log")).map_or(0, |l| l.len()) == 0 {
             assert!(child.try_wait().unwrap().is_none());
             std::thread::sleep(Duration::from_millis(5));
         }
-        child
+        (child, limit)
     };
     // The end of a process that has to end soon.
     let end = |mut child: Child| {
@@ -569,7 +592,7 @@ fn a_wait_for_room_can_end() {
         }
     };
     for sig in [SIGTERM, SIGHUP] {
-        let mut child = trains(&mut on_a_full_disk(&dir, &args));
+        let (mut child, _limit) = trains(&mut on_a_full_disk(&dir, &args));
         let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
         send(&child, sig);
         let line = err.find(|l| l.as_ref().unwrap().contains("only in memory now"));
@@ -580,7 +603,7 @@ fn a_wait_for_room_can_end() {
     }
     // A run that ended by itself and got one Ctrl-C while it waited.
     let short = train("tiny.frugl", "2", &["--save", "a.ck", "--log", "a.log"]);
-    let mut child = trains(&mut on_a_full_disk(&dir, &short));
+    let (mut child, _limit) = trains(&mut on_a_full_disk(&dir, &short));
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     assert!(err.any(|l| l.unwrap().contains("only in memory now")));
     send(&child, SIGINT);
@@ -590,7 +613,7 @@ fn a_wait_for_room_can_end() {
     assert_eq!(end(child).signal(), Some(SIGTERM));
     // Nobody reads the errors, from before the end or from the wait on.
     for waits in [false, true] {
-        let mut child = trains(&mut on_a_full_disk(&dir, &args));
+        let (mut child, _limit) = trains(&mut on_a_full_disk(&dir, &args));
         let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
         if waits {
             send(&child, SIGTERM);
