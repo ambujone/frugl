@@ -259,9 +259,7 @@ impl Scorer<'_> {
                  its place both score {top}, as when only the format pays. If {top} is all that a \
                  reply can get, compare its answer with the right one"
             ));
-            return Ok(());
-        }
-        if let Some(i) = wins {
+        } else if let Some(i) = wins {
             tell(format!(
                 "warning: {at}: the constant reply {} scores {}, no less than the right answer \
                  {reply}, though it holds the answer to line {}. Compare the reply's one final answer with \

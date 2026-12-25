@@ -2852,8 +2852,8 @@ If an empty reply gets 0 or less and no other one gets more, frugl says that the
 reward is not checked. Look for a pattern that never matches, an answer that is
 not found in the line or two arguments in the wrong order. frugl says it too if
 the right answer and a wrong one both score the same and less than 1, as when
-only the format pays. A reward with an answer format of its own gets this note
-and is fine.
+only the format pays. A reward with an answer format of its own can get this
+note and be fine.
 
 Without a right answer in the line, frugl compares the empty reply with the
 first ones that your model writes. Later in the run it warns when the mean
