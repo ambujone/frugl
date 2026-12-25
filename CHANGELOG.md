@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.14 (2026-12-25)
+
+Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CUDA toolkit. Your training survives a stop, you see mistakes as you type and you can take your own model to PyTorch.
+
 - Run Claude Code on a model on your own computer, without an account and without a key: start `frugl serve Qwen/Qwen3.5-0.8B --context 32768` and then `ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none claude`. Apps with Anthropic's SDK work too. [Claude Code on your own model](docs/claude-code.md) has the steps.
 - When you train with a reward, `frugl train` tries the reward on a few replies before the first step and warns if it is broken: if an empty reply wins, if it pays for length or if a space makes the right answer wrong. The [guide](docs/guide.md#find-a-broken-reward-before-the-first-step) shows it.
 - `frugl train ... | head` ends quietly on a Mac. In some runs it printed the message of a crash.
@@ -11,11 +15,6 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl score` names test questions that are nearly the same as one in the training file and the score without them. It also tells you if your model fills in fields that should be empty, which label it is much worse on and how many more test questions you need.
 - [Build an AI that you own](docs/own-your-ai.md) takes you from 60 examples to an AI in a folder that you can chat with, call from your app and run in Ollama. `frugl train` says about how long a run takes, `frugl serve` prints a request that you can paste and `frugl export --ollama` adds the instruction that the model learned with.
 - `frugl score` compares fixed answers of any length with counting words, tells you when a small lead can be luck and shows the rows that a job with fields got wrong.
-
-## 0.5.14 (2026-12-25)
-
-Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CUDA toolkit. Your training survives a stop, you see mistakes as you type and you can take your own model to PyTorch.
-
 - Train a model that is too large for one GPU on two: `frugl train FILE.frugl --backend cuda --devices 2` trains a copy on each NVIDIA GPU with frozen weights in host memory or puts the first layers on one GPU and the others on the second. It takes the way that it estimates to be faster and says which. Two T4s with 16 GB each train LoRA on Qwen3-30B-A3B in q4, with rank 8 on the attention and every expert and one row of 1,024 tokens, in 8.23 s a step and 13,909 MiB on a GPU. The [guide](docs/guide.md#several-gpus) has the details.
 - `frugl plan FILE.frugl --backend cuda --devices 2 --budget 13.5GiB` shows without a GPU whether a step fits on two GPUs and what each of them holds.
 - LoRA on the experts of Qwen3Moe and Qwen2Moe models: `frugl new --lora 4 --lora-targets all` gives each expert a LoRA of its own and `frugl export --merge-lora` merges them. Start with the default, LoRA on the attention. In one run each on a small mixture LoRA on the experts too got 401 of 500 test questions right against 392 and a step took 1.4 times as long. The [guide](docs/guide.md#lora-on-the-experts) has the details.
@@ -33,7 +32,9 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - When a loss turns NaN, `frugl train` names the line of your program that did it, the row of data behind it and what to write. It found the right line in all 8 broken programs we tried. On a T4 `examples/tiny` took 0.503 ms a step both with and without this (medians of 5 runs of 40,000 steps, which spread by up to 3%). Try `frugl train examples/nan/nan.frugl`. For a large run it prints the command that finds the line. The [guide](docs/guide.md#when-the-loss-turns-nan) shows more.
 - Fine-tune on longer texts in the same GPU memory: with a `--budget`, `--backend cuda` can now run the backward pass of attention for some of the heads at a time. A LoRA on Qwen3-0.6B with a text of 8192 tokens trained in 4,953 MiB on an NVIDIA T4, in place of 10,937 MiB. A step took 7% longer. The smallest plan of Qwen3-8B with 4096 tokens is 20.02 GiB instead of 22.37 GiB.
 - CUDA: `--matmul f16` now learns from every step when your chats or lines have different lengths. In 0.5.13 such a run could take wrong steps after a batch of short rows and no error said so. In our three test runs the loss after 400 to 1,500 steps was about the same. Train again if the last bit of quality matters to you. Training without `chats(...)` or `lines(...)` is not affected.
-- You keep your model when something goes wrong: a run saves on network disks that refuse to replace a file, two runs with one folder name keep both models and a stopped `frugl new` or `frugl export` leaves no half files.
+- You keep your model when something goes wrong: a run saves on network disks that refuse to replace a file, two runs with one folder name keep both models and a stopped `frugl new` or `frugl export` keeps the file that was there.
+- Builds, runs and exports write their files in the folder that you name and replace a link at a name that frugl picks.
+- An export copies only the config and tokenizer of the model. A link to a file that is not one of a model gives an error that names it. The weights can be in any folder.
 - Start a stopped download again at once and it goes on where it was. Before, it could start from zero.
 - With a CUDA toolkit older than 13.0 the error now says which version frugl supports. Without a toolkit frugl uses NVIDIA's Python packages.
 - On Linux without OpenBLAS `frugl chat`, `serve`, `sample` and `score` say how to get faster answers. With it Qwen3-0.6B read an abstract and answered in 7.3 s in place of 52 to 61 s on 4 cores.
