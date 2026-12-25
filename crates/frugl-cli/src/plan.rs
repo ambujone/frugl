@@ -219,6 +219,8 @@ fn plan_devices(
     };
     let target = device.step_target(f16);
     let mut t = trainer(&m)?;
+    // A copy also makes the update of the sums, as in `frugl train`.
+    t.devices = devices;
     leave_out_text(&mut t, &m);
     let whole = noting_slow_plan(budget, || t.fit_for(budget, target));
     let two = match budget.filter(|_| devices == 2) {

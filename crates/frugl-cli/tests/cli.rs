@@ -750,6 +750,37 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl plan --devices 2` counts what a copy runs for each batch, which can
+/// take more than the step on one GPU, as `frugl train` does.
+#[test]
+fn plan_devices_counts_what_each_copy_runs() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-copies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let file = dir.join("two.frugl");
+    let two = src.replacen("  steps ", "  accumulate 2;\n  steps ", 1);
+    std::fs::write(&file, two).unwrap();
+    // The smallest budget that a copy fits in, which the refusal names last.
+    let least = |devices: &str| {
+        let args = ["plan", file.to_str().unwrap(), "--backend", "cuda"];
+        let more = ["--devices", devices, "--budget", "100KiB"];
+        let out = frugl(&[&args[..], &more].concat());
+        assert!(!out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        let (_, named) = said.rsplit_once("smallest budget that fits is ").unwrap();
+        let named = named.split_once('(').unwrap().1;
+        named
+            .split_once(" bytes)")
+            .unwrap()
+            .0
+            .parse::<u64>()
+            .unwrap()
+    };
+    let [one, two] = ["1", "2"].map(least);
+    assert!(two > one, "{two} on two GPUs, {one} on one");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl plan --devices 2` says why it has no plan.
 #[test]
 fn a_step_that_cannot_be_split_says_why() {
