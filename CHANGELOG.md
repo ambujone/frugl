@@ -150,6 +150,9 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl train`, `frugl score` and `frugl export` say what they do before a long wait.
 - `frugl encode` refuses to write over its input. `frugl export` keeps a `config.json` that is not the one of a model.
 - Fine-tune larger models on a small NVIDIA GPU: with `--backend cuda` and a `--budget` frozen weights wait in the memory of the computer when nothing else fits. Qwen3-8B in q4 with a batch of 1x2048 tokens is planned at 6.74 GiB of GPU memory with `--budget 6.5GiB`. A training step of that size used 6.53 GiB on a T4.
+- Fine-tune larger models on a small NVIDIA GPU: with `--backend cuda` and a `--budget` frozen weights wait in the memory of the computer when nothing else fits. Qwen3-8B in q4 with a batch of 1x2048 tokens is planned at 6.74 GiB of GPU memory with `--budget 6.5GiB`.
+- Weights that wait in the memory of the computer are copied to the NVIDIA GPU while it computes. Of the token embedding only the rows of the batch are copied. `frugl plan` estimates how long the GPU waits.
+- A step that takes more than is free on your NVIDIA GPU now trains without a `--budget` from you: `frugl train --backend cuda` picks one that fits and prints it, so you can repeat the run exactly. The command that goes on after a stop names it too.
 - `frugl export --ollama` writes most weights with 5 and 4 bits in place of f16, so the file takes about a third of the space. It then asks the file your own questions for about two minutes and shows how many it gets right. Ctrl-C skips the questions and keeps the file.
 - Work without a network: `train`, `score`, `chat` and `serve` run from the files that you already have. `HF_HUB_OFFLINE=1` stops every download and `frugl app` sends nothing before you click.
 - Train with rewards on models that have Gated DeltaNet layers such as Qwen 3.5. Before, GRPO stopped before its first step.

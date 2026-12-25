@@ -2105,13 +2105,24 @@ error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not
   with --weights q8 it fits: 14.90 GiB
 ```
 
-With an NVIDIA GPU, frozen weights can also wait in the memory of the
-computer while the step runs. `frugl plan` and `frugl train` do that by
-themselves when the budget needs it. A card with 8 GB has about 7.2 GiB free
-and frugl counts 512 MiB for CUDA itself, so `--budget 6.5GiB` is right for
-it. A rank-16 LoRA at batch 1x512 with q4 weights plans 6.96 GiB in all for
-Qwen3-8B with all weights on the GPU. Qwen3-14B plans 6.99 GiB, with 2.82
-GiB of weights in host memory:
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.22 GiB with q4 weights and
+`--budget 6.5GiB`:
+
+```
+frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 6.5GiB
+```
+
+Frozen weights wait in the memory of the computer when the budget needs it
+and their copies to the GPU run while it computes. A program without a budget
+gets one from `frugl train --backend cuda` if the step takes more than the
+screen and other programs leave free on the card. That budget keeps 512 MiB for
+CUDA itself. The run prints that `--budget`, so you can repeat it exactly. The
+command that goes on after a stop names it too. If it no longer fits, the run
+stops and says so.
+
+Qwen3-14B at batch 1x512 plans 6.98 GiB in all, with 2.93 GiB of weights in
+host memory:
 
 ```
 frugl new qwen3-14b/config.json --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b/lora.frugl
@@ -5711,8 +5722,12 @@ the forward model the same way.
 
 Before it compiles the step, `frugl train --backend cuda` compares the
 plan with the memory that is free on the GPU, after what other programs
-hold. A step that does not fit stops the run and the error names a
-`--budget` that fits in what is free, or the smallest plan if none does.
+hold. A step that fits runs as planned. If it leaves CUDA less than 512 MiB,
+a note names a `--budget` that leaves more. Without a `budget` in the program
+and without `--budget`, a step that does not fit is planned for what is free
+and the run prints the budget it took. With a budget, such a step stops the
+run and the error names a `--budget` that fits in what is free, or the
+smallest plan if none does.
 With `--devices` the GPU with the least free memory counts.
 
 A training step with frozen weights in bf16 or q4, such as a LoRA, runs
