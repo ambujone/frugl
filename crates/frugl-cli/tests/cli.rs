@@ -6317,6 +6317,14 @@ fn serve_answers_chat_completions() {
     let model = dir.join("model");
     let (mut child, port, mut log) = server(&[model.to_str().unwrap(), "--context", "256"]);
     let mut next_line = || log.next().expect("frugl serve ended").unwrap();
+    // On a busy machine the line also says how long the request waited.
+    let said = |line: &str, request: usize, what: &str| {
+        let rest = line.strip_prefix(&format!("request {request}"));
+        rest.and_then(|r| r.split_once(": "))
+            .is_some_and(|(wait, r)| {
+                (wait.is_empty() || wait.ends_with(" s in the queue")) && r.starts_with(what)
+            })
+    };
     // A second server on the same port says how to pick another one.
     let taken = frugl(&[
         "serve",
@@ -6358,10 +6366,7 @@ fn serve_answers_chat_completions() {
     let want = r#""message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":4,"total_tokens":46,"prompt_tokens_details":{"cached_tokens":0}}}"#;
     assert!(out.ends_with(want), "{out}");
     let line = next_line();
-    assert!(
-        line.starts_with("request 1: 42 prompt tokens, 0 in the cache"),
-        "{line}"
-    );
+    assert!(said(&line, 1, "42 prompt tokens, 0 in the cache"), "{line}");
 
     // The next turn reads only its own tokens.
     let turn = format!(
@@ -6392,7 +6397,11 @@ fn serve_answers_chat_completions() {
     assert!(events[events.len() - 2].contains(usage), "{out}");
     let line = next_line();
     assert!(
-        line.starts_with("request 2: 70 prompt tokens, 46 in the cache, read 24 new in a prefill"),
+        said(
+            &line,
+            2,
+            "70 prompt tokens, 46 in the cache, read 24 new in a prefill"
+        ),
         "{line}"
     );
     // The same request again reads only its last token, and the reply is
@@ -6731,7 +6740,14 @@ fn export_writes_a_model_for_ollama() {
         let mut lines = err.lines().map(Result::unwrap);
         assert!(lines.any(|l| l.starts_with("asking the trained model")));
         // It opens as soon as the compiler starts.
-        let compiler = std::fs::File::open(&compiler).unwrap();
+        let (opened, open) = std::sync::mpsc::channel();
+        std::thread::spawn(move || opened.send(std::fs::File::open(&compiler).unwrap()));
+        let compiler = loop {
+            match open.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(pipe) => break pipe,
+                Err(_) => assert!(run.try_wait().unwrap().is_none(), "no compiler started"),
+            }
+        };
         let pid = run.id().to_string();
         let kill = Command::new("kill").args(["-INT", &pid]).status();
         assert!(kill.unwrap().success());
