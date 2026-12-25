@@ -477,7 +477,7 @@ fn write_scores(out: &Path, scored: &[Scored]) -> Result<(), String> {
             scores.join(", ")
         );
     }
-    std::fs::write(out, text).map_err(|e| file_error(out, &e))
+    frugl_train::write_bytes(out, text.as_bytes())
 }
 
 /// Prints the accuracy of `scored`, the questions of `file`.

@@ -884,7 +884,7 @@ impl Answered {
             .collect();
         if let Some(out) = opts.out {
             let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
-            std::fs::write(out, lines).map_err(|e| file_error(out, &e))?;
+            frugl_train::write_bytes(out, lines.as_bytes())?;
         }
         let report = Report {
             rows: &rows,
