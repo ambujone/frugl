@@ -6716,9 +6716,9 @@ fn export_writes_a_model_for_ollama() {
         // The models that write replies are not in the cache yet and their
         // compiler does not come to an end.
         run.env("XDG_CACHE_HOME", dir.join("empty"));
-        let compiler = dir.join("compiler");
+        let compiler = pipe(&dir.join("compiler"));
         let hangs = format!(
-            "case \"$*\" in *-fPIC*) sleep 1000 & echo $! > '{}'; wait;; esac\n\
+            "case \"$*\" in *-fPIC*) (sleep 60; echo late) > '{}';; esac\n\
              exec /usr/bin/cc \"$@\"",
             compiler.display()
         );
@@ -6730,11 +6730,8 @@ fn export_writes_a_model_for_ollama() {
         let err = std::io::BufReader::new(run.stderr.take().unwrap());
         let mut lines = err.lines().map(Result::unwrap);
         assert!(lines.any(|l| l.starts_with("asking the trained model")));
-        let started = || std::fs::read_to_string(&compiler).unwrap_or_default();
-        while !started().ends_with('\n') {
-            assert!(run.try_wait().unwrap().is_none());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // It opens as soon as the compiler starts.
+        let compiler = std::fs::File::open(&compiler).unwrap();
         let pid = run.id().to_string();
         let kill = Command::new("kill").args(["-INT", &pid]).status();
         assert!(kill.unwrap().success());
@@ -6742,20 +6739,8 @@ fn export_writes_a_model_for_ollama() {
         let out = String::from_utf8(run.stdout).unwrap();
         assert!(run.status.success(), "{:?} {out}", run.status);
         assert!(out.ends_with(" -f v.Modelfile\n"), "{out}");
-        // The compiler ends too, soon after. Nobody may have waited for it
-        // yet. One that was left would sleep for much longer.
-        let stat = || {
-            let ps = Command::new("ps")
-                .args(["-o", "stat=", "-p", started().trim()])
-                .output();
-            String::from_utf8(ps.unwrap().stdout).unwrap()
-        };
-        let ended = |stat: String| stat.is_empty() || stat.starts_with('Z');
-        let start = std::time::Instant::now();
-        while !ended(stat()) {
-            assert!(start.elapsed().as_secs() < 5, "{}", stat());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // The compiler ends too. One that was left says so after a minute.
+        assert_eq!(std::io::read_to_string(compiler).unwrap(), "");
         assert!(dir.join("v.gguf").exists());
     }
     // Without questions the file is there and has no score.
@@ -7172,11 +7157,13 @@ fn export_check_ends_all_that_llama_server_started() {
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
     std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
     std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
-    let (script, late) = (path("llama-server"), path("late"));
+    let (script, late) = (path("llama-server"), pipe(&dir.join("late")));
     let text = format!(
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n(sleep 5; echo >'{late}') &\n\
-         echo 'no such model' >&2\nexit 3\n"
+        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nexec 9>'{}'\n\
+         (sleep 60; echo late >&9) &\necho 'no such model' >&2\nexit 3\n",
+        late.display()
     );
+    let late = std::thread::spawn(|| std::fs::read_to_string(late).unwrap());
     std::fs::write(&script, text).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let search = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
@@ -7190,8 +7177,8 @@ fn export_check_ends_all_that_llama_server_started() {
     let e = String::from_utf8(run.stderr).unwrap();
     let want = "error: llama-server stopped with exit status 3. Its last lines:\nno such model\n";
     assert!(e.ends_with(want), "{e}");
-    std::thread::sleep(std::time::Duration::from_secs(6));
-    assert!(!Path::new(&late).exists());
+    // The pipe closes when the last process that has it ends.
+    assert_eq!(late.join().unwrap(), "");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -7894,6 +7881,15 @@ fn fake_program(dir: &Path, name: &str, text: &str) {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Makes a pipe at `path`. Its reader comes to the end when no process has it
+/// open for writing any more, so a test sees that they all ended.
+#[cfg(unix)]
+fn pipe(path: &Path) -> std::path::PathBuf {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+    path.to_path_buf()
 }
 
 /// The PATH with the programs in `dir` before all others.
