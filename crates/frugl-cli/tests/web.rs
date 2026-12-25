@@ -110,10 +110,14 @@ fn temp_dir() -> TempDir {
 }
 
 fn build(program: &Path, dir: &Path) -> Output {
+    build_for("web", program, dir)
+}
+
+fn build_for(target: &str, program: &Path, dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frugl"))
         .arg("build")
         .arg(program)
-        .args(["--target", "web", "-o"])
+        .args(["--target", target, "-o"])
         .arg(dir)
         .output()
         .unwrap()
@@ -121,11 +125,15 @@ fn build(program: &Path, dir: &Path) -> Output {
 
 /// Builds `program` for the web in `dir`, or says which tool is missing.
 fn built(program: &Path, dir: &Path) -> bool {
+    built_for("web", program, dir)
+}
+
+fn built_for(target: &str, program: &Path, dir: &Path) -> bool {
     if Command::new("node").arg("--version").output().is_err() {
         eprintln!("skipped: no node found");
         return false;
     }
-    let out = build(program, dir);
+    let out = build_for(target, program, dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if stderr.contains("--target web needs zig or") {
         eprintln!("skipped: {stderr}");
@@ -540,4 +548,70 @@ fn a_missing_compiler_is_named() {
     for system in ["macOS", "Linux", "Windows"] {
         assert!(stderr.contains(system), "{stderr}");
     }
+}
+
+/// The kernels for the graphics chip give the losses of the processor within
+/// the tolerance of the tests on Metal, for the tiny GPT and for sizes that
+/// fill no vectors, with a mask, with dropout and with other ways to attend.
+#[test]
+fn the_graphics_chip_and_the_processor_agree() {
+    let dir = temp_dir();
+    let programs = [
+        ("masked", small(SOFTMAX, "0.0", MASKED)),
+        ("dropped", small(SOFTMAX, "0.2", MEAN)),
+        ("sums", small(SUMS, "0.0", MEAN)),
+        ("turned", small(SOFTMAX, "0.0", TURNED)),
+    ];
+    let mut paths = vec![PathBuf::from(TINY)];
+    for (name, src) in &programs {
+        paths.push(dir.0.join(format!("{name}.frugl")));
+        std::fs::write(paths.last().unwrap(), src).unwrap();
+    }
+    if !paths.iter().all(|p| built_for("webgpu", p, &dir.0)) {
+        return;
+    }
+    let out = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webgpu.mjs"))
+        .arg(&dir.0)
+        .args(paths.iter().map(|p| p.file_stem().unwrap()))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(77) {
+        eprintln!("skipped: {stderr}");
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// What has no kernel for WebGPU gets an error with its line and what to write.
+#[test]
+fn what_webgpu_lacks_names_the_line_and_what_to_write() {
+    let dir = temp_dir();
+    write_params(&dir.0.join("one.safetensors"), &PARAMS.map(|p| p.0), 0);
+    let frozen = |clauses| tuned("one.safetensors", clauses);
+    for (src, line, error) in [
+        (
+            WIDE.to_string(),
+            10,
+            "`conv2d`: write `--target web` instead",
+        ),
+        (
+            frozen("qk"),
+            11,
+            "values stored in bf16: write `store f32 for frozen;` in the train block",
+        ),
+    ] {
+        let p = dir.0.join("lacks.frugl");
+        std::fs::write(&p, src).unwrap();
+        let out = build_for("webgpu", &p, &dir.0);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let want = format!("line {line}: --target webgpu does not support {error}");
+        assert!(stderr.contains(&want), "{stderr}");
+    }
+    let p = dir.0.join("frozen.frugl");
+    std::fs::write(&p, frozen("qk; store f32 for frozen")).unwrap();
+    built_for("webgpu", &p, &dir.0);
 }

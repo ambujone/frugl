@@ -8,14 +8,20 @@
 //! build with relaxed SIMD, which not every browser has, is a custom section
 //! of the one that runs everywhere, so there is one file to copy. The params
 //! of a model that starts from a file are custom sections too.
+//!
+//! With `--target webgpu` one more section holds the step as WGSL and the
+//! module gets `trainOnGpu`, which runs it on the graphics chip. Both steps
+//! keep the same tensors, so a model can go on with either.
 
 use crate::sha256::Sha256;
 use frugl_codegen_c::expr::literal;
 use frugl_codegen_c::{Options, c_ident, emit, new_temp_dir};
-use frugl_front::Module;
+use frugl_front::{Module, Step};
 use frugl_interp::{persistents, quantize, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Init, Op, Origin, ParamSource, dropout, text};
 use frugl_plan::{Fit, store_params};
+use frugl_sched::{BufferId, Target};
+use frugl_train::json::quote;
 use frugl_train::{RunOptions, Trainer, Weights};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +31,8 @@ const LIBC: &str = include_str!("web/libc.h");
 const RELAXED: &str = include_str!("web/relaxed.h");
 const MODEL_C: &str = include_str!("web/model.c");
 const MODEL_JS: &str = include_str!("web/model.js");
+const GPU_JS: &str = include_str!("web/gpu.js");
+const OPEN_GPU_JS: &str = include_str!("web/open_gpu.js");
 
 /// The name of the custom section that holds the build with relaxed SIMD.
 const FAST: &str = "fast";
@@ -37,17 +45,20 @@ pub fn asked(args: &[String]) -> bool {
     args.iter().any(|a| a == "--target")
 }
 
-/// `frugl build` of the program `m` at `path` with `--target web`.
-pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
-    let mut out = None;
+/// `frugl build` of the program `m` at `path`, with the text `src`, for a page.
+pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let (mut out, mut gpu) = (None, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a directory")?)),
             "--target" => match rest.next().map(String::as_str) {
-                Some("web") => {}
-                Some(t) => return Err(format!("unknown target `{t}`, there is `web`")),
-                None => return Err("--target needs a value, there is `web`".into()),
+                Some("web") => gpu = false,
+                Some("webgpu") => gpu = true,
+                Some(t) => {
+                    return Err(format!("unknown target `{t}`, there is `web` and `webgpu`"));
+                }
+                None => return Err("--target needs a value, there is `web` and `webgpu`".into()),
             },
             _ => return Err(format!("`{a}` does not go with --target web")),
         }
@@ -55,7 +66,8 @@ pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let out = out.ok_or("build needs -o DIR")?;
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str());
     let name = c_ident(stem.unwrap_or("model"));
-    let web = sources(m, crate::program::program_dir(path)).map_err(|e| format!("{path}: {e}"))?;
+    let dir = crate::program::program_dir(path);
+    let web = sources(m, dir, gpu.then_some(src)).map_err(|e| format!("{path}: {e}"))?;
     let mut wasm = compile(&web.files)?;
     for (name, bytes) in &web.sections {
         section(&mut wasm, name, bytes);
@@ -64,7 +76,15 @@ pub fn command(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         true => " A shorter one is fine too.",
         false => "",
     };
-    let js = MODEL_JS.replace("NAME", &name).replace("SHORT_ROWS", short);
+    let (train, open, state) = match gpu {
+        true => (GPU_JS, OPEN_GPU_JS, "\n  let gpu = null, busy = false;"),
+        false => ("", "", ""),
+    };
+    let js = (MODEL_JS.replace("GPU_TRAIN\n", &format!("{train}\n")))
+        .replace("GPU_OPEN\n", &format!("{open}\n"))
+        .replace("GPU_STATE", state)
+        .replace("NAME", &name)
+        .replace("SHORT_ROWS", short);
     std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
     for (file, bytes) in [
         (format!("{name}.wasm"), &wasm[..]),
@@ -138,8 +158,9 @@ fn start(t: &mut Trainer, m: &Module, dir: &Path) -> Result<Vec<(String, Vec<u8>
     Ok(sections)
 }
 
-/// Prepares `m`, whose files are relative to `dir`.
-fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
+/// Prepares `m`, whose files are relative to `dir`, with a step for WebGPU if
+/// it gets the text of the program in `gpu`.
+fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
     let train = m.train.as_ref().ok_or("no train block")?;
     let refused = if train.accumulate > 1 {
         "`accumulate`"
@@ -154,7 +175,7 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
         return Err(format!("--target web does not support {refused}"));
     }
     let mut t = Trainer::for_plan(m, Weights::of(m))?;
-    let sections = start(&mut t, m, dir)?;
+    let mut sections = start(&mut t, m, dir)?;
     let [batch, context] = t.shape;
     t.set_kv(m, context, DType::F32)?;
     // The model that reads one row, or the whole forward graph where that
@@ -174,9 +195,13 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
         let same = t.step.params.iter().find(|q| q.name == *name);
         same.map_or(DType::F32, |q| q.ty.dtype)
     });
-    let (allow, notes) = frugl_plan::Allow::of(&train.allow);
+    let (mut allow, notes) = frugl_plan::Allow::of(&train.allow);
     for n in notes {
         println!("{n}");
+    }
+    if gpu.is_some() {
+        // Its values are words of 32 bits, and both steps keep the same ones.
+        allow = Default::default();
     }
     let step = crate::plan::noting_slow_plan(train.budget, || {
         frugl_plan::fit(&t.step, train.budget, allow)
@@ -263,6 +288,21 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
     ] {
         writeln!(h, "#define {name} {value}").unwrap();
     }
+    if let Some(src) = gpu {
+        let conv = (t.step.nodes.iter()).find(|n| matches!(n.op, Op::Conv2d { .. }));
+        if let Some(n) = conv {
+            let instead = "`--target web` instead";
+            return Err(not_on_gpu(src, &n.origin, "`conv2d`", instead));
+        }
+        let fit = frugl_plan::fit_for(&t.step, train.budget, allow, Target::Gpu)
+            .map_err(|e| e.to_string())?;
+        let all = |f: &Fit| -> Vec<(DType, usize)> {
+            let of = |&b| (f.program.buffer(b).dtype, f.program.buffer(b).elems);
+            f.program.persistent.iter().map(of).collect()
+        };
+        assert_eq!(all(&step), all(&fit), "both steps keep the same tensors");
+        sections.push(("gpu".into(), gpu_step(&fit, src, opt)?.into_bytes()));
+    }
     let mut files = vec![
         ("web.h".to_string(), h),
         ("libc.h".into(), LIBC.into()),
@@ -287,6 +327,66 @@ fn sources(m: &Module, dir: &Path) -> Result<Web, String> {
         sections,
         masked,
     })
+}
+
+/// The error for `what` at `origin` in the program `src`.
+fn not_on_gpu(src: &str, origin: &Origin, what: &str, instead: &str) -> String {
+    let at = origin.span.filter(|s| s.file == 0);
+    let line = at.map(|s| frugl_front::line_col(src, s.lo as usize).0);
+    let line = line.map_or(String::new(), |l| format!("line {l}: "));
+    format!("{line}--target webgpu does not support {what}: write {instead}")
+}
+
+/// The step `f` for `web/open_gpu.js`, as JSON. `src` is the program.
+fn gpu_step(f: &Fit, src: &str, opt: &Step) -> Result<String, String> {
+    let gpu = frugl_codegen_wgsl::emit(&f.program, &f.plan.layout).map_err(|e| {
+        let instead = match e.dtype {
+            Some(DType::BF16 | DType::F16 | DType::Q8 | DType::Q4) => {
+                "`store f32 for frozen;` in the train block"
+            }
+            _ => "`--target web` instead",
+        };
+        not_on_gpu(src, &e.origin, &e.what, instead)
+    })?;
+    let list = |all: Vec<String>| format!("[{}]", all.join(","));
+    let at = |b: &BufferId| gpu.addr[b.index()];
+    let inputs = (f.graph.inputs.iter().zip(&f.program.inputs))
+        .map(|(i, b)| format!("[{},{}]", at(b), quote(&i.name)));
+    let scalars = f
+        .graph
+        .scalars
+        .iter()
+        .zip(&f.program.scalars)
+        .map(|(s, b)| {
+            let value = match opt.values.iter().find(|(n, _)| *n == s.name) {
+                Some((_, v)) => v.to_string(),
+                None if s.name == dropout::SEED => "\"seed\"".into(),
+                None => "\"step\"".into(),
+            };
+            format!("[{},{value}]", at(b))
+        });
+    let loss = f.program.outputs.iter().find(|(name, _)| name == "loss");
+    let slots = gpu.kernels.iter().map(|k| k.at.len().div_ceil(4)).max();
+    let slots = slots.unwrap_or(1).max(1);
+    let kernels = gpu.kernels.iter().map(|k| {
+        let numbers = [k.pipeline as u64, k.workgroups as u64];
+        list(numbers.iter().chain(&k.at).map(u64::to_string).collect())
+    });
+    let kept = &f.program.persistent;
+    let end = |b| (at(b) + f.program.buffer(*b).bytes()).next_multiple_of(4);
+    Ok(format!(
+        "{{\"bytes\":{},\"keeps\":{},\"kept\":{},\"inputs\":{},\"scalars\":{},\"loss\":{},\"slots\":{slots},\
+         \"prelude\":{},\"pipelines\":{},\"kernels\":{}}}",
+        gpu.bytes.next_multiple_of(4),
+        kept.iter().map(end).max().unwrap_or(0),
+        list(kept.iter().map(|b| at(b).to_string()).collect()),
+        list(inputs.collect()),
+        list(scalars.collect()),
+        at(&loss.expect("a step has a loss").1),
+        quote(&frugl_codegen_wgsl::prelude(slots)),
+        list(gpu.pipelines.iter().map(|s| quote(s)).collect()),
+        list(kernels.collect()),
+    ))
 }
 
 /// Tells programs apart in saved models: 16 hex digits of the hash of the

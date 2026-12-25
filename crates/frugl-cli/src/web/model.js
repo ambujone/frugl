@@ -36,6 +36,12 @@ function customSections(bytes) {
   return found;
 }
 
+function checkLoss(loss) {
+  if (!Number.isFinite(loss))
+    throw new Error("the loss is not a finite number: load a saved model and use a smaller lr in the program");
+  return loss;
+}
+GPU_OPEN
 /** Loads the model. The seed, a whole number, draws the params that come from
  * no file and the dropout. */
 export async function create(seed = 0) {
@@ -78,6 +84,28 @@ export async function create(seed = 0) {
         throw new RangeError(`${t} is not a token: tokens are whole numbers from 0 to ${vocab - 1}`);
   };
 
+  const checkRows = (rows, steps) => {
+    if (!rows.length) throw new RangeError("train needs at least one row");
+    if (!Number.isInteger(steps) || steps < 1) throw new RangeError("steps is a whole number from 1");
+    for (const row of rows) {
+      if (row.length > context + 1 || row.length < (masked ? 2 : context + 1))
+        throw new RangeError(`a row has ${row.length} tokens, it needs ${masked ? "2 to " : ""}${context + 1}`);
+      check(row);
+    }
+  };
+  // Writes the rows of the next step where it reads them.
+  const fill = (rows) => {
+    const first = c.steps() * batch;
+    idx.fill(0), tgt.fill(0), mask.fill(0);
+    for (let b = 0; b < batch; b++) {
+      const row = rows[(first + b) % rows.length];
+      for (let t = 0; t + 1 < row.length; t++) {
+        const at = b * context + t;
+        idx[at] = row[t], tgt[at] = row[t + 1], mask[at] = 1;
+      }
+    }
+  };GPU_STATE
+
   return {
     /** How many different tokens there are. */
     vocab,
@@ -88,31 +116,15 @@ export async function create(seed = 0) {
      * one. Each step reads the next rows, as many as the batch of the program
      * has. After the last row comes the first again. */
     train(rows, steps = 1) {
-      if (!rows.length) throw new RangeError("train needs at least one row");
-      if (!Number.isInteger(steps) || steps < 1) throw new RangeError("steps is a whole number from 1");
-      for (const row of rows) {
-        if (row.length > context + 1 || row.length < (masked ? 2 : context + 1))
-          throw new RangeError(`a row has ${row.length} tokens, it needs ${masked ? "2 to " : ""}${context + 1}`);
-        check(row);
-      }
+      checkRows(rows, steps);
       let loss;
       for (let s = 0; s < steps; s++) {
-        const first = c.steps() * batch;
-        idx.fill(0), tgt.fill(0), mask.fill(0);
-        for (let b = 0; b < batch; b++) {
-          const row = rows[(first + b) % rows.length];
-          for (let t = 0; t + 1 < row.length; t++) {
-            const at = b * context + t;
-            idx[at] = row[t], tgt[at] = row[t + 1], mask[at] = 1;
-          }
-        }
-        loss = c.step();
-        if (!Number.isFinite(loss))
-          throw new Error("the loss is not a finite number: load a saved model and use a smaller lr in the program");
+        fill(rows);
+        loss = checkLoss(c.step());
       }
       return loss;
     },
-
+GPU_TRAIN
     /** The scores of the tokens that can come after `tokens`, as a
      * Float32Array. The highest is the most likely. It reads the last
      * `context` tokens. */
