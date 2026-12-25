@@ -307,6 +307,36 @@ fn the_sign_of_a_tiny_gradient_raises_no_alarm() {
     }
 }
 
+/// A loss that divides by the targets of its batch and a constant. The step
+/// adds that constant once to the targets of all batches, so equal batches
+/// together have another loss than one of them.
+#[test]
+fn a_divisor_with_a_constant_raises_no_alarm() {
+    let words = include_str!("../../../examples/web/words.frugl");
+    let divisor = "/ sum(batch.mask);";
+    let optimizer = "  optimizer AdamW(lr = 5e-3, b2 = 0.99);";
+    assert!(words.contains(divisor) && words.contains(optimizer));
+    for by in [
+        "sum(batch.mask) + 1.0",
+        "sum(batch.mask) + 1e-3",
+        "sum(batch.mask) + 1e-8",
+    ]
+    .into_iter()
+    .chain(["max(sum(batch.mask), 1.0)", "sum(batch.mask)"])
+    {
+        for accumulate in [
+            "",
+            "\n  accumulate 3;",
+            "\n  accumulate 3;\n  clip_grad_norm 0.1;",
+        ] {
+            let src = (words.replace(divisor, &format!("/ ({by});")))
+                .replace(optimizer, &format!("{optimizer}{accumulate}"));
+            let done = check_alone(&src).unwrap_or_else(|e| panic!("{by} {accumulate}: {e}"));
+            assert!(done.gradients > 0, "{by}: {done:?}");
+        }
+    }
+}
+
 /// Sizes that no `const` line names stay in the small copy. The check of such
 /// a program would take long and much memory, so there is none.
 #[test]
