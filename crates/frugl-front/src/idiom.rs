@@ -44,11 +44,20 @@ pub(crate) fn call(name: &str, args: &Args) -> Option<String> {
 /// `template` with `args` in the place of its names, or nothing if it names
 /// more of them than there are or leaves one out.
 pub(crate) fn fill(template: &str, args: &Args) -> Option<String> {
+    let words = template.split(|c: char| !c.is_alphanumeric());
+    let twice = words.filter(|w| *w == "x").count() > 1;
     // The pattern knows no names and drops what it leaves out, such as an
     // axis or the `beta` of `softplus`, so the call would mean something else.
     let template = parse_expr(template)?;
     let (_, fewer) = args.split_last()?;
     if args.iter().any(|a| a.0.is_some()) || filled(&template, fewer).is_some() {
+        return None;
+    }
+    // A string is an equation of `einsum` or a number such as "inf". A call
+    // that the pattern names twice runs twice, and `dropout` draws anew.
+    if (args.iter())
+        .any(|a| matches!(a.1.kind, ExprKind::Str(_)) || (twice && expr(a.1).contains('(')))
+    {
         return None;
     }
     short(expr(&filled(&template, args)?))
