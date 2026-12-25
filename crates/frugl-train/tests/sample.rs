@@ -1770,7 +1770,7 @@ fn caches_move_between_one_row_and_several() {
         let v = t.classes() as u32;
         let size = t.shape[1];
         // Rows of different lengths, the last one full in the end.
-        let texts: Vec<Vec<u32>> = [size - 3, size / 2, size]
+        let texts: Vec<Vec<u32>> = [size - 1, size - 2, size]
             .iter()
             .enumerate()
             .map(|(r, &n)| {
@@ -1800,6 +1800,7 @@ fn caches_move_between_one_row_and_several() {
             }
             // The rows share steps until the shortest text ends.
             let steps = texts.iter().map(Vec::len).min().unwrap() - start - 2;
+            assert!(steps > 0);
             for i in 0..steps {
                 let feeds: Vec<(u32, usize)> = (texts.iter().enumerate())
                     .map(|(r, text)| (text[start + r + i], start + r + i))
