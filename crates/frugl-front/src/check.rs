@@ -818,11 +818,16 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
                             }
                             None => {
                                 reported.insert(v.to_string());
+                                let consts = cx.consts.keys().copied();
+                                let shapes = f.generics.iter().map(|g| g.name.name.as_str());
                                 errs.push(Diagnostic::new(
                                     sp,
-                                    format!(
-                                        "unknown name `{v}`, declare shape variables in brackets: `{declare}`"
-                                    ),
+                                    match &did_you_mean(v, consts.chain(shapes))[..] {
+                                        "" => format!(
+                                            "unknown name `{v}`, declare shape variables in brackets: `{declare}`"
+                                        ),
+                                        near => format!("unknown name `{v}`{near}"),
+                                    },
                                 ));
                             }
                         }
