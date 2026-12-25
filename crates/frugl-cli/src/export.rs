@@ -445,7 +445,10 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         if to.is_symlink() {
             let new = dst.join(format!("{f}.tmp-{}", std::process::id()));
             frugl_train::write_bytes(&new, &bytes)?;
-            frugl_train::replace(&new, &to).map_err(|e| file_error(&to, &e))?;
+            frugl_train::replace(&new, &to).map_err(|e| {
+                let _ = std::fs::remove_file(&new);
+                file_error(&to, &e)
+            })?;
         } else {
             frugl_train::write_bytes(&to, &bytes)?;
         }

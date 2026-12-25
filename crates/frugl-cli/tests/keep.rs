@@ -1109,9 +1109,16 @@ fn a_mounted_program_is_written_in_place() {
     faults(&dir, &["mounted"]);
     let program = std::fs::read_to_string(dir.join("tiny.frugl")).unwrap();
     let wide = program.replace("    ", "      ");
-    std::fs::write(dir.join("tiny.frugl"), wide).unwrap();
+    std::fs::write(dir.join("tiny.frugl"), &wide).unwrap();
     let out = faulty(&dir, &["fmt", "tiny.frugl"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     good(&dir, &["fmt", "--check", "tiny.frugl"]);
+    // Another name of the file would get the new bytes too.
+    std::fs::write(dir.join("tiny.frugl"), &wide).unwrap();
+    std::fs::hard_link(dir.join("tiny.frugl"), dir.join("other.frugl")).unwrap();
+    let out = faulty(&dir, &["fmt", "tiny.frugl"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let other = std::fs::read_to_string(dir.join("other.frugl")).unwrap();
+    assert_eq!(other, wide);
     std::fs::remove_dir_all(&dir).unwrap();
 }
