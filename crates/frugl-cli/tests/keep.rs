@@ -921,3 +921,27 @@ int rename(const char *from, const char *to) {
     assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(left));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `frugl new` over a program leaves the old one if it cannot write the new.
+#[test]
+fn a_program_stays_until_the_new_one_is_whole() {
+    let dir = folder("program");
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    let mut c = command(&dir, &["new", "config.json", "-o", "tiny.frugl"]);
+    // No file can have a byte.
+    let limit = "trap '' 25; ulimit -f 0; exec \"$0\" \"$@\"";
+    let args: Vec<_> = c.get_args().map(|a| a.to_owned()).collect();
+    let mut sh = Command::new("sh");
+    sh.args(["-c", limit]).arg(c.get_program()).args(args);
+    let out = sh.current_dir(&dir).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let old = include_str!("../../../examples/tiny/tiny.frugl");
+    let read = || std::fs::read_to_string(dir.join("tiny.frugl")).unwrap();
+    assert!(read() == old);
+    assert!(c.output().unwrap().status.success() && read() != old);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
