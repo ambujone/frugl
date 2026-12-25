@@ -44,7 +44,9 @@ use crate::{
     RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
-use frugl_codegen_c::{CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit_library};
+use frugl_codegen_c::{
+    CC, GEMM_EXTERN_FLAG, GEMM_FILE, GemmLib, Options, emit_library, emit_on_threads,
+};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
@@ -666,6 +668,8 @@ const FWD: &str = "frugl_train_fwd";
 /// The step and the forward model of the second card of a [`Split`].
 const STEP_ON_SECOND: &str = "frugl_train_step2";
 const FWD_ON_SECOND: &str = "frugl_train_fwd2";
+/// The step of a small copy of the program (see [`crate::check_step`]).
+const CHECK: &str = "frugl_train_check";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
@@ -3157,6 +3161,7 @@ fn sources<'a>(
     } else {
         opts.gpu_gemm
     };
+    let check = models.iter().all(|m| m.0 == CHECK);
     let models = models.iter().map(|&(name, p, layout)| {
         let opts = Options {
             name: name.to_string(),
@@ -3169,7 +3174,11 @@ fn sources<'a>(
     if device == Device::Cpu {
         let models: Vec<_> = models.collect();
         let watched = |name: &str| opts.profile && (name == STEP || CUTS.contains(&name));
-        files = emit_library(&models, watched).map_err(|e| e.0)?.files;
+        let source = match &models[..] {
+            [(p, layout, opts)] if check => emit_on_threads(p, layout, opts),
+            models => emit_library(models, watched),
+        };
+        files = source.map_err(|e| e.0)?.files;
     } else {
         for (p, layout, opts) in models {
             let src = match device {
@@ -3219,7 +3228,12 @@ fn sources<'a>(
             }
         }
     } else {
-        let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
+        // The check of a step runs once, so compiling it takes longest.
+        let level = match check {
+            true => "-O0",
+            false => "-O2",
+        };
+        let mut compile = vec!["-std=c99", level, "-fPIC", "-ffp-contract=off"];
         // arm64 always has NEON, so only x86-64 needs flags for its vectors.
         if cfg!(target_arch = "x86_64") {
             compile.extend(vector_flags(cfg!(windows)));
@@ -4783,6 +4797,51 @@ impl Engine for Native<'_> {
     fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String> {
         self.c.sample_rows(self.t, s, &self.arena, each)
     }
+}
+
+/// Compiles `p` alone as C with the portable GEMM and runs it once on
+/// each of `feeds`, the values of its inputs and of its scalars, from the
+/// persistent values `start`. Gives the f32 outputs and then the persistent
+/// values after each run.
+pub(crate) fn run_alone(
+    opts: &COptions,
+    p: &KernelProgram,
+    layout: &Layout,
+    start: &[Vec<f32>],
+    feeds: &[(Vec<Values>, Vec<f32>)],
+) -> Result<Vec<Vec<Vec<f32>>>, String> {
+    let opts = COptions {
+        portable_gemm: true,
+        ..opts.clone()
+    };
+    let models = [(CHECK, p, layout)].into_iter();
+    let (lib, ..) = load(&opts, Device::Cpu, false, 0, &[], models, || {})?;
+    let bytes = frugl_codegen_c::arena_bytes(p, layout) as usize;
+    let arena = Rc::new(Arena::new(bytes)?);
+    let names: Vec<&str> = (p.inputs.iter())
+        .map(|&b| p.buffer(b).name.as_str())
+        .collect();
+    let mut model = Model::new(&lib, Device::Cpu, CHECK, p, &arena, &names)?;
+    for (i, v) in start.iter().enumerate() {
+        model.write(p, i, v)?;
+    }
+    let mut out = Vec::new();
+    for (inputs, scalars) in feeds {
+        model.scalars.clone_from(scalars);
+        let inputs: Vec<Input> = inputs.iter().map(Input::from).collect();
+        model.run(&inputs)?;
+        let mut all = Vec::new();
+        for i in (0..model.outputs.len()).filter(|&i| model.outputs[i].1 == DType::F32) {
+            all.push(model.output_data(i).to_vec());
+        }
+        for (i, &b) in p.persistent.iter().enumerate() {
+            let mut v = values(model.persistent(i), p.buffer(b).dtype);
+            v.truncate(p.buffer(b).elems);
+            all.push(v);
+        }
+        out.push(all);
+    }
+    Ok(out)
 }
 
 /// The result of [`Trainer::train_c`]: the losses and times of the run,
