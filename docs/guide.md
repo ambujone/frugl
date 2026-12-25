@@ -239,8 +239,7 @@ frugl new tickets.csv --job labels -o tickets
 ```
 
 It checks the rows, writes the program with sizes that fit them and prints the
-commands that train the model, score it and ask it. [Build an AI that you own](own-your-ai.md)
-goes through all of it with 60 customer reviews.
+commands that train the model, score it and ask it.
 
 | `--job` | What the model learns | The file |
 |---|---|---|
