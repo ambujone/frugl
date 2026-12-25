@@ -65,7 +65,8 @@ ollama run reviews "The battery died after two days."
 ## Now with your own file
 
 Save your spreadsheet as CSV with the names of the columns in the first line. Run the command
-for your job and then the lines that it prints, which have the names of your files:
+for your job and then the lines that it prints, which have the names of your files. If it
+asks which column is which, paste the command that it shows.
 
 | Your AI has to | Columns | Command |
 |---|---|---|
@@ -81,9 +82,8 @@ label if you have several and a few hundred for fields and answers.
 
 **Too low?** Do the first of these that fits, then make a new folder, train and score again:
 
-1. `counting words` is as good: you need no AI for this. Rules for words, as in the filters
-   of your mail program, can do the job.
-2. It mixes up two labels: join them or correct the rows where people disagreed.
+1. `counting words` is as good: you need no AI. Rules, as in a mail filter, can do the job.
+2. Your file has the same case filled in two ways: make those rows alike or join the labels.
 3. You have few examples: add rows like the ones that it got wrong.
 4. Take a bigger model: `--model HuggingFaceTB/SmolLM2-360M-Instruct` after `frugl new`.
 
