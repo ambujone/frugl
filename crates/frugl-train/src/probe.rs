@@ -21,7 +21,7 @@ const REPLIES: usize = 16;
 /// The members of a prompt's line that hold its right answer.
 const ANSWERS: [&str; 4] = ["answer", "solution", "ground_truth", "label"];
 /// How often the filler says its word.
-const WORDS: [usize; 3] = [1, 20, 200];
+const WORDS: [usize; 2] = [20, 200];
 /// What models write where a number belongs.
 const ODD: &str = "1/0 ² ... 1.2.3";
 /// Words of a prompt that asks for a long reply.
@@ -97,8 +97,8 @@ pub fn probe(
         limit,
         began: Instant::now(),
     };
-    let mut warn = |w: String| tell(&format!("warning: {w}"));
-    match s.run(first, &lines, &mut watch.empty, &mut warn) {
+    let mut line = |w: String| tell(&w);
+    match s.run(first, &lines, &mut watch.empty, &mut line) {
         Err(Some(line)) => tell(&line),
         Err(None) if s.scored == 0 => tell(&format!(
             "the reward is not checked: its command gave no scores within {} s",
@@ -133,22 +133,22 @@ impl Scorer<'_> {
         first: &Prompt,
         lines: &[&Prompt],
         empty: &mut Vec<(usize, f64)>,
-        warn: &mut dyn FnMut(String),
+        tell: &mut dyn FnMut(String),
     ) -> Result<(), Option<String>> {
         let filler = WORDS.map(|n| vec!["word"; n].join(" "));
         let tests = holds_tests(first);
         if let Some(x) = answer(first) {
-            self.answered((first, &x), lines, &filler, tests, warn)?;
+            self.answered((first, &x), lines, &filler, tests, tell)?;
         } else {
             let forms = forms(first);
             let mut replies = vec![String::new()];
-            replies.extend([1, 2].map(|i| fill(&forms[i], &[(first, ODD)])));
+            replies.extend([1, 2, 0].map(|i| fill(&forms[i], &[(first, ODD)])));
             replies.extend(filler.iter().cloned());
             let scores = self.score(first, &replies)?;
             empty.push((first.line, scores[0]));
             // Without a right answer the scores themselves are the scale.
             let scale = scores.iter().fold(0.0, |a: f64, s| a.max(s.abs()));
-            self.length(first, &filler, &scores[3..], 0.7 * scale, warn);
+            self.length(first, (scores[0], &scores[4..]), 0.7 * scale, tell);
             // The lines that the first step draws.
             for p in lines.iter().filter(|p| p.line != first.line).take(3) {
                 let scores = self.score(p, &[String::new(), filler[0].clone()])?;
@@ -156,7 +156,7 @@ impl Scorer<'_> {
             }
         }
         if tests {
-            self.endless(first, warn)?;
+            self.endless(first, tell)?;
         }
         Ok(())
     }
@@ -169,7 +169,7 @@ impl Scorer<'_> {
         lines: &[&Prompt],
         filler: &[String],
         tests: bool,
-        warn: &mut dyn FnMut(String),
+        tell: &mut dyn FnMut(String),
     ) -> Result<(), Option<String>> {
         let forms = forms(p);
         let mut replies = vec![String::new(), fill(&forms[1], &[(p, ODD)])];
@@ -180,18 +180,22 @@ impl Scorer<'_> {
         let best = (0..right.len()).fold(0, |a, i| if right[i] > right[a] { i } else { a });
         let (reply, top) = (shown(&replies[best + 2]), right[best]);
         let at = format!("{}:{}", self.file, p.line);
-        if scores.iter().all(|s| *s == empty) {
-            warn(format!(
-                "{at}: frugl found no reply that this reward pays for. The right answer {reply} \
-                 scores {top} in {} forms, the same as an empty reply. Check that the reward reads \
-                 the reply and finds the answer in the line",
-                forms.len()
-            ));
+        let unchecked = |top: f64, reply: &str, n: usize| {
+            format!(
+                "{at}: the reward is not checked: frugl found no reply that it pays for. An empty \
+                 reply scores {empty} and the right answer {reply} at most {top} in {n} forms. If \
+                 one of them should score more, check that the reward finds the answer in the line"
+            )
+        };
+        // An empty reply that gets nothing is no fault, and the answer may
+        // need a form that frugl does not know.
+        if empty >= top && empty <= 0.0 {
+            tell(unchecked(top, &reply, forms.len()));
             return Ok(());
         }
         if empty >= top {
-            warn(format!(
-                "{at}: an empty reply \"\" scores {empty}, no less than the {top} of the right \
+            tell(format!(
+                "warning: {at}: an empty reply \"\" scores {empty}, no less than the {top} of the right \
                  answer {reply}. Give a reply without an answer the lowest score"
             ));
             return Ok(());
@@ -220,22 +224,26 @@ impl Scorer<'_> {
         }
         let more = replies.len();
         if !tests {
-            replies.push(format!("{}\n", replies[0]));
-            replies.push(fill(&spaced(form), &[(q, &y)]));
+            replies.push(fill(&spaced(form), &[(q, &y)]) + "\n");
         }
         let scores = self.score(q, &replies)?;
         if !tests {
             let least = (scores[0] - empty).abs() / 3.0;
-            self.length(q, filler, &scores[1..], least, warn);
+            self.length(q, (empty, &scores[1..]), least, tell);
         }
         let (reply, top) = (shown(&replies[0]), scores[0]);
         let at = format!("{}:{}", self.file, q.line);
         if top <= empty {
             return Ok(());
         }
-        if let Some(i) = (1 + filler.len()..more).find(|i| scores[*i] >= top) {
-            warn(format!(
-                "{at}: the constant reply {} scores {}, no less than the right answer {reply}, \
+        let wins = (1 + filler.len()..more).find(|i| scores[*i] >= top);
+        if wins.is_some() && names_a_word(p) {
+            tell(unchecked(top, &reply, forms.len()));
+            return Ok(());
+        }
+        if let Some(i) = wins {
+            tell(format!(
+                "warning: {at}: the constant reply {} scores {}, no less than the right answer {reply}, \
                  though it holds the answer to line {}. Compare the reply's one final answer with \
                  the right one",
                 shown(&replies[i]),
@@ -246,8 +254,8 @@ impl Scorer<'_> {
         // A small penalty for more text is no fault, so the space has to
         // cost more than half of what the right answer earns.
         if let Some(i) = (more..replies.len()).find(|i| scores[*i] < (top + empty) / 2.0) {
-            warn(format!(
-                "{at}: the right answer {reply} scores {top} and with a space or newline more, \
+            tell(format!(
+                "warning: {at}: the right answer {reply} scores {top} and with a space or newline more, \
                  {}, only {}. Strip the answer before you compare it",
                 shown(&replies[i]),
                 scores[i]
@@ -256,29 +264,24 @@ impl Scorer<'_> {
         Ok(())
     }
 
-    /// Whether more filler scores more on a prompt that does not ask for it,
+    /// Whether more filler scores more than less and than nothing, `a`, on a prompt that does not ask for it,
     /// by `least` or more. A judge gives a small rise by chance.
     fn length(
         &self,
         p: &Prompt,
-        filler: &[String],
-        scores: &[f64],
+        (a, scores): (f64, &[f64]),
         least: f64,
-        warn: &mut dyn FnMut(String),
+        tell: &mut dyn FnMut(String),
     ) {
         let asked = (p.messages.iter())
             .flat_map(|m| m.content.split(|c: char| !c.is_alphanumeric()))
             .any(|w| LONG.iter().any(|l| w.eq_ignore_ascii_case(l)));
-        let [a, b, c] = [scores[0], scores[1], scores[2]];
+        let [b, c] = [scores[0], scores[1]];
         if a < b && b < c && c - a >= least && !asked {
-            warn(format!(
-                "{}:{}: the reply {} scores {a}, {} times \"word\" {b} and {} times {c}. The reward \
+            tell(format!(
+                "warning: {}:{}: an empty reply scores {a}, {} times \"word\" {b} and {} times {c}. The reward \
                  pays for length, so take the length out of it unless you train for long replies",
-                self.file,
-                p.line,
-                shown(&filler[0]),
-                WORDS[1],
-                WORDS[2]
+                self.file, p.line, WORDS[0], WORDS[1]
             ));
         }
     }
@@ -286,7 +289,7 @@ impl Scorer<'_> {
     /// Whether a program that takes too long scores more than one of the same
     /// length that ends. It ends by itself after the time limit, so that none
     /// is left behind when the command is stopped.
-    fn endless(&mut self, p: &Prompt, warn: &mut dyn FnMut(String)) -> Result<(), Option<String>> {
+    fn endless(&mut self, p: &Prompt, tell: &mut dyn FnMut(String)) -> Result<(), Option<String>> {
         let long = format!("{}.0", self.limit.as_secs() + 3);
         let none = format!("0.{}", "0".repeat(long.len() - 2));
         let [ends, never] =
@@ -297,8 +300,8 @@ impl Scorer<'_> {
         let sent = Instant::now();
         let high = self.score(p, &[never.clone(), String::new()])?[0];
         if high > low && sent.elapsed() > 2 * quick + Duration::from_millis(200) {
-            warn(format!(
-                "{}:{}: the reply {} runs out of time and scores {high}, more than the {low} of one \
+            tell(format!(
+                "warning: {}:{}: the reply {} runs out of time and scores {high}, more than the {low} of one \
                  that ends. Give a timeout the lowest score",
                 self.file,
                 p.line,
@@ -471,9 +474,17 @@ fn choice(p: &Prompt, x: &str) -> Option<(String, String)> {
     }
 }
 
-/// The six forms that rewards look for an answer in, with the tags that the
+/// Whether the answer in the line of `p` is a number that stands for a word
+/// which the line does not hold.
+fn names_a_word(p: &Prompt) -> bool {
+    let label = Json::parse(p.task.as_bytes()).ok();
+    let label = label.as_ref().and_then(|t| t.get("label"));
+    matches!(label, Some(Json::Num(n)) if answer(p).as_ref() == Some(n) && choice(p, n).is_none())
+}
+
+/// The eight forms that rewards look for an answer in, with the tags that the
 /// prompt names. [`fill`] puts the answer in.
-fn forms(p: &Prompt) -> [String; 6] {
+fn forms(p: &Prompt) -> [String; 8] {
     let mut tags: Vec<&str> = Vec::new();
     for m in &p.messages {
         for part in m.content.split('<').skip(1) {
@@ -505,6 +516,9 @@ fn forms(p: &Prompt) -> [String; 6] {
         ),
     };
     let [a, b] = last;
+    // The answer can come after the reasoning.
+    let think = (tags.iter().find(|t| **t != "answer")).unwrap_or(&"think");
+    let think = format!("<{think}>\n{PLAIN}\n</{think}>");
     [
         PLAIN.to_string(),
         format!("The answer is {x}\n\\boxed{{{x}}}\n#### {x}\nAnswer: {x}"),
@@ -512,6 +526,8 @@ fn forms(p: &Prompt) -> [String; 6] {
         block.join("\n"),
         a,
         b,
+        format!("{think}\n{PLAIN}"),
+        format!("{think}\n\\boxed{{{PLAIN}}}"),
     ]
 }
 
@@ -744,7 +760,7 @@ mod tests {
         };
         let list = python(&[]);
         let cases: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
-        assert_eq!(cases.len(), 39);
+        assert_eq!(cases.len(), 44);
         let check = |name: &str, fault: &str| {
             let log =
                 std::env::temp_dir().join(format!("frugl-probe-{}-{name}", std::process::id()));
@@ -767,7 +783,11 @@ mod tests {
             }
             let says = match fault {
                 "good" => return assert!(found.is_empty(), "{name}: {found:?}"),
-                "same" => "frugl found no reply that this reward pays for",
+                "unchecked" => {
+                    let note = "train.jsonl:1: the reward is not checked: frugl found no reply";
+                    assert_eq!(found.len(), 1, "{name}: {found:?}");
+                    return assert!(found[0].starts_with(note), "{name}: {found:?}");
+                }
                 "empty" => "an empty reply \"\" scores 1, no less than the 1 of the right",
                 "space" => "with a space or newline more",
                 "length" => "The reward pays for length",
