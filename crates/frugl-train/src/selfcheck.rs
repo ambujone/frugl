@@ -145,7 +145,9 @@ impl Clock {
     }
 }
 
-const TOO_LONG: &str = "it would take more than a few seconds";
+/// A run waits for such a check each time, so the note says how not to.
+const TOO_LONG: &str =
+    "it would take more than a few seconds. To start without the wait train with --no-check";
 
 /// A check that runs next to the preparations of a run.
 pub struct Checking {
