@@ -72,6 +72,20 @@ fn a_loss_that_breaks_names_its_line() {
         assert!(stderr.contains(ran), "{stderr}");
         assert!(!save.exists(), "{backend}");
     }
+    // The command that a run prints when the search would take long.
+    let check = |k: &str, more: &[&str]| {
+        let out = frugl(&[&["train", nan, "--f32", "--check-step", k], more].concat());
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = check("25", &[]);
+    assert!(err.contains("nan.frugl:19:24: error: step 25"), "{err}");
+    let err = check("20", &[]);
+    assert!(err.contains("every value stayed finite"), "{err}");
+    let err = check("501", &[]);
+    assert!(err.contains("has the steps 1 to 500"), "{err}");
+    let err = check("25", &["--save", save.to_str().unwrap()]);
+    assert!(err.contains("leave out --save"), "{err}");
 }
 
 /// A program with long and nested expressions, as a script may write it,
