@@ -239,7 +239,16 @@ fn program(
     };
     let options = step_options(train);
     let plan = |g: &Graph| fit_like(g, like);
-    step(&m.graph, opt, &options, weights, native, plan, clock)
+    step(
+        &m.graph,
+        opt,
+        &options,
+        weights,
+        native,
+        plan,
+        clock,
+        &|_| {},
+    )
 }
 
 /// Checks the training step of the forward graph `fwd` with the optimizer
@@ -253,9 +262,23 @@ pub fn check_step(
     native: Option<&COptions>,
     plan: impl Fn(&Graph) -> Result<Fit, FitError>,
 ) -> Check<Checked> {
-    step(fwd, opt, options, weights, native, plan, &Clock::default())
+    step(
+        fwd,
+        opt,
+        options,
+        weights,
+        native,
+        plan,
+        &Clock::default(),
+        &|_| {},
+    )
 }
 
+/// What a test does to each step that the compiler builds, to see that the
+/// check finds it.
+type Alter<'a> = dyn Fn(&mut Graph) + Sync + 'a;
+
+#[allow(clippy::too_many_arguments)]
 fn step(
     fwd: &Graph,
     opt: &Step,
@@ -264,12 +287,14 @@ fn step(
     native: Option<&COptions>,
     plan: impl Fn(&Graph) -> Result<Fit, FitError>,
     clock: &Clock,
+    alter: &Alter<'_>,
 ) -> Check<Checked> {
     let options = StepOptions {
         accumulate: options.accumulate.min(BATCHES),
         ..options.clone()
     };
-    let step = build_step(fwd, "loss", opt, &options, weights).map_err(unchecked)?;
+    let mut step = build_step(fwd, "loss", opt, &options, weights).map_err(unchecked)?;
+    alter(&mut step);
     if let Some(name) = options.frozen.first() {
         nearest(name, weights.dtype())?;
     }
@@ -280,6 +305,7 @@ fn step(
         feeds: feeds(fwd, opt, STEPS, options.accumulate),
         roots: roots(&step),
         clock,
+        alter,
     };
     let (exact, bits) = std::thread::scope(|s| {
         let exact = s.spawn(|| {
@@ -318,6 +344,7 @@ struct Small<'a> {
     /// The values that each root param starts from.
     roots: Vec<Option<Tensor<f64>>>,
     clock: &'a Clock,
+    alter: &'a Alter<'a>,
 }
 
 /// Values near those that each param of `g` starts from, but for no value at
@@ -479,6 +506,13 @@ fn declared(fwd: &Graph, name: &str) -> String {
 }
 
 impl Small<'_> {
+    /// The graph of a step that the compiler built.
+    fn built(&self, step: Result<frugl_autodiff::Step, frugl_autodiff::AdError>) -> Check<Graph> {
+        let mut g = step.map_err(unchecked)?.graph;
+        (self.alter)(&mut g);
+        Ok(g)
+    }
+
     /// Gives `env` the inputs and scalars of `f`, if there is time for a run.
     fn bind<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
         self.clock.in_time()?;
@@ -529,7 +563,7 @@ impl Small<'_> {
             ..self.options.clone()
         };
         let step = build_template_step_with(self.fwd, "loss", StepTemplate::Each(&take), &[], &o);
-        Ok(widened(&step.map_err(unchecked)?.graph))
+        Ok(widened(&self.built(step)?))
     }
 
     /// The gradients that `probe` gives at the params of `env` on `feeds`,
@@ -744,7 +778,7 @@ impl Small<'_> {
                 ..self.options.clone()
             };
             let step = build_template_step_with(self.fwd, "loss", template, &groups, &o);
-            let step = widened(&step.map_err(unchecked)?.graph);
+            let step = widened(&self.built(step)?);
             let mut env = self.env::<f64>(&step);
             for feeds in self.feeds.chunks(n) {
                 let (mut grads, _) = self.probed(&probe, &env, feeds)?;
@@ -953,10 +987,8 @@ impl Small<'_> {
             return Ok(());
         }
         let (template, groups) = templates(self.opt);
-        let plain = build_template_step_with(self.fwd, "loss", template, &groups, self.options)
-            .map_err(unchecked)?
-            .graph;
-        self.alike(step, &plain)
+        let plain = build_template_step_with(self.fwd, "loss", template, &groups, self.options);
+        self.alike(step, &self.built(plain)?)
     }
 
     /// Compares the runs of `got` and `expect`, which have the same params,
@@ -1268,6 +1300,78 @@ mod tests {
             "{e}"
         );
         drop(send);
+    }
+
+    /// The check of a small copy of tiny.frugl with `more` in its train block,
+    /// and `alter` changing each update node of a step that the compiler
+    /// builds. Fails unless `alter` changed one.
+    fn tiny_altered(more: &str, alter: impl Fn(&mut Op) -> bool + Sync) -> Check<Checked> {
+        let line = "  optimizer AdamW(lr = 3e-3, wd = 0.1);";
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        assert!(src.contains(line));
+        let src = src.replace(line, &format!("{line}\n{more}"));
+        let m = frugl_front::shrink(&src, WORK, || true).unwrap();
+        let (train, opt) = (m.train.as_ref().unwrap(), m.step.as_ref().unwrap());
+        let changed = std::sync::atomic::AtomicBool::new(false);
+        let alter = |g: &mut Graph| {
+            for n in &mut g.nodes {
+                if n.origin.phase == frugl_ir::Phase::Update && alter(&mut n.op) {
+                    changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        };
+        let options = step_options(train);
+        let plan = |g: &Graph| frugl_plan::fit(g, None, Default::default());
+        let done = step(
+            &m.graph,
+            opt,
+            &options,
+            Weights::F32,
+            None,
+            plan,
+            &Clock::default(),
+            &alter,
+        );
+        assert!(
+            changed.load(std::sync::atomic::Ordering::Relaxed),
+            "{more}: nothing changed"
+        );
+        done
+    }
+
+    /// Fails unless the check finds a wrong update.
+    fn finds_update(done: Check<Checked>) {
+        assert!(matches!(&done, Err(Wrong::Update { .. })), "{done:?}");
+    }
+
+    #[test]
+    fn the_check_finds_wrong_updates() {
+        let right = |_: &mut Op| true;
+        tiny_altered("  clip_grad_norm 1.0;\n  accumulate 3;", right).unwrap();
+        // Clipping that scales up and does not scale down.
+        finds_update(tiny_altered("  clip_grad_norm 1.0;", |op| {
+            let min = *op == Op::Binary(BinaryOp::Min);
+            if min {
+                *op = Op::Binary(BinaryOp::Max);
+            }
+            min
+        }));
+        // A sum over 3 batches divided by 2.
+        finds_update(tiny_altered("  accumulate 3;", |op| match op {
+            Op::Const(v) if *v == 3.0 => {
+                *v = 2.0;
+                true
+            }
+            _ => false,
+        }));
+        // The first moment of AdamW that keeps less of its past.
+        finds_update(tiny_altered("", |op| match op {
+            Op::Const(v) if *v as f32 == 0.9 => {
+                *v = 0.8;
+                true
+            }
+            _ => false,
+        }));
     }
 
     #[test]
