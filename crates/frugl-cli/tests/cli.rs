@@ -2079,9 +2079,15 @@ fn two_gpus_choose_between_host_memory_and_a_split() {
     let (ran, text) = said("plan", &two);
     assert!(ran && text.contains(copies), "{text}");
     assert!(text.contains("The two copies take "), "{text}");
+    // The GPUs exchange the sums of the LoRA too, also with weights that wait.
+    let sums = ". The GPUs add up the sums of the gradients in ";
+    assert!(text.contains(sums), "{text}");
     let train = [&two[..], &["--steps", "4"]].concat();
     let (ran, text) = said("train", &[&train[..], &["--sample", "0"]].concat());
-    assert!(ran && text.contains(copies), "{text}");
+    assert!(
+        ran && text.contains(copies) && text.contains(sums),
+        "{text}"
+    );
     assert!(
         text.contains(" 0 calls on the wrong GPU, 0 races in "),
         "{text}"

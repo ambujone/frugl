@@ -8,6 +8,7 @@ use crate::options::{
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
+    sums_in_host,
 };
 use crate::program::{program_dir, warn};
 use crate::{
@@ -358,14 +359,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 1 => String::new(),
                 n => format!("each of {n} GPUs: "),
             };
-            let host = match t.exchange_bytes(o.device()) {
-                0 => String::new(),
-                n => format!(
-                    ". The GPUs add up the sums of the gradients in {} of host memory",
-                    frugl_plan::fmt_bytes(n)
-                ),
-            };
-            println!("{each}{}{host}", on_cuda(total, outside));
+            println!(
+                "{each}{}{}",
+                on_cuda(total, outside),
+                sums_in_host(&fit, devices)
+            );
             // The GPU with the least free memory counts.
             let free = (0..devices).map(|gpu| match frugl_train::cuda_memory(gpu as i32) {
                 Ok((free, _)) => Ok((free, gpu)),

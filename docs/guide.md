@@ -5661,8 +5661,8 @@ frugl plan moe.frugl --backend cuda --devices 2 --budget 13.5GiB
 frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0
 ```
 
-The two copies of this step take 32.19 GiB of host memory. On a computer with
-less than 42.92 GiB, such as a Kaggle notebook, `frugl train` splits the
+The two copies of this step take 32.24 GiB of host memory. On a computer with
+less than 42.99 GiB, such as a Kaggle notebook, `frugl train` splits the
 layers and `frugl plan` prints that split below the copies:
 13.71 GiB on GPU 0 with layers 0 to 24 and 13.71 GiB on GPU 1 with layers 25
 to 47, with what CUDA keeps for itself. A split trains to the bit as one GPU
