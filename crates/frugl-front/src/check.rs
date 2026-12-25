@@ -1043,7 +1043,7 @@ pub(crate) fn unknown_fn<'a>(
         "softplus" => ", write `log(1.0 + exp(x))`",
         "argmax" => ", write `topk(x, 1).indices`, which keeps the last axis with size 1",
         "detach" | "stop_gradient" => {
-            ", leave it out: the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
+            ", the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
         }
         "to" | "float" | "type" | "f32" => ", write `x as f32`",
         "long" | "int" | "i32" => ", write `x as i32`",
@@ -1078,11 +1078,7 @@ pub(crate) fn unknown_fn<'a>(
     {
         return exact(format!("unknown function `{name}`{before}{write}{after}"));
     }
-    let d = Diagnostic::new(f.span, format!("unknown function `{name}`{hint}"));
-    match (name, args) {
-        ("detach" | "stop_gradient", [x]) => d.with_fix(call, crate::print::expr(x.1)),
-        _ => d,
-    }
+    Diagnostic::new(f.span, format!("unknown function `{name}`{hint}"))
 }
 
 /// The message for the argument `name = value` of the builtin `f`, which

@@ -2741,7 +2741,7 @@ fn hints_say_what_to_write_for_this_call() {
     hints("relu()", "write `max(x, 0.0)`");
     hints("x.view(2, -1)", "write `reshape(x, ...)` with every size");
     hints("clamp(x)", "write `min(max(x, lo), hi)`");
-    hints("x.detach()", "leave it out");
+    hints("x.detach()", "the gradient always flows");
 }
 
 #[test]
@@ -2857,7 +2857,6 @@ fn a_repaired_line_compiles() {
             "where(x == relu(x), x, 0.0)",
             "where(x == max(x, 0.0), x, 0.0)",
         ),
-        ("x.detach() + x", "x + x"),
         ("F.softmax(x, -1)", "softmax(x, -1)"),
         (
             "torch.cat([x, w], dim=0)[0:4]",
@@ -2916,6 +2915,8 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         // A tuple that is not a whole argument by place.
         "reshape(x, shape = (4, 4))",
         "reshape(x, (4,) + (4,))",
+        // The gradient would flow.
+        "x + (x * x).detach()",
         "np.clip(x, 0, a_max = 1)",
         "torch.clamp(min = 0, input = x, max = 1)",
     ] {
