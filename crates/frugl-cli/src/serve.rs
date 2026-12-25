@@ -776,20 +776,24 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         }
     }
     let refused = |name: &'static str, e: &str| Err(bad(e.into()).param(name));
-    if !matches!(root.get("logit_bias"), None | Some(Json::Obj(_))) {
-        return refused("logit_bias", "`logit_bias` must be an object");
-    }
-    if root
-        .get("logit_bias")
-        .is_some_and(|b| *b != Json::Obj(Vec::new()))
-    {
+    // Some clients send an empty list, and odds that change by 0 stay.
+    let odds = match root.get("logit_bias") {
+        None => false,
+        Some(Json::Obj(odds)) => odds.iter().any(|(_, x)| x.as_f64() != Some(0.0)),
+        Some(Json::Arr(odds)) => !odds.is_empty(),
+        Some(_) => return refused("logit_bias", "`logit_bias` must be an object"),
+    };
+    if odds {
         return refused(
             "logit_bias",
             "frugl does not change the odds of single tokens, so leave out `logit_bias`",
         );
     }
-    let text = Json::Arr(vec![Json::Str("text".into())]);
-    if root.get("modalities").is_some_and(|m| *m != text) {
+    let only_text = |m: &Json| match m {
+        Json::Arr(kinds) => kinds.iter().all(|k| k.as_str() == Some("text")),
+        _ => false,
+    };
+    if root.get("modalities").is_some_and(|m| !only_text(m)) {
         return refused(
             "modalities",
             "frugl writes only text, so leave out `modalities` or set it to [\"text\"]",
@@ -799,13 +803,6 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         return refused(
             "web_search_options",
             "frugl does not search the web, so leave out `web_search_options`",
-        );
-    }
-    let thinking = (root.get("chat_template_kwargs")).and_then(|k| k.get("enable_thinking"));
-    if thinking == Some(&Json::Bool(true)) {
-        return refused(
-            "chat_template_kwargs",
-            "frugl writes replies with thinking off, so leave out `enable_thinking` or set it to false",
         );
     }
     // OpenAI's seeds have a sign.
@@ -2073,8 +2070,6 @@ mod tests {
         }
     }
 
-    /// A model whose chat template writes tools reads the tools of a
-    /// request, the replies that called tools and the results of tools.
     /// A member that would change the reply is refused if frugl does not
     /// know it. The bodies are what Open WebUI, with its settings for a chat,
     /// and OpenAI's Python client sent.
@@ -2111,23 +2106,23 @@ mod tests {
                 "modalities",
             ),
             (r#""web_search_options": {}"#, "web_search_options"),
-            (
-                r#""chat_template_kwargs": {"enable_thinking": true}"#,
-                "chat_template_kwargs",
-            ),
         ] {
             assert_eq!(openai(member).unwrap_err(), param, "{member}");
         }
         for member in [
             r#""presence_penalty": 0, "repetition_penalty": 1.0, "logit_bias": {}"#,
             r#""presence_penalty": null, "logit_bias": null, "modalities": null"#,
-            r#""modalities": ["text"], "chat_template_kwargs": {"enable_thinking": false}"#,
+            r#""modalities": ["text"], "logit_bias": {"9707": 0}"#,
+            r#""modalities": [], "logit_bias": []"#,
+            r#""chat_template_kwargs": {"enable_thinking": true}"#,
             r#""user": "u", "store": false, "metadata": {}, "service_tier": "auto""#,
         ] {
             assert!(openai(member).is_ok(), "{member}");
         }
     }
 
+    /// A model whose chat template writes tools reads the tools of a
+    /// request, the replies that called tools and the results of tools.
     #[test]
     fn reads_tools_and_tool_calls() {
         let body = r#"{"messages": [
