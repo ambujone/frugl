@@ -1,0 +1,372 @@
+//! The cache of a layer with a sliding window holds only its last keys and
+//! values. The models have random weights and windows of 3 to 6 tokens, and
+//! texts go many times around the cache. In f64 the order in which the
+//! cache adds the values of a window changes a logit by less than 1e-10,
+//! and a wrong key would change it by far more.
+
+use frugl_ir::DType;
+use frugl_train::{
+    Batch, COptions, Context, Device, Draw, Feed, Feeds, Kv, NewOptions, Read, Rng, RunOptions,
+    Saved, SavedData, Trainer, Tune, Weights, hf_program,
+};
+use std::path::Path;
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+#[allow(dead_code)]
+mod common;
+use common::value;
+
+const GEMMA3: &str = r#"{
+  "architectures": ["Gemma3ForCausalLM"], "model_type": "gemma3_text",
+  "attention_bias": false, "attn_logit_softcapping": null,
+  "final_logit_softcapping": null, "head_dim": 8,
+  "hidden_activation": "gelu_pytorch_tanh", "hidden_size": 32,
+  "intermediate_size": 48, "max_position_embeddings": 512,
+  "layer_types": ["sliding_attention", "sliding_attention", "full_attention", "sliding_attention"],
+  "num_attention_heads": 4, "num_hidden_layers": 4, "num_key_value_heads": 1,
+  "query_pre_attn_scalar": 8, "rms_norm_eps": 1e-06,
+  "rope_local_base_freq": 10000.0, "rope_scaling": null, "rope_theta": 1000000.0,
+  "sliding_window": 5, "tie_word_embeddings": true, "vocab_size": 64
+}"#;
+const GEMMA4: &str = include_str!("gemma4_config.json");
+const GLIMMER: &str = include_str!("muse_glimmer_config.json");
+
+/// The context of the models.
+const T: usize = 256;
+/// The tokens that their prefill reads at once.
+const CHUNK: usize = 16;
+
+/// The model of `src` with a prefill of [`CHUNK`] tokens, and its params.
+fn trainer(src: &str) -> (Trainer, Vec<Saved>) {
+    let m = frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "window.frugl", src)));
+    let mut t = Trainer::for_model(&m, Path::new("."), None).unwrap();
+    let logits = t.fwd.outputs.iter().find(|o| o.name == "logits").unwrap();
+    t.kv = Ok(Kv::new(&t.fwd, logits.node, CHUNK, DType::F32).unwrap());
+    let params = (m.graph.params.iter())
+        .map(|p| Saved {
+            name: p.name.clone(),
+            shape: p.ty.shape.clone(),
+            data: SavedData::F32((0..p.ty.elems()).map(|i| value(&p.name, i)).collect()),
+        })
+        .collect();
+    (t, params)
+}
+
+fn source(config: &str) -> String {
+    let o = NewOptions {
+        batch: 1,
+        context: T,
+        file: "window.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: Tune::Text,
+    };
+    hf_program(config.as_bytes(), &o).unwrap()
+}
+
+fn start(params: &[Saved]) -> RunOptions<'static> {
+    RunOptions {
+        from: Some(params.to_vec()),
+        ..RunOptions::new(0, 0)
+    }
+}
+
+/// Tokens that do not repeat with a short period.
+fn text(n: usize, seed: usize) -> Vec<u32> {
+    let next = |x: &mut usize| {
+        *x = (*x * 1103515245 + 12345) % (1 << 31);
+        Some((*x >> 16) as u32 % 64)
+    };
+    std::iter::repeat_n((), n)
+        .scan(seed, |x, _| next(x))
+        .collect()
+}
+
+/// The logits after each token of `tokens` from the whole forward graph.
+fn whole(t: &Trainer, params: &[Saved], tokens: &[u32]) -> Vec<Vec<f64>> {
+    let mut idx: Vec<f64> = tokens.iter().map(|&k| k.into()).collect();
+    idx.resize(T, 0.0);
+    let batch = Batch {
+        idx,
+        tgt: vec![0.0; T],
+        mask: None,
+        adv: None,
+    };
+    let env = t.start_env::<f64>(start(params)).unwrap();
+    let (_, logits) = t.forward(&env, &batch).unwrap();
+    let rows = logits.chunks(logits.len() / T);
+    rows.take(tokens.len()).map(<[f64]>::to_vec).collect()
+}
+
+fn diff(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    (a.iter().zip(b)).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+}
+
+/// The lengths of the caches of the step, those of the windows first.
+fn caches(kv: &Kv) -> [Vec<usize>; 2] {
+    ["window", "kv"].map(|name| {
+        let states = kv.step.states.iter().filter(|s| s.name.starts_with(name));
+        states.map(|s| s.ty.shape[s.ty.shape.len() - 2]).collect()
+    })
+}
+
+/// A prompt and then single tokens give the logits of the whole text, and
+/// each value of a window takes the slots of the window, a chunk and a
+/// little more, where the others take the context.
+#[test]
+fn the_last_keys_and_values_give_the_logits_of_the_whole_text() {
+    for (config, window) in [(GEMMA3, 5), (GEMMA4, 3), (GLIMMER, 6)] {
+        let (t, params) = trainer(&source(config));
+        let kv = t.kv.as_ref().unwrap();
+        let [last, all] = caches(kv);
+        assert!(!last.is_empty() && last.iter().all(|&n| n == window + CHUNK + 66));
+        assert!(!all.is_empty() && all.iter().all(|&n| n == T), "{all:?}");
+        let tokens = text(T, window);
+        let want = whole(&t, &params, &tokens);
+        let env = t.start_env::<f64>(start(&params)).unwrap();
+        t.with_env(&env, |m, _| {
+            for n in [1, 7, 100, 201] {
+                let row = m.logits(Feed::Window(&tokens[..n], 0))?;
+                assert!(diff(&row, &want[n - 1]) < 1e-10);
+            }
+            for p in 201..T {
+                let row = m.logits(Feed::Next(tokens[p], p))?;
+                assert!(diff(&row, &want[p]) < 1e-10, "{p}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// Replies stay those of a model that reads everything again, whatever
+/// part of the chat a prompt changes and after a reset. A chat cut back a
+/// little is read from there, one cut back further from the start, and then
+/// from the state that was saved where it was cut.
+#[test]
+fn a_chat_goes_back_to_an_earlier_turn() {
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (t, params) = trainer(&source(config));
+        let env = t.start_env::<f64>(start(&params)).unwrap();
+        let draw = Draw {
+            logits: true,
+            ..Draw::new(0.0, 12)
+        };
+        let mut ctx = Context::new(T, CHUNK, 64, Device::Cpu).window();
+        t.with_env(&env, |m, cache| {
+            let mut turn = |ctx: &mut Context, prompt: &[u32]| {
+                let held = ctx.reuse(prompt);
+                let mut rows = Vec::new();
+                let (_, read) =
+                    ctx.generate(m, cache, &draw, &[], &mut Rng(0), &mut |_, row| {
+                        rows.push(row.unwrap().to_vec());
+                        true
+                    })?;
+                let want = whole(&t, &params, ctx.tokens());
+                for (k, row) in rows.iter().enumerate() {
+                    let d = diff(row, &want[prompt.len() + k - 1][..64]);
+                    assert!(d < 1e-10, "{d} at token {k} after {} tokens", prompt.len());
+                }
+                assert_eq!(rows.len(), 12);
+                Ok::<_, String>((held, read))
+            };
+            let long = text(200, 1);
+            assert_eq!(turn(&mut ctx, &long)?.0, 0);
+            // The same prompt again, and a turn after its reply.
+            assert_eq!(turn(&mut ctx, &long)?.0, 199);
+            let next = [ctx.tokens(), &text(20, 2)[..]].concat();
+            assert_eq!(turn(&mut ctx, &next)?.0, 211);
+            // Back by less than the cache has room for.
+            let near = [&next[..190], &[9, 9, 9]].concat();
+            assert_eq!(turn(&mut ctx, &near)?.0, 190);
+            // Back to where the cache lost the keys of the window. The
+            // state at the change is saved, so the next prompts that change
+            // after it read little.
+            let far = |k: u32| [&next[..100], &[k; 90][..]].concat();
+            assert_eq!(turn(&mut ctx, &far(7))?, (0, Read::Prefill(190)));
+            assert_eq!(turn(&mut ctx, &far(8))?, (100, Read::Prefill(90)));
+            assert_eq!(turn(&mut ctx, &far(9))?.0, 100);
+            ctx.reset();
+            assert_eq!(turn(&mut ctx, &text(150, 3))?.0, 0);
+            // Many cuts of any length.
+            let mut rng = 5;
+            for _ in 0..12 {
+                rng = (rng * 1103515245 + 12345) % (1usize << 31);
+                let kept = (rng >> 8) % ctx.tokens().len();
+                let new = 1 + (rng >> 16) % (T - 13 - kept).min(120);
+                let prompt = [&ctx.tokens()[..kept], &text(new, rng)[..]].concat();
+                turn(&mut ctx, &prompt)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// C with the portable GEMM gives the bits of the interpreter around the
+/// cache, in one row and in rows at different positions.
+#[test]
+fn c_gives_the_bits_of_the_interpreter() {
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    if !tools::have_cc() {
+        return;
+    }
+    let tokens = text(T, 4);
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (t, params) = trainer(&source(config));
+        let feed = |m: &mut frugl_train::Logits| {
+            let mut rows = vec![m.logits(Feed::Window(&tokens[..170], 0))?];
+            for (p, &token) in tokens.iter().enumerate().skip(170) {
+                rows.push(m.logits(Feed::Next(token, p))?);
+            }
+            Ok::<_, String>(rows)
+        };
+        let env = t.start_env::<f32>(start(&params)).unwrap();
+        let want = t.with_env(&env, |m, _| feed(m)).unwrap();
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| feed(m));
+        assert!(want == got.unwrap());
+        // Two rows: the first reads from 0 and the other is 90 tokens ahead.
+        let both = t.with_rows_env(&env, 2, |m| {
+            m(Feeds::Windows(&[(&tokens[..1], 0), (&tokens[..91], 0)]))?;
+            let mut out = Vec::new();
+            for p in 1..T - 90 {
+                out = m(Feeds::Next(&[(tokens[p], p), (tokens[p + 90], p + 90)]))?;
+            }
+            Ok(out)
+        });
+        let both = both.unwrap();
+        assert!(diff(&both[both.len() / 2..], &want[T - 170]) < 1e-5);
+    }
+}
+
+/// At temperature 0 a reply has the tokens that the whole forward graph
+/// gives, in f32 and many windows after the prompt.
+#[test]
+fn a_long_reply_keeps_its_tokens() {
+    if !tools::have_cc() {
+        return;
+    }
+    let prompt = text(100, 6);
+    for config in [GEMMA3, GEMMA4, GLIMMER] {
+        let (mut t, params) = trainer(&source(config));
+        let mut reply = |cached: bool| {
+            if !cached {
+                t.kv = Err("turned off".into());
+            }
+            let sampler = t
+                .build_sampler(&COptions::default(), Device::Cpu, Weights::F32, || {})
+                .unwrap();
+            let mut ctx = t.context(Device::Cpu);
+            ctx.append(&prompt);
+            t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+                assert_eq!(cache, cached);
+                let draw = Draw::new(0.0, 150);
+                ctx.generate(m, cache, &draw, &[], &mut Rng(0), &mut |_, _| true)
+            })
+            .unwrap();
+            ctx.tokens().to_vec()
+        };
+        let tokens = reply(true);
+        assert_eq!(tokens.len(), 250);
+        assert!(tokens == reply(false));
+    }
+}
+
+/// Steps that a GPU runs ahead of the host write past the end of a reply.
+/// The chat goes back over them with the tokens of a model that waits, also
+/// with a cache in f16 and with replies in rows.
+#[test]
+fn queued_steps_leave_the_window_whole() {
+    if !tools::have_cc() {
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let (mut t, params) = trainer(&source(GLIMMER));
+    let logits = t.fwd.outputs.iter().find(|o| o.name == "logits").unwrap();
+    t.kv = Ok(Kv::new(&t.fwd, logits.node, CHUNK, DType::F16).unwrap());
+    let mut sampler = t
+        .build_sampler(&opts, Device::CudaEmulated, Weights::F32, || {})
+        .unwrap();
+    assert!(sampler.overlap);
+    let mut chat = |overlap: bool, temperature: f64| {
+        sampler.overlap = overlap;
+        let mut ctx = t.context(Device::Cpu);
+        let mut all = Vec::new();
+        t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+            let mut kept = 0;
+            for (k, back) in [0, 1, 62, 64, 3, 90, 64, 64, 30, 0].into_iter().enumerate() {
+                let new = text(30, k + 1);
+                let prompt = [&ctx.tokens()[..kept], &new[..]].concat();
+                ctx.reuse(&prompt);
+                // The caller ends the reply while steps are queued.
+                let mut left = 20 + k;
+                let draw = Draw::new(temperature, 70);
+                ctx.generate(m, cache, &draw, &[], &mut Rng(1), &mut |_, _| {
+                    left -= 1;
+                    left > 0
+                })?;
+                all.push(ctx.tokens().to_vec());
+                kept = ctx.tokens().len().saturating_sub(back);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(all.iter().any(|t| t.len() > 150));
+        all
+    };
+    for temperature in [0.0, 0.8] {
+        assert_eq!(chat(true, temperature), chat(false, temperature));
+    }
+}
+
+/// Attention with a window over keys and values that another attention
+/// reads whole keeps all of them, as does a cache that would not be shorter
+/// than the context.
+#[test]
+fn a_cache_stays_whole_without_a_proof_of_the_window() {
+    let shared = |mask: &str, t: usize| {
+        format!(
+            "const V = 64; const B = 1; const T = {t}; const C = 16;
+model M {{
+  param wte: f32[V, C] = normal(0.02);
+  param q: f32[C, C] = normal(0.02);
+  param k: f32[C, C] = normal(0.02);
+}}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{
+  let x = m.wte[idx];
+  let k = x @ m.k;
+  let near = softmax(causal_mask((x @ m.q) @ k.T, window = 4), -1) @ x;
+  let all = softmax({mask}, -1) @ x;
+  return (near + all) @ m.wte.T;
+}}
+train t {{
+  model M;
+  data train = tokens(\"train.bin\", B, T);
+  loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-3);
+  steps 1;
+}}
+"
+        )
+    };
+    let kv = |src: &str| trainer(src).0.kv.unwrap();
+    let window = "causal_mask((k @ m.q) @ k.T, window = 4)";
+    assert_eq!(caches(&kv(&shared(window, T))), [vec![86; 2], vec![]]);
+    let whole = "causal_mask((k @ m.q) @ k.T)";
+    assert_eq!(caches(&kv(&shared(whole, T))), [vec![], vec![T; 2]]);
+    assert_eq!(caches(&kv(&shared(window, 86))), [vec![], vec![86; 2]]);
+    assert!(!kv(&shared(window, 86)).window && kv(&shared(window, T)).window);
+}
