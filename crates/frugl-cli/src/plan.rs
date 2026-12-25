@@ -204,7 +204,7 @@ pub fn check_free(
     let fmt = frugl_plan::fmt_bytes;
     // A budget in MiB that leaves CUDA its own memory.
     let mib = free.saturating_sub(own) >> 20;
-    let then = match fit(mib << 20) {
+    let then = match noting_slow_plan(Some(mib << 20), || fit(mib << 20)) {
         Ok(options) => format!(". With --budget {mib}MiB{options} it fits in what is free"),
         Err(e) => match &e {
             frugl_plan::FitError::TooBig { best, .. } => {
