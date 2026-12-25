@@ -623,6 +623,53 @@ pub fn followed(path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("too many symbolic links"))
 }
 
+/// Opens the file at `path` with `options` or fails if a link has that name.
+pub fn open_itself(path: &Path, options: &mut std::fs::OpenOptions) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW, which has another number on some processors.
+        let arm = cfg!(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ));
+        let flag = match cfg!(any(target_os = "linux", target_os = "android")) {
+            true if arm => 0o100000,
+            true => 0o400000,
+            false => 0x100,
+        };
+        options.custom_flags(flag).open(path)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT opens a link and not its file.
+        let file = options.custom_flags(0x0020_0000).open(path)?;
+        match file.metadata()?.is_symlink() {
+            true => Err(std::io::Error::other("it is a symbolic link")),
+            false => Ok(file),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    options.open(path)
+}
+
+/// Creates the file `path`, whose name frugl picks, or empties the one that is
+/// there. A link, a pipe or a second name of another file gives way to a new
+/// file. Windows does not say here which file has a second name.
+pub fn create(path: &Path) -> std::io::Result<File> {
+    if let Ok(there) = path.symlink_metadata()
+        && !there.is_dir()
+        && (cfg!(windows) || !there.is_file() || has_second_name(path))
+    {
+        std::fs::remove_file(path)?;
+    }
+    let mut options = File::options();
+    open_itself(path, options.write(true).create(true).truncate(true))
+}
+
 /// The temporary file that becomes `path`.
 fn temporary(path: &Path) -> PathBuf {
     let mut tmp = path.as_os_str().to_owned();
@@ -2813,6 +2860,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The other name of a file keeps what it holds.
+    #[test]
+    fn a_created_file_has_one_name() {
+        let dir = std::env::temp_dir().join(format!("frugl-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, other) = (dir.join("a.c"), dir.join("other"));
+        std::fs::write(&other, "other").unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
+        create(&path).unwrap().write_all(b"new").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        create(&path).unwrap().write_all(b"b").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"b");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A write to a link goes to the file that the link names, also through
