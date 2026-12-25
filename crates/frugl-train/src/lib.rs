@@ -662,13 +662,41 @@ pub fn write_file(
         if replaces {
             file.sync_all().map_err(io)?;
         }
-        std::fs::rename(&tmp, path).map_err(io)
+        replace(&tmp, path).map_err(io)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     written
 }
+
+/// Gives the file `from` the name `to`, also where that is another file. Some
+/// network file systems refuse to rename over a file. There the old one gets
+/// the name `from` with [`OLD`] until the new one has its place.
+pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Err(e) = std::fs::rename(from, to) else {
+        return Ok(());
+    };
+    let mut old = from.as_os_str().to_owned();
+    old.push(OLD);
+    let old = Path::new(&old);
+    if !to.is_file() {
+        return Err(e);
+    }
+    // One that a kill left. The file `to` is there, so nothing needs it.
+    let _ = std::fs::remove_file(old);
+    if std::fs::rename(to, old).is_err() {
+        return Err(e);
+    }
+    std::fs::rename(from, to).inspect_err(|_| {
+        let _ = std::fs::rename(old, to);
+    })?;
+    let _ = std::fs::remove_file(old);
+    Ok(())
+}
+
+/// The end of the name that [`replace`] gives the old file for a moment.
+pub const OLD: &str = ".old";
 
 /// The frozen weights that wait in host memory in the plan `fit`.
 fn waiting(fit: &frugl_plan::Fit) -> Vec<String> {
