@@ -23,6 +23,7 @@ extern crate self as frugl_train;
 
 mod adapter;
 mod answers;
+mod broke;
 mod chat;
 mod checkpoint;
 mod columns;
@@ -213,6 +214,8 @@ pub struct Trainer {
     typed: Option<String>,
     /// Optimizer states that the planned step stores in int8.
     stored: Vec<frugl_plan::Int8State>,
+    /// Where the train block's `optimizer` clause is.
+    optimizer_at: Option<frugl_front::Span>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
     /// The frozen weights that wait in host memory for the budget.
@@ -1175,6 +1178,7 @@ impl Trainer {
                 .find(|(_, at)| !at.is_empty())
                 .map(|(o, _)| o.clone()),
             stored: Vec::new(),
+            optimizer_at: module.optimizer_at,
             fitted: None,
             waiting: Vec::new(),
             grpo: train.grpo.clone(),
@@ -1444,6 +1448,32 @@ impl Trainer {
             }
         }
         Ok((losses, times, None))
+    }
+
+    /// The graph that runs `batch`, batch `j` of step `k` of a run with
+    /// `seed`, with the step number, the seed and the batch bound in `env`.
+    fn bind<'g, F: Float>(
+        &'g self,
+        env: &mut Env<F>,
+        seed: u64,
+        k: u64,
+        j: usize,
+        batch: &Inputs,
+    ) -> Result<&'g Graph, String> {
+        let tokens = match batch {
+            Inputs::Tokens(b) => self.row_tokens(b),
+            Inputs::Columns(_) => 1,
+        };
+        let short = self.short.iter().find(|s| s.0 == tokens);
+        let g = short.map_or(&self.step, |s| &s.1);
+        set_scalar(g, env, &self.t, k as f64)?;
+        if self.accumulate > 1 {
+            set_scalar(g, env, MICRO, j as f64)?;
+            let seed = Trainer::batch_seed(seed, j);
+            set_scalar(g, env, dropout::SEED, seed.into())?;
+        }
+        self.set_inputs(g, env, batch)?;
+        Ok(g)
     }
 
     /// The error `e` of step `k` with the rows of columns that `at` drew last.
@@ -2289,6 +2319,7 @@ impl<F: Float> Predict for Cached<'_, F> {
 const LOGITS: &str = "logits";
 
 /// Where a run is in its training data.
+#[derive(Clone)]
 struct Batches {
     /// Draws the windows of a source of tokens.
     rng: Rng,
@@ -2443,19 +2474,7 @@ impl<F: Float> Engine for Interp<'_, F> {
 
     fn step(&mut self, k: u64, j: usize, batch: &Inputs) -> Result<f64, String> {
         let env = &mut *self.env;
-        let tokens = match batch {
-            Inputs::Tokens(b) => self.t.row_tokens(b),
-            Inputs::Columns(_) => 1,
-        };
-        let short = self.t.short.iter().find(|s| s.0 == tokens);
-        let g = short.map_or(&self.t.step, |s| &s.1);
-        set_scalar(g, env, &self.t.t, k as f64)?;
-        if self.t.accumulate > 1 {
-            set_scalar(g, env, MICRO, j as f64)?;
-            let seed = Trainer::batch_seed(self.seed, j);
-            set_scalar(g, env, dropout::SEED, seed.into())?;
-        }
-        self.t.set_inputs(g, env, batch)?;
+        let g = self.t.bind(env, self.seed, k, j, batch)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[self.t.loss].data[0].to_f64())
     }

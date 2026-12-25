@@ -789,6 +789,7 @@ pub fn batch(tokens: &Tokens, t: usize, starts: &[usize]) -> Batch {
 
 /// SplitMix64. Picks the training windows and the sampled characters, so a
 /// seed fixes both.
+#[derive(Clone)]
 pub struct Rng(pub u64);
 
 impl Rng {
