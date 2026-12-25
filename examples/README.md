@@ -29,6 +29,9 @@ a dataset first, its guide link has the download.
 
 - [tiny](tiny/tiny.frugl): a 27,008-param GPT that learns nursery rhymes.
   `frugl train examples/tiny/tiny.frugl --save tiny.bin`
+- [nan](nan/nan.frugl): a character model whose loss turns NaN at step 25.
+  frugl stops there and names the line to change and what to write.
+  `frugl train examples/nan/nan.frugl`
 - [names](names/names.frugl): a 108,864-param GPT that learns a list of
   names and makes up new ones. It is short because it uses the
   [parts that come with frugl](https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl).

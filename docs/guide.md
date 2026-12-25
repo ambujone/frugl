@@ -1162,6 +1162,50 @@ Every run with `--save` writes this file, also without `--detach`. It is
 written about once a second. While a run goes on no other run can save to
 the same file.
 
+## When the loss turns NaN
+
+When the loss of a step turns NaN or infinite, `frugl train` names the line of
+your program that did it, the row of data that set it off and what to write. It named the right line in all 8 broken programs we tried, from a `log`
+of 0 to a learning rate that is too high, and a run whose loss stays finite
+takes no more time or memory for it.
+
+```
+frugl train examples/nan/nan.frugl
+...
+step  loss
+   1  3.3657
+  25  NaN
+examples/nan/nan.frugl:19:24: error: step 25: `log` of 0 is -inf
+ 19 |   return mean(-sum(p * log(p), -1));
+    |                        ^^^^^^
+  = note: it comes from the tokens 1778 to 1794 of `train`, "the farmer's wif"
+  = note: write `log(max(p, 1e-12))`
+error: the params are NaN or infinite after step 25 and no later step can repair them. frugl ran steps 1 to 23 again and checked every value of steps 24 to 25
+```
+
+A step gives the same bits when it runs again, so the run keeps nothing for
+this. When the loss breaks, frugl runs the steps before it again from where the
+run started, on the same backend, and then runs the last two in its
+interpreter with every value checked: the forward pass, the gradients and the
+optimizer's update. The first value that is NaN while its inputs are not, or
+infinite while they are finite, is where the step broke. frugl names its line
+and, for data in columns, the row of the file, counted from 0. A run whose
+params stay finite goes on to its end and gets the same report as a warning.
+
+Some causes sit on another line than the first value that broke, and frugl
+names that line:
+
+| What broke | The line frugl names | What it says to write |
+| --- | --- | --- |
+| `log` of 0 | the `log` | `log(max(x, 1e-12))` |
+| a division by a sum that is 0 | the `/` | `a / max(b, 1e-12)` |
+| `rsqrt` or `sqrt` of 0 in a norm | the `rsqrt` | `rsqrt(var + 1e-5)` |
+| a value too large for `as f16` | the `as f16` | keep it in f32 |
+| a `softmax` over a row that is all -inf | the `softmax` | -1e9 in place of -inf |
+| an overflow from one row of data a million times larger than the others | the line that overflowed, with the row | fix or drop the row |
+| an overflow in step 1 behind a param that makes values over 4 times larger | the `param` | a smaller `normal(...)` |
+| an overflow after the loss grew a thousand times | the `optimizer` clause | a learning rate 10 times smaller |
+
 ## Shakespeare
 
 The Shakespeare example (0.8M params) trains in just under 2 minutes on
