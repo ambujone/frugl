@@ -22,7 +22,7 @@ const QC = NH * HS;   // query channels
 const H = 3072;
 const THETA = 1000000.0;   // rope_theta
 const B = 4;  const T = 1024;
-const STEPS = 4000;
+const STEPS = 3000;
 const RANK = 16;  const ALPHA = 32.0;   // LoRA: each update is scaled by ALPHA / RANK
 
 model Qwen3 {

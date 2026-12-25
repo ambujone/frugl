@@ -17,6 +17,7 @@ SGD = "https://github.com/google-research-datasets/dstc8-schema-guided-dialogue/
 BFCL = "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/resolve/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda/"
 SEED = 20261225
 VAL, PRACTICE, TEST, SHOWN = 100, 100, 400, 8  # SHOWN: tools in each list of the test
+LONGEST = 2600  # Characters of a list to learn from, so that a row fits in the 1024 tokens of the program.
 TAUGHT = {"Alarm", "Weather", "Music"}  # Test services that do a job of the training tools. They are left out.
 FROZEN = {  # sha256 of the rows that the scores in README.md are from
     "practice": "55275da5416101dbdc6f1acf7c1f109745de24528692f0dc1edbc827200a46c1",
@@ -136,11 +137,13 @@ def training(rnd, near_test):
         far = [n for n in others if n not in same]
         listed = ([] if none else [name]) + close + far
         listed = listed[:rnd.randint(2, 8)]
-        rnd.shuffle(listed)
         style = rnd.choice(("snake", "camel", "Pascal"))
         param = "snake" if style == "Pascal" else style
         tools = [tool(styled(n, style), schema[n][0], {styled(p, param): {"type": "string", "description": d}
                  for p, d in schema[n][1].items()}) for n in listed]
+        while len(json.dumps(tools)) > LONGEST:
+            tools.pop()  # The right tool is the first.
+        rnd.shuffle(tools)
         right = None if none else {"name": styled(name, style), "arguments": {styled(k, param): v for k, v in args.items()}}
         out.append(chat(text, tools, right))
     return out
