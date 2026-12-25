@@ -2267,7 +2267,7 @@ impl Predict for Decoder<'_> {
         copy.resize_with(self.running.len(), Vec::new);
         for (to, &i) in copy.iter_mut().zip(&self.running) {
             to.clear();
-            to.extend_from_slice(self.next.persistent(i));
+            to.extend_from_slice(self.next.bytes(i));
         }
         if let Some(grams) = &mut self.grams {
             grams.save(slot);
