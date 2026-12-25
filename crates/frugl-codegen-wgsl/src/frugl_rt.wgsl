@@ -9,7 +9,13 @@
 
 fn at(k: u32) -> i32 { return i32(at_[k / 4u][k % 4u]); }
 
+// A result that is infinite or no number comes from the bits of the argument,
+// since a browser may refuse one that it can compute ahead. A comparison with
+// NaN may be anything, so the bits tell that too.
+fn frugl_nan(x: f32) -> bool { return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u; }
+
 fn frugl_exp(x: f32) -> f32 {
+  if (frugl_nan(x)) { return x; }
   let z = clamp(x, -104.0f, 89.0f);
   let k = i32(z * 1.442695f + 256.5f) - 256;
   let kf = f32(k);
@@ -28,8 +34,11 @@ fn frugl_exp(x: f32) -> f32 {
 // x = m * 2^e with m near 1. log(m) is a series in (m - 1) / (m + 1), which
 // keeps its digits where x is close to 1, as b2 of AdamW is.
 fn frugl_log(x: f32) -> f32 {
-  if (x <= 0.0f) { return -0x1.fffffep+127f; }
-  let u = bitcast<u32>(x) - 0x3f3504f3u;
+  let bits = bitcast<u32>(x);
+  if ((bits & 0x7fffffffu) == 0u) { return bitcast<f32>(bits | 0xff800000u); }
+  if (bits > 0x80000000u) { return bitcast<f32>(bits | 0x7fc00000u); }
+  if (bits >= 0x7f800000u) { return x; }
+  let u = bits - 0x3f3504f3u;
   let e = f32(bitcast<i32>(u) >> 23u);
   let m = bitcast<f32>((u & 0x7fffffu) + 0x3f3504f3u);
   let s = (m - 1.0f) / (m + 1.0f);
@@ -46,6 +55,7 @@ fn frugl_pow(x: f32, y: f32) -> f32 {
 }
 
 fn frugl_tanh(x: f32) -> f32 {
+  if (frugl_nan(x)) { return x; }
   let c = min(abs(x), 10.0f);
   let z = c * c;
   let q = -0.3333333f + z * (0.1333325f + z * (-0.05394772f + z * (0.021682266f

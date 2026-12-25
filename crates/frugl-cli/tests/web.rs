@@ -578,7 +578,11 @@ fn the_graphics_chip_and_the_processor_agree() {
         paths.push(dir.0.join(format!("{name}.frugl")));
         std::fs::write(paths.last().unwrap(), src).unwrap();
     }
-    if !paths.iter().all(|p| built_for("webgpu", p, &dir.0)) {
+    let broken = dir.0.join("broken.frugl");
+    let loss = format!("{MEAN} + log(0.0 * {MEAN})");
+    std::fs::write(&broken, small(SOFTMAX, "0.0", &loss)).unwrap();
+    let mut all = paths.iter().chain([&broken]);
+    if !all.all(|p| built_for("webgpu", p, &dir.0)) {
         return;
     }
     let out = Command::new("node")

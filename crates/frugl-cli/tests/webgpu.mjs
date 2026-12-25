@@ -3,6 +3,7 @@
 //
 //   node webgpu.mjs DIR NAME...
 //
+// DIR also has broken.js, whose loss is not finite.
 // It needs Playwright and ends with status 77 without it, or with 1 if
 // FRUGL_REQUIRE_WEBGPU=1. Chromium runs the kernels on the processor with
 // SwiftShader, so no graphics chip is needed.
@@ -116,6 +117,9 @@ async function helpers(prelude) {
     add("frugl_sin(x, 0u)", x, 0, Math.sin(f(x)), 3e-7);
     add("frugl_sin(x, 1u)", x, 0, Math.cos(f(x)), 3e-7);
   }
+  // A broken value stays one, so that the loss shows it.
+  for (const [call, fn] of [["frugl_log(x)", Math.log], ["frugl_exp(x)", Math.exp], ["frugl_tanh(x)", Math.tanh]])
+    for (const x of [0, -0, 1, 2.5, -1, -3, NaN, Infinity, -Infinity]) add(call, x, 0, fn(x), 3e-7);
   const calls = [...new Set(cases.map(([call]) => call))];
   const code = `${prelude}
 fn call(i: i32, x: f32, y: f32) -> f32 {
@@ -147,9 +151,18 @@ ${calls.map((call, i) => `    case ${i}: { return ${call}; }`).join("\n")}
   await out.mapAsync(GPUMapMode.READ);
   const got = new Float32Array(out.getMappedRange()).filter((_, i) => i % 4 === 3);
   const wrong = cases.flatMap(([call, x, y, want, far], i) =>
-    Object.is(got[i], f(want)) || Math.abs(got[i] - want) <= far * Math.abs(want) ? [] : [`${call} for ${x}, ${y} is ${got[i]}, not ${f(want)}`]);
+    Object.is(got[i], f(want)) || Number.isFinite(want) && Math.abs(got[i] - want) <= far * Math.abs(want) ? [] : [`${call} for ${x}, ${y} is ${got[i]}, not ${f(want)}`]);
   device.destroy();
   if (wrong.length) throw new Error(`${wrong.length} of ${cases.length}: ${wrong.slice(0, 12).join("; ")}`);
+}
+
+// A program whose loss is not finite fails on both and keeps its params.
+async function broken() {
+  const model = await (await import("/broken.js")).create(3), before = model.save();
+  const rows = [Array.from({ length: model.context + 1 }, (_, t) => t % model.vocab)];
+  const error = await model.trainOnGpu(rows).catch((e) => e);
+  if (!`${error}`.includes("the loss is not a finite number")) throw new Error(`log(0) in the loss gave ${error}`);
+  if (model.save().some((v, i) => v !== before[i])) throw new Error("a broken loss changed the model");
 }
 try {
   const page = await browser.newPage();
@@ -160,6 +173,7 @@ try {
   const prelude = readFileSync(new URL("../../frugl-codegen-wgsl/src/frugl_rt.wgsl", import.meta.url), "utf8");
   await page.evaluate(`(${helpers})(${JSON.stringify(prelude.replace("SLOTS", "1"))})`);
   await page.evaluate(`(${full})("${names[0]}")`);
+  await page.evaluate(broken);
 } finally {
   await browser.close();
   server.close();
