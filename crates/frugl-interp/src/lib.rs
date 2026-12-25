@@ -242,6 +242,16 @@ fn check_memory<'a, F: Float>(
 /// environment is not changed. Fails before it computes anything if there is
 /// no memory for the values.
 pub fn eval_nodes<F: Float>(g: &Graph, env: &Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
+    eval_while(g, env, |_| Ok(true))
+}
+
+/// As [`eval_nodes`], but gives `go` the values so far after each node. The
+/// evaluation ends early, with those values, once `go` returns false.
+pub fn eval_while<F: Float>(
+    g: &Graph,
+    env: &Env<F>,
+    mut go: impl FnMut(&[Tensor<F>]) -> Result<bool, String>,
+) -> Result<Vec<Tensor<F>>, EvalError> {
     check_memory::<F>(g.nodes.iter().map(|n| &n.ty), "values")?;
     let mut vals: Vec<Tensor<F>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
@@ -260,6 +270,9 @@ pub fn eval_nodes<F: Float>(g: &Graph, env: &Env<F>) -> Result<Vec<Tensor<F>>, E
             }
         };
         vals.push(v);
+        if !go(&vals).map_err(EvalError)? {
+            break;
+        }
     }
     Ok(vals)
 }
