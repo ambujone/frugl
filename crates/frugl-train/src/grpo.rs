@@ -530,7 +530,7 @@ mod tests {
         }
         // It keeps every line that it reads, which holds the replies, and the
         // rewards of the first two change with them.
-        let score = "export LC_ALL=C\nwhile read -r l; do echo \"$l\" >> replies\n\
+        let score = "export LC_ALL=C\nwhile read -r l; do printf '%s\\n' \"$l\" >> replies\n\
                      echo \"{\\\"rewards\\\": [$(( ${#l} % 3 )), $(( ${#l} % 5 )), 1, 0]}\"; done\n";
         std::fs::write(dir.join("score.sh"), score).unwrap();
         let letters = ('0'..='9').chain('A'..='Z').chain('a'..='z').chain(['+']);
@@ -578,18 +578,20 @@ mod tests {
                 run.save(&dir.join(to), step).unwrap();
                 drop(run);
                 let replies = std::fs::read_to_string(dir.join("replies")).unwrap();
+                // The check of the reward sends two groups before the run.
+                let replies: Vec<String> = replies.lines().skip(2).map(String::from).collect();
                 (said, replies, std::fs::read(dir.join(to)).unwrap())
             };
             let all = train(8, 4, None, "all.ck");
             // Two groups in each step and one in each evaluation.
-            assert_eq!((all.0.len(), all.1.lines().count()), (4, 10));
+            assert_eq!((all.0.len(), all.1.len()), (4, 10));
             for rows in [3, 1] {
                 assert!(train(rows, 4, None, "few.ck") == all, "{device:?} {rows}");
             }
             let first = train(8, 2, None, "half.ck");
             let rest = train(3, 2, Some("half.ck"), "rest.ck");
             assert!([first.0, rest.0].concat() == all.0, "{device:?}");
-            assert!(first.1 + &rest.1 == all.1, "{device:?}");
+            assert!([first.1, rest.1].concat() == all.1, "{device:?}");
             assert!(rest.2 == all.2, "{device:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
