@@ -957,7 +957,8 @@ fn named_budget_fits(name: &str, src: &str, said: &str) {
     let refused = plan("1KiB");
     assert!(!refused.status.success(), "{refused:?}");
     let refused = String::from_utf8(refused.stderr).unwrap();
-    let want = " of working memory for evaluation or sampling, more than the step takes\n";
+    let want = " of working memory for what runs beside the step, such as evaluation, more than the \
+                step takes\n";
     assert!(refused.contains(want), "{refused}");
     let (_, named) = refused
         .split_once("the smallest budget that fits is ")

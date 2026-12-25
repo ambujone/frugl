@@ -110,7 +110,8 @@ impl Trainer {
             let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
             // It runs in the arena of the program's step and in the memory
             // that this takes outside it, so neither may be larger. What
-            // waits in host memory for that step waits for this one too.
+            // waits in host memory for that step waits for this one too. On
+            // several devices this holds for the part that runs for a batch.
             let more = |p: &KernelProgram| match outside(p) <= fit.outside {
                 true => 0,
                 false => u64::MAX,
@@ -122,12 +123,17 @@ impl Trainer {
                 .counting(more)
                 .first(Some(arena + freed), allow);
             let fits = |f: &Fit| {
-                prepare_waiting(&f.graph, f.target, waiting).is_ok_and(|(.., plan)| {
+                let g = self.batch_part(&f.graph, f.target)?;
+                let plan = prepare_waiting(&g, f.target, waiting);
+                Ok::<_, String>(plan.is_ok_and(|(p, _, plan)| {
                     let l = &plan.layout;
-                    l.persistent_bytes + l.transient_bytes <= arena
-                })
+                    l.persistent_bytes + l.transient_bytes <= arena && more(&p) == 0
+                }))
             };
-            Ok((fitted.ok().flatten()).filter(|f| same(&f.graph) && fits(f)))
+            match fitted.ok().flatten().filter(|f| same(&f.graph)) {
+                Some(f) if fits(&f)? => Ok(Some(f)),
+                _ => Ok(None),
+            }
         };
         let (mut lengths, mut short) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(rows, t) {
