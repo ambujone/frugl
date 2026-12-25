@@ -8,7 +8,7 @@ use crate::datafile::{
 };
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The most characters of a column's name.
 const NAME: usize = 60;
@@ -61,10 +61,15 @@ pub struct Bad {
     pub what: String,
 }
 
+/// The last line of each row of a table that takes several lines, by its first
+/// one. If a quote is missing in it, good rows are part of it.
+pub type Over = HashMap<usize, usize>;
+
 /// What the file has.
 pub struct Found {
     pub rows: Vec<Row>,
     pub bad: Vec<Bad>,
+    pub over: Over,
     /// Where the questions and the answers are, to show it.
     pub from: String,
     /// The system message that all conversations of the file share.
@@ -81,6 +86,7 @@ struct Table {
     sep: Option<char>,
     /// Whether the first line names `sep` and the second one the columns.
     says_sep: bool,
+    over: Over,
 }
 
 /// Reads the rows of the table or the JSONL file `text`.
@@ -342,6 +348,7 @@ fn chats(
     Ok(Found {
         rows,
         bad,
+        over: Over::new(),
         from: match lost {
             true => "conversations without their system messages, which --job answers keeps".into(),
             false => "conversations".into(),
@@ -422,6 +429,7 @@ fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, Stri
         rows,
         sep: None,
         says_sep: false,
+        over: Over::new(),
     })
 }
 
@@ -467,8 +475,12 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
     }
     let mut rows = Vec::new();
     let mut stop = None;
+    let mut over = Over::new();
     for (at, cells, quotes) in lines {
         let (line, last) = (*at.start(), *at.end());
+        if last > line {
+            over.insert(line, last);
+        }
         match quotes {
             Quotes::Good => {}
             // All lines after it are in this text, so there is no row to skip.
@@ -535,6 +547,7 @@ fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
         rows,
         sep: Some(sep),
         says_sep: datafile::separator(text).is_some(),
+        over,
     })
 }
 
@@ -627,6 +640,7 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
     Ok(Found {
         rows,
         bad,
+        over: table.over,
         from: format!(
             "the {asked} from {:?}, the {given} from {}",
             table.names[text],
@@ -871,6 +885,7 @@ pub fn lines(text: &str) -> Option<Found> {
     Some(Found {
         rows,
         bad,
+        over: Over::new(),
         from: format!("a question and its answer on each line with {sep:?} between them"),
         system: None,
         fields: Vec::new(),

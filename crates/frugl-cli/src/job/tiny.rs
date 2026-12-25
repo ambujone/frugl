@@ -1,7 +1,7 @@
 //! `frugl new --job tiny`: a tiny model from nothing that learns questions
 //! and answers by heart or continues a text. Its tokens are characters.
 
-use super::rows::Row;
+use super::rows::{Over, Row};
 use super::{Options, write_file};
 use crate::datafile::{one_line, shuffled};
 use crate::tune::swap;
@@ -67,7 +67,7 @@ fn separator(rows: &[Row]) -> String {
 
 /// The model that learns the answers of `rows` by heart. It knows no more
 /// than its file, so it learns every row and none is kept back.
-pub fn answers(o: &Options, rows: &mut Vec<Row>) -> Result<Tiny, String> {
+pub fn answers(o: &Options, rows: &mut Vec<Row>, over: &Over) -> Result<Tiny, String> {
     let mut notes = Vec::new();
     let broken = |s: &str| s.contains(['\n', '\r']);
     let joined: Vec<usize> = (rows.iter())
@@ -94,6 +94,7 @@ pub fn answers(o: &Options, rows: &mut Vec<Row>) -> Result<Tiny, String> {
         let long: Vec<usize> = (rows.iter().filter(|r| length(r) > most))
             .map(|r| r.line)
             .collect();
+        let merged = super::whole_lines(&long, over);
         let long = super::rows_on(&long);
         let whole = Options {
             context: Some(longest),
@@ -112,7 +113,9 @@ pub fn answers(o: &Options, rows: &mut Vec<Row>) -> Result<Tiny, String> {
                 skip.command()
             ));
         }
-        notes.push(format!("Left out {long} longer than {most} characters."));
+        notes.push(format!(
+            "Left out {long} longer than {most} characters.{merged}"
+        ));
         rows.retain(|r| length(r) <= most);
         super::enough(o, rows, 2)?;
         longest = rows.iter().map(length).max().unwrap_or(0);
@@ -386,8 +389,8 @@ mod tests {
         let mut rows = vec![row("a?", "b > c\nd"), row(&"x".repeat(60), "é")];
         // 400 characters of three bytes are no long row.
         let mut japanese = vec![row(&"あ".repeat(400), "い"), row("う", "え")];
-        assert!(answers(&o, &mut japanese).is_ok());
-        let tiny = answers(&o, &mut rows).unwrap();
+        assert!(answers(&o, &mut japanese, &Over::new()).is_ok());
+        let tiny = answers(&o, &mut rows, &Over::new()).unwrap();
         assert!(tiny.train.starts_with("a? => b > c d\n"), "{}", tiny.train);
         for part in [
             "const LETTERS = 64;                    // room",
