@@ -1,0 +1,21 @@
+name: Keep a part of what cc compiled
+description: Saves a downloaded ccache as main's newest cache of one part of the tests.
+inputs:
+  part:
+    description: The part, from 1 to 6. Nothing happens if it was not downloaded.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: move
+      shell: bash
+      run: |
+        rm -rf target/ccache
+        part="$RUNNER_TEMP/ccache/ccache-$RUNNER_OS-${{ inputs.part }}"
+        [ -d "$part" ] || exit 0
+        mkdir -p target && mv "$part" target/ccache && echo here=true >> "$GITHUB_OUTPUT"
+    - if: steps.move.outputs.here == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: cc2-${{ runner.os }}-${{ inputs.part }}-${{ github.run_id }}-${{ github.run_attempt }}
