@@ -388,7 +388,7 @@ impl Context {
                 .map(|p| (shared(&p.tokens), p.slot))
                 .max_by_key(|&(n, _)| n)
                 .filter(|&(n, _)| n > here);
-            if here < self.asked.min(prompt.len()) && self.fed - here >= WORTH {
+            if here < self.asked && self.fed - here >= WORTH {
                 self.park(logits, each, back.map(|b| b.1))?;
             }
             if let Some((n, slot)) = back {
@@ -1122,6 +1122,24 @@ mod tests {
             turn(&mut ctx, &mut m, prompt);
         }
         assert_eq!(turn(&mut ctx, &mut m, &talk).1, 1);
+    }
+
+    /// An agent that starts with the first message of another conversation
+    /// does not push it out: that one goes on from a copy.
+    #[test]
+    fn the_same_first_message_keeps_the_longer_conversation() {
+        let mut ctx = Context::new(4096, 256, 100, Device::Cpu).with_room(1 << 20);
+        let mut m = Held::default();
+        let first = [50; 200];
+        let mut talk = first.to_vec();
+        for k in 0..3 {
+            let (reply, _) = turn(&mut ctx, &mut m, &talk);
+            talk.extend(reply);
+            talk.extend([70 + k; 100]);
+        }
+        turn(&mut ctx, &mut m, &first);
+        let (_, read) = turn(&mut ctx, &mut m, &talk);
+        assert_eq!(read, 101);
     }
 
     /// The copies parked longest ago are freed when the room is full, and
