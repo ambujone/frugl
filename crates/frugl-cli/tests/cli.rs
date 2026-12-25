@@ -5794,6 +5794,8 @@ fn an_export_keeps_the_files_of_others() {
         from.join("chat_template.jinja"),
     )
     .unwrap();
+    // An export only reads the weights, which can be in a folder of their own.
+    symlink(path("bare/m.safetensors"), from.join("model.safetensors")).unwrap();
     for (cache, whole) in [(&hub, true), (&dir.join("none"), false)] {
         let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .current_dir(&from)
