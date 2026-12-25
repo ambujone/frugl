@@ -1426,10 +1426,9 @@ impl<'a> Lowerer<'a> {
                 let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);
                 let max = name == "max";
                 if let (Val::Tensor(_), Val::Num(Num::Int(n)), true) = (&a, &b, pos.len() == 3) {
-                    return err(
-                        pos[1].span,
-                        format!("`{name}` takes its axis as `axis = {n}`"),
-                    );
+                    let write = format!("axis = {n}");
+                    let msg = format!("`{name}` takes its axis as `{write}`");
+                    return Err(Diagnostic::new(pos[1].span, msg).with_fix(pos[1].span, write));
                 }
                 self.arity(f, args, 2, 2, &[])?;
                 match (a, b) {
@@ -1824,16 +1823,18 @@ impl<'a> Lowerer<'a> {
                     && args.len() == 2
                 {
                     let n = self.cx.text(to.span);
-                    let write = match crate::idiom::int(from) {
-                        Some(0) => format!("arange({n})"),
-                        _ => format!("(arange({n} - {0}) + {0})", crate::idiom::receiver(from)),
+                    let (write, shown) = match crate::idiom::int(from) {
+                        Some(0) => (format!("arange({n})"), format!("arange({n})")),
+                        _ => {
+                            let from = crate::idiom::receiver(from);
+                            let sum = format!("arange({n} - {from}) + {from}");
+                            (sum.clone(), format!("({sum})"))
+                        }
                     };
-                    return err(
-                        f.span,
-                        format!(
-                            "`arange` takes the number of values and starts at 0, write `{write}`"
-                        ),
+                    let msg = format!(
+                        "`arange` takes the number of values and starts at 0, write `{shown}`"
                     );
+                    return Err(Diagnostic::new(f.span, msg).with_fix(span, write));
                 }
                 self.arity(f, args, 1, 1, &[])?;
                 let n = self.dim(pos[0])?;
@@ -1868,10 +1869,8 @@ impl<'a> Lowerer<'a> {
                 let args: Vec<_> = (args.iter())
                     .map(|a| (a.name.map(|n| n.name.as_str()), a.value))
                     .collect();
-                err(
-                    f.span,
-                    crate::check::unknown_fn(name, &args, self.cx.fns.keys().copied()),
-                )
+                let known = self.cx.fns.keys().copied();
+                Err(crate::check::unknown_fn(f, span, &args, known))
             }
         }
     }
@@ -2175,10 +2174,9 @@ impl<'a> Lowerer<'a> {
             && let [x, w, b] = &args[..]
         {
             let [x, w, b] = [x, w, b].map(|a| self.cx.text(a.1));
-            return err(
-                span,
-                format!("`linear` has no bias, write `linear({x}, {w}) + {b}`"),
-            );
+            let write = format!("linear({x}, {w}) + {b}");
+            let msg = format!("`linear` has no bias, write `{write}`");
+            return Err(Diagnostic::new(span, msg).with_fix(span, write));
         }
         if args.len() != f.params.len() {
             let s = if f.params.len() == 1 { "" } else { "s" };
