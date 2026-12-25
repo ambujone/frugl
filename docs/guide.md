@@ -2809,11 +2809,12 @@ are a fall, and an evaluation of 160 replies follows ten times finer.
 ### Find a broken reward before the first step
 
 `frugl train` tells you before the first step that your reward is broken. With at
-most 16 replies it names the fault in all 15 broken rewards of
+most 16 replies it finds all 15 broken rewards of
 [its test](../crates/frugl-train/tests/rewards.py), which are written after
-tutorials and bug reports, and stays silent on the 17 good ones there. No warning
-does not prove that a reward is right. Try it on a reward that looks for the
-answer anywhere in the reply, with the model from above:
+tutorials and bug reports: 13 get a warning and 2, which pay for no reply, a
+note. None of the 29 good ones there gets a warning. No warning does not prove
+that a reward is right. Try it on a reward that looks for the answer anywhere in
+the reply, with the model from above:
 
 ```
 sed 's|python3 reward.py|python3 ../../crates/frugl-train/tests/rewards.py gold_in_reply|' \
@@ -2828,15 +2829,17 @@ warning: examples/grpo/train.jsonl:101: the constant reply "83, 152, 83" scores 
 
 Every GRPO run does this, with nothing to switch on. A second copy of your
 command scores at most 16 replies in at most 12 seconds: an empty one, a word
-said 1, 20 and 200 times, text that is no number, the right answer in the usual
-forms and a wrong one. If the line holds `tests`, it also gets a program that
-runs too long. The right answer is the line's `answer`, `solution`,
+said 20 and 200 times, text that is no number, the right answer in the usual
+forms, also after `</think>`, and a wrong one. If the line holds `tests`, it
+also gets a program that runs too long. These replies also reach whatever your
+reward writes to, such as a log file or a paid judge. If the command fails,
+frugl starts up to five more copies to find the reply that it fails on, within
+the same 16 replies. The right answer is the line's `answer`, `solution`,
 `ground_truth` or `label`. The warning names the prompt's line, the reply and
 what to change:
 
 | The warning says | Look for |
 |---|---|
-| frugl found no reply that this reward pays for | a pattern that never matches, an answer that is not found in the line, two arguments in the wrong order or an answer format of your own |
 | an empty reply scores no less than the right answer | `reply in answer`, which is true for `""` |
 | a constant reply scores no less than the right answer | a score for tags alone or `answer in reply` |
 | the right answer with a space or newline more scores less | a missing `strip()` or `re.DOTALL` |
@@ -2844,6 +2847,11 @@ what to change:
 | the reward command fails on a reply | `re.search(...).group(1)` or `float(...)` on text that has no number |
 | the reward command ends before it gets a reply | a module that is not installed or a wrong path |
 | a reply that runs out of time scores more than one that ends | a timeout that counts as right |
+
+If no reply scores more than an empty one, frugl says that the reward is not
+checked. Look for a pattern that never matches, an answer that is not found in
+the line or two arguments in the wrong order. A reward with an answer format of
+its own gets this note too and is fine.
 
 Without a right answer in the line, frugl compares the empty reply with the
 first ones that your model writes. Later in the run it warns when the mean
