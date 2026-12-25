@@ -12,6 +12,8 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl chat` says before a download when a model is larger than your memory and how large the weights are, so you can stop it there.
 - Chat with the LoRA adapter that you trained with PEFT or Unsloth: `frugl chat my-adapter` finds its base model and runs it. `frugl serve my-adapter` serves it and `frugl new my-adapter --chat -o my.frugl` trains it further. The [guide](docs/guide.md#an-adapter-that-you-trained-in-the-cloud) shows it.
 - See which lines of your program take the time of a training step: `frugl train FILE.frugl --profile` prints the ten that take the most. The [guide](docs/guide.md#where-the-time-of-a-step-goes) shows the table.
+- `frugl serve` keeps to the smallest and largest integer of a JSON schema, so zod and Pydantic schemas with integers work. It answers apps that call your computer `host.docker.internal`. The [guide](docs/guide.md#with-open-webui-opencode-and-langchain) has lines to paste for Open WebUI, OpenCode and LangChain.
+- `frugl serve` refuses a request with a `frequency_penalty` or `presence_penalty` other than 0 or a `repetition_penalty` other than 1 and says what to send. 0.5.13 ignored them.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
