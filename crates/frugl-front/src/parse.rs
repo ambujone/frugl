@@ -49,10 +49,13 @@ const CLAUSES: [&str; 15] = [
     "sample",
 ];
 
+/// What an item starts with.
+const ITEM: &str = "`const`, `model`, `fn`, `optimizer` or `train`";
+
 /// Parses a memory size on its own, such as a `--budget` value, the same
 /// way as in a `budget` clause.
 pub(crate) fn size(src: &str) -> Result<(Expr, Option<Ident>), Diagnostic> {
-    let mut p = Parser::new(lex(src)?);
+    let mut p = Parser::new(src, lex(src)?);
     let size = p.size()?;
     if p.peek() != &Tok::Eof {
         return p.error("the end of the size");
@@ -66,7 +69,7 @@ pub fn parse(src: &str) -> Result<Program, Diagnostic> {
 
 /// Parses `src` as one expression.
 pub(crate) fn parse_expr(src: &str) -> Option<Expr> {
-    Parser::new(lex(src).ok()?).expr().ok()
+    Parser::new(src, lex(src).ok()?).expr().ok()
 }
 
 /// Parses `src` with `at` added to every span.
@@ -76,16 +79,19 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
         t.span.lo += at;
         t.span.hi += at;
     }
-    Parser::new(toks.clone()).program().map_err(|mut d| {
-        floor_division(src, at, &toks, &mut d);
+    Parser::new(src, toks.clone()).program().map_err(|mut d| {
+        if !floor_division(src, at, &toks, &mut d) {
+            braces(src, &toks, &mut d);
+        }
         d
     })
 }
 
 /// Says what to write for the error `d` that a `//` of Python gives, as in
 /// `if L // 2 == 0 {`: frugl reads the rest of the line as a comment and
-/// fails at the next token or where the `;` belongs.
-fn floor_division(src: &str, at: u32, toks: &[Token], d: &mut Diagnostic) {
+/// fails at the next token or where the `;` belongs. Returns whether `d` is
+/// such an error.
+fn floor_division(src: &str, at: u32, toks: &[Token], d: &mut Diagnostic) -> bool {
     let text = |s: Span| &src[(s.lo - at) as usize..(s.hi - at) as usize];
     for (i, pair) in toks.windows(2).enumerate() {
         let (a, b) = (&pair[0], &pair[1]);
@@ -123,8 +129,115 @@ fn floor_division(src: &str, at: u32, toks: &[Token], d: &mut Diagnostic) {
             Span { lo, hi: lo + 2 },
             format!("`//` starts a comment in frugl, to divide and round down write `{fix}`"),
         );
-        return;
+        return true;
     }
+    false
+}
+
+/// A `{` that is open.
+struct Open {
+    span: Span,
+    line: usize,
+    /// The indentation of its statement, unless the lines of its block have
+    /// no more than that.
+    indent: Option<usize>,
+}
+
+/// Names the place of the `}` that is missing or one too many, for the error
+/// `d` that this gives: often lines later, at the next `fn` or at the end of
+/// the file. The indentation shows the block that is not closed. Returns
+/// whether `d` is such an error.
+fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
+    let count = |p| toks.iter().filter(|t| t.tok == Tok::Punct(p)).count();
+    let (opened, closed) = (count("{"), count("}"));
+    if opened == closed {
+        return false;
+    }
+    let mut open: Vec<Open> = Vec::new();
+    // The line, its indentation, that of its statement and how many `(` and
+    // `[` are open.
+    let (mut line, mut margin, mut indent, mut depth) = (0, 0, 0, 0usize);
+    let mut last = Span::default();
+    for t in toks {
+        let gap = src.get(last.hi as usize..t.span.lo as usize).unwrap_or("");
+        let first = last.hi == 0 || gap.contains('\n') || t.tok == Tok::Eof;
+        let closes = t.tok == Tok::Punct("}");
+        if first {
+            line += 1;
+            margin = match t.tok {
+                Tok::Eof => 0,
+                _ => gap.len() - gap.rfind('\n').map_or(0, |n| n + 1),
+            };
+            if depth == 0 {
+                indent = margin;
+            }
+        }
+        // A block that starts on this line, with no more indentation than
+        // the statement that it belongs to.
+        if first
+            && !closes
+            && let Some(o) = open.last_mut()
+            && o.line + 1 == line
+            && o.indent.is_some_and(|i| i >= margin)
+            && t.tok != Tok::Eof
+        {
+            o.indent = None;
+        }
+        let ends = match open.last() {
+            Some(o) if first && depth == 0 => (o
+                .indent
+                .is_some_and(|i| i > margin || i == margin && !closes))
+            .then_some(o),
+            _ => None,
+        };
+        if opened > closed
+            && let Some(o) = ends
+        {
+            if last.hi > d.span.lo {
+                return false;
+            }
+            let at = Span {
+                lo: last.hi,
+                hi: last.hi,
+            };
+            let msg = format!("expected `}}` here, found {}", describe(&t.tok));
+            *d = Diagnostic::new(at, msg).with_note(Some(o.span), "to close this `{`");
+            return true;
+        }
+        match t.tok {
+            Tok::Punct("(" | "[") => depth += 1,
+            Tok::Punct(")" | "]") => depth = depth.saturating_sub(1),
+            Tok::Punct(";") => depth = 0,
+            Tok::Punct("{") => {
+                depth = 0;
+                open.push(Open {
+                    span: t.span,
+                    line,
+                    indent: Some(indent),
+                });
+            }
+            Tok::Punct("}") => {
+                depth = 0;
+                let o = open.pop();
+                let early = (o.as_ref())
+                    .is_some_and(|o| o.line != line && o.indent.is_some_and(|i| i < margin));
+                if closed > opened && (o.is_none() || early) {
+                    if t.span.lo > d.span.lo {
+                        return false;
+                    }
+                    let one = Diagnostic::new(t.span, "there is one `}` too many, remove this one");
+                    *d = match o {
+                        Some(o) => one.with_note(Some(o.span), "it closes this `{`"),
+                        None => one,
+                    };
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        last = t.span;
+    }
+    false
 }
 
 /// Whether the comment `rest` after a `//` reads as the rest of a division:
@@ -224,7 +337,7 @@ fn assign_in_if(name: &str, cond: &Expr, a: &Expr, b: Option<&Expr>, declares: b
 /// The tokens of a program that parses and the indices of those that take no
 /// space before them where their text alone does not say so.
 pub(crate) fn glued(src: &str) -> Result<(Vec<Token>, HashSet<usize>), Diagnostic> {
-    let mut p = Parser::new(lex(src)?);
+    let mut p = Parser::new(src, lex(src)?);
     p.bounded = true;
     p.program()?;
     Ok((p.toks, p.glued))
@@ -253,13 +366,18 @@ pub(crate) fn recover(src: &str) -> (Program, Vec<Diagnostic>) {
             return (Program { items: Vec::new() }, errors);
         }
     };
-    let mut p = Parser::new(toks.clone());
+    let mut p = Parser::new(&text, toks.clone());
+    let unreadable = errors.len();
     p.errors = Some(errors);
     p.bounded = true;
     let program = p.program().expect("the errors are kept");
     let mut errors = p.errors.take().unwrap_or_default();
-    for d in &mut errors {
-        floor_division(&text, 0, &toks, d);
+    let mut paired = false;
+    for (k, d) in errors.iter_mut().enumerate() {
+        // One brace gives more than one error and the others may be real.
+        if !floor_division(&text, 0, &toks, d) && !paired && k >= unreadable {
+            paired = braces(&text, &toks, d);
+        }
     }
     let line = |d: &Diagnostic| src[..d.span.lo as usize].matches('\n').count();
     let mut lines = HashSet::new();
@@ -286,7 +404,8 @@ const BOUNDED_BLOCKS: usize = 200;
 /// optimizations takes about four times as much.
 pub const STACK: usize = if cfg!(debug_assertions) { 2048 } else { 512 } << 20;
 
-struct Parser {
+struct Parser<'a> {
+    src: &'a str,
     toks: Vec<Token>,
     pos: usize,
     /// The function whose arguments are being parsed, for messages.
@@ -316,9 +435,10 @@ fn describe(t: &Tok) -> String {
     }
 }
 
-impl Parser {
-    fn new(toks: Vec<Token>) -> Parser {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, toks: Vec<Token>) -> Parser<'a> {
         Parser {
+            src,
             toks,
             pos: 0,
             callee: None,
@@ -446,11 +566,71 @@ impl Parser {
         t
     }
 
+    /// The error for a part that is missing.
     fn error<T>(&self, expected: &str) -> Result<T, Diagnostic> {
-        Err(Diagnostic::new(
-            self.span(),
-            format!("expected {expected}, found {}", describe(self.peek())),
-        ))
+        match self.line_ends() {
+            true => self.missing(expected),
+            false => self.unexpected(expected),
+        }
+    }
+
+    /// The error for the next token, which cannot start anything here.
+    fn unexpected<T>(&self, expected: &str) -> Result<T, Diagnostic> {
+        let msg = format!("expected {expected}, found {}", self.found());
+        Err(Diagnostic::new(self.span(), msg))
+    }
+
+    /// The error for a part that belongs right after the last token. The next
+    /// one is often on another line.
+    fn missing<T>(&self, expected: &str) -> Result<T, Diagnostic> {
+        let end = self.last().hi;
+        let msg = format!("expected {expected} here, found {}", self.found());
+        Err(Diagnostic::new(Span { lo: end, hi: end }, msg))
+    }
+
+    /// The next token for a message, a number as the program writes it.
+    fn found(&self) -> String {
+        match self.peek() {
+            Tok::Float(_) => format!("`{}`", self.text(self.span())),
+            t => describe(t),
+        }
+    }
+
+    fn text(&self, span: Span) -> &str {
+        (self.src.get(span.lo as usize..span.hi as usize)).unwrap_or_default()
+    }
+
+    /// Whether the last token ends its line.
+    fn line_ends(&self) -> bool {
+        let gap = Span {
+            lo: self.last().hi,
+            hi: self.span().lo,
+        };
+        self.pos > 0 && (self.peek() == &Tok::Eof || self.text(gap).contains('\n'))
+    }
+
+    /// Whether the next token is on this line and starts a value, so that an
+    /// operator or a `,` may be missing before it.
+    fn value_follows(&self) -> bool {
+        !self.line_ends()
+            && match self.peek() {
+                Tok::Ident(w) => !RESERVED.contains(&w.as_str()),
+                Tok::Int(_) | Tok::Float(_) | Tok::Str(_) => true,
+                _ => false,
+            }
+    }
+
+    /// Reads the bracket `close` that ends what `open` starts.
+    fn close(&mut self, open: Span, close: &str) -> Result<(), Diagnostic> {
+        if self.eat(close) {
+            return Ok(());
+        }
+        if self.value_follows() {
+            return self.unexpected(&format!("an operator, `,` or `{close}`"));
+        }
+        let note = format!("to close this `{}`", self.text(open));
+        self.error(&format!("`{close}`"))
+            .map_err(|d: Diagnostic| d.with_note(Some(open), note))
     }
 
     fn is(&self, p: &str) -> bool {
@@ -469,13 +649,14 @@ impl Parser {
         if self.is(p) {
             Ok(self.bump().span)
         } else if p == ";" {
-            // The next token is often on another line, so the error points
-            // to where the `;` belongs.
-            let end = self.last().hi;
-            Err(Diagnostic::new(
-                Span { lo: end, hi: end },
-                format!("expected `;` here, found {}", describe(self.peek())),
-            ))
+            match self.peek() {
+                Tok::Punct(b @ (")" | "]")) => {
+                    let msg = format!("there is one `{b}` too many, remove this one");
+                    Err(Diagnostic::new(self.span(), msg))
+                }
+                _ if self.value_follows() => self.missing("`;` or an operator"),
+                _ => self.missing("`;`"),
+            }
         } else {
             self.error(&format!("`{p}`"))
         }
@@ -622,7 +803,7 @@ impl Parser {
         mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
     ) -> Result<Vec<T>, Diagnostic> {
         self.glued.insert(self.pos);
-        self.expect(open)?;
+        let open = self.expect(open)?;
         let mut v = Vec::new();
         while !self.is(close) {
             let parts = self.parts;
@@ -635,14 +816,14 @@ impl Parser {
                 break;
             }
         }
-        self.expect(close)?;
+        self.close(open, close)?;
         Ok(v)
     }
 
     fn item(&mut self) -> Result<Item, Diagnostic> {
         let kw = match self.peek() {
             Tok::Ident(s) => s.clone(),
-            _ => return self.error("an item (`const`, `model`, `fn`, `optimizer` or `train`)"),
+            _ => return self.unexpected(ITEM),
         };
         match kw.as_str() {
             "const" => {
@@ -690,8 +871,7 @@ impl Parser {
                         format!("a constant starts with `const`, as in `const {kw} = ...;`")
                     }
                     _ => {
-                        return self
-                            .error("an item (`const`, `model`, `fn`, `optimizer` or `train`)");
+                        return self.unexpected(ITEM);
                     }
                 };
                 Err(Diagnostic::new(self.span(), hint))
@@ -865,7 +1045,7 @@ impl Parser {
         let lo = self.span();
         let kind = match self.peek() {
             Tok::Ident(s) => s.clone(),
-            _ => return self.error("a train clause"),
+            _ => return self.unexpected("a train clause"),
         };
         self.bump();
         if self.is("=") && CLAUSES.contains(&kind.as_str()) {
@@ -1209,7 +1389,7 @@ impl Parser {
                 }
             }
             self.pos = start;
-            return self.error(want);
+            return self.unexpected(want);
         };
         Ok(Stmt {
             kind,
@@ -1566,7 +1746,7 @@ impl Parser {
     /// Reads what is one level further in.
     fn nested<T>(
         &mut self,
-        read: impl FnOnce(&mut Parser) -> Result<T, Diagnostic>,
+        read: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
     ) -> Result<T, Diagnostic> {
         // The limits of a bounded parser are lower.
         if self.nest == MAX_NEST && !self.bounded {
@@ -1856,7 +2036,7 @@ impl Parser {
                 if self.is_kw("if") {
                     return Err(self.if_after("out", &e, true));
                 }
-                self.expect(")")?;
+                self.close(span, ")")?;
                 e.span = span.to(self.last());
                 return Ok(e);
             }
