@@ -29,6 +29,7 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - [Build an AI that you own](docs/own-your-ai.md) takes you from 60 examples to an AI in a folder that you can chat with, call from your app and run in Ollama. `frugl train` says about how long a run takes, `frugl serve` prints a request that you can paste and `frugl export --ollama` adds the instruction that the model learned with.
 - `frugl score` compares fixed answers of any length with counting words, tells you when a small lead can be luck and shows the rows that a job with fields got wrong.
 - `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and the compiled code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
+- `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and on Linux and macOS its C code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
 
 ## 0.5.14 (2026-12-25)
 
