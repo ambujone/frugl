@@ -184,7 +184,8 @@ impl Status {
         let of = self.steps.map_or(String::new(), |n| format!(" of {n}"));
         let loss = match self.loss {
             Some(l) => format!(", loss {l:.4}"),
-            None if self.step > 0 => ", loss is not a number".into(),
+            // A run that goes on from a checkpoint has no loss before its first step.
+            None if self.step > 0 && self.seconds_left.is_some() => ", loss is not a number".into(),
             None => String::new(),
         };
         format!("step {}{of}{loss}", self.step)
