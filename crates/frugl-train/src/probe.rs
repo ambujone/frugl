@@ -619,8 +619,9 @@ pub struct Watch {
     paid: Option<String>,
     /// The mean rewards of the first groups.
     start: Vec<f64>,
-    /// The last groups that the reply won: their prompts and mean rewards.
-    won: Vec<(usize, f64)>,
+    /// The last groups that the reply won: their prompts, mean rewards and
+    /// best rewards.
+    won: Vec<(usize, f64, f64)>,
     reply: Vec<u32>,
     warned: bool,
 }
@@ -630,8 +631,8 @@ impl Watch {
     /// warning after the first groups if an empty reply scores as much as the
     /// best of each and more than some, and one time later: at least half of
     /// each of the last groups is the same reply with the group's best reward,
-    /// for prompts that ask for different replies, and the mean reward is
-    /// above that of the first groups.
+    /// for prompts that ask for different replies, it scores about as much on
+    /// each, and the mean reward is above that of the first groups.
     /// `text` decodes a reply to `q`.
     pub fn group(
         &mut self,
@@ -674,14 +675,19 @@ impl Watch {
             self.won.clear();
             self.reply.clone_from(&reply.tokens);
         }
-        self.won.push((q, mean));
+        self.won.push((q, mean, top));
         let from = self.won.len().saturating_sub(GROUPS);
         let last = &self.won[from..];
         let was = self.start.iter().sum::<f64>() / GROUPS as f64;
         let now = last.iter().map(|w| w.1).sum::<f64>() / GROUPS as f64;
         let of = |q: usize| &prompts.prompts[q];
         let differ = last.iter().any(|w| asks_other(of(w.0), of(q)));
-        if self.warned || last.len() < GROUPS || !differ || now <= was {
+        // Where every reply is the same wrong one, it is the best of its group
+        // too. One like `yes`, right on some prompts, scores far less on others.
+        let low = last.iter().map(|w| w.2).fold(f64::INFINITY, f64::min);
+        let high = last.iter().map(|w| w.2).fold(f64::NEG_INFINITY, f64::max);
+        let everywhere = low > (was + high) / 2.0;
+        if self.warned || last.len() < GROUPS || !differ || now <= was || !everywhere {
             return None;
         }
         self.warned = true;
@@ -1006,6 +1012,12 @@ for line in sys.stdin:
             _ => (q, [7, 7, 7, 5], [0.0, 0.0, 0.0, 1.0]),
         });
         assert_eq!(run(sums, half), [""; 0]);
+        // The same where the model writes nothing else any more, with and
+        // without a bonus for the format.
+        for wrong in [0.0, 0.3] {
+            let all = [0, 1, 0, 1, 0, 1, 0, 1].map(|q| (q, [7; 4], [[1.0, wrong][q]; 4]));
+            assert_eq!(run(sums, all), [""; 0]);
+        }
         // Each prompt has its own short right answer.
         let right = [0, 1, 0, 1, 0, 1, 0, 1].map(|q| (q, [q as u32 + 7; 4], [1.0; 4]));
         assert_eq!(run(sums, right), [""; 0]);
