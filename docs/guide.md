@@ -2521,10 +2521,42 @@ test. It is one run with one seed.
 - Questions that are also in the training file get a warning and a count without
   them. A question that is too long for the model counts as wrong and is named
   with its line.
+- Questions that are nearly the same as one in the training file get a count without
+  them too. Such a pair shares 7 of 10 of its words and has the same answer.
+- `It is much worse on "refund" (0 of 7 right)` names a label that the model gets wrong
+  far more often than the others.
+- `Too few test questions to judge` names the labels with fewer than 5 questions and says
+  how many more you need. Give frugl a larger file with `--test FILE`.
 - If most right answers are sentences you see the first five to read, as the same
   answer in other words counts as wrong.
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
   answer in each row. `-o FILE` writes every question with its answers as JSON lines.
+
+**A model that makes up values is caught in one line.** In a test with planted faults on
+two public data sets frugl named it in 20 of 20 runs and raised no false alarm in 20 clean
+ones. Score a model that you made with `--job fields`:
+
+```
+frugl score tables/job.frugl --load tables/learned.safetensors --tokenizer tables/tokenizer.json
+```
+
+```
+50 of 69 right
+untrained model: 0 of 69
+1 test question is nearly the same as one in tables/train.jsonl (line 38 of tables/val.jsonl). On the 68 new ones it has 49 right.
+Each field on its own:
+  kind: 65 of 69 right, always "restaurant": 24
+  people: 66 of 69 right, always "": 32
+  city: 63 of 69 right, always "": 46
+  cuisine: 64 of 69 right, always "": 63
+  time: 66 of 69 right, always "": 45
+Fields with no value: 203 of 209 left empty. With a value: 121 of 136 right
+```
+
+That is most of what it prints for SmolLM2-135M-Instruct after 150 steps on 629 requests for
+a table from the [SNIPS data](https://github.com/sonos/nlu-benchmark) (CC0). `Fields with no
+value` counts how often the model leaves a field empty when the text does not have it. If it
+fills in far too many, the line ends in `It fills in fields that should be empty`.
 
 A tiny model that learned from [`lines`](from-questions-to-chat.md) is scored
 the same way with a `.txt` file. If its program keeps no lines back it is asked the
