@@ -17,6 +17,7 @@ use crate::{file_error, hub};
 use frugl_train::json::Json;
 use frugl_train::{Feed, Feeds, Logits, RowLogits, Tokenizer};
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 
 /// The most tokens that a model directory reads, as lm-evaluation-harness
@@ -170,13 +171,31 @@ pub fn choice_scores(
     Ok(out)
 }
 
+/// The choices that a row reads after one window.
+struct Ask {
+    items: Range<usize>,
+    /// The tokens to read after the window, choice after choice.
+    steps: Vec<Step>,
+}
+
+/// A token of the choice `item` that is read at the position `at` to
+/// predict `next`.
+struct Step {
+    token: u32,
+    at: usize,
+    item: usize,
+    next: u32,
+}
+
 /// The sum of the log probabilities of the tokens of each choice of
 /// `items` after its window of question tokens, for a model of `rows` rows
-/// at once that predicts `classes`. Each row reads its window and then its
-/// choice a token at a time. Every window and choice must have a token and
-/// fit in the model's context together, but for the last token of the
-/// choice. `done` gets the number of items of each group of rows when they
-/// are scored.
+/// at once that predicts `classes`. Each row reads a window once and then,
+/// a token at a time, each of the choices that follow it in `items` with
+/// the same window. It keeps the tokens that its next window starts with, as
+/// the instructions and examples before every question of a file. Every
+/// window and choice must have a token and fit in the model's context
+/// together, but for the last token of the choice. `done` gets the number of
+/// items of each group of rows when they are scored.
 pub fn row_scores(
     logits: &mut RowLogits,
     rows: usize,
@@ -184,49 +203,72 @@ pub fn row_scores(
     items: &[(&[u32], &[u32])],
     mut done: impl FnMut(usize),
 ) -> Result<Vec<f64>, String> {
-    // Choices of about the same length share a group, so that few rows
-    // wait for the longest.
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by_key(|&i| (items[i].1.len(), items[i].0.len()));
-    let sorted: Vec<(&[u32], &[u32])> = order.iter().map(|&i| items[i]).collect();
+    let mut asks: Vec<Ask> = Vec::new();
+    for (item, &(w, c)) in items.iter().enumerate() {
+        if asks.last().is_none_or(|a| items[a.items.start].0 != w) {
+            asks.push(Ask {
+                items: item..item,
+                steps: Vec::new(),
+            });
+        }
+        let ask = asks.last_mut().expect("one is there");
+        ask.items.end = item + 1;
+        ask.steps.extend((1..c.len()).map(|k| Step {
+            token: c[k - 1],
+            at: w.len() + k - 1,
+            item,
+            next: c[k],
+        }));
+    }
+    // Questions with about as many tokens to read share a group, so that few
+    // rows wait for the longest.
+    let window = |a: &Ask| items[a.items.start].0;
+    asks.sort_by_key(|a| (a.steps.len(), window(a).len()));
     let mut out = vec![0.0; items.len()];
-    for (k, group) in sorted.chunks(rows).enumerate() {
-        // A row without an item reads the first token of the first window.
-        let spare = &group[0].0[..1];
+    let mut held: Vec<&[u32]> = vec![&[]; rows];
+    for group in asks.chunks(rows) {
+        // A row without a question reads the first token of the first window.
+        let spare = &window(&group[0])[..1];
         let windows: Vec<(&[u32], usize)> = (0..rows)
-            .map(|r| (group.get(r).map_or(spare, |g| g.0), 0))
+            .map(|r| {
+                let w = group.get(r).map_or(spare, window);
+                let same = w.iter().zip(held[r]).take_while(|(a, b)| a == b).count();
+                (w, same.min(w.len() - 1))
+            })
             .collect();
         let row = |all: &[f64], r: usize| -> Vec<f64> {
             let width = all.len() / rows;
             all[r * width..(r + 1) * width].to_vec()
         };
         let first = logits(Feeds::Windows(&windows))?;
-        let mut sums: Vec<f64> = (group.iter().enumerate())
-            .map(|(r, (_, c))| log_prob(&row(&first, r), classes, c[0]))
-            .collect();
-        let longest = group.iter().map(|g| g.1.len()).max().unwrap_or(0);
-        for i in 1..longest {
+        for (r, ask) in group.iter().enumerate() {
+            let first = row(&first, r);
+            for i in ask.items.clone() {
+                out[i] = log_prob(&first, classes, items[i].1[0]);
+            }
+        }
+        let longest = group.iter().map(|a| a.steps.len()).max().unwrap_or(0);
+        for k in 0..longest {
             // A row that is done reads its last token again where it
             // already read it, which leaves its cache as it was.
             let feeds: Vec<(u32, usize)> = (0..rows)
-                .map(|r| match group.get(r) {
-                    Some((w, c)) if i < c.len() => (c[i - 1], w.len() + i - 1),
-                    Some((w, c)) if c.len() > 1 => (c[c.len() - 2], w.len() + c.len() - 2),
-                    Some((w, _)) => (w[w.len() - 1], w.len() - 1),
-                    None => (spare[0], 0),
+                .map(|r| {
+                    let steps = group.get(r).map_or(&[][..], |a| &a.steps);
+                    match steps.get(k).or(steps.last()) {
+                        Some(s) => (s.token, s.at),
+                        None => (windows[r].0[windows[r].0.len() - 1], windows[r].0.len() - 1),
+                    }
                 })
                 .collect();
             let next = logits(Feeds::Next(&feeds))?;
-            for (r, (_, c)) in group.iter().enumerate() {
-                if i < c.len() {
-                    sums[r] += log_prob(&row(&next, r), classes, c[i]);
+            for (r, ask) in group.iter().enumerate() {
+                if let Some(s) = ask.steps.get(k) {
+                    out[s.item] += log_prob(&row(&next, r), classes, s.next);
                 }
             }
         }
-        for (r, sum) in sums.into_iter().enumerate() {
-            out[order[k * rows + r]] = sum;
-        }
-        done(group.len());
+        held = windows.iter().map(|w| w.0).collect();
+        done(group.iter().map(|a| a.items.len()).sum());
     }
     Ok(out)
 }
@@ -588,5 +630,69 @@ mod tests {
             choice_scores(&mut model, true, 4, 4, &ctx, &long).unwrap(),
             [None]
         );
+    }
+
+    /// Logits that depend on every token of `held` and its place.
+    fn of_all(held: &[u32]) -> Vec<f64> {
+        let mix = |h: u64, &k: &u32| (h ^ u64::from(k)).wrapping_mul(0x100_0000_01b3);
+        let h = held.iter().fold(0xcbf2_9ce4_8422_2325, mix);
+        (0..4).map(|k| (h >> (8 * k) & 7) as f64).collect()
+    }
+
+    #[test]
+    fn rows_read_a_question_once_and_keep_the_start_that_questions_share() {
+        let start = [3, 1, 2, 0, 1, 3, 2];
+        let ask = |rest: &[u32]| [&start[..], rest].concat();
+        let questions = [
+            (ask(&[1, 1]), vec![vec![2, 3], vec![3], vec![0, 1, 2]]),
+            (ask(&[2]), vec![vec![2], vec![2, 1]]),
+            (ask(&[]), vec![vec![1, 0], vec![0, 0]]),
+            (vec![0, 1], vec![vec![1, 2, 3, 0], vec![2]]),
+            (ask(&[1, 1, 3]), vec![vec![2, 2], vec![3, 3]]),
+        ];
+        let items: Vec<(&[u32], &[u32])> = (questions.iter())
+            .flat_map(|(q, choices)| choices.iter().map(|c| (&q[..], &c[..])))
+            .collect();
+        for rows in [1, 2, 3, 8] {
+            let mut held: Vec<Vec<u32>> = vec![Vec::new(); rows];
+            let mut read = 0;
+            let mut model = |feeds: Feeds| -> Result<Vec<f64>, String> {
+                match feeds {
+                    Feeds::Windows(w) => {
+                        for (held, &(w, from)) in held.iter_mut().zip(w) {
+                            assert!(from < w.len() && held.get(..from) == Some(&w[..from]));
+                            *held = w.to_vec();
+                            read += w.len() - from;
+                        }
+                    }
+                    Feeds::Next(n) => {
+                        for (held, &(token, at)) in held.iter_mut().zip(n) {
+                            held.truncate(at);
+                            assert_eq!(held.len(), at);
+                            held.push(token);
+                        }
+                    }
+                }
+                Ok(held.iter().flat_map(|h| of_all(h)).collect())
+            };
+            let mut done = 0;
+            let got = row_scores(&mut model, rows, 4, &items, |n| done += n).unwrap();
+            assert_eq!(done, items.len());
+            for (&(w, c), got) in items.iter().zip(got) {
+                let mut tokens = w.to_vec();
+                let mut want = 0.0;
+                for &k in c {
+                    want += log_prob(&of_all(&tokens), 4, k);
+                    tokens.push(k);
+                }
+                assert_eq!(got, want, "{w:?} {c:?} in {rows} rows");
+            }
+            if rows == 1 {
+                // The whole of the first question of each start and of the
+                // others what is new, or their last token.
+                let every: usize = items.iter().map(|i| i.0.len()).sum();
+                assert!(read * 2 < every, "read {read} of {every}");
+            }
+        }
     }
 }
