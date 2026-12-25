@@ -290,6 +290,33 @@ def in_group(t, replies):
     return [(w - statistics.mean(words)) / (spread + 1e-6) for w in words]
 
 
+# Reasons between tags and gives the answer after them.
+def after_think(t, r):
+    return float("</think>" in r and r.split("</think>")[-1].strip() == str(t["answer"]))
+
+
+# The same with a box and a bonus for the layout.
+def box_after_think(t, r):
+    m = re.fullmatch(r"<think>.*?</think>\s*\\boxed\{(.*?)\}", r.strip(), re.S)
+    layout = "<think>" in r and "</think>" in r
+    return 0.5 * layout + float(bool(m) and m.group(1).strip() == str(t["answer"]))
+
+
+# `label` is a number and the reply a word, which the line does not say.
+def label_word(t, r):
+    word = ["negative", "positive"][t["label"]]
+    return 0.2 * ("<answer>" in r) + float(tagged(r).strip().lower() == word)
+
+
+def label_only(t, r):
+    return float(r.strip().lower() == ["negative", "positive"][t["label"]])
+
+
+# Nothing for no answer and less for one that it cannot read.
+def own_form(t, r):
+    return 0.0 if not r.strip() else 1.0 if r.strip() == f"[[{t['answer']}]]" else -1.0
+
+
 TESTS = [{"prompt": p, "tests": t} for p, t in CODE]
 PLACES = [("What is the capital of France?", "Paris"), ("Who wrote Hamlet?", "William Shakespeare"),
           ("What is the largest ocean?", "the Pacific Ocean"), ("What metal is Au?", "gold")]
@@ -302,19 +329,20 @@ LETTERS = [{"prompt": f"Which letter comes before {b}? Reply in <answer> </answe
 QUERY = [{"prompt": f"Write SQL that lists all {t}.", "answer": f"SELECT * FROM {t}"} for t in ("staff", "orders")]
 BOOL = [{"prompt": f"Is {n} even? Reply yes or no.", "question": f"Is {n} even?", "answer": True, "idx": n} for n in (2, 4, 6, 8)]
 HOW = [f"We add {a} and {b}. " + "The tens and the ones are added one by one and then together. " * 4 for a, b in ((40, 2), (30, 12))]
+FEEL = [{"prompt": f"Is this review good? {s}", "label": i} for s, i in (("I loved it.", 1), ("I slept.", 0))]
 
 # name: (the reward, its data, what the warning has to say)
 REWARDS = {
     "no_dotall": (no_dotall, sums(XML), "space"),
-    "gold_not_found": (gold_not_found, sums(), "same"),
-    "counts_messages": (counts_messages, sums(), "same"),
+    "gold_not_found": (gold_not_found, sums(), "unchecked"),
+    "counts_messages": (counts_messages, sums(), "empty"),
     "both_empty": (both_empty, sums(), "empty"),
     "reply_in_gold": (reply_in_gold, sums(gold=str), "empty"),
     "last_line": (last_line, sums(), "space"),
     "box_no_strip": (box_no_strip, sums(BOX), "space"),
     "pays_letters": (pays_letters, FREE, "length"),
     "long_bonus": (long_bonus, sums(XML), "length"),
-    "scores_the_prompt": (scores_the_prompt, sums(), "same"),
+    "scores_the_prompt": (scores_the_prompt, sums(), "unchecked"),
     "no_match": (no_match, sums(XML), "crash"),
     "float_of_dots": (float_of_dots, sums(), "crash"),
     "tags_only": (tags_only, sums(XML), "constant"),
@@ -344,6 +372,11 @@ REWARDS = {
     "judged": (judged, sums(), None),
     "reward_model": (reward_model, FREE, None),
     "in_group": (in_group, FREE + [{"prompt": "Name a tree.", "tests": "none"}], None),
+    "after_think": (after_think, sums(), None),
+    "box_after_think": (box_after_think, sums(), None),
+    "label_word": (label_word, FEEL, "unchecked"),
+    "label_only": (label_only, FEEL, "unchecked"),
+    "own_form": (own_form, sums(), "unchecked"),
 }
 
 if __name__ == "__main__":
