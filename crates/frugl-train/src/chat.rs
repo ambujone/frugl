@@ -421,6 +421,7 @@ impl Template {
             }
             if has("<|im_start|>")
                 && has(nemotron3::PAST)
+                && !has(nemotron3::SWITCH)
                 && nemotron3::LITERALS.iter().all(|s| lit(s))
             {
                 let trims = has(nemotron3::TRIMS);
@@ -2715,6 +2716,14 @@ mod tests {
         assert!(parse(&keeps).unwrap_err().contains("<think>"));
         let keeps = format!("{keeps}{{%- set {} %}}", nemotron3::TOOL);
         assert_eq!(parse(&keeps), found(false, true));
+        // Nemotron 3 Nano Omni's, which takes words out of a user's text.
+        for known in [&drops, &trims, &keeps] {
+            let omni = format!(
+                "{known}{{%- set c = c.replace('{}', '') %}}",
+                nemotron3::SWITCH
+            );
+            assert!(parse(&omni).unwrap_err().contains("<think>"));
+        }
         // One that writes past replies in another way is not Nemotron 3's.
         assert!(parse(&nemotron).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
@@ -3352,7 +3361,11 @@ mod tests {
     #[test]
     fn nemotron_3_reads_only_the_new_turn() {
         for keeps in [false, true] {
-            dialog_reads(&Template::Nemotron3 { trims: true, keeps }, true);
+            let template = Template::Nemotron3 { trims: true, keeps };
+            dialog_reads(&template, true);
+            // A reply with reasoning has no empty think block in the next turn.
+            let thinks = [("a", "<think>why</think>hi"), ("b", "ok"), ("c", "")];
+            dialog_reads_turns(&template, false, &thinks);
         }
     }
 
@@ -3367,6 +3380,13 @@ mod tests {
     /// writes for the conversation so far, and with `forward` that it never
     /// feeds a position twice.
     fn dialog_reads(template: &Template, forward: bool) {
+        // The name of a token that ends a message is text.
+        let named = format!("c{}", template.end());
+        dialog_reads_turns(template, forward, &[("a", "hi"), ("b", ""), (&named, "ok")]);
+    }
+
+    /// [`dialog_reads`] with what the user says and the model replies.
+    fn dialog_reads_turns(template: &Template, forward: bool, turns: &[(&str, &str)]) {
         let tk = tokenizer(false, &[]);
         let message = Message::new;
         let end = tk.added(template.end()).unwrap();
@@ -3376,9 +3396,7 @@ mod tests {
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
-        // The name of a token that ends a message is text.
-        let named = format!("c{}", template.end());
-        for (say, reply) in [("a", "hi"), ("b", ""), (&named, "ok")] {
+        for &(say, reply) in turns {
             let script = tk.encoder().encode(reply).unwrap();
             let mut logits = |f: crate::Feed| {
                 let crate::Feed::Next(k, pos) = f else {
