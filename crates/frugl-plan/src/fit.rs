@@ -227,9 +227,21 @@ pub struct Fit {
 }
 
 impl Fit {
-    /// This plan with the frozen weights `names` in host memory.
-    fn waiting(mut self, names: &[String]) -> Result<Fit, FitError> {
+    /// This plan with every frozen weight that may wait in host memory there,
+    /// or `None` if none may.
+    pub fn all_waiting(&self) -> Result<Option<Fit>, FitError> {
+        let names = host::names(&self.program);
+        match self.target.cuda() && !names.is_empty() {
+            true => self.clone().waiting(&names, self.others).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// This plan with the frozen weights `names` in host memory, where the
+    /// other models of the run take `others` bytes of working memory.
+    fn waiting(mut self, names: &[String], others: u64) -> Result<Fit, FitError> {
         let before = self.total_bytes();
+        self.others = others;
         self.plan = after(&mut self.program, self.target, |p| {
             host::wait_on_host(p, names)
         })?;
@@ -587,6 +599,7 @@ pub struct Planner<'a> {
     room: u64,
     /// See [`Planner::beside`].
     others: u64,
+    others_waiting: u64,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -701,6 +714,7 @@ impl<'a> Planner<'a> {
             outside: None,
             room: 0,
             others: 0,
+            others_waiting: 0,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: [None, None, None, None],
             plans: Vec::new(),
@@ -729,9 +743,12 @@ impl<'a> Planner<'a> {
     }
 
     /// Counts at least `others` bytes of working memory in each plan from now
-    /// on: what another model of the run takes in the memory of the step.
-    pub fn beside(&mut self, others: u64) {
+    /// on: what another model of the run takes in the memory of the step. In
+    /// a plan with weights in host memory it is `waiting`, as a model that
+    /// reads such a weight needs room for a copy of it.
+    pub fn beside(&mut self, others: u64, waiting: u64) {
         self.others = others;
+        self.others_waiting = waiting;
         self.made = None;
     }
 
@@ -782,7 +799,7 @@ impl<'a> Planner<'a> {
         if all.is_empty() {
             return Ok(Err(best));
         }
-        let every = best.clone().waiting(&all)?;
+        let every = best.clone().waiting(&all, self.others_waiting)?;
         if every.total_bytes() > budget {
             let small = every.total_bytes() < best.total_bytes();
             return Ok(Err(if small { every } else { best }));
@@ -793,7 +810,7 @@ impl<'a> Planner<'a> {
         let mut names = host::by_cost(&fit);
         for i in (0..names.len()).rev() {
             let name = names.remove(i);
-            let with = best.clone().waiting(&names)?;
+            let with = best.clone().waiting(&names, self.others_waiting)?;
             if with.total_bytes() <= budget {
                 fit = with;
             } else {
@@ -803,7 +820,7 @@ impl<'a> Planner<'a> {
         // What the weights free beyond the budget may save recomputation.
         let room = budget + best.total_bytes().saturating_sub(fit.total_bytes());
         if let Ok(less) = self.search(Some(room), allow)? {
-            let less = less.waiting(&names)?;
+            let less = less.waiting(&names, self.others_waiting)?;
             if less.total_bytes() <= budget {
                 return Ok(Ok(less));
             }

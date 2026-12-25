@@ -762,21 +762,34 @@ fn file_errors_leave_out_the_error_code() {
 
 /// Evaluation of long rows takes more memory on a GPU than the smallest step.
 /// The one budget that a refusal names fits the whole run, with the optimizer
-/// state stored as the program allows.
+/// state stored as the program allows. With frozen weights in host memory
+/// evaluation takes more, as it copies them to the GPU too.
 #[test]
 fn the_budget_that_a_refusal_names_fits_the_run() {
+    let frozen = [
+        "allow     store int8 for optimizer",
+        "freeze    wte, qkv_w, fc_w, proj_w;\n  store     bf16 for frozen",
+    ];
+    named_budget_fits("named", &[], "optimizer state stored in int8");
+    named_budget_fits("waits", &[frozen], "frozen weights in host memory");
+}
+
+/// Checks the budget that a refusal of examples/tiny on long rows names, with
+/// `changes` made to the program. The plan in it says `said`.
+fn named_budget_fits(name: &str, changes: &[[&str; 2]], said: &str) {
     let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
-    for [from, to] in [
+    let long = [
         ["maxT = 16;", "maxT = 2048;"],
         ["const T = 16;", "const T = 2048;"],
         ["const L = 2;", "const L = 1;"],
         ["const B = 8;", "const B = 4;"],
         ["store bf16 for activations, ", ""],
-    ] {
+    ];
+    for [from, to] in long.iter().chain(changes) {
         assert!(src.contains(from), "{from}");
         src = src.replace(from, to);
     }
-    let name = format!("frugl-cli-named-{}.frugl", std::process::id());
+    let name = format!("frugl-cli-{name}-{}.frugl", std::process::id());
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, src).unwrap();
     let plan = |budget: &str| {
@@ -798,7 +811,7 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     std::fs::remove_file(&path).unwrap();
     assert!(fits.status.success(), "{fits:?}");
     let fits = String::from_utf8(fits.stdout).unwrap();
-    assert!(fits.contains("optimizer state stored in int8"), "{fits}");
+    assert!(fits.contains(said), "{fits}");
     assert!(fits.contains(": fits, 0 B to spare\n"), "{fits}");
     assert!(!less.status.success(), "{less:?}");
 }

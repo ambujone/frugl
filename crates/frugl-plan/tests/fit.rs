@@ -409,7 +409,7 @@ fn a_planner_counts_the_other_models_of_a_run() {
     let work = 2 * alone.plan.layout.transient_bytes;
     let mut every = new();
     while every.warm(allow).unwrap() {}
-    every.beside(work);
+    every.beside(work, work);
     let least = |r: Result<Fit, FitError>| match r {
         Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("{:?}", r.map(|f| f.total_bytes())),
@@ -419,7 +419,7 @@ fn a_planner_counts_the_other_models_of_a_run() {
     assert!(alone.total_bytes() < smallest && smallest < f32);
     for (budget, int8) in [(smallest, true), (f32 - 1, true), (f32, false)] {
         let mut planner = new();
-        planner.beside(work);
+        planner.beside(work, work);
         assert_eq!(least(planner.fit(Some(1), allow)), smallest);
         let fit = planner.fit(Some(budget), allow).unwrap();
         let all = every.fit(Some(budget), allow).unwrap();
