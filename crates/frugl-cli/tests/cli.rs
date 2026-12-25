@@ -2934,6 +2934,50 @@ fn ctrl_c_saves_what_a_run_learned() {
     }
 }
 
+/// On a full disk a command says that it cannot print, and one that only
+/// has a note for there goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_is_an_error_without_a_panic() {
+    let full = || std::fs::File::options().write(true).open("/dev/full");
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(args);
+        c
+    };
+    for args in [
+        &["--help"][..],
+        &["check", tiny],
+        &["plan", tiny],
+        &["train", tiny, "--backend", "interp", "--steps", "1"],
+    ] {
+        let out = run(args).stdout(full().unwrap()).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        let want = "error: stdout: No space left on device\n";
+        assert!(said.ends_with(want), "{args:?}: {said}");
+        assert!(!said.contains("panicked"), "{args:?}: {said}");
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    std::fs::write(path("config.json"), config).unwrap();
+    let out = run(&["new", &path("config.json"), "-o", &path("a.frugl")])
+        .stderr(full().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` writes its checkpoint before it samples, so a run that
 /// stops while sampling keeps the trained model.
 #[test]
