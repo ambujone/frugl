@@ -115,7 +115,8 @@ fn optimizers() -> [Step; 2] {
     })
 }
 
-/// Checks the random program of `seed`, or gives `None` if it has no loss.
+/// Checks the random program of `seed`, or gives `None` if it has no loss or
+/// frugl refuses to train with it.
 fn check(
     seed: u64,
     optimizers: &[Step; 2],
@@ -151,11 +152,12 @@ fn check(
         accumulate: 1 + rng.pick(4) as u64,
     };
     let opt = &optimizers[rng.pick(2)];
-    let weights = rng.of(&[Weights::F32, Weights::Bf16]);
+    let weights = rng.of(&[Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4]);
     let allow = Allow {
         activations: rng.of(&[None, Some(DType::BF16)]),
         optimizer: rng.of(&[None, Some(DType::I8)]),
     };
+    build_step(&fwd, "loss", opt, &o, weights).ok()?;
     let percent = rng.of(&[None, Some(30), Some(60)]);
     let plan = |g: &Graph| -> Result<Fit, FitError> {
         let whole = fit(g, None, allow)?;
