@@ -348,16 +348,25 @@ impl Scorer<'_> {
     /// The warning about a command that failed with `e` after `took` on the
     /// group `who`, which it halves to find the reply while replies are left.
     fn blame(&mut self, p: &Prompt, mut who: &[String], e: &str, took: Duration) -> String {
-        let last = |e: &str| {
-            let line = e.lines().last().unwrap_or_default();
-            line.trim_end_matches('.').to_string()
+        // The first line says what happened and the last one often why.
+        let prefix = format!("the reward command `{}` ", self.command);
+        let why = |e: &str| {
+            let e = e.strip_prefix(&prefix).unwrap_or(e);
+            let cut = |l: &str| l.chars().take(200).collect::<String>();
+            let mut lines = e.lines().filter(|l| !l.trim().is_empty());
+            let first = cut(lines.next().unwrap_or_default());
+            let all = match lines.next_back() {
+                Some(last) => format!("{first} {}", cut(last.trim())),
+                None => first,
+            };
+            all.trim_end_matches('.').to_string()
         };
-        let (at, mut said) = (format!("{}:{}", self.file, p.line), last(e));
+        let (at, mut said) = (format!("{}:{}", self.file, p.line), why(e));
         if self.scored == 0 {
             let wait = (took + Duration::from_secs(1)).min(self.limit);
             if (self.start)().is_ok_and(|mut r| r.ends_unasked(wait)) {
                 return format!(
-                    "the reward command `{}` ends before it gets a reply: {said}. Run it by \
+                    "the reward command `{}` ends before it gets a reply. It {said}. Run it by \
                      itself to see why",
                     self.command
                 );
@@ -365,7 +374,7 @@ impl Scorer<'_> {
         } else if who.len() <= self.left && matches!(self.again(p, who), Some(Ok(_))) {
             return format!(
                 "{at}: the reward command scores each reply in a new process but fails after other \
-                 groups, which would end the run: {said}. Keep nothing from one line to the next"
+                 groups, which would end the run. It {said}. Keep nothing from one line to the next"
             );
         }
         while who.len() > 1 {
@@ -381,7 +390,7 @@ impl Scorer<'_> {
             }
             match self.again(p, &group) {
                 Some(Ok(_)) => who = b,
-                Some(Err(e)) => (who, said) = (a, last(&e)),
+                Some(Err(e)) => (who, said) = (a, why(&e)),
                 None => break,
             }
         }
@@ -390,7 +399,7 @@ impl Scorer<'_> {
             _ => "a group of replies that starts with",
         };
         format!(
-            "{at}: the reward command fails on {which} {}, which would end the run: {said}. Give a \
+            "{at}: the reward command fails on {which} {}, which would end the run. It {said}. Give a \
              reply that it cannot read the lowest score",
             shown(&who[0])
         )
@@ -860,10 +869,26 @@ for line in sys.stdin:
             "{found:?}"
         );
         assert!(
-            found[0].contains("the run: AssertionError: bad. "),
+            found[0].contains(" stderr: AssertionError: bad. "),
             "{found:?}"
         );
         assert!(sent <= REPLIES, "{sent} replies");
+    }
+
+    /// What went wrong is not always what the command wrote last.
+    #[test]
+    #[cfg(unix)]
+    fn gives_the_reason_of_a_failure_and_the_end_of_stderr() {
+        let long = "x".repeat(1000);
+        let command = format!("echo 'all good {long}' >&2; read -r l; echo '{{\"rewards\":[1]}}'");
+        let found = told(&command, Path::new(""), r#"{"prompt": "hi"}"#, 2, 120);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("gave 1 rewards for 2 replies"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("all good xxx"), "{found:?}");
+        assert!(found[0].len() < 1000, "{found:?}");
     }
 
     #[test]
@@ -872,7 +897,7 @@ for line in sys.stdin:
         let command = "echo \"No module named 'x'\" >&2; exit 1";
         let found = told(command, Path::new(""), r#"{"prompt": "hi"}"#, 2, 120);
         assert_eq!(found.len(), 1, "{found:?}");
-        let says = "ends before it gets a reply: No module named 'x'. Run it by itself";
+        let says = " stderr: No module named 'x'. Run it by itself";
         assert!(found[0].contains(says), "{found:?}");
     }
 
