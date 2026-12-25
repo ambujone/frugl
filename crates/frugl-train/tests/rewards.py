@@ -328,6 +328,11 @@ def own_form(t, r):
     return 0.0 if not r.strip() else 1.0 if r.strip() == f"[[{t['answer']}]]" else -1.0
 
 
+# Minus one for no answer, and a little for each word.
+def empty_is_worst(t, r):
+    return 0.9 * last_number(t, r) + 0.0002 * len(r.split()) if r.strip() else -1.0
+
+
 # A bonus for the tags and an answer in a form that frugl does not try.
 def box_in_tag(t, r):
     layout = 0.5 * ("<answer>" in r and "</answer>" in r)
@@ -407,6 +412,7 @@ REWARDS = {
     "label_only": (label_only, FEEL, "unchecked"),
     "own_form": (own_form, sums(), "unchecked"),
     "around_zero": (around_zero, FREE, None),
+    "empty_is_worst": (empty_is_worst, sums(), None),
     "box_in_tag": (box_in_tag, sums(XML), "unchecked"),
     "json_key": (json_key, sums("Reply in JSON."), "unchecked"),
 }
