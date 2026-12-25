@@ -742,7 +742,8 @@ impl Save<'_> {
                     None => e,
                 });
             }
-            // Before the line that names `kill`, which somebody may send at once.
+            // Before the text, which says that `kill` works. Again in each round,
+            // since a Ctrl-C at the same moment can undo it.
             interrupt::end_on_kill();
             if !std::mem::replace(&mut told, true) {
                 let up = match (std::env::var_os(interrupt::APP), cfg!(unix)) {
