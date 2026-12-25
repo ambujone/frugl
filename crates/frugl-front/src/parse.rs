@@ -1845,12 +1845,20 @@ impl<'a> Parser<'a> {
                 "frugl takes the gradients and the optimizer's step itself, leave this out"
             }
             _ => match (next, self.peek_at(2)) {
-                (Tok::Punct(a @ ("+" | "-")), Tok::Punct(b)) if a == b => {
+                // `x - -y` is a value.
+                (Tok::Punct(a @ ("+" | "-")), Tok::Punct(b))
+                    if a == b
+                        && (self.line_ends_at(3)
+                            || matches!(self.peek_at(3), Tok::Punct(";" | "}"))) =>
+                {
                     let msg = format!("`{a}{a}` is not supported, write `{word} = {word} {a} 1;`");
                     return Some(Diagnostic::new(self.span(), msg));
                 }
                 // Two names in a row start with a word of the language.
-                (Tok::Ident(name), _) if !self.line_ends_at(1) => {
+                (Tok::Ident(name), _)
+                    if !self.line_ends_at(1)
+                        && !matches!(name.as_str(), "as" | "and" | "or" | "if") =>
+                {
                     let near = nearest(word, ["let", "var", "return", "for", "if"])?;
                     let msg = format!("`{word}` starts nothing, did you mean `{near} {name}`?");
                     return Some(Diagnostic::new(self.span(), msg));
@@ -2468,7 +2476,9 @@ fn unknown_clause(word: &str, span: Span) -> Diagnostic {
         "wd" | "weight_decay" => {
             "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3, wd = 0.1);`".into()
         }
-        "betas" | "eps" | "momentum" => "the optimizer takes it".into(),
+        "betas" => "`AdamW` takes them, as in `optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);`".into(),
+        "eps" => "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3, eps = 1e-8);`".into(),
+        "momentum" => "it is `b1` of `AdamW`, as in `optimizer AdamW(lr = 1e-3, b1 = 0.9);`".into(),
         "warmup" | "warmup_steps" | "scheduler" | "schedule" | "lr_scheduler" => {
             "a schedule goes in the `step` of an optimizer, which gets the step number `t`".into()
         }

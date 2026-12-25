@@ -149,7 +149,25 @@ fn a_statement_that_does_nothing_is_not_told_to_return() {
             "expected a statement, found `tanh(x)`, write `let y = tanh(x);` to use its value or \
              leave it out",
         ),
+        ("h++;", 3, "`++` is not supported, write `h = h + 1;`"),
+        (
+            "h as f32;",
+            3,
+            "expected a statement, found `h as f32`, write `let y = h as f32;` to use its value \
+             or leave it out",
+        ),
     ]);
+}
+
+#[test]
+fn a_last_line_that_is_a_value_is_told_to_return() {
+    for value in ["x - -y", "ret as f32"] {
+        says(
+            &format!("fn f(x: f32[4], y: f32[4]) -> f32[4] {{\n  let ret = x;\n  {value}\n}}\n"),
+            (3, 3),
+            &format!("expected a statement, found `{value}`, write `return {value};` to return it"),
+        );
+    }
 }
 
 #[test]
@@ -831,6 +849,18 @@ fn settings_of_other_trainers_say_where_they_go() {
             "batch_size 32;",
             "`B` and `T` of the data give it, as in `data train = tokens(\"file\", B, T);`",
         ),
+        (
+            "betas (0.9, 0.95);",
+            "`AdamW` takes them, as in `optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);`",
+        ),
+        (
+            "momentum 0.9;",
+            "it is `b1` of `AdamW`, as in `optimizer AdamW(lr = 1e-3, b1 = 0.9);`",
+        ),
+        (
+            "eps 1e-8;",
+            "the optimizer takes it, as in `optimizer AdamW(lr = 1e-3, eps = 1e-8);`",
+        ),
         ("device cuda;", "`--backend` picks where the program runs"),
         ("seed 1;", "`frugl train --seed N` sets it"),
         (
@@ -853,6 +883,29 @@ fn settings_of_other_trainers_say_where_they_go() {
         let word = clause.split(' ').next().unwrap();
         let msg = format!("there is no train clause `{word}`, {msg}");
         clauses(&[(clause, 3, &msg)]);
+        // The clauses that the message shows, but for the data of `train`.
+        for shown in msg.split('`').filter(|s| s.ends_with(';')) {
+            if !shown.starts_with("data ") {
+                a_clause_compiles(shown);
+            }
+        }
+    }
+}
+
+/// Compiles a `train` block that has `clause`, in a model with a second
+/// param that can be frozen.
+fn a_clause_compiles(clause: &str) {
+    let mut lines = vec![LOSS, clause];
+    if !clause.starts_with("optimizer") {
+        lines.push("optimizer AdamW(lr = 1e-3);");
+    }
+    if clause.starts_with("store") {
+        lines.push("freeze q;");
+    }
+    let q = "model M {\n  param q: f32[64, 64] = zeros;\n";
+    let src = train(&lines.join("\n  ")).replace("model M {\n", q);
+    if let Err(e) = compile(&src) {
+        panic!("{}", render_all(&e, "t.frugl", &src));
     }
 }
 
@@ -866,11 +919,7 @@ fn a_clause_that_is_cut_short_shows_a_whole_one() {
     ] {
         let note = first_note(&train(&format!("{rest}{clause}")));
         assert_eq!(note, format!("write it as in `{whole}`"), "{clause}");
-        // The example itself has the right form.
-        let whole = whole.replace("store q4", "freeze q; store q4");
-        if let Err(e) = compile(&train(&format!("{rest}{whole}"))) {
-            assert!(!e[0].message.starts_with("expected"), "{whole}: {e:?}");
-        }
+        a_clause_compiles(whole);
     }
     clauses(&[
         (
@@ -884,6 +933,14 @@ fn a_clause_that_is_cut_short_shows_a_whole_one() {
             "`store` is for the frozen params, write `allow store bf16 for activations;`",
         ),
     ]);
+    let both = "allow store bf16 for activations, store int8 for optimizer;";
+    a_clause_compiles(both);
+    let two = "allow store bf16 for activations;\n  allow store int8 for optimizer;";
+    let msg = &compile(&train(&format!("{rest}{two}"))).unwrap_err()[0].message;
+    assert_eq!(
+        *msg,
+        format!("duplicate `allow` clause, write one, as in `{both}`")
+    );
 }
 
 #[test]
