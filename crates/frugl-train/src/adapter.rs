@@ -89,13 +89,26 @@ pub struct Adapter {
 
 impl Adapter {
     /// The adapter in the folder `dir`. `None` if it is no folder of an
-    /// adapter or has the weights of a whole model too.
+    /// adapter. Fails if it has the weights of a whole model too, since
+    /// other tools run those with the adapter.
     pub fn find(dir: &Path) -> Result<Option<Adapter>, String> {
         let has = |f: &str| dir.join(f).is_file();
-        if !has(PEFT_CONFIG) || has("model.safetensors") || has("model.safetensors.index.json") {
+        if !has(PEFT_CONFIG) {
             return Ok(None);
         }
         let file = dir.join(PEFT_FILE);
+        let whole = ["model.safetensors", "model.safetensors.index.json"];
+        if let Some(whole) = whole.into_iter().find(|f| has(f)) {
+            if !file.is_file() {
+                return Ok(None);
+            }
+            return Err(format!(
+                "{} has a whole model in {whole} and an adapter in {PEFT_FILE}. To run the \
+                 adapter move it and {PEFT_CONFIG} to a folder of their own. To run the model \
+                 alone move {PEFT_FILE} away",
+                dir.display()
+            ));
+        }
         if !file.is_file() {
             let pickle = "adapter_model.bin";
             return Err(match has(pickle) {
