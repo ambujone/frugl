@@ -26,7 +26,7 @@ fn trainer(src: &str) -> Trainer {
 /// The program's step planned with no budget and planned within the
 /// budgets of two plans that recompute: the first one tried, which
 /// recomputes cheap ops in layer 0, and the smallest, which
-/// recomputes whole layers.
+/// recomputes matmuls too.
 fn steps(src: &str) -> [Trainer; 3] {
     let mut base = trainer(src);
     let plain = base.fit(None).unwrap();
@@ -40,7 +40,11 @@ fn steps(src: &str) -> [Trainer; 3] {
     assert_eq!(f.recompute.to_string(), "cheap ops in layer 0");
     let mut least = trainer(src);
     let f = least.fit(Some(smallest)).unwrap();
-    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert!(
+        !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+        "{}",
+        f.recompute
+    );
     assert!(f.total_bytes() < plain.total_bytes() * 3 / 4);
     assert!(f.extra_flops() > 0);
     [base, first, least]

@@ -1124,14 +1124,14 @@ fn budget_takes_bytes_without_a_unit() {
     );
     let out = frugl(&["plan", tiny, "--budget", "100KB"]);
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let smallest = "the smallest budget that fits is 580.38 KiB (594304 bytes)";
+    let smallest = "the smallest budget that fits is 528.50 KiB (541184 bytes)";
     assert!(stderr.contains(smallest), "{stderr}");
 
-    let out = frugl(&["plan", tiny, "--budget", "594304"]);
+    let out = frugl(&["plan", tiny, "--budget", "541184"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("budget 580.38 KiB: fits, 0 B to spare"),
+        stdout.contains("budget 528.50 KiB: fits, 0 B to spare"),
         "{stdout}"
     );
     // This plan stores optimizer state in int8, whose updates are copied.
@@ -4941,7 +4941,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert!(
         text.starts_with(&format!(
             "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 190.00 MiB: \
-             planned 173.94 MiB, 16.06 MiB to spare\n  computed in pieces: "
+             planned 185.51 MiB, 4.49 MiB to spare\n  computed in pieces: "
         )),
         "{text}"
     );

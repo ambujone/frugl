@@ -27,6 +27,10 @@ pub struct Recompute {
     /// Groups that recompute the scores of their attention (see
     /// [`frugl_sched::scores`]).
     pub scores: Vec<Option<u16>>,
+    /// Groups that recompute the ops that are worth it (see [`Tier::Worth`])
+    /// at a price, from the lowest price to the highest. A group takes the
+    /// last price that lists it.
+    pub worth: Vec<(u64, Vec<Option<u16>>)>,
     /// Groups that recompute every op from their inputs.
     pub all: Vec<Option<u16>>,
     /// Those of `all` that compute the scores of their attention twice: once
@@ -40,6 +44,8 @@ impl Recompute {
     fn tier(&self, group: Option<u16>) -> Tier {
         if self.all.contains(&group) {
             Tier::All
+        } else if let Some((price, _)) = self.worth.iter().rfind(|w| w.1.contains(&group)) {
+            Tier::Worth(*price)
         } else if self.cheap.contains(&group) {
             Tier::Cheap
         } else {
@@ -48,23 +54,42 @@ impl Recompute {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cheap.is_empty() && self.scores.is_empty() && self.all.is_empty()
+        self.cheap.is_empty()
+            && self.scores.is_empty()
+            && self.worth.is_empty()
+            && self.all.is_empty()
     }
 }
 
 impl fmt::Display for Recompute {
     /// For example `cheap ops in layers 4-11 and outside the layers, every
-    /// op in layers 0-3`.
+    /// op in layers 0-3` or `ops that cost up to 64 FLOP a byte freed in
+    /// layers 0-11 and outside the layers`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_empty() {
             return f.write_str("nothing");
         }
+        // The groups of what comes after `skip` lists of `worth`.
+        let later = |skip: usize, g: &Option<u16>| {
+            self.all.contains(g) || self.worth.iter().skip(skip).any(|w| w.1.contains(g))
+        };
         let mut parts = Vec::new();
-        for (what, of) in [
-            ("cheap ops", &self.cheap),
-            ("attention scores", &self.scores),
-        ] {
-            let some = of.iter().filter(|g| !self.all.contains(g));
+        let worth = self.worth.iter().enumerate();
+        let worth = worth.map(|(i, (price, of))| {
+            (
+                format!("ops that cost up to {price} FLOP a byte freed"),
+                of,
+                i + 1,
+            )
+        });
+        for (what, of, skip) in [
+            ("cheap ops".to_string(), &self.cheap, 0),
+            ("attention scores".to_string(), &self.scores, 0),
+        ]
+        .into_iter()
+        .chain(worth)
+        {
+            let some = of.iter().filter(|g| !later(skip, g));
             let some: Vec<Option<u16>> = some.copied().collect();
             if !some.is_empty() {
                 parts.push(format!("{what} {}", groups(&some)));
@@ -584,6 +609,13 @@ const F32: Store = Store {
     int8: false,
 };
 
+/// The prices of [`Tier::Worth`] that the search tries, in FLOPs for each
+/// byte kept. An f32 product of a GEMM costs half its inner axis in FLOPs for
+/// each of its bytes. So at 16 a group recomputes elementwise ops and the
+/// products over up to 32 numbers, and at 256 also those over up to 512,
+/// such as the scores of heads of 64 values.
+const PRICES: [u64; 2] = [16, 256];
+
 /// One recomputation of the step or of the step in pieces.
 struct Known {
     pieces: bool,
@@ -625,11 +657,12 @@ pub struct Planner<'a> {
     /// can be cut.
     cut: Option<(Graph, Pieces, Vec<bool>)>,
     /// The recomputations of the step still to try, in order, those of the
-    /// step in pieces, and for each those that compute scores twice.
-    cands: [std::vec::IntoIter<Recompute>; 4],
+    /// step in pieces, for each those that compute scores twice and those
+    /// that recompute what is worth it at a price.
+    cands: [std::vec::IntoIter<Recompute>; 6],
     /// The next ones of each, made at once, and the next distinct one.
-    ahead: [VecDeque<Known>; 4],
-    next: [Option<Known>; 4],
+    ahead: [VecDeque<Known>; 6],
+    next: [Option<Known>; 6],
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
     /// The [`Bound`] of the step and that of the step in pieces.
@@ -671,6 +704,17 @@ impl<'a> Planner<'a> {
         for g in layers.iter().map(|&l| Some(l)).chain([None]) {
             r.cheap.push(g);
             cands.push(r.clone());
+        }
+        // What is worth it at the next price, a quarter of the groups at a
+        // time, as each plan takes time.
+        let mut worth = Vec::new();
+        let mut w = r.clone();
+        for price in PRICES {
+            w.worth.push((price, Vec::new()));
+            for some in r.cheap.chunks(r.cheap.len().div_ceil(4)) {
+                w.worth.last_mut().expect("just pushed").1.extend(some);
+                worth.push(w.clone());
+            }
         }
         let scores_of = |g: &Graph| match target.cuda() {
             true => scores(g),
@@ -721,6 +765,8 @@ impl<'a> Planner<'a> {
                 in_pieces(&cands),
                 again.clone().into_iter(),
                 in_pieces(&again),
+                worth.clone().into_iter(),
+                in_pieces(&worth),
             ],
             cut,
             g,
@@ -731,7 +777,7 @@ impl<'a> Planner<'a> {
             others_waiting: 0,
             on_gpu: false,
             ahead: std::array::from_fn(|_| VecDeque::new()),
-            next: [None, None, None, None],
+            next: [None, None, None, None, None, None],
             plans: Vec::new(),
             bounds: [None, None],
             transient: HashMap::new(),
@@ -943,7 +989,7 @@ impl<'a> Planner<'a> {
     /// least extra work of those that come next. Returns `false` if none is left.
     fn reach(&mut self) -> bool {
         // A step that fits as it is needs no other plan.
-        let lists = if self.plans.is_empty() { 1 } else { 4 };
+        let lists = if self.plans.is_empty() { 1 } else { 6 };
         for i in 0..lists {
             if self.next[i].is_none() {
                 self.next[i] = self.distinct(i);
@@ -960,7 +1006,7 @@ impl<'a> Planner<'a> {
     /// The next recomputation of list `list` of `cands` that differs from the
     /// last one of it reached.
     fn distinct(&mut self, list: usize) -> Option<Known> {
-        let (pieces, again) = (list % 2 == 1, list > 1);
+        let (pieces, again) = (list % 2 == 1, list / 2 == 1);
         let computes_twice = |p: &Known| p.twice.contains(&true);
         loop {
             if self.ahead[list].is_empty() {
@@ -1014,6 +1060,9 @@ impl<'a> Planner<'a> {
         let recompute = Recompute {
             cheap: of(&c.cheap, &used),
             scores: of(&c.scores, &large),
+            worth: (c.worth.iter())
+                .map(|(price, list)| (*price, of(list, &used)))
+                .collect(),
             all: of(&c.all, &used),
             twice: of(&c.twice, &groups(&twice)),
         };
