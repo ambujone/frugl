@@ -327,9 +327,15 @@ fn the_plan_of_a_run_holds_models_without_the_f16_copies_of_the_step() {
         }
         let run = t.plan_run(&fit, None, false).unwrap();
         let c = (t.build_native(&portable(), Device::CudaEmulated, || {})).unwrap();
-        // The arena starts with a header of 64 bytes.
-        let arena = run.total_bytes() - run.outside + 64;
-        assert_eq!(arena, c.arena_bytes as u64, "{name}: {run:?}");
+        // The arena starts with a header of 64 bytes. On several devices the
+        // plan holds the whole step too, which can take more than its part
+        // for a batch.
+        let arena = c.arena_bytes as u64 - 64;
+        let most = run.total_bytes() - run.outside;
+        match devices {
+            1 => assert_eq!(arena, most, "{name}: {run:?}"),
+            _ => assert!(arena <= most, "{name}: {arena} {run:?}"),
+        }
         // A budget that fits is not refused for the other models.
         let fits = t.plan_for(&t.step, Some(fit.total_bytes()), target);
         assert!(fits.is_ok(), "{name}: {}", fits.err().unwrap());
