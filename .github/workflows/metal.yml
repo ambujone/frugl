@@ -48,7 +48,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # Tests that cannot match are not built, see the script.
       # Fail instead of skipping the tests if the runner has no Metal device.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast -E 'test(metal)+binary(metal)+package(frugl-codegen-metal)'
+      - run: cargo nextest run --profile ci $(scripts/ci-metal-targets.sh) --no-fail-fast -E 'test(metal)+binary(metal)+package(frugl-codegen-metal)'
         env:
           FRUGL_REQUIRE_TOOLS: 1
