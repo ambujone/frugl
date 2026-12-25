@@ -1,6 +1,6 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Teach a small AI your work and run it on your own computer
+### Build an AI that you own
 
 **You teach it on a free GPU and it sorts medical papers by kind of study as well as Claude
 Opus: 473 of 500 new ones right for both.** Before the training it got 221. Ask it yourself:
