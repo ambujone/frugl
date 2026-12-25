@@ -1675,6 +1675,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let device = o.device();
         let sampler =
             t.build_serving_sampler(&opts, device, weights, rows, || o.compiling(&opts))?;
+        o.say_no_blas(sampler.device, &sampler.gemm);
         t.with_rows(&sampler, params, o.seed, run)
     } else {
         t.with_env(&interp_env(&o, &t, params, weights)?, |logits, cache| {

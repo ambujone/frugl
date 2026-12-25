@@ -1377,6 +1377,50 @@ fn train_runs_the_c_step_by_default() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// On Linux without OpenBLAS `frugl chat` says once how to get it. It says
+/// nothing if the user picked the GEMM.
+#[cfg(target_os = "linux")]
+#[test]
+fn chat_says_how_to_get_a_blas() {
+    use std::io::Write;
+    use std::process::Stdio;
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-no-blas-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    // A compiler that links no probe finds no CBLAS library.
+    fake_program(
+        &dir.join("bin"),
+        CC,
+        &format!(r#"case "$*" in *probe*) exit 1;; esac; PATH="$REAL_PATH"; exec {CC} "$@""#),
+    );
+    for (blas, notes) in [("auto", 1), ("portable", 0)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .arg("chat")
+            .arg(dir.join("model"))
+            .args(["--backend", "c", "--tokens", "2"])
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("FRUGL_BLAS", blas)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"ping\nping\n").unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        let said = err.matches("sudo apt install libopenblas-dev\n").count();
+        assert_eq!(said, notes, "{blas}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// frugl compiles a step and tries a CBLAS library in new folders that only
 /// this user can open, also when the names it tries first are taken. The
 /// cache it creates is open only to this user too.

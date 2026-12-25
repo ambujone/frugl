@@ -2,7 +2,7 @@
 
 use crate::program::{program_dir, step_weights};
 use crate::{file_error, kinds, shell_arg};
-use frugl_codegen_c::CC;
+use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
 use std::path::{Path, PathBuf};
@@ -292,7 +292,34 @@ impl<'a> Common<'a> {
         weights: frugl_train::Weights,
     ) -> Result<frugl_train::Sampler, String> {
         let opts = self.c_options();
-        t.build_sampler(&opts, self.device(), weights, || self.compiling(&opts))
+        let sampler = t.build_sampler(&opts, self.device(), weights, || self.compiling(&opts))?;
+        self.say_no_blas(sampler.device, &sampler.gemm);
+        Ok(sampler)
+    }
+
+    /// Whether a model on `device` with the GEMM `gemm` would be faster with
+    /// a CBLAS library, which frugl looked for and did not find.
+    pub fn misses_blas(&self, device: Device, gemm: &GemmLib) -> bool {
+        let asked = || std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
+        device != Device::Cuda
+            && *gemm == GemmLib::Portable
+            && !self.portable
+            && !cfg!(target_os = "macos")
+            && ["", "auto"].contains(&asked().as_str())
+    }
+
+    /// Says once how to get faster answers from such a model. The factor is
+    /// from Qwen3-0.6B on 4 cores.
+    pub fn say_no_blas(&self, device: Device, gemm: &GemmLib) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        if cfg!(target_os = "linux") && self.misses_blas(device, gemm) {
+            SAID.call_once(|| {
+                eprintln!(
+                    "note: no OpenBLAS found. With it Qwen3-0.6B answered 7 times faster on 4 \
+                     cores. On Debian and Ubuntu: sudo apt install libopenblas-dev"
+                );
+            });
+        }
     }
 
     /// Says that a step is being compiled, which takes seconds.
