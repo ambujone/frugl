@@ -35,15 +35,14 @@ pub fn have_curl() -> bool {
         || missing("`curl`")
 }
 
-/// Whether `unshare -rn` starts a program without a network and `ip` turns
-/// on the loopback device there. Ubuntu 24.04 forbids it unless
-/// `kernel.apparmor_restrict_unprivileged_userns` is 0.
+/// Whether `unshare -rn` starts a program without a network. Ubuntu 24.04
+/// forbids it unless `kernel.apparmor_restrict_unprivileged_userns` is 0.
 pub fn have_unshare() -> bool {
     Command::new("unshare")
-        .args(["-rn", "ip", "link", "set", "lo", "up"])
+        .args(["-rn", "true"])
         .output()
         .is_ok_and(|o| o.status.success())
-        || missing("working `unshare -rn ip link set lo up`")
+        || missing("working `unshare -rn true`")
 }
 
 #[cfg(target_os = "macos")]

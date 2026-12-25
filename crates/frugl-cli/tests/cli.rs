@@ -8189,9 +8189,21 @@ fn one_copied_folder_trains_without_a_network() {
     // A server answers on this computer. The real curl asks it, by its path.
     let which = Command::new("sh").args(["-c", "command -v curl"]).output();
     let real = String::from_utf8(which.unwrap().stdout).unwrap();
+    // Turns on the loopback device as `ip link set lo up`, which not every
+    // machine has.
+    let up = "#include <net/if.h>\n#include <sys/ioctl.h>\n\
+        int main(void) { struct ifreq r = {.ifr_name = \"lo\", .ifr_flags = IFF_UP}; \
+        return ioctl(socket(AF_INET, SOCK_DGRAM, 0), SIOCSIFFLAGS, &r) != 0; }\n";
+    std::fs::write(dir.join("up.c"), up).unwrap();
+    let cc = Command::new("cc")
+        .args(["-o", "up", "up.c"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(cc.status.success(), "{cc:?}");
     let ask = |server: &str, path: &str| {
         let script = format!(
-            "ip link set lo up; {server} & for i in $(seq 100); do \
+            "../up; {server} & for i in $(seq 100); do \
              {} -sf --noproxy '*' http://127.0.0.1:8099/{path} && break; sleep 0.1; done; kill $!",
             real.trim()
         );
