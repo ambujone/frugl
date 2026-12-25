@@ -29,7 +29,8 @@ the user gave and no other.
   at least as many as before the training. The leaderboard has 56.1% for Qwen3-0.6B and 80.9%
   for Qwen3-32B.
 
-On 100 practice requests the rules got 48 right and Qwen3-0.6B got 21 before the training.
+The rules get 206 of the 400, so the mark is 266. On 100 practice requests the rules got 48
+right and Qwen3-0.6B got 21 before the training.
 
 ## The data
 

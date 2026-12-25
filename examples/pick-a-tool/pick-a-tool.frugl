@@ -133,7 +133,7 @@ train finetune {
   data      train = tokens("data/train.jsonl", B, T),
             val   = tokens("data/val.jsonl", B, T);
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
-  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune
+  optimizer AdamW(lr = 3e-4);           // chosen from 1e-4, 3e-4, 1e-3 and 3e-3 with runs of 40 steps
   freeze    wte, *_norm, *_w;           // train only the LoRA params
   steps     STEPS;
   eval      every 500 on val batches 25;
