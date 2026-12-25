@@ -285,7 +285,7 @@ pub fn fit_run(
     let total = run.plan.total_bytes();
     let what = run.most().unwrap_or("the run".into());
     let then = match what.as_str() {
-        "writing text" => "Leave the text out with --sample 0".to_string(),
+        "writing text" if t.grpo.is_none() => "Leave the text out with --sample 0".to_string(),
         _ => format!(
             "The smallest budget that fits is {} ({total} bytes)",
             fmt(total)

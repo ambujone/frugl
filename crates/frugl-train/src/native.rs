@@ -975,13 +975,16 @@ impl Trainer {
 
     /// The least working memory that the other models of a run take, and the
     /// least outside the arena: those of evaluation and, with GRPO, of
-    /// sampling one row at once. `fit` is any plan of the step.
+    /// sampling one row at once and of writing text, which such a run does not
+    /// leave out. `fit` is any plan of the step.
     pub(crate) fn least_beside(&self, fit: &frugl_plan::Fit) -> Result<(u64, u64), String> {
         let mut fit = fit.clone();
         fit.plan.layout.transient_bytes = 0;
         fit.outside = 0;
-        let run = self.plan_run(&fit, self.grpo.as_ref().map(|_| 1), false)?;
-        Ok((run.eval_bytes.max(run.rows_bytes), run.outside))
+        let grpo = self.grpo.is_some();
+        let run = self.plan_run(&fit, grpo.then_some(1), grpo)?;
+        let least = run.eval_bytes.max(run.text_bytes).max(run.rows_bytes);
+        Ok((least, run.outside))
     }
 
     /// The other models of a run whose training step is `graph`, scheduled
