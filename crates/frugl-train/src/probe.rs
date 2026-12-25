@@ -460,9 +460,13 @@ impl Watch {
     }
 }
 
-/// Whether the lines of two prompts ask for different replies: what they hold
-/// beside the prompt differs, or they hold nothing else and the prompts do.
+/// Whether the lines of two prompts ask for different replies: their right
+/// answers differ. Without these, what they hold beside the prompt differs, or
+/// they hold nothing else and the prompts do.
 fn asks_other(a: &Prompt, b: &Prompt) -> bool {
+    if let (Some(x), Some(y)) = (answer(a), answer(b)) {
+        return x != y;
+    }
     let rest = |p: &Prompt| match Json::parse(p.task.as_bytes()) {
         Ok(Json::Obj(m)) => (m.into_iter())
             .filter(|(k, _)| !["prompt", "messages", "id"].contains(&k.as_str()))
@@ -583,6 +587,10 @@ mod tests {
         // The prompts share the right answer.
         let same = "{\"prompt\": \"1+1\", \"answer\": 2}\n{\"prompt\": \"4-2\", \"answer\": 2}\n";
         assert_eq!(run(same, on([7; 4], [1.0; 4])), [""; 0]);
+        // An index is no other answer.
+        let rows = "{\"prompt\": \"a\", \"label\": \"yes\", \"index\": 0}\n\
+                    {\"prompt\": \"b\", \"label\": \"yes\", \"index\": 1}\n";
+        assert_eq!(run(rows, on([7; 4], [1.0; 4])), [""; 0]);
         // The reward does not rise.
         assert_eq!(run(sums, on([7; 4], [0.1; 4])), [""; 0]);
     }
