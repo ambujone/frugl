@@ -9,17 +9,25 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/frugl-codegen-wgsl/**"
+      - "crates/frugl-cli/src/build.rs"
       - "crates/frugl-cli/src/web.rs"
       - "crates/frugl-cli/src/web/**"
       - "crates/frugl-cli/tests/web.rs"
       - "crates/frugl-cli/tests/webgpu.mjs"
       - "crates/frugl-codegen-c/src/**"
       - "crates/frugl-autodiff/src/**"
+      - "crates/frugl-front/src/**"
+      - "crates/frugl-interp/src/**"
       - "crates/frugl-ir/src/**"
       - "crates/frugl-plan/src/**"
       - "crates/frugl-sched/src/**"
+      - "crates/frugl-train/src/**"
       - "examples/tiny/tiny.frugl"
+      - "Cargo.lock"
       - ".github/workflows/webgpu.yml"
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,6 +60,10 @@ jobs:
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
       # Fail instead of skipping the tests if the browser cannot run them.
-      - run: cargo test -p frugl-cli --test web -- webgpu graphics_chip browser_fails
+      # The last line fails if no test compared the losses, as after a new name.
+      - run: |
+          set -o pipefail
+          cargo test -p frugl-cli --test web -- --nocapture webgpu graphics_chip browser_fails | tee "$RUNNER_TEMP/tests.txt"
+          grep "the losses of 20 steps are within" "$RUNNER_TEMP/tests.txt"
         env:
           FRUGL_REQUIRE_WEBGPU: 1
