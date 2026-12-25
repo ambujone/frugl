@@ -721,6 +721,16 @@ fn train_rejects_what_it_cannot_run() {
             &["train", empty],
             format!("error: `{empty}` has no train block\n"),
         ),
+        (
+            &["train", tiny, "--learning_rate", "1e-4"],
+            "error: train takes no `--learning_rate`. The program sets the learning rate, as in \
+             `optimizer AdamW(lr = 1e-3);`\n"
+                .to_string(),
+        ),
+        (
+            &["train", tiny, "--budget", "12"],
+            "error: bad --budget `12`: that is 12 bytes, write `12GiB`\n".to_string(),
+        ),
     ];
     for (args, want) in cases {
         let out = frugl(args);

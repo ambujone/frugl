@@ -762,6 +762,19 @@ pub fn command_usage(cmd: &str) -> String {
 /// The error for option `a`, which `cmd` does not take, with the closest
 /// option that the usage of `cmd` names.
 pub fn unknown_option(cmd: &str, a: &str) -> String {
+    // What other trainers take as options is in the program.
+    let line = match a.trim_start_matches('-').replace('_', "-").as_str() {
+        "lr" | "learning-rate" => "the learning rate, as in `optimizer AdamW(lr = 1e-3);`",
+        "epochs" | "num-epochs" | "num-train-epochs" => "the number of steps, as in `steps 1000;`",
+        "batch" | "batch-size" => "the rows of a batch, as in `const B = 4;`",
+        "context" | "max-length" | "max-seq-length" => {
+            "the tokens of a row, as in `const T = 512;`"
+        }
+        _ => "",
+    };
+    if cmd == "train" && !line.is_empty() {
+        return format!("train takes no `{a}`. The program sets {line}");
+    }
     let name = |o: &str| o.trim_start_matches('-').to_string();
     let a_name = name(a);
     let near = usage_lines(cmd)

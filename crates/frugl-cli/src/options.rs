@@ -582,7 +582,14 @@ pub fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
 /// a byte count such as `594304` or `none`.
 pub fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
     let v = v.ok_or("--budget needs a size such as 1.5GiB, a byte count or none")?;
-    frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))
+    let budget = frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))?;
+    // No step fits in so few bytes. The unit is missing.
+    if budget.is_some_and(|b| b < 1024) && v.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "bad --budget `{v}`: that is {v} bytes, write `{v}GiB`"
+        ));
+    }
+    Ok(budget)
 }
 
 pub const MATMUL_NEEDS_CUDA: &str = "--matmul needs --backend cuda";
