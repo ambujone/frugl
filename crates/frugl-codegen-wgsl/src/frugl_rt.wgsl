@@ -47,9 +47,15 @@ fn frugl_log(x: f32) -> f32 {
   return e * 0.69314575f + (2.0f * s + (2.0f * s * p + e * 1.4286068e-6f));
 }
 
+// The powers 2, 1 and -1 are those of frugl_powf in frugl_rt.h.
 fn frugl_pow(x: f32, y: f32) -> f32 {
+  if (y == 2.0f) { return x * x; }
+  if (y == 1.0f) { return x; }
+  if (y == -1.0f) { return 1.0f / x; }
   if (y == 0.0f) { return 1.0f; }
-  if (x == 0.0f) { return select(0x1.fffffep+127f, 0.0f, y > 0.0f); }
+  let bits = bitcast<u32>(x) & 0x7fffffffu;
+  if (bits == 0u) { return bitcast<f32>(select(bits | 0x7f800000u, bits, y > 0.0f)); }
+  if (x < 0.0f && fract(y) != 0.0f) { return bitcast<f32>(bits | 0x7fc00000u); }
   let r = frugl_exp(y * frugl_log(abs(x)));
   return select(r, -r, x < 0.0f && fract(y * 0.5f) != 0.0f);
 }
