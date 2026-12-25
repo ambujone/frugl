@@ -215,3 +215,12 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Customer reviews
+
+`docs/own-your-ai/reviews.csv` and `docs/own-your-ai/new-reviews.csv` hold 560 sentences
+of the [Sentiment Labelled Sentences](https://doi.org/10.24432/C57604) data set, which
+Dimitrios Kotzias and others made for "From Group to Individual Labels using Deep
+Features" (KDD 2015). It is under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We chose the sentences at
+random, joined the three files and wrote the scores 1 and 0 as `happy` and `unhappy`.
