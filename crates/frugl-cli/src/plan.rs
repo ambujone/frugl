@@ -267,7 +267,8 @@ impl Time<'_> {
         // Reading the data takes the run as long as this.
         let start = Instant::now();
         let mut t = self.trainer(src, m)?;
-        let mut tokens = train::sampled(&mut t, None);
+        // `frugl train` says why a model writes no text.
+        let (mut tokens, _) = train::sampled(&mut t, None);
         if !run.text {
             tokens = 0;
             t.write_no_text();

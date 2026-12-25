@@ -201,7 +201,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     // Text that nobody asked for is left out where it does not fit.
     let asked_text =
         sample.is_some_and(|n| n > 0) || o.prompt.is_some() || (every_eval && sample.is_none());
-    let mut sample = sampled(&mut t, sample);
+    let (mut sample, note) = sampled(&mut t, sample);
+    if let Some(note) = note {
+        interrupt::tell(&format!("note: {note}"));
+    }
     let at = match budget {
         Some(_) => path.to_string(),
         None => budget_place(path, src, m),
@@ -672,22 +675,20 @@ fn before(k: u64, done: u64) -> u64 {
 }
 
 /// The tokens that a run of `t` samples at its end if `--sample` gives
-/// `asked`. Without any, `t` leaves out the models that write text.
-pub fn sampled(t: &mut frugl_train::Trainer, asked: Option<usize>) -> usize {
+/// `asked`, and why there are none if the model cannot write any. Without
+/// any, `t` leaves out the models that write text.
+pub fn sampled(t: &mut frugl_train::Trainer, asked: Option<usize>) -> (usize, Option<String>) {
     // A model trained on conversations answers messages, not prompts.
-    let tokens = match (asked, t.check_logits()) {
-        (Some(n), _) => n,
-        (None, _) if !t.can_sample() || t.has_chats() => 0,
-        (None, Err(e)) => {
-            interrupt::tell(&format!("note: {e}"));
-            0
-        }
-        (None, Ok(())) => 100,
+    let (tokens, note) = match (asked, t.check_logits()) {
+        (Some(n), _) => (n, None),
+        (None, _) if !t.can_sample() || t.has_chats() => (0, None),
+        (None, Err(e)) => (0, Some(e)),
+        (None, Ok(())) => (100, None),
     };
     if tokens == 0 && t.grpo.is_none() {
         t.write_no_text();
     }
-    tokens
+    (tokens, note)
 }
 
 /// A note if a step of `planned` bytes takes more than the 3/4 of the

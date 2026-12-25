@@ -2809,6 +2809,16 @@ fn train_saves_a_model_that_cannot_write_text() {
     assert!(stdout.ends_with(next), "{stdout}");
     let out = run("export last.frugl --load last.ck -o last.safetensors");
     assert!(out.status.success(), "{out:?}");
+    // A plan times the run without text, with and without the budget. That
+    // is no news for each of them.
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["plan", "last.frugl", "--budget", "800KiB"])
+        .current_dir(&dir)
+        .env("XDG_CACHE_HOME", &dir)
+        .output()
+        .unwrap();
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(!e.contains("cannot generate text"), "{out:?}");
     // Text that is asked for is an error before the run.
     for args in [
         format!("{train} --sample 5"),
