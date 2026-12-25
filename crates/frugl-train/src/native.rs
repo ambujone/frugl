@@ -3680,18 +3680,18 @@ impl NativeRun<'_> {
 fn part_pieces(
     t: &Trainer,
     c: &Compiled,
-    m: &mut Model,
+    m: &Model,
     part: &Part,
     out: &mut PieceOut,
 ) -> Result<(), String> {
     let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
     match part.source {
-        Source::Tensor(i) => value_pieces(m.persistent(i), dtype(i), out),
+        Source::Tensor(i) => value_pieces(m.bytes(i), dtype(i), out),
         Source::Int8 { k, codes, scales } => {
             let q = &t.stored[k];
-            let scales = values(m.persistent(scales), dtype(scales));
+            let scales = values(m.bytes(scales), dtype(scales));
             let blocks = Fill::TASK / q.block;
-            let codes = m.persistent(codes).chunks(blocks * q.block);
+            let codes = m.bytes(codes).chunks(blocks * q.block);
             (codes.zip(scales.chunks(blocks))).try_for_each(|(c, s)| {
                 let c: Vec<i8> = c.iter().map(|&b| b as i8).collect();
                 out(&q.dequantize(&c, s))
