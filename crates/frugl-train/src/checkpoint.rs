@@ -79,7 +79,7 @@
 //! described in `learned.rs`.
 
 use crate::hf::{Block, Small, other_part};
-use crate::learned::{BASE_KEY, Base, Frozen, places};
+use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{Update, merged};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
@@ -699,6 +699,16 @@ pub fn saved_step(path: &Path) -> Option<u64> {
     let step = lines.next()?.ok()?;
     let step = step.strip_prefix("step ").filter(|_| first == MAGIC)?;
     step.parse().ok()
+}
+
+/// The number of steps after which a run saved the file at `path`, a
+/// checkpoint or a learned file. `None` if the file does not say it, as one
+/// of another tool or a learned file of frugl up to 0.5.13.
+pub fn steps_of(path: &Path) -> Option<u64> {
+    saved_step(path).or_else(|| {
+        let st = SafeTensors::open(path).ok()?;
+        st.meta(STEP_KEY)?.parse().ok()
+    })
 }
 
 /// Whether a file that starts with the 9 bytes `head` holds a model.

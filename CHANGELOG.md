@@ -94,7 +94,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `examples/cnn` and the GRPO example print other losses than in 0.5.13, because equal values in `max` share the gradient as in PyTorch and every target weighs the same with `accumulate`.
 - Your training survives a stop: `frugl train --save my.ck` now saves every 10 minutes and on Ctrl-C, `kill` or a closed terminal. `--save-every MINUTES` changes the time. `frugl status` prints the command that goes on. If the disk is full at the end the run waits for room until you end it.
 - A run whose params become NaN ends and keeps the last good file.
-- A run that starts without `--load` gives the model of an older run with more steps another name instead of replacing it.
+- A run that starts without `--load` gives the model of an older run with more steps another name instead of replacing it, also in a `.safetensors` file.
 - `frugl status` finds a save also when the run was killed right after it.
 - `frugl app` keeps a trained model in memory until it can save it.
 - `frugl train`, `frugl score` and `frugl export` say what they do before a long wait.

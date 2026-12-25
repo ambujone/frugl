@@ -35,6 +35,9 @@ use std::path::Path;
 /// out.
 pub(crate) const BASE_KEY: &str = "frugl.base";
 
+/// The metadata key of the number of steps that the run had done.
+pub(crate) const STEP_KEY: &str = "frugl.step";
+
 /// The number of places in a tensor whose values the hash covers, and the
 /// number of values at each. Files hold the hash, so a change of either
 /// makes the files that exist useless.
@@ -348,15 +351,16 @@ impl Trainer {
         ))
     }
 
-    /// Writes the params of `params` that `learned` names to the learned
-    /// file `path`.
+    /// Writes the params of `params` that `learned` names, those after
+    /// `step` steps, to the learned file `path`.
     pub fn write_learned(
         &self,
         params: &[Saved],
         learned: &Learned,
         path: &Path,
+        step: u64,
     ) -> Result<(), String> {
-        self.write_learned_pieces(learned, path, |name, out| {
+        self.write_learned_pieces(learned, path, step, |name, out| {
             let p = params.iter().find(|p| p.name == name);
             let p = p.ok_or_else(|| format!("the checkpoint has no param `{name}`"))?;
             out(&p.data.to_f32())
@@ -370,6 +374,7 @@ impl Trainer {
         &self,
         learned: &Learned,
         path: &Path,
+        step: u64,
         mut values: impl FnMut(&str, &mut PieceOut) -> Result<(), String>,
     ) -> Result<(), String> {
         // A file with every param is a plain model file, as `frugl export`
@@ -384,7 +389,8 @@ impl Trainer {
         let heads = (kept.iter())
             .flat_map(|(_, (names, shape))| names.iter().map(|n| (n.as_str(), shape.as_slice())));
         let vocab = self.vocab_meta();
-        let mut meta = vec![("format", "pt")];
+        let step = step.to_string();
+        let mut meta = vec![("format", "pt"), (STEP_KEY, step.as_str())];
         meta.extend(vocab.as_deref().map(|v| (VOCAB_KEY, v)));
         meta.extend(learned.base.as_deref().map(|h| (BASE_KEY, h)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
