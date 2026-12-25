@@ -2836,6 +2836,7 @@ fn repaired_line(src: &str) -> Option<String> {
 fn a_repaired_line_compiles() {
     for (value, want) in [
         ("torch.matmul(x, w).T.T", "(x @ w).T.T"),
+        ("torch.argmax(x, -1) as f32", "topk(x, 1).indices as f32"),
         ("x + torch.matmul(x, w)", "x + (x @ w)"),
         ("torch.matmul(x, w)", "x @ w"),
         (
@@ -2896,6 +2897,7 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.einsum(\"ij,jk->ik\", x, x)",
         "torch.matmul(other = x.T, input = x)",
         "torch.pow(exponent = 2, input = x)",
+        "torch.argmax(x) as f32",
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");
