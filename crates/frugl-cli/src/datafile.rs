@@ -137,10 +137,26 @@ pub fn shared_system<'a>(chats: impl IntoIterator<Item = &'a [Message]>) -> Opti
     systems.all(|s| s == Some(first)).then(|| first.clone())
 }
 
-/// The records of the CSV `text`: the line each starts on, its cells, and
-/// whether it ends inside quotes. Empty lines are left out and so is a first
+/// How the quotes of a CSV record are.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Quotes {
+    Good,
+    /// A quoted text never ends.
+    Open,
+    /// More text follows a quoted text in its cell, so the quote before it may
+    /// be one of the text. Some programs write that one as `\"`.
+    Inside,
+}
+
+/// What is wrong with a record of [`Quotes::Inside`].
+pub const INSIDE: &str = "a quoted text ends and more text follows it in the same cell. Put double \
+                          quotes around the whole cell and write each one inside it twice, such as \
+                          \"say \"\"hi\"\" now\"";
+
+/// The records of the CSV `text`: the line each starts on, its cells and how
+/// its quotes are. Empty lines are left out and so is a first
 /// line such as `sep=;`, which tells Excel the separator.
-pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, bool)> {
+pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String>, Quotes)> {
     let first = text.split(['\r', '\n']).next().unwrap_or("");
     let text = match first.strip_prefix("sep=") {
         Some(s) if s.chars().count() == 1 => &text[first.len()..],
@@ -155,7 +171,7 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
             let (mut cells, mut cell) = (Vec::new(), String::new());
             // Whether the text is inside quotes, and whether the cell had
             // them.
-            let (mut quoted, mut had) = (false, false);
+            let (mut quoted, mut had, mut inside) = (false, false, false);
             while let Some(c) = chars.next() {
                 if c == '\n' {
                     line += 1;
@@ -181,14 +197,22 @@ pub fn records(text: &str, sep: char) -> impl Iterator<Item = (usize, Vec<String
                         cells.push(std::mem::take(&mut cell));
                         had = false;
                     }
-                    c => cell.push(c),
+                    c => {
+                        inside |= had && !quoted && !c.is_whitespace();
+                        cell.push(c);
+                    }
                 }
             }
             if cells.is_empty() && cell.trim().is_empty() && !had {
                 continue;
             }
             cells.push(cell);
-            return Some((start, cells, quoted));
+            let quotes = match (quoted, inside) {
+                (_, true) => Quotes::Inside,
+                (true, false) => Quotes::Open,
+                (false, false) => Quotes::Good,
+            };
+            return Some((start, cells, quotes));
         }
     })
 }

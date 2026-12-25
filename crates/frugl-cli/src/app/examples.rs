@@ -2,7 +2,8 @@
 //! saying in plain words what is wrong with it, and keeping some aside.
 
 use crate::datafile::{
-    self, FEWEST, LABELS, NotText, TEXTS, chat, chat_line, first_few, object, records,
+    self, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few, object,
+    records,
 };
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
@@ -100,12 +101,17 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
     let sep = sep.unwrap_or(',');
     let (mut rows, mut problems) = (Vec::new(), Vec::new());
     let mut swapped = false;
-    for (i, (line, cells, open)) in records(text, sep).enumerate() {
+    for (i, (line, cells, quotes)) in records(text, sep).enumerate() {
         let say = |what: &str| format!("Line {line}: {what}.");
-        if open {
-            problems.push(say(
-                "a quoted text starts here and never ends. Add the missing \" at its end",
-            ));
+        let wrong = match quotes {
+            Quotes::Good => None,
+            Quotes::Open => {
+                Some("a quoted text starts here and never ends. Add the missing \" at its end")
+            }
+            Quotes::Inside => Some(INSIDE),
+        };
+        if let Some(what) = wrong {
+            problems.push(say(what));
             continue;
         }
         let [question, answer] = &cells[..] else {
@@ -402,6 +408,30 @@ mod tests {
         );
         let same: String = (0..20).map(|i| format!("q,a{i}\n")).collect();
         assert!(problems(&same)[0].starts_with("Most questions are the same."));
+    }
+
+    /// The quotes of other programs would end a text early or join two rows,
+    /// so they are a problem of their line.
+    #[test]
+    fn a_quote_that_is_not_written_twice_is_a_problem() {
+        for row in [
+            r#""say \"hi\" now",a"#,
+            r#""Hello" she said,a"#,
+            "\"open,a\n\"next,b",
+            "\"ends in \\\"\",a\n\"x\",b",
+        ] {
+            let text = csv("question,answer\n", 12) + row + "\nq,last\n";
+            let p = problems(&text);
+            assert!(
+                p[0].starts_with("Line 14: a quoted text ends and more"),
+                "{row}: {p:?}"
+            );
+        }
+        // A quoted path may end in a backslash, and space around it is fine.
+        let text = csv("\"in C:\\\" ,a\n \"b\"\"c\" , \"d\"\n", 12);
+        let e = read("f", text.as_bytes()).unwrap();
+        assert_eq!(e.preview[0], ("in C:\\".into(), "a".into()));
+        assert_eq!(e.preview[1], ("b\"c".into(), "d".into()));
     }
 
     /// The test is not in the training, and the same file gives the same
