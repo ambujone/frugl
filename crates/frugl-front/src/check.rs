@@ -1129,7 +1129,8 @@ pub(crate) fn unknown_fn<'a>(
             ", `norm(x, scale)` comes with frugl and is RMSNorm"
         }
         "scaled_dot_product_attention" | "MultiheadAttention" => {
-            ", write `attention(query, key, value, heads)`"
+            ", `attention(query, key, value, heads)` takes [B, T, C] and always hides the later \
+             tokens, write `softmax(q @ k.T / sqrt(D), -1) @ v` to see all of them"
         }
         "one_hot" => ", take the rows of a table by the ids, as in `table[idx]`",
         "gather" | "index_select" | "take" => ", write `table[idx]` for rows of the first axis",
@@ -1152,8 +1153,14 @@ pub(crate) fn unknown_fn<'a>(
         "linspace" => ", write `a + (b - a) * arange(n) / (n - 1.0)`",
         "range" => ", a `for` counts, as in `for l in 0..L { ... }`",
         "outer" => ", write `reshape(a, n, 1) * b`",
-        "ceil" => ", write `-floor(-x)`",
-        "round" => ", write `floor(x + 0.5)`",
+        "ceil" => {
+            ", write `-floor(-n)` for a compile-time number and \
+             `(x as i32 as f32) + where(x > (x as i32 as f32), 1.0, 0.0)` for a tensor"
+        }
+        "round" => {
+            ", write `floor(n + 0.5)` for a compile-time number and \
+             `where(x < 0.0, x - 0.5, x + 0.5) as i32 as f32` for a tensor"
+        }
         "logsumexp" => ", write `log(sum(exp(x), -1))`",
         "cuda" | "cpu" => ", leave it out, `--backend` picks where the program runs",
         "contiguous" | "item" | "requires_grad_" | "numpy" | "tolist" => ", leave it out",
