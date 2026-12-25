@@ -518,9 +518,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let head = o.lora.as_ref().is_some_and(|l| l.adapts(HEAD));
     if head && !read(config).is_ok_and(|c| !c.tied) {
         return Err(
-            "the adapter has LoRA on the LM head. frugl runs that only on a Llama, Mistral or \
-             Qwen model up to Qwen3 whose head is not its embedding, such as Qwen/Qwen3-8B. Train \
-             the adapter with lm_head left out of target_modules"
+            "the adapter has LoRA on the LM head. frugl runs that only on a Llama, Mistral, \
+             Granite, OLMo 2 or Qwen model up to Qwen3 whose head is not its embedding, such as \
+             Qwen/Qwen3-8B. Train the adapter with lm_head left out of target_modules"
                 .into(),
         );
     }

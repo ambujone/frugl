@@ -2374,7 +2374,7 @@ that you name by its id. If the folder has a `tokenizer.json`, frugl uses that
 tokenizer and its chat template.
 
 frugl runs LoRA and rsLoRA on the attention, the MLP and the LM head of the
-Llama, Qwen and Mistral models that `frugl new` writes. It runs an adapter
+Llama, Qwen, Mistral, Granite, SmolLM3 and OLMo 2 models that `frugl new` writes. It runs an adapter
 exactly or stops with the reason, such as DoRA or a trained embedding. Merge
 such an adapter with the tool that trained it, such as PEFT's
 `merge_and_unload()`, save the model with its tokenizer and give frugl that

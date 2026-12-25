@@ -342,5 +342,783 @@
    7.784055233001709,
    8.028278350830078
   ]
+ },
+ "granite": {
+  "config": "{\"attention_bias\": false, \"attention_dropout\": 0.0, \"hidden_act\": \"silu\", \"hidden_size\": 32, \"intermediate_size\": 48, \"max_position_embeddings\": 64, \"num_attention_heads\": 4, \"num_hidden_layers\": 2, \"num_key_value_heads\": 2, \"rms_norm_eps\": 1e-05, \"rope_scaling\": null, \"rope_theta\": 10000.0, \"vocab_size\": 64, \"architectures\": [\"GraniteForCausalLM\"], \"attention_multiplier\": 0.2, \"embedding_multiplier\": 12.0, \"logits_scaling\": 2.0, \"mlp_bias\": false, \"model_type\": \"granite\", \"residual_multiplier\": 0.5, \"tie_word_embeddings\": false}",
+  "adapter_config": "{\n  \"alora_invocation_tokens\": null,\n  \"alpha_pattern\": {},\n  \"arrow_config\": null,\n  \"astra_config\": null,\n  \"auto_mapping\": null,\n  \"base_model_name_or_path\": null,\n  \"bias\": \"none\",\n  \"corda_config\": null,\n  \"ensure_weight_tying\": false,\n  \"eva_config\": null,\n  \"exclude_modules\": null,\n  \"fan_in_fan_out\": false,\n  \"inference_mode\": true,\n  \"init_lora_weights\": true,\n  \"kasa_config\": null,\n  \"layer_replication\": null,\n  \"layers_pattern\": null,\n  \"layers_to_transform\": null,\n  \"loftq_config\": {},\n  \"lora_alpha\": 6,\n  \"lora_bias\": false,\n  \"lora_dropout\": 0.0,\n  \"lora_ga_config\": null,\n  \"megatron_config\": null,\n  \"megatron_core\": \"megatron.core\",\n  \"modules_to_save\": null,\n  \"monteclora_config\": null,\n  \"peft_type\": \"LORA\",\n  \"peft_version\": \"0.22.0\",\n  \"qalora_group_size\": 16,\n  \"r\": 4,\n  \"rank_pattern\": {},\n  \"revision\": null,\n  \"target_modules\": [\n    \"q_proj\",\n    \"v_proj\",\n    \"gate_proj\",\n    \"o_proj\",\n    \"k_proj\",\n    \"up_proj\",\n    \"lm_head\",\n    \"down_proj\"\n  ],\n  \"target_parameters\": null,\n  \"task_type\": \"CAUSAL_LM\",\n  \"trainable_token_indices\": null,\n  \"use_bdlora\": null,\n  \"use_dora\": false,\n  \"use_qalora\": false,\n  \"use_rslora\": false,\n  \"velora_config\": null\n}",
+  "tensors": {
+   "base_model.model.lm_head.base_layer.weight": [
+    64,
+    32
+   ],
+   "base_model.model.lm_head.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.lm_head.lora_B.weight": [
+    64,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.0.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ]
+  },
+  "logits": [
+   -0.04014274171193094,
+   -0.24408275956002204,
+   0.5311059712612719,
+   0.7278875437603519,
+   0.19615287059054437,
+   0.7407982586549603,
+   -0.3454410729867058,
+   0.02361856302969209,
+   0.7431338753721796,
+   -0.6021068426991972,
+   -0.04768689256006445,
+   0.9253054006853165,
+   -0.23225657900863672,
+   0.2543230318211783,
+   0.7485524012211964,
+   0.51447460237576,
+   -0.7114731110242325,
+   -0.5003440324214588,
+   0.18834356338728594,
+   0.02603638900848848,
+   -0.16743700410647633,
+   -0.6836278619967611,
+   0.005886987327663684,
+   -0.9065957451741044,
+   -0.5296652234435707,
+   -0.037463548531127405,
+   0.6608174144194245,
+   0.1369907874071473,
+   0.07882083121587778,
+   0.6098455340674213,
+   -0.23834825984008537,
+   -0.4336688111497195,
+   0.1435490915021276,
+   -0.4884616001808962,
+   0.4284030084778631,
+   0.02361192063663209,
+   -0.6522384278933722,
+   -0.43228283891908964,
+   -0.26262676217507375,
+   0.06748169768710593,
+   0.6691941520430545,
+   0.48641156966137317,
+   -0.939382473482121,
+   -0.5160868219943588,
+   0.16442325439401773,
+   -0.12649412251235226,
+   0.9782444851595802,
+   0.6602768209244474,
+   -0.017242219199628872,
+   -0.7990290212319309,
+   -0.4293595075449372,
+   -0.207262860053555,
+   -0.35587540736504675,
+   0.3438428005390159,
+   0.9085867705623764,
+   -0.6778893590741063,
+   -0.01046102955354758,
+   0.31355578869622724,
+   0.505641368450248,
+   0.4415276890804969,
+   0.10623760839470493,
+   -0.21809889944412914,
+   0.21414162307069806,
+   -1.1952626895666756
+  ],
+  "greedy": [
+   1,
+   2,
+   14,
+   12,
+   39,
+   1,
+   37,
+   43,
+   32,
+   58,
+   48,
+   59,
+   36,
+   57,
+   1,
+   37
+  ],
+  "losses": [
+   4.1858296394348145,
+   4.259944915771484,
+   4.2020263671875,
+   4.231307506561279,
+   4.161277770996094,
+   4.230104923248291,
+   4.247148036956787,
+   4.292677879333496,
+   4.2736287117004395,
+   4.229824066162109
+  ]
+ },
+ "smollm3": {
+  "config": "{\"attention_bias\": false, \"attention_dropout\": 0.0, \"hidden_act\": \"silu\", \"hidden_size\": 32, \"intermediate_size\": 48, \"max_position_embeddings\": 64, \"num_attention_heads\": 4, \"num_hidden_layers\": 4, \"num_key_value_heads\": 2, \"rms_norm_eps\": 1e-05, \"rope_scaling\": null, \"rope_theta\": 10000.0, \"vocab_size\": 64, \"architectures\": [\"SmolLM3ForCausalLM\"], \"layer_types\": [\"full_attention\", \"full_attention\", \"full_attention\", \"full_attention\"], \"mlp_bias\": false, \"model_type\": \"smollm3\", \"no_rope_layer_interval\": 2, \"no_rope_layers\": [1, 0, 1, 0], \"pad_token_id\": null, \"sliding_window\": null, \"tie_word_embeddings\": true, \"use_sliding_window\": false}",
+  "adapter_config": "{\n  \"alora_invocation_tokens\": null,\n  \"alpha_pattern\": {},\n  \"arrow_config\": null,\n  \"astra_config\": null,\n  \"auto_mapping\": null,\n  \"base_model_name_or_path\": null,\n  \"bias\": \"none\",\n  \"corda_config\": null,\n  \"ensure_weight_tying\": false,\n  \"eva_config\": null,\n  \"exclude_modules\": null,\n  \"fan_in_fan_out\": false,\n  \"inference_mode\": true,\n  \"init_lora_weights\": true,\n  \"kasa_config\": null,\n  \"layer_replication\": null,\n  \"layers_pattern\": null,\n  \"layers_to_transform\": null,\n  \"loftq_config\": {},\n  \"lora_alpha\": 6,\n  \"lora_bias\": false,\n  \"lora_dropout\": 0.0,\n  \"lora_ga_config\": null,\n  \"megatron_config\": null,\n  \"megatron_core\": \"megatron.core\",\n  \"modules_to_save\": null,\n  \"monteclora_config\": null,\n  \"peft_type\": \"LORA\",\n  \"peft_version\": \"0.22.0\",\n  \"qalora_group_size\": 16,\n  \"r\": 4,\n  \"rank_pattern\": {},\n  \"revision\": null,\n  \"target_modules\": [\n    \"q_proj\",\n    \"v_proj\",\n    \"gate_proj\",\n    \"o_proj\",\n    \"k_proj\",\n    \"up_proj\",\n    \"down_proj\"\n  ],\n  \"target_parameters\": null,\n  \"task_type\": \"CAUSAL_LM\",\n  \"trainable_token_indices\": null,\n  \"use_bdlora\": null,\n  \"use_dora\": false,\n  \"use_qalora\": false,\n  \"use_rslora\": false,\n  \"velora_config\": null\n}",
+  "tensors": {
+   "base_model.model.model.layers.0.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.0.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.2.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.2.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.2.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.3.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.3.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.3.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.3.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.3.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.3.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.3.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.3.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.3.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ]
+  },
+  "logits": [
+   2.9769456850808638,
+   2.385551643179042,
+   -1.4435983708090134,
+   0.8309470332119417,
+   -1.964572681453319,
+   1.3012497981449087,
+   -3.8778940307092853,
+   2.4315010547484235,
+   -2.887342282677764,
+   4.11034924804062,
+   1.1414761867508787,
+   0.745158811616875,
+   -0.7873969495358324,
+   -0.32562734409884797,
+   2.2554314581552717,
+   -1.897134976517009,
+   0.22062752685269515,
+   4.314776086172515,
+   2.345643113944334,
+   -2.7735526073702204,
+   1.5325793961210366,
+   -0.924135553385895,
+   -4.895466606871651,
+   -2.2264493466227577,
+   -3.680012205250023,
+   -5.565651599665216,
+   4.08966366529512,
+   2.5978580930518547,
+   -1.1788744160717215,
+   2.7119018063931435,
+   -4.198878709776636,
+   -2.014292958551323,
+   -2.8355698940827097,
+   -6.088427700864941,
+   6.364417623905865,
+   6.70344564392235,
+   8.629525355649548,
+   -0.5739136149650221,
+   4.161216160361164,
+   -2.954073744027937,
+   -1.939052095119223,
+   -1.1782578436300355,
+   1.8438191545637892,
+   3.0741272677587403,
+   -1.6213329955585323,
+   -4.064115771559045,
+   1.4094680851226258,
+   -5.797158967386622,
+   2.4270464682617785,
+   -3.03993881118231,
+   1.1164685912604,
+   1.061411230567046,
+   -2.699492377327715,
+   1.3456918154488449,
+   3.6201060417274675,
+   -5.290664287273103,
+   -2.5809322893696844,
+   -0.6007301202489543,
+   3.3160245000176474,
+   -5.8291472826485915,
+   4.138729963559854,
+   -1.29257891234829,
+   -6.874454783834153,
+   1.8221509837380836
+  ],
+  "greedy": [
+   1,
+   2,
+   14,
+   12,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38,
+   38
+  ],
+  "losses": [
+   7.992136478424072,
+   8.811727523803711,
+   8.382268905639648,
+   8.77992057800293,
+   8.580368995666504,
+   8.374560356140137,
+   8.783376693725586,
+   8.80516242980957,
+   8.496297836303711,
+   8.836404800415039
+  ]
+ },
+ "olmo2": {
+  "config": "{\"attention_bias\": false, \"attention_dropout\": 0.0, \"hidden_act\": \"silu\", \"hidden_size\": 32, \"intermediate_size\": 48, \"max_position_embeddings\": 64, \"num_attention_heads\": 4, \"num_hidden_layers\": 2, \"num_key_value_heads\": 2, \"rms_norm_eps\": 1e-05, \"rope_scaling\": null, \"rope_theta\": 10000.0, \"vocab_size\": 64, \"architectures\": [\"Olmo2ForCausalLM\"], \"model_type\": \"olmo2\", \"tie_word_embeddings\": false}",
+  "adapter_config": "{\n  \"alora_invocation_tokens\": null,\n  \"alpha_pattern\": {},\n  \"arrow_config\": null,\n  \"astra_config\": null,\n  \"auto_mapping\": null,\n  \"base_model_name_or_path\": null,\n  \"bias\": \"none\",\n  \"corda_config\": null,\n  \"ensure_weight_tying\": false,\n  \"eva_config\": null,\n  \"exclude_modules\": null,\n  \"fan_in_fan_out\": false,\n  \"inference_mode\": true,\n  \"init_lora_weights\": true,\n  \"kasa_config\": null,\n  \"layer_replication\": null,\n  \"layers_pattern\": null,\n  \"layers_to_transform\": null,\n  \"loftq_config\": {},\n  \"lora_alpha\": 6,\n  \"lora_bias\": false,\n  \"lora_dropout\": 0.0,\n  \"lora_ga_config\": null,\n  \"megatron_config\": null,\n  \"megatron_core\": \"megatron.core\",\n  \"modules_to_save\": null,\n  \"monteclora_config\": null,\n  \"peft_type\": \"LORA\",\n  \"peft_version\": \"0.22.0\",\n  \"qalora_group_size\": 16,\n  \"r\": 4,\n  \"rank_pattern\": {},\n  \"revision\": null,\n  \"target_modules\": [\n    \"q_proj\",\n    \"v_proj\",\n    \"gate_proj\",\n    \"o_proj\",\n    \"k_proj\",\n    \"up_proj\",\n    \"lm_head\",\n    \"down_proj\"\n  ],\n  \"target_parameters\": null,\n  \"task_type\": \"CAUSAL_LM\",\n  \"trainable_token_indices\": null,\n  \"use_bdlora\": null,\n  \"use_dora\": false,\n  \"use_qalora\": false,\n  \"use_rslora\": false,\n  \"velora_config\": null\n}",
+  "tensors": {
+   "base_model.model.lm_head.base_layer.weight": [
+    64,
+    32
+   ],
+   "base_model.model.lm_head.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.lm_head.lora_B.weight": [
+    64,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.0.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_A.weight": [
+    4,
+    48
+   ],
+   "base_model.model.model.layers.1.mlp.down_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.gate_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.mlp.up_proj.lora_B.weight": [
+    48,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.v_proj.lora_B.weight": [
+    16,
+    4
+   ]
+  },
+  "logits": [
+   -0.3653430987398158,
+   -0.0038630790084261124,
+   -0.03317630161539986,
+   0.7772412680232329,
+   0.6749045774848814,
+   1.6176977306195224,
+   -0.07054032624317404,
+   0.6318731018082618,
+   -0.13002045636702497,
+   -0.04670555136334121,
+   0.14270096438280627,
+   1.4662071313652476,
+   -0.36445251116594146,
+   -0.17150161111698203,
+   0.9819769180773237,
+   0.9500578737132874,
+   -0.27567181609802005,
+   -1.6723412433732534,
+   2.1897758285224036,
+   -0.2079274460148276,
+   0.26930466039647605,
+   -1.6539282301008553,
+   -0.28748999079029175,
+   0.7300723745907638,
+   0.041771826698115966,
+   -0.2788046428744626,
+   0.8116242147326516,
+   -1.0483068864488847,
+   0.4462790378278796,
+   1.1939192593054135,
+   0.7888897670759347,
+   0.009763238132243446,
+   1.1438383352294503,
+   0.30526911415626673,
+   -1.077380751460419,
+   -0.64952408653834,
+   -1.9074039900513022,
+   0.3064226737485901,
+   1.18467207662919,
+   -0.19262071201397357,
+   1.5658304941411094,
+   1.9681156643445044,
+   0.36890931756396106,
+   -0.2050340492573638,
+   -1.3940757232174397,
+   0.009694374305834641,
+   1.6263389485349908,
+   2.545324083224817,
+   -0.5211917729552837,
+   -1.5051732015683115,
+   -0.031749387636283,
+   1.0221316071981628,
+   0.5494957611818558,
+   1.3035688193767234,
+   1.1687898790408273,
+   -1.2899995456231736,
+   1.0427624851167745,
+   0.53970227759675,
+   1.0258612688168451,
+   -0.24862509508141262,
+   0.2829335629781863,
+   -1.0089552807564157,
+   0.2803190037304291,
+   -2.4844904728459096
+  ],
+  "greedy": [
+   1,
+   2,
+   14,
+   12,
+   1,
+   33,
+   1,
+   10,
+   54,
+   50,
+   5,
+   63,
+   52,
+   11,
+   22,
+   23
+  ],
+  "losses": [
+   4.7013959884643555,
+   4.536099910736084,
+   4.508522033691406,
+   4.636441230773926,
+   4.546325206756592,
+   4.668939113616943,
+   4.380440711975098,
+   4.787459850311279,
+   4.653535842895508,
+   4.591977119445801
+  ]
  }
 }

@@ -1,5 +1,5 @@
 //! Adapters of other tools against PEFT: the logits, the greedy tokens and
-//! the losses of ten more steps of a small Llama and Qwen3 with an adapter that
+//! the losses of ten more steps of small models with an adapter that
 //! PEFT saved, and the errors for those that frugl does not run.
 //! `adapter_reference.py` next to this file writes `adapter_golden.json`.
 
@@ -241,6 +241,13 @@ fn an_adapter_that_frugl_saved_keeps_its_base_model() {
         let saved = Adapter::find(&dir).unwrap().unwrap();
         assert_eq!(saved.base, "owner/tiny", "{round}");
         from = to;
+    }
+}
+
+#[test]
+fn adapters_of_granite_smollm3_and_olmo2_run_as_in_peft() {
+    for model in ["granite", "smollm3", "olmo2"] {
+        matches(&Case::new(model, model));
     }
 }
 
