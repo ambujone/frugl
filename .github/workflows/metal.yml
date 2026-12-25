@@ -20,6 +20,7 @@ on:
       - "crates/frugl-train/src/short.rs"
       - "crates/frugl-train/tests/metal.rs"
       - ".github/workflows/metal.yml"
+      - "scripts/ci-metal-targets.sh"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
