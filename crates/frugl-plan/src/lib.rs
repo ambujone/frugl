@@ -22,7 +22,8 @@
 //! no transient memory.
 //!
 //! [`verify`] checks any layout against the program, without the code that
-//! made it, and [`Report`] sums up a plan and compares it with a byte budget.
+//! made it, and [`verify_order`] checks the kernels against the schedule that
+//! they come from. [`Report`] sums up a plan and compares it with a byte budget.
 
 mod bound;
 mod cut;
@@ -32,6 +33,7 @@ mod inline;
 mod inplace;
 mod live;
 mod lower;
+mod order;
 mod pack;
 mod pieces;
 mod quant;
@@ -49,6 +51,7 @@ pub use inline::inline;
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use lower::{quantizable, store_params};
+pub use order::verify_order;
 pub use pack::{GPU_GAP, GPU_SMALL, Plan, plan, plan_for};
 pub use pieces::{Pieces, pieces};
 pub use quant::{BLOCK, Int8State, quantize};

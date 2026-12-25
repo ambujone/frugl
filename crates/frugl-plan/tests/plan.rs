@@ -5,7 +5,7 @@ use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
 use frugl_plan::{
     GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, prepare_waiting,
-    update_in_place, verify,
+    update_in_place, verify, verify_order,
 };
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody,
@@ -85,8 +85,10 @@ fn programs() -> Vec<(String, KernelProgram)> {
         .into_iter()
         .map(|(n, p)| (n.to_string(), p))
         .collect();
-    for (name, mut p) in scheduled() {
+    for (name, from) in scheduled() {
+        let mut p = from.clone();
         update_in_place(&mut p);
+        verify_order(&p, &from).unwrap_or_else(|e| panic!("{name} in place: {e}"));
         v.push((format!("{name} in place"), p));
     }
     v
@@ -866,4 +868,77 @@ fn only_copies_read_host_memory() {
     }
     let e = verify(&direct, &plan.layout).unwrap_err();
     assert!(e.0.contains("waits on the host"), "{e}");
+}
+
+/// Runs kernel `from` of `p` at place `to`. No kernel then reads memory that
+/// was not written, but one reads another value.
+fn misordered(p: &KernelProgram, schedule: &KernelProgram, from: usize, to: usize) {
+    verify_order(p, schedule).unwrap();
+    let mut q = p.clone();
+    let k = q.kernels.remove(from);
+    q.kernels.insert(to, k);
+    verify(&q, &Layout::no_reuse(&q)).unwrap();
+    let e = verify_order(&q, schedule).expect_err("the check accepted a wrong order");
+    assert!(
+        e.0.contains("reads other values than in the schedule"),
+        "{e}"
+    );
+}
+
+/// The first kernel from `at` on that reads or writes `b`.
+fn next(p: &KernelProgram, at: usize, b: BufferId, writes: bool) -> usize {
+    let mut kernels = p.kernels.iter().enumerate().skip(at);
+    let uses = |k: &Kernel| if writes { k.writes() } else { k.reads() };
+    kernels.find(|(_, k)| uses(k).contains(&b)).unwrap().0
+}
+
+/// The memory is right in each of these orders, but a kernel reads a param
+/// after its update, a param before it or a sum before all is added.
+#[test]
+fn an_order_with_other_values_than_the_schedule_is_refused() {
+    let late_read = include_str!("../../frugl-codegen-c/tests/graphs/late_read.fgir");
+    let from = schedule(&text::parse(late_read).unwrap()).unwrap();
+    let mut p = from.clone();
+    update_in_place(&mut p);
+    let [w, v] = [0, 1].map(|i| p.persistent[i]);
+    let update = next(&p, 0, w, true);
+    let last_read = (0..update)
+        .rev()
+        .find(|&i| p.kernels[i].reads().contains(&w));
+    misordered(&p, &from, update, last_read.unwrap());
+    let update = next(&p, 0, v, true);
+    misordered(&p, &from, next(&p, update + 1, v, false), update);
+
+    let sum = "input x: f32[8,8]\n%x = input(x) : f32[8,8]\n%a = matmul(%x, %x) : f32[8,8]\n\
+               %b = matmul_add(%x, %x, %a) : f32[8,8]\n%c = exp(%b) : f32[8,8]\n\
+               output c = %c\n";
+    let p = schedule(&text::parse(sum).unwrap()).unwrap();
+    let read = p.kernels.len() - 1;
+    misordered(&p, &p, read, read - 1);
+}
+
+/// An update in place can leave a copy of a state to itself.
+#[test]
+fn a_state_that_keeps_its_value_is_taken() {
+    let src = "param p: f32[4] = zeros\nstate s: f32[4] = zeros\n%p = param(p) : f32[4]\n\
+               %s = state(s) : f32[4]\n%q = add(%p, %s) : f32[4]\noutput q = %q\n\
+               update p = %q\nupdate s = %s\n";
+    let from = schedule(&text::parse(src).unwrap()).unwrap();
+    let mut p = from.clone();
+    update_in_place(&mut p);
+    let own = |k: &Kernel| !k.reads().is_empty() && k.reads() == k.writes();
+    assert!(p.kernels.iter().any(own));
+    verify_order(&p, &from).unwrap();
+}
+
+/// Kernels that share nothing may run in any order.
+#[test]
+fn an_order_with_the_same_values_is_taken() {
+    let src = "input x: f32[8,8]\n%x = input(x) : f32[8,8]\n%a = exp(%x) : f32[8,8]\n\
+               %b = tanh(%x) : f32[8,8]\noutput a = %a\noutput b = %b\n";
+    let p = schedule(&text::parse(src).unwrap()).unwrap();
+    let mut q = p.clone();
+    q.kernels.swap(0, 1);
+    assert_ne!(p, q);
+    verify_order(&q, &p).unwrap();
 }
