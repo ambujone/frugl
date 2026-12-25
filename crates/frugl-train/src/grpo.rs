@@ -8,7 +8,7 @@
 //! `batch.adv`.
 
 use crate::data::Prompts;
-use crate::probe::probe;
+use crate::probe::{Watch, probe};
 use crate::reward::Reward;
 use crate::save::Keeper;
 use crate::{
@@ -59,15 +59,18 @@ impl Trainer {
                 g.group, g.group
             ));
         }
+        let mut watch = Watch::default();
         if done == 0 {
             // The prompts of the first steps.
             let mut ahead = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
             let picks: Vec<usize> = (0..32)
                 .map(|_| ahead.below(prompts.prompts.len()))
                 .collect();
-            for w in probe(&g.reward, &self.dir, prompts, &picks, b) {
+            let (found, probed) = probe(&g.reward, &self.dir, prompts, &picks, b);
+            for w in found {
                 eprintln!("warning: {w}");
             }
+            watch = probed;
         }
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
@@ -93,14 +96,20 @@ impl Trainer {
                 .collect();
             // Nothing trains before every group has its rewards, so without
             // them the params are those of the step before.
-            let (batches, grpo) =
-                match self.scored_groups(engine, &mut reward, g, prompts, &picks, (o.seed, k)) {
-                    Ok(scored) => scored,
-                    Err(e) => {
-                        failed = Some(e);
-                        break;
-                    }
-                };
+            let (batches, grpo) = match self.scored_groups(
+                engine,
+                (&mut reward, &mut watch),
+                g,
+                prompts,
+                &picks,
+                (o.seed, k),
+            ) {
+                Ok(scored) => scored,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
             // Groups that all tie have no gradient, but the optimizer takes the
             // step as in TRL. Where few replies score, its momentum is most of
             // what a rare good one teaches.
@@ -140,7 +149,7 @@ impl Trainer {
     fn scored_groups(
         &self,
         engine: &mut impl Engine,
-        reward: &mut Reward,
+        (reward, watch): (&mut Reward, &mut Watch),
         g: &Grpo,
         prompts: &Prompts,
         picks: &[usize],
@@ -156,6 +165,13 @@ impl Trainer {
         let mut batches = Vec::with_capacity(picks.len());
         for (&q, group) in picks.iter().zip(replies.chunks(b)) {
             let rewards = self.score(reward, prompts, q, group)?;
+            let text = |r: &[u32]| match &self.tokenizer {
+                Some(tk) => tk.decode_after(&prompts.tokens[q], r),
+                None => String::new(),
+            };
+            if let Some(w) = watch.group(prompts, q, group, &rewards, text) {
+                eprintln!("warning: {w}");
+            }
             sum += rewards.iter().sum::<f64>();
             length += group.iter().map(reply_len).sum::<usize>();
             low = rewards.iter().copied().fold(low, f64::min);

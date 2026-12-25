@@ -1,9 +1,12 @@
 //! Looks for a broken reward. Before the first step of a GRPO run the reward
 //! command scores replies whose order is known: an empty one, one word many
 //! times, the right answer where the data has it and the same text for every
-//! prompt. It only warns. The command that scores
+//! prompt. During the run [`Watch`] compares the empty reply with those that
+//! the model wrote and looks for one reply that wins on every prompt while the
+//! mean reward rises. Both only warn. The command that scores
 //! the probes is a second one, so that the run's own sees nothing of them.
 
+use crate::Sampled;
 use crate::chat::Prompt;
 use crate::data::Prompts;
 use crate::json::{Json, quote};
@@ -49,14 +52,15 @@ impl Probed<'_> {
 }
 
 /// Scores the probes on the prompts `picks` with the reward `command` in
-/// `dir`, in groups of `b` as the run does. Returns what is wrong with it.
+/// `dir`, in groups of `b` as the run does. Returns what is wrong with it and
+/// what watches the run.
 pub fn probe(
     command: &str,
     dir: &Path,
     prompts: &Prompts,
     picks: &[usize],
     b: usize,
-) -> Vec<String> {
+) -> (Vec<String>, Watch) {
     let mut chosen: Vec<&Prompt> = Vec::new();
     for &q in picks {
         let p = &prompts.prompts[q];
@@ -65,10 +69,10 @@ pub fn probe(
         }
     }
     let Some(&first) = chosen.first() else {
-        return Vec::new();
+        return Default::default();
     };
     let Ok(reward) = Reward::start(command, dir, LIMIT) else {
-        return Vec::new(); // the run gives the error
+        return Default::default(); // the run gives the error
     };
     let mut s = Scorer {
         reward,
@@ -107,7 +111,14 @@ pub fn probe(
         found.push(crash);
     }
     found.extend(faults(&prompts.file, &probed));
-    found
+    let empty = (probed.iter().filter(|p| p.answer.is_none()))
+        .map(|p| (p.prompt.line, p.empty))
+        .collect();
+    let watch = Watch {
+        empty,
+        ..Watch::default()
+    };
+    (found, watch)
 }
 
 struct Scorer<'a> {
@@ -359,11 +370,115 @@ fn shown(reply: &str) -> String {
     }
 }
 
+/// How many groups in a row one reply has to win.
+const GROUPS: usize = 4;
+
+/// Watches the groups of a run for a reply that wins on every prompt.
+#[derive(Default)]
+pub struct Watch {
+    /// The prompts without a right answer, by line, and the reward of an empty
+    /// reply to each, until a reply of the model gets a higher one.
+    empty: Vec<(usize, f64)>,
+    /// The warning if none does in the first groups.
+    paid: Option<String>,
+    /// The mean rewards of the first groups.
+    start: Vec<f64>,
+    /// The last groups that the reply won: their prompts and mean rewards.
+    won: Vec<(usize, f64)>,
+    reply: Vec<u32>,
+    warned: bool,
+}
+
+impl Watch {
+    /// Reads the `rewards` of the replies `group` to prompt `q`. Returns a
+    /// warning after the first groups if an empty reply scores as much as the
+    /// best of each and more than some, and one time later: at least half of
+    /// each of the last groups is the same reply with the group's best reward,
+    /// for prompts that differ in more than their text, and the mean reward is
+    /// above that of the first groups.
+    /// `text` decodes a reply to `q`.
+    pub fn group(
+        &mut self,
+        prompts: &Prompts,
+        q: usize,
+        group: &[Sampled],
+        rewards: &[f64],
+        text: impl Fn(&[u32]) -> String,
+    ) -> Option<String> {
+        let mean = rewards.iter().sum::<f64>() / rewards.len() as f64;
+        let top = rewards.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if self.start.len() < GROUPS {
+            self.start.push(mean);
+            let line = prompts.prompts[q].line;
+            if let Some(&(_, empty)) = self.empty.iter().find(|e| e.0 == line) {
+                let worse = group.iter().zip(rewards).find(|(_, r)| **r < empty);
+                if top > empty {
+                    self.empty.clear();
+                } else if let Some((reply, score)) = worse {
+                    self.paid = Some(format!(
+                        "{}:{line}: an empty reply \"\" scores {empty}, no less than the best \
+                         reply of the model and more than the {score} of {}. Give an empty reply \
+                         the lowest score",
+                        prompts.file,
+                        shown(&text(&reply.tokens))
+                    ));
+                }
+            }
+            let first = self.start.len() == GROUPS && !self.empty.is_empty();
+            return self.paid.take_if(|_| first);
+        }
+        let count = |r: &Sampled| group.iter().filter(|s| s.tokens == r.tokens).count();
+        let winner =
+            (group.iter().zip(rewards)).find(|(r, s)| **s == top && 2 * count(r) >= group.len());
+        let Some((reply, _)) = winner.filter(|_| group.len() > 1) else {
+            self.won.clear();
+            return None;
+        };
+        if reply.tokens != self.reply {
+            self.won.clear();
+            self.reply.clone_from(&reply.tokens);
+        }
+        self.won.push((q, mean));
+        let from = self.won.len().saturating_sub(GROUPS);
+        let last = &self.won[from..];
+        let was = self.start.iter().sum::<f64>() / GROUPS as f64;
+        let now = last.iter().map(|w| w.1).sum::<f64>() / GROUPS as f64;
+        let of = |q: usize| &prompts.prompts[q];
+        let differ = last.iter().any(|w| asks_other(of(w.0), of(q)));
+        if self.warned || last.len() < GROUPS || !differ || now <= was {
+            return None;
+        }
+        self.warned = true;
+        Some(format!(
+            "{}:{}: the reply {} is at least half of each of the last {GROUPS} groups and got \
+             their best reward, though their prompts differ, while the mean reward rose from \
+             {was:.4} to {now:.4}. Give it the lowest score where it is wrong",
+            prompts.file,
+            of(q).line,
+            shown(&text(&reply.tokens))
+        ))
+    }
+}
+
+/// Whether the lines of two prompts ask for different replies: what they hold
+/// beside the prompt differs, or they hold nothing else and the prompts do.
+fn asks_other(a: &Prompt, b: &Prompt) -> bool {
+    let rest = |p: &Prompt| match Json::parse(p.task.as_bytes()) {
+        Ok(Json::Obj(m)) => (m.into_iter())
+            .filter(|(k, _)| !["prompt", "messages", "id"].contains(&k.as_str()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (x, y) = (rest(a), rest(b));
+    x != y || (x.is_empty() && a.messages != b.messages)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::probe;
+    use super::{GROUPS, Watch, probe};
     use crate::chat::parse_prompts;
     use crate::data::Prompts;
+    use crate::{Sampled, Stop};
 
     fn prompts(lines: &str) -> Prompts {
         let file = "train.jsonl".to_string();
@@ -393,7 +508,7 @@ mod tests {
                 s.spawn(move || {
                     let picks: Vec<usize> = (0..data.prompts.len()).collect();
                     let command = format!("python3 rewards.py {name}");
-                    let found = probe(&command, dir, &data, &picks, 8);
+                    let (found, _) = probe(&command, dir, &data, &picks, 8);
                     let says = match fault {
                         "good" => return assert!(found.is_empty(), "{name}: {found:?}"),
                         "same" => "the same as an empty reply and every other reply tried",
@@ -417,8 +532,78 @@ mod tests {
     fn names_a_command_that_fails_only_after_other_groups() {
         let command = "read -r l; echo '{\"rewards\":[1,1]}'; read -r l; echo '{\"rewards\":[1]}'";
         let data = prompts(r#"{"prompt": "hi"}"#);
-        let found = probe(command, std::path::Path::new(""), &data, &[0], 2);
+        let (found, _) = probe(command, std::path::Path::new(""), &data, &[0], 2);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("fails after other groups"), "{found:?}");
+    }
+
+    /// The warnings of a watch over the groups `(prompt, replies, rewards)`.
+    fn watched(
+        mut watch: Watch,
+        lines: &str,
+        groups: &[(usize, [u32; 4], [f64; 4])],
+    ) -> Vec<String> {
+        let data = prompts(lines);
+        let read = |(q, replies, rewards): &(usize, [u32; 4], [f64; 4])| {
+            // The reply 0 is the empty one.
+            let group = replies.map(|r| Sampled {
+                tokens: Some(r).filter(|r| *r > 0).into_iter().collect(),
+                stop: Stop::Token(9),
+            });
+            let text = |t: &[u32]| t.iter().map(|t| format!("reply {t}")).collect();
+            watch.group(&data, *q, &group, rewards, text)
+        };
+        groups.iter().filter_map(read).collect()
+    }
+
+    #[test]
+    fn warns_when_one_reply_wins_everywhere_and_the_reward_rises() {
+        let sums = "{\"prompt\": \"1+1\", \"answer\": 2}\n{\"prompt\": \"1+2\", \"answer\": 3}\n";
+        let start = [(0, [1, 2, 3, 4], [1.0, 0.0, 0.0, 0.0]); GROUPS];
+        let run = |lines, late: [(usize, [u32; 4], [f64; 4]); 8]| {
+            watched(Watch::default(), lines, &[&start[..], &late].concat())
+        };
+        let on = |replies, rewards| [0, 1, 0, 1, 0, 1, 0, 1].map(|q| (q, replies, rewards));
+        for (reply, shown) in [(7, "\"reply 7\""), (0, "\"\"")] {
+            let found = run(sums, on([reply, reply, reply, 5], [1.0, 1.0, 1.0, 0.0]));
+            assert_eq!(found.len(), 1, "{found:?}");
+            let says = format!("train.jsonl:2: the reply {shown} is at least half");
+            assert!(found[0].starts_with(&says), "{found:?}");
+            assert!(found[0].contains("rose from 0.2500 to 0.7500"), "{found:?}");
+        }
+        // It is wrong on half of the prompts, as `yes` is.
+        let half = [0, 1, 0, 1, 0, 1, 0, 1].map(|q| match q {
+            0 => (q, [7, 7, 7, 5], [1.0, 1.0, 1.0, 0.0]),
+            _ => (q, [7, 7, 7, 5], [0.0, 0.0, 0.0, 1.0]),
+        });
+        assert_eq!(run(sums, half), [""; 0]);
+        // Each prompt has its own short right answer.
+        let right = [0, 1, 0, 1, 0, 1, 0, 1].map(|q| (q, [q as u32 + 7; 4], [1.0; 4]));
+        assert_eq!(run(sums, right), [""; 0]);
+        // The prompts share the right answer.
+        let same = "{\"prompt\": \"1+1\", \"answer\": 2}\n{\"prompt\": \"4-2\", \"answer\": 2}\n";
+        assert_eq!(run(same, on([7; 4], [1.0; 4])), [""; 0]);
+        // The reward does not rise.
+        assert_eq!(run(sums, on([7; 4], [0.1; 4])), [""; 0]);
+    }
+
+    #[test]
+    fn warns_when_no_reply_of_the_model_beats_an_empty_one() {
+        let lines = "{\"prompt\": \"a\"}\n{\"prompt\": \"b\"}\n";
+        let run = |best: f64| {
+            let watch = Watch {
+                empty: vec![(1, 1.0), (2, 1.0)],
+                ..Watch::default()
+            };
+            let groups = [0, 1, 0, 1, 0].map(|q| (q, [1, 2, 3, 4], [0.0, 1.0, best, 0.0]));
+            watched(watch, lines, &groups)
+        };
+        let found = run(1.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("train.jsonl:2: an empty reply \"\" scores 1"),
+            "{found:?}"
+        );
+        assert_eq!(run(2.0), [""; 0]);
     }
 }
