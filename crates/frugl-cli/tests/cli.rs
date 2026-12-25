@@ -1530,7 +1530,8 @@ fn two_gpus_train_or_the_run_says_why_not() {
             .find(|l| l.starts_with("driver: ") && l.contains(" kernels, "))
             .unwrap();
         let count = |i: usize| line.split(' ').nth(i).unwrap().parse::<u32>().unwrap();
-        assert!(count(1) > 0 && count(1) == count(3), "{line}");
+        // GPU 0 runs one more batch, which the line after step 3 times.
+        assert!(count(3) > 0 && count(1) > count(3), "{line}");
         assert_eq!(count(11), 0, "{line}");
         assert!(count(14) > 0, "{line}");
         assert_eq!(count(5), 0, "{line}");

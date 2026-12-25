@@ -3251,13 +3251,12 @@ struct Exchange {
 impl Exchange {
     /// A line that says how a step of `batches` batches on `n` devices
     /// spent its time, and what to write to train on one if that is
-    /// faster. One device runs each batch as long as a round does, and the
+    /// faster. One device takes `alone` for each batch, and the time of the
     /// update too, whose kernels run for every batch and keep the old
     /// values until the last.
-    fn note(&self, n: usize, batches: usize) -> String {
+    fn note(&self, n: usize, batches: usize, alone: Duration) -> String {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        let round = ms(self.compute) / batches.div_ceil(n) as f64;
-        let one = (round + ms(self.update)) * batches as f64;
+        let one = ms(alone + self.update) * batches as f64;
         let then = match ms(self.all) > one {
             true => format!(
                 ". One GPU would take about {one:.1} ms for the same step, so leave out \
@@ -3758,12 +3757,22 @@ impl Engine for Native<'_> {
     }
 
     fn step_all(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, (usize, String)> {
-        let (losses, update, time) = self.step_rounds(k, batches)?;
         // The first steps upload the params and make the kernels ready, so
-        // the third shows how the time of a step is spent.
+        // the third shows how the time of a step is spent. A batch next to
+        // those of other devices and their copies takes longer than one alone,
+        // so the first batch runs alone too. The step starts its sums again.
         self.rounds += 1;
-        if self.rounds == 3 {
-            eprintln!("{}", time.note(self.devices(), batches.len()));
+        let alone = match self.rounds {
+            3 => {
+                let start = Instant::now();
+                self.step(k, 1, &batches[0]).map_err(|e| (1, e))?;
+                Some(start.elapsed())
+            }
+            _ => None,
+        };
+        let (losses, update, time) = self.step_rounds(k, batches)?;
+        if let Some(alone) = alone {
+            eprintln!("{}", time.note(self.devices(), batches.len(), alone));
         }
         Ok(match self.t.sums_losses() {
             true => update,
@@ -5162,8 +5171,7 @@ mod tests {
 
     /// The line after the third step says what to write when one device
     /// takes less time, also if only by 1 ms. One device runs the kernels
-    /// of the update for every batch. With GPUs that add up the sums
-    /// themselves, the time after their batches is not that of a batch.
+    /// of the update for every batch.
     #[test]
     fn a_step_on_devices_says_when_one_is_faster() {
         let note = |[compute, copy, sum, update]: [u64; 4], n, batches| {
@@ -5176,7 +5184,7 @@ mod tests {
                 all: ms(compute + copy + sum + update),
                 on_devices: false,
             };
-            time.note(n, batches)
+            time.note(n, batches, ms(compute) / batches.div_ceil(n) as u32)
         };
         let slow = note([90, 250, 100, 60], 2, 2);
         assert_eq!(
@@ -5194,7 +5202,7 @@ mod tests {
         // 5 batches take 3 rounds, so a batch takes 20 ms and its update 4.
         assert!(note([60, 100, 0, 4], 2, 5).contains("120.0 ms for the same step"));
         // GPUs that add up the sums themselves.
-        let on_devices = |[compute, sum, update]: [u64; 3]| {
+        let on_devices = |[compute, sum, update]: [u64; 3], alone| {
             let ms = Duration::from_millis;
             let time = Exchange {
                 compute: ms(compute),
@@ -5204,15 +5212,17 @@ mod tests {
                 on_devices: true,
                 ..Exchange::default()
             };
-            time.note(2, 2)
+            time.note(2, 2, ms(alone))
         };
         assert_eq!(
-            on_devices([83, 37, 28]),
+            on_devices([83, 37, 28], 60),
             "note: a step on 2 GPUs took 148.0 ms: 83.0 running the batches, 37.0 more adding \
              up their gradients and 28.0 updating"
         );
-        // Small batches whose sums take long to add up.
-        assert!(on_devices([15, 70, 28]).contains("One GPU would take about 86.0 ms"));
+        // Small batches whose sums take long to add up, or that take longer
+        // next to those of the other GPU than alone.
+        assert!(on_devices([15, 70, 28], 15).contains("One GPU would take about 86.0 ms"));
+        assert!(on_devices([28, 1, 9], 8).contains("One GPU would take about 34.0 ms"));
     }
 
     /// The params that all cores draw are those that the interpreter draws
