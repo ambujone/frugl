@@ -156,6 +156,8 @@ pub struct Context {
     /// Where the tokens last changed, if a recurrent model has to read
     /// tokens before that again.
     split: Option<usize>,
+    /// Where the next prompt is expected to leave this one.
+    leave: Option<usize>,
     /// What replies keep to.
     guide: Option<Guide>,
     /// The tokens of the last prompt of [`Context::turn`] that the next
@@ -209,6 +211,7 @@ impl Context {
             saves: Vec::new(),
             back: None,
             split: None,
+            leave: None,
             guide: None,
             asked: 0,
             room: 0,
@@ -239,6 +242,14 @@ impl Context {
     pub fn recurrent(mut self) -> Context {
         self.recurrent = true;
         self
+    }
+
+    /// Says that the prompt after this one is likely to change at `n`, such as
+    /// where a chat template writes a reply in another way once it is not the
+    /// last. A [`Context::recurrent`] model then saves the state there as it
+    /// reads the prompt, and does not have to read all of it again to do so.
+    pub fn leave_at(&mut self, n: usize) {
+        self.leave = self.recurrent.then_some(n);
     }
 
     /// The context of a model that also has a prefill of `short` tokens
@@ -293,6 +304,7 @@ impl Context {
     /// cache keeps what it holds of them. If it held more, that of a
     /// recurrent model keeps the longest prefix with a saved state.
     pub fn truncate(&mut self, n: usize) {
+        self.leave = None;
         self.tokens.truncate(n);
         self.pictures.retain(|x| x.end() <= n);
         if !self.recurrent || n >= self.fed {
@@ -599,14 +611,24 @@ impl Context {
         if let Some(slot) = self.back.take() {
             logits.restore(slot)?;
         }
+        // Whether every token was fed alone.
+        let mut steps = true;
         if let Some(at) = self.split.take().filter(|_| cache) {
             // One more call of the prefill has to be worth it.
             if at < self.tokens.len() && at >= self.fed + WORTH.max(new / 4) {
-                self.read(logits, cache, at)?;
+                steps &= self.read(logits, cache, at)?.1;
                 self.save(logits)?;
             }
         }
-        let (mut row, steps) = self.read(logits, cache, self.tokens.len())?;
+        if let Some(at) = self.leave.take().filter(|_| cache)
+            && at < self.tokens.len()
+            && at >= self.fed + WORTH
+        {
+            steps &= self.read(logits, cache, at)?.1;
+            self.save(logits)?;
+        }
+        let (mut row, last) = self.read(logits, cache, self.tokens.len())?;
+        steps &= last;
         let read = match (steps, cache) {
             (true, _) => Read::Steps(new),
             (false, true) => Read::Prefill(new),
@@ -956,6 +978,41 @@ mod tests {
         let short = [&rules[..40], &[95; 40]].concat();
         assert_eq!(replies_as_new(&mut ctx, &mut m, &short), (0, 80));
         assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(1)), (0, 303));
+    }
+
+    /// A prompt whose end the next one is said to change is read once.
+    #[test]
+    fn a_recurrent_model_saves_where_the_next_prompt_leaves() {
+        let mut ctx = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        let mut talk: Vec<u32> = (0..300).map(|i| i * 7 % 90).collect();
+        let mut held = 0;
+        for k in 0..4 {
+            // The start of a reply, which the next prompt leaves out.
+            let prompt = [&talk[..], &[95, 96]].concat();
+            assert_eq!(ctx.reuse(&prompt), held);
+            ctx.leave_at(talk.len());
+            m.read = 0;
+            let (_, read) = ctx
+                .generate(&mut m, true, &greedy(4), &[], &mut Rng(0), &mut |_, _| true)
+                .unwrap();
+            assert_eq!(read, Read::Prefill(prompt.len() - held));
+            assert_eq!(m.read, prompt.len() - held + 3);
+            let mut new = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+            new.reuse(&prompt);
+            new.generate(
+                &mut Sum::default(),
+                true,
+                &greedy(4),
+                &[],
+                &mut Rng(0),
+                &mut |_, _| true,
+            )
+            .unwrap();
+            assert_eq!(ctx.tokens(), new.tokens());
+            held = talk.len();
+            talk.extend([k; 70]);
+        }
     }
 
     /// Random prompts that branch from one another get the reply of a new
