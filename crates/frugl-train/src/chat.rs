@@ -14,6 +14,7 @@ mod granite;
 mod muse_glimmer;
 mod nemotron3;
 mod qwen3_5;
+mod smollm3;
 pub(crate) use qwen3_5::written;
 mod qwen4;
 
@@ -106,7 +107,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3, \
-                     Nemotron 3 and Granite 4.2 with thinking off, the roles of \
+                     Nemotron 3, Granite 4.2 and SmolLM3 with thinking off, the roles of \
                      Granite 3.3, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
@@ -197,6 +198,11 @@ pub enum Template {
     /// conversation that does not start with a system message gets one with
     /// the date of the model's release.
     Granite3,
+    /// SmolLM3's ChatML with its thinking turned off. The text starts with a
+    /// system message that holds the date of the model's release and the
+    /// system message of the conversation or a default one. Every reply starts
+    /// with `<think>\n\n</think>\n`.
+    SmolLm3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -281,6 +287,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
+            | Template::SmolLm3
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
@@ -305,6 +312,9 @@ impl Template {
         let lit = |s: &str| literals.iter().any(|l| l == s);
         if granite::is(text, &literals) {
             return Ok(Template::Granite3);
+        }
+        if smollm3::is(text, &literals) {
+            return Ok(Template::SmolLm3);
         }
         if has("<start_of_turn>") || has("<end_of_turn>") {
             // Gemma 3 puts the system message at the start of the first
@@ -546,6 +556,7 @@ impl Template {
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
             | Template::Qwen4
+            | Template::SmolLm3
             | Template::Nemotron3 { .. } => "<|im_end|>",
             Template::Granite3 => "<|end_of_text|>",
             Template::Llama3 { .. } => "<|eot_id|>",
@@ -569,6 +580,7 @@ impl Template {
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 => qwen4::REPLY,
             Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
+            Template::SmolLm3 => smollm3::REPLY,
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false } => GEMMA4_MODEL,
@@ -631,6 +643,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
+            | Template::SmolLm3
             | Template::Nemotron3 { .. } => "<|im_end|>\n",
             Template::Qwen4 => qwen4::CLOSE,
             Template::Granite3 => "<|end_of_text|>\n",
@@ -670,6 +683,7 @@ impl Template {
                 "<|start_of_role|>system<|end_of_role|>{}<|end_of_text|>\n",
                 system.map_or_else(granite::system, str::to_string)
             ),
+            Template::SmolLm3 => smollm3::start(system),
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
@@ -753,7 +767,13 @@ impl Template {
                 format!("<|start_of_role|>{}<|end_of_role|>", role.name()),
                 &m.content[..],
             ),
-            Template::ChatMl { .. } | Template::Qwen3Vl | Template::Nemotron3 { .. } => {
+            Template::SmolLm3 if role == Role::Assistant => {
+                (self.reply().to_string(), m.content.trim_start_matches('\n'))
+            }
+            Template::ChatMl { .. }
+            | Template::Qwen3Vl
+            | Template::SmolLm3
+            | Template::Nemotron3 { .. } => {
                 (format!("<|im_start|>{}\n", role.name()), &m.content[..])
             }
             Template::Qwen3 => (
@@ -898,6 +918,9 @@ impl Template {
         {
             return Err(FIRST_SYSTEM.into());
         }
+        if *self == Template::SmolLm3 && system.is_some_and(smollm3::thinks) {
+            return Err(smollm3::THINKS.into());
+        }
         // Qwen's templates write the replies after the last user message with
         // their think block. A user message that is only a tool's response
         // does not count.
@@ -949,7 +972,7 @@ impl Template {
         }
         let first = messages.len() - rest.len();
         for (i, m) in (first..).zip(rest) {
-            if *self == Template::Qwen3Vl && m.role == Role::System {
+            if matches!(self, Template::Qwen3Vl | Template::SmolLm3) && m.role == Role::System {
                 continue;
             }
             if m.role == Role::Tool {
@@ -2459,11 +2482,12 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 4] = [
+    const GOLDEN: [&str; 5] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
         include_str!("../tests/chat_golden_granite.json"),
+        include_str!("../tests/chat_golden_smollm3.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2504,6 +2528,7 @@ mod tests {
                 keeps: false,
                 json: true,
             },
+            "SmolLM3-3B" => Template::SmolLm3,
             "gemma-4-12B-it" => Template::Gemma4 { thought: true },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
@@ -2588,9 +2613,19 @@ mod tests {
     }
 
     #[test]
+    fn a_system_message_cannot_turn_the_thinking_of_smollm3_on() {
+        let render = |system| {
+            let system = Message::new(Role::System, system);
+            Template::SmolLm3.render(&[system], &[], true)
+        };
+        assert_eq!(render("Be kind. /think"), Err(smollm3::THINKS.to_string()));
+        assert!(render("Be kind. /no_think").is_ok());
+    }
+
+    #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 23);
+        assert_eq!(models.len(), 24);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
