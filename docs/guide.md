@@ -747,7 +747,7 @@ frugl knows every kernel of the step before it runs. It times each different
 one on your computer for a moment, keeps the times in its cache folder and adds
 them up with evaluation, a sample, saving and compiling. The next plan reads
 the times that are there and answers at once. On ten example programs that it
-was not built with, half of the plans were within 10% of the real time on a
+was not built with, half of the plans were within about 10% of the real time on a
 Linux machine with 4 cores. Put `tokenizer.json` next to a program that trains
 on conversations and the plan counts their real lengths.
 
