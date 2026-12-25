@@ -15,7 +15,7 @@ use crate::options::{Common, check_output, check_writable, num};
 use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
-use frugl_train::{Feed, Feeds, Logits, RowLogits, Tokenizer};
+use frugl_train::{Feed, Feeds, Kv, Logits, RowLogits, Tokenizer};
 use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
@@ -195,12 +195,15 @@ struct Step {
 /// the same window. It keeps the tokens that its next window starts with, as
 /// the instructions and examples before every question of a file. Every
 /// window and choice must have a token and fit in the model's context
-/// together, but for the last token of the choice. `done` gets the number of
-/// items of each group of rows when they are scored.
+/// together, but for the last token of the choice. With `back` the cache of a
+/// row goes back only as far as [`Kv::goes_back`] says, which must be enough
+/// for every choice. `done` gets the number of items of each group of rows
+/// when they are scored.
 pub fn row_scores(
     logits: &mut RowLogits,
     rows: usize,
     classes: usize,
+    back: bool,
     items: &[(&[u32], &[u32])],
     mut done: impl FnMut(usize),
 ) -> Result<Vec<f64>, String> {
@@ -227,6 +230,8 @@ pub fn row_scores(
     asks.sort_by_key(|a| (a.steps.len(), window(a).len()));
     let mut out = vec![0.0; items.len()];
     let mut held: Vec<&[u32]> = vec![&[]; rows];
+    // The tokens that each row has read since it last read from position 0.
+    let mut tops = vec![0; rows];
     for group in asks.chunks(rows) {
         // A row without a question reads the first token of the first window.
         let spare = &window(&group[0])[..1];
@@ -234,9 +239,16 @@ pub fn row_scores(
             .map(|r| {
                 let w = group.get(r).map_or(spare, window);
                 let same = w.iter().zip(held[r]).take_while(|(a, b)| a == b).count();
-                (w, same.min(w.len() - 1))
+                let same = same.min(w.len() - 1);
+                match back && !Kv::goes_back(tops[r], same) {
+                    true => (w, 0),
+                    false => (w, same),
+                }
             })
             .collect();
+        for (top, &(w, same)) in tops.iter_mut().zip(&windows) {
+            *top = w.len().max(if same == 0 { 0 } else { *top });
+        }
         let row = |all: &[f64], r: usize| -> Vec<f64> {
             let width = all.len() / rows;
             all[r * width..(r + 1) * width].to_vec()
@@ -262,6 +274,9 @@ pub fn row_scores(
                 })
                 .collect();
             let next = logits(Feeds::Next(&feeds))?;
+            for (top, &(_, at)) in tops.iter_mut().zip(&feeds) {
+                *top = (*top).max(at + 1);
+            }
             for (r, ask) in group.iter().enumerate() {
                 if let Some(s) = ask.steps.get(k) {
                     out[s.item] += log_prob(&row(&next, r), classes, s.next);
@@ -373,7 +388,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let (window, classes) = (t.shape[1], t.classes());
     let params = open_params(&t, &m.load)?;
     let mut progress = Progress::new("the model", questions.len());
-    let scores: Vec<Option<Vec<f64>>> = if t.runs_rows(ROWS) {
+    // A row goes back to the end of its question after each choice.
+    let back = t.has_window();
+    let near = |c: &Vec<u32>| !back || Kv::goes_back(c.len(), 1);
+    let in_rows = t.runs_rows(ROWS) && encoded.iter().all(|(_, c)| c.iter().all(near));
+    let scores: Vec<Option<Vec<f64>>> = if in_rows {
         // The choices of many questions at once, in rows of the model.
         let fits = |(ctx, choices): &(Vec<u32>, Vec<Vec<u32>>)| {
             choices.iter().all(|c| !c.is_empty() && c.len() <= window) && !ctx.is_empty()
@@ -391,7 +410,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             let mut scored_items = 0;
             // The questions are as far as their share of the choices.
             let of = items.len().max(1);
-            row_scores(logits, ROWS, classes, &items, |n| {
+            row_scores(logits, ROWS, classes, back, &items, |n| {
                 scored_items += n;
                 let now = scored_items * asked / of;
                 progress.add(now - progress.done);
@@ -620,7 +639,7 @@ mod tests {
             (&ctx, &choices[1]),
         ];
         let mut done = 0;
-        let s = row_scores(&mut rows, 2, 4, &items, |n| done += n).unwrap();
+        let s = row_scores(&mut rows, 2, 4, false, &items, |n| done += n).unwrap();
         assert_eq!(done, 3);
         assert!((s[0] - 2.0 * half).abs() < 1e-12, "{s:?}");
         assert!((s[1] - 5.0 * half).abs() < 1e-12, "{s:?}");
@@ -677,7 +696,7 @@ mod tests {
                 Ok(held.iter().flat_map(|h| of_all(h)).collect())
             };
             let mut done = 0;
-            let got = row_scores(&mut model, rows, 4, &items, |n| done += n).unwrap();
+            let got = row_scores(&mut model, rows, 4, false, &items, |n| done += n).unwrap();
             assert_eq!(done, items.len());
             for (&(w, c), got) in items.iter().zip(got) {
                 let mut tokens = w.to_vec();
@@ -694,6 +713,61 @@ mod tests {
                 let every: usize = items.iter().map(|i| i.0.len()).sum();
                 assert!(read * 2 < every, "read {read} of {every}");
             }
+        }
+    }
+
+    #[test]
+    fn rows_with_sliding_windows_go_back_only_as_far_as_they_can() {
+        // Questions that share 10 tokens and go on for 40 or 90 more.
+        let start: Vec<u32> = (0..10).map(|k| k % 4).collect();
+        let ask = |by: u32, n: u32| {
+            [&start[..], &(0..n).map(|k| k * by % 4).collect::<Vec<_>>()].concat()
+        };
+        let questions = [ask(1, 40), ask(2, 41), ask(3, 90), ask(1, 91), ask(1, 92)];
+        // The longest choice that fits, and short ones.
+        let choices = [vec![1; 65], vec![2, 3], vec![3; 65]];
+        let items: Vec<(&[u32], &[u32])> = (questions.iter())
+            .flat_map(|q| choices.iter().map(|c| (&q[..], &c[..])))
+            .collect();
+        for rows in [1, 2, 8] {
+            let mut held: Vec<(Vec<u32>, usize)> = vec![(Vec::new(), 0); rows];
+            let mut kept = 0;
+            let mut model = |feeds: Feeds| -> Result<Vec<f64>, String> {
+                match feeds {
+                    Feeds::Windows(w) => {
+                        for ((held, top), &(w, from)) in held.iter_mut().zip(w) {
+                            assert!(from == 0 || Kv::goes_back(*top, from), "{top} to {from}");
+                            assert_eq!(held.get(..from), Some(&w[..from]));
+                            *top = w.len().max(if from == 0 { 0 } else { *top });
+                            *held = w.to_vec();
+                            kept += from;
+                        }
+                    }
+                    Feeds::Next(n) => {
+                        for ((held, top), &(token, at)) in held.iter_mut().zip(n) {
+                            assert!(at == 0 || Kv::goes_back(*top, at), "{top} to {at}");
+                            held.truncate(at);
+                            assert_eq!(held.len(), at);
+                            held.push(token);
+                            *top = (*top).max(at + 1);
+                        }
+                    }
+                }
+                Ok(held.iter().flat_map(|h| of_all(&h.0)).collect())
+            };
+            let got = row_scores(&mut model, rows, 4, true, &items, |_| ()).unwrap();
+            for (&(w, c), got) in items.iter().zip(got) {
+                let mut tokens = w.to_vec();
+                let mut want = 0.0;
+                for &k in c {
+                    want += log_prob(&of_all(&tokens), 4, k);
+                    tokens.push(k);
+                }
+                assert_eq!(got, want, "{} tokens and {c:?} in {rows} rows", w.len());
+            }
+            // Only the last question is near enough to the end of the one
+            // before it, which it repeats.
+            assert!(rows > 1 || kept == 101, "kept {kept}");
         }
     }
 }
