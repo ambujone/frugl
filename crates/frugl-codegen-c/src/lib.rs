@@ -19,7 +19,7 @@ mod gemm;
 mod main_driver;
 mod private_dir;
 
-pub use emit::{comment_safe, cross_decl};
+pub use emit::{comment_safe, cross_decl, probe_signature};
 pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 pub use private_dir::{create_private_dir_all, new_temp_dir};
 
@@ -223,6 +223,27 @@ fn emit_model(
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split, shared));
     Ok(CSource { files })
+}
+
+/// Emits the kernels `i` where `run[i]` is true and [`probe_signature`],
+/// which times them, in place of the step.
+pub fn emit_probe(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    run: &[bool],
+) -> Result<CSource, CgError> {
+    let external: Vec<bool> = run.iter().map(|r| !r).collect();
+    let model = emit::Model::new(p, layout, &opts.name, &external).probe();
+    let mut files = host_files(&model, opts)?;
+    files.splice(2..2, model.sources(opts.split, None));
+    Ok(CSource { files })
+}
+
+/// The C of each kernel of `p`. Kernels with the same text run the same
+/// loops on other buffers and take about the same time.
+pub fn kernel_texts(p: &KernelProgram, layout: &Layout) -> Vec<String> {
+    emit::Model::new(p, layout, "", &[]).texts()
 }
 
 /// `frugl_rt.h`, `<name>.h` and, with `emit_main`, `<name>_main.c`.

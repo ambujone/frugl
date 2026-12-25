@@ -121,6 +121,16 @@ pub struct Shared {
     functions: HashMap<String, String>,
 }
 
+/// The head of the function that times kernels in the model `name`. It calls
+/// `tick` with `to` right before and right after each kernel. If a call
+/// before a kernel gives another value than 0 it returns. It neither copies
+/// nor checks anything, so the caller fills the arena first.
+pub fn probe_signature(name: &str) -> String {
+    format!(
+        "void {name}_probe({name}_model *model, const void *const *inputs, const float *scalars,\n    int (*tick)(void *), void *to)"
+    )
+}
+
 /// `FRUGL_F32_DOT_ROWS` of `frugl_rt.h`.
 const FEW_ROWS: usize = 8;
 
@@ -132,6 +142,8 @@ pub struct Model<'a> {
     external: &'a [bool],
     /// Whether the step calls the function that `<name>_watch` was given.
     pub watched: bool,
+    /// Emit `<name>_probe` in place of the step (see [`Model::probe`]).
+    probe: bool,
     persistent_base: u64,
     transient_base: u64,
 }
@@ -187,9 +199,29 @@ impl<'a> Model<'a> {
             name,
             external,
             watched: false,
+            probe: false,
             persistent_base,
             transient_base,
         }
+    }
+
+    /// The model with `<name>_probe` in place of the step. It runs each
+    /// kernel that is not external and calls `tick` before and after it.
+    pub fn probe(self) -> Model<'a> {
+        Model {
+            probe: true,
+            ..self
+        }
+    }
+
+    /// The C of each kernel, the same for kernels that run the same loops
+    /// on other buffers, in any model.
+    pub fn texts(&self) -> Vec<String> {
+        self.p
+            .kernels
+            .iter()
+            .map(|k| self.kernel(k, "").0)
+            .collect()
     }
 
     pub fn arena_bytes(&self) -> u64 {
@@ -575,8 +607,11 @@ impl<'a> Model<'a> {
         // cards passes values between kernels, so they need the calls.
         let table =
             shared.is_some() && !calls.is_empty() && !self.watched && self.p.crossings().is_empty();
-        self.step_v(w, &calls, parts.len() > 1, table);
-        if shared.is_none() {
+        match self.probe {
+            true => self.probe_v(w, &calls),
+            false => self.step_v(w, &calls, parts.len() > 1, table),
+        }
+        if shared.is_none() && !self.probe {
             self.step_typed(w);
         }
         self.accessors(w);
@@ -600,7 +635,7 @@ impl<'a> Model<'a> {
         if needs_pool {
             writeln!(w, "extern FRUGL_HIDDEN frugl_pool {pool};\n").unwrap();
         }
-        if self.external.contains(&true) {
+        if self.external.contains(&true) && !self.probe {
             self.external_decl(w);
         }
         for (i, ..) in &functions {
@@ -1543,6 +1578,23 @@ impl<'a> Model<'a> {
             self.name
         )
         .unwrap();
+    }
+
+    /// `<name>_probe`: [`probe_signature`] says what a caller gets.
+    fn probe_v(&self, w: &mut String, calls: &[(String, usize)]) {
+        writeln!(w, "{}\n{{", probe_signature(self.name)).unwrap();
+        writeln!(w, "    uint8_t *A_ = (uint8_t *)model;").unwrap();
+        writeln!(w, "    (void)inputs;\n    (void)scalars;").unwrap();
+        for (i, (f, at)) in calls.iter().enumerate() {
+            if !self.external[i] {
+                writeln!(
+                    w,
+                    "    if (tick(to))\n        return;\n    {f}(A_, at_ + {at});\n    tick(to);"
+                )
+                .unwrap();
+            }
+        }
+        writeln!(w, "}}\n").unwrap();
     }
 
     /// `<name>_step_v`, which runs the kernels in order. `calls` has the
