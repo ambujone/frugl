@@ -3,6 +3,7 @@
 //! always giving the most common answer and to counting words.
 
 pub mod choices;
+mod near;
 mod report;
 mod words;
 
@@ -839,6 +840,13 @@ struct Answered {
     next: String,
 }
 
+/// The question of each of `pairs` and what its answer means.
+fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
+    (pairs.iter())
+        .map(|p| (p.question.as_str(), meaning(&p.right)))
+        .collect()
+}
+
 impl Answered {
     fn report(self, files: &Files, opts: &Options) -> Result<(), String> {
         let known: HashSet<String> = (self.train.iter())
@@ -849,18 +857,22 @@ impl Answered {
         // On the lines it learned from there is nothing to compare.
         let labels = files.test.is_some() && report::labels(&train, &rights);
         let words = labels.then(|| {
-            let examples: Vec<(&str, String)> = (self.train.iter())
-                .map(|p| (p.question.as_str(), meaning(&p.right)))
-                .collect();
             let asked: Vec<&str> = self.pairs.iter().map(|p| p.question.as_str()).collect();
-            words::sort(&examples, &asked)
+            words::sort(&questions(&self.train), &asked)
         });
         let mut words = words.flatten().into_iter().flatten();
+        let near = match files.test.is_some() {
+            true => near::near(&questions(&self.train), &questions(&self.pairs)),
+            false => Some(Vec::new()),
+        };
+        let compared = near.is_some();
+        let mut near = near.unwrap_or_default().into_iter();
         let untrained = self.untrained.is_some();
         let mut given = self.given.into_iter();
         let mut before = self.untrained.unwrap_or_default().into_iter();
         let rows: Vec<Row> = (self.pairs.into_iter().zip(self.asked))
             .map(|(p, asked)| Row {
+                near: near.next().unwrap_or(false),
                 line: p.line,
                 in_training: known.contains(&same_question(&p.question)),
                 question: p.question,
@@ -880,6 +892,7 @@ impl Answered {
             test_file: files.asked().display().to_string(),
             train_file: files.train.display().to_string(),
             own: files.test.is_none(),
+            compared,
             untrained,
             skipped: &self.skipped,
             longer: self.longer,

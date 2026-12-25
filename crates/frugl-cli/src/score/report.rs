@@ -22,6 +22,13 @@ const LUCK: f64 = 0.05;
 const SHOWN: usize = 5;
 const NOT_ASKED: usize = 20;
 
+/// The fewest questions of a label that show whether the model knows it. If
+/// it is right on 9 of 10 others, 5 wrong ones in a row are no luck.
+const JUDGED: usize = 5;
+
+/// How likely it may be by luck that a label or the empty fields do so badly.
+const BAD_LUCK: f64 = 0.01;
+
 /// The most characters of an answer in the report.
 const WIDTH: usize = 60;
 
@@ -39,6 +46,8 @@ pub struct Row {
     pub words: Option<String>,
     /// Whether the training file has the same question.
     pub in_training: bool,
+    /// Whether the training file has nearly the same question or the same.
+    pub near: bool,
 }
 
 impl Row {
@@ -77,6 +86,8 @@ pub struct Report<'a> {
     /// The questions are the lines that the model trained on, as the
     /// program keeps none back.
     pub own: bool,
+    /// Whether the questions were compared with those of the training file.
+    pub compared: bool,
     /// Whether the model before training was asked.
     pub untrained: bool,
     /// The lines of the questions that were not asked and why.
@@ -128,6 +139,28 @@ fn lead(model: &[bool], rival: &[bool]) -> (isize, isize) {
         false => 2 * need - n as isize,
     };
     (won as isize - lost as isize, need)
+}
+
+/// The chance of `right` or fewer of `n` right answers if each is right with
+/// the chance `share`.
+fn chance(right: usize, n: usize, share: f64) -> f64 {
+    let share = share.clamp(0.01, 0.99);
+    let mut one = n as f64 * (1.0 - share).ln();
+    let mut sum = 0.0;
+    for k in 0..=right {
+        sum += one.exp();
+        one += ((n - k) as f64 / (k + 1) as f64).ln() + (share / (1.0 - share)).ln();
+    }
+    sum
+}
+
+/// Whether a field has nothing in it.
+fn is_empty(v: Option<&Json>) -> bool {
+    match v {
+        None | Some(Json::Null) => true,
+        Some(Json::Str(s)) => s.trim().is_empty(),
+        _ => false,
+    }
 }
 
 /// An answer on one line and not longer than [`WIDTH`].
@@ -269,11 +302,24 @@ impl Report<'_> {
         } else if new.len() < n {
             self.write_overlap(s, &new)?;
         }
+        if self.compared {
+            self.write_near(s, &new)?;
+        } else if !self.own {
+            writeln!(
+                s,
+                "Too many questions share most of their words to look for near copies of {}.",
+                self.train_file
+            )?;
+        }
         if objects {
             self.write_fields(s, &all)?;
         }
         if labels {
             write_mixed_up(s, &all)?;
+            // More test questions are no help when it was asked what it learned.
+            if !self.own {
+                self.write_labels(s, &all)?;
+            }
         }
         if n < FEW {
             writeln!(
@@ -355,13 +401,101 @@ impl Report<'_> {
         writeln!(s)
     }
 
+    /// The score without the questions of `new` that are nearly the same as
+    /// one of the training file.
+    fn write_near(&self, s: &mut String, new: &[&Row]) -> std::fmt::Result {
+        let (near, rest): (Vec<&Row>, Vec<&Row>) = new.iter().partition(|r| r.near);
+        if near.is_empty() {
+            return Ok(());
+        }
+        let at: Vec<usize> = near.iter().map(|r| r.line).collect();
+        write!(
+            s,
+            "{} test question{} nearly the same as one in {} (line{} {} of {}). ",
+            at.len(),
+            if at.len() == 1 { " is" } else { "s are" },
+            self.train_file,
+            if at.len() == 1 { "" } else { "s" },
+            first_lines(&at),
+            self.test_file
+        )?;
+        if rest.is_empty() {
+            return writeln!(s, "So the score says little on new ones.");
+        }
+        let right: Vec<bool> = rest.iter().map(|r| r.is_right(&r.given)).collect();
+        writeln!(
+            s,
+            "On the {} new one{} it has {} right.",
+            rest.len(),
+            if rest.len() == 1 { "" } else { "s" },
+            count(&right)
+        )
+    }
+
+    /// The labels that the model is much worse on, which one count for all
+    /// hides, and those with too few questions to tell.
+    fn write_labels(&self, s: &mut String, rows: &[&Row]) -> std::fmt::Result {
+        // One that was not asked says nothing on what the model knows.
+        let rows: Vec<&Row> = (rows.iter().copied())
+            .filter(|r| r.given.is_some())
+            .collect();
+        // The name of each label, how many answers are right and of how many.
+        let mut all: Vec<(&str, usize, usize)> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut label = |answer| {
+            *at.entry(meaning(answer)).or_insert_with(|| {
+                all.push((answer, 0, 0));
+                all.len() - 1
+            })
+        };
+        let asked: Vec<usize> = rows.iter().map(|r| label(&r.right)).collect();
+        self.train.iter().for_each(|a| {
+            label(a);
+        });
+        for (r, i) in rows.iter().zip(asked) {
+            all[i].1 += usize::from(r.is_right(&r.given));
+            all[i].2 += 1;
+        }
+        // Results of sums can repeat as labels do, and nobody asks for more of one.
+        let short = all.iter().filter(|l| l.2 < JUDGED).count();
+        if short * 2 > all.len() && all.iter().all(|l| is_number(l.0)) {
+            return Ok(());
+        }
+        let (n, right) = (rows.len(), all.iter().map(|l| l.1).sum::<usize>());
+        let weak: Vec<String> = (all.iter())
+            .filter(|l| l.2 < n && l.1 * 2 < l.2)
+            .filter(|l| {
+                let others = (right - l.1) as f64 / (n - l.2) as f64;
+                chance(l.1, l.2, others) * (all.len() as f64) < BAD_LUCK
+            })
+            .map(|l| format!("{} ({} of {} right)", quoted(l.0), l.1, l.2))
+            .collect();
+        if !weak.is_empty() {
+            writeln!(s, "It is much worse on {}.", some(&weak))?;
+        }
+        all.retain(|l| l.2 < JUDGED);
+        all.sort_by_key(|l| l.2);
+        if !all.is_empty() {
+            let more: usize = all.iter().map(|l| JUDGED - l.2).sum();
+            let few: Vec<String> = (all.iter())
+                .map(|l| format!("{} has {}", quoted(l.0), l.2))
+                .collect();
+            writeln!(
+                s,
+                "Too few test questions to judge {} label{}: {}. {more} more give each {JUDGED}.",
+                all.len(),
+                if all.len() == 1 { "" } else { "s" },
+                some(&few)
+            )?;
+        }
+        Ok(())
+    }
+
     /// The right answers of each field of JSON objects, as a whole object is
     /// wrong when one field is.
     fn write_fields(&self, s: &mut String, rows: &[&Row]) -> std::fmt::Result {
         let parse = |a: &str| fields(a).unwrap_or_default();
-        let get = |o: &[(String, Json)], name: &str| {
-            (o.iter().find(|(k, _)| k == name)).map(|(_, v)| (value(v), v.tojson()))
-        };
+        let get = |o: &[(String, Json)], name: &str| field(o, name).map(|v| (value(v), v.tojson()));
         let train: Vec<_> = self.train.iter().map(|a| parse(a)).collect();
         let right: Vec<_> = rows.iter().map(|r| parse(&r.right)).collect();
         let given: Vec<_> = (rows.iter())
@@ -405,7 +539,7 @@ impl Report<'_> {
         if bad > 0 {
             writeln!(s, "{bad} of {} answers are not a JSON object", rows.len())?;
         }
-        Ok(())
+        write_empty(s, &right, &given)
     }
 
     fn write_verdict(&self, s: &mut String, rows: &[&Row], sentences: bool) -> std::fmt::Result {
@@ -492,6 +626,78 @@ impl Report<'_> {
         }
         Ok(())
     }
+}
+
+/// The first of `items` in a sentence.
+fn some(items: &[String]) -> String {
+    let mut shown: Vec<&str> = items.iter().take(SHOWN).map(String::as_str).collect();
+    let more = format!("{} more", items.len().saturating_sub(SHOWN));
+    if items.len() > SHOWN {
+        shown.push(&more);
+    }
+    crate::list(&shown)
+}
+
+/// Whether an answer is a number, with a unit or without.
+fn is_number(answer: &str) -> bool {
+    let digits = answer.trim().trim_start_matches(['-', '+', '$', '€', '£']);
+    digits.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn field<'a>(object: &'a [(String, Json)], name: &str) -> Option<&'a Json> {
+    (object.iter().find(|(k, _)| k == name)).map(|(_, v)| v)
+}
+
+/// How often the model leaves a field empty that is empty in the file or that
+/// the file leaves out. A count of right answers hides when it never does.
+fn write_empty(
+    s: &mut String,
+    right: &[Vec<(String, Json)>],
+    given: &[Option<Vec<(String, Json)>>],
+) -> std::fmt::Result {
+    // How many are right and of how many: the empty fields and the others.
+    let (mut empty, mut filled) = ((0, 0), (0, 0));
+    // The answers with a field that should be empty and is not.
+    let mut wrong = 0;
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in right.iter().flatten() {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    for (right, given) in right.iter().zip(given) {
+        let Some(given) = given else {
+            continue;
+        };
+        let before = empty.1 - empty.0;
+        for name in &names {
+            let (want, got) = (field(right, name), field(given, name));
+            let (of, good) = match is_empty(want) {
+                true => (&mut empty, is_empty(got)),
+                false => (&mut filled, got.map(value) == want.map(value)),
+            };
+            of.0 += usize::from(good);
+            of.1 += 1;
+        }
+        wrong += usize::from(empty.1 - empty.0 > before);
+    }
+    if empty.1 == 0 {
+        return Ok(());
+    }
+    write!(
+        s,
+        "Fields with no value: {} of {} left empty",
+        empty.0, empty.1
+    )?;
+    if filled.1 > 0 {
+        write!(s, ". With a value: {} of {} right", filled.0, filled.1)?;
+        let share = 0.8 * filled.0 as f64 / filled.1 as f64;
+        // The fields of one answer are often wrong together.
+        if wrong >= JUDGED && chance(empty.0, empty.1, share) < BAD_LUCK {
+            write!(s, ". It fills in fields that should be empty")?;
+        }
+    }
+    writeln!(s)
 }
 
 /// Whether counting words is right on each of `rows`, if it was tried.
@@ -602,6 +808,7 @@ mod tests {
             untrained: Some(untrained.into()),
             words: None,
             in_training: false,
+            near: false,
         }
     }
 
@@ -612,6 +819,7 @@ mod tests {
             test_file: "val.jsonl".into(),
             train_file: "train.jsonl".into(),
             own: false,
+            compared: true,
             untrained: true,
             skipped: &[],
             longer: None,
@@ -815,6 +1023,111 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_label_that_it_does_not_know_is_named() {
+        // Right on 45 of 50, and all 5 mistakes are the 5 with "rare".
+        let rows: Vec<Row> = (1..=50)
+            .map(|i| match i {
+                1..=25 => row(i, "a", "a", ""),
+                26..=45 => row(i, "b", "b", ""),
+                _ => row(i, "Rare", "a", ""),
+            })
+            .collect();
+        let train = [TRAIN.repeat(5), vec!["rare"; 5]].concat();
+        let text = report(&rows, &train).text();
+        assert!(
+            text.contains("It is much worse on \"Rare\" (0 of 5 right).\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Too few test questions"), "{text}");
+        // What it was not asked is no mistake of the model.
+        let mut unasked = rows;
+        unasked[45..].iter_mut().for_each(|r| r.given = None);
+        let text = report(&unasked, &train).text();
+        assert!(!text.contains("much worse"), "{text}");
+        let rows = unasked;
+        // As many mistakes that are spread over the labels name none. A label
+        // that no question asks is one to add.
+        let mut rows = rows;
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.given = Some(if i % 10 == 0 { "c" } else { &r.right }.into());
+        }
+        let train = [train, vec!["new"; 2]].concat();
+        let text = report(&rows, &train).text();
+        assert!(!text.contains("much worse"), "{text}");
+        let few = "Too few test questions to judge 1 label: \"new\" has 0. 5 more give each 5.\n";
+        assert!(text.contains(few), "{text}");
+        // Numbers that are results and no labels.
+        let rows: Vec<Row> = (0..40)
+            .map(|i| row(i, &(i % 10).to_string(), "1", ""))
+            .collect();
+        let text = report(&rows, &["1"]).text();
+        assert!(!text.contains("Too few test questions"), "{text}");
+        let rows: Vec<Row> = (0..40)
+            .map(|i| row(i, &format!("{} km", i % 10), "1 km", ""))
+            .collect();
+        let text = report(&rows, &["1 km"]).text();
+        assert!(!text.contains("Too few test questions"), "{text}");
+    }
+
+    #[test]
+    fn a_model_that_never_leaves_a_field_empty_is_told_apart() {
+        let right = r#"{"city": "Rome", "date": "", "people": null}"#;
+        let of = |right: &str, given: &str, n: usize| {
+            let rows: Vec<Row> = (1..=n).map(|i| row(i, right, given, "")).collect();
+            report(&rows, &[right]).text()
+        };
+        let text = |given: &str| of(right, given, 10);
+        let good = text(r#"{"city": "Rome", "date": null}"#);
+        let says = "Fields with no value: 20 of 20 left empty. With a value: 10 of 10 right";
+        assert!(good.contains(&format!("{says}\n")), "{good}");
+        let bad = text(r#"{"city": "Rome", "date": "today", "people": 2}"#);
+        let says = "Fields with no value: 0 of 20 left empty. With a value: 10 of 10 right. It \
+                    fills in fields that should be empty\n";
+        assert!(bad.contains(says), "{bad}");
+        // A few answers can be bad luck, however many fields they have.
+        let many = |v: &str| {
+            let all: Vec<String> = (0..9).map(|i| format!("\"f{i}\": {v}")).collect();
+            format!(r#"{{"city": "Rome", {}}}"#, all.join(", "))
+        };
+        let few = of(&many("null"), &many("1"), 4);
+        assert!(few.contains("0 of 36 left empty"), "{few}");
+        assert!(!few.contains("fills in"), "{few}");
+        assert!(of(&many("null"), &many("1"), 5).contains("fills in"));
+        // A field that the file leaves out where the text has no value.
+        let (rome, both) = (
+            r#"{"city": "Rome"}"#,
+            r#"{"city": "Rome", "date": "today"}"#,
+        );
+        let rows: Vec<Row> = (0..20)
+            .map(|i| row(i, if i < 10 { rome } else { both }, both, ""))
+            .collect();
+        let text_of = report(&rows, &[rome, both]).text();
+        assert!(text_of.contains("0 of 10 left empty"), "{text_of}");
+        assert!(text_of.contains("fills in"), "{text_of}");
+        // An answer that is no object says nothing on its fields.
+        assert!(!text("no").contains("fills in"));
+    }
+
+    #[test]
+    fn near_questions_get_a_score_without_them() {
+        let mut rows = sorted(9);
+        rows[39].near = true;
+        let text = report(&rows, &TRAIN).text();
+        let says = "1 test question is nearly the same as one in train.jsonl (line 40 of \
+                    val.jsonl). On the 39 new ones it has 38 right.\n";
+        assert!(text.contains(says), "{text}");
+        rows.iter_mut().for_each(|r| r.near = true);
+        let text = report(&rows, &TRAIN).text();
+        assert!(text.contains("40 test questions are nearly"), "{text}");
+        assert!(text.contains("So the score says little on new ones."));
+        let mut r = report(&rows, &TRAIN);
+        r.compared = false;
+        let text = r.text();
+        assert!(text.contains("to look for near copies of train"), "{text}");
+        assert!(!text.contains("are nearly"), "{text}");
     }
 
     #[test]
