@@ -49,6 +49,9 @@ CI runs the same tests with [cargo-nextest](https://nexte.st), which runs
 the tests of all binaries in parallel. `cargo nextest run --workspace` does
 that locally too if you have it installed.
 
+A draft pull request gets a quick check in one job: clippy and the quick tests of
+the crates it changes. Mark it ready to run everything on Linux and Windows.
+
 With `FRUGL_REQUIRE_TOOLS=1` a test fails instead of skipping when a tool it
 needs is missing. The tools are `cc`, a Metal device on macOS and on Linux
 OpenBLAS (`libopenblas-dev`) and NVRTC, which is installed below. The Metal
