@@ -993,7 +993,8 @@ impl Gen {
     }
 
     /// States that a step reads and writes: running values, a copy of
-    /// another node and two states that change places.
+    /// another node, a softmax, which loads what it stored, and two states
+    /// that change places.
     fn states(&mut self) {
         if self.exact || !self.rng.one_in(4) {
             return;
@@ -1013,9 +1014,10 @@ impl Gen {
             1 => self.bin(BinaryOp::Add, a, x),
             _ => self.shifted(a),
         };
-        let to_b = match self.rng.pick(3) {
+        let to_b = match self.rng.pick(4) {
             0 => Some(a),
             1 => Some(x),
+            2 => self.op(Op::Softmax, &[x]),
             _ => self.bin(BinaryOp::Mul, a, b),
         };
         if let (Some(to_a), Some(to_b)) = (to_a, to_b) {
