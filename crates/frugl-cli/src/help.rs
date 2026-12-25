@@ -175,12 +175,12 @@ usage:
                                Face Llama, Mistral, Qwen2, Qwen3,
                                Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL,
                                Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3,
-                               LFM3 or Dory 2.0 model, from the model's
-                               config.json, to plan or train. A model's
-                               id in place of CONFIG.json downloads its
-                               config.json. The directory of a LoRA
-                               adapter in its place writes the program
-                               that trains the adapter further
+                               LFM3, Dory 2.0 or Granite model, from the
+                               model's config.json, to plan or train. A
+                               model's id in place of CONFIG.json
+                               downloads its config.json. The directory
+                               of a LoRA adapter in its place writes the
+                               program that trains the adapter further
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it
                                for another text or image model of Hugging
@@ -571,10 +571,10 @@ options for serve:
   It serves GET /v1/models and POST /v1/chat/completions with messages,
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
   min_p, which OpenAI's API does not have, and tools and tool calls with
-  the chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 and
-  Nemotron 3. Claude Code and apps with Anthropic's SDK use POST
-  /v1/messages. A request that continues the conversation of the one
-  before is read only from where the two differ.
+  the chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4,
+  Nemotron 3 and Granite 4.2. Claude Code and apps with Anthropic's SDK
+  use POST /v1/messages. A request that continues the conversation of the
+  one before is read only from where the two differ.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level or

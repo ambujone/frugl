@@ -4100,7 +4100,12 @@ fn a_context_longer_than_the_model_takes_is_an_error() {
         "max_position_embeddings": 64}"#;
     let designs = include_bytes!("../../frugl-train/tests/designs_golden.json");
     let designs = frugl_train::json::Json::parse(designs).unwrap();
-    let design = |name| designs.get(name).unwrap().get("config").unwrap().tojson();
+    let families = include_bytes!("../../frugl-train/tests/families_golden.json");
+    let families = frugl_train::json::Json::parse(families).unwrap();
+    let design = |name| {
+        let golden = designs.get(name).or(families.get(name));
+        golden.unwrap().get("config").unwrap().tojson()
+    };
     for (config, longest) in [
         (llama.to_string(), 64),
         (of("Mistral").replace(r#""max_position"#, window), 32),
@@ -4110,6 +4115,7 @@ fn a_context_longer_than_the_model_takes_is_an_error() {
         (design("gpt2"), 16),
         (design("nanbeige"), 64),
         (design("lfm3"), 64),
+        (design("granite"), 64),
         (
             include_str!("../../frugl-train/tests/qwen2_moe_config.json").into(),
             64,
