@@ -314,6 +314,16 @@ fn an_adapter_that_frugl_cannot_run_gets_the_reason() {
         let e = case.refused();
         assert!(e.contains(why), "{e}");
     }
+    // Only a plain name of the base model goes in the command to copy.
+    for (name, command) in [("owner/tiny", true), ("a $(b)", false), ("-a", false)] {
+        case.config(|c| {
+            c.replace("\"use_dora\": false", "\"use_dora\": true")
+                .replace("owner/tiny", name)
+        });
+        let e = case.refused();
+        assert!(e.contains(&format!("into {name:?} with the tool")), "{e}");
+        assert_eq!(e.contains("`frugl fit"), command, "{e}");
+    }
     case.config(|c| c);
     // Every kind of layer that frugl does not run, once.
     for (from, to, layers) in [
