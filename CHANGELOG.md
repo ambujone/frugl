@@ -58,6 +58,7 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl serve` also refuses a request with a `logit_bias` or with a rule in its JSON schema that frugl cannot keep, such as `maxLength`, and names it. 0.5.13 ignored them.
 - Chat with Nemotron-3-Nano-4B in 4 bits: [Three ways to pay attention](docs/three-ways.md) has the command and the plan for Nemotron Cascade 3 (31.6B), which you can read in 133 lines.
 - `frugl train` says before the first step when a model cannot learn to end a reply, as with Qwen3-0.6B-Base and LoRA. Start from an instruct model then.
+- Chat with and fine-tune IBM's Granite 3.3 and 4.2, SmolLM3 and OLMo 2, such as `frugl chat ibm-granite/granite-4.2-3b`. Granite 4.2 calls your tools in `frugl serve`. The guide has a section for [Granite](docs/guide.md#granite), [SmolLM3](docs/guide.md#smollm3) and [OLMo 2](docs/guide.md#olmo-2).
 - Chat with and fine-tune LFM3, Nanbeige 4.3 and the text models of Qwen3-VL, Qwen2.5-VL and Qwen2-VL, such as `frugl chat LiquidAI/LFM3-1.7B`. `frugl new openai-community/gpt2 --lora 16 -o gpt2.frugl` fine-tunes GPT-2. The [guide](docs/guide.md) has a section for each.
 - `frugl chat google/gemma-4-12B-it --weights q4` runs Gemma 4 12B. `frugl new` also writes programs for 26B-A4B and 31B.
 - `frugl new --lora` starts Gemma 4 12B, 26B-A4B and 31B at a learning rate of 1e-4.

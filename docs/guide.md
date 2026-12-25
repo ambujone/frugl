@@ -2268,9 +2268,9 @@ tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
 transformers. frugl writes the date the template falls back to, 26 Jul 2024,
 so the tokens do not change from day to day. The check gave transformers
-that date. A system message of Granite 3.3 that frugl writes holds the day of
-the model's release, April 16, 2025, for the same reason, and that of SmolLM3
-holds 08 July 2025.
+that date. The templates of Granite 3.3 and SmolLM3 write today's date too and
+frugl writes the day of the model's release: April 16, 2025 for Granite 3.3 when
+you give no system message and 08 July 2025 for SmolLM3.
 
 Qwen3 can think before it answers. frugl turns thinking off, as
 `enable_thinking=False` does in transformers: the start of a reply ends
