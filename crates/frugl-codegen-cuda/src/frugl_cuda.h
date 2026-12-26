@@ -423,6 +423,11 @@ typedef struct {
      * pinned. */
     uint8_t *pinned;
     int tried_pin;
+    /* Only with a cache of experts: */
+    /* Which matrices of the tables in host memory the device holds, or NULL
+     * if none. */
+    struct frugl_cuda_cache *cache;
+    /* Only with weights in host memory: */
 #if defined(FRUGL_CUDA_EMULATE)
     /* The copies that have started and do not count as done yet. */
     struct {
@@ -856,6 +861,122 @@ static inline void frugl_cuda_rows(frugl_cuda_model *m, size_t at, const uint8_t
     if (status != FRUGL_OK)
         frugl_cuda_upload(m, 0, &status, sizeof status);
     free(rows);
+}
+
+/* Only with a cache of experts: */
+/* A table of matrices in host memory: the byte offsets of its codes and
+ * scales in the host arena and of the cached ones in the arena on the device,
+ * and the bytes that a matrix has of each. One that is not quantized has
+ * only codes. */
+typedef struct {
+    size_t from, from_scales, to, to_scales, codes, scales;
+} frugl_cuda_table;
+
+/* The cache has slots for some matrices of each table. Matrix i of every
+ * table is in the same slot, slot[i], or -1. Slot s holds matrix holds[s], or
+ * -1. The slots are a ring in the order of their last use. The entry after
+ * them all, which is no slot, comes before the newest and after the oldest. */
+typedef struct frugl_cuda_cache {
+    int32_t *slot, *holds, *newer, *older;
+} frugl_cuda_cache;
+
+static inline frugl_cuda_cache *frugl_cuda_cache_new(int32_t matrices, int32_t slots)
+{
+    size_t n = (size_t)slots + 1, i;
+    frugl_cuda_cache *c = (frugl_cuda_cache *)malloc(
+        sizeof *c + ((size_t)matrices + 3 * n) * sizeof(int32_t));
+    if (!c)
+        return NULL;
+    c->slot = (int32_t *)(c + 1);
+    c->holds = c->slot + matrices;
+    c->newer = c->holds + n;
+    c->older = c->newer + n;
+    memset(c->slot, -1, ((size_t)matrices + n) * sizeof(int32_t));
+    for (i = 0; i < n; i++) {
+        c->older[i] = (int32_t)((i + 1) % n);
+        c->newer[(i + 1) % n] = (int32_t)i;
+    }
+    return c;
+}
+
+/* Makes slot s of `slots` the one used last. */
+static inline void frugl_cuda_use(frugl_cuda_cache *c, int32_t slots, int32_t s)
+{
+    c->older[c->newer[s]] = c->older[s];
+    c->newer[c->older[s]] = c->newer[s];
+    c->older[s] = c->older[slots];
+    c->newer[s] = slots;
+    c->newer[c->older[s]] = s;
+    c->older[slots] = s;
+}
+
+/* Brings the matrices that the next GEMMs pick to the device and stores the
+ * slot of each at `to`. Batch p picks matrix `first` plus the i32 at `at` +
+ * p * `stride`, which has to be below `bound`. One out of range sets the step
+ * status, as it does in a kernel. The matrices held already count as used
+ * before any other gives up its slot, so with a slot for each pick none of
+ * them does. */
+static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
+                                   const frugl_cuda_table *table, int tables, int32_t matrices,
+                                   int32_t slots, size_t at, size_t stride, size_t batch,
+                                   int32_t first, int32_t bound, size_t to)
+{
+    size_t span = (batch - 1) * stride + 1, p;
+    int32_t *pick = (int32_t *)malloc((span + batch) * sizeof(int32_t)), *slot = pick + span;
+    int status = FRUGL_OK, t;
+    frugl_cuda_cache *c;
+    if (!m->cache)
+        m->cache = frugl_cuda_cache_new(matrices, slots);
+    c = m->cache;
+    if (!pick || !c) {
+        frugl_cuda_fail(m, "cannot cache experts on the GPU", "out of memory");
+        free(pick);
+        return;
+    }
+    frugl_cuda_download(m, pick, at, span * sizeof(int32_t));
+    if (m->err != FRUGL_OK) {
+        free(pick);
+        return;
+    }
+    for (p = 0; p < batch; p++) {
+        int32_t i = pick[p * stride];
+        if (i < 0 || i >= bound) {
+            status = FRUGL_ERR_INDEX;
+            i = 0;
+        }
+        slot[p] = first + i;
+        if (c->slot[first + i] >= 0)
+            frugl_cuda_use(c, slots, c->slot[first + i]);
+    }
+    for (p = 0; p < batch; p++) {
+        int32_t i = slot[p], s = c->slot[i];
+        if (s < 0) {
+            s = c->newer[slots];
+            if (c->holds[s] >= 0)
+                c->slot[c->holds[s]] = -1;
+            c->holds[s] = i;
+            c->slot[i] = s;
+            frugl_cuda_use(c, slots, s);
+            for (t = 0; t < tables; t++) {
+                const frugl_cuda_table *x = table + t;
+                frugl_cuda_upload(m, x->to + (size_t)s * x->codes,
+                                  H + x->from + (size_t)i * x->codes, x->codes);
+                if (x->scales)
+                    frugl_cuda_upload(m, x->to_scales + (size_t)s * x->scales,
+                                      H + x->from_scales + (size_t)i * x->scales, x->scales);
+            }
+        }
+        slot[p] = s;
+    }
+    frugl_cuda_upload(m, to, slot, batch * sizeof(int32_t));
+    if (status != FRUGL_OK)
+        frugl_cuda_upload(m, 0, &status, sizeof status);
+    free(pick);
+    /* A copy that failed left its slot without the matrix. */
+    if (m->err != FRUGL_OK) {
+        free(m->cache);
+        m->cache = NULL;
+    }
 }
 
 /* Always: */
@@ -1629,6 +1750,12 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
     frugl_cuda_upload(m, 0, zero, sizeof zero);
     for (i = 0; i < m->written.len; i++) {
         frugl_cuda_range r = m->written.at[i];
+        /* Only with a cache of experts: */
+        if (r.at >= FRUGL_CUDA_HOST_AT) {
+            free(m->cache);
+            m->cache = NULL;
+            continue;
+        }
         /* Only with weights in host memory: */
         if (r.at >= m->bytes)
             continue;
@@ -1649,6 +1776,8 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
         ;
     if (i == m->n_synced) {
         for (i = 0; i < count; i++)
+            /* Only with a cache of experts: */
+            if (offset[i] < FRUGL_CUDA_HOST_AT)
             /* Only with weights in host memory: */
             if (offset[i] < m->bytes)
             /* Always: */
@@ -2002,6 +2131,9 @@ static inline void frugl_cuda_release(uint8_t *H)
     }
 #endif
     frugl_cuda_unshare(m);
+    /* Only with a cache of experts: */
+    free(m->cache);
+    /* Always: */
     frugl_cuda_free(m->dev);
     frugl_cuda_free((uint8_t *)m->wide);
     free(m->on_dev.at);

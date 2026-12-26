@@ -89,7 +89,7 @@ const GRID: usize = 256;
 /// batches.
 pub fn sorts(g: &Gemm) -> bool {
     let even = |m: &Matrix| g.m == 1 || g.batch == 1 || m.batch_stride == g.m * m.ld;
-    let many = |i: &Pick| g.batch * g.m > ROWS * i.bound && g.n * g.k >= SORTED;
+    let many = |i: &Pick| g.batch * g.m > ROWS * i.among && g.n * g.k >= SORTED;
     g.pick.as_ref().is_some_and(|i| many(i) || g.m > ROWS)
         && !g.ta
         && g.beta == 0.0
