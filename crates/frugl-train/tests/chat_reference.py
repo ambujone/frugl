@@ -628,7 +628,7 @@ def main():
         minicpm5 = '<function name="' in tok.chat_template
         lfm3 = "<think></think>" in tok.chat_template and not nemotron3
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
-        qwen4 = "Reasoning effort is set to " in tok.chat_template
+        qwen4 = "reasoning_effort != 'off'" in tok.chat_template
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
