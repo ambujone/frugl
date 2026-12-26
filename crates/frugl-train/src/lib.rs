@@ -1703,7 +1703,13 @@ impl Trainer {
                     time += start.elapsed();
                     loss
                 })
-            }?;
+            };
+            // NaN params can pick an expert that does not exist, so a step
+            // fails after one that broke them with a finite loss.
+            if loss.is_err() && engine.is_broken() {
+                break;
+            }
+            let loss = loss?;
             times.push(time);
             losses.push(loss);
             let (val, sample) = self.evaluate(engine, k, o.sample)?;

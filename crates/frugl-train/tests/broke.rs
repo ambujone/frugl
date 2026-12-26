@@ -436,3 +436,42 @@ fn eleven_broken_programs_name_their_line() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Params that became NaN pick a row that does not exist. The run ends as one
+/// that broke its params and not with an index out of range.
+#[test]
+fn a_row_picked_with_nan_ends_the_run_as_broken() {
+    let dir = std::env::temp_dir().join(format!("frugl-broke-nan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    write_data(&dir);
+    let src = program(
+        "model M { param w: f32[F, 1] = normal(0.1); }
+fn forward(m: M, x: f32[B, F]) -> f32[B] {
+  let row = sum(where(m.w == m.w, 0.0, 99.0)) as i32;
+  return reshape(x @ m.w, B) + m.w[row];
+}",
+        "classes.safetensors",
+        "x: f32[B, F], y: f32[B]",
+        "mean((forward(model, batch.x) - batch.y) ** 2)",
+        "Bad(lr = 0.01)",
+    ) + "
+optimizer Bad(lr: f32) { step(p, g, t) { p = p - lr * g + 0.0 * log((t - 3.0) * (t - 3.0)); } }
+";
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", &src)));
+    let mut t = Trainer::new(&m, &dir, None).unwrap();
+    let run = t.run::<f32>(RunOptions::new(8, 1), |_| {}).unwrap();
+    assert_eq!(run.losses.len(), 3);
+    assert!(run.losses.iter().all(|l| l.is_finite()) && t.is_broken(&run.env));
+    if have_cc() {
+        t.fit(None).unwrap();
+        let options = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c = t.build_native(&options, Device::Cpu, || {}).unwrap();
+        let mut run = t.train_c(&c, RunOptions::new(8, 1), |_| {}).unwrap();
+        assert!(run.losses.len() == 3 && run.is_broken());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
