@@ -3374,6 +3374,132 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With a CBLAS library and FMA the products of a prompt, 9 to 256 rows of C
+/// with a transposed B in bf16, q8 or q4, run without the library. Each is the
+/// product of the widened weights, with an alpha and a beta, for sizes that
+/// end inside a vector, a loop and a block. It writes nothing past a row of C.
+/// 1 and 3 threads give the same bits, and so do runs without memory for the
+/// widened rows, up to rounding.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_prompt_multiplies_narrow_weights_without_the_library() {
+    const MAIN: &str = r#"
+#include <stdlib.h>
+#if defined(NO_MEMORY)
+#define malloc(size) ((void)(size), NULL)
+#endif
+#define cblas_sgemm counted_sgemm
+#include "frugl_rt.h"
+#undef malloc
+extern int calls;
+FRUGL_POOL(pool)
+enum { M = 257, N = 133, K = 3109, LDB = 3136, SIZES = 7 };
+static float a[M * (K + 2)], wide[N * LDB], c[M * (N + 3)], one[M * (N + 3)];
+static uint16_t half[N * LDB], scales[N * LDB / FRUGL_QBLOCK];
+static uint8_t codes[N * LDB];
+static void product(int kind, frugl_pool *on, int m, int n, int k, int ldb, float beta, float *to)
+{
+    int i;
+    for (i = 0; i < m * (n + 3); i++)
+        to[i] = beta != 0.0f ? 7.0f : NAN;
+    if (kind == 0)
+        frugl_sgemm_bf16_split(on, 0, 1, m, n, k, 2.0f, a, k + 2, half, ldb, beta, to, n + 3);
+    else
+        frugl_sgemm_q_split(on, kind == 2, 0, 1, m, n, k, 2.0f, a, k + 2, codes, scales, ldb, beta,
+                            to, n + 3);
+}
+int main(void)
+{
+    /* The last has a row too many, which goes to the library, and the one
+       before it fewer columns than a loop. */
+    static const int cases[SIZES][3] = {{9, 4, 1},      {12, 67, 37}, {64, 64, 64}, {256, 133, 96},
+                                        {11, 70, 3109}, {10, 1, 40},  {257, 9, 33}};
+    uint32_t x = 1;
+    int s, kind, p, i, j, l;
+    for (i = 0; i < M * (K + 2); i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (i = 0; i < N * LDB; i++) {
+        x = x * 1664525u + 1013904223u;
+        half[i] = frugl_bf16_store((float)(int32_t)x / 1e9f);
+        codes[i] = (uint8_t)(x >> 24);
+    }
+    for (i = 0; i < N * LDB / FRUGL_QBLOCK; i++)
+        scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
+    for (s = 0; s < SIZES; s++)
+        for (kind = 0; kind < 3; kind++)
+            for (p = 0; p < 2; p++) {
+                int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
+                int ldb = (k + FRUGL_QBLOCK - 1) / FRUGL_QBLOCK * FRUGL_QBLOCK;
+                float beta = p ? 0.5f : 0.0f;
+                for (i = 0; i < n * ldb; i++)
+                    wide[i] = kind == 0   ? frugl_bf16_load(half[i])
+                              : kind == 1 ? frugl_q8_at(codes, scales, i)
+                                          : frugl_q4_at(codes, scales, i);
+                calls = 0;
+                product(kind, NULL, m, n, k, ldb, beta, one);
+                product(kind, &pool, m, n, k, ldb, beta, c);
+#if defined(NO_MEMORY)
+                calls = s == SIZES - 1;
+#endif
+                if (s < SIZES - 2 ? calls != 0 : s == SIZES - 1 && calls == 0) {
+                    printf("%d by %d of %d: %d calls of the library\n", m, n, k, calls);
+                    return 1;
+                }
+                if (s < SIZES - 2 && memcmp(one, c, sizeof(float) * (size_t)(m * ldc))) {
+                    printf("%d by %d of %d: the threads change the bits\n", m, n, k);
+                    return 1;
+                }
+                for (i = 0; i < m; i++)
+                    for (j = 0; j < ldc; j++) {
+                        /* The sum in double and the size of its terms, which
+                           bounds what the order of an f32 sum can change. */
+                        double want = p ? 3.5 : 0.0, size = want;
+                        float got = c[i * ldc + j];
+                        for (l = 0; l < k && j < n; l++) {
+                            double t = 2.0 * (double)a[i * (k + 2) + l] * (double)wide[j * ldb + l];
+                            want += t, size += fabs(t);
+                        }
+                        if (j >= n ? (p ? got != 7.0f : got == got)
+                                   : !(fabs(got - want) <= 1e-6 * size)) {
+                            printf("kind %d, %d by %d of %d: C[%d][%d] is %g, not %g\n", kind, m, n,
+                                   k, i, j, got, want);
+                            return 1;
+                        }
+                    }
+            }
+    return 0;
+}
+"#;
+    let Some(lib) = cblas() else {
+        eprintln!("prompt: skipped, no CBLAS library found");
+        return;
+    };
+    let dir = frugl_codegen_c::new_temp_dir("c-prompt").unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("prompt.c"), MAIN).unwrap();
+    std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    let _slot = slot();
+    let mut wide = vec!["-mavx2", "-mfma"];
+    for next in ["", "-mavx512f"] {
+        let has = match next {
+            "" => is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
+            _ => is_x86_feature_detected!("avx512f"),
+        };
+        if !has {
+            break;
+        }
+        wide.extend((!next.is_empty()).then_some(next));
+        for memory in [&[][..], &["-DNO_MEMORY"]] {
+            let flags = [&wide[..], memory].concat();
+            build_model(&dir, &flags, &["prompt.c", "count.c"], "prompt", &lib);
+            run(Command::new(dir.join("prompt")).env("FRUGL_THREADS", "3"));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The portable GEMM does what `frugl_rt.h` says for every alpha and beta,
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
