@@ -2,17 +2,37 @@
 //! others quantized and matrices that others cut apart. Both are read as the
 //! f32 values that they stand for.
 //!
-//! frugl reads two formats. In FP8, as Qwen publishes it, a matrix
-//! `NAME.weight` holds 8-bit floats and `NAME.weight_scale_inv` one factor
-//! for each block of 128 by 128 of them. In MLX's, `NAME.weight` packs whole
-//! numbers of 2 to 8 bits into 32-bit words. Each 64 of a row have a factor
-//! in `NAME.scales` and a number to add in `NAME.biases`.
+//! In FP8, as Qwen publishes it, a matrix `NAME.weight` holds 8-bit floats
+//! and `NAME.weight_scale_inv` one factor for each block of 128 by 128 of
+//! them. In MLX's format, `NAME.weight` packs whole numbers of 2 to 8 bits
+//! into 32-bit words. Each 64 of a row have a factor in `NAME.scales` and a
+//! number to add in `NAME.biases`.
+//!
+//! NVFP4 has 4-bit floats, two in a byte with the first in the low bits. Each
+//! 16 of a row have a factor in `NAME.weight_scale`, an 8-bit float, and the
+//! tensor has one more. Its name and use depend on who wrote the file:
+//! - ModelOpt multiplies by `NAME.weight_scale_2`.
+//! - compressed-tensors divides by `NAME.weight_global_scale` and names the
+//!   matrix `NAME.weight_packed`.
+//! - Inkling 2 has it for each expert, `NAME_weight_amax` over
+//!   `NAME_weight_outer_scale_denominator`.
+//!
+//! The first two also write FP8 with `NAME.weight_scale`, one factor for the
+//! tensor or one for each row. In the MXFP8 of Inkling 2 each 32 values of a
+//! row share a power of two, of which `NAME_weight_scale` holds the exponent
+//! plus 127. The products have the order and the rounding of the library that
+//! wrote the file, so the values are the same bits:
+//! <https://github.com/NVIDIA/Model-Optimizer/blob/main/modelopt/torch/quantization/qtensor/nvfp4_tensor.py>,
+//! <https://github.com/vllm-project/compressed-tensors> and, for Inkling 2,
+//! `Inkling2LoopDequantizeExperts` of transformers. The numbers themselves are
+//! E2M1, E4M3 and E8M0 of the OCP Microscaling Formats specification.
 //!
 //! Qwen 3.5 has the experts of a layer in two tensors. Many files made from
 //! it hold three matrices for each expert, as Qwen3's do.
 
 use crate::json::Json;
-use crate::safetensors::{Metadata, SafeTensors, TensorInfo, check_readable};
+use crate::safetensors::{Metadata, SafeTensors, TensorInfo, bf16_to_f32, check_readable};
+use frugl_interp::to_bf16;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::ops::Range;
@@ -22,11 +42,26 @@ use std::ops::Range;
 const BLOCK: usize = 128;
 const GROUP: usize = 64;
 
+/// The values of a row that share a factor in NVFP4 and in MXFP8.
+const NVFP4: usize = 16;
+const MXFP8: usize = 32;
+
 /// How the bytes of a tensor stand for its values.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Packed {
     Fp8 {
         scales: TensorInfo,
+    },
+    /// FP8 with one factor for each row or one for all.
+    Fp8Rows {
+        scales: TensorInfo,
+    },
+    Mxfp8 {
+        scales: TensorInfo,
+    },
+    Nvfp4 {
+        scales: TensorInfo,
+        whole: Whole,
     },
     Mlx {
         bits: usize,
@@ -38,6 +73,15 @@ pub(crate) enum Packed {
     PlusOne(String),
     /// Matrices of the same shape, one below the other.
     Stack(Vec<TensorInfo>),
+}
+
+/// The factor of a whole NVFP4 tensor.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Whole {
+    Times(TensorInfo),
+    Over(TensorInfo),
+    /// The largest value of each expert and what to divide it by.
+    Largest(TensorInfo, TensorInfo),
 }
 
 /// The formats that a program can start from.
@@ -135,18 +179,54 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
     }
     let mut part: HashMap<String, TensorInfo> = (tensors.iter())
         .filter(|t| {
-            let ends = [".weight_scale_inv", ".scales", ".biases"];
+            let ends = [
+                ".weight_scale_inv",
+                ".scales",
+                ".biases",
+                "weight_scale",
+                "weight_scale_2",
+                "weight_global_scale",
+                "weight_amax",
+                "weight_outer_scale_denominator",
+            ];
             ends.iter().any(|e| t.name.ends_with(e))
         })
         .map(|t| (t.name.clone(), t.clone()))
         .collect();
-    let mut used = HashSet::new();
+    let (mut used, mut rounds) = (HashSet::new(), false);
     let mut take = |name: String| {
         let t = part.remove(&name)?;
         used.insert(name);
         Some(t)
     };
+    let names: HashSet<String> = tensors.iter().map(|t| t.name.clone()).collect();
     for t in tensors.iter_mut() {
+        let weight = t
+            .name
+            .strip_suffix("_packed")
+            .unwrap_or(&t.name)
+            .to_string();
+        if matches!(&t.dtype[..], "U8" | "F8_E4M3")
+            && weight.ends_with("weight")
+            && let Some(scales) = take(format!("{weight}_scale"))
+        {
+            if t.name != weight && names.contains(&weight) {
+                return Err(format!(
+                    "the file holds both `{weight}` and `{}`. Use the original model that it was \
+                     made from",
+                    t.name
+                ));
+            }
+            let whole = |end: &str| take(format!("{weight}{end}"));
+            t.packed = Some(Box::new(floats(t, scales, whole)?));
+            if t.dtype == "U8" {
+                *t.shape.last_mut().unwrap() *= 2;
+            }
+            t.dtype = "F32".into();
+            rounds = true;
+            t.name = weight;
+            continue;
+        }
         let Some(name) = t.name.strip_suffix(".weight") else {
             continue;
         };
@@ -203,11 +283,82 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
         t.dtype = "F32".into();
         t.packed = Some(Box::new(packed));
     }
-    tensors.retain(|t| !used.contains(&t.name));
+    // Factors for the input of a layer and for keys and values, which frugl
+    // does not round.
+    let ends = [
+        ".input_scale",
+        ".input_global_scale",
+        ".k_scale",
+        ".v_scale",
+    ];
+    let input = |t: &TensorInfo| rounds && ends.iter().any(|e| t.name.ends_with(e));
+    tensors.retain(|t| !used.contains(&t.name) && !input(t));
     if mlx {
         undo_qwen3_5(tensors);
     }
     Ok(())
+}
+
+/// How the bytes of `t` and its factors `scales` stand for values: NVFP4 if
+/// they are U8, and else FP8 or MXFP8. `take` gives the tensor whose name is
+/// that of `t` with an end.
+fn floats(
+    t: &TensorInfo,
+    scales: TensorInfo,
+    mut take: impl FnMut(&str) -> Option<TensorInfo>,
+) -> Result<Packed, String> {
+    let nvfp4 = t.dtype == "U8";
+    let bad = |what: &str| {
+        Err(format!(
+            "`{}` is {} {:?} and has {} factors of shape {:?}{what}. frugl reads NVFP4 with a \
+             factor for each {NVFP4} values of a row and one for the tensor, MXFP8 with one for \
+             each {MXFP8} and FP8 with one for each row or the tensor. Use the original model that \
+             it was made from",
+            t.name, t.dtype, t.shape, scales.dtype, scales.shape
+        ))
+    };
+    let Some((&last, above)) = t.shape.split_last() else {
+        return bad("");
+    };
+    if above.is_empty() || t.shape.contains(&0) {
+        return bad("");
+    }
+    // Whether each `n` values of a row have a factor and no value is left.
+    let blocks = |values: usize, n: usize| {
+        let (groups, rows) = scales.shape.split_last().unwrap_or((&0, &[]));
+        rows == above && values.is_multiple_of(n) && *groups == values / n
+    };
+    let one = |t: &TensorInfo| t.shape.iter().all(|&n| n == 1);
+    if !nvfp4 {
+        if scales.dtype == "U8" && blocks(last, MXFP8) {
+            return Ok(Packed::Mxfp8 { scales });
+        }
+        if check_readable(&scales).is_err()
+            || !(one(&scales) || above == [scales.shape[0]] && scales.shape[1..] == [1])
+        {
+            return bad("");
+        }
+        return Ok(Packed::Fp8Rows { scales });
+    }
+    if scales.dtype != "F8_E4M3" || !blocks(2 * last, NVFP4) {
+        return bad("");
+    }
+    let whole = if let Some(by) = take("_scale_2").filter(one) {
+        Whole::Times(by)
+    } else if let Some(by) = take("_global_scale").filter(one) {
+        Whole::Over(by)
+    } else if let Some(largest) =
+        take("_amax").filter(|a| above.len() == 2 && a.shape == above[..1])
+        && let Some(by) = take("_outer_scale_denominator").filter(one)
+    {
+        check_readable(&largest)?;
+        Whole::Largest(largest, by)
+    } else {
+        return bad(" but no factor for the tensor");
+    };
+    let (Whole::Times(by) | Whole::Over(by) | Whole::Largest(_, by)) = &whole;
+    check_readable(by)?;
+    Ok(Packed::Nvfp4 { scales, whole })
 }
 
 /// Undoes what MLX changes in the files of Qwen 3.5 to 3.8: it moves the
@@ -287,6 +438,72 @@ pub(crate) fn rows<R: Read + Seek>(
             }
             Ok(out)
         }
+        Packed::Fp8Rows { scales } => {
+            let one = scales.shape.iter().product::<usize>() == 1;
+            let place = if one { 0..1 } else { rows.clone() };
+            let scale = st.read_range(scales, place)?;
+            let bytes = st.part(t, rows.start * cols..rows.end * cols)?;
+            // compressed-tensors rounds to the dtype of the factors.
+            let bf16 = scales.dtype == "BF16";
+            let mut out = Vec::with_capacity(bytes.len());
+            for (row, line) in bytes.chunks_exact(cols).enumerate() {
+                let s = scale[if one { 0 } else { row }];
+                let values: [f32; 256] = std::array::from_fn(|b| match fp8_to_f32(b as u8) * s {
+                    x if bf16 => round_bf16(x),
+                    x => x,
+                });
+                out.extend(line.iter().map(|&b| values[b as usize]));
+            }
+            Ok(out)
+        }
+        Packed::Mxfp8 { scales } => {
+            let per_row = cols / MXFP8;
+            let scale = st.part(scales, rows.start * per_row..rows.end * per_row)?;
+            let bytes = st.part(t, rows.start * cols..rows.end * cols)?;
+            let values: [f32; 256] = std::array::from_fn(|b| fp8_to_f32(b as u8));
+            let mut out = Vec::with_capacity(bytes.len());
+            for (block, &exp) in bytes.as_chunks::<MXFP8>().0.iter().zip(&scale) {
+                let s = power_of_two(exp);
+                out.extend(block.iter().map(|&b| values[b as usize] * s));
+            }
+            Ok(out)
+        }
+        Packed::Nvfp4 { scales, whole } => {
+            let per_row = cols / NVFP4;
+            let scale = st.part(scales, rows.start * per_row..rows.end * per_row)?;
+            let bytes = st.part(t, rows.start * cols / 2..rows.end * cols / 2)?;
+            let (Whole::Times(by) | Whole::Over(by) | Whole::Largest(_, by)) = whole;
+            let by = st.read(by)?[0];
+            let largest = match whole {
+                Whole::Largest(largest, _) => st.read(largest)?,
+                _ => Vec::new(),
+            };
+            // The rows of an expert.
+            let height = t.shape[t.shape.len() - 2];
+            let mut out = Vec::with_capacity(rows.len() * cols);
+            for (at, (block, &s)) in bytes
+                .as_chunks::<{ NVFP4 / 2 }>()
+                .0
+                .iter()
+                .zip(&scale)
+                .enumerate()
+            {
+                let s = fp8_to_f32(s);
+                let values = match whole {
+                    // ModelOpt reads the code of a negative zero as zero.
+                    Whole::Times(_) => E2M1.map(|x| (x + 0.0) * (s * by)),
+                    Whole::Over(_) => E2M1.map(|x| round_bf16(x * (s / by))),
+                    Whole::Largest(..) => {
+                        let whole = largest[(rows.start + at / per_row) / height] / by;
+                        E2M1.map(|x| x * s * whole)
+                    }
+                };
+                out.extend(
+                    (block.iter()).flat_map(|&b| [b & 15, b >> 4].map(|n| values[n as usize])),
+                );
+            }
+            Ok(out)
+        }
         Packed::Mlx {
             bits,
             scales,
@@ -309,6 +526,25 @@ pub(crate) fn rows<R: Read + Seek>(
             }
             Ok(out)
         }
+    }
+}
+
+fn round_bf16(x: f32) -> f32 {
+    bf16_to_f32(to_bf16(x))
+}
+
+/// The 4-bit floats by their bits: a sign, 2 bits of exponent and 1 of
+/// mantissa.
+const E2M1: [f32; 16] = [
+    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+];
+
+/// 2 to the power of `exp - 127`. 255 stands for no number.
+fn power_of_two(exp: u8) -> f32 {
+    match exp {
+        0 => f32::from_bits(1 << 22),
+        255 => f32::NAN,
+        _ => f32::from_bits(u32::from(exp) << 23),
     }
 }
 
@@ -444,6 +680,267 @@ mod tests {
                 "{bits}"
             );
         }
+    }
+
+    /// Bytes that take every value, and the 4-bit floats in them.
+    fn nibbles(values: usize) -> (Vec<u8>, impl Fn(usize) -> f32) {
+        let bytes: Vec<u8> = (0..values / 2).map(|i| (i * 37 + 0x21) as u8).collect();
+        let copy = bytes.clone();
+        let sizes = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+        let at = move |i: usize| {
+            let bits = if i % 2 == 0 {
+                copy[i / 2] & 15
+            } else {
+                copy[i / 2] >> 4
+            };
+            let size = sizes[usize::from(bits & 7)];
+            if bits < 8 { size } else { -size }
+        };
+        (bytes, at)
+    }
+
+    fn bits(values: Vec<f32>) -> Vec<u32> {
+        values.into_iter().map(f32::to_bits).collect()
+    }
+
+    /// The same matrix as ModelOpt and as compressed-tensors write it.
+    #[test]
+    fn reads_the_blocks_of_nvfp4() {
+        let (rows, cols) = (5, 48);
+        let (bytes, code) = nibbles(rows * cols);
+        assert_eq!([code(0), code(1)], [0.5, 1.0]);
+        let scales: Vec<u8> = (0..15).map(|i| 3 * i).collect();
+        let scale = |i: usize| fp8_to_f32(scales[i / 16]);
+        let packed = vec![rows, cols / 2];
+        let blocks = ("a.weight_scale", "F8_E4M3", vec![rows, 3], scales.clone());
+        let by = f32s([0.0137]);
+
+        let mut st = file(
+            "pt",
+            &[
+                ("a.weight", "U8", packed.clone(), bytes.clone()),
+                blocks.clone(),
+                ("a.weight_scale_2", "F32", vec![], by.clone()),
+                ("a.input_scale", "F32", vec![], by.clone()),
+                ("a.k_scale", "F32", vec![], by.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(st.tensors.len(), 1);
+        let (shape, got) = values(&mut st, "a.weight");
+        assert_eq!(shape, [rows, cols]);
+        let want = (0..rows * cols).map(|i| (code(i) + 0.0) * (scale(i) * 0.0137));
+        assert_eq!(bits(got), bits(want.collect()));
+
+        let mut st = file(
+            "pt",
+            &[
+                ("a.weight_packed", "U8", packed, bytes),
+                blocks,
+                ("a.weight_global_scale", "F32", vec![1], by.clone()),
+                ("a.input_global_scale", "F32", vec![1], by),
+            ],
+        )
+        .unwrap();
+        assert_eq!(st.tensors.len(), 1);
+        let (shape, got) = values(&mut st, "a.weight");
+        assert_eq!(shape, [rows, cols]);
+        let want = (0..rows * cols).map(|i| round_bf16(code(i) * (scale(i) / 0.0137)));
+        assert_eq!(bits(got), bits(want.collect()));
+    }
+
+    /// Each expert has a factor of its own in NVFP4 and none in MXFP8.
+    #[test]
+    fn reads_the_experts_of_inkling_2() {
+        let (experts, rows, cols) = (3, 2, 64);
+        let n = experts * rows * cols;
+        let (bytes, code) = nibbles(n);
+        let scales: Vec<u8> = (0..24).map(|i| 0x31 + i).collect();
+        let largest = [0.3, 0.7, 1.1];
+        let mut st = file(
+            "pt",
+            &[
+                ("e.w2_weight", "U8", vec![experts, rows, cols / 2], bytes),
+                (
+                    "e.w2_weight_scale",
+                    "F8_E4M3",
+                    vec![experts, rows, 4],
+                    scales.clone(),
+                ),
+                ("e.w2_weight_amax", "F32", vec![experts], f32s(largest)),
+                (
+                    "e.w2_weight_outer_scale_denominator",
+                    "F32",
+                    vec![1],
+                    f32s([2688.0]),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(st.tensors.len(), 1);
+        let (shape, got) = values(&mut st, "e.w2_weight");
+        assert_eq!(shape, [experts, rows, cols]);
+        let whole = |i: usize| largest[i / (rows * cols)] / 2688.0;
+        let want = (0..n).map(|i| code(i) * fp8_to_f32(scales[i / 16]) * whole(i));
+        assert_eq!(bits(got), bits(want.collect()));
+
+        let bytes: Vec<u8> = (0..n).map(|i| (i % 127) as u8).collect();
+        let exps: Vec<u8> = vec![0, 1, 100, 126, 127, 128, 130, 140, 7, 8, 9, 10];
+        let mut st = file(
+            "pt",
+            &[
+                (
+                    "e.w2_weight",
+                    "F8_E4M3",
+                    vec![experts, rows, cols],
+                    bytes.clone(),
+                ),
+                (
+                    "e.w2_weight_scale",
+                    "U8",
+                    vec![experts, rows, 2],
+                    exps.clone(),
+                ),
+            ],
+        )
+        .unwrap();
+        let want = (0..n).map(|i| {
+            let by = 2f64.powi(i32::from(exps[i / 32]) - 127);
+            (f64::from(fp8_to_f32(bytes[i])) * by) as f32
+        });
+        let got = values(&mut st, "e.w2_weight");
+        assert_eq!(got, (vec![experts, rows, cols], want.collect()));
+    }
+
+    #[test]
+    fn reads_fp8_with_a_factor_for_each_row_or_the_tensor() {
+        let (rows, cols) = (3, 130);
+        let bytes: Vec<u8> = (0..rows * cols).map(|i| (i % 127) as u8).collect();
+        let bf16 = [0x3c13u16, 0x3b57, 0x3c7f];
+        let of_rows = bf16.iter().flat_map(|b| b.to_le_bytes()).collect();
+        for (dtype, shape, scales) in [
+            ("F32", vec![], f32s([0.0137])),
+            ("BF16", vec![rows, 1], of_rows),
+        ] {
+            let mut st = file(
+                "pt",
+                &[
+                    ("a.weight", "F8_E4M3", vec![rows, cols], bytes.clone()),
+                    ("a.weight_scale", dtype, shape, scales),
+                ],
+            )
+            .unwrap();
+            assert_eq!(st.tensors.len(), 1);
+            let want = (0..rows * cols).map(|i| match dtype {
+                "F32" => fp8_to_f32(bytes[i]) * 0.0137,
+                _ => round_bf16(fp8_to_f32(bytes[i]) * bf16_to_f32(bf16[i / cols])),
+            });
+            assert_eq!(
+                values(&mut st, "a.weight"),
+                (vec![rows, cols], want.collect())
+            );
+        }
+    }
+
+    /// The files of an index may hold a matrix apart from its factors.
+    #[test]
+    fn reads_nvfp4_with_its_factors_in_other_files() {
+        let dir = std::env::temp_dir().join(format!("frugl-nvfp4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut map = Vec::new();
+        for (k, name, dtype, shape, bytes) in [
+            (1, "a.weight", "U8", "[2,8]", vec![0x21; 16]),
+            (2, "a.weight_scale", "F8_E4M3", "[2,1]", vec![0x38, 0x40]),
+            (3, "a.weight_scale_2", "F32", "[]", f32s([0.5])),
+        ] {
+            let head = format!(
+                r#"{{"{name}":{{"dtype":"{dtype}","shape":{shape},"data_offsets":[0,{}]}}}}"#,
+                bytes.len()
+            );
+            let mut all = (head.len() as u64).to_le_bytes().to_vec();
+            all.extend(head.bytes());
+            all.extend(bytes);
+            std::fs::write(dir.join(format!("{k}.safetensors")), all).unwrap();
+            map.push(format!(r#""{name}":"{k}.safetensors""#));
+        }
+        let index = dir.join("model.safetensors.index.json");
+        std::fs::write(&index, format!(r#"{{"weight_map":{{{}}}}}"#, map.join(","))).unwrap();
+        let mut st = SafeTensors::open_index(&index).unwrap();
+        let [t] = &st.tensors.clone()[..] else {
+            panic!("{:?}", st.tensors)
+        };
+        let want = [[0.25, 0.5].repeat(8), [0.5, 1.0].repeat(8)].concat();
+        assert_eq!((&t.name[..], st.read(t).unwrap()), ("a.weight", want));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Factors that do not fit their tensor, which would be read past their
+    /// end.
+    #[test]
+    fn refuses_factors_that_do_not_fit() {
+        let whole = ("a.weight_scale_2", "F32", vec![], f32s([1.0]));
+        for (dtype, shape, scales, scale_shape) in [
+            ("U8", vec![2, 12], "F8_E4M3", vec![2, 1]),
+            ("U8", vec![2, 12], "F8_E4M3", vec![2, 2]),
+            ("U8", vec![2, 16], "F8_E4M3", vec![1, 4]),
+            ("U8", vec![2, 16], "F8_E4M3", vec![4]),
+            ("U8", vec![2, 16], "F8_E4M3", vec![]),
+            ("U8", vec![2, 16], "U8", vec![2, 2]),
+            ("U8", vec![32], "F8_E4M3", vec![4]),
+            ("U8", vec![], "F8_E4M3", vec![]),
+            ("U8", vec![2, 0], "F8_E4M3", vec![2, 0]),
+            ("U8", vec![0, 1 << 62], "F8_E4M3", vec![0, 1 << 59]),
+            ("F8_E4M3", vec![2, 40], "U8", vec![2, 1]),
+            ("F8_E4M3", vec![2, 64], "U8", vec![1, 4]),
+            ("F8_E4M3", vec![3, 4, 32], "U8", vec![3, 1]),
+            ("F8_E4M3", vec![3, 4, 32], "F32", vec![3, 1]),
+            ("F8_E4M3", vec![4, 32], "F32", vec![3, 1]),
+            ("F8_E4M3", vec![4, 32], "F32", vec![4, 2]),
+        ] {
+            let n = |shape: &[usize]| shape.iter().product::<usize>();
+            let each = if scales == "F32" { 4 } else { 1 };
+            let tensors = [
+                ("a.weight", dtype, shape.clone(), vec![0; n(&shape)]),
+                (
+                    "a.weight_scale",
+                    scales,
+                    scale_shape.clone(),
+                    vec![0; each * n(&scale_shape)],
+                ),
+                whole.clone(),
+                ("b.weight", "F8_E4M3", vec![1], vec![0]),
+            ];
+            let e = file("pt", &tensors).err().unwrap_or_default();
+            let want = format!("`a.weight` is {dtype} {shape:?} and has {scales} factors of shape");
+            assert!(
+                e.contains(&want) && e.contains(&format!("{scale_shape:?}")),
+                "{want}: {e}"
+            );
+        }
+
+        let none = [
+            ("a.weight", "U8", vec![2, 8], vec![0; 16]),
+            ("a.weight_scale", "F8_E4M3", vec![2, 1], vec![0; 2]),
+            // One for each expert of a tensor that has none.
+            ("a.weight_amax", "F32", vec![2], f32s([1.0, 1.0])),
+            (
+                "a.weight_outer_scale_denominator",
+                "F32",
+                vec![1],
+                f32s([1.0]),
+            ),
+        ];
+        let e = file("pt", &none).err().unwrap();
+        assert!(e.contains("no factor for the tensor"), "{e}");
+
+        let two = [
+            ("a.weight", "F32", vec![1], f32s([1.0])),
+            ("a.weight_packed", "U8", vec![2, 8], vec![0; 16]),
+            ("a.weight_scale", "F8_E4M3", vec![2, 1], vec![0; 2]),
+            ("a.weight_global_scale", "F32", vec![1], f32s([1.0])),
+        ];
+        let e = file("pt", &two).err().unwrap();
+        assert!(e.contains("both `a.weight` and `a.weight_packed`"), "{e}");
     }
 
     /// The norms are as they were in a file whose convolution is, too.
