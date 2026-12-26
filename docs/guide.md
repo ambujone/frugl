@@ -2915,11 +2915,13 @@ each prompt into the tokens the model expects.
 
 ### Train the agent that you already run
 
-An agent that looks up answers in a database got 61 of 173 new questions right
-before and 118 after, on average over three seeds. Its code was not changed. Try it:
+You can train the model behind your agent on the agent's own runs. One that looks up
+answers in a database got 61 of 173 new questions right before and 118 after, on average
+over three seeds. Its code was not changed. Try it with frugl 0.5.15 or newer:
 
 ```sh
-examples/agent/run.sh
+git clone https://github.com/ambujone/frugl
+frugl/examples/agent/run.sh
 ```
 
 An `agent` line next to `reward` names the command that starts your agent:
@@ -2930,11 +2932,12 @@ An `agent` line next to `reward` names the command that starts your agent:
 ```
 
 frugl runs it on each prompt and answers its requests with the weights that it
-trains, so the agent only needs to read the address of its model from
-`OPENAI_BASE_URL`. A run can have several turns and tool calls. `reward.py` scores
+trains. Your agent reads the prompt on stdin, prints its answer and finds its model in
+`OPENAI_BASE_URL`. It has to use the chat completions API and not the Responses API.
+A run can have several turns and tool calls. `reward.py` scores
 what the agent printed at the end and the step learns from everything that the
 model wrote on the way. [examples/agent](../examples/agent/README.md) has the
-program and the results, and [the language reference](language.md#the-train-block)
+program and the results. [The language reference](language.md#the-train-block)
 describes the line.
 
 ### What a GRPO run tells you

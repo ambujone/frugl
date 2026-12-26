@@ -1292,7 +1292,7 @@ and macOS frugl also stops the processes that it left behind.
 For each step frugl prints how many runs failed and why one of them did: `COMMAND`
 exited with an error, its time was up or frugl refused a request. `reward` scores
 these runs too. A `response_format` or a `tool_choice` of a request does not bind the
-model while it trains, so check its replies in the agent.
+model while it trains. Check its replies in the agent.
 
 A model must not see the token it has to guess. Otherwise the loss looks good
 and the text is nonsense. `frugl check` and `frugl train` look for this before
