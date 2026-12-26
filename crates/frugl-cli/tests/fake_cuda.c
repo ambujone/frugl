@@ -494,6 +494,7 @@ int nvrtcGetCUBIN(void *p, char *code) { return strcpy(code, p), 0; }
 int nvrtcDestroyProgram(void **p) { return free(*p), 0; }
 
 int cublasCreate_v2(void **handle) { return *handle = contexts, 0; }
+int cublasDestroy_v2(void *handle) { return 0; }
 const char *cublasGetStatusString(int status) { return "fake"; }
 int cublasSetPointerMode_v2(void *handle, int mode) { return 0; }
 static int gemm(void)

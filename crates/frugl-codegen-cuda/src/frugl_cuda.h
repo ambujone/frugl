@@ -776,9 +776,12 @@ static inline void frugl_cuda_check(frugl_cuda_model *m)
         frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString(e));
 }
 
-/* One cuBLAS handle for every model of this file, made by the first GEMM. */
+/* One cuBLAS handle for every model of this file, made by the first GEMM and
+ * freed with the last arena, since it holds memory of the GPU. A picture opens
+ * a library, runs it once and closes it. */
 static cublasHandle_t frugl_cublas;
 static int frugl_cublas_made;
+static int frugl_cuda_arenas; /* that the GPU holds */
 
 /* True if cuBLAS is ready and no call has failed. */
 static inline int frugl_cuda_blas(frugl_cuda_model *m)
@@ -1581,6 +1584,9 @@ static inline frugl_cuda_model *frugl_cuda_arena(uint8_t *H, size_t bytes)
             return NULL;
         }
         FRUGL_CUDA_SLOT(H) = m;
+#if !defined(FRUGL_CUDA_EMULATE)
+        frugl_cuda_arenas++;
+#endif
     }
     m->err = FRUGL_OK;
     frugl_cuda_settle(m, 0);
@@ -1985,6 +1991,10 @@ static inline void frugl_cuda_release(uint8_t *H)
         cudaStreamDestroy(m->copies);
     }
     /* Always: */
+    if (--frugl_cuda_arenas == 0 && frugl_cublas_made) {
+        cublasDestroy(frugl_cublas);
+        frugl_cublas_made = 0;
+    }
 #endif
     frugl_cuda_unshare(m);
     frugl_cuda_free(m->dev);
