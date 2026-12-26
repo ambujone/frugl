@@ -1,13 +1,13 @@
 # Run and fine-tune the newest LLMs on your computer
 
-**35 billion parameters on an 8 GB graphics card: a LoRA step of Qwen4 plans 6.96 GiB of GPU
-memory.** Talk to one of this month's models with one command:
+**You talk to a model of December 2026 with 4 billion parameters in 4.45 GiB of memory.** It takes one
+command:
 
 ```
 frugl chat Nanbeige/Nanbeige4.3-3B --weights q4
 ```
 
-You own the copy on your computer. No bill comes for a call. frugl is free and open source. You
+The copy is yours, it runs on your computer and no bill comes for a call. frugl is free and open source. You
 need [frugl](guide.md#install) and nothing else.
 
 ## Pick one

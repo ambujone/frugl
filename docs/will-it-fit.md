@@ -1,8 +1,8 @@
 # Will it fit on your GPU? See the memory before you download an LLM
 
-**6.96 GiB of GPU memory for a LoRA step of a 35B model, planned before a download of 114 GB.** You
-know in seconds if a model fits on your card or your laptop. This asks if you can teach a 4B model on a
-card with 8 GB:
+**A model with 35 billion parameters, a card with 8 GB, and the plan says that you can fine-tune it.** You
+know before you download 114 GB. Ask for any model in one line, here for one with 4 billion parameters on
+the same card:
 
 ```
 frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB
@@ -50,7 +50,7 @@ frugl tries most of these for you and prints which of them fits.
 
 ## Plan the step for your NVIDIA card
 
-This is how 35 billion parameters fit on a card with 8 GB. The plan keeps 16.88 GiB of the weights in
+This is how 35 billion parameters fit on a card with 8 GB. The step plans 6.96 GiB there and keeps 16.88 GiB of the weights in
 the memory of your computer:
 
 ```
