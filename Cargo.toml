@@ -30,12 +30,22 @@ frugl-codegen-wgsl = { path = "crates/frugl-codegen-wgsl" }
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
 
-# The tests run the interpreter and the planner many times faster with
-# optimizations. Overflow checks and debug asserts stay on. More passes over the
-# parts of each program would take a third of the build and win the tests nothing.
+# The tests run the interpreter, the compiler and the planner many times faster
+# with optimizations. The other crates start them and `cc`, and each of their 90
+# test programs would take longer to optimize than it wins. Overflow checks and
+# debug asserts stay on. More passes over the parts of each program would take a
+# third of the build and win the tests nothing.
 [profile.test]
-opt-level = 1
+opt-level = 0
 lto = "off"
+
+[profile.test.package]
+frugl-autodiff.opt-level = 1
+frugl-front.opt-level = 1
+frugl-interp.opt-level = 1
+frugl-ir.opt-level = 1
+frugl-plan.opt-level = 1
+frugl-sched.opt-level = 1
 
 # The WebAssembly build for the web page: small and as fast as release.
 [profile.web]

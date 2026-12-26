@@ -15,7 +15,7 @@ That takes a few seconds and prints what was proved and which planted mistakes
 were refused. The numbers that one f32 decides take two minutes on 4 cores:
 
 ```sh
-cargo test -p frugl-codegen-c -- --ignored every
+cargo test --release -p frugl-codegen-c -- --ignored every
 ```
 
 Only these commands need Z3. frugl does not.

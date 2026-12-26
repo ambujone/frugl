@@ -3,7 +3,7 @@
 //! cores:
 //!
 //! ```text
-//! cargo test -p frugl-codegen-c --test every_input -- --ignored
+//! cargo test --release -p frugl-codegen-c --test every_input -- --ignored
 //! ```
 #![cfg(unix)]
 
