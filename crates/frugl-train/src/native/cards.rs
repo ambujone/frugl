@@ -241,7 +241,7 @@ impl Trainer {
         split: &Split,
         opts: &COptions,
         device: Device,
-        compiling: impl FnOnce(),
+        compiling: Compiling,
     ) -> Result<Compiled, String> {
         self.check_devices(device)?;
         let f16 = self.f16_matmuls;
