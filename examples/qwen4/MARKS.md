@@ -78,3 +78,12 @@ of [MASSIVE 1.0](https://github.com/alexa/massive) under
 - All of it takes at most 4 hours after the check.
 
 A run that misses a mark is not tried again with other settings.
+
+Three details, added before any run with the real weights. They move no mark.
+
+- Two requests share 80% of their words if the words that both have are 80% of
+  all the different words of the two.
+- Training requests with more than 130 letters with their answer are left out
+  of the training, since they would be cut at 128 tokens. The method without an
+  AI still reads them.
+- score.py also prints the range of the lead over new draws of the rows.

@@ -16,7 +16,7 @@ in MARKS.md or takes longer than its limit:
 
 The model, the answers and the scores go to /kaggle/working/qwen4.
 """
-import collections, json, math, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
+import json, math, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOBS = os.path.join(os.path.dirname(HERE), "jobs")
@@ -51,6 +51,7 @@ CHECK, JOB = 30 * 60, 4 * 60 * 60  # seconds
 ASKING, TRAINING = 40 * 60, 80 * 60  # seconds for one way to ask and for the training
 STEPS, FEWEST = 900, 300
 USED, TEST, EXAMPLES = 400, 150, 4  # test rows of earlier jobs, new ones and examples in the prompt
+LONGEST = 130  # letters of a request and its answer, which fit in 128 tokens with the prompt
 WEAK = 50  # percent
 
 
@@ -100,8 +101,9 @@ def sh(*command, limit, end=None, least=None):
     for text in run.stdout:
         out.append(text)
         print(text, end="", flush=True)
-    if run.wait() or why:
-        stop(f"`{' '.join(command)[:120]}` {why[0] if why else 'failed'}")
+    code = run.wait()
+    if code or why:
+        stop(f"`{' '.join(command)[:120]}` {why[0] if why else f'ended with exit code {code}'}")
     return "".join(out)
 
 
@@ -180,12 +182,14 @@ def data(home):
     words = lambda text: set(re.findall(r"\w+", text.lower()))
     asked = [words(c["input"]) for c in test]
     near = lambda a, b: len(a & b) >= 0.8 * len(a | b)
-    learn = [r for r in rows("data/train.jsonl") if not any(near(words(r["messages"][1]["content"]), a) for a in asked)]
+    size = lambda r: sum(len(m["content"]) for m in r["messages"][1:])
+    known = [r for r in rows("data/train.jsonl") if not any(near(words(r["messages"][1]["content"]), a) for a in asked)]
+    learn = [r for r in known if size(r) <= LONGEST]
     print(f"{len(learn)} rows to learn from and {len(test)} new test rows", flush=True)
     with open("data/prompts.json") as f:
         prompts = json.load(f)
     prompts["examples"] = [e for e in prompts["examples"] if not any(near(words(e["input"]), a) for a in asked)][:EXAMPLES]
-    for path, lines in ((f"{home}/train.jsonl", learn), (f"{OUT}/train.jsonl", learn), (f"{OUT}/test.jsonl", test)):
+    for path, lines in ((f"{home}/train.jsonl", learn), (f"{OUT}/train.jsonl", known), (f"{OUT}/test.jsonl", test)):
         with open(path, "w") as f:
             f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in lines)
     shutil.copy("data/val.jsonl", f"{home}/val.jsonl")
@@ -196,7 +200,7 @@ class Serve:
     """Answers on the CPU, where the whole model fits. `Serve(...)(messages)` gives the text."""
 
     def __init__(self, *model, until):
-        command = ["frugl", "serve", *model, "--weights", "q4", "--context", "2048", "--port", str(PORT)]
+        command = ["frugl", "serve", *model, "--weights", "q4", "--port", str(PORT)]
         print("$", *command, flush=True)
         self.log = open(f"{OUT}/serve.log", "a")
         self.run = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT)
@@ -226,8 +230,10 @@ class Serve:
 
 
 def losses(path):
-    """The losses in a --log file, and those on the rows kept back."""
+    """The losses in a --log file, and those on the rows kept back. frugl writes null for a loss that is not a number."""
     log = rows(path)
+    if any(r["loss"] is None for r in log[1:]) or log[0]["val"] is None:
+        stop(f"a loss in {path} is not a number")
     return [r["loss"] for r in log if r["loss"] is not None], [r["val"] for r in log if r["val"] is not None], log
 
 
@@ -247,7 +253,7 @@ def check(place, home, program):
     print(f"RESULT least free: {least[0]:.1f} GiB of memory, {least[1]} MiB on GPU 0, {least[2]} MiB on GPU 1. The marks are 1 GiB each")
     print(f"RESULT loss on WikiText-2: {val[0]:.4f} before and {val[-1]:.4f} after 20 steps. The known one is {KNOWN:.4f}")
     print(f"RESULT one step of 1,024 tokens: {took[len(took) // 2]:.2f} s", flush=True)
-    with Serve(home, until=until) as ask:
+    with Serve(home, "--context", "2048", until=until) as ask:
         right = 0
         for question, want in FACTS:
             text = ask([{"role": "user", "content": question + " Answer in a few words."}], 30)
@@ -255,8 +261,8 @@ def check(place, home, program):
             print(f"{question} {text!r}", flush=True)
     print(f"RESULT known answers: {right} of {len(FACTS)}, the mark is {FACTS_RIGHT}")
     print(f"RESULT the check took {(time.time() - until + CHECK) / 60:.0f} minutes", flush=True)
-    if len(loss) != 20 or not all(map(math.isfinite, loss + val)):
-        stop("a loss is missing or not a number")
+    if len(loss) != 20 or len(val) != 2:
+        stop("a loss is missing")
     if abs(val[0] - KNOWN) > NEAR:
         stop(f"the loss of the loaded model is more than {NEAR} from the known one")
     if val[-1] > val[0] + 0.05:
@@ -269,14 +275,15 @@ def check(place, home, program):
         stop("the check took over 30 minutes")
 
 
-def job(home, program):
+def job(home, program, longer):
+    """`longer` is a program with the same LoRA and room for 1,024 tokens, which answers after the training."""
     start = time.time()
     test, prompts = data(home)
     answers = {}
 
     def ask_all(ask, arm, style):
         """Asks in the order of the file until the time is over. score.py takes the rows that all have."""
-        end, answers[arm] = time.time() + ASKING, []
+        end, answers[arm] = min(time.time() + ASKING, start + JOB), []
         for c in test:
             if time.time() > end:
                 break
@@ -285,7 +292,7 @@ def job(home, program):
                 json.dump(answers, f, indent=1, ensure_ascii=False)
         print(f"{arm}: {len(answers[arm])} of {len(test)} rows", flush=True)
 
-    with Serve(home, until=start + 1200) as ask:
+    with Serve(home, "--context", "2048", until=start + 1200) as ask:
         ask_all(ask, "untrained", "instructions")
         ask_all(ask, "4 examples", "examples")
     score = [sys.executable, f"{HERE}/score.py", OUT]
@@ -297,10 +304,12 @@ def job(home, program):
        "--log", f"{OUT}/job.log", "--save", lora, limit=TRAINING + 600, end=TRAINING, least=[])
     loss, val, _ = losses(f"{OUT}/job.log")
     print(f"RESULT {len(loss)} steps, loss on the rows kept back {val}", flush=True)
-    if len(loss) < FEWEST or not all(map(math.isfinite, loss + val)):
-        stop(f"fewer than {FEWEST} steps or a loss that is not a number")
-    with Serve(program, "--load", lora, "--tokenizer", f"{home}/tokenizer.json", until=start + JOB) as ask:
+    if len(loss) < FEWEST:
+        stop(f"fewer than {FEWEST} steps")
+    with Serve(longer, "--load", lora, "--tokenizer", f"{home}/tokenizer.json", until=start + JOB) as ask:
         ask_all(ask, "trained", "taught")
+    if time.time() > start + JOB:
+        stop("the job took over 4 hours")
     sh(*score, limit=600)
     print(f"RESULT the job took {(time.time() - start) / 60:.0f} minutes, the mark is {JOB // 60}")
 
@@ -314,7 +323,7 @@ def main():
     home = sh("frugl", "download", MODEL, limit=3600).strip().split("\n")[-1]
     text, chats = (shutil.copy(path, home) for path in made)  # A program reads its files from its own folder.
     check(place, home, text)
-    job(home, chats)
+    job(home, chats, text)
 
 
 if __name__ == "__main__":
