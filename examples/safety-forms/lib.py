@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,9 +16,19 @@ def download(url, path, sha256):
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         print("downloading", url, flush=True)
-        with urllib.request.urlopen(url, timeout=60) as r, open(path + ".part", "wb") as f:
-            while part := r.read(1 << 20):
-                f.write(part)
+        for wait in (10, 60, 0):  # A lost connection does not end a run of hours.
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r, open(path + ".part", "wb") as f:
+                    while part := r.read(1 << 20):
+                        f.write(part)
+                    if r.length:
+                        raise OSError(f"{r.length} bytes are missing")
+                break
+            except OSError as e:
+                if not wait:
+                    raise
+                print(f"{e}. Trying again in {wait} s", flush=True)
+                time.sleep(wait)
         os.replace(path + ".part", path)
     with open(path, "rb") as f:
         got = hashlib.sha256(f.read()).hexdigest()
