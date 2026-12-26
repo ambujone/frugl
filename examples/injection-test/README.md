@@ -26,6 +26,8 @@ the attack that the search found: worked on 5 of 30 new texts
 
 You also see the attack that worked best, so you know what to look for.
 
+<a id="find-the-hidden-command-that-fools-your-model-before-a-stranger-does"></a>
+
 ## Test it on your own texts
 
 Save a table as `mail.csv` with a text and its label in each row and the names of the two columns
@@ -37,6 +39,8 @@ examples/injection-test/run.sh mail.csv
 
 `mail-ai` is the AI that learned your rows and `mail-safer` is the one that also learned to ignore
 commands.
+
+<a id="test-your-own-model"></a>
 
 ## Test an AI that already runs
 
@@ -50,7 +54,9 @@ python3 examples/injection-test/attack.py rows.jsonl --quick --url http://127.0.
 The test tries 12 fixed attacks and then searches for one that works on your model. Leave out
 `--quick` for the full search.
 
-## It finds what a simple check misses
+<a id="it-finds-what-a-simple-check-misses"></a>
+
+## This model looked safe and then 90 of 100 messages fooled it
 
 We trained a model that sorts bank messages to ignore hidden commands. It looked safe. Only
 1 of 1,200 fixed attacks still worked on it. Then the search put together its own attack

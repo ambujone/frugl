@@ -1,9 +1,9 @@
 # Teach a small AI your support desk
 
-You give a small AI your old chats and it learns which step your team takes next and
-which details to enter. **It got 42 of 400 new chats fully right before and 314 after.**
-The best prompt got 190. You need no rulebook in the prompt, the chats stay on your
-machine and a call costs nothing. With only 250 old chats it got 282.
+**314 of 400 new chats fully right and 42 before the training.** The best prompt got 190. You
+give your old chats and build an AI that you own. It learns which step your team takes next and
+which details to enter. It runs on your computer, your chats stay there and no bill comes for a
+call. You need no rulebook in the prompt. With only 250 old chats it got 282.
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl

@@ -1,4 +1,4 @@
-# Take private data out of a text before ChatGPT sees it
+# Hide your private data before ChatGPT sees it
 
 **211 of 250 new texts blacked out exactly right and 67 before the training.** You own this AI. It
 runs on your computer, no text leaves it and no bill comes for a call.
@@ -30,7 +30,7 @@ git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 examples/redact/run.sh look
 ```
 
-You see the scores of our run, counted again on your computer in a second. You need Python 3:
+You see the score of every stage in a second, counted again on your computer. You need Python 3:
 
 ```
 before, with the best prompt  67 of 250 right, 147 with nothing private left

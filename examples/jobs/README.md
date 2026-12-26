@@ -1,17 +1,19 @@
 # Four jobs that you can teach a small AI
 
-You can teach a small AI one job from examples and run it on your own machine. **It got 17
-of 400 requests to a home assistant right before and 274 after.** The best prompt got 55.
-A call costs nothing and your data stays with you.
+**154 of 187 new receipts fully right and 2 before the training.** The best prompt got 87. You
+build an AI that you own. It learns one job from your examples, runs on your computer and no bill
+comes for a call. frugl is free and open source.
 
-See the score of every stage, counted again on your computer in a second. You need Python 3 and
-no GPU:
+See the score of every stage in a second, counted again on your computer. You need Python 3 and no
+GPU:
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
-python3 examples/jobs/score.py assistant --check
 python3 examples/jobs/score.py receipt --check
 ```
+
+Write `assistant` in place of `receipt` for a home assistant. It got 17 of 400 requests right before
+and 274 after.
 
 In that list `before` is the small AI as downloaded, `before-examples` is its best prompt
 and `after` is after training. You can also read the answers on the
